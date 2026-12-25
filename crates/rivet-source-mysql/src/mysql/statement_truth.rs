@@ -219,7 +219,7 @@ const LEDGER_WITH_POLICY: &[Known] = &[
     over(
         None,
         "op.",
-        49,
+        21,
         concat!(
             "2026-10-31: a no-op change, a read or a literal that names a captured table; ",
             benign!()
@@ -228,7 +228,7 @@ const LEDGER_WITH_POLICY: &[Known] = &[
     over(
         None,
         "otherdb.",
-        49,
+        21,
         concat!(
             "2026-10-31: a no-op change, a read or a literal that names a captured table; ",
             benign!()
@@ -237,7 +237,7 @@ const LEDGER_WITH_POLICY: &[Known] = &[
     over(
         None,
         "otherdb_bare.",
-        16,
+        8,
         concat!(
             "2026-10-31: a no-op change or a drop of a missing table whose bare name is captured; ",
             benign!()
@@ -246,7 +246,7 @@ const LEDGER_WITH_POLICY: &[Known] = &[
     over(
         Some("8.0-lctn0"),
         "pos.",
-        180,
+        156,
         concat!(
             "2026-10-31: a no-op change or a literal at 18 positions that names a captured table; ",
             benign!()
@@ -255,7 +255,7 @@ const LEDGER_WITH_POLICY: &[Known] = &[
     over(
         Some("8.4-lctn0"),
         "pos.",
-        192,
+        168,
         concat!(
             "2026-10-31: a no-op change or a literal at 18 positions that names a captured table; ",
             benign!()
@@ -264,7 +264,7 @@ const LEDGER_WITH_POLICY: &[Known] = &[
     over(
         Some("8.4-lctn1"),
         "pos.",
-        192,
+        168,
         concat!(
             "2026-10-31: a no-op change or a literal at 18 positions that names a captured table; ",
             benign!()
@@ -273,7 +273,7 @@ const LEDGER_WITH_POLICY: &[Known] = &[
     over(
         Some("8.0-lctn0"),
         "spell.",
-        84,
+        60,
         concat!(
             "2026-10-31: a no-op change or a literal in a spelling that names a captured table; ",
             benign!()
@@ -282,7 +282,7 @@ const LEDGER_WITH_POLICY: &[Known] = &[
     over(
         Some("8.4-lctn0"),
         "spell.",
-        84,
+        60,
         concat!(
             "2026-10-31: a no-op change or a literal in a spelling that names a captured table; ",
             benign!()
@@ -291,7 +291,7 @@ const LEDGER_WITH_POLICY: &[Known] = &[
     over(
         Some("8.4-lctn1"),
         "spell.",
-        108,
+        76,
         concat!(
             "2026-10-31: a no-op change or a literal in a spelling that names a captured table; ",
             benign!()
@@ -435,7 +435,7 @@ const LEDGER_WITH_POLICY: &[Known] = &[
     over(
         None,
         "uncaptured.",
-        10,
+        2,
         concat!(
             "2026-10-31: a literal that names a captured table; ",
             benign!()

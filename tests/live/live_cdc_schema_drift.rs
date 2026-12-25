@@ -1213,7 +1213,15 @@ fn a_column_retyped_while_a_run_is_open_lands_as_written(kind: SourceType) {
 /// One column of [`written_before_the_retype`]: its type at the write, its type at the run, the literal written, and the cell the part holds as Arrow prints it.
 type Retyped = (&'static str, &'static str, &'static str, &'static str);
 
-/// Row 1 is written, every column of `cols` is retyped by `alter`, and one bounded run reads the change: each value is the one written.
+/// The statement that alters column `column` of `table` to `to`, by the engine's template `alter`.
+fn retype(alter: &str, table: &str, column: &str, to: &str) -> String {
+    format!(
+        "ALTER TABLE {table} {}",
+        alter.replace("{c}", column).replace("{t}", to)
+    )
+}
+
+/// Row 1 is written, every column of `cols` is retyped by `alter`, and one bounded run reads the change: each value is the one written, as the server converts it.
 fn written_before_the_retype(
     build: impl FnOnce(&str) -> CdcScenario,
     exec: &dyn Fn(&str),
@@ -1237,11 +1245,7 @@ fn written_before_the_retype(
     ));
     scn.settle();
     for (n, c) in names.iter().zip(cols) {
-        exec(&format!(
-            "ALTER TABLE {t} {} {}",
-            alter.replace("{c}", n),
-            c.1
-        ));
+        exec(&retype(alter, &t, n, c.1));
     }
     scn.rig.run_ok();
     let got: Vec<String> = names
@@ -1260,87 +1264,248 @@ fn written_before_the_retype(
     assert_eq!(got, want, "each value as it was written");
 }
 
+/// The PostgreSQL cells of [`written_before_the_retype`].
+const PG_RETYPED: [Retyped; 13] = [
+    ("INT", "BIGINT", "-1", "-1"),
+    ("INT", "VARCHAR(16)", "-1", "-1"),
+    ("NUMERIC(10,2)", "VARCHAR(16)", "1.50", "1.50"),
+    ("NUMERIC(10,2)", "NUMERIC(12,4)", "1.50", "1.5000"),
+    ("BOOLEAN", "VARCHAR(16)", "TRUE", "true"),
+    ("DATE", "VARCHAR(16)", "'2024-01-02'", "2024-01-02"),
+    ("TIME", "VARCHAR(16)", "'03:04:05.5'", "03:04:05.5"),
+    (
+        "TIMESTAMPTZ",
+        "VARCHAR(40)",
+        "'2024-01-02 03:04:05+03'",
+        "2024-01-02 00:04:05+00",
+    ),
+    ("INTERVAL", "TEXT", "'1 day'", "1 day"),
+    (
+        "UUID",
+        "TEXT",
+        "'0a1b2c3d-0000-4000-8000-000000000001'",
+        "0a1b2c3d-0000-4000-8000-000000000001",
+    ),
+    ("BYTEA", "TEXT", "'\\x0102'", "\\x0102"),
+    ("TEXT", "INT", "'007'", "7"),
+    ("TEXT", "DATE", "'2024-01-02'", "2024-01-02"),
+];
+
+/// A value too long for the type its column has now is refused, whatever the row holds since; the column altered back, as the refusal says, every change lands.
+fn refused_until_altered_back(mut scn: CdcScenario, exec: &dyn Fn(&str), alter: &str) {
+    let t = scn.table.clone();
+    scn.sql(&insert_into(&t, "id, v", "1, 'abcdefgh'"));
+    scn.sql(&format!("UPDATE {t} SET v = 'abc' WHERE id = 1"));
+    scn.settle();
+    exec(&retype(alter, &t, "v", "VARCHAR(4)"));
+    for _ in 0..2 {
+        let refused = scn.rig.run();
+        assert_refused(
+            &refused,
+            Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5),
+        );
+        let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(
+            said.contains("alter the column back to the type it was written as"),
+            "the refusal names the way that loses nothing:\n{said}"
+        );
+    }
+    exec(&retype(alter, &t, "v", "VARCHAR(16)"));
+    scn.rig.run_ok();
+    exec(&retype(alter, &t, "v", "VARCHAR(4)"));
+    scn.rig.run_ok();
+    let cells = delivered_cells(&read_all_parts(&scn.rig.out_dir()), "v");
+    let values: Vec<&str> = cells.iter().map(|(_, v)| v.as_str()).collect();
+    assert_eq!(values, ["abc", "abcdefgh"], "every change, once");
+}
+
+/// The capture job of the CDC database, stopped until this is dropped.
+struct StoppedCapture;
+
+impl StoppedCapture {
+    fn now() -> Self {
+        mssql_cdc_exec("EXEC sys.sp_cdc_stop_job @job_type = N'capture'");
+        StoppedCapture
+    }
+}
+
+impl Drop for StoppedCapture {
+    fn drop(&mut self) {
+        mssql_cdc_try_exec("EXEC sys.sp_cdc_start_job @job_type = N'capture'");
+    }
+}
+
+/// A column altered while the capture job is stopped: the stored change still has the old type, so the run is refused; the job started, as the refusal says, the change lands as the server converts it.
+fn refused_until_the_capture_job_follows(mut scn: CdcScenario, alter: &str) {
+    let t = scn.table.clone();
+    scn.sql(&insert_into(&t, "id, v", "1, '2024-01-02'"));
+    scn.settle();
+    {
+        let _stopped = StoppedCapture::now();
+        mssql_cdc_exec(&retype(alter, &t, "v", "VARCHAR(16)"));
+        let refused = scn.rig.run();
+        assert_refused(
+            &refused,
+            Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1),
+        );
+        let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(
+            said.contains("EXEC sys.sp_cdc_start_job @job_type = N'capture'"),
+            "the refusal names the statement that lets the change through:\n{said}"
+        );
+    }
+    scn.rig.run_ok();
+    assert_eq!(
+        delivered_cells(&read_all_parts(&scn.rig.out_dir()), "v"),
+        [("1".to_string(), "2024-01-02".to_string())]
+    );
+}
+
 /// The CDC row `cdc_value_written_before_a_type_change` on the source `kind`.
 fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
     needs_stream::<()>(kind);
     match LiveSource::of(kind) {
-        LiveSource::Sql(SqlEngine::Pg) => written_before_the_retype(
-            |cols| CdcScenario::pg("pre_type_pg", cols),
-            &|q| {
+        LiveSource::Sql(SqlEngine::Pg) => {
+            const ALTER: &str = "ALTER COLUMN {c} TYPE {t} USING {c}::{t}";
+            let exec = |q: &str| {
                 postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
                     .and_then(|mut c| c.batch_execute(q))
                     .expect(q)
-            },
-            "ALTER COLUMN {c} TYPE",
-            &[
-                ("INT", "BIGINT", "-1", "-1"),
-                ("INT", "VARCHAR(16)", "-1", "-1"),
-                ("NUMERIC(10,2)", "VARCHAR(16)", "1.50", "1.50"),
-                ("BOOLEAN", "VARCHAR(16)", "TRUE", "true"),
-            ],
-        ),
-        LiveSource::Sql(SqlEngine::Mysql) => written_before_the_retype(
-            |cols| CdcScenario::mysql("pre_type_my", cols),
-            &|q| cdc_conn().query_drop(q).expect(q),
-            "MODIFY COLUMN {c}",
-            &[
-                ("ENUM('on','off')", "ENUM('off','on')", "'off'", "off"),
-                ("SET('a','b')", "SET('b','a')", "'b'", "b"),
-                ("ENUM('on','off')", "VARCHAR(16)", "'off'", "off"),
-                ("SET('a','b')", "VARCHAR(16)", "'a,b'", "a,b"),
-                ("VARCHAR(16)", "SET('a','b')", "'a,b'", "a,b"),
-                ("MEDIUMINT", "BIGINT", "-1", "-1"),
-                ("MEDIUMINT", "VARCHAR(16)", "-1", "-1"),
-                ("BINARY(4)", "VARBINARY(8)", "'ab'", "61620000"),
-                ("BIT(1)", "VARCHAR(16)", "b'1'", "1"),
-                (
-                    "ENUM('a','\u{e9}') CHARACTER SET latin2",
-                    "ENUM('\u{e9}','a') CHARACTER SET latin2",
-                    "'\u{e9}'",
-                    "\u{e9}",
-                ),
-                (
-                    "SET('a','\u{e9}') CHARACTER SET latin2",
-                    "VARCHAR(16)",
-                    "'a,\u{e9}'",
-                    "a,\u{e9}",
-                ),
-                (
-                    "VARCHAR(8) CHARACTER SET latin1",
-                    "VARBINARY(8)",
-                    "'\u{e9}'",
-                    "e9",
-                ),
-                (
-                    "VARCHAR(8) CHARACTER SET latin1",
-                    "VARCHAR(8) CHARACTER SET utf8mb4",
-                    "'\u{e9}'",
-                    "\u{e9}",
-                ),
-                (
-                    "VARBINARY(8)",
-                    "VARCHAR(8) CHARACTER SET latin1",
-                    "x'C3A9'",
-                    "\u{c3}\u{a9}",
-                ),
-                (
-                    "TIMESTAMP",
-                    "DATETIME",
-                    "'2024-01-02 03:04:05'",
-                    "2024-01-02T03:04:05",
-                ),
-            ],
-        ),
-        LiveSource::Sql(SqlEngine::Mssql) => written_before_the_retype(
-            |cols| CdcScenario::mssql("pre_type_ms", cols),
-            &|q| mssql_cdc_exec(q),
-            "ALTER COLUMN {c}",
-            &[
-                ("SMALLINT", "BIGINT", "-1", "-1"),
-                ("INT", "VARCHAR(16)", "-1", "-1"),
-                ("DECIMAL(10,2)", "VARCHAR(16)", "1.50", "1.50"),
-            ],
-        ),
+            };
+            let over: [fn(CdcScenario) -> CdcScenario; 2] = [|s| s, CdcScenario::on_text_slot];
+            for slot in over {
+                written_before_the_retype(
+                    |cols| slot(CdcScenario::pg("pre_type_pg", cols)),
+                    &exec,
+                    ALTER,
+                    &PG_RETYPED,
+                );
+                refused_until_altered_back(
+                    slot(CdcScenario::pg(
+                        "back_type_pg",
+                        "id BIGINT PRIMARY KEY, v VARCHAR(16)",
+                    )),
+                    &exec,
+                    ALTER,
+                );
+            }
+        }
+        LiveSource::Sql(SqlEngine::Mysql) => {
+            const ALTER: &str = "MODIFY COLUMN {c} {t}";
+            let exec = |q: &str| cdc_conn().query_drop(q).expect(q);
+            written_before_the_retype(
+                |cols| CdcScenario::mysql("pre_type_my", cols),
+                &exec,
+                ALTER,
+                &[
+                    ("ENUM('on','off')", "ENUM('off','on')", "'off'", "off"),
+                    ("SET('a','b')", "SET('b','a')", "'b'", "b"),
+                    ("ENUM('on','off')", "VARCHAR(16)", "'off'", "off"),
+                    ("SET('a','b')", "VARCHAR(16)", "'a,b'", "a,b"),
+                    ("VARCHAR(16)", "SET('a','b')", "'a,b'", "a,b"),
+                    ("MEDIUMINT", "BIGINT", "-1", "-1"),
+                    ("MEDIUMINT", "VARCHAR(16)", "-1", "-1"),
+                    ("BINARY(4)", "VARBINARY(8)", "'ab'", "61620000"),
+                    ("BIT(1)", "VARCHAR(16)", "b'1'", "1"),
+                    (
+                        "ENUM('a','\u{e9}') CHARACTER SET latin2",
+                        "ENUM('\u{e9}','a') CHARACTER SET latin2",
+                        "'\u{e9}'",
+                        "\u{e9}",
+                    ),
+                    (
+                        "SET('a','\u{e9}') CHARACTER SET latin2",
+                        "VARCHAR(16)",
+                        "'a,\u{e9}'",
+                        "a,\u{e9}",
+                    ),
+                    (
+                        "VARCHAR(8) CHARACTER SET latin1",
+                        "VARBINARY(8)",
+                        "'\u{e9}'",
+                        "e9",
+                    ),
+                    (
+                        "VARCHAR(8) CHARACTER SET latin1",
+                        "VARCHAR(8) CHARACTER SET utf8mb4",
+                        "'\u{e9}'",
+                        "\u{e9}",
+                    ),
+                    (
+                        "VARBINARY(8)",
+                        "VARCHAR(8) CHARACTER SET latin1",
+                        "x'C3A9'",
+                        "\u{c3}\u{a9}",
+                    ),
+                    (
+                        "TIMESTAMP",
+                        "DATETIME",
+                        "'2024-01-02 03:04:05'",
+                        "2024-01-02T03:04:05",
+                    ),
+                    ("DATE", "VARCHAR(16)", "'2024-01-02'", "2024-01-02"),
+                    ("TIME(3)", "VARCHAR(16)", "'03:04:05.6'", "03:04:05.600"),
+                    (
+                        "DATETIME",
+                        "VARCHAR(32)",
+                        "'2024-01-02 03:04:05'",
+                        "2024-01-02 03:04:05",
+                    ),
+                    (
+                        "TIMESTAMP(3) NULL",
+                        "VARCHAR(32)",
+                        "'2024-01-02 03:04:05.6'",
+                        "2024-01-02 03:04:05.600",
+                    ),
+                    ("FLOAT", "VARCHAR(16)", "0.1", "0.1"),
+                    ("DOUBLE", "VARCHAR(32)", "1e20", "1e20"),
+                    ("VARCHAR(8)", "CHAR(8)", "'ab  '", "ab"),
+                    (
+                        "VARCHAR(32)",
+                        "JSON",
+                        "'{\"b\":1,\"a\":2}'",
+                        "{\"a\": 2, \"b\": 1}",
+                    ),
+                ],
+            );
+            refused_until_altered_back(
+                CdcScenario::mysql("back_type_my", "id BIGINT PRIMARY KEY, v VARCHAR(16)"),
+                &exec,
+                ALTER,
+            );
+        }
+        LiveSource::Sql(SqlEngine::Mssql) => {
+            const ALTER: &str = "ALTER COLUMN {c} {t}";
+            written_before_the_retype(
+                |cols| CdcScenario::mssql("pre_type_ms", cols),
+                &|q| mssql_cdc_exec(q),
+                ALTER,
+                &[
+                    ("SMALLINT", "BIGINT", "-1", "-1"),
+                    ("INT", "VARCHAR(16)", "-1", "-1"),
+                    ("DECIMAL(10,2)", "VARCHAR(16)", "1.50", "1.50"),
+                    ("BIT", "VARCHAR(16)", "1", "1"),
+                    ("DATE", "VARCHAR(16)", "'2024-01-02'", "2024-01-02"),
+                    ("TIME(0)", "VARCHAR(16)", "'03:04:05'", "03:04:05"),
+                    (
+                        "DATETIMEOFFSET(0)",
+                        "VARCHAR(40)",
+                        "'2024-01-02 03:04:05 +03:00'",
+                        "2024-01-02 03:04:05 +03:00",
+                    ),
+                    (
+                        "UNIQUEIDENTIFIER",
+                        "VARCHAR(40)",
+                        "'0a1b2c3d-0000-4000-8000-000000000001'",
+                        "0A1B2C3D-0000-4000-8000-000000000001",
+                    ),
+                ],
+            );
+            refused_until_the_capture_job_follows(
+                CdcScenario::mssql("lag_type_ms", "id BIGINT PRIMARY KEY, v DATE"),
+                ALTER,
+            );
+        }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
             let mut scn = CdcScenario::oracle_with("pre_type_or", |r, _| r);

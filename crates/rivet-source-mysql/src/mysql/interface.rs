@@ -10,7 +10,7 @@ use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, MYSQL_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, spill_dir_for, with_setup_hint,
+    ensure_checkpoint_anchor, resumes_from, spill_dir_unless_off, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, SlotMove,
@@ -85,6 +85,23 @@ impl EngineInterface for MysqlEngine {
         })
     }
 
+    fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
+        at.checkpoint.map_or(Ok(()), |ckpt| {
+            match resumes_from(SourceType::Mysql, ckpt, at.prior)? {
+                Some(pos) => super::cdc::MysqlChangeStream::refuse_a_lost_position(
+                    at.url, at.tls, &pos, ckpt,
+                ),
+                None => Ok(()),
+            }
+        })
+    }
+
+    fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
+        at.checkpoint.map_or(Ok(()), |ckpt| {
+            super::cdc::MysqlChangeStream::refuse_a_removed_capture(at.url, at.tls, ckpt, at.tables)
+        })
+    }
+
     fn cdc_cell_rules(&self) -> &'static CellRules {
         &super::cdc::CELL_RULES
     }
@@ -112,7 +129,7 @@ impl EngineInterface for MysqlEngine {
                 cfg.tls.as_ref(),
                 opts.configured_tables.clone(),
                 opts.resolved_grants.clone(),
-                spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir),
+                spill_dir_unless_off(cfg.checkpoint.as_deref(), &cfg.config_dir),
             )
             .map_err(|e| with_setup_hint(e, MYSQL_CDC_HINT))?,
         ))

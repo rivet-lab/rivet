@@ -95,7 +95,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/job.rs::run_export_job_inner#1",
-        192,
+        176,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset#1",
@@ -138,7 +138,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         "crates/rivet-source-mysql/src/mysql/arrow_convert.rs::build_array#1",
         290,
     ),
-    ("crates/rivet-source-mysql/src/mysql/cdc.rs::fill#1", 213),
+    ("crates/rivet-source-mysql/src/mysql/cdc.rs::fill#1", 203),
     (
         "crates/rivet-source-oracle/src/source/oracle/arrow_convert.rs::build_column#1",
         155,

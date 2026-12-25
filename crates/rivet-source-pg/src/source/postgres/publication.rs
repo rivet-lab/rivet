@@ -347,8 +347,8 @@ pub(crate) fn publish_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Re
     Ok(false)
 }
 
-/// Check that the publication of an existing slot carries `tables`, adding a table new to a publication of rivet's own.
-pub(crate) fn publish_for_a_slot_in_use(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
+/// The tables rivet still has to add to its own publication of an existing slot, with the mark to write; refused when the publication cannot carry the captured tables.
+fn to_publish(client: &mut Client, at: SlotRef<'_>) -> Result<Option<(Vec<PubTable>, Mark)>> {
     let name = at.publication;
     let desired = resolve_tables(client, at.tables)?;
     let observed = observe(client, name)?.ok_or_else(|| absent(name, &desired))?;
@@ -357,19 +357,38 @@ pub(crate) fn publish_for_a_slot_in_use(client: &mut Client, at: SlotRef<'_>) ->
         && short.narrows.is_empty()
         && !short.lacks.is_empty()
     {
-        let added: Vec<String> = short.lacks.iter().map(PubTable::plain).collect();
-        if let Some(gone) = added.iter().find(|t| mark.tables.contains(t)) {
-            return Err(left_the_publication(at, gone));
+        let mut lacking = short.lacks.iter().map(PubTable::plain);
+        if let Some(gone) = lacking.find(|t| mark.tables.contains(t)) {
+            return Err(left_the_publication(at, &gone));
         }
         refuse_keyless(client, &short.lacks)?;
         let mark = mark.with(&short.lacks);
-        publish(client, name, &add_statement(name, &short.lacks), &mark)?;
+        return Ok(Some((short.lacks, mark)));
+    }
+    refuse_shortfall(name, &short)?;
+    Ok(None)
+}
+
+/// Refuse a publication the stream of an existing slot cannot go on with; a table that is gone is left to the prerequisites.
+pub(crate) fn refuse_a_short_publication(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
+    for table in at.tables {
+        if PgChangeStream::elect_relation(client, table, false)?.is_none() {
+            return Ok(());
+        }
+    }
+    to_publish(client, at).map(drop)
+}
+
+/// Check that the publication of an existing slot carries `tables`, adding a table new to a publication of rivet's own.
+pub(crate) fn publish_for_a_slot_in_use(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
+    let name = at.publication;
+    if let Some((lacks, mark)) = to_publish(client, at)? {
+        publish(client, name, &add_statement(name, &lacks), &mark)?;
+        let added: Vec<String> = lacks.iter().map(PubTable::plain).collect();
         log::warn!(target: "rivet::source::postgres::cdc",
             "pg cdc: added {} to publication '{name}'; changes written to it before now are not in this stream",
             added.join(", ")
         );
-    } else {
-        refuse_shortfall(name, &short)?;
     }
     wait_for_older_writers(client, name, WRITER_WAIT)
 }

@@ -1,5 +1,9 @@
 name: Free disk space and add swap
-description: Removes the runner's preinstalled toolchains only when the root disk has under 50 GiB free, prints the root disk, and adds 8 GiB of swap for the stand's idle servers.
+description: Removes the runner's preinstalled toolchains only when the root disk has under 50 GiB free, prints the root disk, and adds 8 GiB of swap for the stand's idle servers, or turns all swap off for a job that starts no stand.
+inputs:
+  swap:
+    description: "false turns every swap area off: GitHub's AWS runners are lost when they start to swap (9 of 17 on 2026-12-25), and a job without a stand never needs it."
+    default: "true"
 runs:
   using: composite
   steps:
@@ -24,7 +28,14 @@ runs:
       if: ${{ fromJSON(steps.disk.outputs.avail_gib) < 50 }}
       shell: bash
       run: df -h /
+    - name: No swap
+      if: ${{ inputs.swap == 'false' }}
+      shell: bash
+      run: |
+        sudo swapoff -a
+        free -m
     - name: Swap for the stand
+      if: ${{ inputs.swap != 'false' }}
       shell: bash
       run: |
         sudo fallocate -l 8G /swapfile-stand

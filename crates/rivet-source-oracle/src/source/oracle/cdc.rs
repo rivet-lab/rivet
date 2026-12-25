@@ -26,6 +26,7 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
         unit: "commit SCN",
         label: "oracle-scn",
         repeats: "",
+        head: (usize::MAX, usize::MAX),
     };
 
 /// What an Oracle change stream does to a captured cell: a date or timestamp in a text column printed as the batch prints it.
@@ -35,6 +36,7 @@ pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
         reprints: is_stamp_type,
         text: batch_text,
         text_is_utf8: false,
+        retyped: |_, _, _| None,
     };
 
 /// Whether the native type is a date or a timestamp.
@@ -1605,6 +1607,31 @@ fn read_as_text(columns: &mut [(String, ColKind)], text: &std::collections::BTre
     }
 }
 
+/// Where the checkpoint `pos` of `path` resumes, refused when it is of another database.
+fn resumed_from(pos: &Position, path: &Path, identity: &OraIdentity) -> Result<Scns> {
+    identity_verdict(OraIdentity::from_position(pos).as_ref(), identity).enforce()?;
+    Scns::from_position(pos, &path.display().to_string())
+}
+
+/// Refuse a checkpoint of another database, or one whose redo the server no longer keeps, as the open of the stream does; writes nothing.
+pub(crate) fn refuse_a_lost_position(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    pos: &Position,
+    path: &Path,
+) -> Result<()> {
+    let conn = connect(url, tls)?;
+    let (_, con_name, con_dbid) = container(&conn)?;
+    let identity = root_identity(&conn, con_name, con_dbid)?;
+    let from = resumed_from(pos, path, &identity)?;
+    let now = scn(&conn, "SELECT TO_CHAR(current_scn) FROM v$database")?;
+    if from.commit_scn >= now {
+        return Ok(());
+    }
+    let (archived, online) = list_logs(&conn, &identity.resetlogs)?;
+    plan_logs(&archived, &online, from.low_water, now).map(drop)
+}
+
 impl OracleChangeStream {
     /// This stream with the columns of `declared` read as the text a batch export delivers.
     pub(crate) fn reading_declared_text(
@@ -1655,11 +1682,7 @@ impl OracleChangeStream {
         let identity = root_identity(&conn, con_name, con_dbid)?;
         let frontier = pin_frontier(&conn, low_water)?;
         let from = match Position::load(checkpoint)? {
-            Some(pos) => {
-                let path = checkpoint.display().to_string();
-                identity_verdict(OraIdentity::from_position(&pos).as_ref(), &identity).enforce()?;
-                Scns::from_position(&pos, &path)?
-            }
+            Some(pos) => resumed_from(&pos, checkpoint, &identity)?,
             None => {
                 with_identity(&frontier.position(), &identity).save(checkpoint)?;
                 frontier
