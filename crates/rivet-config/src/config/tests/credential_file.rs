@@ -83,3 +83,43 @@ fn an_absolute_credentials_file_is_kept_as_written() {
         key.to_str()
     );
 }
+
+/// Each accepted kind of Google key is recognised by its fields and handed on with its `type`, and a login file is refused.
+#[test]
+fn a_google_key_is_recognised_by_its_fields_and_carries_its_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("k.json");
+    let kind_of = |json: &str| {
+        std::fs::write(&path, json).unwrap();
+        let key =
+            crate::config::credential_file::google_key("credentials_file", path.to_str().unwrap());
+        key.map(|bytes| {
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["type"].clone()
+        })
+        .ok()
+    };
+    let user = r#""client_id":"i","client_secret":"s","refresh_token":"r""#;
+    let impersonated = format!(
+        r#"{{"service_account_impersonation_url":"u","source_credentials":{{{user}}},"delegates":[]}}"#
+    );
+    let external = |source: &str| {
+        format!(
+            r#"{{"audience":"a","subject_token_type":"t","token_url":"u","credential_source":{source}}}"#
+        )
+    };
+    let service = r#"{"client_email":"a@b.c","private_key":"k"}"#;
+    assert_eq!(kind_of(service).unwrap(), "service_account");
+    assert_eq!(
+        kind_of(&impersonated).unwrap(),
+        "impersonated_service_account"
+    );
+    for source in [r#"{"file":"/f"}"#, r#"{"url":"http://u"}"#] {
+        assert_eq!(kind_of(&external(source)).unwrap(), "external_account");
+    }
+    assert_eq!(kind_of(&external(r#"{"environment_id":"aws1"}"#)), None);
+    assert_eq!(kind_of(r#"{"client_email":"a@b.c"}"#), None);
+    assert_eq!(
+        kind_of(&format!(r#"{{"type":"authorized_user",{user}}}"#)),
+        None
+    );
+}
