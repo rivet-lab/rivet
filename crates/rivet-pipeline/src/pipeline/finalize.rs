@@ -6,7 +6,7 @@ use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 
 use super::manifest_writer::{Commit, Delivery, Marker, write_manifest_as};
-use super::summary::RunSummary;
+use super::summary::{FailedAfterDelivery, RunSummary};
 
 /// ADR-0028: THE export tail — the one place the per-export post-write features are applied, called by the dispatcher (`job.rs`) on runner success, before `finalize_manifest`.
 pub(super) fn finalize_export(
@@ -524,7 +524,7 @@ pub(super) fn finalize_validate_manifest(
     };
     v.disregard_unread_run_copies();
     v.enforce_content_policy(plan.verify.requires_content());
-    if summary.failed_by_reconcile {
+    if summary.failed_after_delivery == Some(FailedAfterDelivery::Reconcile) {
         v.disregard_the_run_status();
     }
     if should_downgrade_validated(&v, summary.validated) {
@@ -2079,7 +2079,7 @@ pub(crate) mod tests {
             let plan = fin_plan(dir.path());
             let state = crate::state::StateStore::open_in_memory().unwrap();
             let mut summary = fin_summary(&plan, "failed");
-            summary.failed_by_reconcile = by_reconcile;
+            summary.failed_after_delivery = by_reconcile.then_some(FailedAfterDelivery::Reconcile);
             summary.validated = Some(true);
             if let Some(bytes) = part {
                 std::fs::write(dir.path().join("part-000001.parquet"), bytes).unwrap();
