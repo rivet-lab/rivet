@@ -2077,6 +2077,23 @@ seeds:
       oracle:
         cells: [a_forced_resume_over_a_complete_prefix_lands_beside_it_oracle]
 
+  - name: a-cursor-run-is-told-to-clear-its-prefix
+    class: a run that continues from its stored cursor warns that its prefix holds a completed run and says to clear it, which deletes the rows no later run reads
+    history: "2026-12-25, checking issue 1350 - `mode: incremental` on PostgreSQL and `mongo.resume: true` on main 0717d8d97: the advice followed before the load left 1 row of 102 at the destination, exit 0"
+    scope: source
+    switch: a-cursor-run-is-told-to-clear-its-prefix
+    engines:
+      postgres:
+        cells: [a_run_past_its_cursor_is_not_told_to_clear_its_prefix_postgres]
+      mysql:
+        cells: [a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mysql]
+      mssql:
+        cells: [a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mssql]
+      mongo:
+        cells: [a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mongo]
+      oracle:
+        cells: [a_run_past_its_cursor_is_not_told_to_clear_its_prefix_oracle]
+
   - name: unwritable-state-run-exports
     class: a run whose state store does not take its first write (the run-status row) exports anyway
     history: "2026-10-07 CLI sweep, RESULTS 3 - an incremental run over a read-only `.rivet_state.db`: exit 0 with no metrics row, and every later run delivers the same delta again (16, then 19 rows for 13 source ids), on main and on v0.31.0"

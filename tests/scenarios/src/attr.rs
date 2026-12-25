@@ -5705,6 +5705,18 @@ define_scenarios! {
             stem: "run_validate_failure_holds_the_parallel_keyset_cursor",
         }),
     };
+    ContractCursorRunKeepsItsPrefix => {
+        matrix: OperatorContract,
+        id: "cursor_run_keeps_its_prefix",
+        what: "issue 1350: a run that reads past its stored cursor (incremental, keyset_incremental, MongoDB resume) is not told to clear the prefix that holds the rows of its earlier runs",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_past_its_cursor_is_not_told_to_clear_its_prefix",
+            stem: "a_run_past_its_cursor_is_not_told_to_clear_its_prefix",
+        }),
+    };
     ContractReadOnlyState => {
         matrix: OperatorContract,
         id: "read_only_state",
