@@ -6554,6 +6554,8 @@ mod quiet_end_tests {
         assert!(stream.next_change().is_none());
         assert_eq!(stream.file, "binlog.000007", "it ends before the next read");
         assert!(stream.opened_at.is_some() && stream.drained_frontier().is_none());
+        stream.note_caught_up(9_999);
+        assert!(stream.opened_at.is_some(), "still in an older file");
         stream.bound = None;
         stream.in_transaction = true;
         assert!(stream.next_change().is_none(), "the dump ended");
