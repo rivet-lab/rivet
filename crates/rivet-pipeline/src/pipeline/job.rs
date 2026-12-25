@@ -123,7 +123,7 @@ fn capture_open_forensics(
     summary.server_context_json = src.server_context();
     match crate::plan::type_probe::probe_mappings(
         src,
-        false,
+        crate::plan::type_probe::ReadAs::by(&plan.strategy),
         &plan.base_query,
         &plan.column_overrides,
     ) {

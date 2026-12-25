@@ -1,6 +1,6 @@
 //! The type probe of one export: its resolver units and their mappings, read on an open source connection.
 
-use crate::config::{Config, ExportConfig, SourceType};
+use crate::config::{Config, ExportConfig, ExportMode, SourceType};
 use crate::error::Result;
 use crate::source;
 use crate::source::catalog::primary_key_of;
@@ -54,7 +54,7 @@ pub fn refuse_override_wire_mismatch_on(
 
 /// Whether the export's types are the CDC change-event builder's, not the batch reader's.
 pub fn is_stream(export: &ExportConfig) -> bool {
-    export.mode == crate::config::ExportMode::Cdc
+    ReadAs::of(export) == ReadAs::Stream
 }
 
 /// The `columns:` overrides that apply to ONE resolver unit.
@@ -97,42 +97,85 @@ pub fn finer_than_microsecond_of(
     })
 }
 
-/// One unit's resolved mappings, with overrides that narrow the source type downgraded to lossy.
-pub fn probe_mappings(
+/// How the run reads the query a type probe asks about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadAs {
+    /// The change stream of a table.
+    Stream,
+    /// The query is the statement the run sends.
+    Statement,
+    /// The run wraps the query: a chunk, a cursor, a time window, a partition.
+    Derived,
+}
+
+impl ReadAs {
+    /// How the run of `export` reads its query.
+    pub fn of(export: &ExportConfig) -> Self {
+        match export.mode {
+            ExportMode::Cdc => Self::Stream,
+            ExportMode::Full if export.partition_by.is_none() => Self::Statement,
+            ExportMode::Full
+            | ExportMode::Incremental
+            | ExportMode::Chunked
+            | ExportMode::TimeWindow => Self::Derived,
+        }
+    }
+
+    /// How a batch run by `strategy` reads its base query.
+    pub fn by(strategy: &super::ExtractionStrategy) -> Self {
+        match strategy {
+            super::ExtractionStrategy::Snapshot => Self::Statement,
+            super::ExtractionStrategy::Incremental(_)
+            | super::ExtractionStrategy::Chunked(_)
+            | super::ExtractionStrategy::Keyset(_)
+            | super::ExtractionStrategy::TimeWindow { .. } => Self::Derived,
+        }
+    }
+}
+
+/// The columns of `query` as a run that reads it so sees them.
+fn described(
     src: &mut dyn source::Source,
-    stream: bool,
+    read: ReadAs,
     query: &str,
     column_overrides: &ColumnOverrides,
 ) -> Result<Vec<crate::types::TypeMapping>> {
-    let mut mappings = if stream {
-        let detected = src
-            .catalog()
-            .type_mappings(query, &ColumnOverrides::new())?;
+    match read {
+        ReadAs::Statement => src.catalog().statement_mappings(query, column_overrides),
+        ReadAs::Stream | ReadAs::Derived => src.catalog().type_mappings(query, column_overrides),
+    }
+}
+
+/// One unit's resolved mappings, with overrides that narrow the source type downgraded to lossy.
+pub fn probe_mappings(
+    src: &mut dyn source::Source,
+    read: ReadAs,
+    query: &str,
+    column_overrides: &ColumnOverrides,
+) -> Result<Vec<crate::types::TypeMapping>> {
+    let mut mappings = if read == ReadAs::Stream {
+        let detected = described(src, read, query, &ColumnOverrides::new())?;
         source::cdc::refuse_by_override_table(src, query, &detected, column_overrides)?;
         detected
             .into_iter()
             .map(|m| source::cdc::retype_for_stream(m, column_overrides))
             .collect::<Result<Vec<_>>>()?
     } else {
-        src.catalog().type_mappings(query, column_overrides)?
+        described(src, read, query, column_overrides)?
     };
 
     let src = std::cell::RefCell::new(src);
     downgrade_narrowing_overrides(
         &mut mappings,
         column_overrides,
-        || {
-            src.borrow_mut()
-                .catalog()
-                .type_mappings(query, &ColumnOverrides::new())
-        },
+        || described(*src.borrow_mut(), read, query, &ColumnOverrides::new()),
         || {
             src.borrow_mut()
                 .catalog()
                 .finer_than_microsecond_in_query(query)
         },
     )?;
-    if !stream && seeded!("check-run-refusal-split", false, true) {
+    if read != ReadAs::Stream && seeded!("check-run-refusal-split", false, true) {
         mappings = mappings.into_iter().map(refuse_unmapped).collect();
     }
     Ok(mappings)
@@ -336,23 +379,21 @@ pub fn capture_load_units(
         OnUnresolvedCapture::Fail,
     )?;
     let mut src = connect_source(reach, config)?;
-    let stream = is_stream(export);
     units
         .into_iter()
-        .map(|unit| captured_unit(src.as_mut(), stream, export, column_overrides, unit))
+        .map(|unit| captured_unit(src.as_mut(), export, column_overrides, unit))
         .collect()
 }
 
 /// One unit as the load later plans from it: its mappings, key and sub-microsecond columns, each read once.
 fn captured_unit(
     src: &mut dyn source::Source,
-    stream: bool,
     export: &ExportConfig,
     column_overrides: &ColumnOverrides,
     unit: ReportUnit,
 ) -> Result<CapturedUnit> {
     let overrides = unit_overrides(export, unit.table.as_deref(), column_overrides);
-    let mappings = probe_mappings(src, stream, &unit.query, &overrides)?;
+    let mappings = probe_mappings(src, ReadAs::of(export), &unit.query, &overrides)?;
     let primary_key = match unit.relation.as_deref() {
         Some(relation) => primary_key_of(
             src.catalog(),
@@ -392,18 +433,34 @@ mod tests {
                 query: "q".into(),
                 relation: relation.map(str::to_string),
             };
-            super::captured_unit(
-                &mut src,
-                false,
-                &config.exports[0],
-                &ColumnOverrides::new(),
-                unit,
-            )
-            .unwrap()
-            .primary_key
+            super::captured_unit(&mut src, &config.exports[0], &ColumnOverrides::new(), unit)
+                .unwrap()
+                .primary_key
         };
         assert_eq!(capture(Some("T")), Some(vec!["T_id".to_string()]));
         assert_eq!(capture(None), None);
+    }
+
+    /// A full export sends its query as the statement unless it is partitioned; every other batch read wraps it.
+    #[test]
+    fn only_an_unpartitioned_full_export_is_read_as_its_own_statement() {
+        use super::{ExportMode, ReadAs};
+        let read = |mode: ExportMode, partition: Option<&str>| {
+            let mut export = crate::config::sample_export("e");
+            export.mode = mode;
+            export.partition_by = partition.map(str::to_string);
+            ReadAs::of(&export)
+        };
+        assert_eq!(read(ExportMode::Full, None), ReadAs::Statement);
+        assert_eq!(read(ExportMode::Full, Some("day")), ReadAs::Derived);
+        assert_eq!(read(ExportMode::Cdc, None), ReadAs::Stream);
+        for mode in [
+            ExportMode::Incremental,
+            ExportMode::Chunked,
+            ExportMode::TimeWindow,
+        ] {
+            assert_eq!(read(mode, None), ReadAs::Derived, "{mode:?}");
+        }
     }
 
     /// The two callers must DIVERGE, and only where divergence is warranted.
