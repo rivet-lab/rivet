@@ -43,6 +43,16 @@ const LEADING_BTREE_KEY_SQL: &str = "SELECT a.attname
        AND i.indisvalid AND i.indisready
        AND i.indpred IS NULL";
 
+/// Whether the bare name of `schema.table` finds another relation for this login, or none.
+fn hidden(client: &mut Client, schema: &str, table: &str) -> Result<bool> {
+    let row = client.query_one(
+        "SELECT to_regclass(quote_ident($1)) \
+             IS DISTINCT FROM to_regclass(quote_ident($2) || '.' || quote_ident($1))",
+        &[&table, &schema],
+    )?;
+    Ok(row.get(0))
+}
+
 fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::Introspected> {
     let row_estimate: i64 = client
         .query_opt(
@@ -133,6 +143,7 @@ fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::In
 
     let info = TableInfo {
         cdc_capture_instance: None,
+        hidden: hidden(client, schema, table)?,
         cdc_unmineable: None,
         density: None,
         schema: schema.to_string(),
