@@ -4781,6 +4781,16 @@ define_scenarios! {
             test: "inc_dedup_view_orders_by_cursor_and_never_tombstones_on_every_dialect",
         }),
     };
+    LoadIncrementalViewServesARepairedRow => {
+        matrix: LoadMode,
+        id: "incremental_view_serves_a_repaired_row",
+        what: "incremental: on every warehouse a log row with `__pos` and `__seq` set ranks at the cursor in `__pos`, so it wins over the versions up to there and loses to a later load; the ClickHouse live cell is `a_repaired_row_of_an_incremental_log_wins_until_the_next_load`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/cdc.rs",
+            test: "a_repaired_row_ranks_at_the_cursor_it_was_written_over_on_every_dialect",
+        }),
+    };
     LoadIncrementalViewQuotesIdentifiers => {
         matrix: LoadMode,
         id: "incremental_view_quotes_identifiers",
@@ -5537,6 +5547,30 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "validate_does_not_pass_over_a_run_copy_the_store_withholds",
             stem: "validate_does_not_pass_over_a_run_copy_the_store_withholds",
+        }),
+    };
+    ContractValidateChangedPart => {
+        matrix: OperatorContract,
+        id: "validate_changed_part",
+        what: "`rivet validate` of a Parquet or CSV part with one bit changed, wherever in the file, exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH and never crashes, and passes once the file is put back",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_does_not_pass_a_part_whose_bytes_changed",
+            stem: "validate_does_not_pass_a_part_whose_bytes_changed",
+        }),
+    };
+    ContractValidateChangedCdcPart => {
+        matrix: OperatorContract,
+        id: "validate_changed_cdc_part",
+        what: "`rivet validate` of a CDC export with one bit changed in the baseline's part or in a change part of an earlier run exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH, and passes once the file is put back",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_does_not_pass_a_cdc_part_whose_bytes_changed",
+            stem: "validate_does_not_pass_a_cdc_part_whose_bytes_changed",
         }),
     };
     ContractMissingSuccessMarker => {

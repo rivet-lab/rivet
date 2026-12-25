@@ -610,6 +610,7 @@ mod init_answers_tests {
     fn table(schema: &str, name: &str) -> TableInfo {
         TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: schema.into(),

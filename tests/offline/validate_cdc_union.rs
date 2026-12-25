@@ -156,8 +156,9 @@ fn full_depth_fails_a_non_parquet_part_even_without_recorded_checksums() {
 "destination":{{"kind":"local","uri":"file:///x"}},"format":"parquet","compression":"zstd",
 "schema_fingerprint":"xxh3:0123456789abcdef","row_count":500,"part_count":1,
 "parts":[{{"part_id":1,"path":"part-000001.parquet","rows":500,"size_bytes":{},
-"content_fingerprint":"xxh3:1111111111111111","content_md5":"","status":"committed"}}]}}"#,
-        body.len()
+"content_fingerprint":"xxh3:{:016x}","content_md5":"","status":"committed"}}]}}"#,
+        body.len(),
+        xxhash_rust::xxh3::xxh3_64(body)
     );
     std::fs::write(out.join("manifest.json"), m).unwrap();
     let cfg = dir.path().join("rivet.yaml");

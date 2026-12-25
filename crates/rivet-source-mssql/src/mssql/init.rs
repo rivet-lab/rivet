@@ -116,6 +116,7 @@ fn introspect(conn: &mut MssqlSource, schema: &str, table: &str) -> Result<init:
 
     let info = TableInfo {
         cdc_capture_instance,
+        hidden: false,
         cdc_unmineable: None,
         density: None,
         schema: schema.to_string(),
@@ -259,6 +260,7 @@ mod tests {
             columns: Vec::new(),
             density: None,
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
         }
     }

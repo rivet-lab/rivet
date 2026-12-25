@@ -56,6 +56,7 @@ fn introspect(session: &MongoSession, collection: &str) -> Result<TableInfo> {
         .unwrap_or(0);
     Ok(TableInfo {
         cdc_capture_instance: None,
+        hidden: false,
         cdc_unmineable: None,
         density: None,
         schema: session.db().to_string(),

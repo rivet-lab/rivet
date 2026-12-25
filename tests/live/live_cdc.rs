@@ -2513,59 +2513,95 @@ fn pg_cdc_bare_numeric_is_delivered_as_labelled_server_text() {
     assert_eq!(got, want, "each value is the server's own n::text");
 }
 
-/// A PostgreSQL numeric declared `text` on a CDC export reads the same string in the snapshot leg and the stream leg.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn pg_cdc_a_numeric_declared_text_is_one_string_in_the_snapshot_and_the_stream() {
+/// Every `n` the parts under `dir` hold, by id, as `want` prints it.
+fn delivered_n(
+    dir: &std::path::Path,
+    want: &arrow::datatypes::DataType,
+) -> std::collections::BTreeMap<i64, Option<String>> {
+    use arrow::array::{Array, Int64Array};
+    let mut rows = std::collections::BTreeMap::new();
+    for b in read_all_parts(dir) {
+        let ids = b.column_by_name("id").unwrap();
+        let ids = ids.as_any().downcast_ref::<Int64Array>().unwrap();
+        let n = b.column_by_name("n").unwrap();
+        assert_eq!(n.data_type(), want);
+        for r in 0..b.num_rows() {
+            let value =
+                (!n.is_null(r)).then(|| arrow::util::display::array_value_to_string(n, r).unwrap());
+            assert!(rows.insert(ids.value(r), value).is_none(), "one row per id");
+        }
+    }
+    rows
+}
+
+/// A `ddl` column declared `declared` is the server's `n::printed` in the snapshot leg and in the stream leg, and `unheld` stops the stream by code.
+fn a_declared_numeric_is_one_value_on_both_legs(
+    (ddl, declared, printed): (&str, &str, &str),
+    want: &arrow::datatypes::DataType,
+    unheld: Option<&str>,
+) {
     let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("cdc_num_text");
-    let slot = unique_name("rivet_num_text_slot");
+    let tbl = unique_name("cdc_num_decl");
+    let slot = unique_name("rivet_num_decl_slot");
     let _slot = Slot::new(slot.clone());
     let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
-        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, n NUMERIC(18,2)); \
-         INSERT INTO {tbl} VALUES (1, 1.50), (2, 0), (3, 10)"
+        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, n {ddl})"
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
+    let mut insert = |rows: &str| {
+        c.batch_execute(&format!("INSERT INTO {tbl} VALUES {rows}"))
+            .unwrap();
+    };
     let out = d.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     let rig = Rig::pg_cdc(&tbl, &slot)
         .cdc_line("initial: snapshot")
-        .export_line("columns: { n: text }")
+        .export_line(&format!("columns: {{ n: \"{declared}\" }}"))
         .dest_path(out.clone());
 
-    let snapshot = run_cells(
-        &rig.run(),
-        Side::Stream,
-        &out.join("snapshot"),
-        "id",
-        &["n"],
-    )
-    .unwrap_or_else(|e| panic!("the snapshot leg was refused: {e}"));
-    c.batch_execute(&format!(
-        "INSERT INTO {tbl} VALUES (4, 2.50), (5, 0), (6, 10)"
-    ))
-    .unwrap();
-    let stream = run_cells(&rig.run(), Side::Stream, &out, "id", &["n"])
-        .unwrap_or_else(|e| panic!("the stream leg was refused: {e}"));
+    insert("(1, 1.50), (2, 0), (3, 10), (4, NULL)");
+    rig.run_ok_capture();
+    let mut got = delivered_n(&out.join("snapshot"), want);
+    assert_eq!(got.len(), 4, "the snapshot leg of {ddl} as {declared}");
+    insert("(5, 2.50), (6, 99999999.99), (7, -10), (8, NULL)");
+    rig.run_ok_capture();
+    got.extend(delivered_n(&out, want));
+    let server: std::collections::BTreeMap<i64, Option<String>> =
+        postgres::Client::connect(&postgres_cdc.url(), NoTls)
+            .expect("the oracle session")
+            .query(&format!("SELECT id, n::{printed}::text FROM {tbl}"), &[])
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+    assert_eq!(got, server, "{ddl} declared {declared}");
+    if let Some(value) = unheld {
+        insert(&format!("(9, {value})"));
+        assert_refused(
+            &rig.run(),
+            Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
+        );
+    }
+}
 
-    let server: std::collections::BTreeMap<i64, String> = c
-        .query(&format!("SELECT id, n::text FROM {tbl} ORDER BY id"), &[])
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect();
-    let delivered: std::collections::BTreeMap<i64, String> = (1..=3)
-        .map(|id| (id, snapshot.get(&format!(":{id}")).cloned()))
-        .chain((4..=6).map(|id| (id, stream.get(&format!("insert:{id}")).cloned())))
-        .map(|(id, n)| (id, n.unwrap_or_else(|| format!("row {id} missing"))))
-        .collect();
-    assert_eq!(
-        delivered, server,
-        "a numeric declared text is the server's n::text in the snapshot leg and in the stream leg"
+/// A PostgreSQL numeric declared `text`, and one without precision declared `decimal`, read the same in the snapshot leg and the stream leg.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pg_cdc_a_declared_numeric_is_one_value_in_the_snapshot_and_the_stream() {
+    use arrow::datatypes::DataType;
+    a_declared_numeric_is_one_value_on_both_legs(
+        ("NUMERIC(18,2)", "text", "text"),
+        &DataType::Utf8,
+        None,
+    );
+    a_declared_numeric_is_one_value_on_both_legs(
+        ("NUMERIC", "decimal(10,2)", "numeric(10,2)"),
+        &DataType::Decimal128(10, 2),
+        Some("1.005"),
     );
 }
 
