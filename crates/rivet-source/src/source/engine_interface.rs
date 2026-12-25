@@ -96,7 +96,7 @@ pub trait EngineInterface: Sync {
     /// Refuse a stream that cannot go on from the position its last run left, by the code `run` raises; creates and writes nothing.
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()>;
 
-    /// Refuse a stream whose unread log tells that a captured table was removed, by the code the drain raises; `Ok` where the position or the catalog tells it. Writes nothing.
+    /// Refuse a stream whose unread log or publication tells that a captured table was removed, by the code the run raises; `Ok` where the position or the catalog tells it. Writes nothing.
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()>;
 
     /// What this engine's change stream does to a captured cell before it is built.
