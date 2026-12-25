@@ -2389,6 +2389,17 @@ impl Drop for ThrowawayReplicaSet {
     }
 }
 
+/// One run of `files` and one `rivet cdc` to stdout of `printed`, a second reader of the same stream with a checkpoint of its own, which prints `changes` changes.
+fn both_outputs_drain(files: &Rig, printed: &Rig, changes: usize) {
+    files.run_ok();
+    let lines = printed.cli_cdc_ndjson(true);
+    assert_eq!(
+        lines.len(),
+        changes,
+        "`rivet cdc` to stdout printed {lines:?}"
+    );
+}
+
 /// MongoDB: the oplog rolled past the resume token is refused as a log gap; rolled past an older token, with a run in between, it is not. Server-wide, hence on a replica set of the cell's own.
 fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     let rs = ThrowawayReplicaSet::start();
@@ -2399,10 +2410,12 @@ fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     s.insert(1);
     s.rig.run_ok();
     if after_a_changes_run {
+        let printed = Rig::mongo_cdc(s.rig.cdc_table()).source_url(s.rig.cdc_source_url());
+        both_outputs_drain(&s.rig, &printed, 0);
         s.insert(2);
-        s.rig.run_ok();
-        rs.roll_the_oplog(&|| s.rig.run_ok());
-        s.rig.run_ok();
+        both_outputs_drain(&s.rig, &printed, 1);
+        rs.roll_the_oplog(&|| both_outputs_drain(&s.rig, &printed, 0));
+        both_outputs_drain(&s.rig, &printed, 0);
     }
     s.update(1);
     s.insert(3);
@@ -2489,10 +2502,13 @@ fn mysql_binlogs_purged_past_the_checkpoint(after_a_changes_run: bool) {
             .unwrap();
     };
     if after_a_changes_run {
+        let printed = Rig::mysql_cdc(&table).source_url(REPLICA_RIVET);
+        let drain = |changes| both_outputs_drain(&rig, &printed, changes);
+        drain(0);
         write(&mut p, &mut r, 2);
-        rig.run_ok();
-        purge(&mut r, &|| rig.run_ok());
-        rig.run_ok();
+        drain(1);
+        purge(&mut r, &|| drain(0));
+        drain(0);
     }
     write(&mut p, &mut r, 3);
     purge(&mut r, &|| ());

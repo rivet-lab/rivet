@@ -2996,6 +2996,27 @@ seeds:
       oracle:
         na: "save_frontier already moves the checkpoint to the position pinned at the open on every drained run"
 
+  - name: stdout-drain-leaves-the-checkpoint-behind
+    class: "one of two outputs of the same stream misses a fix of the other: `rivet cdc` to stdout read the log to its end and left the checkpoint at the last change it printed, so a quiet source was refused as a log gap once the server dropped the older log"
+    history: "2026-12-25, found by the search for one decision written twice: #1777 moved the checkpoint in the file output only; MySQL, MongoDB and SQL Server on main"
+    scope: source
+    switch: stdout-drain-leaves-the-checkpoint-behind
+    engines:
+      postgres:
+        na: "the slot itself keeps the log, and a drain with no row releases it through release_empty_frontier"
+      mysql:
+        cells:
+          - retained_changes_removed_after_a_changes_run_are_refused_by_code_mysql
+      mongo:
+        cells: [retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo]
+      mssql:
+        cells: [mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap]
+      oracle:
+        na: "the stream itself saves the position pinned at the open on every drained run (save_frontier), whatever the output"
+      lib:
+        cells:
+          - "lib:the_ndjson_driver_checkpoints_the_drained_end"
+
   - name: mysql-cdc-quiet-checkpoint-in-a-renumbered-binlog
     class: a checkpoint at the end of a log with no commit records nothing that tells its binlog from a later file of the same name, so after a RESET MASTER the resume skips the start of the new file
     history: "2026-12-24, closed together with quiet-source-leaves-the-checkpoint-behind, which introduced such checkpoints; never released"
