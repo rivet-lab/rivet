@@ -66,13 +66,15 @@ impl EngineInterface for MssqlEngine {
         &self,
         url: &str,
         tls: Option<&TlsConfig>,
-        _tables: &[String],
+        tables: &[String],
         _drain: DrainMode,
         capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
         match capture_instance {
-            Some(ci) => super::cdc::refuse_partial_row_image(url, ci, tls, columns_from_grants),
+            Some(ci) => {
+                super::cdc::refuse_unmet_prerequisites(url, ci, tables, tls, columns_from_grants)
+            }
             None => Ok(()),
         }
     }

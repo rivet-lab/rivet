@@ -87,7 +87,12 @@ impl EngineInterface for MysqlEngine {
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
         at.checkpoint.map_or(Ok(()), |ckpt| {
-            resumes_from(SourceType::Mysql, ckpt, at.prior).map(drop)
+            match resumes_from(SourceType::Mysql, ckpt, at.prior)? {
+                Some(pos) => super::cdc::MysqlChangeStream::refuse_a_lost_position(
+                    at.url, at.tls, &pos, ckpt,
+                ),
+                None => Ok(()),
+            }
         })
     }
 

@@ -175,10 +175,11 @@ fn refuse_partial_with(
     )
 }
 
-/// Refuse a capture instance whose image the run's open refuses, asked on its own connection before any baseline is written.
-pub(crate) fn refuse_partial_row_image(
+/// Refuse a capture instance the run's open refuses: an absent one, one of another table or one with a partial image; asked on its own connection before any baseline is written.
+pub(crate) fn refuse_unmet_prerequisites(
     url: &str,
     capture_instance: &str,
+    tables: &[String],
     tls: Option<&TlsConfig>,
     columns_from_grants: bool,
 ) -> Result<()> {
@@ -194,6 +195,7 @@ pub(crate) fn refuse_partial_row_image(
             .build(),
     )?;
     let mut client = rt.block_on(connect(&cfg, tls))?;
+    captured_relation(&rt, &mut client, capture_instance, tables)?;
     refuse_partial_with(
         &mut |sql| first_column_on(&rt, &mut client, sql),
         capture_instance,
@@ -721,6 +723,69 @@ pub(crate) fn refuse_a_lost_position(
         .map_err(poll_failure)
 }
 
+/// The relation capture instance `ci` emits changes for, refused when the database has no such instance or it follows none of `tables`.
+fn captured_relation(
+    rt: &tokio::runtime::Runtime,
+    client: &mut Client<Compat<TcpStream>>,
+    ci: &str,
+    tables: &[String],
+) -> Result<(String, String)> {
+    let row = rt.block_on(async {
+        client
+            .query(
+                "SELECT OBJECT_SCHEMA_NAME(source_object_id), \
+                            OBJECT_NAME(source_object_id) \
+                     FROM cdc.change_tables WHERE capture_instance = @P1",
+                &[&ci],
+            )
+            .await?
+            .into_row()
+            .await
+    });
+    let meta: Option<(String, String)> = match row {
+        Ok(None) => {
+            return Err(capture_instance_absent(ci, tables));
+        }
+        Ok(Some(row)) => row
+            .get::<&str, _>(0)
+            .zip(row.get::<&str, _>(1))
+            .map(|(s, t)| (s.to_string(), t.to_string())),
+        Err(_) => None,
+    };
+    let (schema, table) = meta.unwrap_or_else(|| {
+        ci.split_once('_')
+            .map(|(s, t)| (s.to_string(), t.to_string()))
+            .unwrap_or_else(|| (String::new(), ci.to_string()))
+    });
+
+    if !tables.is_empty()
+        && !tables.iter().any(|c| {
+            crate::source::cdc::sink::table_matches(
+                crate::config::SourceType::Mssql,
+                c,
+                &schema,
+                &table,
+            )
+        })
+    {
+        crate::rivet_bail!(
+            crate::error::codes::CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH,
+            "sqlserver cdc: capture instance '{}' emits changes for `{}.{}` (from \
+                 cdc.change_tables), but no configured table matches it — the config asks for \
+                 {:?}. Routing is byte-exact while SQL Server's collation is not, so every \
+                 event would be dropped AND the checkpoint would advance past it, losing the \
+                 changes for good. Set `table:` to `{}.{}` exactly as the catalog spells it.",
+            ci,
+            schema,
+            table,
+            tables,
+            schema,
+            table
+        );
+    }
+    Ok((schema, table))
+}
+
 impl MssqlChangeStream {
     /// Connect and bind to a capture instance.
     pub(crate) fn open(
@@ -733,63 +798,8 @@ impl MssqlChangeStream {
         let (rt, mut client, identity) = connect_to_resume(cfg, tls)?;
         let from_lsn = cfg.from_lsn.clone();
 
-        let row = rt.block_on(async {
-            client
-                .query(
-                    "SELECT OBJECT_SCHEMA_NAME(source_object_id), \
-                            OBJECT_NAME(source_object_id) \
-                     FROM cdc.change_tables WHERE capture_instance = @P1",
-                    &[&cfg.capture_instance.as_str()],
-                )
-                .await?
-                .into_row()
-                .await
-        });
-        let meta: Option<(String, String)> = match row {
-            Ok(None) => {
-                return Err(capture_instance_absent(
-                    &cfg.capture_instance,
-                    configured_tables,
-                ));
-            }
-            Ok(Some(row)) => row
-                .get::<&str, _>(0)
-                .zip(row.get::<&str, _>(1))
-                .map(|(s, t)| (s.to_string(), t.to_string())),
-            Err(_) => None,
-        };
-        let (schema, table) = meta.unwrap_or_else(|| {
-            cfg.capture_instance
-                .split_once('_')
-                .map(|(s, t)| (s.to_string(), t.to_string()))
-                .unwrap_or_else(|| (String::new(), cfg.capture_instance.clone()))
-        });
-
-        if !configured_tables.is_empty()
-            && !configured_tables.iter().any(|c| {
-                crate::source::cdc::sink::table_matches(
-                    crate::config::SourceType::Mssql,
-                    c,
-                    &schema,
-                    &table,
-                )
-            })
-        {
-            crate::rivet_bail!(
-                crate::error::codes::CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH,
-                "sqlserver cdc: capture instance '{}' emits changes for `{}.{}` (from \
-                 cdc.change_tables), but no configured table matches it — the config asks for \
-                 {:?}. Routing is byte-exact while SQL Server's collation is not, so every \
-                 event would be dropped AND the checkpoint would advance past it, losing the \
-                 changes for good. Set `table:` to `{}.{}` exactly as the catalog spells it.",
-                cfg.capture_instance,
-                schema,
-                table,
-                configured_tables,
-                schema,
-                table
-            );
-        }
+        let ci = &cfg.capture_instance;
+        let (schema, table) = captured_relation(&rt, &mut client, ci, configured_tables)?;
 
         let bound = if mode.is_bounded() {
             let max: Option<String> = rt.block_on(async {
@@ -2195,8 +2205,13 @@ mod engine_interface_tests {
 
     #[test]
     fn the_partial_image_refusal_reaches_the_server_it_asks() {
-        let asked =
-            super::refuse_partial_row_image("sqlserver://u:p@127.0.0.1:1/db", "ci", None, false);
+        let asked = super::refuse_unmet_prerequisites(
+            "sqlserver://u:p@127.0.0.1:1/db",
+            "ci",
+            &[],
+            None,
+            false,
+        );
         assert_names_refused_port(asked, MSSQL_CDC_HINT);
     }
 

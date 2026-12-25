@@ -167,7 +167,7 @@ fn the_stream_verdict_reaches_every_cdc_export_and_no_batch_export() {
     assert_eq!(names, [("multi", false), ("single", true)]);
 }
 
-/// `check` and `doctor` ask a stream-only CDC export the prerequisites `run` asks; a source that asks none adds no verdict.
+/// `check` and `doctor` ask a stream-only CDC export the prerequisites `run` asks.
 #[test]
 fn a_stream_only_cdc_export_is_asked_the_runs_prerequisites() {
     let cdc_config = |source_type: &str| {
@@ -196,7 +196,7 @@ fn a_stream_only_cdc_export_is_asked_the_runs_prerequisites() {
         )
         .expect("the selection resolves")
     };
-    for source_type in ["postgres", "mysql", "mssql"] {
+    for source_type in ["postgres", "mysql", "mssql", "mongo"] {
         let config = cdc_config(source_type);
         let asked = plan(&config, true);
         assert_eq!(asked.len(), 1, "{source_type}: {}", asked.len());
@@ -215,7 +215,6 @@ fn a_stream_only_cdc_export_is_asked_the_runs_prerequisites() {
             "{source_type}: plan reads no CDC export"
         );
     }
-    assert!(plan(&cdc_config("mongo"), true).is_empty());
 }
 
 /// The verdict of planning an incremental export of `source_type` whose cursor `k` is detected as `detected` and declared `declared`.

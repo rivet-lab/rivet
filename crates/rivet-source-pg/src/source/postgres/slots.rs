@@ -38,12 +38,7 @@ impl CdcSlots for PgSlots {
     fn move_to_new_plugin(&self, at: &CdcAnchor<'_>) -> Result<SlotMove> {
         super::slot_move::move_slot(
             &mut super::connect_client(at.url, at.tls)?,
-            super::pgoutput_stream::SlotRef {
-                slot: at.slot,
-                publication: at.publication.unwrap_or(at.slot),
-                tables: at.tables,
-                export_args: at.export_args,
-            },
+            super::interface::slot_of(at),
         )
     }
 }

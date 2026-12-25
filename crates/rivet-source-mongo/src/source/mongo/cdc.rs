@@ -160,6 +160,14 @@ fn refuse_a_ddl_event(
     }
 }
 
+/// Whether the stream had read an event of `cluster_time` when it saved a token of the time `saved`.
+fn was_read(
+    cluster_time: Option<mongodb::bson::Timestamp>,
+    saved: Option<mongodb::bson::Timestamp>,
+) -> bool {
+    matches!((cluster_time, saved), (Some(ct), Some(at)) if ct <= at)
+}
+
 /// How long a check looks for a removed collection between the checkpoint and now.
 const REMOVAL_LOOK: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -179,16 +187,19 @@ pub(crate) fn refuse_a_removed_capture(
     let removals = doc! { "$match": { "operationType": {
         "$in": ["drop", "rename", "dropDatabase", "invalidate"]
     } } };
+    let saved = token_data(&from.0).as_deref().and_then(token_time);
+    let token = decode_resume_token(&from.0)?;
     let mut stream = session.block_on(async {
-        session
-            .client()
-            .database(&db)
+        let database = session.client().database(&db);
+        let watch = database
             .watch()
             .pipeline([removals])
-            .max_await_time(std::time::Duration::from_millis(500))
-            .resume_after(decode_resume_token(&from.0)?)
-            .await
-            .map_err(diagnose_stream_error)
+            .max_await_time(std::time::Duration::from_millis(500));
+        match saved {
+            Some(at) => watch.start_at_operation_time(at).await,
+            None => watch.resume_after(token).await,
+        }
+        .map_err(diagnose_stream_error)
     })?;
     let since = std::time::Instant::now();
     loop {
@@ -197,6 +208,7 @@ pub(crate) fn refuse_a_removed_capture(
             .map_err(diagnose_stream_error)?
         {
             Some(cse) if past_time_bound(true, cse.cluster_time, now) => return Ok(()),
+            Some(cse) if was_read(cse.cluster_time, saved) => {}
             Some(cse) if classify_op(&cse.operation_type) == OpClass::Invalidate => {
                 return Err(invalidated());
             }
@@ -386,15 +398,34 @@ fn token_floor(
 /// Whether the clusterTime a resume token's `_data` opens with (`82` + seconds + increment, big-endian hex) is at or past `bound`.
 fn token_reached_bound(data: &str, bound: Option<mongodb::bson::Timestamp>) -> bool {
     let Some(b) = bound else { return true };
-    let parsed = data
-        .strip_prefix("82")
-        .filter(|rest| rest.len() >= 16)
-        .and_then(|rest| {
-            let time = u32::from_str_radix(rest.get(..8)?, 16).ok()?;
-            let increment = u32::from_str_radix(rest.get(8..16)?, 16).ok()?;
-            Some((time, increment))
-        });
-    parsed.is_none_or(|ct| ct >= (b.time, b.increment))
+    token_time(data).is_none_or(|ct| ct >= b)
+}
+
+/// The cluster time a resume token's `_data` opens with.
+fn token_time(data: &str) -> Option<mongodb::bson::Timestamp> {
+    let rest = data.strip_prefix("82").filter(|rest| rest.len() >= 16)?;
+    Some(mongodb::bson::Timestamp {
+        time: u32::from_str_radix(rest.get(..8)?, 16).ok()?,
+        increment: u32::from_str_radix(rest.get(8..16)?, 16).ok()?,
+    })
+}
+
+/// Whether the server that answered `hello` serves change streams: a replica-set member or a mongos.
+fn serves_change_streams(hello: &Document) -> bool {
+    hello.contains_key("setName") || hello.get_str("msg") == Ok("isdbgrid")
+}
+
+/// Refuse a standalone server, which serves no change stream.
+pub(crate) fn refuse_a_standalone(url: &str, tls: Option<&TlsConfig>) -> Result<()> {
+    let session = MongoSession::connect(url, tls)?;
+    let hello = session.block_on(server_identity(session.client(), session.db()))?;
+    if serves_change_streams(&hello) {
+        return Ok(());
+    }
+    Err(crate::error::coded(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        STANDALONE_MESSAGE,
+    ))
 }
 
 /// The TIME bound: an event whose `cluster_time` is past the open-time cluster time arrived AFTER we opened.
@@ -1514,6 +1545,38 @@ mod tests {
     }
 
     #[test]
+    fn an_event_of_the_saved_time_was_read_and_a_later_one_was_not() {
+        use mongodb::bson::Timestamp;
+        let t = |time, increment| Some(Timestamp { time, increment });
+        assert!(was_read(t(100, 1), t(100, 1)));
+        assert!(!was_read(t(100, 2), t(100, 1)));
+        assert!(!was_read(None, t(100, 1)));
+        assert!(!was_read(t(100, 1), None));
+    }
+
+    /// A token opens with its cluster time; a string of another shape has none.
+    #[test]
+    fn a_token_tells_its_cluster_time() {
+        use mongodb::bson::Timestamp;
+        let at = Timestamp {
+            time: 100,
+            increment: 10,
+        };
+        assert_eq!(token_time("82000000640000000A"), Some(at));
+        assert_eq!(token_time("82000000640000000"), None);
+        assert_eq!(token_time("81000000640000000A"), None);
+    }
+
+    /// Change streams are served by a replica set and a mongos, not by a standalone.
+    #[test]
+    fn only_a_replica_set_or_a_mongos_serves_change_streams() {
+        assert!(serves_change_streams(&doc! { "setName": "rs0" }));
+        assert!(serves_change_streams(&doc! { "msg": "isdbgrid" }));
+        assert!(!serves_change_streams(&doc! { "msg": "other" }));
+        assert!(!serves_change_streams(&doc! { "ismaster": true }));
+    }
+
+    #[test]
     fn past_time_bound_both_directions() {
         use mongodb::bson::Timestamp;
         let t = |time: u32| Some(Timestamp { time, increment: 0 });
@@ -1875,10 +1938,30 @@ mod engine_interface_tests {
     use crate::source::cdc::*;
     use crate::source::engine_interface::EngineInterface as _;
     use crate::source::mongo::MongoEngine;
+    use crate::source::mongo::fake_server::FakeMongo;
 
-    /// A MongoDB capture with the policy reads its grants before the anchor and refuses at an unreachable server; without it nothing is read.
+    /// A capture of a standalone server is refused by code before anything is written, with the grants policy and without it.
     #[test]
-    fn a_mongo_capture_reads_the_grants_only_with_the_policy() {
+    fn a_standalone_server_is_refused_as_an_unmet_prerequisite() {
+        let fake = FakeMongo::serving(&[1; 16], Vec::new());
+        for grants in [false, true] {
+            let said = MongoEngine
+                .refuse_unmet_cdc_prerequisites(
+                    &fake.url("app"),
+                    None,
+                    &["t".to_string()],
+                    DrainMode::BoundedAtOpen,
+                    None,
+                    grants,
+                )
+                .unwrap_err();
+            crate::error::assert_coded(&said, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        }
+    }
+
+    /// A MongoDB capture refuses at an unreachable server before the anchor.
+    #[test]
+    fn a_mongo_capture_is_refused_at_an_unreachable_server() {
         let url = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300";
         let tables = vec!["orders".to_string()];
         let said = MongoEngine
@@ -1897,16 +1980,6 @@ mod engine_interface_tests {
                 .contains("server selection"),
             "{said:#}"
         );
-        MongoEngine
-            .refuse_unmet_cdc_prerequisites(
-                url,
-                None,
-                &tables,
-                DrainMode::BoundedAtOpen,
-                None,
-                false,
-            )
-            .unwrap();
     }
 }
 

@@ -87,7 +87,7 @@ fn a_baseline_the_state_records_done_is_not_pending_while_its_marker_is_gone() {
     state
         .mark_snapshot_done("o", "orders", &key, "run-1")
         .unwrap();
-    let pending = begun(stream(&config, &export, &config_in(&dir)), &state, false).unwrap();
+    let pending = pending_legs(stream(&config, &export, &config_in(&dir)), Some(&state)).unwrap();
     let legs: Vec<&str> = pending.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(legs, Vec::<&str>::new());
 }
@@ -98,7 +98,7 @@ fn a_baseline_whose_marker_is_present_is_not_pending_while_the_state_has_no_row(
     let (config, export, state, _) = mongo_baseline_scenario(&dir);
     let marker = dir.path().join("out").join("snapshot");
     std::fs::write(marker.join("_SUCCESS"), "{}").unwrap();
-    let pending = begun(stream(&config, &export, &config_in(&dir)), &state, false).unwrap();
+    let pending = pending_legs(stream(&config, &export, &config_in(&dir)), Some(&state)).unwrap();
     let legs: Vec<&str> = pending.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(legs, Vec::<&str>::new());
 }
@@ -121,7 +121,12 @@ fn a_validated_run_refuses_an_unmeetable_pending_baseline() {
         format!("{refused:#}").contains("`verify: content` can never be met"),
         "{refused:#}"
     );
-    let legs = pending(false).expect("the plain run is unchanged");
+    let plain = pending(false).expect_err("the plain run goes on to its unreachable source");
+    assert!(
+        format!("{plain:#}").contains("nothing is listening"),
+        "{plain:#}"
+    );
+    let legs = pending_legs(stream(&config, &export, &config_in(&dir)), Some(&state)).unwrap();
     assert_eq!(legs.len(), 1);
 }
 

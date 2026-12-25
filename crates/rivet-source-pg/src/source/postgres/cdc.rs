@@ -1261,7 +1261,7 @@ fn resumed_slot(
     }
 }
 
-/// Refuse a slot or a publication the stream cannot go on with; writes nothing on the server or in the checkpoint.
+/// Refuse a slot the stream cannot go on with; writes nothing on the server or in the checkpoint.
 pub(crate) fn refuse_a_lost_position(
     url: &str,
     tls: Option<&TlsConfig>,
@@ -1270,7 +1270,17 @@ pub(crate) fn refuse_a_lost_position(
     checkpoint: Option<&std::path::Path>,
 ) -> Result<()> {
     let mut client = super::connect_client(url, tls)?;
-    match resumed_slot(&mut client, at, prior, checkpoint)? {
+    resumed_slot(&mut client, at, prior, checkpoint).map(drop)
+}
+
+/// Refuse a slot whose publication cannot carry a captured table; writes nothing on the server.
+pub(crate) fn refuse_an_unpublished_table(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    at: SlotRef<'_>,
+) -> Result<()> {
+    let mut client = super::connect_client(url, tls)?;
+    match slot_plugin_on(&mut client, at.slot)? {
         Some(SlotPlugin::Pgoutput) if !at.tables.is_empty() => {
             super::publication::refuse_a_short_publication(&mut client, at)
         }
