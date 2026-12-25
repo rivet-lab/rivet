@@ -298,11 +298,11 @@ fn is_delivered(t: &Type) -> bool {
         );
         pg_common_kind(t).is_some() || engine_only
     };
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match t.kind() {
-        Kind::Array(element) => is_scalar_delivered(element),
-        _ => is_scalar_delivered(t),
-    }
+    is_scalar_delivered(if let Kind::Array(element) = t.kind() {
+        element
+    } else {
+        t
+    })
 }
 
 /// The type of a `numeric` column whose precision and scale the wire does not carry.

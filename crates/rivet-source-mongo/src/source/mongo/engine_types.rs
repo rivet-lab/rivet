@@ -17,7 +17,7 @@ impl EngineTypes for MongoEngine {
     }
 
     fn native_types(&self) -> Vec<String> {
-        Vec::new()
+        vec![]
     }
 
     fn reads(&self, _native: &str, src: Kind, tgt: Kind) -> bool {

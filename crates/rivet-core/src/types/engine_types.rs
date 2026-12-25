@@ -65,7 +65,7 @@ impl EngineTypes for UnreadTypes {
     }
 
     fn native_types(&self) -> Vec<String> {
-        Vec::new()
+        vec![]
     }
 
     fn reads(&self, _native: &str, _src: Kind, _tgt: Kind) -> bool {

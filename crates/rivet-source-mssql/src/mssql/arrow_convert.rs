@@ -222,14 +222,25 @@ const COMMON_WIRE_TYPES: [(ColumnType, CommonKind); 27] = [
     (ColumnType::Image, CommonKind::Binary),
 ];
 
-/// Every SQL Server wire type this engine alone delivers.
-const ENGINE_WIRE_TYPES: [ColumnType; 5] = [
-    ColumnType::Money,
-    ColumnType::Money4,
-    ColumnType::SSVariant,
-    ColumnType::Udt,
-    ColumnType::Xml,
-];
+/// Every SQL Server wire type this engine alone delivers, with the type it is read as.
+fn engine_wire_types() -> [(ColumnType, RivetType); 5] {
+    let money = |precision| RivetType::Decimal {
+        precision,
+        scale: 4,
+    };
+    let xml = seeded!(
+        "mssql-xml-refused",
+        no_mapping(ColumnType::Xml),
+        RivetType::String
+    );
+    [
+        (ColumnType::Money, money(19)),
+        (ColumnType::Money4, money(10)),
+        (ColumnType::SSVariant, RivetType::String),
+        (ColumnType::Udt, RivetType::String),
+        (ColumnType::Xml, xml),
+    ]
+}
 
 /// The common kind a SQL Server wire type is read as, or `None` for a type this engine alone carries.
 fn mssql_common_kind(ct: ColumnType) -> Option<CommonKind> {
@@ -249,7 +260,7 @@ pub(super) fn native_types() -> Vec<String> {
     let common = COMMON_WIRE_TYPES.map(|(ct, _)| ct);
     common
         .into_iter()
-        .chain(ENGINE_WIRE_TYPES)
+        .chain(engine_wire_types().map(|(ct, _)| ct))
         .map(|ct| format!("{ct:?}").to_lowercase())
         .collect()
 }
@@ -264,25 +275,10 @@ fn bare_decimal() -> RivetType {
 
 /// The type of a wire type this engine alone carries, or `Unsupported` for one it does not map.
 fn mssql_engine_type(ct: ColumnType) -> RivetType {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match ct {
-        unread if !ENGINE_WIRE_TYPES.contains(&unread) => no_mapping(unread),
-        ColumnType::Money => RivetType::Decimal {
-            precision: 19,
-            scale: 4,
-        },
-        ColumnType::Money4 => RivetType::Decimal {
-            precision: 10,
-            scale: 4,
-        },
-        ColumnType::SSVariant | ColumnType::Udt => RivetType::String,
-        ColumnType::Xml => seeded!(
-            "mssql-xml-refused",
-            no_mapping(ColumnType::Xml),
-            RivetType::String
-        ),
-        other => no_mapping(other),
-    }
+    engine_wire_types()
+        .into_iter()
+        .find(|(wire, _)| *wire == ct)
+        .map_or_else(|| no_mapping(ct), |(_, read)| read)
 }
 
 /// The `Unsupported` type of a wire type this engine does not map.
