@@ -1850,7 +1850,7 @@ mod tests {
         let conflict = |have: &str, want: &str| {
             changelog_conflict(
                 "d.t__changes",
-                "Start over.",
+                &restart_log("d.t__changes", "d.t"),
                 &shape,
                 &pk,
                 ("MergeTree", "", ""),
@@ -1942,7 +1942,7 @@ mod tests {
             let (engine, sorting) = existing;
             changelog_conflict(
                 "d.t__changes",
-                "Start over.",
+                &restart_log("d.t__changes", "d.t"),
                 shape,
                 key,
                 (engine, sorting, ""),
@@ -2057,7 +2057,7 @@ mod tests {
             let shape = changelog_shape(true, "t", &pk, partition).unwrap();
             changelog_conflict(
                 "d.t__changes",
-                "Start over.",
+                &restart_log("d.t__changes", "d.t"),
                 &shape,
                 &pk,
                 ("ReplacingMergeTree", "id", existing),
@@ -2089,7 +2089,7 @@ mod tests {
             let shape = changelog_shape(true, "t", &pk, None).unwrap();
             changelog_conflict(
                 "d.t__changes",
-                "Start over.",
+                &restart_log("d.t__changes", "d.t"),
                 &shape,
                 &pk,
                 ("ReplacingMergeTree", "id", ""),
