@@ -377,14 +377,18 @@ mod tests {
             table: Some("orders".to_string()),
             ..crate::config::sample_export("orders")
         };
-        let probe = |text: &str| {
-            crate::error::coded(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                format!("mssql: scalar query failed: {text}"),
+        let failed = |absent, text: &str| {
+            anyhow::Error::new(
+                crate::error::CodedError::new(
+                    crate::error::codes::SOURCE_QUERY_FAILED,
+                    format!("mssql: scalar query failed: {text}"),
+                )
+                .naming(absent),
             )
         };
+        let probe = |text: &str| failed(None, text);
         let missing = mssql_schema_verdict(
-            probe("Token error: 'Invalid object name 'orders'.' on server x executing  on line 1 (code: 208, state: 1, class: 16)"),
+            failed(Some(crate::error::AbsentObject::Relation), "Token error: 'Invalid object name 'orders'.' on server x executing  on line 1 (code: 208, state: 1, class: 16)"),
             &orders,
         )
         .expect("a missing relation is a verdict");
