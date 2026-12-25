@@ -13,7 +13,6 @@ pub mod facade;
 mod mssql;
 
 pub(crate) use rivet_config::facade::config;
-#[cfg(test)]
 pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
 #[cfg(test)]

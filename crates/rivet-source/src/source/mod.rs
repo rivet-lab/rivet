@@ -341,6 +341,9 @@ pub trait Source: Send {
         statement_timeout_s: u64,
     ) -> Result<Option<String>>;
 
+    /// Put `limits` on the statements this source sends to describe the export's query, from now on; an export brings its own.
+    fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()>;
+
     /// Whether the logical replication slot `slot` exists on the server this connection reads; only PostgreSQL has slots.
     fn replication_slot_exists(&mut self, slot: &str) -> Result<bool>;
 

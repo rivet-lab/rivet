@@ -3012,6 +3012,40 @@ seeds:
       oracle:
         na: "there is no capture instance; the prerequisites are asked by oracle::cdc::prerequisites"
 
+  - name: probes-run-without-the-limits
+    class: "the statement that reads an export's column types runs without `tuning.statement_timeout_s` and `tuning.lock_timeout_s`, so a run waits for a lock, or runs a heavy query, for as long as the server lets it"
+    history: "2026-12-25 - #1866: a run waited out a 7 s lock at a 2 s limit, and MySQL ran an aggregate for three minutes at 1 s; v0.34.0 and main alike"
+    scope: source
+    switch: probes-run-without-the-limits
+    engines:
+      postgres:
+        cells: [time_limits_hold_for_every_statement_postgres]
+      mysql:
+        cells: [time_limits_hold_for_every_statement_mysql]
+      mssql:
+        cells: [time_limits_hold_for_every_statement_mssql]
+      oracle:
+        na: "a query is described without running it, and a read waits for no lock"
+      mongo:
+        na: "a collection is read without a statement that describes it"
+
+  - name: mssql-silent-query-outlives-its-limit
+    class: "the statement timeout is compared only when the server sends something, so a query that sends no row is never stopped"
+    history: "2026-12-25 - #1866: a query with no rows for over three minutes ran on at a 1 s limit; v0.34.0 and main alike"
+    scope: source
+    engines:
+      mssql:
+        switch: mssql-silent-query-outlives-its-limit
+        cells: [time_limits_hold_for_every_statement_mssql]
+      postgres:
+        na: "the server stops the statement itself"
+      mysql:
+        na: "the server stops the statement itself"
+      oracle:
+        na: "the driver's call timeout covers the wait for the first row"
+      mongo:
+        na: "there is no `query:`"
+
   - name: mssql-doctor-reads-an-unreadable-instance-as-unscanned
     class: doctor takes a capture instance the login may not read for one whose capture job has not scanned it, waits 10 s and blames the job
     history: "2026-12-01 - found by the independent verifier on #1303: sys.fn_cdc_get_min_lsn is NULL for a login outside the gating role or without SELECT on a captured column, and doctor told it `the capture job has not scanned the instance` after a 10 s wait; it now reads the login's rights in the same ask, names the permission and the remedy, and does not wait"

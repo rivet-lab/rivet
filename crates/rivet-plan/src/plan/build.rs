@@ -154,6 +154,35 @@ pub fn project_table_read(
     Ok(Some(out))
 }
 
+/// The tuning profile an export runs under, and where it came from when its `tuning:` names none.
+fn profile_label_of(
+    config: &Config,
+    merged: Option<&crate::tuning::TuningConfig>,
+    fallback_profile: TuningProfile,
+) -> String {
+    let profile_label = |p: TuningProfile| match p {
+        TuningProfile::Fast => "fast",
+        TuningProfile::Balanced => "balanced",
+        TuningProfile::Safe => "safe",
+    };
+    let env_label = |e: crate::config::SourceEnvironment| match e {
+        crate::config::SourceEnvironment::Local => "local",
+        crate::config::SourceEnvironment::Replica => "replica",
+        crate::config::SourceEnvironment::Production => "production",
+    };
+    match merged.and_then(|t| t.profile) {
+        Some(p) => profile_label(p).to_string(),
+        None => match config.source.environment {
+            Some(env) => format!(
+                "{} (default for environment: {})",
+                profile_label(fallback_profile),
+                env_label(env)
+            ),
+            None => "balanced (default)".to_string(),
+        },
+    }
+}
+
 /// [`build_plan`], with the chunk planner's catalog probe asked on `probe` when the caller holds one.
 #[allow(clippy::too_many_arguments)]
 pub fn build_plan_on(
@@ -195,27 +224,10 @@ pub fn build_plan_on(
         .map(|e| e.default_profile())
         .unwrap_or(TuningProfile::Balanced);
     let tuning = SourceTuning::from_config_with_default_profile(merged.as_ref(), fallback_profile);
-    let profile_label = |p: TuningProfile| match p {
-        TuningProfile::Fast => "fast",
-        TuningProfile::Balanced => "balanced",
-        TuningProfile::Safe => "safe",
-    };
-    let env_label = |e: crate::config::SourceEnvironment| match e {
-        crate::config::SourceEnvironment::Local => "local",
-        crate::config::SourceEnvironment::Replica => "replica",
-        crate::config::SourceEnvironment::Production => "production",
-    };
-    let tuning_profile_label = match merged.as_ref().and_then(|t| t.profile) {
-        Some(p) => profile_label(p).to_string(),
-        None => match config.source.environment {
-            Some(env) => format!(
-                "{} (default for environment: {})",
-                profile_label(fallback_profile),
-                env_label(env)
-            ),
-            None => "balanced (default)".to_string(),
-        },
-    };
+    if let Some(src) = probe.as_deref_mut() {
+        src.limit_statements(tuning.probe_limits())?;
+    }
+    let tuning_profile_label = profile_label_of(config, merged.as_ref(), fallback_profile);
 
     let mut single_pass_of = None;
     let strategy = match export.mode {
@@ -521,17 +533,21 @@ fn plans_on_the_column(export: &ExportConfig, err: &anyhow::Error) -> bool {
 /// A failed introspection as the plan's refusal: a missing relation as it is, any other failure coded with the probe's remedy.
 fn unreadable_introspection(err: anyhow::Error, export: &ExportConfig) -> anyhow::Error {
     let code = crate::error::code_of(&err);
-    if code == Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND) {
+    if code == Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND)
+        || err.is::<crate::error::StatementDurationTimeout>()
+    {
         return err;
     }
-    err.context(crate::error::CodedError::new(
+    let verdict = crate::error::CodedError::new(
         code.unwrap_or(crate::error::codes::PLAN_SOURCE_UNREADABLE),
         format!(
             "export '{}': chunked-mode introspection probe failed; set `chunk_column:` \
              (and `chunk_size:`) explicitly or check connectivity",
             export.name
         ),
-    ))
+    )
+    .over(crate::error::retry::classify_error(&err));
+    err.context(verdict)
 }
 
 /// Fail with the engine's missing-relation error when the catalog probe found nothing and `tbl` is absent; any other answer of the one-row read keeps the plan's own verdict.

@@ -205,7 +205,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         2,
         1,
         1,
-        4,
+        3,
     ),
     // The Postgres release of a state lease (heartbeat stop + row delete): glue.
     (
@@ -307,15 +307,15 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         0,
         0,
         1,
-        2,
+        0,
     ),
     // 2026-11-11: mysql_run_export entered the in-diff scope with the zero-date count; its Ok(0) stub is live-guarded, its inline decisions are pre-existing; closes when they move to named predicates.
     (
         "crates/rivet-source-mysql/src/mysql/mod.rs::mysql_run_export",
-        1,
+        0,
         0,
         1,
-        2,
+        1,
     ),
     // 2026-12-13: the bare `replace run_chunked_*_checkpoint` exclusions became visible when the gate and live_only_cov.py moved to one reader; entered at their existing counts, closes when the decisions move to named predicates.
     (

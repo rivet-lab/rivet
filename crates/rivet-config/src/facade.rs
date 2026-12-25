@@ -83,8 +83,8 @@ pub mod quality {
 pub mod tuning {
     pub use crate::tuning::{
         ADAPTIVE_SAMPLE_INTERVAL, BatchMemoryPolicy, BlindSignal, DecisionCause, Governor,
-        PressureSource, SourceTuning, TuningConfig, TuningProfile, estimate_row_bytes,
-        merge_tuning_config, next_adaptive_batch_size, retry_backoff_ms,
+        PressureSource, SourceTuning, StatementLimits, TuningConfig, TuningProfile,
+        estimate_row_bytes, merge_tuning_config, next_adaptive_batch_size, retry_backoff_ms,
     };
     pub mod memory {
         pub use crate::tuning::memory::{
