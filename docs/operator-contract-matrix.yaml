@@ -87,6 +87,14 @@ scenarios:
     oracle: { test: validate_does_not_pass_a_part_whose_bytes_changed_oracle }
     mongo: { test: validate_does_not_pass_a_part_whose_bytes_changed_mongo }
 
+  - id: validate_part_without_a_checksum
+    what: "`rivet validate` over a manifest that records no fingerprint for a part passes and warns by RIVET_VERIFY_CHECKSUM_NOT_RECORDED how many parts were not compared, in text and in JSON; a manifest that records them all gives no warning"
+    postgres: { test: validate_names_the_parts_without_a_recorded_checksum_postgres }
+    mysql: { test: validate_names_the_parts_without_a_recorded_checksum_mysql }
+    mssql: { test: validate_names_the_parts_without_a_recorded_checksum_mssql }
+    oracle: { test: validate_names_the_parts_without_a_recorded_checksum_oracle }
+    mongo: { test: validate_names_the_parts_without_a_recorded_checksum_mongo }
+
   - id: validate_changed_cdc_part
     what: "`rivet validate` of a CDC export with one bit changed in the baseline's part or in a change part of an earlier run exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH, and passes once the file is put back"
     postgres: { test: validate_does_not_pass_a_cdc_part_whose_bytes_changed_postgres }
