@@ -748,6 +748,34 @@ mod tests {
         assert!(refuse_shortfall("p", &Shortfall::default()).is_ok());
     }
 
+    /// What is left to publish names its own statement in the refusal, and marks the tables it adds beside those already there.
+    #[test]
+    fn what_is_left_to_publish_names_its_statement_and_marks_its_tables() {
+        let table = |t: &str| PubTable {
+            schema: "public".to_string(),
+            table: t.to_string(),
+        };
+        let new = Pending::create("p", "s", vec![table("a")]);
+        assert!(new.creates);
+        assert_eq!(new.mark.slot, "s");
+        assert_eq!(new.mark.tables, ["public.a"]);
+        let grown = Pending::add("p", new.mark, vec![table("b")]);
+        assert!(!grown.creates);
+        assert_eq!(grown.mark.tables, ["public.a", "public.b"]);
+        let refused = grown.refused("p", "why", "said");
+        assert_eq!(
+            crate::error::code_of(&refused),
+            Some(crate::error::codes::SOURCE_CDC_PREREQUISITE)
+        );
+        let refused = format!("{refused:#}");
+        for part in [
+            "why: said",
+            "`ALTER PUBLICATION \"p\" ADD TABLE ONLY \"public\".\"b\"`",
+        ] {
+            assert!(refused.contains(part), "{part} missing from {refused}");
+        }
+    }
+
     /// Only a missing right and a read-only server are said to the operator as such.
     #[test]
     fn a_failed_publication_is_explained_only_when_the_operator_can_help() {

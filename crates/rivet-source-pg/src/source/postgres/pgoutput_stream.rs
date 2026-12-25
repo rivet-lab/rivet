@@ -170,7 +170,7 @@ fn plugin_of_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotPlug
 pub(crate) fn rehearse_slot(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
     match plugin_of_a_new_slot(client, at)? {
         SlotPlugin::Pgoutput => publication::rehearse_for_a_new_slot(client, at),
-        _ => Ok(()),
+        SlotPlugin::TestDecoding | SlotPlugin::Other(_) => Ok(()),
     }
 }
 
