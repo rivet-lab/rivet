@@ -313,6 +313,41 @@ impl Tree {
         out
     }
 
+    /// Every fn from which a mention of one of `words` is reached, itself included, never through a fn named in `stop`.
+    pub fn leading_to(&self, words: &HashSet<&str>, stop: &[&str]) -> HashSet<usize> {
+        let entered = |id: usize| !stop.contains(&self.nodes[id].name.as_str());
+        let mut callers = vec![Vec::new(); self.nodes.len()];
+        for (id, callees) in self.callees.iter().enumerate() {
+            for callee in callees {
+                callers[*callee].push(id);
+            }
+        }
+        let mut todo: Vec<usize> = (0..self.nodes.len())
+            .filter(|id| {
+                self.nodes[*id]
+                    .words
+                    .iter()
+                    .any(|w| words.contains(w.as_str()))
+            })
+            .collect();
+        let mut out = HashSet::new();
+        while let Some(id) = todo.pop() {
+            if entered(id) && out.insert(id) {
+                todo.extend(callers[id].iter().copied());
+            }
+        }
+        out
+    }
+
+    /// Whether the text of fn `name` in file `module` names a fn of `toward`.
+    pub fn names_one_of(&self, module: &str, name: &str, toward: &HashSet<usize>) -> bool {
+        self.body(module, name).is_some_and(|own| {
+            self.resolve(module, own, mentioned_names(own).into_iter())
+                .iter()
+                .any(|id| toward.contains(id))
+        })
+    }
+
     /// The text of fn `name` in file `module`, then every fn it reaches, never entering a fn named in `stop`.
     pub fn reached(&self, module: &str, name: &str, stop: &[&str]) -> Option<(&str, Vec<usize>)> {
         let own = self.body(module, name)?;
@@ -421,6 +456,13 @@ fn the_graph_follows_a_helper_across_files_and_stops_at_a_named_fn() {
     let (_, cut) = tree.reached("a", "t", &["three"]).unwrap();
     assert!(!tree.texts_of(&cut).join("").contains("leaf_marker()"));
     assert!(tree.reached("a", "absent", &[]).is_none());
+    let marker: HashSet<&str> = ["leaf_marker"].into_iter().collect();
+    let leads = |stop: &[&str]| tree.names_one_of("a", "t", &tree.leading_to(&marker, stop));
+    assert!(
+        leads(&[]),
+        "the backward walk finds the test the forward walk starts from"
+    );
+    assert!(!leads(&["three"]), "the backward walk enters a named fn");
     let qualified = tree.reached_from_text("a", "c::new();", &[]);
     assert!(tree.texts_of(&qualified).join("").contains("c_new_marker"));
 }
