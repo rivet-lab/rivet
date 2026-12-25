@@ -194,7 +194,7 @@ Facts at `origin/main` 2e48728. 35 files `docs/*-matrix.yaml` plus `docs/bench/m
 | fuzz | hand (fuzz entry fns in `src/fuzz.rs`) | `SourceType`, text | 19 / 2 / 14 / 0 | semi-generated | rows can be the fuzz targets |
 | guarantee | hand (sentences of the docs) | hand `held_by` keys (`guarantee_matrix_guard.rs`); the four phase rows from `UnitPhase::ALL` (`tests/offline/guarantee_cells.rs`) | 268 / 15 / 0 / 35 | stays hand | a row is a sentence the docs state; only the phase guarantees are typed |
 | load-mode | hand | hand (`full`, `incremental`, `cdc`; `LoadMode` is not compared) | 42 / 0 / 42 / 0 | semi-generated | columns become `LoadMode` |
-| load-spec | hand | `LoadTargetKind`, text, set equality | 116 / 0 / 28 / 0 | semi-generated | rows are partition forms |
+| load-spec | hand | `LoadTargetKind`, text, set equality | 116 / 0 / 28 / 0 | semi-generated | rows are partition forms over `CommonKind` (delivered 2026-12-24) |
 | mode-transition | hand (mode pairs and steps) | `SourceType`, text | 227 / 0 / 63 / 0 | semi-generated | many rows are `ExportMode` pairs; Mongo `na` are a capability |
 | operator-contract | hand (numbered contract clauses) | `SourceType`, text | 263 / 3 / 189 / 0 | semi-generated | test names end in `_<engine>`; Mongo `na` cite the mode refusal, a capability |
 | perf | hand | hand `ENGINES` compared with `SourceType`, text (`perf_matrix_guard.rs`) | 0 / 0 / 5 / 30 measured | stays hand | cells are measurements, not tests |
@@ -312,7 +312,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | fuzz | A | `FuzzTarget::ALL` (to add), one variant per entry fn of `src/fuzz.rs` (six today, from `:16`); `fuzz_outbound_url_gate` has no entry fn and is deleted | `FuzzTarget::engine()` (to add): one engine or none | none | waits for step 6 (`fuzz.rs` moves to `rivet-pipeline`) |
 | guarantee | R | the owner's sentence list; each test names its guarantee id in its scenario attribute | none | none | none |
 | load-mode | S | scenario attribute; every row names one test and says which load modes it is about, because most modes have their own write contract | `LoadMode::ALL` (`crates/rivet-load/src/load_settings.rs:11`) | none: every row runs once; the old `na` cells said that a mode has another contract or passes the same shared seam, which is now the row's text | none |
-| load-spec | A | `PartitionKind::ALL` x `Granularity::ALL` (to add; `PartitionForm`, `crates/rivet-config/src/config/load.rs:641`, carries data; `Granularity`, `load.rs:579`, has no `ALL`) | `LoadTargetKind::ALL` (`load.rs:145`) | an exhaustive `LoadTargetKind` answer for a partition kind (to add beside `PartitionKind`) | none |
+| load-spec | A | `PartitionBy::ALL` (`tests/scenarios/src/partition.rs`, held to `PartitionForm::VARIANT_NAMES`), the column form over `CommonKind::ALL`; `Granularity::ALL` and `LoadMode::ALL` swept in the body; the hand tests as scenario rows | `LoadTargetKind::ALL` | none: a form a warehouse lacks is a cell that asserts its coded refusal | none |
 | mode-transition | P | `ModeClass::ALL` pairs (`src/pipeline/prefix_verdict.rs:115`, `ALL` `:164`); crash rows by `VerdictKind::ALL` (`:100`, `ALL` `:149`); edit rows (cursor, query, repoint) as scenario rows. 2026-12-23: the 58 hand rows moved first, as scenario rows; the derivation from `ModeClass::ALL` and `VerdictKind::ALL` is still owed | `SourceType::ALL` | `Capability::Mode(_)` for each side of the pair | none |
 | operator-contract | S | scenario attribute replaces the hand `body:` rows (#1550); exit rows from `Leaf::ALL` x `ExitClass` (`crates/rivet-core/src/error.rs:39`) | `SourceType::ALL` | capability answer; an engine whose test or stand is missing is not absent, its row names it under `gaps:` with the reason and it is a counted gap | none |
 | perf | R | the gate perf run (`dev/release_oracle/perf_matrix.py`) | engines from `SourceType::ALL`, not the hand `ENGINES` | none | none |
@@ -335,7 +335,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 |---|---|---|---|
 | `CommonKind::ALL` through `enum_with_all!` on `CommonKind` (`crates/rivet-core/src/types/kind.rs:7`), done 2026-12-24, with `EngineTypes::common_kinds`, each engine's own answer read off its type mapping | `rivet-core` | the test-local `const ALL: [CommonKind; 16]` (`crates/rivet-core/src/types/kind_doc.rs:10`) and the hand map `RIVET_TYPE_ROWS` | type-fidelity, cdc-type-fidelity, warehouse-load, csv-fidelity |
 | per-engine native type table: one const list per engine of its native types, read by that engine's type mapping | `rivet-source`, `source/<engine>/`; moves to the engine crate at step 3 | the hand native-type rows of type-capability | type-capability, cdc-type-fidelity |
-| `PartitionKind` (data-free view of `PartitionForm`) with `ALL`, and `Granularity::ALL` | `rivet-config` | the hand load-spec rows | load-spec |
+| `PartitionForm::VARIANT_NAMES` and `Granularity::ALL`, done 2026-12-24; no `PartitionKind`, which only a test would read | `rivet-config` | the hand load-spec rows | load-spec |
 | `CdcPhase` with `ALL`, one variant per crash point | `rivet-core`, beside `test_hook` (`crates/rivet-core/src/test_hook.rs:77`) | the seven `maybe_panic_at("cdc_…")` strings (`src/pipeline/cdc/mod.rs:95`, `:100`; `src/pipeline/cdc/sink.rs:388`, `:412`, `:414`, `:416`, `:606`) | cdc-axis, durability-ordering |
 | `Runner` {batch runner, CDC}, done 2026-12-24 in the harness over the product's `BatchRunner::ALL`; no product enum, which only a test would read | `tests/scenarios` | the hand `cdc` column beside `BatchRunner::ALL` | durability-ordering, runner-coverage |
 | `ChangeOp::ALL` through `enum_with_all!` | `rivet-source` | hand op rows | cdc |
@@ -377,7 +377,7 @@ A report's guard checks that the file equals its generator's output and that eve
 | 1 | scenario attribute in `tests/scenarios` | cdc (with `ChangeOp::ALL`), chunking, cli-flag, cli-surface, destination, load-mode, operator-contract, pool-split, scenario-artifact, url-safety; then the scenario rows of the group 0 and 2 matrices; fail-loud landed in this group on 2026-12-21 | no |
 | 2 | `CommonKind::ALL` | type-fidelity, warehouse-load, cdc-type-fidelity, csv-fidelity | no |
 | 3 | per-engine native type tables | type-capability | no; tables move at step 3 |
-| 4 | `PartitionKind`, `Granularity::ALL` | load-spec | no |
+| 4 | `PartitionForm::VARIANT_NAMES`, `Granularity::ALL` | load-spec | no |
 | 5 | `CdcPhase` | cdc-axis | no |
 | 6 | `EngineStep` | source-conformance | no |
 | 7 | `Runner`, in `tests/scenarios` | durability-ordering, runner-coverage | no |

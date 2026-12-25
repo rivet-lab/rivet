@@ -1571,7 +1571,7 @@ fn second_run_beside_a_live_checkpointed_one(engine: SqlEngine) {
 /// The second run of `rig` while its first is mid-export is refused as `RIVET_STATE_RUN_IN_PROGRESS` (exit 2), the first delivers `n` rows, and the refused command run again delivers.
 fn second_run_beside(rig: Rig, n: usize) {
     let (first, second) = rig
-        .beside_a_live_run(&[], Rig::has_a_part, Rig::run)
+        .beside_a_held_run(Rig::has_a_part, Rig::run)
         .answered_while_alive();
     assert!(first.status.success(), "the live run finishes");
     let delivered: usize = read_all_parts(&rig.out_dir())

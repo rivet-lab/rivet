@@ -1381,10 +1381,17 @@ fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
     let before = loader.object_kind(&table);
     let specs = [typed("id", BqType::Int64), typed("v", BqType::String)];
     let adopted = crate::load::adopt_full_load_table(
-        &loader,
-        &table,
-        &specs,
-        crate::load::Ownership::Own,
+        &crate::load::Append {
+            loader: &loader,
+            table: &table,
+            specs: &specs,
+            uris: &[],
+            pk: &[],
+            expected_delta: None,
+            cleanup: None,
+            ownership: crate::load::Ownership::Own,
+            outranks_held: false,
+        },
         false,
     );
     let view_sql = crate::load::cdc::inc_dedup_view_sql(
@@ -1835,9 +1842,9 @@ fn a_rebuild_whose_copy_lost_rows_swaps_nothing() {
 fn a_bad_clustering_list_is_refused_and_the_partition_expression_is_the_plans() {
     let mut loader = BigQueryLoader::new("p", "d");
     assert_eq!(loader.partition_expr(), None);
-    loader.check_cluster_by().unwrap();
+    loader.check_adoption("t", &[], &[], &[]).unwrap();
     loader.clustering = Clustering::Written(vec!["a; DROP".into()]);
-    assert!(loader.check_cluster_by().is_err());
+    assert!(loader.check_adoption("t", &[], &[], &[]).is_err());
     let part = TablePartition {
         key: crate::load::plan::PartitionKey::Time {
             column: Some("ts".into()),

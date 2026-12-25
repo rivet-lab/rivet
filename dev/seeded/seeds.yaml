@@ -6248,6 +6248,39 @@ seeds:
         cells:
           - "lib:a_log_that_sorts_by_nothing_is_checked_before_an_append"
 
+  - name: load-adopts-before-asking
+    class: "a load that cannot append renames the full-load table into the change log first and asks after, so a refused load takes the table away from its readers while its text says nothing was written"
+    history: "found 2026-12-24 (PostgreSQL into ClickHouse, main 746411b9): a column widened after the first full load, exit 5 with `<table>` gone and `<table>__changes` in its place"
+    scope: target
+    switch: load-adopts-before-asking
+    engines:
+      bigquery:
+        na: "the switch sits in the shared load driver, graded by the lib cell; BigQuery itself is asked only for the clustering list"
+      snowflake:
+        na: "the switch sits in the shared load driver, graded by the lib cell; the Snowflake loader has nothing to ask before the rename"
+      clickhouse:
+        cells:
+          - a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched_postgres
+      lib:
+        cells:
+          - "lib:an_append_that_cannot_land_leaves_the_full_load_readable"
+
+  - name: load-append-fails-with-no-table
+    class: "the first append after a full load fails at the warehouse once the table was renamed into the change log, and no view stands in its place, so readers find no table until a later load succeeds"
+    history: "found 2026-12-25 by reading, the class of load-adopts-before-asking"
+    scope: target
+    switch: load-append-fails-with-no-table
+    engines:
+      bigquery:
+        na: "the switch sits in the shared load driver, graded by the lib cell"
+      snowflake:
+        na: "the switch sits in the shared load driver, graded by the lib cell"
+      clickhouse:
+        na: "the switch sits in the shared load driver, graded by the lib cell"
+      lib:
+        cells:
+          - "lib:an_append_that_cannot_land_leaves_the_full_load_readable"
+
   - name: clickhouse-drops-an-equal-part
     class: "ClickHouse Cloud and replicated tables drop an insert equal to an earlier one of the same table, so of several equal parts one lands and the load reports the full count, exit 0"
     history: "found 2026-12-24 on two replicas: 12 equal one-row parts, `LOAD OK 12 row(s)`, 1 row served (main 746411b9); the staged count of #1770 made it exit 3 on every load"
