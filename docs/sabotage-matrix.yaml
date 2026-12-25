@@ -1486,6 +1486,15 @@ scenarios:
     mssql: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mssql }
     oracle: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_oracle }
 
+  - id: source_column_widened_before_the_log_clickhouse
+    what: "a source column widened from 32 to 64 bits after the first loaded run of an incremental export into ClickHouse, so the next load is the one that turns the table into a change log: it is refused on every attempt (RIVET_LOAD_TARGET_OBJECT_CONFLICT, exit 5) with the table still under its name, `rivet validate` leaves the refusal, and the `ALTER TABLE ... MODIFY COLUMN` the refusal prints, run as printed, lets the load deliver the source, a value past 32 bits included"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    needs: [mode_incremental]
+    postgres: { test: a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched_postgres }
+    mysql: { test: a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched_mysql }
+    mssql: { test: a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched_mssql }
+    oracle: { test: a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched_oracle }
+
   - id: source_column_widened_keyset_clickhouse
     what: "a source column widened from 32 to 64 bits between two loaded runs of a `keyset_incremental` export into ClickHouse, whose change log sorts by nothing: the load is refused on every attempt (RIVET_LOAD_TARGET_OBJECT_CONFLICT, exit 5) with the warehouse untouched, `rivet validate` leaves the refusal, and the `ALTER TABLE ... MODIFY COLUMN` the refusal prints, run as printed, lets the load deliver the source, a value past 32 bits included"
     code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]

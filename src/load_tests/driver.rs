@@ -153,6 +153,10 @@ pub(crate) struct FakeLoader {
     leftovers: Vec<String>,
     /// A warehouse without shape control (the Snowflake shape).
     shapeless: bool,
+    /// The log refuses the rows, which the loader learns by asking before the rename.
+    adoption_refused: bool,
+    /// The append itself fails, which no question before the rename can tell.
+    append_fails: bool,
     calls: RefCell<Vec<String>>,
     /// Every call that changes the warehouse, shared so a test keeps reading it after the loader is boxed.
     writes: Journal,
@@ -282,6 +286,21 @@ impl TargetLoader for FakeLoader {
     fn row_count(&self, table: &str) -> Result<u64> {
         Ok(self.counts.borrow().get(table).copied().unwrap_or(0))
     }
+    fn check_adoption(
+        &self,
+        table: &str,
+        _: &[TargetColumnSpec],
+        _: &[String],
+        _: &[String],
+    ) -> Result<()> {
+        if self.adoption_refused {
+            crate::rivet_bail!(
+                crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
+                "`{table}` cannot take this load"
+            );
+        }
+        Ok(())
+    }
     fn adopt_as_changelog(&self, table: &str) -> Result<()> {
         self.wrote(format!("adopt {table}"));
         self.calls.borrow_mut().push(format!("adopt {table}"));
@@ -317,8 +336,14 @@ impl TargetLoader for FakeLoader {
         over_held: Option<i64>,
     ) -> Result<u64> {
         self.wrote(format!("append {table}"));
-        self.over_held.borrow_mut().push(over_held);
         self.calls.borrow_mut().push(format!("append {table}"));
+        if self.append_fails {
+            crate::rivet_bail!(
+                crate::error::codes::LOAD_WAREHOUSE_REJECTED,
+                "the warehouse rejected the parts"
+            );
+        }
+        self.over_held.borrow_mut().push(over_held);
         self.appended.borrow_mut().push(table.into());
         Ok(self.rows)
     }
@@ -594,6 +619,28 @@ fn a_stop_before_the_write_is_typed_and_a_failure_after_it_is_not() {
     assert!(format!("{err:#}").contains("count validation failed"));
 }
 
+/// A first append over a full load that cannot land leaves the readers their rows under the table's name: refused beforehand it renames nothing, failing at the write it has put the view there already.
+#[test]
+fn an_append_that_cannot_land_leaves_the_full_load_readable() {
+    let refused = FakeLoader {
+        adoption_refused: true,
+        ..full_load_left(5)
+    };
+    let e = load_incremental_as(&refused, Ownership::Own).unwrap_err();
+    assert!(e.is::<Refused>(), "{e:#}");
+    assert!(calls(&refused).is_empty() && refused.views.borrow().is_empty());
+    assert_eq!(refused.object_kind("t").unwrap(), ObjectKind::Table);
+
+    let broken = FakeLoader {
+        append_fails: true,
+        ..full_load_left(5)
+    };
+    let e = load_incremental_as(&broken, Ownership::Own).unwrap_err();
+    assert!(!e.is::<Refused>(), "{e:#}");
+    assert_eq!(calls(&broken), ["adopt t", "append t"]);
+    assert_eq!(*broken.views.borrow(), ["t"]);
+}
+
 #[test]
 fn an_interrupted_rebuild_is_refused_before_anything_else() {
     let f = FakeLoader {
@@ -656,7 +703,11 @@ fn a_full_load_table_becomes_the_changelog_before_the_first_append() {
     let f = full_load_left(5);
     load_incremental(&f).unwrap();
     assert_eq!(calls(&f), ["adopt t", "append t"]);
-    assert_eq!(*f.views.borrow(), ["t"]);
+    assert_eq!(
+        *f.views.borrow(),
+        ["t", "t"],
+        "at the rename, then over the new rows"
+    );
     assert_eq!(f.object_kind("t").unwrap(), ObjectKind::Absent);
     assert_eq!(f.object_kind("t__changes").unwrap(), ObjectKind::Table);
 }
@@ -973,6 +1024,15 @@ fn a_rename_that_loses_rows_is_reported() {
         fn row_count(&self, t: &str) -> Result<u64> {
             Ok(self.0.row_count(t)? - u64::from(t.ends_with("__changes")))
         }
+        fn check_adoption(
+            &self,
+            t: &str,
+            s: &[TargetColumnSpec],
+            u: &[String],
+            p: &[String],
+        ) -> Result<()> {
+            self.0.check_adoption(t, s, u, p)
+        }
         fn adopt_as_changelog(&self, t: &str) -> Result<()> {
             self.0.adopt_as_changelog(t)
         }
@@ -1045,8 +1105,18 @@ fn a_rename_that_loses_rows_is_reported() {
         }
     }
     let f = ShortCopy(full_load_left(5));
-    let e =
-        adopt_full_load_table(&f, "t", &spec(TargetStatus::Ok), Ownership::Own, false).unwrap_err();
+    let append = Append {
+        loader: &f,
+        table: "t",
+        specs: &spec(TargetStatus::Ok),
+        uris: &uris(),
+        pk: &["id".to_string()],
+        expected_delta: None,
+        cleanup: None,
+        ownership: Ownership::Own,
+        outranks_held: false,
+    };
+    let e = adopt_full_load_table(&append, false).unwrap_err();
     assert_eq!(
         (
             crate::error::error_code(&e),

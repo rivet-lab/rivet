@@ -1872,12 +1872,11 @@ fn export_added_then_removed(engine: SqlEngine) {
     assert_eq!(files_with_extension(&out, "parquet"), added);
 }
 
-/// A table of `e` with a 64-bit `id` and an integer `v` of type `value`, an export of its `id, v` into a ClickHouse database whose change log two loaded runs created: the table, its guard, the warehouse and the rig.
-fn logged_in_the_warehouse(
-    e: SqlEngine,
-    value: &str,
-    (mode, lines, by_query): Logged,
-) -> Option<(String, Box<dyn std::any::Any>, Warehouse, Rig)> {
+/// A table with its guard, the warehouse it is loaded into and the rig of its export.
+type Loaded = (String, Box<dyn std::any::Any>, Warehouse, Rig);
+
+/// A table of `e` with a 64-bit `id` and an integer `v` of type `value`, and an export of its `id, v` whose first run is loaded into a ClickHouse database.
+fn loaded_once(e: SqlEngine, value: &str, (mode, lines, by_query): Logged) -> Option<Loaded> {
     WarehouseKind::ClickHouse.needs_source::<()>(e.source_type());
     let w = Warehouse::of(WarehouseKind::ClickHouse, "sabcol")?;
     let (id, v) = (e.col("id"), e.col("v"));
@@ -1894,6 +1893,12 @@ fn logged_in_the_warehouse(
     add_rows(e, &table, 1..=10, "");
     rig.run_ok();
     w.load(&rig);
+    Some((table, guard, w, rig))
+}
+
+/// [`loaded_once`], and a second loaded run, after which ClickHouse holds a change log.
+fn logged_in_the_warehouse(e: SqlEngine, value: &str, pipeline: Logged) -> Option<Loaded> {
+    let (table, guard, w, rig) = loaded_once(e, value, pipeline)?;
     add_rows(e, &table, 11..=13, "");
     rig.run_ok();
     w.load(&rig);
@@ -2077,9 +2082,9 @@ fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(kind: SourceType)
     }
 }
 
-/// An incremental export into ClickHouse whose source column is widened from 32 to 64 bits: the load is refused by code on every attempt, `rivet validate` leaves the refusal, and the `ALTER TABLE` the refusal prints, run as printed, lets the load deliver the source.
-fn source_column_widened(e: SqlEngine, pipeline: Logged) {
-    let Some((table, _guard, w, mut rig)) = logged_in_the_warehouse(e, e.int32(), pipeline) else {
+/// An incremental export into ClickHouse, already `loaded`, whose source column is widened from 32 to 64 bits: the load is refused by code on every attempt, `rivet validate` leaves the refusal, and the `ALTER TABLE` the refusal prints, run as printed, lets the load deliver the source.
+fn source_column_widened(e: SqlEngine, loaded: Option<Loaded>) {
+    let Some((table, _guard, w, mut rig)) = loaded else {
         return;
     };
     let (id, v) = (e.col("id"), e.col("v"));
@@ -4524,12 +4529,22 @@ fn a_query_column_added_then_removed_loads_the_source_into_the_warehouse(kind: S
 
 /// The sabotage row `source_column_widened_clickhouse` on the source `kind`.
 fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened(kind: SourceType) {
-    source_column_widened(sql(kind), BY_CURSOR);
+    let e = sql(kind);
+    source_column_widened(e, logged_in_the_warehouse(e, e.int32(), BY_CURSOR));
+}
+
+/// The sabotage row `source_column_widened_before_the_log_clickhouse` on the source `kind`.
+fn a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched(
+    kind: SourceType,
+) {
+    let e = sql(kind);
+    source_column_widened(e, loaded_once(e, e.int32(), BY_CURSOR));
 }
 
 /// The sabotage row `source_column_widened_keyset_clickhouse` on the source `kind`.
 fn a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened(kind: SourceType) {
-    source_column_widened(sql(kind), BY_KEY_PAGES);
+    let e = sql(kind);
+    source_column_widened(e, logged_in_the_warehouse(e, e.int32(), BY_KEY_PAGES));
 }
 
 /// The sabotage row `edit_destination_path_full` on the source `kind`.
@@ -8022,6 +8037,43 @@ fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mssql
 fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched(
+        SourceType::Oracle,
+    )
 }
 
 #[test]

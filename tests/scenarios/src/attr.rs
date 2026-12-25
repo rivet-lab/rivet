@@ -8947,6 +8947,14 @@ define_scenarios! {
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened", stem: "a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened" }),
     };
+    SabotageSourceColumnWidenedBeforeTheLogClickhouse => {
+        matrix: Sabotage,
+        id: "source_column_widened_before_the_log_clickhouse",
+        what: "a source column widened from 32 to 64 bits after the first loaded run of an incremental export into ClickHouse, so the next load is the one that turns the table into a change log: it is refused on every attempt (RIVET_LOAD_TARGET_OBJECT_CONFLICT, exit 5) with the table still under its name, `rivet validate` leaves the refusal, and the `ALTER TABLE ... MODIFY COLUMN` the refusal prints, run as printed, lets the load deliver the source, a value past 32 bits included",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched", stem: "a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched" }),
+    };
     SabotageSourceColumnWidenedKeysetClickhouse => {
         matrix: Sabotage,
         id: "source_column_widened_keyset_clickhouse",
