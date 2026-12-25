@@ -635,3 +635,31 @@ mod log_stamp_tests {
         assert_eq!(without_log_stamps("[\u{e9}"), "[\u{e9}");
     }
 }
+
+/// `run` while other files of `dir`, named as a state DB's own so no oracle takes them for a delivery, are renamed without a pause: a listing of `dir` names files that are gone when it looks at them.
+pub fn beside_files_that_come_and_go<T>(dir: &std::path::Path, run: impl FnOnce() -> T) -> T {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let name = |i: usize, side: &str| dir.join(format!(".rivet_state.db-beside-{i}.{side}"));
+    for i in 0..2000 {
+        std::fs::write(name(i, "a"), b"x").unwrap();
+    }
+    let done = AtomicBool::new(false);
+    let out = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut sides = ["a", "b"];
+            while !done.load(Ordering::Relaxed) {
+                for i in 0..2000 {
+                    std::fs::rename(name(i, sides[0]), name(i, sides[1])).unwrap();
+                }
+                sides.reverse();
+            }
+        });
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+        done.store(true, Ordering::Relaxed);
+        out
+    });
+    for path in (0..2000).flat_map(|i| [name(i, "a"), name(i, "b")]) {
+        let _ = std::fs::remove_file(path);
+    }
+    out.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}

@@ -447,7 +447,7 @@ fn run_pool_split_rerun_with(
     if resume {
         args.push("--resume");
     }
-    let resumed = run_rivet_env(&args, &[]);
+    let resumed = beside_files_that_come_and_go(&rig.out_dir(), || run_rivet_env(&args, &[]));
     assert!(
         resumed.status.success(),
         "resume run must succeed:\n{}",

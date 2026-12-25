@@ -1762,6 +1762,42 @@ seeds:
       oracle:
         cells: [validate_does_not_pass_over_a_run_copy_the_store_withholds_oracle, "lib:an_unread_run_copy_is_could_not_verify"]
 
+  - name: vanished-entry-fails-the-local-listing
+    class: "a listing of a local destination fails when one of its files is removed or renamed between the read of the directory and the look at the file, so a run beside another writer stops with RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE, exit 1, though the file is gone as intended"
+    history: "2026-12-25 - Nightly Recall run 51787727541, stand_pool_split_keyset_recovers_a_crash_postgres: two units of one `apply --pool --split` share a directory, one removes its dead run's part while the other lists; S3, GCS and Azure list with the metadata in one answer and have no such window"
+    scope: source
+    switch: vanished-entry-fails-the-local-listing
+    engines:
+      postgres:
+        cells:
+          - scenario: resilience_batch_crash
+            boundary: after_file_write
+          - stand_pool_split_keyset_recovers_a_crash_postgres
+          - "lib:list_prefix_beside_removals_and_renames_lists_what_stays"
+      mysql:
+        cells:
+          - scenario: resilience_batch_crash
+            boundary: after_file_write
+          - stand_pool_split_keyset_recovers_a_crash_mysql
+          - "lib:list_prefix_beside_removals_and_renames_lists_what_stays"
+      mssql:
+        cells:
+          - scenario: resilience_batch_crash
+            boundary: after_file_write
+          - stand_pool_split_keyset_recovers_a_crash_mssql
+          - "lib:list_prefix_beside_removals_and_renames_lists_what_stays"
+      mongo:
+        cells:
+          - scenario: resilience_batch_crash
+            boundary: after_file_write
+          - "lib:list_prefix_beside_removals_and_renames_lists_what_stays"
+      oracle:
+        cells:
+          - scenario: resilience_batch_crash
+            boundary: after_file_write
+          - stand_pool_split_keyset_recovers_a_crash_oracle
+          - "lib:list_prefix_beside_removals_and_renames_lists_what_stays"
+
   - name: success-marker-precedes-validate-verdict
     class: "`run --validate` writes `_SUCCESS` before its verdict, so a CDC snapshot that failed it is skipped by every later run"
     history: "see #1337 - a table added to a CDC stream fails `--validate` on its snapshot and loses its parts: the next plain run exits 0 and never takes it again; a failed first snapshot leaves every later run refused; PG, MySQL, MSSQL, MongoDB, Oracle"
