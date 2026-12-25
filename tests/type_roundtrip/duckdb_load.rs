@@ -23,11 +23,14 @@
 use crate::common::need::{DuckDb, Mssql, Mysql, Postgres, needs};
 use crate::common::*;
 
+use rivet::types::target::ExportTarget;
+
 use super::helpers::{
     MssqlCleanup, MysqlCleanup, PgCleanup, run_mssql_matrix_export, run_mysql_matrix_export,
     run_pg_matrix_export, setup_mssql_matrix_table, setup_mysql_matrix_table,
     setup_pg_matrix_table,
 };
+use super::kind_load::assert_every_kind_is_read_as_reported;
 
 // ─── PostgreSQL matrix → Parquet → DuckDB ──────────────────────────────────
 
@@ -54,6 +57,7 @@ fn duckdb_validates_postgres_type_matrix_parquet() {
     // through to VARCHAR but everything else must land natively.
     let described = q("DESCRIBE SELECT * FROM read_parquet('{f}')");
     let actual = duckdb_parse_describe(&described);
+    assert_every_kind_is_read_as_reported(&table_name, ExportTarget::DuckDb, &actual);
     let expected = [
         ("id", "BIGINT"),
         ("c_smallint", "SMALLINT"),

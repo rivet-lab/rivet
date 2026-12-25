@@ -99,12 +99,15 @@ pub fn clickhouse_parse_describe(described: Vec<serde_json::Value>) -> HashMap<S
 #[derive(Clone, Copy, Debug)]
 pub enum Autoload {
     NaiveTimestamp(u8),
+    TimeOfDay(u8),
     Uuid,
     Json,
 }
 
 /// First `(major, minor)` that reads a naive Parquet timestamp as `DateTime64(p, 'UTC')` (measured 24.8, 25.8, 26.3, 26.8, 26.10 on 2026-12-01).
 const NAIVE_TIMESTAMP_UTC_FROM: (u32, u32) = (26, 3);
+/// First `(major, minor)` that reads a Parquet time of day as `Time64(p)`, not as a naive timestamp on 1970-01-01.
+const TIME_NATIVE_FROM: (u32, u32) = (26, 10);
 /// First `(major, minor)` that reads a Parquet UUID as `UUID`, not `FixedString(16)`.
 const UUID_NATIVE_FROM: (u32, u32) = (26, 8);
 /// First `(major, minor)` that reads a JSON-annotated Parquet column as `JSON`, not `String`.
@@ -117,6 +120,8 @@ pub fn autoload_type(a: Autoload, version: (u32, u32)) -> String {
             format!("Nullable(DateTime64({p}, 'UTC'))")
         }
         Autoload::NaiveTimestamp(p) => format!("Nullable(DateTime64({p}))"),
+        Autoload::TimeOfDay(p) if version >= TIME_NATIVE_FROM => format!("Nullable(Time64({p}))"),
+        Autoload::TimeOfDay(p) => autoload_type(Autoload::NaiveTimestamp(p), version),
         Autoload::Uuid if version >= UUID_NATIVE_FROM => "Nullable(UUID)".into(),
         Autoload::Uuid => "Nullable(FixedString(16))".into(),
         Autoload::Json if version >= JSON_NATIVE_FROM => "Nullable(JSON)".into(),
