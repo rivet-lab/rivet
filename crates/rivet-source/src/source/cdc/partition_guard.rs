@@ -234,6 +234,18 @@ impl MovedIn {
         self.held.clear();
     }
 
+    /// How many leading rows of an open part of `len` no later change of the transaction can reorder.
+    pub fn settled(&self, len: usize) -> usize {
+        self.held.values().map(|h| h.at).min().unwrap_or(len)
+    }
+
+    /// The first `rows` of the open part were written out and left it.
+    pub fn written(&mut self, rows: usize) {
+        for h in self.held.values_mut() {
+            h.at = h.at.saturating_sub(rows);
+        }
+    }
+
     /// Push `ev` onto the open part `buf`; `moved_in` marks the insert half of a key move.
     pub fn push(
         &mut self,
@@ -997,8 +1009,13 @@ mod tests {
             position: super::super::Position::new(serde_json::json!(pos)),
             ..row(&["id", "v"], None, vec![2, 10])
         };
+        assert_eq!(moved.settled(3), 3, "nothing is held");
+        moved.push(&mut buf, ev("a"), &key, false);
         moved.push(&mut buf, ev("a"), &key, true);
         assert_eq!(moved.held.len(), 1);
+        assert_eq!(moved.settled(2), 1, "the row before the moved-in one");
+        moved.written(1);
+        assert_eq!(moved.settled(1), 0, "it is now the first of the buffer");
         moved.reset();
         assert!(moved.held.is_empty(), "a written part");
         moved.push(&mut buf, ev("a"), &key, true);
