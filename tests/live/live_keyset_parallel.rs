@@ -1667,6 +1667,54 @@ fn assert_scalar_within_obeys_its_budget(
     );
 }
 
+/// The slow count of `engine`, the read of 42 beside it and the guard of what they read: every row costs the server a fixed time, so the whole count outlasts a 1 s budget.
+fn slow_scalar(engine: SqlEngine) -> (String, &'static str, Option<Box<dyn std::any::Any>>) {
+    match engine {
+        SqlEngine::Pg => (
+            format!(
+                "SELECT COUNT(*) FROM generate_series(1, {TIMEOUT_ROWS}) g WHERE pg_sleep(0.002) IS NOT NULL"
+            ),
+            "SELECT 41 + 1",
+            None,
+        ),
+        SqlEngine::Mysql => {
+            let (table, guard) = engine.range_table("pk_sto_sc");
+            engine.insert(&table, 1..=TIMEOUT_ROWS, 5, None);
+            (
+                format!("SELECT COUNT(*) FROM {table} WHERE SLEEP(0.002) = 0"),
+                "SELECT 41 + 1",
+                Some(guard),
+            )
+        }
+        SqlEngine::Mssql => (
+            format!(
+                "SELECT COUNT(*) FROM (SELECT TOP {TIMEOUT_ROWS} ROW_NUMBER() OVER (ORDER BY (SELECT 1)) l FROM sys.all_columns) t \
+                 WHERE (SELECT COUNT(*) FROM sys.all_columns a CROSS JOIN (SELECT TOP 2 name FROM sys.all_columns) b WHERE CHECKSUM(a.name, b.name, t.l) <> 0) > 1"
+            ),
+            "SELECT 41 + 1",
+            None,
+        ),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => (
+            format!(
+                "SELECT COUNT(*) FROM (SELECT LEVEL l FROM dual CONNECT BY LEVEL <= {TIMEOUT_ROWS}) \
+                 WHERE (SELECT COUNT(*) FROM dual CONNECT BY LEVEL <= 20000 + MOD(l, 1)) > 0"
+            ),
+            "SELECT 41 + 1 FROM dual",
+            None,
+        ),
+    }
+}
+
+/// The bounded scalar read of `source`, connected to `engine`, is cancelled at its budget and leaves the connection usable.
+pub(crate) fn assert_scalar_within_obeys_on(
+    engine: SqlEngine,
+    source: &mut dyn rivet::source::Source,
+) {
+    let (slow_count, forty_two, _guard) = slow_scalar(engine);
+    assert_scalar_within_obeys_its_budget(source, &slow_count, forty_two);
+}
+
 /// PostgreSQL: the bounded scalar read is cancelled by `SET LOCAL statement_timeout` and leaves the connection usable.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -1674,59 +1722,16 @@ fn a_bounded_scalar_read_is_cancelled_at_its_budget_postgres() {
     let pg = needs::<Postgres>();
     let pg_url = pg.url();
     let mut source = rivet::source::postgres::PostgresSource::connect(pg_url.as_str()).unwrap();
-    assert_scalar_within_obeys_its_budget(
-        &mut source,
-        &format!(
-            "SELECT COUNT(*) FROM generate_series(1, {TIMEOUT_ROWS}) g WHERE pg_sleep(0.002) IS NOT NULL"
-        ),
-        "SELECT 41 + 1",
-    );
+    assert_scalar_within_obeys_on(SqlEngine::Pg, &mut source);
 }
 
 /// MySQL: the bounded scalar read is cancelled by `max_execution_time` and leaves the session as it was.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_bounded_scalar_read_is_cancelled_at_its_budget_mysql() {
-    use mysql::prelude::Queryable;
     let mysql = needs::<Mysql>();
-    let table = unique_name("pk_sto_sc");
-    let mut c = mysql_connect();
-    c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
-        .unwrap();
-    c.query_drop(format!(
-        "CREATE TABLE {table} (id BIGINT NOT NULL PRIMARY KEY)"
-    ))
-    .unwrap();
-    c.query_drop("SET SESSION cte_max_recursion_depth = 5000")
-        .unwrap();
-    c.query_drop(format!(
-        "INSERT INTO {table} (id) \
-         WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n < {TIMEOUT_ROWS}) \
-         SELECT n FROM seq"
-    ))
-    .unwrap();
     let mut source = rivet::source::mysql::MysqlSource::connect(&mysql.url()).unwrap();
-    assert_scalar_within_obeys_its_budget(
-        &mut source,
-        &format!("SELECT COUNT(*) FROM {table} WHERE SLEEP(0.002) = 0"),
-        "SELECT 41 + 1",
-    );
-    let _ = c.query_drop(format!("DROP TABLE IF EXISTS {table}"));
-}
-
-/// Oracle: the bounded scalar read is cancelled by the call timeout and leaves the connection usable; the caller holds the stand.
-#[cfg(feature = "oracle")]
-pub(crate) fn assert_oracle_scalar_within_obeys_its_budget() {
-    let mut source =
-        rivet::engines::connect(rivet::config::SourceType::Oracle, ORACLE_URL, None, None).unwrap();
-    assert_scalar_within_obeys_its_budget(
-        source.as_mut(),
-        &format!(
-            "SELECT COUNT(*) FROM (SELECT LEVEL l FROM dual CONNECT BY LEVEL <= {TIMEOUT_ROWS}) \
-             WHERE (SELECT COUNT(*) FROM dual CONNECT BY LEVEL <= 20000 + MOD(l, 1)) > 0"
-        ),
-        "SELECT 41 + 1 FROM dual",
-    );
+    assert_scalar_within_obeys_on(SqlEngine::Mysql, &mut source);
 }
 
 /// Dense keys of a skew fixture: a block at the bottom of the key axis, the nil uuid among them.

@@ -597,7 +597,7 @@ jobs:
         run: |
           cargo nextest run --archive-file "$RUNNER_TEMP/e2e-nextest.tar.zst" \
             --extract-to "$GITHUB_WORKSPACE" --extract-overwrite --run-ignored only --no-fail-fast \
-            -E 'binary(live_suite) and test(/^(live_three_cycles::(full|incremental|chunked|cdc)_into_clickhouse_three_cycles|live_source_conformance::a_source_answers_every_method|live_operator_contract::the_config_init_writes_runs_(full|incremental|chunked|cdc))_(postgres|mysql|mssql|oracle|mongo)$/) and test(~_${{ matrix.engine }})'
+            -E 'binary(live_suite) and test(/^(live_three_cycles::(full|incremental|chunked|cdc)_into_clickhouse_three_cycles|live_source_conformance::source_\w+|live_operator_contract::the_config_init_writes_runs_(full|incremental|chunked|cdc))_(postgres|mysql|mssql|oracle|mongo)$/) and test(~_${{ matrix.engine }})'
       - name: Memory and service logs
         if: failure()
         run: |

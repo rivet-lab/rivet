@@ -82,7 +82,8 @@ const PHASE_NA_CELL_CEILING: u64 = 0; // ratchet-pin: harness-phase-na-cells (re
 // 246 -> 236 (2026-12-23): docs/resilience-matrix.yaml is generated from the scenario registry and the product's phases and runners; the parallel keyset and rapid-run cells and a MongoDB arm are generated; two Oracle sweeps are rows that run once, which the census does not count, and no test was deleted.
 // 236 -> 181 (2026-12-23): docs/cross-config-matrix.yaml is generated from the scenario registry and docs/behaviour-matrix.yaml is gone; the per-engine tests are generated cells, and rows that run once left the count because the census counts only rows naming two or more tests.
 // 181 -> 161 (2026-12-24): docs/type-fidelity-matrix.yaml is generated; its cells per kind and engine call one body, its hand tests are rows that run once and leave the count because the census counts only rows naming two or more tests, and no test was deleted.
-const HAND_CELL_CEILING: u64 = 149; // ratchet-pin: harness-hand-cells (review 2027-02-01)
+// 149 -> 142 (2026-12-25): docs/source-conformance-matrix.yaml is generated from `SourceMethod::ALL`.
+const HAND_CELL_CEILING: u64 = 142; // ratchet-pin: harness-hand-cells (review 2027-02-01)
 
 // 0 -> 2111 (2026-12-17): hand fns named `_<engine>` outside `@generated` regions, 2022 of them under tests/ (design rule 20, owner chat 2026-12-17); a family folded into a cells! body lowers it.
 // 2111 -> 1888 (2026-12-17): the 64 generated cells of live_state_reset_partition.rs and the 159 of live_mode_transition.rs are `@generated` regions.
@@ -96,7 +97,8 @@ const HAND_CELL_CEILING: u64 = 149; // ratchet-pin: harness-hand-cells (review 2
 // 1322 -> 1318 (2026-12-23): docs/resilience-matrix.yaml is generated from the scenario registry and the product's phases and runners; three parallel keyset tests and one Oracle rapid-run test are generated cells now.
 // 1318 -> 1276 (2026-12-23): docs/cross-config-matrix.yaml is generated from the scenario registry and docs/behaviour-matrix.yaml is gone; the per-engine hand tests of its rows call one body through generated cells.
 // 1276 -> 1275 (2026-12-24): the PostgreSQL baseline text-check test went with the check.
-const ENGINE_NAMED_FN_CEILING: u64 = 1275; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+// 1275 -> 1270 (2026-12-25): the source conformance cells call one body through generated cells.
+const ENGINE_NAMED_FN_CEILING: u64 = 1270; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {
