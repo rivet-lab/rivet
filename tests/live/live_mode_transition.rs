@@ -956,18 +956,29 @@ fn an_interrupted_run_table_created_again(e: SqlEngine) {
         let ids = delivered_ids(e, dest.path());
         return assert_eq!(ids, (1..=10).collect::<Vec<_>>());
     }
+    let refused = Refused::by_code("RIVET_STATE_RUN_SHAPE_CHANGED", 5);
     let said = rig.refuses_twice_and_walks_out(
         &["run"],
         &[],
-        Refused::by_code("RIVET_STATE_RUN_SHAPE_CHANGED", 5),
-        vec![crate::common::Remedy::new(
-            "abandons it and the next run starts with a full pass",
-            Then::DeliversTheSource,
-            |r| {
-                let reset = r.cli(&["state", "reset-chunks", "--export", &table]);
-                assert!(reset.status.success());
-            },
-        )],
+        refused,
+        vec![
+            crate::common::Remedy::wrong(
+                "runs `rivet state accept`, which answers the same event under a stored cursor",
+                Then::Refuses(refused),
+                |r| {
+                    let accept = r.cli(&["state", "accept", "--export", &table]);
+                    assert!(accept.status.success());
+                },
+            ),
+            crate::common::Remedy::new(
+                "abandons it and the next run starts with a full pass",
+                Then::DeliversTheSource,
+                |r| {
+                    let reset = r.cli(&["state", "reset-chunks", "--export", &table]);
+                    assert!(reset.status.success());
+                },
+            ),
+        ],
     );
     assert!(said.contains("source table"), "{said}");
 }
@@ -2799,64 +2810,6 @@ fn incremental_query_param_value_changes_between_runs_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn incremental_table_dropped_and_created_again_postgres() {
-    let _driven = Driven::stack(SourceType::Postgres);
-    incremental_table_dropped_and_created_again(sql(SourceType::Postgres))
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn incremental_table_dropped_and_created_again_mysql() {
-    let _driven = Driven::stack(SourceType::Mysql);
-    incremental_table_dropped_and_created_again(sql(SourceType::Mysql))
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn incremental_table_dropped_and_created_again_mssql() {
-    let _driven = Driven::stack(SourceType::Mssql);
-    incremental_table_dropped_and_created_again(sql(SourceType::Mssql))
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn incremental_table_dropped_and_created_again_oracle() {
-    let _driven = Driven::stack(SourceType::Oracle);
-    incremental_table_dropped_and_created_again(sql(SourceType::Oracle))
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn an_interrupted_run_table_created_again_postgres() {
-    let _driven = Driven::stack(SourceType::Postgres);
-    an_interrupted_run_table_created_again(sql(SourceType::Postgres))
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn an_interrupted_run_table_created_again_mysql() {
-    let _driven = Driven::stack(SourceType::Mysql);
-    an_interrupted_run_table_created_again(sql(SourceType::Mysql))
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn an_interrupted_run_table_created_again_mssql() {
-    let _driven = Driven::stack(SourceType::Mssql);
-    an_interrupted_run_table_created_again(sql(SourceType::Mssql))
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn an_interrupted_run_table_created_again_oracle() {
-    let _driven = Driven::stack(SourceType::Oracle);
-    an_interrupted_run_table_created_again(sql(SourceType::Oracle))
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
 fn incremental_login_picks_another_schema_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     incremental_login_picks_another_schema(sql(SourceType::Postgres))
@@ -2911,6 +2864,64 @@ fn an_interrupted_run_login_picks_another_schema_mssql() {
 fn an_interrupted_run_login_picks_another_schema_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     an_interrupted_run_login_picks_another_schema(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_table_dropped_and_created_again_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_table_dropped_and_created_again(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_table_dropped_and_created_again_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_table_dropped_and_created_again(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_table_dropped_and_created_again_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_table_dropped_and_created_again(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_table_dropped_and_created_again_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_table_dropped_and_created_again(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_table_created_again_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_interrupted_run_table_created_again(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_table_created_again_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_interrupted_run_table_created_again(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_table_created_again_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_interrupted_run_table_created_again(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_table_created_again_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_interrupted_run_table_created_again(sql(SourceType::Oracle))
 }
 
 #[test]
