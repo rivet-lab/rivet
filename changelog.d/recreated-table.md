@@ -7,6 +7,6 @@
   `RIVET_STATE_RUN_SHAPE_CHANGED` (exit 5). **What to do:** `rivet state accept -c <config> --export
   <name>` takes the new table and goes on from the cursor (rows below it are not delivered); `rivet
   state reset` starts over with a full pass, whose load replaces the warehouse rows that have the same
-  key. An export over a table that is rebuilt every night stops after each rebuild: run `rivet state
+  key and leaves the ones the new table no longer holds. An export over a table that is rebuilt every night stops after each rebuild: run `rivet state
   accept` at the end of the rebuild job, or rebuild with `TRUNCATE` and `INSERT`. Not noticed: a table
   behind a view, and any table on MySQL. The first run after the upgrade records the number.

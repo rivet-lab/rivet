@@ -253,24 +253,18 @@ pub fn build_plan_on(
             strategy
         }
         ExportMode::TimeWindow => {
-            let column = export.time_column.clone().ok_or_else(|| {
+            let requires = |setting: &str| {
                 crate::error::coded(
                     crate::error::codes::CONFIG_MODE_SETTING_INVALID,
                     format!(
-                        "export '{}': time_window mode requires 'time_column'",
+                        "export '{}': time_window mode requires '{setting}'",
                         export.name
                     ),
                 )
-            })?;
-            let days_window = export.days_window.ok_or_else(|| {
-                crate::error::coded(
-                    crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                    format!(
-                        "export '{}': time_window mode requires 'days_window'",
-                        export.name
-                    ),
-                )
-            })?;
+            };
+            let column = export.time_column.clone();
+            let column = column.ok_or_else(|| requires("time_column"))?;
+            let days_window = export.days_window.ok_or_else(|| requires("days_window"))?;
             ExtractionStrategy::TimeWindow {
                 column,
                 column_type: export.time_column_type,

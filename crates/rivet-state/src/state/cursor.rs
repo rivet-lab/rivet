@@ -992,8 +992,9 @@ impl StateStore {
                  goes on from the stored progress — rows of the new table below it are not \
                  delivered. To read the whole new table, `rivet state reset -c <config> --export \
                  {export_name}` starts over with a full pass, and a `rivet load` of it REPLACES \
-                 the rows in the warehouse that have the same key: to keep them, give the export a \
-                 name, a destination and a warehouse table of its own instead. A table that is \
+                 the rows in the warehouse that have the same key and leaves the ones the new \
+                 table no longer holds: to keep the old rows apart, give the export a name, a \
+                 destination and a warehouse table of its own instead. A table that is \
                  rebuilt on a schedule needs `rivet state accept` after each rebuild.",
                 of.table,
                 of.was,

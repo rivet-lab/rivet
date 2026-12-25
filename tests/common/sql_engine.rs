@@ -547,6 +547,11 @@ impl SqlEngine {
         ));
     }
 
+    /// Drop `table` under the guard that made it.
+    pub fn drop_table(self, table: &str) {
+        self.exec(&format!("DROP TABLE {table}"));
+    }
+
     /// Drop `table`, made by [`SqlEngine::range_table`], and create it again with the rows it held.
     pub fn drop_and_create_again(self, table: &str) {
         let (kept, _guard) = self.range_table("kept");
@@ -554,7 +559,7 @@ impl SqlEngine {
             self.exec(&add_rows_sql(to, &format!("SELECT * FROM {from}")));
         };
         copy(&kept, table);
-        self.exec(&format!("DROP TABLE {table}"));
+        self.drop_table(table);
         self.range_table_again(table);
         copy(table, &kept);
     }
