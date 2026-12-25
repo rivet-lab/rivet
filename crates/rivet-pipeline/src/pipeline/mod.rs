@@ -3,6 +3,7 @@
 mod aggregate;
 mod apply_cmd;
 pub(crate) mod cdc;
+pub(crate) mod cdc_admission;
 pub(crate) mod cdc_job;
 pub(crate) mod cdc_release;
 mod cdc_tables;

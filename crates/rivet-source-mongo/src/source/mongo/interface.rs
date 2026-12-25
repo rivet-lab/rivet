@@ -84,15 +84,16 @@ impl EngineInterface for MongoEngine {
     }
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
-        let Some(ckpt) = at.checkpoint else {
-            return Ok(());
-        };
-        match resumes_from(SourceType::Mongo, ckpt, at.prior)? {
-            Some(position) => {
-                super::cdc::refuse_a_removed_capture(at.url, at.tls, &position, at.tables)
-            }
-            None => Ok(()),
-        }
+        at.checkpoint.map_or(Ok(()), |ckpt| {
+            resumes_from(SourceType::Mongo, ckpt, at.prior).map(drop)
+        })
+    }
+
+    fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
+        let position = at.checkpoint.map(Position::load).transpose()?.flatten();
+        position.map_or(Ok(()), |position| {
+            super::cdc::refuse_a_removed_capture(at.url, at.tls, &position, at.tables)
+        })
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {

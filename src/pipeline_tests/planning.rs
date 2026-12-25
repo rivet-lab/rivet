@@ -130,10 +130,13 @@ fn the_stream_verdict_reaches_every_cdc_export_and_no_batch_export() {
     let marker = out.join("a/snapshot/_SUCCESS");
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
     std::fs::write(&marker, b"").unwrap();
-    let pending: Vec<String> = crate::pipeline::cdc_job::pending_snapshot_legs(
-        crate::engines::ENGINES,
-        &config,
-        &config.exports[0],
+    let pending: Vec<String> = crate::pipeline::cdc_admission::pending_legs(
+        crate::pipeline::cdc_admission::Stream {
+            engines: crate::engines::ENGINES,
+            config: &config,
+            export: &config.exports[0],
+            config_path: "rivet.yaml",
+        },
         None,
     )
     .unwrap()

@@ -91,6 +91,12 @@ impl EngineInterface for MysqlEngine {
         })
     }
 
+    fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
+        at.checkpoint.map_or(Ok(()), |ckpt| {
+            super::cdc::MysqlChangeStream::refuse_a_removed_capture(at.url, at.tls, ckpt, at.tables)
+        })
+    }
+
     fn cdc_cell_rules(&self) -> &'static CellRules {
         &super::cdc::CELL_RULES
     }

@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use super::cdc_admission::{AdmittedStream, Stream};
+use super::stored_progress::AdmittedProgress;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate_plan};
@@ -8,7 +10,6 @@ use crate::state::{ProgressClaim, StateStore};
 
 use super::BatchRunner;
 use super::RunOptions;
-use super::cdc_job::refuse_mixed_id_types;
 use super::chunked::{self, run_chunked_parallel_checkpoint};
 use super::dead_parts::{publish_under_lease, settle_run_lease};
 use super::manifest_writer::Delivery;
@@ -1457,7 +1458,7 @@ fn claim_export_run<'s>(
     plan: &ResolvedRunPlan,
     tail: &TailPolicy<'_>,
 ) -> Result<(
-    ProgressClaim<'s>,
+    AdmittedProgress<'s>,
     crate::state::LoadLease<'s>,
     Option<ResolvedRunPlan>,
 )> {
@@ -1466,8 +1467,8 @@ fn claim_export_run<'s>(
             Some(_) => e,
             None => state_not_writable(&plan.export_name, &e),
         })?;
-    let progress = state.claim(plan.progress_key())?;
-    super::stored_progress::admit(state, tail.config, plan, progress.key())?;
+    let claim = state.claim(plan.progress_key())?;
+    let progress = AdmittedProgress::of(state, tail.config, plan, claim)?;
     let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;
     let marked = super::finalize::mark_unmarked_runs(state, plan, tail.family);
     super::finalize::may_replace_the_manifest(&plan.export_name, &marked)?;
@@ -1512,7 +1513,7 @@ fn settle_summary_status(
 /// Run `plan` on the batch runner its strategy dispatches to.
 fn run_batch_runner(
     state: &StateStore,
-    progress: &crate::state::ProgressClaim<'_>,
+    progress: &AdmittedProgress<'_>,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     (config_path, chunk_source): (&str, chunked::ChunkSource),
@@ -1965,30 +1966,6 @@ fn run_snapshot_legs(
     }
 }
 
-/// Refuse captured tables this run cannot go on with (another table under a name, mixed `_id` types under a baseline), else what it reads.
-fn hold_tables(
-    opts: &RunOptions<'_>,
-    (config, export, config_path): (&Config, &ExportConfig, &str),
-    state: &StateStore,
-    meta: &mut Option<Box<dyn crate::source::Source>>,
-    pending: &[ExportConfig],
-) -> Result<super::cdc_tables::CapturedNumbers> {
-    let tables = super::cdc_tables::hold_captured_tables(
-        opts.engines,
-        config,
-        export,
-        state,
-        config_path,
-        meta.as_deref_mut(),
-        pending,
-    )?;
-    if !pending.is_empty() {
-        let config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
-        refuse_mixed_id_types(opts.engines, config, export, config_dir)?;
-    }
-    Ok(tables)
-}
-
 /// A stop before the baseline legs: releases a first run's anchor, notifies and fails the export.
 fn stop_around_baseline(
     config: &Config,
@@ -2039,10 +2016,6 @@ pub fn run_export_job_inner(
             let summary = synthetic_failed_summary(&export.name, &e);
             return (Err(e), summary);
         }
-        let grants = match super::cdc_job::resolve_grants(opts.engines, config, export) {
-            Ok(g) => g,
-            Err(e) => return stop_around_baseline(config, export, state, None, e),
-        };
         let mut meta = opts.engines.create_source(&config.source).ok();
         let first_run = super::cdc_release::FirstRun::of(
             opts.engines,
@@ -2052,29 +2025,17 @@ pub fn run_export_job_inner(
             config_path,
             meta.as_deref_mut(),
         );
-        let pending = match super::cdc_job::initial_snapshot_pending(
+        let stream = Stream {
+            engines: opts.engines,
             config,
             export,
-            state,
             config_path,
-            grants.as_ref(),
-            opts,
-        ) {
-            Ok(p) => p,
-            Err(e) => return stop_around_baseline(config, export, state, first_run, e),
         };
-        if let Err(e) = super::cdc_job::refuse_lost_file_anchor(config, export, state, config_path)
-        {
-            return stop_around_baseline(config, export, state, None, e);
-        }
-        let tables = match hold_tables(
-            opts,
-            (config, export, config_path),
-            state,
-            &mut meta,
-            &pending,
-        ) {
-            Ok(tables) => tables,
+        let validated = opts.validate || opts.reconcile;
+        let admitted = AdmittedStream::of(stream, Some(state), meta.as_deref_mut(), validated)
+            .and_then(|admitted| admitted.begin(state).map(|pending| (admitted, pending)));
+        let (admitted, pending) = match admitted {
+            Ok(admitted) => admitted,
             Err(e) => return stop_around_baseline(config, export, state, first_run, e),
         };
         let meta = if pending.is_empty() { meta } else { None };
@@ -2095,11 +2056,11 @@ pub fn run_export_job_inner(
                 export,
                 state,
                 opts,
-                grants,
+                &admitted,
                 meta,
             );
             super::cdc_job::record_file_anchor(config, export, state, config_path, &outcome.0);
-            tables.keep(state, &outcome.0);
+            admitted.keep(state, &outcome.0);
             outcome
         });
         if let Some(first) = first_run {
@@ -5143,6 +5104,10 @@ mod harm_bracket_tests {
 
         fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> crate::error::Result<()> {
             NOTHING.refuse_a_lost_cdc_position(at)
+        }
+
+        fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> crate::error::Result<()> {
+            NOTHING.refuse_a_removed_cdc_table(at)
         }
 
         fn cdc_cell_rules(&self) -> &'static crate::source::cdc::value::CellRules {

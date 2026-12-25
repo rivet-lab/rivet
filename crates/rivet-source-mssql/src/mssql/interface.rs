@@ -98,6 +98,10 @@ impl EngineInterface for MssqlEngine {
         super::cdc::refuse_a_lost_position(at.url, ci, resume, at.tls)
     }
 
+    fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
+        Ok(())
+    }
+
     fn cdc_cell_rules(&self) -> &'static CellRules {
         &CellRules::AS_READ
     }

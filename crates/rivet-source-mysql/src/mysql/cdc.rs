@@ -245,6 +245,20 @@ pub(crate) struct MysqlChangeStream {
     captured_databases: Vec<String>,
 }
 
+/// The most unread binary log a check reads through for a removed table.
+const UNREAD_LOOK: u64 = 256 * 1024 * 1024;
+
+/// The replica id a check reads the binary log under, apart from the one a running stream holds.
+fn look_id() -> u32 {
+    4_000_000_000 | (std::process::id() & 0x00FF_FFFF)
+}
+
+/// How many bytes the `logs` of a server hold after `pos` of `file`.
+fn unread_bytes(logs: &[(String, u64)], file: &str, pos: u64) -> u64 {
+    let after = logs.iter().skip_while(|(name, _)| name != file);
+    after.map(|(_, size)| size).sum::<u64>().saturating_sub(pos)
+}
+
 impl MysqlChangeStream {
     /// A checkpoint position at `log_pos` in the current file, carrying the server identity.
     fn position_at(&self, log_pos: u64) -> Position {
@@ -1089,6 +1103,43 @@ impl MysqlChangeStream {
         #[expect(clippy::expect_used)]
         let pos: u64 = row.get(1).expect("binlog pos column");
         Ok((file, pos))
+    }
+
+    /// Refuse a checkpoint after which the binary log tells that a captured table was dropped, replaced or emptied; reads the unread log up to now when it is at most [`UNREAD_LOOK`] bytes.
+    pub(crate) fn refuse_a_removed_capture(
+        url: &str,
+        tls: Option<&TlsConfig>,
+        ckpt: &Path,
+        tables: &[String],
+    ) -> Result<()> {
+        let saved = Position::load(ckpt)?;
+        let Some((file, pos)) =
+            Self::resume_from_checkpoint(saved.as_ref(), &ckpt.display().to_string())?
+        else {
+            return Ok(());
+        };
+        let logs: Vec<mysql::Row> = connect_conn(url, tls)?.query("SHOW BINARY LOGS")?;
+        let logs = logs.iter().filter_map(|r| Some((r.get(0)?, r.get(1)?)));
+        let unread = unread_bytes(&logs.collect::<Vec<_>>(), &file, pos);
+        if unread > UNREAD_LOOK {
+            log::warn!(target: "rivet::source::mysql::cdc",
+                "mysql cdc: {} MB of the binary log are not read yet, too much to look through here, \
+                 so a captured table dropped since the last run may be unnoticed; the run refuses it",
+                unread / (1024 * 1024)
+            );
+            return Ok(());
+        }
+        let mode = DrainMode::BoundedAtOpen;
+        let stream = Self::open(url, look_id(), file, pos, mode, tls, tables.to_vec())?;
+        let truncated = crate::error::codes::SOURCE_CDC_TRUNCATED.id;
+        for change in stream {
+            match change {
+                Ok(_) => {}
+                Err(e) if crate::error::error_code(&e) == Some(truncated) => return Err(e),
+                Err(_) => return Ok(()),
+            }
+        }
+        Ok(())
     }
 
     /// Persist the source's CURRENT position to `ckpt`.
@@ -3126,6 +3177,22 @@ impl ChangeStream for MysqlChangeStream {
 
 #[cfg(test)]
 mod tests {
+    /// What a server holds past a position is the rest of its file and every later file.
+    #[test]
+    fn unread_bytes_count_from_the_position_to_the_last_file() {
+        let logs = [("b.1", 100), ("b.2", 50), ("b.3", 7)].map(|(n, s)| (n.to_string(), s));
+        assert_eq!(super::unread_bytes(&logs, "b.2", 20), 37);
+        assert_eq!(super::unread_bytes(&logs, "b.1", 0), 157);
+        assert_eq!(super::unread_bytes(&logs, "b.3", 7), 0);
+        assert_eq!(super::unread_bytes(&logs, "gone", 3), 0);
+    }
+
+    /// The id a check reads the log under is not the one a stream takes by default.
+    #[test]
+    fn a_look_reads_under_an_id_of_its_own() {
+        assert!(super::look_id() >= 4_000_000_000);
+    }
+
     /// An image with fewer values than its table has columns is refused, whichever of the two it is.
     #[test]
     fn a_row_image_that_lacks_a_column_is_refused() {

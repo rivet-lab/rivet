@@ -4,10 +4,36 @@ use crate::config::Config;
 use crate::error::Result;
 use crate::plan::ResolvedRunPlan;
 use crate::source::Source;
-use crate::state::{ProgressKey, StateStore};
+use crate::state::{ProgressClaim, ProgressKey, StateStore};
 
-/// Refuse the claimed export of `plan` whose rows another name or a lost state already delivered; `config` is `None` for a sealed plan.
-pub(super) fn admit(
+/// The claimed progress of an export whose stored progress its run may continue; only [`AdmittedProgress::of`] makes one, and a batch runner takes nothing else.
+pub(super) struct AdmittedProgress<'s> {
+    claim: ProgressClaim<'s>,
+}
+
+impl<'s> AdmittedProgress<'s> {
+    /// Admit the claimed export of `plan`, or refuse one whose rows another name or a lost state already delivered; `config` is `None` for a sealed plan.
+    pub(super) fn of(
+        state: &StateStore,
+        config: Option<&Config>,
+        plan: &ResolvedRunPlan,
+        claim: ProgressClaim<'s>,
+    ) -> Result<Self> {
+        admit(state, config, plan, claim.key())?;
+        Ok(Self { claim })
+    }
+}
+
+impl<'s> std::ops::Deref for AdmittedProgress<'s> {
+    type Target = ProgressClaim<'s>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.claim
+    }
+}
+
+/// The one order of the refusals stored progress gives the claimed export of `plan`.
+fn admit(
     state: &StateStore,
     config: Option<&Config>,
     plan: &ResolvedRunPlan,
@@ -20,8 +46,29 @@ pub(super) fn admit(
     super::lost_state::refuse_lost_state(Some(state), plan, loaded)
 }
 
+/// A planned export that met every refusal of its run over stored progress; only [`Rehearsed::of`] makes one.
+pub(super) struct Rehearsed(());
+
+impl Rehearsed {
+    /// Ask of `plan` what [`refuse_what_run_refuses`] asks.
+    pub(super) fn of(
+        state: Option<&StateStore>,
+        config: &Config,
+        plan: &ResolvedRunPlan,
+        src: Option<&mut dyn Source>,
+    ) -> Result<Self> {
+        refuse_what_run_refuses(state, config, plan, src).map(|()| Self(()))
+    }
+
+    /// One for a test that reads no progress.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(super) fn for_tests() -> Self {
+        Self(())
+    }
+}
+
 /// The refusal `run` meets over the progress stored for `plan`'s export, read from the state beside the config and written nowhere.
-pub(super) fn refuse_what_run_refuses(
+fn refuse_what_run_refuses(
     state: Option<&StateStore>,
     config: &Config,
     plan: &ResolvedRunPlan,

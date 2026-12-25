@@ -584,7 +584,7 @@ mod check_error_tests {
 }
 
 /// One selected batch export as `rivet run` plans it, or the refusal `run` would raise.
-type BatchPlan = (String, Result<crate::pipeline::planning::PlannedExport>);
+type BatchPlan = (String, Result<crate::pipeline::planning::AdmittedExport>);
 
 /// Every selected batch export planned by the function `run` executes, `--strict` as given.
 fn batch_plans(
@@ -639,7 +639,12 @@ fn planned_strategies(plans: &[BatchPlan]) -> preflight::PlannedStrategies {
                 !refused.contains(name.as_str())
             )
         })
-        .filter_map(|(name, plan)| Some((name.clone(), plan.as_ref().ok()?.plan.strategy.clone())))
+        .filter_map(|(name, plan)| {
+            Some((
+                name.clone(),
+                plan.as_ref().ok()?.planned.plan.strategy.clone(),
+            ))
+        })
         .collect()
 }
 
@@ -649,7 +654,7 @@ fn plan_report(plans: Vec<BatchPlan>, json_output: bool) -> (Vec<String>, Option
     let mut refused: Option<anyhow::Error> = None;
     for (name, plan) in plans {
         let planned = match plan {
-            Ok(planned) => planned,
+            Ok(admitted) => admitted.planned,
             Err(e) => {
                 if !json_output {
                     lines.push(format!("Rejected: export '{name}': {e:#}"));
@@ -1277,7 +1282,8 @@ mod loads_listing_tests {
 
 #[cfg(test)]
 mod check_plan_report_tests {
-    use crate::pipeline::planning::PlannedExport;
+    use crate::pipeline::planning::test_support::admitted;
+    use crate::pipeline::planning::{AdmittedExport, PlannedExport};
     use crate::plan::DiagnosticLevel;
     use crate::plan::validate::Diagnostic;
 
@@ -1288,11 +1294,11 @@ mod check_plan_report_tests {
         assert!(!super::check_plan_flags(false).strict);
     }
 
-    fn planned(diags: Vec<Diagnostic>) -> PlannedExport {
-        PlannedExport {
+    fn planned(diags: Vec<Diagnostic>) -> AdmittedExport {
+        admitted(PlannedExport {
             plan: crate::plan::test_support::test_plan(),
             diags,
-        }
+        })
     }
 
     fn diag(level: DiagnosticLevel, rule: &'static str) -> Diagnostic {

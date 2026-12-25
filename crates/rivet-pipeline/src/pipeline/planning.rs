@@ -1,5 +1,6 @@
 //! The decisions `run` takes before its first write, taken by `check`, `doctor` and `plan` through the same functions.
 
+use super::cdc_admission::{AdmittedStream, Stream};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -41,6 +42,12 @@ impl PlanFlags {
 pub struct PlannedExport {
     pub plan: ResolvedRunPlan,
     pub diags: Vec<Diagnostic>,
+}
+
+/// One batch export that `run` would plan and go on to execute; only [`plan_and_admit`] makes one.
+pub struct AdmittedExport {
+    pub planned: PlannedExport,
+    _rehearsed: super::stored_progress::Rehearsed,
 }
 
 /// The batch plan of one export, with a missing relation coded and a rejected plan refused: the one build `run` executes.
@@ -156,7 +163,7 @@ pub fn plan_and_admit(
     config_dir: &Path,
     flags: PlanFlags,
     params: Option<&HashMap<String, String>>,
-) -> Result<PlannedExport> {
+) -> Result<AdmittedExport> {
     #[expect(clippy::as_conversions)]
     plan_batch_export(
         engines,
@@ -169,15 +176,18 @@ pub fn plan_and_admit(
     )
     .and_then(|p| {
         let src = src.as_deref_mut().ok().map(|s| s as &mut dyn Source);
-        super::stored_progress::refuse_what_run_refuses(state, config, &p.plan, src).map(|()| p)
+        super::stored_progress::Rehearsed::of(state, config, &p.plan, src).map(|r| AdmittedExport {
+            planned: p,
+            _rehearsed: r,
+        })
     })
     .and_then(|p| refuse_recorded_unit(engines, state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
-            admit_columns(s, config, &p.plan, export, config_dir, params, flags.strict).map(|()| p)
+            admit_columns(s, config, &p.planned.plan, export, config_dir, params, flags.strict).map(|()| p)
         }
         Err(_)
-            if p.plan.column_overrides.is_empty()
+            if p.planned.plan.column_overrides.is_empty()
                 || seeded!("check-unreachable-override-admitted", true, false) =>
         {
             Ok(p)
@@ -219,7 +229,7 @@ pub fn plan_run(
     params: Option<&HashMap<String, String>>,
     flags: PlanFlags,
     cdc_baseline: bool,
-) -> Result<Vec<(String, Result<PlannedExport>)>> {
+) -> Result<Vec<(String, Result<AdmittedExport>)>> {
     let config_dir = super::cdc_job::dir_of(config_path);
     let exports = select_exports(engines, config, export_name, config_dir, params)?;
     let state = seeded!(
@@ -258,18 +268,18 @@ pub fn plan_run(
             continue;
         }
         let shared = src.as_deref_mut().ok();
-        let admitted = super::cdc_job::admit_stream(
+        let stream = Stream {
             engines,
             config,
             export,
-            state.as_ref(),
             config_path,
-            shared,
-        )
-        .and_then(|legs| {
-            refuse_recorded_unit(engines, state.as_ref(), config, export, config_dir, params)
-                .map(|()| legs)
-        });
+        };
+        let admitted = AdmittedStream::of(stream, state.as_ref(), shared, false)
+            .and_then(AdmittedStream::rehearse)
+            .and_then(|legs| {
+                refuse_recorded_unit(engines, state.as_ref(), config, export, config_dir, params)
+                    .map(|()| legs)
+            });
         match admitted {
             Ok(legs) => {
                 for leg in legs {
@@ -347,6 +357,14 @@ pub fn missing_relation_of(
 pub mod test_support {
     use crate::config::{Config, ExportConfig};
     use crate::error::Result;
+
+    /// `planned` as if it had met every refusal of its run.
+    pub fn admitted(planned: super::PlannedExport) -> super::AdmittedExport {
+        super::AdmittedExport {
+            planned,
+            _rehearsed: crate::pipeline::stored_progress::Rehearsed::for_tests(),
+        }
+    }
 
     pub fn one_export_config(source_type: &str, extra: &str) -> Result<Config> {
         Config::from_yaml(&format!(
@@ -578,7 +596,7 @@ mod tests {
     }
 
     /// The verdict of `orders` as `plan_run` plans it over the state beside the config in `dir`.
-    fn verdict_of_orders(config: &Config, dir: &Path) -> Result<PlannedExport> {
+    fn verdict_of_orders(config: &Config, dir: &Path) -> Result<AdmittedExport> {
         let engines = crate::pipeline::TEST_ENGINES;
         let mut planned = plan_run(
             engines,

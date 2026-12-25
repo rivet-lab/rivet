@@ -89,6 +89,10 @@ impl EngineInterface for OracleEngine {
         })
     }
 
+    fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
+        Ok(())
+    }
+
     fn cdc_cell_rules(&self) -> &'static CellRules {
         &super::cdc::CELL_RULES
     }

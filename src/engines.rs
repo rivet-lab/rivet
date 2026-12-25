@@ -174,6 +174,10 @@ pub mod without_oracle {
             Err(oracle_feature_missing())
         }
 
+        fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
+            Err(oracle_feature_missing())
+        }
+
         fn cdc_cell_rules(&self) -> &'static CellRules {
             &CellRules::AS_READ
         }
