@@ -112,7 +112,7 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
                                 Ok(TableDone::Work(cdc_work(&report)))
                             }
                             None => {
-                                say(format!("CDC LOAD SKIP [{}]: up to date", plan.table));
+                                say(skip_line("CDC LOAD", &plan.table, journal));
                                 Ok(TableDone::Skipped(load::result::UP_TO_DATE))
                             }
                         }
@@ -129,10 +129,7 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
                                 Ok(TableDone::Work(Work::loaded(report.rows(), report.wrote())))
                             }
                             None => {
-                                say(format!(
-                                    "INCREMENTAL LOAD SKIP [{}]: up to date",
-                                    plan.table
-                                ));
+                                say(skip_line("INCREMENTAL LOAD", &plan.table, journal));
                                 Ok(TableDone::Skipped(load::result::UP_TO_DATE))
                             }
                         }
@@ -153,7 +150,7 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
                                 )))
                             }
                             None => {
-                                say(format!("LOAD SKIP [{}]: up to date", plan.table));
+                                say(skip_line("LOAD", &plan.table, journal));
                                 Ok(TableDone::Skipped(load::result::UP_TO_DATE))
                             }
                         }
@@ -690,14 +687,21 @@ pub fn no_success_note(
     prefix: &str,
     manifests_seen: usize,
     success_runs: usize,
+    loaded_runs: usize,
 ) -> Option<String> {
+    let so_far = match loaded_runs {
+        0 => "nothing has been loaded",
+        _ => {
+            "this load adds nothing to what earlier loads left in the table, which may lack newer rows"
+        }
+    };
     (manifests_seen > 0 && success_runs == 0).then(|| {
         format!(
             "  load [{table}]: {manifests_seen} manifest(s) under {prefix} and NOT ONE is Success — \
-             every run there aborted, failed `--reconcile` or is still writing, so nothing has been loaded. \
-             This is not 'up to date': re-run the export, then load. A crashed run's \
-             parts are deliberately left unread; the retry returns them under a new \
-             run id."
+             every run there was stopped, aborted, failed `--reconcile` or is still writing, so {so_far}. \
+             Run `rivet run` for the export, then load; if it stops again, its message names the \
+             way on. A crashed run's parts are deliberately left unread; the retry returns \
+             them under a new run id."
         )
     })
 }
@@ -739,6 +743,7 @@ pub fn prepare_load(
     state: Option<&StateStore>,
     target_fqtn: &str,
     allow_source_drift: bool,
+    journal: &load::result::JobJournal,
 ) -> Result<Option<LoadInputs>> {
     let active_at_fetch = writers_before_fetch(state, &plan.gcs_prefix);
     let (keyed, foreign) = load::reconcile::own_manifests(
@@ -792,10 +797,15 @@ pub fn prepare_load(
     let listed = keyed.clone();
     let new = load::reconcile::select_runs(keyed, &loaded, plan.mode)?;
     if new.is_empty() {
-        if let Some(note) =
-            no_success_note(&plan.table, &plan.gcs_prefix, manifests_seen, success_runs)
-        {
+        if let Some(note) = no_success_note(
+            &plan.table,
+            &plan.gcs_prefix,
+            manifests_seen,
+            success_runs,
+            loaded.len(),
+        ) {
             eprintln!("{note}");
+            journal.no_success_staged();
         }
         return Ok(seeded!(
             "empty-staging-empties-the-table",
@@ -1031,18 +1041,36 @@ impl LoadCtx<'_> {
     }
 }
 
-/// The "up to date" line of a load with nothing to write.
+/// Why a table with nothing to write is skipped, in the words its line ends with.
+fn skipped_because(journal: &load::result::JobJournal) -> &'static str {
+    match journal.has_success_staged() {
+        true => "up to date",
+        false => "nothing to load, no staged run is Success",
+    }
+}
+
+/// The report line of a `table` that `command` had nothing to write to.
+fn skip_line(command: &str, table: &str, journal: &load::result::JobJournal) -> String {
+    format!("{command} SKIP [{table}]: {}", skipped_because(journal))
+}
+
+/// The line of a load with nothing to write.
 fn print_up_to_date(job: &LoadJob<'_>) {
     eprintln!("{}", up_to_date_line(job));
 }
 
-/// The text of the "up to date" line, pure so its wording is graded.
+/// The text of the line of a load with nothing to write, pure so its wording is graded.
 pub fn up_to_date_line(job: &LoadJob<'_>) -> String {
+    let every_run_loaded = match job.journal.has_success_staged() {
+        true => " — every extraction run already loaded",
+        false => "",
+    };
     format!(
-        "  {} {} → {}: up to date — every extraction run already loaded",
+        "  {} {} → {}: {}{every_run_loaded}",
         up_to_date_label(job.mode),
         job.plan.table,
         job.plan.load.target.name(),
+        skipped_because(&job.journal),
     )
 }
 
@@ -1100,6 +1128,7 @@ pub fn execute_load<R>(
         job.state,
         &target_fqtn,
         job.allow_source_drift,
+        &job.journal,
     )
     .and_then(|inputs| {
         let runs = inputs.as_ref().map_or(&[][..], |i| &i.runs);
@@ -2312,6 +2341,51 @@ pub fn generate_run_id() -> String {
 #[cfg(test)]
 mod load_message_tests {
     use super::*;
+
+    /// A prefix without one Success run says what the table holds and never calls it up to date.
+    #[test]
+    fn a_prefix_with_no_success_run_is_not_up_to_date() {
+        assert_eq!(no_success_note("t", "gs://b/p/", 0, 0, 0), None);
+        assert_eq!(no_success_note("t", "gs://b/p/", 2, 1, 0), None);
+        let first = no_success_note("t", "gs://b/p/", 2, 0, 0).unwrap();
+        let later = no_success_note("t", "gs://b/p/", 2, 0, 1).unwrap();
+        assert!(
+            first.contains("so nothing has been loaded. Run `rivet run`"),
+            "{first}"
+        );
+        assert!(
+            later.contains("what earlier loads left in the table"),
+            "{later}"
+        );
+        assert!(!later.contains("nothing has been loaded"), "{later}");
+        let journal = load::result::JobJournal::new(false);
+        assert_eq!(
+            skip_line("CDC LOAD", "t", &journal),
+            "CDC LOAD SKIP [t]: up to date"
+        );
+        journal.no_success_staged();
+        assert_eq!(
+            skipped_because(&journal),
+            "nothing to load, no staged run is Success"
+        );
+    }
+
+    /// A view rivet does not know is to be dropped, and its change log named; a table may be renamed.
+    #[test]
+    fn a_foreign_view_is_dropped_and_never_renamed() {
+        let said = |kind| {
+            let refused = load::ensure_own("db.t", load::Ownership::Foreign, "replace", kind);
+            format!("{:#}", refused.unwrap_err())
+        };
+        let view = said(load::ObjectKind::View);
+        assert!(view.contains("drop it, do not rename it"), "{view}");
+        assert!(view.contains("`db.t__changes`"), "{view}");
+        let table = said(load::ObjectKind::Table);
+        assert!(
+            table.contains("Drop or rename it, or load into another table"),
+            "{table}"
+        );
+    }
 
     /// The lease refusal names the table AND the remedy.
     #[test]
