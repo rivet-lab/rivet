@@ -4291,6 +4291,17 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
          Output:\n{said}"
     );
 
+    let past_the_first: String = c
+        .query_one(&past_the_truncate_sql(&slot, &tbl), &[])
+        .unwrap()
+        .get(0);
+    let advance = format!("`SELECT pg_replication_slot_advance('{slot}', '{past_the_first}')`");
+    assert!(
+        said.contains(&advance),
+        "the refusal must print the way OUT of the wedge, not only the re-snapshot: \
+         re-snapshotting alone leaves the slot where it is. Want {advance}, got:\n{said}"
+    );
+
     let other_slot = unique_name("rivet_trunc_slot_b").to_lowercase();
     let _other_slot = Slot::new(other_slot.clone());
     anchor_slot(&mut c, &other_slot, &[&tbl, &other]);
@@ -4330,13 +4341,11 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
         .query_one(&past_the_truncate_sql(&slot, &tbl), &[])
         .unwrap()
         .get(0);
-    let advance = format!("SELECT pg_replication_slot_advance('{slot}', '{past}')");
-    assert!(
-        said.contains(&format!("`{advance}`")),
-        "the refusal must print the way OUT of the wedge, not only the re-snapshot: \
-         re-snapshotting alone leaves the slot where it is. Want {advance}, got:\n{said}"
-    );
-    c.execute(&advance, &[]).unwrap();
+    c.execute(
+        &format!("SELECT pg_replication_slot_advance('{slot}', '{past}')"),
+        &[],
+    )
+    .unwrap();
     c.execute(&format!("INSERT INTO {tbl} VALUES (88,880)"), &[])
         .unwrap();
     let resumed = Rig::pg_cdc(&format!("public.{tbl}"), &slot)
