@@ -17,11 +17,14 @@
 use crate::common::need::{ClickHouse, Mssql, Mysql, Postgres, needs};
 use crate::common::*;
 
+use rivet::types::target::ExportTarget;
+
 use super::helpers::{
     MssqlCleanup, MysqlCleanup, PgCleanup, run_mssql_matrix_export, run_mysql_matrix_export,
     run_pg_matrix_export, setup_mssql_matrix_table, setup_mysql_matrix_table,
     setup_pg_matrix_table,
 };
+use super::kind_load::assert_every_kind_is_read_as_reported;
 
 /// `path` is the in-container glob (relative to `/work` thanks to the
 /// `user_files_path` patch). Returns the single object the query yields, or
@@ -62,6 +65,7 @@ fn clickhouse_validates_postgres_type_matrix_parquet() {
     //    because Rivet emits nullable Arrow fields by default.
     let described = clickhouse_run_sql_json(&format!("DESCRIBE TABLE file('{glob}', 'Parquet')"));
     let actual = clickhouse_parse_describe(described);
+    assert_every_kind_is_read_as_reported(&table_name, ExportTarget::ClickHouse, &actual);
     let expected = [
         ("id", "Nullable(Int64)"),
         ("c_smallint", "Nullable(Int16)"),

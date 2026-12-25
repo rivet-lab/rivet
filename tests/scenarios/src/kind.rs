@@ -1,7 +1,9 @@
-//! The `type_*` rows of the type matrices, derived: a row per `CommonKind`, a cell per engine that reads a column as the kind or captures one.
+//! The `type_*` rows of the type matrices, derived: a row per `CommonKind`, a cell per engine that reads a column as the kind or captures one, or per warehouse that holds it.
 
 use rivet::config::SourceType;
 use rivet::types::kind::CommonKind;
+use rivet::types::target::ExportTarget;
+use rivet::types::{RivetType, SourceColumn, TargetOutcome, TypeMapping};
 
 /// The file of the one body every derived cell runs.
 pub const FILE: &str = "tests/live/live_type_fidelity.rs";
@@ -52,6 +54,37 @@ pub fn engines(kind: CommonKind) -> Vec<SourceType> {
 /// The generated test of the cell of `kind` on `engine`.
 pub fn test(kind: CommonKind, engine: SourceType) -> String {
     format!("{}_{}", row_id(kind), engine.label())
+}
+
+/// What a warehouse must make of a column of `kind`, in the row's words.
+pub fn what_a_target_reads(kind: CommonKind) -> String {
+    let kind = kind.label();
+    format!(
+        "a column read as `{kind}` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
+    )
+}
+
+/// The warehouses that hold a column of `kind`: each one whose `TargetOutcome` is not `Refused`, a decimal taken at 18 digits.
+pub fn targets(kind: CommonKind) -> Vec<ExportTarget> {
+    let read = kind.rivet_type().unwrap_or(RivetType::Decimal {
+        precision: 18,
+        scale: 2,
+    });
+    let column = TypeMapping::from_source(&SourceColumn::simple("c", kind.label(), true), read);
+    ExportTarget::ALL
+        .into_iter()
+        .filter(|&t| column.deliver_to(t).outcome != TargetOutcome::Refused)
+        .collect()
+}
+
+/// The test that loads a column of every kind into `target`.
+pub const fn load_test(target: ExportTarget) -> &'static str {
+    match target {
+        ExportTarget::DuckDb => "duckdb_validates_postgres_type_matrix_parquet",
+        ExportTarget::BigQuery => "bigquery_validates_postgres_type_matrix_parquet",
+        ExportTarget::Snowflake => "snowflake_validates_postgres_type_matrix_parquet",
+        ExportTarget::ClickHouse => "clickhouse_validates_postgres_type_matrix_parquet",
+    }
 }
 
 /// What a captured column of `kind` must keep, in the row's words.
