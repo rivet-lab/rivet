@@ -372,19 +372,9 @@ fn assert_a_refused_run_keeps_refusing(engine: SqlEngine, tag: &str, shape: &[&s
     }
 
     // Two more refusals, then the remedy the refusal names, applied from the refused state.
-    let (sentence, uncoded) = match gate {
-        Gate::Duplicate => (
-            QUALITY_REMEDY,
-            "a quality-gate refusal (exit 3) has no registry code",
-        ),
-        Gate::Nulls => (
-            QUALITY_REMEDY,
-            "a quality-gate refusal (exit 3) has no registry code",
-        ),
-        Gate::Drift => (
-            DRIFT_REMEDY,
-            "a schema-drift refusal (exit 4) has no registry code",
-        ),
+    let (sentence, code) = match gate {
+        Gate::Duplicate | Gate::Nulls => (QUALITY_REMEDY, "RIVET_RUN_QUALITY_FAILED"),
+        Gate::Drift => (DRIFT_REMEDY, "RIVET_RUN_SCHEMA_DRIFT"),
     };
     let apply = |r: &mut Rig| match gate {
         Gate::Duplicate => engine.exec(&format!("UPDATE {table} SET {v} = 8 WHERE {id} = 8")),
@@ -396,7 +386,7 @@ fn assert_a_refused_run_keeps_refusing(engine: SqlEngine, tag: &str, shape: &[&s
     let said = rig.refuses_twice_then(
         &["run"],
         &[],
-        Refused::uncoded_known_defect(exit, uncoded),
+        Refused::by_code(code, exit),
         vec![Remedy::new(sentence, Then::DeliversTheSource, apply)],
     );
     runs.extend(["failed".to_string(), "failed".to_string()]);
