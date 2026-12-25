@@ -46,6 +46,15 @@ pub(crate) fn validate_recorded_checksums(
     Ok(None)
 }
 
+/// What a destination-side re-read of a delivery found.
+#[derive(Debug)]
+pub(crate) struct Readback {
+    pub(crate) fault: Option<ReadbackFault>,
+    /// Committed parts whose manifest records no fingerprint to compare their bytes with.
+    pub(crate) uncompared: usize,
+    pub(crate) parts: usize,
+}
+
 /// What a destination-side re-read found wrong, typed so the caller classifies it without sniffing the message.
 #[derive(Debug)]
 pub(crate) enum ReadbackFault {
@@ -163,18 +172,31 @@ fn part_row_count_mismatch(
 pub(crate) fn validate_manifest_checksums(
     dest: &dyn crate::destination::Destination,
     prefix: &str,
-) -> Result<Option<ReadbackFault>> {
-    use crate::manifest::{MANIFEST_FILENAME, RunManifest, join_key};
+) -> Result<Readback> {
+    use crate::manifest::{MANIFEST_FILENAME, PartStatus, RunManifest, join_key};
 
     let manifest_key = join_key(prefix, MANIFEST_FILENAME);
     let manifest: RunManifest = serde_json::from_slice(&dest.read(&manifest_key)?)?;
 
-    for unit in split_unit_manifests(dest, prefix, manifest)? {
-        if let Some(fault) = validate_one_manifest_checksums(dest, prefix, &unit)? {
-            return Ok(Some(fault));
+    let units = split_unit_manifests(dest, prefix, manifest)?;
+    let committed = || {
+        let parts = units.iter().flat_map(|unit| &unit.parts);
+        parts.filter(|part| part.status == PartStatus::Committed)
+    };
+    let mut found = Readback {
+        fault: None,
+        uncompared: committed()
+            .filter(|part| part.recorded_fingerprint().is_none())
+            .count(),
+        parts: committed().count(),
+    };
+    for unit in &units {
+        found.fault = validate_one_manifest_checksums(dest, prefix, unit)?;
+        if found.fault.is_some() {
+            break;
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
 /// The unit manifests whose value-integrity [`validate_manifest_checksums`] must check.
@@ -711,6 +733,36 @@ mod tests {
         }
     }
 
+    /// The committed parts with no fingerprint to compare are counted; a superseded one and a fingerprinted one are not.
+    #[test]
+    fn parts_without_a_recorded_fingerprint_are_counted() {
+        use crate::manifest::PartStatus::{Committed, Superseded};
+        use crate::pipeline::manifest_writer::compute_part_checksums;
+        let dir = tempfile::tempdir().unwrap();
+        let part = |name: &str, status, known: bool| {
+            let file = dir.path().join(name);
+            std::fs::write(&file, b"id\n1\n").unwrap();
+            let mut part = csv_part(name, 1, status);
+            if known {
+                part.content_fingerprint = compute_part_checksums(&file).unwrap().0;
+            }
+            part
+        };
+        let manifest = csv_manifest(vec![
+            part("a.csv", Committed, true),
+            part("b.csv", Committed, false),
+            part("c.csv", Superseded, false),
+        ]);
+        std::fs::write(
+            dir.path().join(crate::manifest::MANIFEST_FILENAME),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let found = validate_manifest_checksums(&local_prefix(dir.path()), "").unwrap();
+        assert!(found.fault.is_none(), "{found:?}");
+        assert_eq!((found.uncompared, found.parts), (1, 2));
+    }
+
     /// A family-less canonical is checked alone, whatever else the prefix holds.
     #[test]
     fn split_unit_manifests_of_a_familyless_canonical_is_the_canonical() {
@@ -740,14 +792,16 @@ mod tests {
             .unwrap();
         };
         manifest_at(&batch3(2));
-        let fault = validate_manifest_checksums(&local_prefix(dir.path()), "").unwrap();
+        let fault = validate_manifest_checksums(&local_prefix(dir.path()), "")
+            .unwrap()
+            .fault;
         assert!(
             matches!(fault, Some(ReadbackFault::ValueChecksum(_))),
             "{fault:?}"
         );
         manifest_at(&batch3(9));
         let clean = validate_manifest_checksums(&local_prefix(dir.path()), "").unwrap();
-        assert!(clean.is_none(), "{clean:?}");
+        assert!(clean.fault.is_none(), "{clean:?}");
     }
 }
 

@@ -418,6 +418,28 @@ fn mongo_keyset_on_heterogeneous_id_errors_loudly_full_scan_still_works() {
     );
 }
 
+/// `check` and `run` warn that a resumed export skips a document written late, and a whole re-read does not.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_export_warns_of_documents_written_late() {
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
+    let db = unique_name("mlate");
+    let _guard = MongoDbGuard {
+        port: PORT,
+        db: db.clone(),
+    };
+    MongoTest::connect(PORT, &db).seed_objectid("t", 10);
+    let warns = "with a lower `_id` is never exported";
+    for (opts, expected) in [("page_size: 4, resume: true", 1), ("page_size: 4", 0)] {
+        let rig = batch(&db, "t").mongo(opts);
+        let check = rig.cli(&["check"]);
+        let check = String::from_utf8_lossy(&check.stderr).into_owned();
+        assert_eq!(check.matches(warns).count(), expected, "{check}");
+        let said = rig.run_ok_capture();
+        assert_eq!(said.matches(warns).count(), expected, "{said}");
+    }
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_resume_must_not_bypass_heterogeneous_id_guard() {
