@@ -7,7 +7,7 @@ use std::collections::HashMap;
 type KeyFn = Box<dyn FnMut(&str) -> Result<Option<Vec<String>>> + Send>;
 type Mappings = Box<dyn FnMut(&str, &ColumnOverrides) -> Result<Vec<TypeMapping>> + Send>;
 
-/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types` and `table_numbers` give an empty list.
+/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types` and `captured_relations` give an empty list.
 pub struct ScriptedCatalog {
     mappings: Mappings,
     key_with: Option<KeyFn>,
@@ -22,7 +22,7 @@ pub struct ScriptedCatalog {
     schemas_error: Option<String>,
     /// How many times `finer_than_microsecond_in_query` was asked.
     pub finer_in_query_reads: usize,
-    numbers: Vec<Option<String>>,
+    captures: bool,
     /// Every query `type_mappings` was asked, in order.
     pub seen_queries: Vec<String>,
 }
@@ -42,7 +42,7 @@ impl Default for ScriptedCatalog {
             schemas: Vec::new(),
             schemas_error: None,
             finer_in_query_reads: 0,
-            numbers: Vec::new(),
+            captures: false,
             seen_queries: Vec::new(),
         }
     }
@@ -139,9 +139,16 @@ impl ScriptedCatalog {
         self
     }
 
-    /// The numbers of the captured tables, in order.
+    /// Captured names that each find a table, with these numbers in order.
     pub fn numbers(mut self, numbers: &[Option<&str>]) -> Self {
-        self.numbers = numbers.iter().map(|n| n.map(str::to_string)).collect();
+        self.captures = true;
+        let found = |n: &Option<&str>| {
+            Some(crate::sql::FoundRelation {
+                schema: "s".into(),
+                number: n.map(str::to_string),
+            })
+        };
+        self.schemas = numbers.iter().map(found).collect();
         self
     }
 }
@@ -200,8 +207,20 @@ impl Catalog for ScriptedCatalog {
         Ok(Vec::new())
     }
 
-    fn table_numbers(&mut self, _captured: &[String]) -> Result<Vec<Option<String>>> {
-        Ok(self.numbers.clone())
+    fn captured_relations(
+        &mut self,
+        captured: &[String],
+    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
+        let named = |c: &String| {
+            Some(vec![crate::sql::NamePart {
+                name: c.clone(),
+                quoted: true,
+            }])
+        };
+        Ok(match self.captures {
+            true => captured.iter().map(named).collect(),
+            false => Vec::new(),
+        })
     }
 
     fn schemas_of(

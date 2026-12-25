@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use crate::error::Result;
 use crate::types::CursorState;
 
@@ -57,47 +55,60 @@ pub fn population_of(rows: String, incarnation: Option<&str>) -> String {
     }
 }
 
-/// What an incarnation starts with when it is the tables a query reads, each named with the schema it was found in.
+/// What an incarnation starts with when it is the tables a query reads, as a JSON list of [`FoundTable`].
 const FOUND: &str = "tables ";
 
-/// What stands before a table whose schema the query itself writes, so no login picked it.
-const WRITTEN: char = '=';
+/// A table of a query as its source found it for the login the run reads as.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FoundTable {
+    pub schema: String,
+    pub table: String,
+    /// Whether the query itself writes that schema, so no login picked it.
+    pub written: bool,
+    /// The number the source's catalog gives the table, when it has one.
+    pub number: Option<String>,
+}
 
-/// How a table of a query found in `schema` is recorded; `written` is the schema the query names it by.
-pub fn found_table(schema: &str, written: Option<&str>, table: &str) -> String {
-    match written.is_some_and(|w| w.eq_ignore_ascii_case(schema)) {
-        true => format!("{WRITTEN}{schema}.{table}"),
-        false => format!("{schema}.{table}"),
+impl FoundTable {
+    /// The `table` of a query found in `schema`; `written` is the schema the query names it by.
+    pub fn new(schema: &str, written: Option<&str>, table: &str, number: Option<String>) -> Self {
+        Self {
+            schema: schema.to_string(),
+            table: table.to_string(),
+            written: written.is_some_and(|w| w.eq_ignore_ascii_case(schema)),
+            number,
+        }
+    }
+
+    /// The table with its schema, a part that is no plain name in double quotes.
+    pub fn name(&self) -> String {
+        let part = |name: &str| {
+            let plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '#');
+            match !name.is_empty() && name.chars().all(plain) {
+                true => name.to_string(),
+                false => format!("\"{}\"", name.replace('"', "\"\"")),
+            }
+        };
+        format!("{}.{}", part(&self.schema), part(&self.table))
     }
 }
 
-/// The incarnation of `tables`, each spelled as [`found_table`] does and named once; `None` when none is known.
-pub fn incarnation_of_tables(tables: &[String]) -> Option<String> {
-    let mut seen: Vec<&str> = Vec::new();
+/// The incarnation of `tables`, each named once; `None` when none is known.
+pub fn incarnation_of_tables(tables: &[FoundTable]) -> Option<String> {
+    let mut seen: Vec<&FoundTable> = Vec::new();
     for table in tables {
-        if !seen.contains(&table.as_str()) {
+        if !seen.contains(&table) {
             seen.push(table);
         }
     }
-    (!seen.is_empty()).then(|| format!("{FOUND}{}", seen.join(", ")))
+    let list = serde_json::to_string(&seen).ok()?;
+    (!seen.is_empty()).then(|| format!("{FOUND}{list}"))
 }
 
-/// What follows the tables of an incarnation when the catalog's numbers of them are known.
-const NUMBERED: &str = " ; numbered ";
-
-/// The incarnation `found` of a query's tables with the number the catalog gives each; the login and the query do not tell two numbers apart, so a number never makes another stream.
-pub fn numbered(found: String, numbers: &BTreeMap<String, String>) -> String {
-    if numbers.is_empty() {
-        return found;
-    }
-    format!("{found}{NUMBERED}{}", serde_json::json!(numbers))
-}
-
-/// `text` without the numbers [`numbered`] ends it with, and those numbers.
-fn split_numbers(text: &str) -> (&str, BTreeMap<String, String>) {
-    text.rsplit_once(NUMBERED)
-        .and_then(|(found, json)| Some((found, serde_json::from_str(json).ok()?)))
-        .unwrap_or((text, BTreeMap::new()))
+/// The tables `incarnation` lists: `None` for a collection's, empty for a list that cannot be read.
+fn tables_of(incarnation: &str) -> Option<Vec<FoundTable>> {
+    let list = incarnation.strip_prefix(FOUND)?;
+    Some(serde_json::from_str(list).unwrap_or_default())
 }
 
 /// A table that was dropped and created again under the name progress was written reading, with the catalog's two numbers of it.
@@ -109,18 +120,19 @@ struct Recreated {
 }
 
 impl Recreated {
-    /// The first table of `now` that `was` names with another number.
-    fn between(was: &str, now: &str) -> Option<Self> {
-        let bare = |name: &str| name.trim_start_matches(WRITTEN).to_string();
-        let then: BTreeMap<String, String> = split_numbers(was)
-            .1
-            .into_iter()
-            .map(|(t, n)| (bare(&t), n))
-            .collect();
-        let since = split_numbers(now).1.into_iter();
-        since.map(|(t, n)| (bare(&t), n)).find_map(|(table, now)| {
-            let was = then.get(&table).filter(|was| **was != now)?.clone();
-            Some(Self { table, was, now })
+    /// The first table of `now` that `was` lists with another number.
+    fn between(was: &[FoundTable], now: &[FoundTable]) -> Option<Self> {
+        now.iter().find_map(|table| {
+            let number = table.number.as_ref()?;
+            let then = was
+                .iter()
+                .filter(|t| (&t.schema, &t.table) == (&table.schema, &table.table));
+            let was = then.flat_map(|t| &t.number).find(|was| *was != number)?;
+            Some(Self {
+                table: table.name(),
+                was: was.clone(),
+                now: number.clone(),
+            })
         })
     }
 
@@ -130,31 +142,26 @@ impl Recreated {
     }
 }
 
-/// The incarnation of those of `tables` whose schema the query does not write.
-pub fn picked_by_the_login(tables: &[String]) -> Option<String> {
-    let picked = tables.iter().filter(|t| !t.starts_with(WRITTEN));
-    incarnation_of_tables(&picked.cloned().collect::<Vec<_>>())
-}
-
-/// The schemas a login picked for `table` according to `found`, the text after [`FOUND`]; when it picked none, the ones the query writes, and `true`.
-fn schemas_of<'a>(found: &'a str, table: &str) -> (Vec<&'a str>, bool) {
-    let named = found.split(", ").filter_map(|t| t.rsplit_once('.'));
-    let (written, picked): (Vec<&str>, Vec<&str>) = named
-        .filter(|(_, name)| *name == table)
-        .map(|(schema, _)| schema)
-        .partition(|schema| schema.starts_with(WRITTEN));
-    if !picked.is_empty() {
-        return (picked, false);
+/// The schemas a login picked for `table` according to `found`; when it picked none, the ones the query writes, and `true`.
+fn schemas_of<'a>(found: &'a [FoundTable], table: &str) -> (Vec<&'a str>, bool) {
+    let schemas = |written: bool| -> Vec<&'a str> {
+        let named = found.iter().filter(|t| t.table == table);
+        named
+            .filter(|t| t.written == written)
+            .map(|t| t.schema.as_str())
+            .collect()
+    };
+    let picked = schemas(false);
+    match picked.is_empty() {
+        true => (schemas(true), true),
+        false => (picked, false),
     }
-    let bare = |s: &'a str| s.strip_prefix(WRITTEN).unwrap_or(s);
-    (written.into_iter().map(bare).collect(), true)
 }
 
-/// The schemas the tables two incarnations both name were found in then and are found in now, when those differ and the query did not write both.
-fn schemas_moved(was: &str, now: &str) -> Option<(String, String)> {
-    let (was, now) = (was.strip_prefix(FOUND)?, now.strip_prefix(FOUND)?);
+/// The schemas the tables two lists both name were found in then and are found in now, when those differ and the query did not write both.
+fn schemas_moved(was: &[FoundTable], now: &[FoundTable]) -> Option<(String, String)> {
     let (mut then, mut since) = (Vec::new(), Vec::new());
-    for (_, table) in was.split(", ").filter_map(|t| t.rsplit_once('.')) {
+    for FoundTable { table, .. } in was {
         let ((old, old_written), (new, new_written)) =
             (schemas_of(was, table), schemas_of(now, table));
         if new.is_empty() || old == new || (old_written && new_written) {
@@ -173,9 +180,9 @@ fn schemas_moved(was: &str, now: &str) -> Option<(String, String)> {
 
 /// Whether two incarnations are of one source: the same collection, or tables none of which moved.
 fn one_incarnation(a: &str, b: &str) -> bool {
-    match a.starts_with(FOUND) && b.starts_with(FOUND) {
-        true => schemas_moved(a, b).is_none(),
-        false => a == b,
+    match (tables_of(a), tables_of(b)) {
+        (Some(a), Some(b)) => schemas_moved(&a, &b).is_none(),
+        _ => a == b,
     }
 }
 
@@ -187,17 +194,26 @@ fn quoted(population: &str) -> &str {
     }
 }
 
+/// The tables `population` lists, none when it lists none.
+fn tables_in(population: &str) -> Vec<FoundTable> {
+    let incarnation = rows_and_incarnation(population).1;
+    incarnation.and_then(tables_of).unwrap_or_default()
+}
+
 /// Whether `stored` names the rows of `now` and no incarnation or no table's number, and `now` names one.
 fn lacks_the_incarnation(stored: &str, now: &str) -> bool {
-    let incarnation = |p| rows_and_incarnation(p).1.is_some();
-    let numbers = |p| !split_numbers(p).1.is_empty();
+    let incarnation = |p| {
+        rows_and_incarnation(p)
+            .1
+            .is_some_and(|i| tables_of(i) != Some(Vec::new()))
+    };
+    let numbers = |p| tables_in(p).iter().any(|t| t.number.is_some());
     let lacks = (!incarnation(stored) && incarnation(now)) || (!numbers(stored) && numbers(now));
     lacks && same_rows(stored, now)
 }
 
-/// A population split into its rows and the collection incarnation it names, if any, without the numbers of its tables.
+/// A population split into its rows and the incarnation it names, if any.
 fn rows_and_incarnation(population: &str) -> (&str, Option<&str>) {
-    let population = split_numbers(population).0;
     match population.rsplit_once(INCARNATION) {
         Some((rows, incarnation)) => (rows, Some(incarnation)),
         None => (population, None),
@@ -339,7 +355,8 @@ impl StoredStream {
         let moved = |was: &str| {
             let (was, then) = rows_and_incarnation(was);
             let (now, since) = rows_and_incarnation(&key.population);
-            schemas_moved(then?, since?).filter(|_| same_rows(was, now))
+            let (then, since) = (tables_of(then?)?, tables_of(since?)?);
+            schemas_moved(&then, &since).filter(|_| same_rows(was, now))
         };
         self.population
             .as_ref()
@@ -360,7 +377,8 @@ impl StoredStream {
 impl StoredStream {
     /// The table `key` reads that was created again since the row was written.
     fn recreated(&self, key: &ProgressKey) -> Option<Recreated> {
-        Recreated::between(self.population.as_deref()?, &key.population)
+        let was = tables_in(self.population.as_deref()?);
+        Recreated::between(&was, &tables_in(&key.population))
             .filter(|_| seeded!("recreated-table-read-on", false, true))
     }
 }
@@ -1495,7 +1513,8 @@ impl StateStore {
                 from,
             });
         }
-        let Some((held, stored)) = self.stored_progress(key)?.held else {
+        let StoredProgress { anchor, held, .. } = self.stored_progress(key)?;
+        let Some((held, stored)) = held else {
             return Ok(Accepted::NoProgress);
         };
         if let Some(column) = &key.column {
@@ -1508,6 +1527,16 @@ impl StateStore {
         let Some((was, now)) = edited.or_else(recreated) else {
             return Ok(Accepted::Unchanged);
         };
+        if let Some((_, owner)) = anchor.filter(|(_, owner)| recreated_only && owner != CHUNKED) {
+            crate::rivet_bail!(
+                crate::error::codes::STATE_CURSOR_STREAM_MISMATCH,
+                "export '{export_name}': {held} read part of {was}, and the export now reads \
+                 {now}, a table created again under its name — one run cannot hold the rows of \
+                 both, so there is nothing to go on from; nothing was changed.\n  \
+                 Hint: `{}` abandons that run and the next one reads the new table from the start.",
+                abandon_command(&owner, export_name)
+            );
+        }
         self.execute(
             seeded!(
                 "accepted-edit-not-recorded",
@@ -1623,25 +1652,25 @@ mod tests {
     const OWNER: &str = "RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH";
     const UNKNOWN: &str = "RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN";
 
-    /// Only the tables whose schema the query leaves to the login name the incarnation.
-    #[test]
-    fn a_table_whose_schema_the_query_writes_is_not_picked_by_the_login() {
-        let written = found_table("s", Some("S"), "u");
-        let (a, b) = (
-            found_table("mta", None, "t"),
-            found_table("x", Some("y"), "v"),
-        );
-        assert_eq!(picked_by_the_login(std::slice::from_ref(&written)), None);
-        assert_eq!(
-            picked_by_the_login(&[a.clone(), written, b.clone()]),
-            incarnation_of_tables(&[a, b])
-        );
+    /// A table spelled `schema.table`, `=` before a schema the query writes and `#number` behind it.
+    fn table(spelled: &str) -> FoundTable {
+        let (name, number) = match spelled.split_once('#') {
+            Some((name, number)) => (name, Some(number.to_string())),
+            None => (spelled, None),
+        };
+        let (schema, table) = name.rsplit_once('.').unwrap();
+        let bare = schema.trim_start_matches('=');
+        FoundTable::new(bare, (bare != schema).then_some(bare), table, number)
+    }
+
+    fn tables(spelled: &[&str]) -> Vec<FoundTable> {
+        spelled.iter().map(|t| table(t)).collect()
     }
 
     /// Stored progress takes the incarnation found now only when it names none and reads the same rows.
     #[test]
     fn only_progress_of_the_same_rows_without_an_incarnation_lacks_one() {
-        let found = incarnation_of_tables(&[found_table("mta", None, "t")]);
+        let found = incarnation_of_tables(&tables(&["mta.t"]));
         let bound = |rows: &str| population_of(rows.into(), found.as_deref());
         assert!(lacks_the_incarnation("select 1", &bound("select 1")));
         assert!(!lacks_the_incarnation("select 2", &bound("select 1")));
@@ -3149,8 +3178,7 @@ mod tests {
 
     /// The rows of `orders` read with `tables` found, each spelled `schema.table`.
     fn found_in(tables: &[&str]) -> ProgressKey {
-        let tables: Vec<String> = tables.iter().map(|s| s.to_string()).collect();
-        let incarnation = incarnation_of_tables(&tables);
+        let incarnation = incarnation_of_tables(&self::tables(tables));
         let rows = population_of("select * from ?".into(), incarnation.as_deref());
         reading("orders", "", &rows)
     }
@@ -3161,7 +3189,9 @@ mod tests {
         let named = |tables: &[&str]| found_in(tables).population;
         assert_eq!(
             named(&["mta.t", "ref.u", "mta.t"]),
-            "select * from ? ; collection created as tables mta.t, ref.u"
+            "select * from ? ; collection created as tables \
+             [{\"schema\":\"mta\",\"table\":\"t\",\"written\":false,\"number\":null},\
+             {\"schema\":\"ref\",\"table\":\"u\",\"written\":false,\"number\":null}]"
         );
         assert_eq!(named(&[]), "select * from ?");
     }
@@ -3200,7 +3230,7 @@ mod tests {
     #[test]
     fn a_query_in_another_schema_is_named_as_a_query() {
         let of = |rows: &str, schema: &str| {
-            let incarnation = incarnation_of_tables(&[format!("{schema}.t")]);
+            let incarnation = incarnation_of_tables(&[table(&format!("{schema}.t"))]);
             reading("", "", &population_of(rows.into(), incarnation.as_deref()))
         };
         let s = store();
@@ -3229,7 +3259,7 @@ mod tests {
         s.update_with_column(&found_in(&[]), "10").unwrap();
         s.claim(found_in(&["mta.t"])).expect("adopted once");
         let recorded = bound(&s);
-        assert!(recorded[0].contains("tables mta.t"), "{recorded:?}");
+        assert!(recorded[0].contains("mta"), "{recorded:?}");
         refusal(
             s.claim(found_in(&["mtb.t"])),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
@@ -3238,34 +3268,22 @@ mod tests {
         assert_eq!(bound(&s), recorded);
     }
 
-    /// [`found_in`] with the number the catalog gives each table.
-    fn numbered_in(tables: &[(&str, &str)]) -> ProgressKey {
-        let names: Vec<String> = tables.iter().map(|(t, _)| t.to_string()).collect();
-        let numbers = tables.iter().map(|(t, n)| (t.to_string(), n.to_string()));
-        let found = numbered(incarnation_of_tables(&names).unwrap(), &numbers.collect());
-        reading(
-            "orders",
-            "",
-            &population_of("select * from ?".into(), Some(&found)),
-        )
-    }
-
     /// A table with another number is refused by both numbers until it is accepted; another spelling of the name, a table only one side numbers and a source without numbers are not.
     #[test]
     fn a_table_created_again_is_refused_until_it_is_accepted() {
         let s = store();
-        let first = [("mta.t", "7"), ("ref.u", "8")];
-        s.update_with_column(&numbered_in(&first), "10").unwrap();
+        let first = ["mta.t#7", "ref.u#8"];
+        s.update_with_column(&found_in(&first), "10").unwrap();
         for same in [
-            numbered_in(&first),
-            numbered_in(&[("=mta.t", "7"), ("ref.u", "8")]),
-            numbered_in(&[("mta.t", "7"), ("ref.v", "9")]),
+            found_in(&first),
+            found_in(&["=mta.t#7", "ref.u#8"]),
+            found_in(&["mta.t#7", "ref.v#9"]),
             found_in(&["mta.t", "ref.u"]),
         ] {
             s.claim(same.clone()).expect("the same tables");
             assert_eq!(s.accept(&same).unwrap(), Accepted::Unchanged);
         }
-        let again = numbered_in(&[("=mta.t", "7"), ("ref.u", "88")]);
+        let again = found_in(&["=mta.t#7", "ref.u#88"]);
         let said = refusal(s.claim(again.clone()), "RIVET_STATE_CURSOR_STREAM_MISMATCH");
         for part in [
             "table `ref.u` was dropped and created again",
@@ -3285,7 +3303,7 @@ mod tests {
         );
         s.claim(again).expect("accepted as the table it reads now");
         refusal(
-            s.claim(numbered_in(&first)),
+            s.claim(found_in(&first)),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
     }
@@ -3295,10 +3313,9 @@ mod tests {
     fn numbers_are_recorded_by_the_first_claim_and_bind_an_unfinished_run() {
         let s = store();
         s.update_with_column(&found_in(&["mta.t"]), "10").unwrap();
-        s.claim(numbered_in(&[("mta.t", "7")]))
-            .expect("adopted once");
+        s.claim(found_in(&["mta.t#7"])).expect("adopted once");
         refusal(
-            s.claim(numbered_in(&[("mta.t", "8")])),
+            s.claim(found_in(&["mta.t#8"])),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
         let s = store();
@@ -3306,27 +3323,80 @@ mod tests {
             mode: "keyset",
             resumable: true,
             continues_high_water: false,
-            ..numbered_in(&[("mta.t", number)])
+            ..found_in(&[&format!("mta.t#{number}")])
         };
         s.set_resume_run_id(&keyset("7"), "run_7").unwrap();
         s.claim(keyset("7")).expect("the same table");
         refusal(s.claim(keyset("8")), "RIVET_STATE_CURSOR_STREAM_MISMATCH");
+        let before = bound(&s);
+        let said = refusal(s.accept(&keyset("8")), "RIVET_STATE_CURSOR_STREAM_MISMATCH");
+        for part in [
+            "interrupted run run_7 read part of mta.t (number 7 ",
+            "`rivet state reset -c <config> --export orders` abandons that run",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert_eq!(bound(&s), before);
     }
 
-    /// A schema is marked as written only when it is the one the query names, whatever its letter case.
+    /// A schema is marked as written only when it is the one the query names, whatever its letter case, and a part that is no plain name is quoted.
     #[test]
     fn a_table_is_recorded_with_who_picked_its_schema() {
-        assert_eq!(found_table("mta", None, "t"), "mta.t");
-        assert_eq!(found_table("MTA", Some("mta"), "t"), "=MTA.t");
-        assert_eq!(found_table("ref", Some("mta"), "t"), "ref.t");
+        let written = |by| FoundTable::new("MTA", by, "t", None).written;
+        assert_eq!(
+            [None, Some("mta"), Some("ref")].map(written),
+            [false, true, false]
+        );
+        let name = |schema, table| FoundTable::new(schema, None, table, None).name();
+        assert_eq!(name("mta", "T_1$#"), "mta.T_1$#");
+        assert_eq!(name("a.b", "c\"d"), "\"a.b\".\"c\"\"d\"");
+        assert_ne!(name("a", "b.c"), name("a.b", "c"));
+        assert_eq!(name("", "t"), "\"\".t");
+    }
+
+    /// Names that hold what the stored text is written with are told apart, and a list no reader knows is recorded again.
+    #[test]
+    fn a_table_is_compared_under_any_name() {
+        let of = |schema: &str, table: &str, number: &str| {
+            let found = [FoundTable::new(schema, None, table, Some(number.into()))];
+            let incarnation = incarnation_of_tables(&found);
+            reading(
+                "orders",
+                "",
+                &population_of("q".into(), incarnation.as_deref()),
+            )
+        };
+        for (was, now) in [
+            ("=a", "=b"),
+            ("a, s", "b, s"),
+            ("a.s", "b.s"),
+            ("a\",\"", "b\",\""),
+            ("a ; collection created as x", "b ; collection created as x"),
+        ] {
+            let s = store();
+            s.update_with_column(&of(was, "t, u.v", "7"), "10").unwrap();
+            s.claim(of(was, "t, u.v", "7")).expect("the same table");
+            for other in [of(now, "t, u.v", "7"), of(was, "t, u.v", "8")] {
+                refusal(s.claim(other), "RIVET_STATE_CURSOR_STREAM_MISMATCH");
+            }
+        }
+        let s = store();
+        let unread = population_of("q".into(), Some("tables a.t, b.u"));
+        s.update_with_column(&reading("orders", "", &unread), "10")
+            .unwrap();
+        s.claim(of("a", "t", "7")).expect("recorded again");
+        refusal(
+            s.claim(of("a", "t", "8")),
+            "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+        );
     }
 
     /// Tables are compared one by one: a table only one of the two queries reads says nothing, the order they are read in says nothing, and only the schemas of the ones that moved are told.
     #[test]
     fn only_a_table_both_queries_read_can_have_moved() {
         let moved = |was: &str, now: &str| {
-            schemas_moved(&format!("{FOUND}{was}"), &format!("{FOUND}{now}"))
-                .map(|(was, now)| format!("{was} > {now}"))
+            let of = |spelled: &str| tables(&spelled.split(", ").collect::<Vec<_>>());
+            schemas_moved(&of(was), &of(now)).map(|(was, now)| format!("{was} > {now}"))
         };
         for (was, now, want) in [
             ("mta.t", "mta.t", None),
@@ -3351,8 +3421,7 @@ mod tests {
         ] {
             assert_eq!(moved(was, now).as_deref(), want, "{was} / {now}");
         }
-        assert_eq!(schemas_moved("aa", "tables mta.t"), None);
-        assert!(!one_incarnation("aa", "tables mta.t"));
+        assert!(!one_incarnation("aa", "tables []"));
         assert!(one_incarnation("aa", "aa") && !one_incarnation("aa", "bb"));
         let s = store();
         s.update_with_column(&found_in(&["mta.t"]), "10").unwrap();

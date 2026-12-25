@@ -1682,18 +1682,6 @@ pub(crate) fn relation_from_rows(rows: &[Vec<Option<String>>]) -> Option<(String
     }
 }
 
-/// The `oid` of the relation routing elects for `cfg`; a TRUNCATE or a rewrite of the table keeps it.
-pub(crate) fn table_number(client: &mut Client, cfg: &str) -> Result<Option<String>> {
-    let Some((schema, table)) = PgChangeStream::elect_relation(client, cfg, false)? else {
-        return Ok(None);
-    };
-    let row = client.query_one(
-        "SELECT to_regclass(format('%I.%I', $1::pg_catalog.text, $2::pg_catalog.text))::pg_catalog.oid::pg_catalog.text",
-        &[&schema, &table],
-    )?;
-    Ok(row.get(0))
-}
-
 /// The type labels of a captured table's change that the session has not met, in the order they appear.
 fn unmet_labels<'a>(
     line: &'a td_line::Line<'_>,
@@ -5434,17 +5422,9 @@ mod tests {
                         vec![]
                     },
                 },
-                Script {
-                    statement: "to_regclass(format(",
-                    params: vec![Type::TEXT.oid(), Type::TEXT.oid()],
-                    columns: vec![Type::TEXT.oid()],
-                    rows: vec![vec![text("16385")]],
-                },
             ]);
             let elected = PgChangeStream::elect_relation(&mut stream.client, "t", false).unwrap();
             assert_eq!(elected, held.then(|| ("public".into(), "t".into())));
-            let number = table_number(&mut stream.client, "t").unwrap();
-            assert_eq!(number.as_deref(), held.then_some("16385"));
         }
     }
 

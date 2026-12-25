@@ -670,7 +670,10 @@ impl Catalog for MongoSource {
         Ok(Vec::new())
     }
 
-    fn table_numbers(&mut self, _captured: &[String]) -> Result<Vec<Option<String>>> {
+    fn captured_relations(
+        &mut self,
+        _captured: &[String],
+    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
         Ok(Vec::new())
     }
 

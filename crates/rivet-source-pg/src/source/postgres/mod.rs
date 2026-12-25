@@ -698,10 +698,17 @@ impl Catalog for PostgresSource {
         Ok(Vec::new())
     }
 
-    fn table_numbers(&mut self, captured: &[String]) -> Result<Vec<Option<String>>> {
+    fn captured_relations(
+        &mut self,
+        captured: &[String],
+    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
+        let exact = |name: String| crate::sql::NamePart { name, quoted: true };
         captured
             .iter()
-            .map(|cfg| cdc::table_number(&mut self.client, cfg))
+            .map(|cfg| {
+                let elected = cdc::PgChangeStream::elect_relation(&mut self.client, cfg, false)?;
+                Ok(elected.map(|(schema, table)| vec![exact(schema), exact(table)]))
+            })
             .collect()
     }
 

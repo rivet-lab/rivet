@@ -40,6 +40,24 @@ fn replaced<'a>(
         })
 }
 
+/// How many tables one question to the catalog names.
+const TABLES_ASKED: usize = 24;
+
+/// The number the catalog gives the table each name of `captured` stands for now, in their order; empty for an engine whose log tells a replaced table.
+fn numbers_of(source: &mut dyn Source, captured: &[String]) -> Result<Vec<Option<String>>> {
+    let relations = source.catalog().captured_relations(captured)?;
+    let named: Vec<_> = relations.iter().flatten().cloned().collect();
+    let mut found = Vec::new();
+    for asked in named.chunks(TABLES_ASKED) {
+        found.extend(source.catalog().schemas_of(asked)?);
+    }
+    let mut found = found.into_iter();
+    Ok(relations
+        .iter()
+        .map(|relation| relation.as_ref().and_then(|_| found.next()??.number))
+        .collect())
+}
+
 impl CapturedNumbers {
     /// The numbers of the tables `export` captures as the last run recorded them and as the catalog gives them now, asked over `meta`, or over a connection of its own when a run recorded some.
     pub(super) fn read(
@@ -67,7 +85,7 @@ impl CapturedNumbers {
     ) -> Result<Self> {
         let tables = crate::config::cdc_captured_tables(export);
         let numbers = match source {
-            Some(source) => source.catalog().table_numbers(&tables)?,
+            Some(source) => numbers_of(source, &tables)?,
             None => Vec::new(),
         };
         let key = ProgressKey::cdc(&export.name, &config.source.state_key(), &tables);

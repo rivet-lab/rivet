@@ -1,13 +1,12 @@
 //! **Layer: Execution** — binds the progress of an export to what its source finds under the names it reads: a MongoDB collection's incarnation, the schemas of a SQL query's tables.
 
-use std::collections::BTreeMap;
-
 use crate::config::capability::{EngineCapabilities as _, ProgressIdentity};
 use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::plan::ResolvedRunPlan;
 use crate::source::Source;
-use crate::sql::NamePart;
+use crate::sql::{FoundRelation, NamePart};
+use crate::state::FoundTable;
 
 /// How many names of one query are looked up.
 const NAMES_ASKED: usize = 24;
@@ -44,21 +43,14 @@ pub(crate) fn bound_to_schemas(
         return Ok(None);
     }
     let schemas = src.catalog().schemas_of(&tables)?;
-    let (mut found_tables, mut table_numbers) = (Vec::new(), BTreeMap::new());
-    for (name, found) in tables.iter().zip(schemas) {
-        let (Some((table, written)), Some(found)) = (name.split_last(), found) else {
-            continue;
-        };
+    let found_tables = tables.iter().zip(schemas).filter_map(|(name, found)| {
+        let ((table, written), found) = (name.split_last()?, found?);
         let written = written.last().map(|part| part.name.as_str());
-        let name = crate::state::found_table(&found.schema, written, &table.name);
-        if let Some(number) = found.number {
-            table_numbers.insert(name.clone(), number);
-        }
-        found_tables.push(name);
-    }
+        let FoundRelation { schema, number } = found;
+        Some(FoundTable::new(&schema, written, &table.name, number))
+    });
     Ok(Some(ResolvedRunPlan {
-        found_tables,
-        table_numbers,
+        found_tables: found_tables.collect(),
         ..plan.clone()
     }))
 }
@@ -379,14 +371,9 @@ mod tests {
         let mut found =
             ScriptedSource::over(ScriptedCatalog::default().schemas(&["mta\u{1e}7", "S"]));
         let bound = bound_to_schemas(&plan, &mut found).unwrap().unwrap();
-        assert_eq!(bound.found_tables, ["mta.t", "=S.u"]);
-        assert_eq!(bound.table_numbers, [("mta.t".into(), "7".into())].into());
-        assert!(
-            bound
-                .progress_key()
-                .population
-                .ends_with("{\"mta.t\":\"7\"}")
-        );
+        let mta = FoundTable::new("mta", None, "t", Some("7".into()));
+        let written = FoundTable::new("S", Some("S"), "u", None);
+        assert_eq!(bound.found_tables, [mta, written]);
         assert_ne!(
             bound.progress_key().population,
             plan.progress_key().population
@@ -464,7 +451,7 @@ mod tests {
         let held = ScriptedSource::over(ScriptedCatalog::default().schemas(&["", "ref"]));
         let mut meta = MetaConn::holding(&plan.source, held);
         let bound = bound_over_the_run(&plan, &mut meta, "c.yaml").plan;
-        assert_eq!(bound.unwrap().found_tables, ["ref.u"]);
+        assert_eq!(bound.unwrap().found_tables[0].name(), "ref.u");
         let mut none = MetaConn::empty(&plan.source);
         let unasked = bound_over_the_run(&plan, &mut none, "c.yaml");
         assert!(unasked.plan.is_none() && unasked.asked.error.is_some());
