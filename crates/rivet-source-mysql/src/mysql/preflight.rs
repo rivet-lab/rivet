@@ -236,7 +236,7 @@ fn single_int_pk_mysql(conn: &mut mysql::PooledConn, qualified_table: &str) -> O
     let (schema, table) = match qualified_table.split_once('.') {
         Some((s, t)) => (s.to_string(), t.to_string()),
         None => (
-            answered(conn.query_first("SELECT DATABASE()")).unwrap_or_default(),
+            answered(super::current_database(conn).map(Some)).unwrap_or_default(),
             qualified_table.to_string(),
         ),
     };

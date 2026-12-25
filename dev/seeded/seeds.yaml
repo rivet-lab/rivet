@@ -1,6 +1,40 @@
 
 seeds:
 
+  - name: bare-table-name-read-in-a-fixed-schema
+    class: "the planner reads the catalog of `public.<table>` / `dbo.<table>` for a `table:` written without a schema, while the login's own SELECT reads another schema's table: a chunk key that is no key there is accepted and rows are lost at exit 0"
+    history: "2026-12-25 - the search for one decision written twice: `chunk_by_key` delivered 2,942 of 3,000 rows, exit 0, PostgreSQL and SQL Server, on main 86522bb52 and on 0.34.0"
+    scope: source
+    switch: bare-table-name-read-in-a-fixed-schema
+    engines:
+      postgres:
+        cells: [a_bare_table_name_is_planned_as_the_login_reads_it_postgres]
+      mssql:
+        cells: [a_bare_table_name_is_planned_as_the_login_reads_it_mssql, "lib:every_catalog_read_leaves_the_schema_of_a_bare_name_to_the_server"]
+      mysql:
+        na: "a bare name has one meaning, the database the URL opened, and both the catalog probe and the SELECT read it there"
+      oracle:
+        na: "the catalog probes already ask CURRENT_SCHEMA, as the SELECT does; a_bare_table_name_is_planned_as_the_login_reads_it_oracle holds it"
+      mongo:
+        na: "no schemas: a collection is named in the one database the URL opened"
+
+  - name: mysql-no-database-read-as-text
+    class: "a MySQL URL that names no database makes SELECT DATABASE() NULL, read as text: `check` and `run` of a chunked export panic, exit 101, a schema-qualified `table:` included"
+    history: "2026-12-25 - the search for one decision written twice, on main 86522bb52 and on 0.34.0"
+    scope: source
+    switch: mysql-no-database-read-as-text
+    engines:
+      mysql:
+        cells: [a_bare_table_name_is_planned_as_the_login_reads_it_mysql, "lib:the_current_database_is_read_whether_or_not_the_url_names_one"]
+      postgres:
+        na: "a connection always has a database, and no probe asks for its name"
+      mssql:
+        na: "a login always has a default database, and no planner probe asks for its name"
+      oracle:
+        na: "a session always has a CURRENT_SCHEMA"
+      mongo:
+        na: "no SQL catalog; a URL without a database is refused by code"
+
   - name: validate-source-readback-ignores-columns
     class: "`rivet validate --depth source` compares the delivered row count with the source's but not each column's non-NULL count, so a value the source holds that the files lack (a cell written NULL) is graded clean, exit 0"
     history: "issue #914: `validate` graded an override against rivet's own fingerprints, never an independent read of the destination values; RED on main 2026-11-30 (the delivered files held NULL where the source held a value and validate exited 0)"
@@ -922,6 +956,29 @@ seeds:
       lib:
         cells:
           - "lib:a_stale_low_estimate_does_not_downgrade_chunked_to_one_pass"
+  - name: memory-wait-without-end
+    class: "a wait for a condition that only the run's own work can bring, taken while none of that work runs: a plain parallel chunked run over `memory_threshold_mb` waited for ever before its first chunk"
+    history: "2026-12-25 - found by the search for one decision written twice: the other three chunked runners pause and go on, this one waited (PostgreSQL, MySQL, SQL Server and Oracle on main; PostgreSQL on 0.34.0)"
+    scope: source
+    switch: memory-wait-without-end
+    engines:
+      postgres:
+        cells:
+          - a_parallel_chunked_run_over_its_memory_threshold_ends_postgres
+      mysql:
+        cells:
+          - a_parallel_chunked_run_over_its_memory_threshold_ends_mysql
+      mssql:
+        cells:
+          - a_parallel_chunked_run_over_its_memory_threshold_ends_mssql
+      oracle:
+        cells:
+          - a_parallel_chunked_run_over_its_memory_threshold_ends_oracle
+      mongo:
+        na: "a Mongo export has no `mode: chunked`"
+      lib:
+        cells:
+          - "lib:parallel_waits_for_memory_only_while_another_chunk_may_free_some"
   - name: marker-without-manifest-read-as-legacy
     class: "a verifier that reads the absence of its evidence as an older format: `rivet validate` took a prefix with no manifest for a pre-manifest export and exited 0, although `_SUCCESS`, which is written only after the manifest, was there"
     history: "2026-10-09 - sabotage matrix, part 1 (#486) - manifest.json removed from a complete export: `validate` printed `status: legacy_run`, exit 0, on PostgreSQL, MySQL, SQL Server and MongoDB"
@@ -2995,6 +3052,27 @@ seeds:
         na: "the drained frontier already moves the checkpoint to the open-time bound; mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap grades it"
       oracle:
         na: "save_frontier already moves the checkpoint to the position pinned at the open on every drained run"
+
+  - name: stdout-drain-leaves-the-checkpoint-behind
+    class: "one of two outputs of the same stream misses a fix of the other: `rivet cdc` to stdout read the log to its end and left the checkpoint at the last change it printed, so a quiet source was refused as a log gap once the server dropped the older log"
+    history: "2026-12-25, found by the search for one decision written twice: #1777 moved the checkpoint in the file output only; MySQL, MongoDB and SQL Server on main"
+    scope: source
+    switch: stdout-drain-leaves-the-checkpoint-behind
+    engines:
+      postgres:
+        na: "the slot itself keeps the log, and a drain with no row releases it through release_empty_frontier"
+      mysql:
+        cells:
+          - retained_changes_removed_after_a_changes_run_are_refused_by_code_mysql
+      mongo:
+        cells: [retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo]
+      mssql:
+        cells: [mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap]
+      oracle:
+        na: "the stream itself saves the position pinned at the open on every drained run (save_frontier), whatever the output"
+      lib:
+        cells:
+          - "lib:the_ndjson_driver_checkpoints_the_drained_end"
 
   - name: mysql-cdc-quiet-checkpoint-in-a-renumbered-binlog
     class: a checkpoint at the end of a log with no commit records nothing that tells its binlog from a later file of the same name, so after a RESET MASTER the resume skips the start of the new file

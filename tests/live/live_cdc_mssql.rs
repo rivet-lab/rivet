@@ -876,6 +876,8 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
         mssql_cdc_rig(&table, &ci, &ckpt, &out).run_ok();
         out
     };
+    let to_stdout = Rig::mssql_cdc(&format!("dbo.{table}"), &ci);
+    let printed = || to_stdout.cli_cdc_ndjson(true).len();
 
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1,10)"));
     wait_for_capture(&ci, 1);
@@ -884,6 +886,7 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
         1,
         "run 1 captures the one change"
     );
+    assert_eq!(printed(), 1, "the stdout reader prints the one change");
     let captured_at = lsn();
 
     mssql_cdc_exec(&format!("INSERT INTO dbo.{other} VALUES (1,10)"));
@@ -893,6 +896,7 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
         0,
         "run 2 is idle for this table"
     );
+    assert_eq!(printed(), 0, "the stdout reader is idle too");
     let frontier = lsn();
     assert!(
         frontier > captured_at,
@@ -908,6 +912,7 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
         0,
         "no change was lost, so the run must not be refused as a retention gap"
     );
+    assert_eq!(printed(), 0, "nor may the stdout reader be refused");
 
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (2,20)"));
     wait_for_capture(&ci, 1);
@@ -919,6 +924,7 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
             "run 4 must deliver exactly the new insert"
         );
     }
+    assert_eq!(printed(), 1, "the stdout reader prints the new insert");
 }
 
 #[test]
