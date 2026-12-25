@@ -412,20 +412,24 @@ impl SourceConfig {
         Ok(self.state_keys()?.0)
     }
 
-    /// The key releases up to 0.34.0 stored this source's progress under, where it is not [`Self::state_key`].
+    /// The key releases up to 0.34.0 stored this source's progress under, from this URL or from its credentials unencoded, where it is not [`Self::state_key`].
     pub fn superseded_state_key(&self) -> Option<String> {
         let (now, was) = self.state_keys().ok()?;
         (was != now).then_some(was)
     }
 
-    /// The key of this source and the one releases up to 0.34.0 cut from the same URL.
+    /// The key of this source and the one releases up to 0.34.0 cut from the same URL, or from it before its credentials were percent-encoded.
     fn state_keys(&self) -> crate::error::Result<(String, String)> {
         let resolved = self.resolve_url()?;
         let url = resolved.expose();
-        Ok((
-            source_state_key(self.source_type, url),
-            masked_state_key(self.source_type, url),
-        ))
+        let now = source_state_key(self.source_type, url);
+        let mut was = masked_state_key(self.source_type, url);
+        if was == now
+            && let Some(typed) = crate::url_text::with_typed_credentials(url)
+        {
+            was = masked_state_key(self.source_type, &typed);
+        }
+        Ok((now, was))
     }
 
     /// The `search_path` this source's URL sets, which decides the schema an unqualified name is read from.
@@ -610,6 +614,11 @@ fn key_of_server(source_type: SourceType, rest: &str) -> String {
     )
     .to_lowercase();
     canonical_source_key(&key)
+}
+
+/// Whether a release up to 0.34.0 cut `key` inside a password that holds a `;pwd=`, so that it names no server.
+pub fn key_cut_in_a_password(key: &str) -> bool {
+    key.contains("://") && key.ends_with("=***")
 }
 
 /// A source key in the one spelling it is stored under.

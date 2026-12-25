@@ -169,7 +169,22 @@ fn a_superseded_key_is_the_one_an_earlier_release_stored() {
         assert_eq!(was, legacy_key(engine, &url));
         assert!(!was.contains("Hidden7") && !was.contains("h1"), "{was}");
     }
-    for (engine, url) in dialled("u:p", "h1:7000") {
-        assert_eq!(source(engine, &url).superseded_state_key(), None);
+    for (typed, encoded) in [("u:p;pwd=y", "u:p%3Bpwd%3Dy"), ("u:p/w", "u:p%2Fw")] {
+        for ((engine, raw), (_, now)) in dialled(typed, "h1:7000")
+            .into_iter()
+            .zip(dialled(encoded, "h1:7000"))
+        {
+            let (raw, now) = (format!("{raw}?a=x@corp"), format!("{now}?a=x@corp"));
+            assert_eq!(
+                source(engine, &now).superseded_state_key(),
+                Some(legacy_key(engine, &raw)),
+                "{now}"
+            );
+        }
+    }
+    for userinfo in ["u:p", "u:p%40w", "u"] {
+        for (engine, url) in dialled(userinfo, "h1:7000") {
+            assert_eq!(source(engine, &url).superseded_state_key(), None, "{url}");
+        }
     }
 }

@@ -170,6 +170,12 @@ pub fn server_and_path(url: &str) -> &str {
     }
 }
 
+/// `url` with its user and password written the way they are typed, not percent-encoded; `None` without a userinfo.
+pub fn with_typed_credentials(url: &str) -> Option<String> {
+    let userinfo = authority(url)?.userinfo?;
+    Some(url.replacen(userinfo, &pct_decode(userinfo), 1))
+}
+
 /// Where the credentials of a connection URL end.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CredentialsEnd<'a> {
@@ -371,6 +377,47 @@ mod authority_tests {
         assert_eq!(server_and_path("pg://u:pa/ss@h/db"), "h/db");
         assert_eq!(server_and_path("pg://u:pa/ss/db"), "u:pa/ss/db");
         assert_eq!(server_and_path("no scheme"), "no scheme");
+    }
+
+    /// The end of the credentials for each form a raw separator decides, and each it leaves open.
+    #[test]
+    fn credentials_end_where_the_driver_ends_them_or_stay_disputed() {
+        let end = |rest: &str| {
+            let url = format!("pg://{rest}");
+            match credentials_end(&url, |s| s.contains("pwd=")) {
+                CredentialsEnd::Server(server) => server.to_string(),
+                open @ (CredentialsEnd::Undisputed | CredentialsEnd::Disputed) => {
+                    format!("{open:?}")
+                }
+            }
+        };
+        for (rest, expected) in [
+            ("u:p@h/db", "Undisputed"),
+            ("u@srv;database=x", "Disputed"),
+            ("u:p@h/a@b/c", "Disputed"),
+            ("u:p;pwd=y@h/db", "h/db"),
+            ("u:1234;pwd=y@h/db", "Disputed"),
+            ("u:p/w@h/db", "h/db"),
+            ("u:p/w;pwd=y@h/db", "h/db"),
+            ("u:1;pwd=y/z@h/db", "Disputed"),
+            ("u:p/w@h/db?k=v@y", "h/db?k=v@y"),
+            ("u:p/w@h/db?kv@y", "Disputed"),
+            ("u:p/w@h/?k=v@y", "Disputed"),
+            ("u:p/w@/db?k=v@y", "Disputed"),
+            ("u:p/w@h:x/db?k=v@y", "Disputed"),
+            ("u:p/w@h?k=v@y", "Disputed"),
+        ] {
+            assert_eq!(end(rest), expected, "{rest}");
+        }
+    }
+
+    #[test]
+    fn typed_credentials_replace_the_encoded_userinfo_only() {
+        assert_eq!(
+            with_typed_credentials("pg://u:p%3Bw@h/a%20b?x=p%3Bw").as_deref(),
+            Some("pg://u:p;w@h/a%20b?x=p%3Bw")
+        );
+        assert_eq!(with_typed_credentials("pg://h/db"), None);
     }
 
     /// The engines whose driver parses the URL read a portless bracketed host and a percent-encoded database as the hand-rolled readers now do.

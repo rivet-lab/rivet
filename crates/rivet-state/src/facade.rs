@@ -9,7 +9,7 @@ pub mod state {
         RecordedRun, RunAggregate, RunAggregateEntry, RunScope, RunShape, SchemaChange,
         SchemaColumn, StateRef, StateStore, StrategySnapshot, arrow_schema_to_columns, file_token,
         incarnation_of_tables, joins_capture, lock_wait_s, population_of, schema_change_between,
-        schema_fingerprint, set_lock_wait, source_table_field,
+        schema_fingerprint, set_lock_wait, shown_source, source_table_field,
     };
     pub mod copy {
         pub use crate::state::copy::{copy_sqlite_to_postgres, done_note, endpoints};

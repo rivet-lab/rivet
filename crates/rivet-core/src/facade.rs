@@ -293,6 +293,7 @@ pub mod url_text {
     pub use crate::url_text::{
         CredentialsEnd, Mask, USERINFO, authority, credential_span, credentials_end,
         host_port_span, is_host_list, pct_decode, server_and_path, split_host_port,
+        with_typed_credentials,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub mod corpus {

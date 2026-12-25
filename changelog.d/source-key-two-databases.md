@@ -6,7 +6,8 @@
   database has its own position. **What to do:** nothing for other URLs, their stored position is found as before. For
   the URLs above the first run after the update stops with `RIVET_STATE_CURSOR_SOURCE_RESPELLED` (exit 5) when the
   export holds a cursor or an interrupted run: `rivet state accept -c <config> --export <name>` moves it and the next
-  run continues. A `rivet load` before that run stops with `RIVET_LOAD_SPEC_MISSING`; run the export first. If two
+  run continues; this also holds when the password was percent-encoded, changed or moved to the structured fields
+  first. A `rivet load` before that run stops with `RIVET_LOAD_SPEC_MISSING`; run the export first. If two
   databases did share a position, run the second one in full.
 - **A URL that can be read as two different servers is refused with `RIVET_CONFIG_SOURCE_URL_INVALID` (exit 1).** For
   example `u:1234;pwd=y@host`, or a PostgreSQL password with a raw `/` followed by a second `@`. Such a URL could store

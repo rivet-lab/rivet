@@ -499,7 +499,8 @@ pub fn accept_state(
             super::refilled::accept_the_newest_row(&state, &plan, &key, engines)?
         }
         crate::state::Accepted::Rekeyed { held, from } => Some(format!(
-            "stored progress ({held}) held on source `{from}` is moved onto source `{source}` by `rivet state accept`"
+            "stored progress ({held}) held on source `{}` is moved onto source `{source}` by `rivet state accept`",
+            crate::state::shown_source(&from)
         )),
     };
     match kept {

@@ -423,6 +423,23 @@ fn held_progress(
     }
 }
 
+/// Whether two source keys name one engine.
+fn same_engine(a: &str, b: &str) -> bool {
+    a.split_once("://").map(|(engine, _)| engine) == b.split_once("://").map(|(engine, _)| engine)
+}
+
+/// A stored source key as a message shows it; one cut inside a password shows its engine only.
+pub fn shown_source(key: &str) -> String {
+    match key.split_once("://") {
+        Some((engine, _))
+            if crate::config::key_cut_in_a_password(&crate::config::canonical_source_key(key)) =>
+        {
+            format!("{engine}://<recorded without its server>")
+        }
+        _ => key.to_string(),
+    }
+}
+
 /// The mode a range-chunk run records as the owner of its anchor (`ExtractionStrategy::mode_label`).
 const CHUNKED: &str = "chunked";
 /// The owner of an anchor written before owners were recorded: only a keyset run anchored on this row then.
@@ -791,7 +808,7 @@ impl StateStore {
     fn progress_elsewhere(&self, key: &ProgressKey) -> Result<Vec<(String, String)>> {
         let (export_name, scope) = (key.export_name.as_str(), key.source.as_str());
         let here = key.landing.destination.as_str();
-        if here.is_empty() || !(key.continues_high_water || key.superseded_source.is_some()) {
+        if here.is_empty() || scope.is_empty() {
             return Ok(vec![]);
         }
         if self.holds_progress(key)? {
@@ -807,9 +824,11 @@ impl StateStore {
         Ok(rows
             .into_iter()
             .filter_map(|(other, cursor, run, landing)| {
+                let stored = crate::config::canonical_source_key(&other);
                 let superseded = seeded!("progress-under-the-superseded-key-unseen", false, true)
-                    && key.superseded_source.as_deref()
-                        == Some(crate::config::canonical_source_key(&other).as_str());
+                    && (key.superseded_source.as_ref() == Some(&stored)
+                        || crate::config::key_cut_in_a_password(&stored)
+                            && same_engine(&stored, scope));
                 let landed_here = match landing.as_deref().and_then(Landing::stored) {
                     Some(was) if !was.destination.is_empty() => same_place(&was.destination, here),
                     _ => superseded,
@@ -833,6 +852,7 @@ impl StateStore {
             return Ok(());
         };
         let (export_name, scope) = (key.export_name.as_str(), key.source.as_str());
+        let other = shown_source(&other);
         let destination = &key.landing.destination;
         crate::rivet_bail!(
             crate::error::codes::STATE_CURSOR_SOURCE_RESPELLED,
@@ -2933,8 +2953,18 @@ mod tests {
     /// #1321: progress a release up to 0.34.0 stored under the key it cut from the same URL is refused, then moved by accept, whatever the mode and whether or not the row recorded a destination.
     #[test]
     fn progress_under_the_superseded_key_is_refused_then_accepted() {
-        const OLD: &str = "postgres://corp";
+        for (old, superseded) in [
+            ("postgres://corp", Some("postgres://corp:5432")),
+            ("postgres://u:p;pwd=***", None),
+        ] {
+            refused_then_accepted(old, superseded);
+        }
+    }
+
+    /// Progress stored under `old` stops a run whose key supersedes `superseded`, and goes on after accept.
+    fn refused_then_accepted(old: &str, superseded: Option<&str>) {
         const RUN: &str = "orders_run_1";
+        let shown = shown_source(old);
         for (mode, landing, held) in [
             ("incremental", LANDING, "cursor `100`"),
             ("incremental", "", "cursor `100`"),
@@ -2949,23 +2979,27 @@ mod tests {
                 ..delivering(scope, destination)
             };
             let now = ProgressKey {
-                superseded_source: Some("postgres://corp:5432".into()),
+                superseded_source: superseded.map(str::to_string),
                 ..keyed(LOCALHOST, LANDING)
             };
             match mode {
-                "incremental" => s.update_with_column(&keyed(OLD, landing), "100").unwrap(),
-                _ => s.set_resume_run_id(&keyed(OLD, landing), RUN).unwrap(),
+                "incremental" => s.update_with_column(&keyed(old, landing), "100").unwrap(),
+                _ => s.set_resume_run_id(&keyed(old, landing), RUN).unwrap(),
             }
             for _ in 0..2 {
                 let said = refusal(s.claim(now.clone()), "RIVET_STATE_CURSOR_SOURCE_RESPELLED");
-                assert!(said.contains(held) && said.contains(OLD), "{mode}: {said}");
+                assert!(
+                    said.contains(held) && said.contains(&shown),
+                    "{mode}: {said}"
+                );
+                assert!(!said.contains("***"), "{mode}: {said}");
             }
-            assert_eq!(scopes(&s), [OLD], "{mode}: a refusal writes nothing");
+            assert_eq!(scopes(&s), [old], "{mode}: a refusal writes nothing");
             assert_eq!(
                 s.accept(&now).unwrap(),
                 Accepted::Rekeyed {
                     held: held.into(),
-                    from: OLD.into()
+                    from: old.into()
                 },
                 "{mode}"
             );
@@ -2991,6 +3025,8 @@ mod tests {
         for (scope, destination) in [
             (LOOPBACK, LANDING),
             ("postgres://corp:5432", "s3://bucket/elsewhere"),
+            ("postgres://u:p;pwd=***", "s3://bucket/elsewhere"),
+            ("mysql://u:p;pwd=***", ""),
         ] {
             let s = store();
             let keyset = |scope: &str, destination: &str| ProgressKey {
