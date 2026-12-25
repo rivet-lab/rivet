@@ -480,6 +480,8 @@ pub(crate) struct Assembler {
     poisoned: Option<(crate::error::Code, String)>,
     /// The open transaction's commit LSN as text, for the spill log lines.
     at: String,
+    /// The slot the messages come from, named in a refusal.
+    slot: String,
 }
 
 /// Whether a `schema`, `table` is a relation no capture names but shares a name with one.
@@ -567,7 +569,14 @@ impl Assembler {
             says_types: false,
             poisoned: None,
             at: String::new(),
+            slot: String::new(),
         }
+    }
+
+    /// The same assembler for the messages of `slot`.
+    pub(crate) fn of_slot(mut self, slot: &str) -> Self {
+        self.slot = slot.to_string();
+        self
     }
 
     /// The same assembler delivering only the columns `keep` names and no change of a `foreign` relation.
@@ -741,7 +750,7 @@ impl Assembler {
         if rel.foreign {
             return Ok(None);
         }
-        let refusal = |img: &Image| img.refusal(&rel.schema, &rel.table);
+        let refusal = |img: &Image| img.refusal(&self.slot, &rel.schema, &rel.table);
         let before_poison = before.as_ref().and_then(refusal);
         let (poison, before_poison) = match op {
             ChangeOp::Delete => (before_poison, None),
@@ -879,12 +888,12 @@ impl Assembler {
 
 impl Image {
     /// Why a change carrying this image may not be written, or `None`.
-    fn refusal(&self, schema: &str, table: &str) -> Option<String> {
+    fn refusal(&self, slot: &str, schema: &str, table: &str) -> Option<String> {
         if !self.unrecovered.is_empty() {
             return Some(format!(
                 "pgoutput: {schema}.{table}: column(s) [{}] are an unchanged-TOAST value this \
                  UPDATE did not carry, and no pre-image holds it. Capture the old row with the \
-                 change: ALTER TABLE {schema}.{table} REPLICA IDENTITY FULL;",
+                 change: `ALTER TABLE {schema}.{table} REPLICA IDENTITY FULL;`",
                 self.unrecovered.join(", ")
             ));
         }
@@ -901,7 +910,7 @@ impl Image {
             format!(
                 "pg cdc: {schema}.{table}: column(s) [{}] hold a value of a type that was dropped \
                  after the change was written, so nothing says how to read it. \
-                 Drop the stream's slot (`SELECT pg_drop_replication_slot(...)`), then {}",
+                 Drop the stream's slot (`SELECT pg_drop_replication_slot('{slot}')`), then {}",
                 self.gone.join(", "),
                 crate::source::cdc::checkpoint_identity::RECOVER
             )

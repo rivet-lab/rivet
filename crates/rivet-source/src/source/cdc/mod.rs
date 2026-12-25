@@ -629,6 +629,8 @@ pub struct CdcOpts {
     pub resolved_grants: Option<std::sync::Arc<std::collections::HashMap<String, ReadableColumns>>>,
     /// The columns `columns:` declares text, which the stream reads as the text a batch export delivers.
     pub declared_text: DeclaredText,
+    /// The `-c` and `-e` that name this stream's export to a printed rivet command; `None` for `rivet cdc`, which has no config.
+    pub export_args: Option<String>,
 }
 
 impl CdcOpts {
@@ -645,7 +647,14 @@ impl CdcOpts {
             keyed_tables: Vec::new(),
             resolved_grants: None,
             declared_text: DeclaredText::default(),
+            export_args: None,
         }
+    }
+
+    /// These options for the export that `args` name to a rivet command.
+    pub fn of_export(mut self, args: String) -> Self {
+        self.export_args = Some(args);
+        self
     }
 }
 
@@ -1295,9 +1304,10 @@ pub fn table_unreadable(tag: &str, table: &str, said: &str) -> anyhow::Error {
     )
 }
 
-/// Whether a schema read failed because the table, or the MySQL database it is in, is gone.
+/// Whether a schema read failed because the table, or the database it is in, is gone.
 fn names_an_absent_table(err: &anyhow::Error) -> bool {
-    crate::source::names_a_missing_relation(err) || format!("{err:#}").contains("ERROR 1049 (")
+    crate::source::names_a_missing_relation(err)
+        || crate::error::absent_object(err) == Some(crate::error::AbsentObject::Database)
 }
 
 /// The refusal of a configured table no relation answers to; `read_as` says how the server resolves a bare name.
@@ -1527,8 +1537,17 @@ mod mod_decisions {
     /// A schema read of a table that is gone, or of a dropped MySQL database, is refused by code; any other failure stays as it came.
     #[test]
     fn a_schema_read_of_an_absent_table_is_a_coded_refusal() {
-        let read = |said: &'static str| {
-            let mut src = ScriptedSource::over(ScriptedCatalog::default().mapping_fails(said));
+        let read = |code: u16, said: &'static str| {
+            let mut src =
+                ScriptedSource::over(ScriptedCatalog::default().mapping_with(move |_, _| {
+                    Err(anyhow::Error::new(::mysql::Error::MySqlError(
+                        ::mysql::MySqlError {
+                            state: "42S02".to_string(),
+                            message: said.to_string(),
+                            code,
+                        },
+                    )))
+                }));
             CdcSchemaResolver::lent(
                 &crate::source::engine_interface::ReadsNothing(crate::types::UnreadTypes(
                     SourceType::Mysql,
@@ -1539,11 +1558,11 @@ mod mod_decisions {
             .resolve("d.t", &crate::types::ColumnOverrides::new(), None)
             .unwrap_err()
         };
-        for gone in [
-            "ERROR 1146 (42S02): Table 'd.t' doesn't exist",
-            "ERROR 1049 (42000): Unknown database 'd'",
+        for (code, gone) in [
+            (1146, "Table 'd.t' doesn't exist"),
+            (1049, "Unknown database 'd'"),
         ] {
-            let e = read(gone);
+            let e = read(code, gone);
             assert_eq!(
                 crate::error::error_code(&e),
                 Some("RIVET_SOURCE_CDC_PREREQUISITE")
@@ -1557,7 +1576,7 @@ mod mod_decisions {
                  until you delete them there."
             );
         }
-        let other = read("ERROR 1054 (42S22): Unknown column 'x'");
+        let other = read(1054, "Unknown column 'x' in 'ERROR 1049 ('");
         assert_eq!(crate::error::error_code(&other), None);
     }
 

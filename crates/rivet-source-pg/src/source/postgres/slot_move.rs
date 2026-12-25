@@ -87,9 +87,11 @@ pub(super) fn step_failed(e: postgres::Error, slot: &str, left: &str) -> anyhow:
 /// Refuse a stream whose position only the holding slot has; warn when the holding slot is left beside a slot that `exists`.
 pub(crate) fn check_for_an_interrupted_move(
     client: &mut Client,
-    slot: &str,
+    at: SlotRef<'_>,
     exists: bool,
 ) -> Result<()> {
+    let slot = at.slot;
+    let args = at.export_args.unwrap_or("-c <config> -e <export>");
     let held = holding_slot(slot);
     if !slot_exists_on(client, &held)? {
         return Ok(());
@@ -97,13 +99,13 @@ pub(crate) fn check_for_an_interrupted_move(
     if exists {
         log::warn!(target: "rivet::source::postgres::cdc",
             "pg cdc: slot '{held}' was left by an interrupted `rivet state move-slot` and makes the server keep WAL. \
-             This run reads slot '{slot}' and is not affected; run that command for this export again to finish it."
+             This run reads slot '{slot}' and is not affected; `rivet state move-slot {args}` finishes the move."
         );
     } else {
         crate::rivet_bail!(
             crate::error::codes::SOURCE_CDC_PREREQUISITE,
             "pg cdc: slot '{slot}' is missing because `rivet state move-slot` was interrupted; its position \
-             is kept by slot '{held}'. Run `rivet state move-slot` for this export again to finish, then re-run."
+             is kept by slot '{held}'. Run `rivet state move-slot {args}` to finish it, then re-run."
         );
     }
     Ok(())

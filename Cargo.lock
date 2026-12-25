@@ -4407,7 +4407,6 @@ dependencies = [
  "log",
  "mysql",
  "parquet",
- "postgres",
  "postgres-types",
  "proptest",
  "reqwest",

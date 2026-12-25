@@ -83,12 +83,11 @@ fn pg_slot_verdict(
             name,
             false,
             pg_retained_wal_warning(slot, s.retained_bytes, s.active),
-            Some(
+            Some(format!(
                 "run the CDC export to drain it (advancing the slot releases WAL), or drop it \
-                 if capture is retired: SELECT pg_drop_replication_slot('<slot>'); consider \
+                 if capture is retired: SELECT pg_drop_replication_slot('{slot}'); consider \
                  max_slot_wal_keep_size as a blast-radius bound"
-                    .into(),
-            ),
+            )),
         ),
     }
 }
@@ -235,7 +234,7 @@ mod tests {
             false,
         );
         assert!(!bad.ok, "2 GiB retained fails");
-        assert!(bad.hint.unwrap().contains("pg_drop_replication_slot"));
+        assert!(bad.hint.unwrap().contains("pg_drop_replication_slot('s')"));
     }
 
     #[test]

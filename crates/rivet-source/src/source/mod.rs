@@ -391,18 +391,7 @@ pub fn names_a_missing_relation(err: &anyhow::Error) -> bool {
     if seeded!("dropped-source-table-uncoded", true, false) {
         return false;
     }
-    if let Some(db) = err
-        .chain()
-        .find_map(|e| e.downcast_ref::<::postgres::Error>())
-        .and_then(::postgres::Error::as_db_error)
-    {
-        return *db.code() == ::postgres::error::SqlState::UNDEFINED_TABLE;
-    }
-    if let Some(e) = err.chain().find_map(|e| e.downcast_ref::<::mysql::Error>()) {
-        return matches!(e, ::mysql::Error::MySqlError(me) if me.code == 1146);
-    }
-    let text = format!("{err:#}");
-    text.contains("(code: 208,") || text.contains("ORA-00942") || text.contains("ERROR 1146 (")
+    crate::error::absent_object(err) == Some(crate::error::AbsentObject::Relation)
 }
 
 /// The SOURCE_TABLE_NOT_FOUND refusal of `err` for `export`, naming what it reads (its `table:`, or the one relation of a simple `query:`).
@@ -965,6 +954,7 @@ mod error_code_tests {
 #[cfg(test)]
 mod missing_relation_tests {
     use super::{code_a_missing_relation, names_a_missing_relation};
+    use crate::error::{AbsentObject, CodedError, codes};
 
     /// A real `postgres::Error` carrying `sqlstate`, from a server that answers every statement with it.
     fn pg_error(sqlstate: &'static str) -> anyhow::Error {
@@ -987,9 +977,11 @@ mod missing_relation_tests {
         }))
     }
 
-    /// The driver's rendering as the SQL Server and Oracle sources lift it: a coded string.
-    fn rendered(text: &str) -> anyhow::Error {
-        crate::error::coded(crate::error::codes::SOURCE_QUERY_FAILED, text.to_string())
+    /// A driver failure as the SQL Server and Oracle sources lift it: a coded string and the object its number names as absent.
+    fn lifted(absent: Option<AbsentObject>, text: &str) -> anyhow::Error {
+        anyhow::Error::new(
+            CodedError::new(codes::SOURCE_QUERY_FAILED, text.to_string()).naming(absent),
+        )
     }
 
     #[test]
@@ -1003,13 +995,19 @@ mod missing_relation_tests {
                 true,
             ),
             (
+                "a text that only quotes the number of a missing table",
+                test_anyhow!("ERROR 1146 ( and ORA-00942 (code: 208, state: 1)"),
+                false,
+            ),
+            (
                 "mysql 1054",
                 mysql_error(1054, "Unknown column 'totl' in 'field list'"),
                 false,
             ),
             (
                 "mssql 208",
-                rendered(
+                lifted(
+                    Some(AbsentObject::Relation),
                     "mssql: query failed: Token error: 'Invalid object name 'drop_probe_b'.' on \
                      server x executing  on line 1 (code: 208, state: 1, class: 16)",
                 ),
@@ -1017,7 +1015,8 @@ mod missing_relation_tests {
             ),
             (
                 "mssql 207",
-                rendered(
+                lifted(
+                    None,
                     "mssql: query failed: Token error: 'Invalid column name 'totl'.' on server \
                      x executing  on line 1 (code: 207, state: 1, class: 16)",
                 ),
@@ -1025,7 +1024,8 @@ mod missing_relation_tests {
             ),
             (
                 "oracle ORA-00942",
-                rendered(
+                lifted(
+                    Some(AbsentObject::Relation),
                     "oracle: OracleError { code: 942, message: \"ORA-00942: table or view does \
                      not exist\" }",
                 ),
@@ -1033,7 +1033,8 @@ mod missing_relation_tests {
             ),
             (
                 "oracle ORA-00904",
-                rendered(
+                lifted(
+                    None,
                     "oracle: OracleError { code: 904, message: \"ORA-00904: \\\"TOTL\\\": \
                      invalid identifier\" }",
                 ),
@@ -1041,7 +1042,9 @@ mod missing_relation_tests {
             ),
             (
                 "a wrapper that re-rendered the MySQL error",
-                rendered(
+                crate::error::recoded(
+                    &mysql_error(1146, "Table 'rivet.t' doesn't exist"),
+                    codes::RUN_UNITS_FAILED,
                     "page 3: MySqlError { ERROR 1146 (42S02): Table 'rivet.t' doesn't exist }",
                 ),
                 true,

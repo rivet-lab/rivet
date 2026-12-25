@@ -8,6 +8,11 @@ use crate::pipeline::cdc_job::{
 };
 use crate::state::StateStore;
 
+/// The path of the config file in `dir`.
+fn config_in(dir: &tempfile::TempDir) -> String {
+    dir.path().join("rivet.yaml").display().to_string()
+}
+
 /// A capture-instance export resolves its source object before the baseline.
 #[test]
 fn a_capture_instance_is_resolved_before_the_snapshot_baseline() {
@@ -27,9 +32,15 @@ fn a_capture_instance_is_resolved_before_the_snapshot_baseline() {
     state
         .mark_snapshot_done("o", "orders", &snap_prefix, "run-1")
         .unwrap();
-    let err =
-        initial_snapshot_pending(&config, &export, &state, dir.path(), None, &run_opts(false))
-            .expect_err("the capture-instance lookup dials the server before the baseline");
+    let err = initial_snapshot_pending(
+        &config,
+        &export,
+        &state,
+        &config_in(&dir),
+        None,
+        &run_opts(false),
+    )
+    .expect_err("the capture-instance lookup dials the server before the baseline");
     assert!(format!("{err:#}").contains("TCP connect failed"), "{err:#}");
 }
 
@@ -75,9 +86,15 @@ fn a_baseline_the_state_records_done_is_not_pending_while_its_marker_is_gone() {
     state
         .mark_snapshot_done("o", "orders", &key, "run-1")
         .unwrap();
-    let pending =
-        initial_snapshot_pending(&config, &export, &state, dir.path(), None, &run_opts(false))
-            .unwrap();
+    let pending = initial_snapshot_pending(
+        &config,
+        &export,
+        &state,
+        &config_in(&dir),
+        None,
+        &run_opts(false),
+    )
+    .unwrap();
     let legs: Vec<&str> = pending.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(legs, Vec::<&str>::new());
 }
@@ -88,9 +105,15 @@ fn a_baseline_whose_marker_is_present_is_not_pending_while_the_state_has_no_row(
     let (config, export, state, _) = mongo_baseline_scenario(&dir);
     let marker = dir.path().join("out").join("snapshot");
     std::fs::write(marker.join("_SUCCESS"), "{}").unwrap();
-    let pending =
-        initial_snapshot_pending(&config, &export, &state, dir.path(), None, &run_opts(false))
-            .unwrap();
+    let pending = initial_snapshot_pending(
+        &config,
+        &export,
+        &state,
+        &config_in(&dir),
+        None,
+        &run_opts(false),
+    )
+    .unwrap();
     let legs: Vec<&str> = pending.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(legs, Vec::<&str>::new());
 }
@@ -106,7 +129,7 @@ fn a_validated_run_refuses_an_unmeetable_pending_baseline() {
             &config,
             &export,
             &state,
-            dir.path(),
+            &config_in(&dir),
             None,
             &run_opts(validated),
         )
