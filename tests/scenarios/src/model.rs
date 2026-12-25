@@ -8,7 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 enum Fault {
     None,
     StrayEmptyPart,
-    ExtraRowInOrphan,
+    DeadPartsKept,
     CorruptedValue,
     LateRowsTwice,
     ManifestBeforeTheFirstWrite,
@@ -167,7 +167,7 @@ impl Stand for Model {
             _ => 1,
         };
         let to = self.source.get();
-        if leftover::removes_dead_parts(self.tracks_cursor(), self.page_size()) {
+        if self.fault != Fault::DeadPartsKept {
             let mut parts = self.parts.borrow_mut();
             let forgotten = parts.iter().filter(|p| !p.declared && p.logged).count();
             parts.retain(|p| p.declared);
@@ -190,17 +190,13 @@ impl Stand for Model {
             | Fault::CorruptedValue
             | Fault::LateRowsTwice
             | Fault::ManifestBeforeTheFirstWrite
+            | Fault::DeadPartsKept
             | Fault::CursorBeforeManifest => {}
             Fault::StrayEmptyPart => self.parts.borrow_mut().push(Part {
                 ids: Vec::new(),
                 declared: false,
                 logged: false,
             }),
-            Fault::ExtraRowInOrphan => {
-                if let Some(p) = self.parts.borrow_mut().iter_mut().find(|p| !p.declared) {
-                    p.ids.push(1);
-                }
-            }
         }
     }
     fn parts_for(&self, rows: i64) -> usize {
@@ -316,13 +312,12 @@ fn a_stray_empty_part_after_a_recovery_fails_every_body() {
 }
 
 #[test]
-fn an_extra_row_in_an_orphan_part_fails_the_bodies_that_leave_one() {
+fn a_dead_runs_parts_kept_by_the_recovery_fail_the_bodies_that_crash_after_a_write() {
     for phase in [UnitPhase::FileWrite, UnitPhase::ManifestUpdate] {
-        let got = every_config(phase, Fault::ExtraRowInOrphan);
+        let got = every_config(phase, Fault::DeadPartsKept);
         assert!(
-            got.iter()
-                .all(|&(c, ok)| ok == (!c.tracks && c.page.is_none())),
-            "{} passes an extra physical row: {got:?}",
+            got.iter().all(|c| !c.1),
+            "{} passes a recovery beside the dead run's parts: {got:?}",
             phase.hook()
         );
     }
