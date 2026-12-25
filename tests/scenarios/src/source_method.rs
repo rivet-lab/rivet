@@ -27,9 +27,9 @@ macro_rules! source_methods {
                 ReplicationSlotExists: "replication_slot_exists tells a slot of the server from a name that is none (every engine but PostgreSQL: refused with RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED)"
                     => fn replication_slot_exists(&mut self, slot: &str) -> Result<bool>;
                 IntrospectForChunking: "introspect_for_chunking names the single integer key, the keyset keys with the primary key first, the integer columns and the row count; a keyless table has none of the keys (MongoDB: refused, it has no chunked mode)"
-                    => fn introspect_for_chunking(&mut self, qualified_table: &str) -> Result<TableIntrospection>;
+                    => fn introspect_for_chunking(&mut self, table: TableName<'_>) -> Result<TableIntrospection>;
                 RefuseUnstreamable: "refuse_unstreamable lets a table the change stream captures whole pass (Oracle: a table with a CLOB is refused by the column's name)"
-                    => fn refuse_unstreamable(&mut self, table: &str) -> Result<()>;
+                    => fn refuse_unstreamable(&mut self, table: TableName<'_>) -> Result<()>;
                 SampleGovernorPressure: "sample_governor_pressure is the server's own counter, between two direct reads of it (MongoDB: none, it has no foreign-pressure counter)"
                     => fn sample_governor_pressure(&mut self) -> Option<u64>;
                 HarmCounters: "harm_counters are named after their engine, each once, and none is negative"
@@ -41,17 +41,17 @@ macro_rules! source_methods {
                 TypeMappings: "the catalog's type_mappings lists every column of the query in order with a native type and an Arrow type"
                     => fn type_mappings(&mut self, query: &str, column_overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>>;
                 PrimaryKey: "the catalog's primary_key answers the key columns in KEY order (a two-column key declared `(b, a)`), and unknown for a table without a key (MongoDB: always `_id`)"
-                    => fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>>;
+                    => fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>>;
                 ReadableColumns: "the catalog's readable_columns answers every column of a table for an account with no column grants and the SELECT naming them (MongoDB: refused with RIVET_SOURCE_COLUMNS_UNREADABLE for a collection with no column-grant view)"
-                    => fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>>;
+                    => fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>>;
                 ColumnNullable: "the catalog's column_nullable answers the server's NOT NULL flag of a described column, and unknown for a column the query lacks (MongoDB: always unknown)"
                     => fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>>;
                 FinerThanMicrosecondColumns: "the catalog's finer_than_microsecond_columns names the timestamp columns of a table finer than a microsecond (SQL Server datetime2(7), Oracle TIMESTAMP(9)) and none elsewhere"
-                    => fn finer_than_microsecond_columns(&mut self, table: &str) -> Result<Vec<String>>;
+                    => fn finer_than_microsecond_columns(&mut self, table: TableName<'_>) -> Result<Vec<String>>;
                 FinerThanMicrosecondInQuery: "the catalog's finer_than_microsecond_in_query names the timestamp columns of a query's result finer than a microsecond (SQL Server datetime2(7), Oracle TIMESTAMP(9)) and none elsewhere"
                     => fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>>;
                 NativeColumnTypes: "the catalog's native_column_types adds the full type where the wire metadata lacks it (MySQL `datetime(6)`), and nothing elsewhere"
-                    => fn native_column_types(&mut self, table: &str) -> Result<Vec<(String, String)>>;
+                    => fn native_column_types(&mut self, table: TableName<'_>) -> Result<Vec<(String, String)>>;
                 CapturedRelations: "the catalog's captured_relations answers the relation a stream's table name stands for, and none for a name that finds nothing on PostgreSQL (Oracle: the name as its catalog spells it; the other engines: an empty list)"
                     => fn captured_relations(&mut self, captured: &[String]) -> Result<Vec<Option<Vec<NamePart>>>>;
                 SchemasOf: "the catalog's schemas_of answers the schema a bare name is found in and the server's own number of the table, and none for a name that finds nothing (MySQL and MongoDB: an empty list)"

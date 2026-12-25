@@ -18,7 +18,7 @@ use rivet::source::{BatchSink, ExportRequest, Source, TableIntrospection};
 use rivet::tuning::SourceTuning;
 use rivet::types::{ColumnOverrides, EngineTypes, TypeMapping};
 use rivet_core::facade::error::{Result, error_code};
-use rivet_core::facade::sql::{FoundRelation, NamePart};
+use rivet_core::facade::sql::{FoundRelation, NamePart, TableName};
 use rivet_scenarios::source_method::SourceMethod;
 
 /// A connected source that records which methods its caller asked.
@@ -335,7 +335,9 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         SourceMethod::ColumnNullable => tells_nullable_columns(s, engine, table),
         SourceMethod::FinerThanMicrosecondColumns => {
             names_finer_columns(engine, table, |t| {
-                s.catalog().finer_than_microsecond_columns(t).unwrap()
+                s.catalog()
+                    .finer_than_microsecond_columns(TableName::written(t))
+                    .unwrap()
             });
         }
         SourceMethod::FinerThanMicrosecondInQuery => {
@@ -400,7 +402,7 @@ fn answers_the_key_in_key_order(s: &mut Noted, engine: SqlEngine, table: &str) {
         "a INT NOT NULL, b INT NOT NULL, v INT, PRIMARY KEY (b, a)",
     );
     let (keyless, _keyless) = engine.create("conf_nopk", "a INT");
-    let mut key = |of: &str| s.catalog().primary_key(of).unwrap();
+    let mut key = |of: &str| s.catalog().primary_key(TableName::written(of)).unwrap();
     assert_eq!(key(table), Some(columns(engine, &["id"])));
     assert_eq!(key(&two_key), Some(columns(engine, &["b", "a"])));
     assert_eq!(key(&keyless), None);
@@ -411,7 +413,9 @@ fn introspects(s: &mut Noted, engine: SqlEngine, table: &str) {
     let way = ways(engine);
     let (keyless, _keyless) = engine.create("conf_nopk", "a INT");
     engine.refresh_row_estimate(table);
-    let seen = s.introspect_for_chunking(table).expect("introspect");
+    let seen = s
+        .introspect_for_chunking(TableName::written(table))
+        .expect("introspect");
     assert_eq!(seen.single_int_pk, Some(column(engine, "id")));
     assert_eq!(seen.keyset_keys, columns(engine, &["id", "ext_id"]));
     assert_eq!(seen.row_estimate, ROWS);
@@ -427,7 +431,7 @@ fn introspects(s: &mut Noted, engine: SqlEngine, table: &str) {
     };
     assert_eq!(ints, columns(engine, want_ints).into_iter().collect());
     let bare = s
-        .introspect_for_chunking(&keyless)
+        .introspect_for_chunking(TableName::written(&keyless))
         .expect("introspect a keyless table");
     assert_eq!(
         (bare.single_int_pk, bare.keyset_keys, bare.row_estimate),
@@ -459,7 +463,7 @@ fn maps_every_column(s: &mut Noted, engine: SqlEngine, table: &str) {
 fn adds_native_types(s: &mut Noted, way: &Ways, table: &str) {
     let native = s
         .catalog()
-        .native_column_types(table)
+        .native_column_types(TableName::written(table))
         .expect("native_column_types");
     match way.adds_native_types {
         true => assert!(
@@ -475,7 +479,7 @@ fn adds_native_types(s: &mut Noted, way: &Ways, table: &str) {
 fn reads_every_column(s: &mut Noted, engine: SqlEngine, table: &str) {
     let readable = s
         .catalog()
-        .readable_columns(table)
+        .readable_columns(TableName::written(table))
         .expect("readable_columns")
         .expect("the engine says which columns are readable");
     assert_eq!(readable.columns, columns(engine, &COLUMNS));
@@ -584,11 +588,12 @@ fn refuses_slots(s: &mut Noted) {
 
 /// A flat table streams; LogMiner does not give Oracle's CLOB, so a table with one is refused by the column's name.
 fn refuses_what_no_stream_captures(s: &mut Noted, engine: SqlEngine, table: &str) {
-    s.refuse_unstreamable(table).expect("a flat table streams");
+    s.refuse_unstreamable(TableName::written(table))
+        .expect("a flat table streams");
     if engine.folds_upper() {
         let (lob, _lob) = engine.create("conf_lob", "id INT PRIMARY KEY, doc CLOB");
         let refused = s
-            .refuse_unstreamable(&lob)
+            .refuse_unstreamable(TableName::written(&lob))
             .expect_err("LogMiner does not give a CLOB");
         assert!(format!("{refused:#}").contains("DOC"), "{refused:#}");
     }
@@ -669,14 +674,17 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
         }
         SourceMethod::ReplicationSlotExists => refuses_slots(s),
         SourceMethod::IntrospectForChunking => {
-            let refused = s.introspect_for_chunking("t").expect_err("no chunked mode");
+            let refused = s
+                .introspect_for_chunking(TableName::written("t"))
+                .expect_err("no chunked mode");
             assert!(
                 format!("{refused:#}").contains("chunked mode is not supported"),
                 "{refused:#}"
             );
         }
         SourceMethod::RefuseUnstreamable => {
-            s.refuse_unstreamable("t").expect("a collection streams");
+            s.refuse_unstreamable(TableName::written("t"))
+                .expect("a collection streams");
         }
         SourceMethod::SampleGovernorPressure => assert_eq!(
             s.sample_governor_pressure(),
@@ -687,13 +695,13 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
         SourceMethod::ServerContext => context_names_the_engine(s, "mongodb"),
         SourceMethod::TypeMappings => maps_the_document(s),
         SourceMethod::PrimaryKey => assert_eq!(
-            s.catalog().primary_key("t").unwrap(),
+            s.catalog().primary_key(TableName::written("t")).unwrap(),
             Some(vec!["_id".to_string()])
         ),
         SourceMethod::ReadableColumns => {
             let unreadable = s
                 .catalog()
-                .readable_columns("t")
+                .readable_columns(TableName::written("t"))
                 .expect_err("a collection with no column-grant view is refused");
             assert_eq!(
                 error_code(&unreadable),
@@ -705,7 +713,9 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
             assert_eq!(s.catalog().column_nullable("t", "_id").unwrap(), None);
         }
         SourceMethod::FinerThanMicrosecondColumns => assert_eq!(
-            s.catalog().finer_than_microsecond_columns("t").unwrap(),
+            s.catalog()
+                .finer_than_microsecond_columns(TableName::written("t"))
+                .unwrap(),
             Vec::<String>::new()
         ),
         SourceMethod::FinerThanMicrosecondInQuery => assert_eq!(
@@ -715,7 +725,9 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
             Vec::<String>::new()
         ),
         SourceMethod::NativeColumnTypes => assert_eq!(
-            s.catalog().native_column_types("t").unwrap(),
+            s.catalog()
+                .native_column_types(TableName::written("t"))
+                .unwrap(),
             Vec::<(String, String)>::new()
         ),
         SourceMethod::CapturedRelations => assert_eq!(

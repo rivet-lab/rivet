@@ -1779,6 +1779,23 @@ seeds:
       oracle:
         cells: [validate_does_not_pass_over_a_run_copy_the_store_withholds_oracle, "lib:an_unread_run_copy_is_could_not_verify"]
 
+  - name: altered-part-bytes-ignored
+    class: "`rivet validate` does not compare a part it read back with the fingerprint its run recorded: a changed value, footer or CSV byte is PASSED, exit 0, or crashes the reader"
+    history: "bug walk of 2026-12-25, row 19 - one byte changed in a 200-row Parquet part: 17 to 23 of 80 places passed validation on every engine and some ended in exit 101"
+    scope: source
+    switch: altered-part-bytes-ignored
+    engines:
+      postgres:
+        cells: [validate_does_not_pass_a_part_whose_bytes_changed_postgres, validate_does_not_pass_a_cdc_part_whose_bytes_changed_postgres, "lib:a_part_whose_bytes_changed_is_not_handed_to_a_reader"]
+      mysql:
+        cells: [validate_does_not_pass_a_part_whose_bytes_changed_mysql, validate_does_not_pass_a_cdc_part_whose_bytes_changed_mysql, "lib:a_part_whose_bytes_changed_is_not_handed_to_a_reader"]
+      mssql:
+        cells: [validate_does_not_pass_a_part_whose_bytes_changed_mssql, validate_does_not_pass_a_cdc_part_whose_bytes_changed_mssql, "lib:a_part_whose_bytes_changed_is_not_handed_to_a_reader"]
+      mongo:
+        cells: [validate_does_not_pass_a_part_whose_bytes_changed_mongo, validate_does_not_pass_a_cdc_part_whose_bytes_changed_mongo, "lib:a_part_whose_bytes_changed_is_not_handed_to_a_reader"]
+      oracle:
+        cells: [validate_does_not_pass_a_part_whose_bytes_changed_oracle, validate_does_not_pass_a_cdc_part_whose_bytes_changed_oracle, "lib:a_part_whose_bytes_changed_is_not_handed_to_a_reader"]
+
   - name: success-marker-precedes-validate-verdict
     class: "`run --validate` writes `_SUCCESS` before its verdict, so a CDC snapshot that failed it is skipped by every later run"
     history: "see #1337 - a table added to a CDC stream fails `--validate` on its snapshot and loses its parts: the next plain run exits 0 and never takes it again; a failed first snapshot leaves every later run refused; PG, MySQL, MSSQL, MongoDB, Oracle"
@@ -10643,3 +10660,21 @@ seeds:
         na: "no replication slot: the command answers that nothing changed"
       mongo:
         na: "no replication slot: the command answers that nothing changed"
+  - name: pg-fetch-sized-without-rounding
+    class: "a FETCH is sized by the plain row width while the server rounds each held row up to a power of two, so every FETCH outgrows `work_mem` and the source writes the table to temp files"
+    history: "2026-12-25 - #1861: a 60 MB table cost PostgreSQL 55 MB of temp files at the default work_mem, v0.34.0 and main alike"
+    scope: source
+    switch: pg-fetch-sized-without-rounding
+    engines:
+      postgres:
+        cells:
+          - a_chunked_run_writes_no_temp_files_on_the_source
+          - "lib:the_fetch_cap_keeps_the_cursor_under_work_mem"
+      mysql:
+        na: "the reader streams one SELECT - no FETCH is held by the server"
+      mssql:
+        na: "the reader streams one SELECT - no FETCH is held by the server"
+      oracle:
+        na: "the reader fetches from an open query - the server holds no fetched rows"
+      mongo:
+        na: "a cursor's getMore returns documents as they are read - the server holds no batch in a sort area"

@@ -3172,7 +3172,7 @@ fn retype_refused_under_it(engine: SqlEngine) {
             )
             .map(|_| ())
             .expect_err("Oracle changed the type of a column that holds values");
-        assert!(format!("{refused:?}").contains("1439"), "{refused:?}");
+        assert!(format!("{refused:?}").contains("ORA-01439"), "{refused:?}");
     });
     let (run, ()) = met.answered_while_alive();
     assert!(

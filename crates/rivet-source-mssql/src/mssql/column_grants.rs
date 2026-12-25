@@ -262,7 +262,10 @@ impl KeyCatalog for MssqlKeys<'_> {
     }
 
     fn primary_key(&mut self, configured: &str) -> Result<Vec<String>> {
-        crate::source::catalog::primary_key_or_empty(&mut *self.src, configured)
+        crate::source::catalog::primary_key_or_empty(
+            &mut *self.src,
+            crate::sql::TableName::written(configured),
+        )
     }
 
     fn denies(&mut self, configured: &str, column: &str) -> Result<bool> {
