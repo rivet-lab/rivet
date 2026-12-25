@@ -109,7 +109,7 @@ impl ResolvedRunPlan {
             .then(|| ("source.url".to_string(), digest(Some(&Value::from(picked)))));
         let numbers = self.found_tables.iter().filter_map(|table| {
             let number = digest(Some(&Value::from(table.number.as_deref()?)));
-            Some((format!("source table {}", table.name()), number))
+            Some((crate::state::source_table_field(&table.name()), number))
         });
         RunShape::new(
             names
