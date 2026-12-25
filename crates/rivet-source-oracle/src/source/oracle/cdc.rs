@@ -1224,7 +1224,7 @@ fn pdb_incarnation(conn: &Connection) -> Result<Option<String>> {
 /// `read`, with a view the account may not read as `None`; any other failure stays one.
 fn none_when_denied(read: Result<Option<String>>) -> Result<Option<String>> {
     match read {
-        Err(e) if super::privilege_denied(&format!("{e:#}")) => Ok(None),
+        Err(e) if super::privilege_denied(&e) => Ok(None),
         other => other,
     }
 }
@@ -3607,9 +3607,10 @@ mod engine_interface_tests {
             super::none_when_denied(Ok(Some("7".into()))).unwrap(),
             Some("7".into())
         );
-        let denied = read(test_anyhow!("oracle: ORA-01031: insufficient privileges"));
+        let said = |number, text: &str| super::super::driver_failure(text.into(), Some(number));
+        let denied = read(said(1031, "ORA-01031: insufficient privileges"));
         assert_eq!(denied.unwrap(), None);
-        assert!(read(test_anyhow!("oracle: ORA-03113: end-of-file")).is_err());
+        assert!(read(said(3113, "ORA-03113: end-of-file")).is_err());
     }
 
     /// LogMiner needs ARCHIVELOG and minimal supplemental logging, which `ALL COLUMNS` logging implies.

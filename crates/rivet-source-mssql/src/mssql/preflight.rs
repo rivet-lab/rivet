@@ -147,16 +147,7 @@ fn mssql_error_code(msg: &str) -> Option<u16> {
 }
 
 fn row_estimate_mssql(conn: &mut MssqlSource, qualified_table: &str) -> Option<i64> {
-    let (schema, table) = split_qualified(qualified_table);
-    let sql = format!(
-        "SELECT SUM(p.rows) FROM sys.partitions p \
-         JOIN sys.objects o ON o.object_id = p.object_id \
-         JOIN sys.schemas s ON s.schema_id = o.schema_id \
-         WHERE s.name = N'{}' AND o.name = N'{}' AND p.index_id IN (0,1)",
-        schema.replace('\'', "''"),
-        table.replace('\'', "''"),
-    );
-    match conn.query_scalar(&sql) {
+    match conn.query_scalar(&super::row_count_sql(qualified_table)) {
         Ok(opt) => opt.and_then(|s| s.parse::<i64>().ok()).map(|n| n.max(0)),
         Err(e) => {
             log::debug!(
@@ -168,16 +159,12 @@ fn row_estimate_mssql(conn: &mut MssqlSource, qualified_table: &str) -> Option<i
 
 /// Average bytes/row from `dm_db_partition_stats` for `[schema.]table`.
 fn avg_row_bytes_mssql(conn: &mut MssqlSource, qualified_table: &str) -> Option<i64> {
-    let (schema, table) = split_qualified(qualified_table);
     let sql = format!(
         "SELECT CASE WHEN SUM(p.row_count) > 0 \
                 THEN SUM(p.used_page_count) * 8192 / SUM(p.row_count) ELSE NULL END \
          FROM sys.dm_db_partition_stats p \
-         JOIN sys.objects o ON o.object_id = p.object_id \
-         JOIN sys.schemas s ON s.schema_id = o.schema_id \
-         WHERE s.name = N'{}' AND o.name = N'{}' AND p.index_id IN (0,1)",
-        schema.replace('\'', "''"),
-        table.replace('\'', "''"),
+         WHERE p.object_id = {} AND p.index_id IN (0,1)",
+        super::object_id(qualified_table),
     );
     match conn.query_scalar(&sql) {
         Ok(opt) => opt.and_then(|s| s.parse::<i64>().ok()).filter(|n| *n > 0),
@@ -222,8 +209,7 @@ fn range_min_max_mssql(
 
 /// `Some(true)` when `column` is the single leading key of *some* index on `[schema.]table`, `Some(false)` when the catalog probe ran cleanly and found none, `None` when the probe itself failed.
 fn single_int_pk_mssql(conn: &mut MssqlSource, qualified_table: &str) -> Option<String> {
-    let (schema, table) = split_qualified(qualified_table);
-    conn.query_scalar(&super::single_int_pk_sql(schema, table))
+    conn.query_scalar(&super::single_int_pk_sql(qualified_table))
         .ok()
         .flatten()
 }
@@ -233,17 +219,13 @@ fn column_has_index_mssql(
     qualified_table: &str,
     column: &str,
 ) -> Option<bool> {
-    let (schema, table) = split_qualified(qualified_table);
     let sql = format!(
         "SELECT COUNT(*) FROM sys.indexes i \
          JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
          JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
-         JOIN sys.objects o ON o.object_id = i.object_id \
-         JOIN sys.schemas s ON s.schema_id = o.schema_id \
          WHERE ic.key_ordinal = 1 AND i.index_id > 0 \
-           AND s.name = N'{}' AND o.name = N'{}' AND c.name = N'{}'",
-        schema.replace('\'', "''"),
-        table.replace('\'', "''"),
+           AND i.object_id = {} AND c.name = N'{}'",
+        super::object_id(qualified_table),
         column.replace('\'', "''"),
     );
     match conn.query_scalar(&sql) {
@@ -253,14 +235,6 @@ fn column_has_index_mssql(
                 target: "rivet::preflight::mssql","preflight: index probe failed for {qualified_table}.{column}: {e}");
             None
         }
-    }
-}
-
-/// Split a `[schema.]table` name into `(schema, table)`, defaulting the schema to `dbo` when unqualified (SQL Server's default schema.
-fn split_qualified(qualified_table: &str) -> (&str, &str) {
-    match qualified_table.split_once('.') {
-        Some((s, t)) => (s, t),
-        None => ("dbo", qualified_table),
     }
 }
 
@@ -324,17 +298,6 @@ mod tests {
             panic!("an unreachable server opens no probe");
         };
         assert!(format!("{err:#}").contains("driver: mssql"), "{err:#}");
-    }
-
-    #[test]
-    fn split_qualified_defaults_schema_to_dbo() {
-        assert_eq!(split_qualified("orders"), ("dbo", "orders"));
-    }
-
-    #[test]
-    fn split_qualified_keeps_explicit_schema() {
-        assert_eq!(split_qualified("dbo.orders"), ("dbo", "orders"));
-        assert_eq!(split_qualified("sales.line_items"), ("sales", "line_items"));
     }
 
     fn base_table_of(q: &str) -> Option<String> {

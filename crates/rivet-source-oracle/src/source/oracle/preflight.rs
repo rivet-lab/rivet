@@ -171,7 +171,7 @@ fn oracle_schema_verdict(e: anyhow::Error, export: &ExportConfig) -> Option<anyh
             export.query.as_deref(),
         ));
     }
-    if !format!("{e:#}").contains("ORA-00904") {
+    if !super::server_said(&e, &[super::INVALID_IDENTIFIER]) {
         return None;
     }
     Some(
@@ -224,7 +224,7 @@ fn key_column_fail_oracle(
     let quoted = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Oracle, col);
     let probe = format!("SELECT {quoted} FROM ({base_query}) \"_rivet_probe\"");
     let e = conn.parses(&probe).err()?;
-    if !format!("{e:#}").contains("ORA-00904") {
+    if !super::server_said(&e, &[super::INVALID_IDENTIFIER]) {
         return None;
     }
     let catalog = base_table.and_then(|t| catalog_column(conn, t, col));
