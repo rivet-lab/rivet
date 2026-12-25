@@ -2436,7 +2436,7 @@ mod load_message_tests {
         ));
         assert_eq!(
             crate::error::error_code(&journal_at(&journals, 2).unwrap_err()),
-            Some(crate::error::codes::INTERNAL_LOAD_INVARIANT)
+            Some("RIVET_INTERNAL_LOAD_INVARIANT")
         );
     }
 
