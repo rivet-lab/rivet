@@ -18,6 +18,10 @@ pub mod source {
                 Domains, drop_slot, parse_test_decoding, slot_exists,
             };
         }
+        #[cfg(feature = "fuzzing")]
+        pub mod pgoutput {
+            pub use crate::source::postgres::wire_types::read_any_bytes;
+        }
         pub mod column_grants {
             pub use crate::source::postgres::column_grants::{
                 readable_columns, readable_columns_of,

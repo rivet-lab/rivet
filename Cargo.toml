@@ -202,10 +202,9 @@ oracle = ["dep:rivet-source-oracle", "dep:rustls", "rivet-core/oracle"]
 # Seeded-defect switches read from RIVET_SEED; never built for a release.
 seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-load-bigquery/seeded", "rivet-load-clickhouse/seeded", "rivet-load-snowflake/seeded", "rivet-pipeline/seeded", "rivet-plan/seeded", "rivet-source/seeded", "rivet-source-mssql/seeded", "rivet-source-mysql/seeded", "rivet-source-oracle?/seeded", "rivet-source-pg/seeded", "rivet-source-mongo/seeded", "rivet-state/seeded"]
 # Exposes `rivet::fuzz` — thin, panic-only entry points into the untrusted-input
-# parsers (config YAML, the PostgreSQL `test_decoding` text decoder, the MongoDB
-# resume-token BSON decoder) for the cargo-fuzz targets in `fuzz/`. Off by
+# parsers (one per `FuzzTarget` of tests/scenarios/src/fuzz.rs) for the cargo-fuzz targets in `fuzz/`. Off by
 # default; NOT part of the public API and never built for `cargo install`.
-fuzzing = []
+fuzzing = ["rivet-source-oracle?/fuzzing", "rivet-source-pg/fuzzing"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }

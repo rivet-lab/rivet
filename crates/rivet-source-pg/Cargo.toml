@@ -38,6 +38,7 @@ rivet-source = { workspace = true, features = ["testkit"] }
 tempfile = "3"
 
 [features]
+fuzzing = []
 seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-source/seeded"]
 testkit = ["rivet-config/testkit", "rivet-core/testkit", "rivet-env/testkit", "rivet-source/testkit"]
 

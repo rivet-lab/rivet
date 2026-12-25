@@ -32,6 +32,19 @@ pub fn pg_test_decoding(data: &[u8]) {
     }
 }
 
+/// PostgreSQL `pgoutput` messages and binary cells off the replication slot; any bytes are read or refused, never a panic or an allocation of the size they claim.
+pub fn pg_pgoutput(data: &[u8]) {
+    crate::source::postgres::pgoutput::read_any_bytes(data);
+}
+
+/// Oracle LogMiner value text (`MINE_VALUE`) read as every kind a stream captures; any UTF-8 text is read or refused, never a panic.
+#[cfg(feature = "oracle")]
+pub fn oracle_mine_value(data: &[u8]) {
+    if let Ok(text) = std::str::from_utf8(data) {
+        crate::source::oracle::cdc::read_any_text(text);
+    }
+}
+
 /// MongoDB resume-token decoder — hex → BSON `Document::from_reader`, a real
 /// untrusted binary-parse path reached from a JSON checkpoint field.
 pub fn mongo_resume_token(data: &[u8]) {

@@ -145,7 +145,7 @@ fn list_elements(raw: &[u8]) -> Option<Vec<Option<&[u8]>>> {
         1 => {}
         _ => return None,
     }
-    let n = word(12)?;
+    let n = usize::try_from(word(12)?).ok()?;
     let mut at = 20usize;
     let mut out = Vec::new();
     for _ in 0..n {
@@ -160,6 +160,16 @@ fn list_elements(raw: &[u8]) -> Option<Vec<Option<&[u8]>>> {
         at = end;
     }
     Some(out)
+}
+
+/// Reads `raw` as a message, as a list and as a value of every type with a binary decoder, for the fuzz target.
+#[cfg(feature = "fuzzing")]
+pub fn read_any_bytes(raw: &[u8]) {
+    let _ = super::pgoutput::decode(raw);
+    let _ = list_elements(raw);
+    for oid in 16..=3802 {
+        let _ = value_from_binary(oid, raw);
+    }
 }
 
 /// A one-dimensional array as a list, or `None` when it or an element has no list form.
