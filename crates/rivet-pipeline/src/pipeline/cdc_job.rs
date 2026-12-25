@@ -543,7 +543,10 @@ pub(super) fn at_the_anchor(
         (engines.of)(config.source.source_type),
         &crate::source::engine_interface::CdcAnchor {
             url: url.expose(),
-            slot: cdc.slot.as_deref().unwrap_or(crate::config::DEFAULT_PG_SLOT),
+            slot: cdc
+                .slot
+                .as_deref()
+                .unwrap_or(crate::config::DEFAULT_PG_SLOT),
             publication: cdc.publication.as_deref(),
             tables: &tables,
             capture_instance: cdc.capture_instance.as_deref(),

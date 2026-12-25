@@ -276,6 +276,19 @@ fn privilege_denied(err: &anyhow::Error) -> bool {
     server_said(err, &[942, 1031])
 }
 
+/// Whether `parse` accepts a read of both harm views; a denial is `false`, any other failure is returned.
+fn harm_views_readable(parse: impl Fn(&str) -> Result<()>) -> Result<bool> {
+    let mut readable = true;
+    for view in ["v$sysstat", "v$system_event"] {
+        match parse(&format!("SELECT 1 FROM {view}")) {
+            Ok(()) => {}
+            Err(e) if privilege_denied(&e) => readable = false,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(readable)
+}
+
 /// Whether a statement has used its whole time budget.
 fn budget_spent(elapsed: std::time::Duration, budget: std::time::Duration) -> bool {
     elapsed >= budget
@@ -436,17 +449,9 @@ impl OracleSource {
     }
 
     /// Can this user read V$SYSSTAT and V$SYSTEM_EVENT, the harm and governor probes' views?
-    pub fn sample_harm_views(url: &str, tls: Option<&TlsConfig>) -> Option<bool> {
-        let src = Self::connect_with_tls(url, tls).ok()?;
-        let mut readable = true;
-        for view in ["v$sysstat", "v$system_event"] {
-            match src.parses(&format!("SELECT 1 FROM {view}")) {
-                Ok(()) => {}
-                Err(e) if privilege_denied(&e) => readable = false,
-                Err(_) => return None,
-            }
-        }
-        Some(readable)
+    pub fn sample_harm_views(url: &str, tls: Option<&TlsConfig>) -> Result<bool> {
+        let src = Self::connect_with_tls(url, tls)?;
+        harm_views_readable(|sql| src.parses(sql))
     }
 
     /// Parse `sql` on the server without executing it; a missing table or column fails here.
@@ -1901,6 +1906,22 @@ mod error_code_tests {
             let err = driver_failure(message.into(), Some(number));
             assert_eq!(crate::error::classify_exit(&err), exit, "{message}");
         }
+    }
+
+    /// The harm views read as readable, denied on either one, or not told by a failure that is no denial.
+    #[test]
+    fn harm_views_tell_a_denial_from_a_failure() {
+        let answer = |view: &'static str, number| {
+            harm_views_readable(move |sql| match sql.ends_with(view) {
+                true => Err(driver_failure(format!("ORA-{number:05}: no"), Some(number))),
+                false => Ok(()),
+            })
+        };
+        assert!(harm_views_readable(|_| Ok(())).unwrap());
+        assert!(!answer("v$sysstat", 942).unwrap());
+        assert!(!answer("v$system_event", 1031).unwrap());
+        assert!(answer("v$sysstat", 1013).is_err());
+        assert!(OracleSource::sample_harm_views("oracle://u:p@127.0.0.1:1/X", None).is_err());
     }
 
     /// A malformed URL (usage), the driver's failures by phase (environment), an alias-less re-read column (usage) and an unsupported `tls.ca_file` (usage) carry their codes.

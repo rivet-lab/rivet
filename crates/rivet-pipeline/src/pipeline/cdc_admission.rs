@@ -1,8 +1,8 @@
 //! What a CDC stream is refused before its first write, asked in one order by `run`, `check`, `doctor` and `plan`.
 
 use super::cdc_job::{
-    RunGrants, SnapshotTarget, at_the_anchor, baseline_is_marked, cdc_tables, checkpoint_of, dir_of,
-    refuse_lost_file_anchor, refuse_mixed_id_types, refuse_unmet_prerequisites,
+    RunGrants, SnapshotTarget, at_the_anchor, baseline_is_marked, cdc_tables, checkpoint_of,
+    dir_of, refuse_lost_file_anchor, refuse_mixed_id_types, refuse_unmet_prerequisites,
     rejoins_over_a_baseline, resolve_grants, snapshot_leg, snapshot_plan, snapshot_targets,
     writes_before_the_drain,
 };

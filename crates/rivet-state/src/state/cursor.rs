@@ -2,6 +2,7 @@ use crate::error::Result;
 use crate::types::CursorState;
 
 use super::row::StateParam;
+use super::run_shape::table_of_field;
 use super::{RunShape, StateStore};
 
 /// How many exports one `reset_all` statement names.
@@ -1176,11 +1177,25 @@ impl StateStore {
         if changed.is_empty() {
             return Ok(());
         }
-        let names = changed
-            .iter()
-            .map(|n| format!("`{n}`"))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let listed = |names: Vec<&str>| {
+            let quoted: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+            quoted.join(", ")
+        };
+        let names = changed.iter().map(String::as_str);
+        let recreated: Vec<&str> = names.clone().filter_map(table_of_field).collect();
+        if !recreated.is_empty() {
+            crate::rivet_bail!(
+                crate::error::codes::STATE_RUN_SHAPE_CHANGED,
+                "export '{export_name}': table {} was dropped and created again after run {run} \
+                 of mode `{owner}` had started to read it — continuing the run would put rows \
+                 of two tables under one manifest; nothing was read or written.\n  \
+                 Hint: `{}` abandons run {run}, and the next run reads the new table from the \
+                 start.",
+                listed(recreated),
+                abandon_command(owner, export_name)
+            );
+        }
+        let names = listed(names.collect());
         crate::rivet_bail!(
             crate::error::codes::STATE_RUN_SHAPE_CHANGED,
             "export '{export_name}': run {run} of mode `{owner}` was opened with other {names} \
@@ -1862,6 +1877,50 @@ mod tests {
                 s.claim(shaped(mode, &[("compression", "s")])).is_ok(),
                 "{mode}: an abandoned run pins nothing"
             );
+        }
+    }
+
+    /// A run whose table was created again is told so, whatever else changed, and is never told to restore the table.
+    #[test]
+    fn a_run_over_a_table_created_again_names_the_table_and_only_the_way_out_that_works() {
+        let table = crate::state::source_table_field("mta.t");
+        for (mode, command) in [
+            (
+                "chunked",
+                "`rivet state reset-chunks -c <config> --export orders` abandons run run_1",
+            ),
+            (
+                "keyset",
+                "`rivet state reset -c <config> --export orders` abandons run run_1",
+            ),
+        ] {
+            let s = store();
+            let of = |number, compression| {
+                shaped(
+                    mode,
+                    &[(table.as_str(), number), ("compression", compression)],
+                )
+            };
+            match mode {
+                "chunked" => s
+                    .open_chunk_run(&of("7", "z"), "run_1", "h", 3, &[(1, 10)])
+                    .unwrap(),
+                _ => s.set_resume_run_id(&of("7", "z"), "run_1").unwrap(),
+            }
+            for again in [of("8", "z"), of("8", "s")] {
+                let said = refusal(s.claim(again), SHAPE);
+                for want in [
+                    "table `mta.t` was dropped and created again after run run_1",
+                    command,
+                ] {
+                    assert!(said.contains(want), "{mode}: {want} in {said}");
+                }
+                assert!(
+                    !said.contains("restore") && !said.contains("source table"),
+                    "{said}"
+                );
+            }
+            assert!(!refusal(s.claim(of("7", "s")), SHAPE).contains("created again"));
         }
     }
 
