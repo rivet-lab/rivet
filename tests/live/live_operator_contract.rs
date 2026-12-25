@@ -5072,6 +5072,7 @@ fn a_query_over_a_mongo_collection_is_refused_by_every_command() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_mysql_url_without_a_database_is_refused_by_every_command_and_by_check_strict() {
+    let _mysql = needs::<Mysql>();
     let (rig, key, _guard) = full_rig(SourceType::Mysql, "oc_nodb", 3);
     let (server, _) = MYSQL_URL.rsplit_once('/').unwrap();
     let rig = rig
