@@ -154,6 +154,35 @@ pub fn project_table_read(
     Ok(Some(out))
 }
 
+/// The tuning profile an export runs under, and where it came from when its `tuning:` names none.
+fn profile_label_of(
+    config: &Config,
+    merged: Option<&crate::tuning::TuningConfig>,
+    fallback_profile: TuningProfile,
+) -> String {
+    let profile_label = |p: TuningProfile| match p {
+        TuningProfile::Fast => "fast",
+        TuningProfile::Balanced => "balanced",
+        TuningProfile::Safe => "safe",
+    };
+    let env_label = |e: crate::config::SourceEnvironment| match e {
+        crate::config::SourceEnvironment::Local => "local",
+        crate::config::SourceEnvironment::Replica => "replica",
+        crate::config::SourceEnvironment::Production => "production",
+    };
+    match merged.and_then(|t| t.profile) {
+        Some(p) => profile_label(p).to_string(),
+        None => match config.source.environment {
+            Some(env) => format!(
+                "{} (default for environment: {})",
+                profile_label(fallback_profile),
+                env_label(env)
+            ),
+            None => "balanced (default)".to_string(),
+        },
+    }
+}
+
 /// [`build_plan`], with the chunk planner's catalog probe asked on `probe` when the caller holds one.
 #[allow(clippy::too_many_arguments)]
 pub fn build_plan_on(
@@ -195,27 +224,10 @@ pub fn build_plan_on(
         .map(|e| e.default_profile())
         .unwrap_or(TuningProfile::Balanced);
     let tuning = SourceTuning::from_config_with_default_profile(merged.as_ref(), fallback_profile);
-    let profile_label = |p: TuningProfile| match p {
-        TuningProfile::Fast => "fast",
-        TuningProfile::Balanced => "balanced",
-        TuningProfile::Safe => "safe",
-    };
-    let env_label = |e: crate::config::SourceEnvironment| match e {
-        crate::config::SourceEnvironment::Local => "local",
-        crate::config::SourceEnvironment::Replica => "replica",
-        crate::config::SourceEnvironment::Production => "production",
-    };
-    let tuning_profile_label = match merged.as_ref().and_then(|t| t.profile) {
-        Some(p) => profile_label(p).to_string(),
-        None => match config.source.environment {
-            Some(env) => format!(
-                "{} (default for environment: {})",
-                profile_label(fallback_profile),
-                env_label(env)
-            ),
-            None => "balanced (default)".to_string(),
-        },
-    };
+    if let Some(src) = probe.as_deref_mut() {
+        src.limit_statements(tuning.probe_limits())?;
+    }
+    let tuning_profile_label = profile_label_of(config, merged.as_ref(), fallback_profile);
 
     let mut single_pass_of = None;
     let strategy = match export.mode {
@@ -521,17 +533,21 @@ fn plans_on_the_column(export: &ExportConfig, err: &anyhow::Error) -> bool {
 /// A failed introspection as the plan's refusal: a missing relation as it is, any other failure coded with the probe's remedy.
 fn unreadable_introspection(err: anyhow::Error, export: &ExportConfig) -> anyhow::Error {
     let code = crate::error::code_of(&err);
-    if code == Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND) {
+    if code == Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND)
+        || err.is::<crate::error::StatementDurationTimeout>()
+    {
         return err;
     }
-    err.context(crate::error::CodedError::new(
+    let verdict = crate::error::CodedError::new(
         code.unwrap_or(crate::error::codes::PLAN_SOURCE_UNREADABLE),
         format!(
             "export '{}': chunked-mode introspection probe failed; set `chunk_column:` \
              (and `chunk_size:`) explicitly or check connectivity",
             export.name
         ),
-    ))
+    )
+    .over(crate::error::retry::classify_error(&err));
+    err.context(verdict)
 }
 
 /// Fail with the engine's missing-relation error when the catalog probe found nothing and `tbl` is absent; any other answer of the one-row read keeps the plan's own verdict.
@@ -2248,6 +2264,87 @@ mod tests {
             | ExtractionStrategy::TimeWindow { .. } => panic!("expected Incremental"),
         }
         assert_eq!(plan.strategy.mode_label(), "incremental");
+    }
+
+    /// The caller's probe connection takes the export's own time limits before it describes anything.
+    #[test]
+    fn a_plan_puts_the_exports_limits_on_the_probe() {
+        let mut export = minimal_export();
+        export.tuning = Some(crate::tuning::TuningConfig {
+            statement_timeout_s: Some(7),
+            lock_timeout_s: Some(3),
+            ..Default::default()
+        });
+        let mut probe = catalog_probe();
+        let plan = build_plan_on(
+            Some(&mut probe),
+            engines,
+            &minimal_config(),
+            &export,
+            Path::new("."),
+            false,
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+        let limits = crate::tuning::StatementLimits {
+            statement_timeout_s: 7,
+            lock_timeout_s: 3,
+        };
+        assert_eq!(probe.seen_limits, Some(limits));
+        assert_eq!(plan.tuning.limits(), limits);
+        assert_eq!(plan.tuning_profile_label, "balanced (default)");
+    }
+
+    /// The label names the export's profile, else the environment the default came from.
+    #[test]
+    fn a_profile_label_says_where_an_unnamed_profile_came_from() {
+        use crate::config::SourceEnvironment;
+        let label = |named: Option<TuningProfile>, environment: Option<SourceEnvironment>| {
+            let mut config = minimal_config();
+            config.source.environment = environment;
+            let merged = named.map(|profile| crate::tuning::TuningConfig {
+                profile: Some(profile),
+                ..Default::default()
+            });
+            let fallback = environment.map_or(TuningProfile::Balanced, |e| e.default_profile());
+            profile_label_of(&config, merged.as_ref(), fallback)
+        };
+        assert_eq!(label(Some(TuningProfile::Safe), None), "safe");
+        assert_eq!(label(None, None), "balanced (default)");
+        assert_eq!(
+            label(None, Some(SourceEnvironment::Local)),
+            "fast (default for environment: local)"
+        );
+        assert_eq!(
+            label(None, Some(SourceEnvironment::Replica)),
+            "balanced (default for environment: replica)"
+        );
+        assert_eq!(
+            label(None, Some(SourceEnvironment::Production)),
+            "balanced (default for environment: production)"
+        );
+    }
+
+    /// A failed introspection keeps its retry verdict under the plan's code, and one stopped at the statement limit stays that stop.
+    #[test]
+    fn a_failed_introspection_keeps_what_the_failure_was() {
+        use crate::error::retry::classify_error;
+        let reset = || anyhow::Error::new(std::io::Error::other("connection reset by peer"));
+        let coded = unreadable_introspection(reset(), &minimal_export());
+        assert_eq!(
+            crate::error::code_of(&coded).map(|c| c.id),
+            Some("RIVET_PLAN_SOURCE_UNREADABLE")
+        );
+        assert!(classify_error(&reset()).is_transient());
+        assert!(classify_error(&coded).is_transient());
+        let over = crate::error::StatementDurationTimeout::mssql(2).into();
+        let kept = unreadable_introspection(over, &minimal_export());
+        assert!(!format!("{kept:#}").contains("introspection probe failed"));
+        let gone = crate::error::coded(crate::error::codes::SOURCE_TABLE_NOT_FOUND, "gone");
+        let kept = unreadable_introspection(gone, &minimal_export());
+        assert!(!format!("{kept:#}").contains("introspection probe failed"));
     }
 
     #[test]
