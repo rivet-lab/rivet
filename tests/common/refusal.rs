@@ -431,12 +431,15 @@ fn run_pids(text: &str) -> BTreeSet<u32> {
         .collect()
 }
 
-/// Whether `pid` is a rivet process running right now.
+/// Whether `pid` is a rivet process running right now; panics when `/bin/ps` cannot be run, since another run's rows would then be graded as this one's.
 pub(crate) fn live_rivet(pid: u32) -> bool {
-    std::process::Command::new("/bin/ps")
+    let out = std::process::Command::new("/bin/ps")
         .args(["-p", &pid.to_string(), "-o", "comm="])
         .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("rivet"))
+        .unwrap_or_else(|why| {
+            panic!("harness: cannot ask /bin/ps whether pid {pid} is a live rivet run (Debian/Ubuntu: install procps): {why}")
+        });
+    String::from_utf8_lossy(&out.stdout).contains("rivet")
 }
 
 /// Drop what carries only run ids of processes other than `pid` that are `live` now: another run is writing it while this invocation was refused. A run id of a process that has exited (a resumed run's, a load's source run) stays this invocation's. Returns those pids with how much each wrote; with no `pid` nothing is dropped.
