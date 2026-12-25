@@ -626,6 +626,8 @@ pub struct CdcOpts {
     pub resolved_grants: Option<std::sync::Arc<std::collections::HashMap<String, ReadableColumns>>>,
     /// The columns `columns:` declares text, which the stream reads as the text a batch export delivers.
     pub declared_text: DeclaredText,
+    /// The `-c` and `-e` that name this stream's export to a printed rivet command; `None` for `rivet cdc`, which has no config.
+    pub export_args: Option<String>,
 }
 
 impl CdcOpts {
@@ -642,7 +644,14 @@ impl CdcOpts {
             keyed_tables: Vec::new(),
             resolved_grants: None,
             declared_text: DeclaredText::default(),
+            export_args: None,
         }
+    }
+
+    /// These options for the export that `args` name to a rivet command.
+    pub fn of_export(mut self, args: String) -> Self {
+        self.export_args = Some(args);
+        self
     }
 }
 

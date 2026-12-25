@@ -239,6 +239,8 @@ pub struct CdcAnchor<'a> {
     pub checkpoint: Option<&'a Path>,
     pub tls: Option<&'a TlsConfig>,
     pub prior: PriorRun,
+    /// See [`crate::source::cdc::CdcOpts::export_args`].
+    pub export_args: Option<&'a str>,
 }
 
 /// What [`EngineInterface::move_cdc_slot`] did.
