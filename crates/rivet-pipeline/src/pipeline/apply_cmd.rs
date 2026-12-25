@@ -295,7 +295,7 @@ fn admitted_config(
                     let mut src = engines.create_source(&plan.source)?;
                     crate::plan::type_probe::probe_mappings(
                         src.as_mut(),
-                        false,
+                        crate::plan::type_probe::ReadAs::by(&plan.strategy),
                         &plan.base_query,
                         overrides,
                     )

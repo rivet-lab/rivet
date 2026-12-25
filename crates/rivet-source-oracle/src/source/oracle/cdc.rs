@@ -1417,6 +1417,14 @@ fn value_slot(j: usize, side: Side) -> usize {
         }
 }
 
+/// The column name `DBMS_LOGMNR` takes, quoted so that it matches the catalog's own spelling.
+fn mined_column(owner: &str, table: &str, column: &str) -> String {
+    if seeded!("logminer-folds-a-column-name", true, false) {
+        return format!("{owner}.{table}.{column}");
+    }
+    format!("\"{owner}\".\"{table}\".\"{column}\"")
+}
+
 /// The contents query's select list: the fixed columns, then three slots per column.
 fn contents_select(tables: &[Captured]) -> Vec<String> {
     let slots = tables.iter().map(|t| t.columns.len()).max().unwrap_or(0);
@@ -1432,7 +1440,7 @@ fn contents_select(tables: &[Captured]) -> Vec<String> {
             .iter()
             .filter_map(|t| {
                 let (c, _) = t.columns.get(j)?;
-                let spec = lit(&format!("{}.{}.{c}", t.owner, t.table));
+                let spec = lit(&mined_column(&t.owner, &t.table, c));
                 Some(format!(" WHEN {} THEN {}", is(t), f(&spec)))
             })
             .collect();
@@ -2447,14 +2455,14 @@ mod tests {
         assert_eq!(select.len(), 12 + 3 * 3, "the widest table sizes the list");
         assert_eq!(select[..12], FIXED_COLUMNS);
         for (j, col) in ["ID", "NOTE", "AT"].iter().enumerate() {
-            let spec = format!("'APP.ORDERS.{col}'");
+            let spec = format!("'\"APP\".\"ORDERS\".\"{col}\"'");
             let wide = "CASE WHEN SEG_OWNER = 'APP' AND TABLE_NAME = 'ORDERS' THEN";
             let narrow = if j == 0 {
                 " WHEN SEG_OWNER = 'O''X' AND TABLE_NAME = 'T' THEN"
             } else {
                 ""
             };
-            let k = "'O''X.T.K'";
+            let k = "'\"O''X\".\"T\".\"K\"'";
             let arm = |f: &dyn Fn(&str) -> String| {
                 let tail = if j == 0 {
                     format!("{narrow} {}", f(k))

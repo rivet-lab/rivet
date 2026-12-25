@@ -177,6 +177,14 @@ impl Catalog for ScriptedCatalog {
         (self.mappings)(query, column_overrides)
     }
 
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<TypeMapping>> {
+        self.type_mappings(query, column_overrides)
+    }
+
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         if let Some(f) = self.key_with.as_mut() {
             return f(table.as_written());
@@ -202,6 +210,14 @@ impl Catalog for ScriptedCatalog {
         self.finer_in_query_reads += 1;
         failure(&self.finer_in_query_error)?;
         Ok(self.finer_in_query.clone())
+    }
+
+    fn refuse_read(
+        &mut self,
+        _query: &str,
+        _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
+    ) -> Result<()> {
+        Ok(())
     }
 
     fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
@@ -256,6 +272,8 @@ pub struct ScriptedSource {
     pub seen_sql: Vec<String>,
     /// The statement timeout of every scalar read, in order; `None` for a read with no timeout.
     pub seen_timeouts: Vec<Option<u64>>,
+    /// The limits the source was given last.
+    pub seen_limits: Option<crate::tuning::StatementLimits>,
     expire_at: Option<usize>,
 }
 
@@ -282,6 +300,7 @@ impl Default for ScriptedSource {
             context: None,
             seen_sql: Vec::new(),
             seen_timeouts: Vec::new(),
+            seen_limits: None,
             expire_at: None,
         }
     }
@@ -375,6 +394,11 @@ impl ScriptedSource {
 }
 
 impl Source for ScriptedSource {
+    fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
+        self.seen_limits = Some(limits);
+        Ok(())
+    }
+
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
     fn types(&self) -> &'static dyn EngineTypes {

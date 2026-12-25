@@ -50,6 +50,14 @@ scenarios:
     oracle: { test: source_query_scalar_within_oracle }
     mongo: { test: source_query_scalar_within_mongo }
 
+  - id: source_limit_statements
+    what: "limit_statements makes the read of a locked table's columns stop at the lock limit, and changes nothing for a table no session holds (Oracle and MongoDB: accepted and without effect, their column reads wait for no lock)"
+    postgres: { test: source_limit_statements_postgres }
+    mysql: { test: source_limit_statements_mysql }
+    mssql: { test: source_limit_statements_mssql }
+    oracle: { test: source_limit_statements_oracle }
+    mongo: { test: source_limit_statements_mongo }
+
   - id: source_replication_slot_exists
     what: "replication_slot_exists tells a slot of the server from a name that is none (every engine but PostgreSQL: refused with RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED)"
     postgres: { test: source_replication_slot_exists_postgres }
@@ -106,6 +114,14 @@ scenarios:
     oracle: { test: source_type_mappings_oracle }
     mongo: { test: source_type_mappings_mongo }
 
+  - id: source_statement_mappings
+    what: "the catalog's statement_mappings lists every column of the query in order, typed as a run that sends the query itself reads it (MySQL: a literal is BIGINT there and INT in a derived table)"
+    postgres: { test: source_statement_mappings_postgres }
+    mysql: { test: source_statement_mappings_mysql }
+    mssql: { test: source_statement_mappings_mssql }
+    oracle: { test: source_statement_mappings_oracle }
+    mongo: { test: source_statement_mappings_mongo }
+
   - id: source_primary_key
     what: "the catalog's primary_key answers the key columns in KEY order (a two-column key declared `(b, a)`), and unknown for a table without a key (MongoDB: always `_id`)"
     postgres: { test: source_primary_key_postgres }
@@ -145,6 +161,14 @@ scenarios:
     mssql: { test: source_finer_than_microsecond_in_query_mssql }
     oracle: { test: source_finer_than_microsecond_in_query_oracle }
     mongo: { test: source_finer_than_microsecond_in_query_mongo }
+
+  - id: source_refuse_read
+    what: "the catalog's refuse_read lets a read of a whole table pass, and refuses the one the engine cannot carry (Oracle: a cursor finer than a microsecond, with RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND; MongoDB: a query that names fields, with RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED; the other engines have none)"
+    postgres: { test: source_refuse_read_postgres }
+    mysql: { test: source_refuse_read_mysql }
+    mssql: { test: source_refuse_read_mssql }
+    oracle: { test: source_refuse_read_oracle }
+    mongo: { test: source_refuse_read_mongo }
 
   - id: source_native_column_types
     what: "the catalog's native_column_types adds the full type where the wire metadata lacks it (MySQL `datetime(6)`), and nothing elsewhere"

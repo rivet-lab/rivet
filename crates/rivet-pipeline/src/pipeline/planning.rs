@@ -1,6 +1,6 @@
 //! The decisions `run` takes before its first write, taken by `check`, `doctor` and `plan` through the same functions.
 
-use super::cdc_admission::{AdmittedStream, Stream};
+use super::cdc_admission::{AdmittedStream, Asker, Stream};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -112,7 +112,7 @@ pub(crate) fn admit_columns(
     )?;
     let mappings = match crate::plan::type_probe::probe_mappings(
         src,
-        crate::plan::type_probe::is_stream(export),
+        crate::plan::type_probe::ReadAs::of(export),
         &plan.base_query,
         &plan.column_overrides,
     ) {
@@ -134,7 +134,65 @@ pub(crate) fn admit_columns(
     if let Some(w) = unsettled_cursor_warning(plan, Some(&mappings)) {
         log::warn!("{w}");
     }
-    plan_open_columns(plan, &mut Some(mappings), strict, None)
+    let names: Vec<String> = mappings.iter().map(|m| m.column_name.clone()).collect();
+    plan_open_columns(plan, &mut Some(mappings), strict, None)?;
+    refuse_unreadable_statement(src, plan, &names)
+}
+
+/// The refusal the source gives the statement a `time_window` or incremental run of `plan` over `columns` sends, asked without reading a row.
+fn refuse_unreadable_statement(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    columns: &[String],
+) -> Result<()> {
+    if let Some(query) = described_statement(plan) {
+        src.catalog()
+            .type_mappings(&query, &crate::types::ColumnOverrides::new())
+            .map_err(|e| {
+                let e = crate::source::code_read_failure(e);
+                super::unit_driver::refuse_a_cursor_case_miss(e, src, plan)
+            })?;
+    }
+    if seeded!("check-skips-the-read-refusal", false, true) {
+        src.catalog()
+            .refuse_read(&plan.base_query, plan.strategy.incremental_plan())?;
+    }
+    let names: Vec<&str> = columns.iter().map(String::as_str).collect();
+    let cursor = plan.strategy.cursor_extract_column();
+    cursor
+        .filter(|_| seeded!("check-skips-the-cursor-case", false, true))
+        .map_or(Ok(()), |c| crate::types::refuse_cursor_case_miss(c, &names))
+}
+
+/// The statement of a `time_window` or incremental `plan` in a form the source describes without reading, `None` for a read over the base query itself.
+fn described_statement(plan: &ResolvedRunPlan) -> Option<String> {
+    let source = plan.source.source_type;
+    if let crate::plan::ExtractionStrategy::TimeWindow { .. } = plan.strategy {
+        return plan
+            .strategy
+            .resolve_query(&plan.base_query, source)
+            .filter(|_| seeded!("check-skips-the-time-window", false, true));
+    }
+    let cursor = plan
+        .strategy
+        .incremental_plan()
+        .filter(|_| seeded!("check-skips-the-incremental-read", false, true))?;
+    let engine = crate::sql::dialect::SqlEngine::try_from(source).ok()?;
+    Some(crate::source::query::incremental_rows_query(
+        &plan.base_query,
+        cursor,
+        engine,
+    ))
+}
+
+/// The refusal a chunked run of `plan` meets when it cuts its windows.
+fn refuse_uncuttable_chunks(src: &mut dyn Source, plan: &ResolvedRunPlan) -> Result<()> {
+    if let crate::plan::ExtractionStrategy::Chunked(cp) = &plan.strategy
+        && seeded!("check-skips-the-chunk-windows", false, true)
+    {
+        super::chunked::chunk_windows(src, plan, cp)?;
+    }
+    Ok(())
 }
 
 /// The exports `config` runs for `export_name` with every `partition_by` expanded, as `run` selects them.
@@ -152,11 +210,17 @@ pub(crate) fn select_exports(
 pub struct Probe<'a> {
     pub engines: crate::source::engine_interface::Engines,
     pub src: &'a mut std::result::Result<Box<dyn Source>, String>,
+    /// Whether the windows of a chunked export are cut here; `rivet plan` cuts and seals them itself.
+    pub cut_chunks: bool,
 }
 
 /// One batch export, or one baseline leg of a CDC export, planned and then admitted against the shared source connection.
 pub fn plan_and_admit(
-    Probe { engines, src }: Probe<'_>,
+    Probe {
+        engines,
+        src,
+        cut_chunks,
+    }: Probe<'_>,
     state: Option<&StateStore>,
     config: &Config,
     export: &ExportConfig,
@@ -184,7 +248,11 @@ pub fn plan_and_admit(
     .and_then(|p| refuse_recorded_unit(engines, state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
-            admit_columns(s, config, &p.planned.plan, export, config_dir, params, flags.strict).map(|()| p)
+            admit_columns(s, config, &p.planned.plan, export, config_dir, params, flags.strict)?;
+            if cut_chunks {
+                refuse_uncuttable_chunks(s, &p.planned.plan)?;
+            }
+            Ok(p)
         }
         Err(_)
             if p.planned.plan.column_overrides.is_empty()
@@ -220,7 +288,49 @@ fn refuse_recorded_unit(
     )
 }
 
-/// Every selected batch export, and with `cdc_baseline` every selected CDC export's capture prerequisites and pending baseline legs, planned and admitted as `run` would, in run order, stopping before the first write.
+/// The refusal the change stream gives over its table's columns: a column named like one rivet adds, or a `row_hash` list that names a missing one.
+fn refuse_stream_columns(
+    src: &mut dyn Source,
+    config: &Config,
+    export: &ExportConfig,
+    config_dir: &Path,
+    params: Option<&HashMap<String, String>>,
+) -> Result<()> {
+    if seeded!("check-skips-the-stream-columns", true, false) {
+        return Ok(());
+    }
+    let hash = &export.meta_columns.row_hash;
+    for (table, query) in crate::plan::type_probe::report_units(export, config_dir, params)? {
+        let table = table.as_deref().or(export.table.as_deref()).unwrap_or("");
+        let query = if config.source.columns_from_grants() {
+            match src
+                .catalog()
+                .readable_columns(crate::sql::TableName::written(table))
+            {
+                Ok(Some(readable)) => readable.select,
+                _ => continue,
+            }
+        } else {
+            query
+        };
+        let none = crate::types::ColumnOverrides::new();
+        let Ok(columns) = src.catalog().type_mappings(&query, &none) else {
+            continue;
+        };
+        let names: Vec<String> = columns.iter().map(|c| c.column_name.clone()).collect();
+        crate::source::cdc::refuse_reserved_columns(table, names.iter().map(String::as_str))?;
+        if let Some(key) = crate::config::load::effective_load(config, export, Some(table))
+            .and_then(|l| l.pk.declared())
+            .filter(|_| seeded!("check-skips-the-stream-key", false, true))
+        {
+            super::cdc::refuse_undeclared_key(&export.name, table, &key, &columns)?;
+        }
+        crate::enrich::stream_hash_columns(&names, hash)?;
+    }
+    Ok(())
+}
+
+/// Every selected batch export, and with `whole_run` its chunk windows (`rivet plan` cuts them itself) and every selected CDC export's capture prerequisites and pending baseline legs, planned and admitted as `run` would, in run order, stopping before the first write.
 pub fn plan_run(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
@@ -228,7 +338,7 @@ pub fn plan_run(
     export_name: Option<&str>,
     params: Option<&HashMap<String, String>>,
     flags: PlanFlags,
-    cdc_baseline: bool,
+    whole_run: bool,
 ) -> Result<Vec<(String, Result<AdmittedExport>)>> {
     let config_dir = super::cdc_job::dir_of(config_path);
     let exports = select_exports(engines, config, export_name, config_dir, params)?;
@@ -253,6 +363,7 @@ pub fn plan_run(
                 Probe {
                     engines,
                     src: &mut src,
+                    cut_chunks: whole_run,
                 },
                 state.as_ref(),
                 config,
@@ -264,7 +375,7 @@ pub fn plan_run(
             planned.push((export.name.clone(), one));
             continue;
         }
-        if !cdc_baseline || seeded!("check-skips-cdc-baseline-leg", true, false) {
+        if !whole_run || seeded!("check-skips-cdc-baseline-leg", true, false) {
             continue;
         }
         let shared = src.as_deref_mut().ok();
@@ -274,12 +385,18 @@ pub fn plan_run(
             export,
             config_path,
         };
-        let admitted = AdmittedStream::of(stream, state.as_ref(), shared, false)
+        let admitted = AdmittedStream::of(stream, state.as_ref(), shared, Asker::Rehearsal)
             .and_then(AdmittedStream::rehearse)
             .and_then(|legs| {
                 refuse_recorded_unit(engines, state.as_ref(), config, export, config_dir, params)
                     .map(|()| legs)
             });
+        let admitted = admitted.and_then(|legs| {
+            if let Ok(s) = src.as_deref_mut() {
+                refuse_stream_columns(s, config, export, config_dir, params)?;
+            }
+            Ok(legs)
+        });
         match admitted {
             Ok(legs) => {
                 for leg in legs {
@@ -287,6 +404,7 @@ pub fn plan_run(
                         Probe {
                             engines,
                             src: &mut src,
+                            cut_chunks: whole_run,
                         },
                         state.as_ref(),
                         config,
@@ -559,6 +677,242 @@ mod tests {
             assert!(admit(wide(), FormatType::Parquet, strict).is_ok());
             assert!(admit(col("id", RivetType::Int64), FormatType::Csv, strict).is_ok());
         }
+    }
+
+    /// An int64 column of each name.
+    fn int_columns(names: &[&str]) -> Vec<crate::types::TypeMapping> {
+        let column = |n: &&str| {
+            let source = crate::types::SourceColumn::simple(*n, "native", true);
+            crate::types::TypeMapping::from_source(&source, crate::types::RivetType::Int64)
+        };
+        names.iter().map(column).collect()
+    }
+
+    /// The code of a refusal, `None` for a pass.
+    fn code_of<T>(verdict: Result<T>) -> Option<&'static str> {
+        verdict.err().and_then(|e| crate::error::error_code(&e))
+    }
+
+    /// The admission refuses a rule on a column the export lacks and a column named like one rivet adds, as the sink does, and admits a delivered one.
+    #[test]
+    fn admit_columns_refuses_declared_columns_the_export_lacks() {
+        use crate::config::RowHash;
+        let config = one_export_config("postgres", "").unwrap();
+        let admit = |columns: &[&str], hash: RowHash, unique: &str| {
+            let mut plan = crate::plan::test_support::test_plan();
+            plan.meta_columns.row_hash = hash;
+            plan.quality =
+                Some(serde_yaml_ng::from_str(&format!("unique_columns: [{unique}]")).unwrap());
+            code_of(admit_columns(
+                &mut probing(int_columns(columns)),
+                &config,
+                &plan,
+                &config.exports[0],
+                Path::new("."),
+                None,
+                false,
+            ))
+        };
+        let id = || RowHash::Columns(vec!["id".into()]);
+        assert_eq!(admit(&["id"], id(), "id"), None);
+        assert_eq!(
+            admit(&["id"], id(), "nope"),
+            Some("RIVET_CONFIG_QUALITY_COLUMN_UNKNOWN")
+        );
+        assert_eq!(
+            admit(&["id"], RowHash::Columns(vec!["nope".into()]), "id"),
+            Some("RIVET_CONFIG_ROW_HASH_INVALID")
+        );
+        assert_eq!(
+            admit(&["id", "_rivet_row_hash"], id(), "id"),
+            Some("RIVET_CONFIG_META_COLUMN_COLLISION")
+        );
+    }
+
+    /// The statement of a `time_window` export is described at the source, and a full one is not.
+    #[test]
+    fn an_unreadable_statement_is_refused_and_a_full_read_is_not_asked() {
+        let ask = |strategy| {
+            let mut plan = crate::plan::test_support::test_plan();
+            plan.strategy = strategy;
+            let catalog = ScriptedCatalog::default().mapping_fails("no such column");
+            refuse_unreadable_statement(&mut ScriptedSource::over(catalog), &plan, &[])
+        };
+        ask(crate::plan::ExtractionStrategy::Snapshot).unwrap();
+        let window = crate::plan::ExtractionStrategy::TimeWindow {
+            column: "ts".into(),
+            column_type: crate::config::TimeColumnType::Timestamp,
+            days_window: 7,
+        };
+        for strategy in [window, incremental_on("id")] {
+            let err = ask(strategy).unwrap_err();
+            assert!(format!("{err:#}").contains("no such column"), "{err:#}");
+        }
+    }
+
+    /// An incremental strategy on `cursor` that settles on `nope`.
+    fn incremental_on(cursor: &str) -> crate::plan::ExtractionStrategy {
+        crate::plan::ExtractionStrategy::Incremental(
+            crate::source::cursor_plan::IncrementalCursorPlan {
+                primary_column: cursor.into(),
+                fallback_column: None,
+                mode: crate::config::IncrementalCursorMode::SingleColumn,
+                settle: Some(crate::source::cursor_plan::SettlePlan {
+                    column: Some("nope".into()),
+                    after_secs: 60,
+                }),
+            },
+        )
+    }
+
+    /// The statement described for an incremental read names its cursor and its settle column, and a cursor in another case is refused.
+    #[test]
+    fn an_incremental_read_is_described_with_its_columns_and_refused_by_its_case() {
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.strategy = incremental_on("ID");
+        let query = described_statement(&plan).unwrap();
+        assert!(query.contains("\"ID\" IS NOT NULL"), "{query}");
+        assert!(query.contains("\"nope\" <"), "{query}");
+        let ask = |columns: &[&str]| {
+            let names: Vec<String> = columns.iter().map(|c| c.to_string()).collect();
+            let mut src = ScriptedSource::over(ScriptedCatalog::default());
+            code_of(refuse_unreadable_statement(&mut src, &plan, &names))
+        };
+        assert_eq!(ask(&["ID"]), None);
+        assert_eq!(ask(&["id"]), Some("RIVET_CONFIG_CURSOR_COLUMN_CASE"));
+    }
+
+    /// A chunk key whose span cannot be cut is refused before the run, and an empty table is not.
+    #[test]
+    fn a_chunk_key_that_cannot_be_cut_is_refused() {
+        let ask = |span: Option<i64>| {
+            let mut plan = crate::plan::test_support::test_plan();
+            plan.strategy = crate::plan::ExtractionStrategy::Chunked(crate::plan::ChunkedPlan {
+                column: "id".into(),
+                chunk_size: 10,
+                chunk_count: None,
+                parallel: 1,
+                by_days: None,
+                checkpoint: false,
+                max_attempts: 1,
+            });
+            let mut ends = [span.map(|_| 0), span].into_iter();
+            let mut src = ScriptedSource::over(ScriptedCatalog::default().nullable(false))
+                .scalar_with(move |sql| {
+                    Ok(match sql {
+                        s if s.contains("IS NULL") => None,
+                        s if s.contains("COUNT") => Some("0".into()),
+                        _ => ends.next().flatten().map(|n: i64| n.to_string()),
+                    })
+                });
+            code_of(refuse_uncuttable_chunks(&mut src, &plan))
+        };
+        assert_eq!(ask(Some(i64::MAX)), Some("RIVET_PLAN_CHUNK_KEY_SPARSE"));
+        assert_eq!(ask(None), None);
+    }
+
+    /// A stream whose table holds a reserved name or lacks a `row_hash` column is refused; a table that cannot be described is left to the run.
+    #[test]
+    fn a_stream_is_refused_by_the_columns_of_its_table() {
+        use crate::config::RowHash;
+        let config = one_export_config("postgres", "").unwrap();
+        let mut export = config.exports[0].clone();
+        export.mode = crate::config::ExportMode::Cdc;
+        let mut ask = |catalog: ScriptedCatalog, hash: RowHash| {
+            export.meta_columns.row_hash = hash;
+            let mut src = ScriptedSource::over(catalog);
+            code_of(refuse_stream_columns(
+                &mut src,
+                &config,
+                &export,
+                Path::new("."),
+                None,
+            ))
+        };
+        let over = |names: &[&str]| ScriptedCatalog::default().mapping(int_columns(names));
+        let all = || RowHash::All(true);
+        assert_eq!(ask(over(&["id"]), all()), None);
+        assert_eq!(
+            ask(over(&["id", "__op"]), RowHash::All(false)),
+            Some("RIVET_LOAD_RESERVED_COLUMN")
+        );
+        assert_eq!(
+            ask(over(&["id", "_rivet_row_hash"]), all()),
+            Some("RIVET_CONFIG_META_COLUMN_COLLISION")
+        );
+        assert_eq!(
+            ask(over(&["id"]), RowHash::Columns(vec!["nope".into()])),
+            Some("RIVET_CONFIG_ROW_HASH_INVALID")
+        );
+        let mute = ScriptedCatalog::default().mapping_fails("gone");
+        assert_eq!(ask(mute, all()), None);
+    }
+
+    /// A stream whose `load.pk` names a missing column is refused by its code, and one keyed by a real column passes.
+    #[test]
+    fn a_stream_is_refused_by_the_key_its_table_does_not_have() {
+        for (key, code) in [
+            ("id", None),
+            ("nope", Some("RIVET_LOAD_KEY_COLUMN_INVALID")),
+        ] {
+            let mut config = one_export_config("postgres", "").unwrap();
+            config.load = Some(
+                serde_yaml_ng::from_str(&format!(
+                    "{{ target: bigquery, project: p, dataset: d, pk: [{key}] }}"
+                ))
+                .unwrap(),
+            );
+            let mut export = config.exports[0].clone();
+            export.mode = crate::config::ExportMode::Cdc;
+            let mut src =
+                ScriptedSource::over(ScriptedCatalog::default().mapping(int_columns(&["id"])));
+            let said = refuse_stream_columns(&mut src, &config, &export, Path::new("."), None);
+            assert_eq!(code_of(said), code, "{key}");
+        }
+    }
+
+    /// Under `columns_from: grants` the stream's columns are described by the readable ones alone, and an unanswered catalog refuses nothing.
+    #[test]
+    fn a_stream_under_grants_is_judged_by_its_readable_columns() {
+        let config = |grants: bool| {
+            let policy = if grants { ", columns_from: grants" } else { "" };
+            one_export_config("postgres", policy).unwrap()
+        };
+        let mut export = config(true).exports.remove(0);
+        export.mode = crate::config::ExportMode::Cdc;
+        let describes = || {
+            ScriptedCatalog::default().mapping_with(|query, _| {
+                Ok(int_columns(match query {
+                    "SELECT id FROM t" => &["id"],
+                    _ => &["id", "__op"],
+                }))
+            })
+        };
+        let readable = crate::source::cdc::ReadableColumns {
+            columns: vec!["id".into()],
+            select: "SELECT id FROM t".into(),
+        };
+        let ask = |catalog: ScriptedCatalog, grants: bool| {
+            let mut src = ScriptedSource::over(catalog);
+            code_of(refuse_stream_columns(
+                &mut src,
+                &config(grants),
+                &export,
+                Path::new("."),
+                None,
+            ))
+        };
+        let whole = crate::source::cdc::ReadableColumns {
+            select: "SELECT id, __op FROM t".into(),
+            ..readable.clone()
+        };
+        assert_eq!(ask(describes().readable("t", readable), true), None);
+        assert_eq!(
+            ask(describes().readable("t", whole), true),
+            Some("RIVET_LOAD_RESERVED_COLUMN")
+        );
+        assert_eq!(ask(describes(), true), None);
+        assert_eq!(ask(describes(), false), Some("RIVET_LOAD_RESERVED_COLUMN"));
     }
 
     /// Sealing refuses a destination holding `{partition}` by code and passes an expanded one.
