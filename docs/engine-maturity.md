@@ -99,6 +99,8 @@ code does not count.
   - server versions: 24.8, 25.8, 26.3, 26.8 and 26.10 (2026-12-25, on commit a25f4b3d). On each, the gate's ClickHouse
     cells (40), the type matrix of M1, 76 load cells from the five sources (three load cycles of every mode, dropped and
     emptied tables, equal parts, a changed column type), and 23 cells on two replicas of a `Replicated` database, read back from both.
+    Repeated on 8485bb20, the first commit that loads an Oracle change stream: 90 load cells, the 40 gate cells and 25
+    replica cells pass on every version.
     The release gate runs 24.8; `dev/clickhouse/version_matrix.py` runs its cells on the others when started by hand;
   - `load.ca_file`: a load over `https://` to a server whose certificate a private CA signed is refused by its TLS cause without `ca_file` and lands with it (the stand serves HTTPS on 8443);
   - the named-collection pull from real GCS through an HMAC key: a live cell stages a CDC stream on a real bucket and ClickHouse reads its parts itself (`RIVET_TEST_GCS_HMAC_ID`/`_SECRET`; measured 2026-10-31);
