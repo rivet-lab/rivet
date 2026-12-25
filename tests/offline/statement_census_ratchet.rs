@@ -58,7 +58,8 @@ const WRITE_VERBS: &str = r"\b((?:insert\s+(?:ignore\s+)?(?:all\s+)?into|update(
 // 1023 -> 1020 (2026-12-22): the update and delete cells of PostgreSQL, MySQL and SQL Server call one body.
 // 1016 -> 1010 (2026-12-23): the chunked crash twins, the parallel keyset crash tests and the rapid-run tests of the generated resilience matrix share seeded bodies.
 // 1010 -> 1009 (2026-12-24): the dropped-table CDC cells of three engines share one seeded body.
-const CREATE_TABLE_PIN: usize = 1009; // ratchet-pin: statement-create-table (review 2027-02-01)
+// 1009 -> 1007 (2026-12-25): the live cells create their own ClickHouse tables by one helper.
+const CREATE_TABLE_PIN: usize = 1007; // ratchet-pin: statement-create-table (review 2027-02-01)
 
 // 0 -> 1500 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 folds the seed paths into one seed per engine and step 4 fills the probes from the seed.
 // 1499 -> 1482 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
@@ -76,7 +77,8 @@ const INSERT_PIN: usize = 1465; // ratchet-pin: statement-insert (review 2027-02
 // 803 -> 801 (2026-12-24): the four SQL Server table drops of tests/common spell one statement; the view a type cell reads has its own.
 // 801 -> 800 (2026-12-24): the two PostgreSQL stream scenarios make their table in one place.
 // 800 -> 799 (2026-12-25): the dropped-table CDC cells of three engines share one seeded body.
-const DROP_PIN: usize = 799; // ratchet-pin: statement-drop (review 2027-02-01)
+// 799 -> 796 (2026-12-25): the live cells drop their ClickHouse tables by one helper.
+const DROP_PIN: usize = 796; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
 const CREATE_USER_PIN: usize = 64; // ratchet-pin: statement-create-user (review 2027-02-01)
