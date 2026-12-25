@@ -89,13 +89,12 @@ pub(crate) fn changes_without_a_base_refusal(base: &str, mode: LoadMode, export:
         LoadMode::Full | LoadMode::Incremental => {
             format!("To deliver the whole table, {}", remedy(mode, export))
         }
-        LoadMode::Cdc => format!(
-            "If a baseline of this stream is still being exported, load again once it is done. A \
-             stream without one needs `cdc.backfill:` or `cdc.initial: snapshot` to build the \
-             base: add it, then {}. To keep only the changes, write `load.layout: log_view` and \
-             load again",
-            remedy(mode, export)
-        ),
+        LoadMode::Cdc => "If a baseline of this stream is still being exported, load again once \
+             it is done. A stream without one needs `cdc.backfill:` or `cdc.initial: snapshot` to \
+             build the base: add it, set a new `destination.prefix` for this export, not one \
+             inside the old prefix, then `rivet run`, then `rivet load`. To keep only the \
+             changes, write `load.layout: log_view` and load again"
+            .to_string(),
     };
     format!(
         "`{base}` does not exist in the warehouse, and none of the runs to load is known to have \

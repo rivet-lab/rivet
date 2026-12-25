@@ -2249,8 +2249,10 @@ mod load_ledger_tests {
             );
             if exit == missing {
                 assert!(
-                    seen.stopped_saying("`cdc.initial: snapshot`")
-                        && seen.stopped_saying("`load.layout: log_view`"),
+                    seen.refusal.as_deref().is_some_and(|said| {
+                        said.contains("`cdc.initial: snapshot`")
+                            && said.contains("`load.layout: log_view`")
+                    }),
                     "{seen:?}"
                 );
             }
