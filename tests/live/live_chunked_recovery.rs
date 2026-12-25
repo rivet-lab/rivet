@@ -563,15 +563,10 @@ fn parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk(sta
         parquet_files.len()
     );
 
-    // Re-read the DESTINATION (not file_log): physical rows must equal what the
-    // manifest claims (ROW_COUNT + one re-run chunk), and DISTINCT ids must equal
-    // the de-duplicated source — proving the orphan is the only surplus and a
-    // manifest-aware reader recovers exactly-once (file_log↔Parquet coherence).
-    let mtr = state.db(&cfg).manifest_total_rows(&export);
     let (physical, distinct) = parquet_physical_and_distinct_ids(out.path());
     assert_eq!(
-        physical, mtr,
-        "destination physical rows ({physical}) must equal manifest_total_rows ({mtr})"
+        physical, ROW_COUNT,
+        "the resume reads chunk 0 again, so its first part must be out of the destination's reach"
     );
     assert_eq!(
         distinct, ROW_COUNT,
@@ -1815,7 +1810,7 @@ fn every_chunk_landed_once(state: &StateCell, rig: &Rig, export: &str, chunks: i
     );
 }
 
-/// Crash after chunk 0's file is written and recorded but before its task commits, then `--resume`: chunk 0 runs again, every id survives and the surplus is declared.
+/// Crash after chunk 0's file is written and recorded but before its task commits, then `--resume`: chunk 0 runs again and the destination holds every row once.
 fn range_checkpoint_resume_after_a_crash_before_commit(kind: SourceType, state: &StateCell) {
     let _duckdb = state.needs_source::<DuckDb>(kind);
     let (_guard, rig, export) = checkpointed_range(kind, state, 150, &[]);
@@ -1838,21 +1833,15 @@ fn range_checkpoint_resume_after_a_crash_before_commit(kind: SourceType, state: 
         4,
         "chunk 0 ran twice (at-least-once) + chunks 1 and 2 = 4 manifest entries"
     );
-    let manifest_rows = state.db(&cfg).manifest_total_rows(&export);
     assert_eq!(
-        manifest_rows, 200,
+        state.db(&cfg).manifest_total_rows(&export),
+        200,
         "50 rows × 4 manifest entries = 200 (chunk 0 counted twice due to at-least-once)"
     );
-    let parquet_files = files_with_extension(&rig.out_dir(), "parquet");
-    assert!(
-        parquet_files.len() >= 3,
-        "at least 3 parquet files must exist (one per chunk); found: {parquet_files:?}"
-    );
-    let physical = i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap();
     assert_eq!(
-        physical, manifest_rows,
-        "destination physical rows ({physical}) must equal manifest_total_rows ({manifest_rows}) — \
-         file_log claims rows that must physically exist at the destination"
+        i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap(),
+        150,
+        "the resume reads chunk 0 again, so its first part must be out of the destination's reach"
     );
     assert_eq!(
         duckdb_dir_parquet_id_set(&rig.out_dir()).len(),

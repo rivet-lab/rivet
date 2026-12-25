@@ -1281,6 +1281,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
             expected_delta: None,
             cleanup: None,
             ownership: crate::load::Ownership::Own,
+            outranks_held: false,
         },
         crate::config::SourceType::Mysql,
         false,
@@ -1296,6 +1297,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
             expected_delta: None,
             cleanup: None,
             ownership: crate::load::Ownership::Own,
+            outranks_held: false,
         },
         crate::config::SourceType::Mysql,
         false,
@@ -1629,7 +1631,32 @@ fn a_change_log_has_prior_changes_only_when_its_probe_counts_one() {
         loader.changes_has_prior_changes("denied").unwrap_err()
     );
     assert!(denied.contains("Access Denied"), "{denied}");
-    assert!(statements(&stand)[0].contains("WHERE __op IS NOT NULL LIMIT 1"));
+    assert!(
+        statements(&stand)[0].contains("FROM `p.d.some__changes` LIMIT 1"),
+        "a row of a baseline counts too: {:?}",
+        statements(&stand)
+    );
+}
+
+/// The rows a log holds are ranked below the ones about to be appended, first of all; a refusal of that stops the append.
+#[test]
+fn an_append_over_held_rows_ranks_them_below_it_first() {
+    let stand = world(&[], |sql| match sql.contains("denied") {
+        true => Job::Fails("Access Denied"),
+        false => Job::Scalar(0),
+    });
+    let loader = on(&stand);
+    loader.append_changelog("t", &[], &[], &[], Some(7)).ok();
+    let held = "UPDATE `p.d.t__changes` SET __seq = -9223372036854775800 WHERE __seq IS NULL";
+    assert_eq!(statements(&stand)[0], held);
+    let refused = loader.append_changelog("denied", &[], &[], &[], Some(7));
+    assert!(refused.is_err());
+    let updates = statements(&stand);
+    assert!(updates.last().unwrap().contains("SET __seq"), "{updates:?}");
+    let plain = world(&[], |_| Job::Scalar(0));
+    on(&plain).append_changelog("t", &[], &[], &[], None).ok();
+    let sent = statements(&plain);
+    assert!(!sent.iter().any(|s| s.contains("SET __seq")), "{sent:?}");
 }
 
 /// A table's rows are its metadata count, with no job; a view's are counted by a query.

@@ -59,7 +59,8 @@ const KNOWN_PRODUCT_DEFECT_CEILING: usize = 1; // ratchet-pin: failed-run-known-
 // 608 -> 609 (2026-12-08): the shared crash body reads the delivered ids back through DuckDB over the parquet glob again, beside the declared-parts read; closed when the rig oracle reads a crashed run's parts.
 // 609 -> 610 (2026-12-10): the crash cells read every delivered (id, value) pair through one DuckDB read; closed when the rig oracle reads a crashed run's values.
 // 600 -> 585 (2026-12-23): the chunked crash twins, the parallel keyset crash tests and the rapid-run tests of the generated resilience matrix share seeded bodies.
-const DUCKDB_HELPER_CEILING: usize = 585; // ratchet-pin: duckdb-helper-sites (review 2027-02-01)
+// 585 -> 584 (2026-12-24): the parallel MongoDB `_id` cell leaves its row count to the rig's own oracle.
+const DUCKDB_HELPER_CEILING: usize = 584; // ratchet-pin: duckdb-helper-sites (review 2027-02-01)
 
 /// Owned by a concurrent branch and migrated after it lands; not counted.
 const EXCLUDED: &[&str] = &["tests/live/live_cdc_type_parity.rs"];

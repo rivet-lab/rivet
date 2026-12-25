@@ -12,6 +12,9 @@ use tokio_util::compat::Compat;
 use super::arrow_convert::{
     cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text, utf8_is_rendered,
 };
+use super::partition_switch::{
+    RecordedDdl, first_switch, history_sql, is_denied, refusal, unread_warning,
+};
 use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
@@ -586,6 +589,8 @@ pub(crate) struct MssqlChangeStream {
     batch_limit: i64,
     /// A poll that returns no rows has drained the window up to the current max LSN.
     exhausted: bool,
+    /// The login may not read `cdc.ddl_history`; the operator was told once.
+    switches_unread: bool,
     /// Open-time max-LSN ceiling (bare hex) for a bounded run.
     bound: Option<String>,
     /// The grants the run resolved before its anchor.
@@ -749,6 +754,7 @@ impl MssqlChangeStream {
             spooled: None,
             batch_limit: peek.rows_capped() as i64,
             exhausted: false,
+            switches_unread: false,
             bound,
             readable: None,
             declared_text: crate::source::cdc::DeclaredText::default(),
@@ -829,6 +835,35 @@ impl MssqlChangeStream {
         }
     }
 
+    /// Refuse the stream when the DDL history holds an `ALTER TABLE ... SWITCH` past the cursor; asked after the rows of a poll were read, so a switch between them is seen.
+    fn refuse_a_partition_switch(&mut self) -> Result<()> {
+        if self.switches_unread {
+            return Ok(());
+        }
+        let sql = history_sql(&self.capture_instance, self.from_lsn.as_deref());
+        let Self { rt, client, .. } = self;
+        let read = rt.block_on(async { client.simple_query(sql).await?.into_first_result().await });
+        let history = match read {
+            Ok(history) => history,
+            Err(e) if is_denied(e.code()) => {
+                self.switches_unread = true;
+                log::warn!(target: "rivet::source::mssql::cdc", "{}", unread_warning(&self.schema, &self.table));
+                return Ok(());
+            }
+            Err(e) => return Err(anyhow::Error::new(e).context(crate::source::cdc::MSSQL_CDC_HINT)),
+        };
+        let history = history.iter().filter_map(|r| {
+            Some(RecordedDdl {
+                lsn: bare_lsn(r.get::<&str, _>(0)?),
+                statement: r.get::<&str, _>(1)?.to_string(),
+            })
+        });
+        match first_switch(history) {
+            Some(switch) => Err(refusal(&self.schema, &self.table, &switch)),
+            None => Ok(()),
+        }
+    }
+
     /// Poll ONE **bounded batch** of the change table into `pending`.
     fn fill(&mut self) -> Result<()> {
         self.refuse_grants_moved()?;
@@ -858,6 +893,7 @@ impl MssqlChangeStream {
                     }
                 })?
         };
+        self.refuse_a_partition_switch()?;
         let declared_text = self.declared_text.columns(&self.table);
         let mut max_lsn: Option<String> = None;
         let mut batch =
@@ -867,6 +903,7 @@ impl MssqlChangeStream {
             let mut lsn = String::new();
             let mut values: Vec<RivetValue> = Vec::new();
             let mut names: Vec<String> = Vec::new();
+            let mut types: Vec<String> = Vec::new();
             for (idx, (col, data)) in r.cells().enumerate() {
                 match col.name() {
                     "__$operation" => {
@@ -883,6 +920,9 @@ impl MssqlChangeStream {
                     n => {
                         names.push(n.to_string());
                         let ct = col.column_type();
+                        if self.bound.is_none() {
+                            types.push(format!("{ct:?}"));
+                        }
                         values.push(if reads_as_text(ct, n, declared_text) {
                             match cell_text(data) {
                                 Some(t) => RivetValue::Bytes(t.into_bytes()),
@@ -912,6 +952,7 @@ impl MssqlChangeStream {
                 after,
                 position: Position::new(json!({ "lsn": lsn })),
                 committed: false,
+                image_types: self.bound.is_none().then(|| std::sync::Arc::from(types)),
                 image_names: Some(std::sync::Arc::from(names)),
                 seq: 0,
                 poison: None,

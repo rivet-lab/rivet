@@ -156,9 +156,12 @@ pub fn write_run_report(config_path: &str, summary: &RunSummary, kind: &str) -> 
     Ok(dir)
 }
 
-/// A failed run that already committed parts, unless only `--reconcile` failed it: that run read everything, so nothing is left to resume.
+/// A failed run that already committed parts, unless only `--reconcile` or a missing `_SUCCESS` failed it: that run read everything, so nothing is left to resume.
 fn failed_with_durable_parts(summary: &RunSummary) -> bool {
-    summary.status == "failed" && summary.files_committed > 0 && !summary.failed_by_reconcile
+    summary.status == "failed"
+        && summary.files_committed > 0
+        && !summary.failed_by_reconcile
+        && !summary.delivered_unmarked
 }
 
 /// The command that resumes a failed run with durable parts from this entry point (`export`/`apply`/`cdc`), if any.
@@ -580,14 +583,17 @@ mod tests {
         assert_eq!(case("failed", 2, "other"), None, "never the batch default");
     }
 
-    /// A run that only `--reconcile` failed read every row, so its report offers nothing to resume.
+    /// A run that only `--reconcile` or a missing `_SUCCESS` failed read every row, so its report offers nothing to resume.
     #[test]
-    fn a_run_failed_by_reconcile_alone_is_never_told_to_resume() {
+    fn a_run_that_read_every_row_is_never_told_to_resume() {
         let mut s = fresh_summary_with("failed", 2, true);
         assert!(resume_command(&s, "x.yaml", "export").is_some());
         s.failed_by_reconcile = true;
         let report = RunReport::from_summary(&s, "x.yaml", "export");
         assert_eq!((report.resumable, report.resume_command), (false, None));
+        s.failed_by_reconcile = false;
+        s.delivered_unmarked = true;
+        assert_eq!(resume_command(&s, "x.yaml", "export"), None);
     }
 
     #[test]

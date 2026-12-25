@@ -31,6 +31,13 @@ pub fn is_run_unique_manifest_name(name: &str) -> bool {
     name.starts_with("manifest-") && name.ends_with(".json")
 }
 
+/// The keys at the root of `dest` that hold a run's manifest: the pointer and the per-run copies.
+pub fn manifest_keys(dest: &dyn crate::destination::Destination) -> anyhow::Result<Vec<String>> {
+    let mut keys: Vec<String> = dest.list_prefix("")?.into_iter().map(|o| o.key).collect();
+    keys.retain(|key| key == MANIFEST_FILENAME || is_run_unique_manifest_name(key));
+    Ok(keys)
+}
+
 /// Infix of the export name of the CDC `initial: snapshot` leg: `{parent}__snapshot_{table}`.
 pub const SNAPSHOT_LEG_INFIX: &str = "__snapshot_";
 
@@ -292,6 +299,17 @@ impl RunManifest {
 }
 
 impl RunManifest {
+    /// Whether this run read only the rows past an earlier run's cursor, so the prefix is whole only with that run's parts.
+    pub fn continues_an_earlier_run(&self) -> bool {
+        self.source
+            .extraction
+            .as_ref()
+            .is_some_and(|e| match e.from_first_key {
+                Some(from_first_key) => !from_first_key,
+                None => e.cursor_column.is_some() && e.cursor_low.is_some(),
+            })
+    }
+
     /// Sum of `rows` across `Committed` parts.
     pub fn committed_rows(&self) -> i64 {
         self.parts

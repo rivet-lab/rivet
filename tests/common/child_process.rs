@@ -1,8 +1,13 @@
 //! A child run under a wrapper process: a lowered open-file limit, or a report of the memory the child peaked at.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A child's output whose reader is already gone, as in `rivet ... | head`.
+pub fn unread() -> Stdio {
+    std::io::pipe().expect("pipe").1.into()
+}
 
 /// `cmd` re-run as `program lead... <cmd>`; its directory and environment edits carry over.
 fn wrapped(cmd: &Command, program: &str, lead: &[&str]) -> Command {

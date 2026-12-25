@@ -82,6 +82,8 @@ pub struct Domains {
     non_domains: std::collections::HashSet<String>,
     proven: HashMap<String, String>,
     slot: String,
+    /// Whether a change says the type each cell was written under: only a run whose columns can change under it needs it.
+    says_types: bool,
     declared_text: crate::source::cdc::DeclaredText,
 }
 
@@ -90,10 +92,11 @@ impl Domains {
         Self::default()
     }
 
-    /// The same knowledge, whose refusals name `slot`.
-    fn on_slot(self, slot: &str) -> Self {
+    /// The same knowledge for a run over `slot`: its refusals name the slot, and an unbounded run's changes name their types.
+    fn on_slot(self, slot: &str, mode: DrainMode) -> Self {
         Self {
             slot: slot.to_string(),
+            says_types: !mode.is_bounded(),
             ..self
         }
     }
@@ -553,6 +556,65 @@ impl PgChangeStream {
             .collect()
     }
 
+    /// The `(schema, table)` the router reads a configured name as; `None` when the catalog holds no match.
+    pub(crate) fn elect_relation(
+        client: &mut Client,
+        cfg: &str,
+        say_note: bool,
+    ) -> Result<Option<(String, String)>> {
+        let matches: Vec<crate::source::cdc::identity::CatalogMatch> = client
+            .query(
+                "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, c.relkind::pg_catalog.text, \
+                        (c.relkind IN ('r','m') AND c.relpersistence = 'p') \
+                          AS capturable \
+                 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE c.relkind IN ('r','p','m','v','f') \
+                   AND n.nspname NOT IN ('pg_catalog','information_schema') \
+                   AND n.nspname NOT LIKE 'pg_temp%' \
+                   AND n.nspname NOT LIKE 'pg_toast%' \
+                   AND (c.oid = to_regclass($1) \
+                        OR (position('.' in $1) = 0 AND c.relname = $1) \
+                        OR (position('.' in $1) > 0 \
+                            AND n.nspname = split_part($1, '.', 1) \
+                            AND c.relname = substr($1, position('.' in $1) + 1)))",
+                &[&cfg],
+            )
+            .map_err(|e| {
+                if is_unresolvable_name_error(e.code()) {
+                    crate::error::coded(
+                        crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
+                        format!(
+                            "pg cdc: `{cfg}` names a relation in another database, or a relation whose name holds a dot ({e}). `table:` takes `table` or `schema.table` of the connected database, and a dotted `table:` is always read as `schema.table`; a relation whose name holds a dot cannot be captured by name: rename it."
+                        ),
+                    )
+                } else {
+                    anyhow::Error::new(e)
+                        .context(format!("pg cdc: listing catalog matches for `{cfg}`"))
+                }
+            })?
+            .iter()
+            .map(|r| crate::source::cdc::identity::CatalogMatch {
+                schema: r.get(0),
+                table: r.get(1),
+                kind: r.get::<_, String>(2),
+                capturable: r.get::<_, bool>(3),
+            })
+            .collect();
+        let matches: Vec<_> = match search_path_schema(client, cfg)? {
+            Some(sch) => matches.into_iter().filter(|m| m.schema == sch).collect(),
+            None => matches,
+        };
+        if matches.is_empty() {
+            return Ok(None);
+        }
+        let elected: crate::source::cdc::identity::CapturedTable =
+            crate::source::cdc::identity::resolve_captured_table(cfg, &matches)?;
+        if let Some(note) = election_note_to_say(elected.note.as_ref(), say_note) {
+            log::warn!(target: "rivet::source::postgres::cdc", "pg cdc: {note}");
+        }
+        Ok(Some((elected.schema, elected.table)))
+    }
+
     /// Live half of the routing guard: ask the CATALOG what each configured table actually is, and refuse a capture that could only ever drop everything.
     pub(crate) fn check_configured_tables_are_routable(
         client: &mut Client,
@@ -561,58 +623,7 @@ impl PgChangeStream {
     ) -> Result<()> {
         use anyhow::Context as _;
         for cfg in configured {
-            let matches: Vec<crate::source::cdc::identity::CatalogMatch> = client
-                .query(
-                    "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, c.relkind::pg_catalog.text, \
-                            (c.relkind IN ('r','m') AND c.relpersistence = 'p') \
-                              AS capturable \
-                     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-                     WHERE c.relkind IN ('r','p','m','v','f') \
-                       AND n.nspname NOT IN ('pg_catalog','information_schema') \
-                       AND n.nspname NOT LIKE 'pg_temp%' \
-                       AND n.nspname NOT LIKE 'pg_toast%' \
-                       AND (c.oid = to_regclass($1) \
-                            OR (position('.' in $1) = 0 AND c.relname = $1) \
-                            OR (position('.' in $1) > 0 \
-                                AND n.nspname = split_part($1, '.', 1) \
-                                AND c.relname = substr($1, position('.' in $1) + 1)))",
-                    &[&cfg.as_str()],
-                )
-                .map_err(|e| {
-                    if is_unresolvable_name_error(e.code()) {
-                        crate::error::coded(
-                            crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
-                            format!(
-                                "pg cdc: `{cfg}` names a relation in another database, or a relation whose name holds a dot ({e}). `table:` takes `table` or `schema.table` of the connected database, and a dotted `table:` is always read as `schema.table`; a relation whose name holds a dot cannot be captured by name: rename it."
-                            ),
-                        )
-                    } else {
-                        anyhow::Error::new(e)
-                            .context(format!("pg cdc: listing catalog matches for `{cfg}`"))
-                    }
-                })?
-                .iter()
-                .map(|r| crate::source::cdc::identity::CatalogMatch {
-                    schema: r.get(0),
-                    table: r.get(1),
-                    kind: r.get::<_, String>(2),
-                    capturable: r.get::<_, bool>(3),
-                })
-                .collect();
-            let matches: Vec<_> = match search_path_schema(client, cfg)? {
-                Some(sch) => matches.into_iter().filter(|m| m.schema == sch).collect(),
-                None => matches,
-            };
-            let resolved = if matches.is_empty() {
-                None
-            } else {
-                let elected: crate::source::cdc::identity::CapturedTable =
-                    crate::source::cdc::identity::resolve_captured_table(cfg, &matches)?;
-                if let Some(note) = election_note_to_say(elected.note.as_ref(), say_note) {
-                    log::warn!(target: "rivet::source::postgres::cdc", "pg cdc: {note}");
-                }
-                Some((elected.schema, elected.table))
-            };
+            let resolved = Self::elect_relation(client, cfg, say_note)?;
             let (rs, rt): (Option<&str>, Option<&str>) = match &resolved {
                 Some((sch, tbl)) => (Some(sch.as_str()), Some(tbl.as_str())),
                 None => (None, None),
@@ -830,7 +841,7 @@ impl PgChangeStream {
         } = load_domains(&mut client, configured_tables, &bare_schema)?;
         Ok(Self {
             client,
-            domains: domains.on_slot(slot),
+            domains: domains.on_slot(slot, mode),
             known_labels,
             written_names: None,
             asked_names: std::collections::HashSet::new(),
@@ -979,7 +990,7 @@ impl PgChangeStream {
         if kept {
             return;
         }
-        self.domains = Domains::default().on_slot(&self.slot);
+        self.domains = Domains::default().on_slot(&self.slot, DrainMode::Continuous);
         self.known_labels.clear();
         self.decided_oids.clear();
     }
@@ -1671,6 +1682,18 @@ pub(crate) fn relation_from_rows(rows: &[Vec<Option<String>>]) -> Option<(String
     }
 }
 
+/// The `oid` of the relation routing elects for `cfg`; a TRUNCATE or a rewrite of the table keeps it.
+pub(crate) fn table_number(client: &mut Client, cfg: &str) -> Result<Option<String>> {
+    let Some((schema, table)) = PgChangeStream::elect_relation(client, cfg, false)? else {
+        return Ok(None);
+    };
+    let row = client.query_one(
+        "SELECT to_regclass(format('%I.%I', $1::pg_catalog.text, $2::pg_catalog.text))::pg_catalog.oid::pg_catalog.text",
+        &[&schema, &table],
+    )?;
+    Ok(row.get(0))
+}
+
 /// The type labels of a captured table's change that the session has not met, in the order they appear.
 fn unmet_labels<'a>(
     line: &'a td_line::Line<'_>,
@@ -1774,6 +1797,12 @@ fn decode_line<'a>(
         td_line::LineOp::Delete => ChangeOp::Delete,
     };
     let current = domains.current(&schema, &table);
+    let written: Vec<(String, String)> = if domains.says_types {
+        let of = |c: &td_line::RawColumn| (c.name.clone(), c.typ.clone());
+        line.new.iter().map(of).collect()
+    } else {
+        Vec::new()
+    };
     let (new, old) = match domains.declared_text.columns(&table) {
         Some(text) => (
             as_declared_text(line.new, domains, current, text),
@@ -1832,6 +1861,13 @@ fn decode_line<'a>(
     });
 
     let names: std::sync::Arc<[String]> = named.iter().map(|c| c.name.clone()).collect();
+    let image_types = domains.says_types.then(|| {
+        written
+            .into_iter()
+            .filter(|(n, _)| names.contains(n))
+            .map(|(_, t)| t)
+            .collect()
+    });
     let cols: Vec<RivetValue> = named.into_iter().map(|c| c.value).collect();
     let old: Option<(Vec<RivetValue>, std::sync::Arc<[String]>)> = old_named.map(|o| {
         let kept: Vec<ParsedColumn> = o.into_iter().filter(|c| !c.toast_unchanged).collect();
@@ -1890,6 +1926,7 @@ fn decode_line<'a>(
         before_names,
         before_poison,
         image_labels: None,
+        image_types,
     }))
 }
 
@@ -4545,6 +4582,28 @@ mod tests {
         );
     }
 
+    /// A change names the type of each cell it keeps, only where the run asks for it.
+    #[test]
+    fn a_change_names_the_types_of_its_cells_when_the_run_asks() {
+        let line = "table public.t: INSERT: id[integer]:1 v[text]:'007'";
+        let types = |says_types, keep: Keep<'_, '_>| {
+            let domains = Domains {
+                says_types,
+                ..Domains::default()
+            };
+            parse_test_decoding_keeping("0/1", line, &domains, keep)
+                .unwrap()
+                .unwrap()
+                .image_types
+                .map(|t| t.to_vec())
+        };
+        assert_eq!(
+            types(true, None),
+            Some(vec!["integer".to_string(), "text".to_string()])
+        );
+        assert_eq!(types(false, None), None);
+    }
+
     fn left_domains(now: Option<ColumnNow>) -> Domains {
         let mut d: Domains = [
             ("d_bin[]".to_string(), "text".to_string()),
@@ -5344,6 +5403,51 @@ mod tests {
         }
     }
 
+    /// A bare name two schemas hold is the table the search path finds, and its number is that table's `oid`; a name the catalog lacks has none.
+    #[test]
+    fn a_table_number_is_the_oid_of_the_table_the_search_path_elects() {
+        use crate::connect::postgres::wire_recorder::Script;
+        use postgres::types::Type;
+        let text = |s: &str| Some(s.as_bytes().to_vec());
+        for held in [true, false] {
+            let found = |schema: &str| vec![text(schema), text("t"), text("r"), Some(vec![1])];
+            let (mut stream, _queries) = scripted_stream(vec![
+                Script {
+                    statement: "AS capturable",
+                    params: vec![Type::TEXT.oid()],
+                    columns: [Type::TEXT, Type::TEXT, Type::TEXT, Type::BOOL]
+                        .map(|t| t.oid())
+                        .to_vec(),
+                    rows: if held {
+                        vec![found("other"), found("public")]
+                    } else {
+                        vec![]
+                    },
+                },
+                Script {
+                    statement: "SELECT n.nspname::pg_catalog.text FROM pg_class",
+                    params: vec![Type::TEXT.oid()],
+                    columns: vec![Type::TEXT.oid()],
+                    rows: if held {
+                        vec![vec![text("public")]]
+                    } else {
+                        vec![]
+                    },
+                },
+                Script {
+                    statement: "to_regclass(format(",
+                    params: vec![Type::TEXT.oid(), Type::TEXT.oid()],
+                    columns: vec![Type::TEXT.oid()],
+                    rows: vec![vec![text("16385")]],
+                },
+            ]);
+            let elected = PgChangeStream::elect_relation(&mut stream.client, "t", false).unwrap();
+            assert_eq!(elected, held.then(|| ("public".into(), "t".into())));
+            let number = table_number(&mut stream.client, "t").unwrap();
+            assert_eq!(number.as_deref(), held.then_some("16385"));
+        }
+    }
+
     /// A column under a domain keeps the domain as its label and the type below it as its base.
     #[test]
     fn a_columns_type_now_holds_its_label_and_its_base() {
@@ -5373,7 +5477,7 @@ mod tests {
     fn an_unbounded_drain_forgets_user_types_after_its_first_batch() {
         use crate::connect::postgres::wire_recorder::recording_server;
         let taught = |how: &str| {
-            let mut d = Domains::default().on_slot("s");
+            let mut d = Domains::default().on_slot("s", DrainMode::Continuous);
             match how {
                 "domain" => d.insert("d".into(), "date".into()),
                 "enum" => drop(d.non_domains.insert("d".into())),
@@ -5382,6 +5486,11 @@ mod tests {
             }
             d
         };
+        assert!(
+            !Domains::default()
+                .on_slot("s", DrainMode::BoundedAtOpen)
+                .says_types
+        );
         for (how, bound, frontier, forgotten) in [
             ("domain", None, 9, true),
             ("enum", None, 9, true),
@@ -5409,6 +5518,7 @@ mod tests {
                 "{at}"
             );
             assert_eq!(stream.domains.slot, "s", "{at}");
+            assert!(stream.domains.says_types, "{at}");
         }
     }
 

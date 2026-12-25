@@ -256,8 +256,18 @@ impl TargetLoader for SnowflakeLoader {
         specs: &[TargetColumnSpec],
         uris: &[String],
         _pk: &[String],
+        over_held: Option<i64>,
     ) -> Result<u64> {
         let sql = crate::load::before_write(self.build_append_changelog_sql(table, specs, uris))?;
+        if let Some(mark) = over_held {
+            let log = self.fqtn(&format!("{table}__changes"));
+            self.run_sql(&format!(
+                "ALTER SESSION SET QUERY_TAG = '{tag}';\nUSE WAREHOUSE {wh};\n{};",
+                crate::load::cdc::rank_held_below_sql(&log, mark),
+                tag = self.query_tag(table),
+                wh = self.warehouse
+            ))?;
+        }
         let result = self.run_sql(&sql)?;
         let before = extract_named(&result, "BEFORE_")
             .context("CDC load ran but the pre-append count (BEFORE_) could not be read")?;
@@ -499,11 +509,15 @@ impl SnowflakeLoader {
     fn build_prior_changes_sql(&self, table: &str) -> String {
         let changes_fqtn = self.fqtn(&format!("{table}__changes"));
         let tag = sanitize_tag(table);
+        let filter = seeded!(
+            "rebaseline-over-a-first-baseline",
+            " WHERE __op IS NOT NULL",
+            ""
+        );
         format!(
             "ALTER SESSION SET QUERY_TAG = 'rivet_probe_{tag}';\n\
              USE WAREHOUSE {wh};\n\
-             SELECT COUNT(*) AS PROBE_ FROM (SELECT 1 FROM {changes_fqtn} \
-             WHERE __op IS NOT NULL LIMIT 1);",
+             SELECT COUNT(*) AS PROBE_ FROM (SELECT 1 FROM {changes_fqtn}{filter} LIMIT 1);",
             wh = self.warehouse,
         )
     }
@@ -1370,8 +1384,8 @@ mod tests {
              default — every sibling query here does: {sql}"
         );
         assert!(
-            sql.contains("orders__changes"),
-            "and it must probe the change log, not the base: {sql}"
+            sql.contains("(SELECT 1 FROM DB.SC.orders__changes LIMIT 1)"),
+            "and it must ask the change log for any row, a baseline's too: {sql}"
         );
     }
 
@@ -1857,21 +1871,30 @@ mod tests {
         assert_eq!(
             stand
                 .loader()
-                .append_changelog("t", &specs, &uris, &[])
+                .append_changelog("t", &specs, &uris, &[], None)
                 .unwrap(),
             4
         );
+        let both = answer(r#"{"BEFORE_":10,"AFTER_":14}"#);
+        let over = Stand::scripted(&[("SET __seq", 0, "[]", ""), ("BEFORE_", 0, &both, "")]);
+        let loader = over.loader();
+        let landed = loader.append_changelog("t", &specs, &uris, &[], Some(7));
+        assert_eq!(landed.unwrap(), 4);
+        let sent = over.sent();
+        let held = "UPDATE DB.SC.t__changes SET __seq = -9223372036854775800 WHERE __seq IS NULL;";
+        assert!(sent[0].contains(held), "{}", sent[0]);
+        assert!(sent[1].contains("BEFORE_"), "{}", sent[1]);
         let lost = Stand::scripted(&[("BEFORE_", 0, &answer(r#"{"BEFORE_":14,"AFTER_":10}"#), "")]);
         assert_eq!(
             lost.loader()
-                .append_changelog("t", &specs, &uris, &[])
+                .append_changelog("t", &specs, &uris, &[], None)
                 .unwrap(),
             0
         );
         let unread = Stand::scripted(&[("BEFORE_", 0, &answer(r#"{"AFTER_":10}"#), "")]);
         let err = unread
             .loader()
-            .append_changelog("t", &specs, &uris, &[])
+            .append_changelog("t", &specs, &uris, &[], None)
             .unwrap_err();
         assert!(
             format!("{err:#}").contains("pre-append count (BEFORE_)"),

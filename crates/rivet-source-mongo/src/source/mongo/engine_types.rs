@@ -1,6 +1,7 @@
 //! What MongoDB knows about its own column types, as the override table asks it.
 
 use crate::config::SourceType;
+use crate::types::kind::CommonKind;
 use crate::types::override_table::Kind;
 use crate::types::{EngineTypes, RivetType};
 
@@ -9,6 +10,10 @@ use super::MongoEngine;
 impl EngineTypes for MongoEngine {
     fn engine_name(&self) -> &dyn std::fmt::Debug {
         &SourceType::Mongo
+    }
+
+    fn common_kinds(&self) -> Vec<CommonKind> {
+        Vec::new()
     }
 
     fn reads(&self, _native: &str, src: Kind, tgt: Kind) -> bool {

@@ -248,6 +248,9 @@ fn numeric_raw_to_optional_decimal_text(raw: &[u8]) -> Option<String> {
         })
 }
 
+/// One past the highest oid PostgreSQL assigns by hand or at initdb.
+const BUILT_IN_OIDS: u32 = 16_384;
+
 /// The common kind a PostgreSQL wire type is read as, or `None` for a type this engine alone carries.
 fn pg_common_kind(t: &Type) -> Option<CommonKind> {
     Some(match *t {
@@ -269,6 +272,12 @@ fn pg_common_kind(t: &Type) -> Option<CommonKind> {
         Type::JSON | Type::JSONB => CommonKind::Json,
         _ => return None,
     })
+}
+
+/// The common kinds the built-in wire types are read as.
+pub(super) fn common_kinds() -> Vec<CommonKind> {
+    let built_in = (0..BUILT_IN_OIDS).filter_map(Type::from_oid);
+    CommonKind::each_once(built_in.filter_map(|t| pg_common_kind(&t)))
 }
 
 /// The type of a `numeric` column whose precision and scale the wire does not carry.
@@ -1969,6 +1978,7 @@ mod type_map_tests {
         });
         crate::types::kind::assert_engine_only_rows_are_declared(
             crate::config::SourceType::Postgres,
+            &super::common_kinds(),
             rows,
         );
     }

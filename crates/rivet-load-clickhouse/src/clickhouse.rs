@@ -224,7 +224,13 @@ impl ClickhouseLoader {
         let resp = client
             .post(self.url.expose())
             .basic_auth(&self.user, Some(pass.expose()))
-            .query(&[("wait_end_of_query", "1")])
+            .query(&[
+                ("wait_end_of_query", "1"),
+                (
+                    "insert_deduplicate",
+                    seeded!("clickhouse-drops-an-equal-part", "1", "0"),
+                ),
+            ])
             .query(params)
             .body(body)
             .send()
@@ -525,7 +531,7 @@ impl TargetLoader for ClickhouseLoader {
             &order_by(&self.cluster_by),
         ))?;
         crate::test_hook::maybe_panic_at("clickhouse_full_after_swap_created");
-        let read = PartRead::of(specs, &[]);
+        let read = PartRead::of(specs, &[], None);
         self.insert_uris(&swap, uris, &part_rows, Repeat::Undelivered, read.as_ref())?;
         let rows = self.number(&format!(
             "SELECT count() FROM {swap} SETTINGS select_sequential_consistency = 1"
@@ -551,6 +557,7 @@ impl TargetLoader for ClickhouseLoader {
         specs: &[TargetColumnSpec],
         uris: &[String],
         pk: &[String],
+        over_held: Option<i64>,
     ) -> Result<u64> {
         let part_rows = crate::load::before_write(checked_part_rows(
             || self.store(),
@@ -584,7 +591,7 @@ impl TargetLoader for ClickhouseLoader {
             self.query(&alter)
                 .with_context(|| format!("adding new columns to `{table}__changes`"))?;
         }
-        let read = changelog_read(specs, shape.not_null);
+        let read = changelog_read(specs, shape.not_null, over_held);
         self.insert_uris(
             &changes,
             uris,
@@ -629,8 +636,13 @@ impl TargetLoader for ClickhouseLoader {
         if let ObjectKind::Absent = self.object_kind(&changes)? {
             return Ok(false);
         }
+        let filter = seeded!(
+            "rebaseline-over-a-first-baseline",
+            " WHERE __op IS NOT NULL",
+            ""
+        );
         let out = self.query(&format!(
-            "SELECT if(count() > 0, 'true', 'false') FROM {} WHERE __op IS NOT NULL",
+            "SELECT if(count() > 0, 'true', 'false') FROM {}{filter}",
             self.quoted(&changes)
         ))?;
         out.parse()
@@ -860,9 +872,13 @@ fn changelog_specs(specs: &[TargetColumnSpec]) -> Vec<TargetColumnSpec> {
     full
 }
 
-/// How a change-log part is read: its meta columns come with the data columns, so a UUID read never drops them.
-fn changelog_read(specs: &[TargetColumnSpec], not_null: &[String]) -> Option<PartRead> {
-    PartRead::of(&changelog_specs(specs), not_null)
+/// How a change-log part is read: its meta columns come with the data columns, so a UUID read never drops them; `seq` is the `__seq` of every row, where the part holds none.
+fn changelog_read(
+    specs: &[TargetColumnSpec],
+    not_null: &[String],
+    seq: Option<i64>,
+) -> Option<PartRead> {
+    PartRead::of(&changelog_specs(specs), not_null, seq)
 }
 
 /// The engine, key and version column of a change log (ADR-0035 CH2, CH10).
@@ -1218,7 +1234,7 @@ fn uuid_from_bytes(expr: &str, depth: usize) -> String {
     )
 }
 
-/// How a part holding UUID columns is read: ClickHouse's Parquet reader hands a UUID over as `FixedString(16)`, which no direct insert into a `UUID` column accepts.
+/// How a part is read that is not inserted as it is: one whose rows get a `__seq`, or one holding UUID columns, as ClickHouse's Parquet reader hands a UUID over as `FixedString(16)`, which no direct insert into a `UUID` column accepts.
 struct PartRead {
     columns: String,
     select: String,
@@ -1226,45 +1242,46 @@ struct PartRead {
 }
 
 impl PartRead {
-    /// The read for `specs`, or `None` when none holds a UUID (the part is inserted as it is).
-    fn of(specs: &[TargetColumnSpec], not_null: &[String]) -> Option<Self> {
+    /// The read for `specs`, or `None` when none holds a UUID and no row gets a `seq` (the part is inserted as it is).
+    fn of(specs: &[TargetColumnSpec], not_null: &[String], seq: Option<i64>) -> Option<Self> {
         #[expect(clippy::wildcard_enum_match_arm)]
         let depth = |s: &TargetColumnSpec| match &s.target_type {
             TargetType::ClickHouse(t) => uuid_depth(t),
             _ => None,
         };
-        specs
+        let converts = specs
             .iter()
-            .any(|s| depth(s).is_some() && seeded!("clickhouse-uuid-lands-as-bytes", false, true))
-            .then(|| {
-                let quoted: Vec<String> = specs
-                    .iter()
-                    .map(|s| ClickHouse.quote_ident(&s.column_name))
-                    .collect();
-                let select = specs
-                    .iter()
-                    .zip(&quoted)
-                    .map(|(s, q)| match depth(s) {
-                        Some(d) => format!("{} AS {q}", uuid_from_bytes(q, d)),
-                        None => q.clone(),
-                    })
-                    .collect::<Vec<_>>();
-                let structure = specs
-                    .iter()
-                    .zip(&quoted)
-                    .map(|(s, q)| {
-                        format!(
-                            "{q} {}",
-                            file_column_type(s, not_null.contains(&s.column_name))
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                Self {
-                    columns: quoted.join(", "),
-                    select: select.join(", "),
-                    structure: structure.join(", "),
-                }
-            })
+            .any(|s| depth(s).is_some() && seeded!("clickhouse-uuid-lands-as-bytes", false, true));
+        (converts || seq.is_some()).then(|| {
+            let quoted: Vec<String> = specs
+                .iter()
+                .map(|s| ClickHouse.quote_ident(&s.column_name))
+                .collect();
+            let select = specs
+                .iter()
+                .zip(&quoted)
+                .map(|(s, q)| match (depth(s), seq) {
+                    (_, Some(seq)) if s.column_name == cdc::SEQ_COLUMN => seq.to_string(),
+                    (Some(d), _) => format!("{} AS {q}", uuid_from_bytes(q, d)),
+                    (None, _) => q.clone(),
+                })
+                .collect::<Vec<_>>();
+            let structure = specs
+                .iter()
+                .zip(&quoted)
+                .map(|(s, q)| {
+                    format!(
+                        "{q} {}",
+                        file_column_type(s, not_null.contains(&s.column_name))
+                    )
+                })
+                .collect::<Vec<_>>();
+            Self {
+                columns: quoted.join(", "),
+                select: select.join(", "),
+                structure: structure.join(", "),
+            }
+        })
     }
 
     /// `INSERT INTO target (columns) SELECT … FROM source`, the UUID columns converted.
@@ -1689,7 +1706,7 @@ mod tests {
             spec("us", list(RivetType::Uuid)),
             spec("name", RivetType::String),
         ];
-        let read = PartRead::of(&specs, &["id".to_string()]).expect("holds a uuid");
+        let read = PartRead::of(&specs, &["id".to_string()], None).expect("holds a uuid");
         assert_eq!(
             read.structure,
             "`id` Int64, `u` Nullable(FixedString(16)), \
@@ -1701,7 +1718,7 @@ mod tests {
              toUUID(UUIDNumToString(`u`)) AS `u`, \
              arrayMap(x1 -> toUUID(UUIDNumToString(x1)), `us`) AS `us`, `name` FROM input('s')"
         );
-        let log = changelog_read(&specs, &["id".to_string()]).expect("holds a uuid");
+        let log = changelog_read(&specs, &["id".to_string()], None).expect("holds a uuid");
         assert!(
             log.columns.starts_with("`__op`, `__pos`, `__seq`, `id`")
                 && log.select.starts_with("`__op`, `__pos`, `__seq`, `id`"),
@@ -1709,7 +1726,12 @@ mod tests {
             log.columns,
             log.select
         );
-        let key = PartRead::of(&specs, &["u".to_string()]).expect("holds a uuid");
+        let plain = [spec("id", RivetType::Int64)];
+        assert!(changelog_read(&plain, &[], None).is_none());
+        let ranked = changelog_read(&plain, &[], Some(7)).expect("each row gets a rank");
+        assert_eq!(ranked.columns, "`__op`, `__pos`, `__seq`, `id`");
+        assert_eq!(ranked.select, "`__op`, `__pos`, 7, `id`");
+        let key = PartRead::of(&specs, &["u".to_string()], None).expect("holds a uuid");
         assert!(
             key.structure.contains("`u` FixedString(16)"),
             "{}",
@@ -1718,7 +1740,8 @@ mod tests {
         assert!(
             PartRead::of(
                 &[spec("id", RivetType::Int64), spec("j", RivetType::Json)],
-                &[]
+                &[],
+                None
             )
             .is_none()
         );
@@ -2599,7 +2622,7 @@ mod tests {
             .unwrap();
         let specs = [spec("id", RivetType::Int64), spec("v", RivetType::String)];
         loader
-            .append_changelog("t", &specs, &[], &["id".to_string()])
+            .append_changelog("t", &specs, &[], &["id".to_string()], None)
             .unwrap();
         let rows = [
             (1, r#"{"lsn":"3D/484A4908"}"#, 0, "win"),
@@ -2666,6 +2689,7 @@ mod tests {
                 &[spec("id", RivetType::Int64)],
                 &[],
                 &["id".to_string()],
+                None,
             )
             .unwrap();
         let changes = loader.quoted("t__changes");
@@ -2765,9 +2789,9 @@ mod tests {
         let pk = ["id".to_string()];
         let uri = |name: &str| format!("gs://rivet-qa-ch-pull/{db}/{name}");
         let written = loader
-            .append_changelog("t", &specs, &[uri("ok.parquet")], &pk)
+            .append_changelog("t", &specs, &[uri("ok.parquet")], &pk, None)
             .unwrap();
-        let refused = loader.append_changelog("t", &specs, &[uri("null_key.parquet")], &pk);
+        let refused = loader.append_changelog("t", &specs, &[uri("null_key.parquet")], &pk, None);
         loader
             .create_current_view(
                 "t",

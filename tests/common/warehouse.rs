@@ -175,6 +175,52 @@ impl Warehouse {
         }
     }
 
+    /// `rig` staging under a prefix it has not used yet, the rest of its config as it was.
+    pub fn restage(&self, rig: &mut Rig) {
+        let (bucket, prefix) = match self.kind {
+            WarehouseKind::DuckDb => panic!("the local destination has no load"),
+            WarehouseKind::ClickHouse => {
+                return rig
+                    .rebuilt(|r| r.dest_gcs(CH_BUCKET, &unique_name("cyc"), FAKE_GCS_ENDPOINT));
+            }
+            WarehouseKind::BigQuery => {
+                let bq = self.bq.as_ref().expect("BigQuery");
+                (
+                    bq.bucket.clone(),
+                    format!("{}/{}", bq.prefix, unique_name("again")),
+                )
+            }
+            WarehouseKind::Snowflake => {
+                let sf = self.sf.as_ref().expect("Snowflake");
+                (
+                    sf.bucket.clone(),
+                    format!("{}/{}", sf.prefix, unique_name("again")),
+                )
+            }
+        };
+        rig.rebuilt(|r| r.dest_gcs_live(&bucket, &prefix));
+    }
+
+    /// TRUNCATE the change log of `table`, through the second client.
+    pub fn empty_log(&self, table: &str) {
+        let changes = format!("{table}__changes");
+        match self.kind {
+            WarehouseKind::DuckDb => panic!("the local destination has no change log"),
+            WarehouseKind::ClickHouse => {
+                clickhouse_run_sql_json(&format!("TRUNCATE TABLE {}.{changes}", self.database()));
+            }
+            WarehouseKind::BigQuery => {
+                let bq = self.bq.as_ref().expect("BigQuery");
+                let (project, dataset) = (&bq.project, &bq.dataset);
+                bq.exec(&format!("TRUNCATE TABLE `{project}.{dataset}.{changes}`"));
+            }
+            WarehouseKind::Snowflake => {
+                let sf = self.sf.as_ref().expect("Snowflake");
+                sf.exec(&format!("TRUNCATE TABLE {}", sf.fq(&changes)));
+            }
+        }
+    }
+
     /// The ClickHouse `load:` line over `url`, keyed on `pk`.
     pub fn clickhouse_load_line(&self, url: &str, pk: &str) -> String {
         format!(
@@ -261,6 +307,12 @@ impl Warehouse {
             self.kind
         );
         said
+    }
+
+    /// Have ClickHouse merge the parts of the change log of `table`, which it otherwise does at a time of its own.
+    pub fn merge_change_log(&self, table: &str) {
+        let db = &self.ch.as_ref().expect("ClickHouse").0;
+        clickhouse_run_sql_json(&format!("OPTIMIZE TABLE {db}.{table}__changes FINAL"));
     }
 
     /// What the warehouse holds under `table` and its change log, by metadata alone (kinds, row counts, modification stamps; the local parts by name and size): equal before and after a cycle means the cycle wrote nothing there.

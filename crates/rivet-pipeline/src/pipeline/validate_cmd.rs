@@ -162,9 +162,11 @@ pub fn run_validate_command(
     settle_recorded_deliveries(config_path, &mut all_results)?;
 
     match format {
-        ValidateOutputFormat::Pretty => {
-            render_pretty(&mut std::io::stdout().lock(), &all_results, &hard_failures)
-        }
+        ValidateOutputFormat::Pretty => render_pretty(
+            &mut rivet_core::facade::console::stdout(),
+            &all_results,
+            &hard_failures,
+        ),
         ValidateOutputFormat::Json(out_path) => {
             render_json(&all_results, &hard_failures, out_path)?
         }

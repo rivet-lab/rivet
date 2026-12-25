@@ -439,7 +439,7 @@ source:
 | Partial row image | A change written with `binlog_row_image` = `MINIMAL` or `NOBLOB` (a session override counts) is refused with `RIVET_SOURCE_CDC_PREREQUISITE` before it is projected: its values cannot be placed under the table's column names. Setting `binlog_row_image = FULL` fixes only the changes written after it: the refused change stays in the binlog and a re-run is refused again. Set FULL for every writer, then re-baseline the stream (the refusal prints the steps; the same ones as for a lost log position) |
 | Update of hidden columns only | Not delivered; the checkpoint advances over it exactly as it does without the policy (so does an update of a table the export does not capture) |
 | A column of a captured table is renamed (`RENAME COLUMN`, `CHANGE`) while the stream has a backlog | MySQL does not move column privileges with a rename, so the old name's changes cannot be placed under the new name. Refused with `RIVET_SOURCE_CDC_UNDECODABLE` (exit 5), naming the table; the statement names the table, so the name rule above stops it too. The checkpoint stays before it and the remedy is the re-baseline the message ends with. Without the policy a rename is delivered as before |
-| A captured table is renamed (`RENAME TABLE t TO t_old, t_new TO t`, `ALTER TABLE t RENAME [TO] t2`) while the stream has a backlog | MySQL does not move privileges with a rename: they stay with the name, so the table now under a name is not the one its readable columns were granted on. Refused with `RIVET_SOURCE_CDC_UNDECODABLE` (exit 5) when either the old or the new name is a captured table, naming the table; the checkpoint stays before the statement, and the remedy is the re-baseline the message ends with, after a `GRANT SELECT` on the columns of the table that holds the name now. A rename between tables the run does not capture, whose statement does not contain a captured name, is read as before. Without the policy a rename is delivered as before |
+| A captured table is renamed (`RENAME TABLE t TO t_old, t_new TO t`, `ALTER TABLE t RENAME [TO] t2`) while the stream has a backlog | MySQL does not move privileges with a rename: they stay with the name, so the table now under a name is not the one its readable columns were granted on. Refused with `RIVET_SOURCE_CDC_UNDECODABLE` (exit 5) when either the old or the new name is a captured table, naming the table; the checkpoint stays before the statement, and the remedy is the re-baseline the message ends with, after a `GRANT SELECT` on the columns of the table that holds the name now. A rename between tables the run does not capture, whose statement does not contain a captured name, is read as before. Without the policy such a rename is refused with `RIVET_SOURCE_CDC_TRUNCATED`, see [Another table under a captured name](#another-table-under-a-captured-name) |
 | Key column not readable | The key the export uses (`load.pk` if declared, else the primary key) is judged by the server once, before the anchor: a key the account may `SELECT` is accepted even when the listing hides it (a generated invisible primary key). Otherwise refused with `RIVET_SOURCE_COLUMNS_UNREADABLE` before anything is read or written |
 | `cursor_column`, `chunk_column`, `chunk_by_key`, `time_column` or `partition_by` naming a hidden column | Refused with `RIVET_SOURCE_COLUMNS_UNREADABLE`, naming the column and the setting, before the read |
 | Sealed plan applied after a `REVOKE` | Refused with `RIVET_SOURCE_COLUMNS_UNREADABLE` naming the column; run `rivet plan` again |
@@ -615,6 +615,14 @@ Notes:
   silently freeze **and the transaction log can't truncate** — disk pressure. A
   production reader should watch for a non-advancing `sys.fn_cdc_get_max_lsn()`,
   not read "no rows" as "no changes".
+- **`ALTER TABLE ... SWITCH` stops the stream.** The server moves the rows of a switched
+  partition (or of a whole table that is not partitioned) with no row in the change table, out of
+  the captured table or into it. rivet reads the statement from `cdc.ddl_history` and refuses with
+  `RIVET_SOURCE_CDC_TRUNCATED` (exit 5) on every run until you
+  [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery). To make the server refuse the
+  `SWITCH` instead, enable a partitioned table with `@allow_partition_switch = 0`; the server
+  ignores that setting on a table that is not partitioned. A login that may not read
+  `cdc.ddl_history` still reads the stream, and every run warns that this check is off.
 - **Edition gate:** CDC is on Enterprise / Standard / Developer — **not Express or
   Web**. On Express, use Change Tracking instead (different, lighter, but only
   tells you *which* rows changed, not the data).
@@ -1085,18 +1093,27 @@ transactions, or through `mode: full`/`initial: snapshot` (the batch path stream
 
 **DDL inside a capture window: safe where the engine names its columns, a
 LOUD ERROR where it does not.** PostgreSQL (wire text) and SQL Server (change
-tables) always name every image column, so rivet maps values by NAME: a
-`DROP COLUMN` or `RENAME` landing between runs captures correctly, and an
-equal-arity `DROP a` + `ADD c` leaves `c` NULL for the older images rather than
-filling it with a neighbour's value (unless the dropped column sat at `c`'s
-position, which looks exactly like a rename and is read as one). A column ADDED while a run is open
+tables) always name every image column, so rivet maps values by NAME and never
+by position: after a `DROP COLUMN` between runs the older changes are delivered
+without the dropped value. When the table has a new column where the change
+carries one that is gone, the log cannot tell a `RENAME` from a `DROP` and an
+`ADD`, so PostgreSQL and MySQL refuse the change as
+`RIVET_SOURCE_CDC_UNDECODABLE` (exit 5) instead of guessing whose value it is.
+To deliver every change, add the old column back with the type it had, run the
+export until it has caught up, then drop it again: each value lands under the
+name it was written by. To rename a captured column without a stop, let the
+export catch up right before the `RENAME`, with no writes between the two.
+A column ADDED while a run is open
 (a continuous run, `until_current: false`) shows up in the first change that carries it: the run
 closes the table's part under the old schema, reads the table's columns again, judges the change by
 `on_schema_drift` (`fail` stops the run there, before the change is acknowledged), and continues in
 a new part with the new column, so none of its values is dropped. One run's parts then carry two
 schemas; `rivet load` takes both into one change log (a part without the column reads it as
-NULL). A bounded run (`until_current: true`, the default) resolves its schema after its read
-bound, so it never meets such a change. SQL Server is the exception: a capture instance carries
+NULL). A column RETYPED while a run is open is met the same way: the part under the old type is
+closed, and the changes written after the retype continue in a new part under the new type, so
+text written into a column that was an integer lands as written. A bounded run
+(`until_current: true`, the default) resolves its schema after its read bound, so it never meets
+either change. SQL Server is the exception: a capture instance carries
 the columns it was created with, so a column added after it never reaches the change table; a run
 that sees its table outgrow the instance stops with `RIVET_SOURCE_CDC_PREREQUISITE`, the refusal a
 run opening on that instance meets, instead of ending clean — re-enable the table with the full
@@ -1106,8 +1123,13 @@ which rivet requires (see [MySQL — the binlog grants](#mysql--the-binlog-grant
 same. rivet never maps a binlog image by position: a server at `MINIMAL` is
 refused at open, and an event written under `MINIMAL` is refused when it is
 read. DDL *between* runs is always fine, because each run resolves the schema
-fresh. Same-arity TYPE changes remain undetectable without schema history
-(roadmap): run type migrations and their backfills through a [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery).
+fresh. A value written before a TYPE change is decoded by the type it was
+written under and lands in the type the column has now; MySQL's `ENUM` and `SET`
+labels are the ones the column had at the write. A MySQL text column retyped to a
+binary one, or back, delivers what the server's own conversion makes of the value.
+A value the new type cannot hold is refused by code, never altered. The rewrite an
+`ALTER` makes of rows already stored is in no change log: run a migration that
+changes stored values, and its backfill, through a re-baseline.
 
 **The value checksum runs on CDC too.** The same always-on two-ended check the
 batch export performs — an independent fold of the decoded cells vs a fold of
@@ -1182,6 +1204,39 @@ Restore the archived log, or [re-baseline](cdc-failure-modes.md#the-shape-of-eve
 A checkpoint written against another database (a different `DBID`, a `RESETLOGS`
 since, or another pluggable database) is refused the same way: an SCN means nothing
 outside the database that issued it.
+
+### Another table under a captured name
+
+A stream reads the tables its config names. When `t` is renamed away or dropped and another table takes
+the name `t`, the log carries no row change for that: the destination would keep the rows of the old
+table and miss the rows the new one already held. rivet stops with `RIVET_SOURCE_CDC_TRUNCATED` (exit 5),
+and the message ends with the [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery).
+
+| Engine | How it is noticed | What reads on |
+|---|---|---|
+| MySQL | the `RENAME TABLE`, `ALTER TABLE ... RENAME` or `DROP TABLE` in the binlog | the cut-over of gh-ost (`_t_gho`) and pt-online-schema-change (`_t_new`, with up to ten leading underscores): one `RENAME TABLE` that takes `t` away and gives its name to the copy in the same database |
+| MongoDB | the `rename` or `drop` event in the change stream | nothing |
+| PostgreSQL | the table's `oid` differs from the one the last run recorded in the state DB | the table after `rivet state accept` |
+| Oracle | the table's `OBJECT_ID` differs from the one the last run recorded in the state DB | nothing: LogMiner names an old change by the table's name of today, so the changes of the two tables cannot be told apart |
+| SQL Server | the capture instance follows the old table (`RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH`, or `RIVET_SOURCE_CDC_PREREQUISITE` when it was dropped with the table, both exit 1) | nothing |
+
+`TRUNCATE`, `VACUUM FULL`, `CLUSTER`, a type change, `ALTER TABLE ... MOVE` and index changes keep the
+table's number, so none of them is taken for another table.
+
+On PostgreSQL a schema-change tool that swaps in a copy with the same rows is refused once.
+`rivet state accept -c <config> --export <name>` keeps the stream, and the next run delivers the changes made
+to the copy after the swap. Do not use it when the new table holds other rows: they would never be
+delivered. The re-baseline there starts by moving the slot past the old table's changes, and the message
+prints the statement.
+
+Not noticed on PostgreSQL and Oracle, where the numbers are compared between runs:
+
+- a swap made before the first run of a release that records the numbers: that run records the table it finds;
+- a swap that is undone before the next run;
+- a stream run by `rivet cdc`, which has no state DB.
+
+On MySQL the two-step cut-over of gh-ost (`--cut-over=two-step`) renames in two statements, so it stops
+the stream.
 
 ### Copying a CDC config (staging beside production)
 

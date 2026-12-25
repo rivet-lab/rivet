@@ -7,6 +7,7 @@ mod doctor;
 mod engine_types;
 mod init;
 mod interface;
+mod partition_switch;
 mod preflight;
 pub use interface::MssqlEngine;
 mod proxy;
@@ -299,8 +300,8 @@ impl MssqlSource {
         self.proxy_kind
     }
 
-    /// Decide whether this incremental read runs under `SNAPSHOT`; warn once when it cannot.
-    fn prepare_incremental_isolation(&mut self) -> Result<bool> {
+    /// Decide whether this incremental read runs under `SNAPSHOT`; warn once when it cannot and the request reads rows to deliver.
+    fn prepare_incremental_isolation(&mut self, delivers: bool) -> Result<bool> {
         let Self { rt, client, .. } = self;
         let (db, snapshot_state, rcsi) = rt.block_on(async {
             let row = client
@@ -345,7 +346,7 @@ impl MssqlSource {
             }
             IncrementalReadIsolation::StatementSnapshot => Ok(false),
             IncrementalReadIsolation::Locking => {
-                if !self.locking_read_warned {
+                if delivers && !self.locking_read_warned {
                     self.locking_read_warned = true;
                     log::warn!(target: "rivet::source::mssql", "{}", locking_incremental_read_warning(&db));
                 }
@@ -629,6 +630,10 @@ impl Catalog for MssqlSource {
         Ok(Vec::new())
     }
 
+    fn table_numbers(&mut self, _captured: &[String]) -> Result<Vec<Option<String>>> {
+        Ok(Vec::new())
+    }
+
     fn schemas_of(
         &mut self,
         relations: &[Vec<crate::sql::NamePart>],
@@ -763,8 +768,8 @@ impl Source for MssqlSource {
         if lock_timeout_ms > 0 {
             self.lock_timeout_applied = true;
         }
-        let snapshot_read =
-            request.incremental.is_some() && self.prepare_incremental_isolation()?;
+        let snapshot_read = request.incremental.is_some()
+            && self.prepare_incremental_isolation(request.edge.is_none())?;
 
         let Self { rt, client, .. } = self;
         rt.block_on(async {

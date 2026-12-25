@@ -61,6 +61,24 @@ scenarios:
     oracle: { test: run_validate_fails_the_run_over_a_failed_validation_oracle }
     mongo: { test: run_validate_fails_the_run_over_a_failed_validation_mongo }
 
+  - id: missing_success_marker_is_a_delivery
+    what: "an incremental (MongoDB: `resume`) run whose `_SUCCESS` cannot be written exits by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN and moves its cursor: the next run takes no row again and marks the prefix"
+    code: [RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN]
+    postgres: { test: a_missing_success_marker_is_a_delivery_postgres }
+    mysql: { test: a_missing_success_marker_is_a_delivery_mysql }
+    mssql: { test: a_missing_success_marker_is_a_delivery_mssql }
+    oracle: { test: a_missing_success_marker_is_a_delivery_oracle }
+    mongo: { test: a_missing_success_marker_is_a_delivery_mongo }
+
+  - id: cdc_missing_success_marker_is_a_delivery
+    what: "a CDC baseline, then a stream, whose `_SUCCESS` cannot be written exits by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN: the next run writes the marker and takes neither the table nor the change again"
+    code: [RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN]
+    postgres: { test: a_cdc_run_without_its_success_marker_is_a_delivery_postgres }
+    mysql: { test: a_cdc_run_without_its_success_marker_is_a_delivery_mysql }
+    mssql: { test: a_cdc_run_without_its_success_marker_is_a_delivery_mssql }
+    oracle: { test: a_cdc_run_without_its_success_marker_is_a_delivery_oracle }
+    mongo: { test: a_cdc_run_without_its_success_marker_is_a_delivery_mongo }
+
   - id: run_reconcile_failure_is_a_failed_run
     what: "`run --reconcile` whose count does not match exits 3 and is recorded failed with no `_SUCCESS`: `rivet load` keeps the last good run, and the next run and load deliver the source"
     postgres: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_postgres }
@@ -346,6 +364,28 @@ scenarios:
     oracle: { test: a_cdc_truncate_is_refused_by_code_oracle }
     mongo: { test: a_cdc_truncate_is_refused_by_code_mongo }
 
+  - id: cdc_table_replaced_code
+    what: "another table under a captured name (swapped in by a rename, or created after the old one was dropped) is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source; SQL Server's capture instance follows the renamed table, so the stream is refused as RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH (exit 1) and reads nothing"
+    postgres: { test: a_replaced_cdc_table_is_refused_by_code_postgres }
+    mysql: { test: a_replaced_cdc_table_is_refused_by_code_mysql }
+    mssql: { test: a_replaced_cdc_table_is_refused_by_code_mssql }
+    oracle: { test: a_replaced_cdc_table_is_refused_by_code_oracle }
+    mongo: { test: a_replaced_cdc_table_is_refused_by_code_mongo }
+
+  - id: cdc_copy_swapped_in_accepted
+    what: "a copy with the same rows swapped in under a captured name (a schema-change tool) is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5) until `rivet state accept` keeps the stream; then the changes made after the swap are delivered. PostgreSQL only: MySQL reads the cut-over of gh-ost and pt-osc on (row `cdc_mysql_the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running`), and on Oracle and MongoDB the log names the old changes by the name of today or ends the stream, so only the re-baseline is offered"
+    varies: none
+    cell: { test: a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept }
+
+  - id: cdc_replaced_column_code
+    what: "a column dropped and another added after a change was written never takes the change's value: PostgreSQL and MySQL refuse as RIVET_SOURCE_CDC_UNDECODABLE (exit 5) until the old column is put back, which delivers each value under the name it was written by; SQL Server refuses a capture instance without the new column, Oracle a change older than the DDL, and MongoDB carries the field in the `document` column under its own name"
+    code: [RIVET_SOURCE_CDC_UNDECODABLE]
+    postgres: { test: a_cdc_column_replaced_after_the_write_never_takes_its_value_postgres }
+    mysql: { test: a_cdc_column_replaced_after_the_write_never_takes_its_value_mysql }
+    mssql: { test: a_cdc_column_replaced_after_the_write_never_takes_its_value_mssql }
+    oracle: { test: a_cdc_column_replaced_after_the_write_never_takes_its_value_oracle }
+    mongo: { test: a_cdc_column_replaced_after_the_write_never_takes_its_value_mongo }
+
   - id: log_gone_before_the_first_changes_run
     what: "RESULTS 6, 17: retained changes removed past a checkpoint no changes run has advanced are refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5)"
     postgres: { test: retained_changes_removed_before_the_first_changes_run_are_refused_by_code_postgres }
@@ -547,6 +587,15 @@ scenarios:
     mysql: { test: reserved_column_is_refused_into_clickhouse_mysql }
     mssql: { test: reserved_column_is_refused_into_clickhouse_mssql }
     oracle: { test: reserved_column_is_refused_into_clickhouse_oracle }
+
+  - id: equal_parts_all_land_clickhouse
+    what: "a full export whose rows repeat (a `query:` without the key), loaded into ClickHouse in several equal parts: a server that drops an insert equal to an earlier one of the table, as ClickHouse Cloud and replicated tables do, still ends with every row of every part"
+    needs: [mode_full]
+    postgres: { test: a_load_serves_every_row_of_equal_parts_postgres }
+    mysql: { test: a_load_serves_every_row_of_equal_parts_mysql }
+    mssql: { test: a_load_serves_every_row_of_equal_parts_mssql }
+    oracle: { test: a_load_serves_every_row_of_equal_parts_oracle }
+    mongo: { test: a_load_serves_every_row_of_equal_parts_mongo }
 
   - id: reserved_source_column_bigquery
     what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into BigQuery is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows; on Oracle the column exists only as a quoted identifier"
