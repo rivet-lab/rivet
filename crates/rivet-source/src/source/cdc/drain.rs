@@ -1,0 +1,314 @@
+//! The drain of a change stream: the one reader both CDC outputs share.
+
+use std::path::Path;
+
+use super::{ChangeEvent, ChangeStream, Position, RowImage, TxnSeq, open_partial_image_refusal};
+use crate::error::Result;
+
+/// What a drain's read found.
+#[derive(Debug)]
+pub enum Read {
+    /// The next change, its place in its transaction stamped.
+    Change(Box<ChangeEvent>),
+    /// The stream paused after changes: an acknowledgement may let it hand out more.
+    PassOver,
+    /// The stream has nothing more.
+    End,
+}
+
+/// Where a drain without an error stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrainEnd {
+    /// The stream had nothing more to hand out, and every commit it handed out is acknowledged.
+    Drained,
+    /// Changes may be left: the event cap stopped the drain, or a commit is not acknowledged yet.
+    Short,
+}
+
+/// A change stream under drain: the only caller of its read, and the keeper of what was delivered and acknowledged.
+pub struct Drain<'s> {
+    stream: &'s mut dyn ChangeStream,
+    checkpoint: Option<&'s Path>,
+    seq: TxnSeq,
+    /// Whether the pass under way handed out a change.
+    yielded: bool,
+    last_commit: Option<Position>,
+    unacked: bool,
+    max_events: Option<usize>,
+    delivered: usize,
+    capped: bool,
+}
+
+impl<'s> Drain<'s> {
+    /// A drain of `stream` that keeps its position in `checkpoint` and stops at the first commit past `max_events`.
+    pub fn new(
+        stream: &'s mut dyn ChangeStream,
+        checkpoint: Option<&'s Path>,
+        max_events: Option<usize>,
+    ) -> Self {
+        Self {
+            stream,
+            checkpoint,
+            seq: TxnSeq::default(),
+            yielded: false,
+            last_commit: None,
+            unacked: false,
+            max_events,
+            delivered: 0,
+            capped: false,
+        }
+    }
+
+    /// The next change, or why there is none.
+    pub fn read(&mut self) -> Result<Read> {
+        match self.stream.next_change() {
+            Some(ev) => {
+                let mut ev = ev?;
+                self.yielded |= seeded!("cdc-drain-pass-count-pinned-at-zero", false, true);
+                self.seq.stamp(&mut ev);
+                Ok(Read::Change(Box::new(ev)))
+            }
+            None if std::mem::take(&mut self.yielded) => Ok(Read::PassOver),
+            None => Ok(Read::End),
+        }
+    }
+
+    /// The ordinal of one more change at `position`, for a change delivered as two.
+    pub fn next_seq(&mut self, position: &Position) -> u64 {
+        self.seq.next(position)
+    }
+
+    /// Note that everything up to the commit at `position` was taken.
+    pub fn commit(&mut self, position: Position) {
+        self.last_commit = Some(position);
+        self.unacked = true;
+    }
+
+    /// Count `changes` against the event cap.
+    pub fn count(&mut self, changes: usize) {
+        self.delivered += changes;
+    }
+
+    /// Whether the event cap stops the drain at the commit just noted.
+    pub fn stops_at_cap(&mut self) -> Result<bool> {
+        if self.max_events.is_none_or(|m| self.delivered < m) {
+            return Ok(false);
+        }
+        self.capped = true;
+        if seeded!("capped-run-skips-remainder", true, false) {
+            while let Some(Ok(rest)) = self.stream.next_change() {
+                if rest.committed {
+                    self.save(&rest.position)?;
+                    self.commit(rest.position);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether a commit was taken that the source was not told about.
+    pub fn owes_an_ack(&self) -> bool {
+        self.unacked
+    }
+
+    /// Write the commit at `position` to the checkpoint file, when the drain has one.
+    pub fn save(&self, position: &Position) -> Result<()> {
+        self.checkpoint
+            .map_or(Ok(()), |at| self.stream.checkpoint_of(position).save(at))
+    }
+
+    /// Write the last commit taken to the checkpoint file.
+    pub fn save_last(&self) -> Result<()> {
+        self.last_commit.as_ref().map_or(Ok(()), |p| self.save(p))
+    }
+
+    /// Tell the source that everything up to the last commit taken is delivered.
+    pub fn ack(&mut self) -> Result<()> {
+        if let Some(p) = &self.last_commit {
+            self.stream.ack(p)?;
+        }
+        self.unacked = false;
+        Ok(())
+    }
+
+    /// Close the drain, for every output: refuse an image that went partial while it ran, then checkpoint past everything a drained stream read.
+    pub fn close(self, tables: &[String]) -> Result<DrainEnd> {
+        if let (true, RowImage::Partial { why }) = (
+            seeded!("cdc-hot-added-column-dropped", false, true),
+            self.stream.row_image(tables),
+        ) {
+            return Err(open_partial_image_refusal(self.stream.engine(), &why));
+        }
+        if self.capped || self.unacked {
+            return Ok(DrainEnd::Short);
+        }
+        if let Some(frontier) = self.stream.drained_frontier() {
+            self.save(&frontier)?;
+        }
+        Ok(DrainEnd::Drained)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::SourceType;
+    use crate::source::cdc::{ChangeOp, ReadableColumns};
+    use std::collections::VecDeque;
+
+    /// A stream that hands out its script, `None` being a pause, and remembers what it was told.
+    struct Scripted {
+        script: VecDeque<Option<ChangeEvent>>,
+        acked: Vec<serde_json::Value>,
+        image: RowImage,
+    }
+
+    impl ChangeStream for Scripted {
+        fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
+            self.script.pop_front().flatten().map(Ok)
+        }
+        fn row_image(&mut self, _tables: &[String]) -> RowImage {
+            self.image.clone()
+        }
+        fn retention_warnings(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+        fn ack(&mut self, position: &Position) -> Result<()> {
+            self.acked.push(position.json().clone());
+            Ok(())
+        }
+        fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+            None
+        }
+        fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
+            None
+        }
+        fn drained_frontier(&self) -> Option<Position> {
+            Some(at(99))
+        }
+        fn checkpoint_of(&self, position: &Position) -> Position {
+            position.clone()
+        }
+        fn engine(&self) -> SourceType {
+            SourceType::Postgres
+        }
+    }
+
+    /// The position `n`.
+    fn at(n: i64) -> Position {
+        Position::new(serde_json::json!({ "lsn": n }))
+    }
+
+    /// A stream of changes given as `(position, committed)`, `None` being a pause.
+    fn stream(script: &[Option<(i64, bool)>]) -> Scripted {
+        let change = |(n, committed)| ChangeEvent {
+            op: ChangeOp::Insert,
+            schema: "s".into(),
+            table: "t".into(),
+            before: None,
+            after: None,
+            position: at(n),
+            committed,
+            image_names: None,
+            seq: 0,
+            poison: None,
+            row_id: None,
+            before_names: None,
+            before_poison: None,
+            image_labels: None,
+            image_types: None,
+        };
+        Scripted {
+            script: script.iter().map(|c| c.map(change)).collect(),
+            acked: Vec::new(),
+            image: RowImage::Whole,
+        }
+    }
+
+    /// The position a checkpoint file holds, `None` without a file.
+    fn saved(at: &Path) -> Option<i64> {
+        let text = std::fs::read_to_string(at).ok()?;
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["lsn"].as_i64()
+    }
+
+    /// A pause after changes is followed by another pass, a pause after nothing ends the drain, and changes are numbered within their transaction.
+    #[test]
+    fn a_pass_that_yielded_is_followed_by_another_and_an_empty_one_ends_the_drain() {
+        let mut s = stream(&[
+            Some((1, false)),
+            Some((1, true)),
+            None,
+            Some((2, true)),
+            None,
+            None,
+        ]);
+        let mut drain = Drain::new(&mut s, None, None);
+        let mut seen = Vec::new();
+        loop {
+            seen.push(match drain.read().unwrap() {
+                Read::Change(ev) => ev.seq.to_string(),
+                Read::PassOver => "pause".into(),
+                Read::End => break,
+            });
+        }
+        assert_eq!(seen, ["0", "1", "pause", "0", "pause"]);
+        assert_eq!(drain.next_seq(&at(2)), 1);
+    }
+
+    /// The source is told of the last commit taken, once, and the drain then owes nothing.
+    #[test]
+    fn the_last_commit_taken_is_saved_and_acknowledged() {
+        let dir = tempfile::tempdir().unwrap();
+        let ck = dir.path().join("ck");
+        let mut s = stream(&[]);
+        let mut drain = Drain::new(&mut s, Some(&ck), None);
+        assert!(!drain.owes_an_ack());
+        drain.save_last().unwrap();
+        drain.ack().unwrap();
+        assert_eq!(saved(&ck), None, "no commit was taken");
+        drain.commit(at(1));
+        drain.commit(at(2));
+        assert!(drain.owes_an_ack());
+        drain.save_last().unwrap();
+        assert_eq!(saved(&ck), Some(2));
+        drain.ack().unwrap();
+        assert!(!drain.owes_an_ack());
+        assert_eq!(s.acked, [at(2).json().clone()]);
+    }
+
+    /// The cap stops at the count it names and leaves the rest unread.
+    #[test]
+    fn the_cap_stops_once_that_many_changes_are_counted() {
+        let mut s = stream(&[Some((3, true))]);
+        let mut drain = Drain::new(&mut s, None, Some(3));
+        drain.count(2);
+        assert!(!drain.stops_at_cap().unwrap());
+        drain.count(1);
+        assert!(drain.stops_at_cap().unwrap());
+        assert_eq!(drain.close(&[]).unwrap(), DrainEnd::Short);
+        assert_eq!(s.script.len(), 1);
+        let mut uncapped = Drain::new(&mut s, None, None);
+        uncapped.count(usize::MAX);
+        assert!(!uncapped.stops_at_cap().unwrap());
+    }
+
+    /// Only a drain that owes nothing moves the checkpoint past everything read.
+    #[test]
+    fn a_closed_drain_checkpoints_the_frontier_only_when_it_is_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let ck = dir.path().join("ck");
+        let mut s = stream(&[]);
+        let mut owing = Drain::new(&mut s, Some(&ck), None);
+        owing.commit(at(1));
+        assert_eq!(owing.close(&[]).unwrap(), DrainEnd::Short);
+        assert_eq!(saved(&ck), None);
+        let whole = Drain::new(&mut s, Some(&ck), None);
+        assert_eq!(whole.close(&[]).unwrap(), DrainEnd::Drained);
+        assert_eq!(saved(&ck), Some(99));
+        s.image = RowImage::Partial {
+            why: "MINIMAL".into(),
+        };
+        let err = Drain::new(&mut s, None, None).close(&[]).unwrap_err();
+        assert!(err.to_string().contains("MINIMAL"), "{err}");
+    }
+}

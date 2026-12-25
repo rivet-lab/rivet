@@ -1,6 +1,6 @@
 //! CDC file sink — canonical change stream → typed Arrow `RecordBatch` → a temp part → the existing **commit seam** (`write_part_file` → `Destination`), then a `RunManifest` + `_SUCCESS` at clean end.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use arrow::array::{ArrayRef, Int64Array, StringArray};
@@ -24,8 +24,8 @@ use crate::source::cdc::identity::table_matches;
 use crate::source::cdc::tx_buffer::{TxTerms, check_tx_buffer_caps};
 use crate::source::cdc::value::{self, RivetValue};
 use crate::source::cdc::{
-    ChangeEvent, ChangeStream, DrainEnd, PORTION, Position, ResidentBytes, TxnSeq, end_drain,
-    max_tx_bytes, max_tx_rows, named_image_arity_mismatch, partition_guard,
+    ChangeEvent, ChangeStream, Drain, PORTION, Read, ResidentBytes, max_tx_bytes, max_tx_rows,
+    named_image_arity_mismatch, partition_guard,
 };
 use crate::types::{TypeMapping, build_arrow_field};
 
@@ -320,33 +320,52 @@ fn warn_of_nulled_dates(parts: &[ClosedPart]) {
     }
 }
 
-/// Per-table sink state: the lazily-built schema, the buffered (not yet encoded) changes, the parts on local disk, and the committed parts.
-struct TableSink<'a> {
-    out: TableOutput<'a>,
-    schema: Option<SchemaRef>,
-    buf: Vec<ChangeEvent>,
-    /// The resident bytes of `buf`.
-    buf_bytes: usize,
+/// A table's changes in memory, not yet encoded.
+#[derive(Default)]
+struct RowBuffer {
+    rows: Vec<ChangeEvent>,
+    /// The resident bytes of `rows`.
+    bytes: usize,
     /// The `(rows, bytes)` buffered since the last portion was taken.
     fresh: (usize, usize),
-    open: Option<OpenPart>,
-    closed: Vec<ClosedPart>,
+    /// The open transaction's moved-in keys, which order a statement's key moves.
+    moved: partition_guard::MovedIn,
+}
+
+/// What a table's parts are written under, and what its changes showed of the columns.
+#[derive(Default)]
+struct Shape {
+    schema: Option<SchemaRef>,
+    /// Names a change carried that the table's catalog no longer has (renamed or dropped).
+    gone: std::collections::HashSet<String>,
+    /// The types its columns were last seen written under.
+    written: WrittenTypes,
+}
+
+/// What a table has at the destination.
+#[derive(Default)]
+struct Delivered {
     parts: Vec<PartRecord>,
+    /// The number of the next part file.
     seq: usize,
     /// Finding #38: per-column value checksums, sum-accumulated across parts (the same combining rule `validate_recorded_checksums` applies on re-read.
     column_sums: std::collections::BTreeMap<String, u64>,
     /// Cells written as NULL for a zero or partial date, per column, summed across parts.
     nulled: std::collections::BTreeMap<String, u64>,
     /// How many of `parts` the last per-roll manifest already declared.
-    manifested_parts: usize,
+    manifested: usize,
     /// Whether this table's `running` marker is already at the destination.
     marked: bool,
-    /// The open transaction's moved-in keys, which order a statement's key moves.
-    moved: partition_guard::MovedIn,
-    /// Names a change carried that the table's catalog no longer has (renamed or dropped).
-    gone: std::collections::HashSet<String>,
-    /// The types its columns were last seen written under.
-    written: WrittenTypes,
+}
+
+/// Per-table sink state: the changes not yet encoded, the parts on local disk, and the parts at the destination.
+struct TableSink<'a> {
+    out: TableOutput<'a>,
+    shape: Shape,
+    buf: RowBuffer,
+    open: Option<OpenPart>,
+    closed: Vec<ClosedPart>,
+    delivered: Delivered,
 }
 
 /// The facts one sink run shares across every table and every roll: who it is, how it writes, where it records.
@@ -358,32 +377,26 @@ struct SinkRun<'a> {
     run_token: &'a str,
     run_id: &'a str,
     started_at: &'a str,
-    checkpoint: Option<&'a Path>,
     state: Option<&'a crate::state::StateStore>,
     /// The most `(rows, bytes)` a transaction may keep out of its open part.
     held_caps: (usize, usize),
 }
 
 impl<'a> TableSink<'a> {
+    /// Whether this table's `running` marker has still to be written.
+    fn owes_marker(&self) -> bool {
+        seeded!("cdc-run-start-marker", false, !self.delivered.marked)
+    }
+
     /// An empty sink for one table's output.
     fn new(out: TableOutput<'a>) -> Self {
         TableSink {
             out,
-            schema: None,
-            buf: Vec::new(),
-            buf_bytes: 0,
-            fresh: (0, 0),
+            shape: Shape::default(),
+            buf: RowBuffer::default(),
             open: None,
             closed: Vec::new(),
-            parts: Vec::new(),
-            seq: 0,
-            column_sums: std::collections::BTreeMap::new(),
-            nulled: std::collections::BTreeMap::new(),
-            manifested_parts: 0,
-            marked: false,
-            moved: Default::default(),
-            gone: Default::default(),
-            written: WrittenTypes::default(),
+            delivered: Delivered::default(),
         }
     }
 }
@@ -423,10 +436,10 @@ impl TableSink<'_> {
                      longer has (renamed or dropped while the run read them)",
                     gone.join(", ")
                 );
-                self.gone.extend(gone);
+                self.shape.gone.extend(gone);
             }
             if let (false, Some(fresh)) = (added.is_empty(), fresh) {
-                self.written.moved_by(ev, settled);
+                self.shape.written.moved_by(ev, settled);
                 let moved = format!(
                     "cdc: table `{table}` gained column(s) {} while the run was open: \
                      its earlier changes are in a part without them, the rest continue \
@@ -437,7 +450,7 @@ impl TableSink<'_> {
             }
         }
         if seeded!("cdc-retype-under-an-open-run-unseen", true, false)
-            || !self.written.moved_by(ev, settled)
+            || !self.shape.written.moved_by(ev, settled)
         {
             return Ok(None);
         }
@@ -458,8 +471,8 @@ impl TableSink<'_> {
     /// Reads the rest of the stream under `columns`.
     fn continue_under(&mut self, columns: Vec<TypeMapping>) {
         self.out.columns = columns;
-        self.schema = None;
-        self.gone.clear();
+        self.shape.schema = None;
+        self.shape.gone.clear();
     }
 
     /// Stops at a change whose column the table no longer has while a new one stands in its place.
@@ -467,7 +480,7 @@ impl TableSink<'_> {
         if seeded!("cdc-dropped-column-lands-in-the-added-one", true, false) {
             return Ok(());
         }
-        match replaced_column(&self.out.columns, &self.gone, ev) {
+        match replaced_column(&self.out.columns, &self.shape.gone, ev) {
             Some((old, new)) => Err(replaced_refusal(&self.out.table, old, new)),
             None => Ok(()),
         }
@@ -485,7 +498,11 @@ impl TableSink<'_> {
     /// Closes this table's `running` marker of a failed run.
     fn close_marker(&self, run: &SinkRun<'_>) -> Result<()> {
         let marker = self.running_marker(run);
-        if seeded!("cdc-run-close-marker", true, !self.parts.is_empty()) {
+        if seeded!(
+            "cdc-run-close-marker",
+            true,
+            !self.delivered.parts.is_empty()
+        ) {
             let failed = RunManifest {
                 status: ManifestStatus::Failed,
                 ..marker
@@ -510,27 +527,29 @@ impl TableSink<'_> {
     fn manifest(&self, run: &SinkRun<'_>) -> RunManifest {
         build_manifest(
             run.engine,
-            &self.column_sums,
-            &self.nulled,
+            &self.delivered.column_sums,
+            &self.delivered.nulled,
             &self.out,
             run.export_name,
             run.format,
             run.run_id,
             run.started_at,
-            &self.parts,
+            &self.delivered.parts,
         )
     }
 
     /// Whether this table has changes no roll has delivered.
     fn has_rows(&self) -> bool {
-        !self.buf.is_empty() || self.open.is_some() || !self.closed.is_empty()
+        !self.buf.rows.is_empty() || self.open.is_some() || !self.closed.is_empty()
     }
 
     /// Buffer one routed change of `bytes` resident bytes.
     fn buffer(&mut self, ev: ChangeEvent, moved_in: bool, bytes: usize) {
-        self.moved.push(&mut self.buf, ev, &self.out.key, moved_in);
-        self.buf_bytes = self.buf_bytes.saturating_add(bytes);
-        self.fresh = (self.fresh.0 + 1, self.fresh.1.saturating_add(bytes));
+        self.buf
+            .moved
+            .push(&mut self.buf.rows, ev, &self.out.key, moved_in);
+        self.buf.bytes += bytes;
+        self.buf.fresh = (self.buf.fresh.0 + 1, self.buf.fresh.1 + bytes);
     }
 
     /// Buffer the changes one event was routed to, adding their bytes to `total`, and count them.
@@ -550,13 +569,13 @@ impl TableSink<'_> {
 
     /// Encode the buffered changes into the open part once they are a portion, keeping those a later change of the transaction may still reorder.
     fn take_portion(&mut self, run: &SinkRun<'_>) -> Result<()> {
-        if self.fresh.0 < PORTION.0 && self.fresh.1 < PORTION.1 {
+        if self.buf.fresh.0 < PORTION.0 && self.buf.fresh.1 < PORTION.1 {
             return Ok(());
         }
-        self.fresh = (0, 0);
-        let settled = self.moved.settled(self.buf.len());
+        self.buf.fresh = (0, 0);
+        let settled = self.buf.moved.settled(self.buf.rows.len());
         self.append(settled, run.cells, run.format)?;
-        self.moved.written(settled);
+        self.buf.moved.written(settled);
         let terms = TxTerms {
             tag: run.engine.label(),
             subject: "a transaction that moves rows to other keys",
@@ -565,26 +584,31 @@ impl TableSink<'_> {
             repeats: "",
             head: PORTION,
         };
-        check_tx_buffer_caps(&terms, self.buf.len(), self.buf_bytes, run.held_caps)
+        check_tx_buffer_caps(&terms, self.buf.rows.len(), self.buf.bytes, run.held_caps)
     }
 
     /// Encode the first `rows` buffered changes into the open part, closing it where the next row would pass the partition budget.
     fn append(&mut self, rows: usize, cells: &value::CellRules, format: FormatType) -> Result<()> {
-        let taken: Vec<ChangeEvent> = if rows == self.buf.len() {
-            self.buf_bytes = 0;
-            std::mem::take(&mut self.buf)
+        let taken: Vec<ChangeEvent> = if rows == self.buf.rows.len() {
+            self.buf.bytes = 0;
+            std::mem::take(&mut self.buf.rows)
         } else {
-            self.buf.drain(..rows).collect()
+            self.buf.rows.drain(..rows).collect()
         };
         if taken.is_empty() {
             return Ok(());
         }
-        if self.buf_bytes > 0 {
+        if self.buf.bytes > 0 {
             let gone: usize = taken.iter().map(ChangeEvent::estimated_bytes).sum();
-            self.buf_bytes = self.buf_bytes.saturating_sub(gone);
+            self.buf.bytes = self.buf.bytes.saturating_sub(gone);
         }
         let out = &mut self.out;
-        let schema = ensure_schema(&mut self.schema, &mut out.columns, &taken, &out.row_hash)?;
+        let schema = ensure_schema(
+            &mut self.shape.schema,
+            &mut out.columns,
+            &taken,
+            &out.row_hash,
+        )?;
         let (batch, nulled) = flush(
             &taken,
             &schema,
@@ -642,9 +666,9 @@ impl TableSink<'_> {
         format: FormatType,
         run_token: &str,
     ) -> Result<()> {
-        self.append(self.buf.len(), cells, format)?;
-        self.fresh = (0, 0);
-        self.moved.reset();
+        self.append(self.buf.rows.len(), cells, format)?;
+        self.buf.fresh = (0, 0);
+        self.buf.moved.reset();
         if let Some(part) = self.open.take() {
             self.closed.push(
                 part.close(self.out.partition.as_ref())
@@ -654,7 +678,11 @@ impl TableSink<'_> {
         let closed = std::mem::take(&mut self.closed);
         warn_of_nulled_dates(&closed);
         for (k, ClosedPart { tmp, held }) in closed.into_iter().enumerate() {
-            let file_name = format!("cdc-{run_token}-{:06}.{}", self.seq + k, format.label());
+            let file_name = format!(
+                "cdc-{run_token}-{:06}.{}",
+                self.delivered.seq + k,
+                format.label()
+            );
             let sent = std::sync::atomic::AtomicU64::new(0);
             let part = write_part_file(self.out.dest, tmp.path(), held.rows, file_name, &sent)?;
             landed.push((part, held));
@@ -671,11 +699,11 @@ impl TableSink<'_> {
         ledger: Option<(&crate::state::StateStore, &str, &str)>,
     ) {
         for (name, sum) in held.sums {
-            let e = self.column_sums.entry(name).or_insert(0);
+            let e = self.delivered.column_sums.entry(name).or_insert(0);
             *e = e.wrapping_add(sum);
         }
         for (name, n) in held.nulled {
-            *self.nulled.entry(name).or_insert(0) += n;
+            *self.delivered.nulled.entry(name).or_insert(0) += n;
         }
         let ledger_name = ledger_part_name(&self.out.table, &part.file_name);
         #[expect(clippy::as_conversions)]
@@ -697,9 +725,20 @@ impl TableSink<'_> {
                 part.file_name
             );
         }
-        self.parts.push(part);
-        self.seq += 1;
+        self.delivered.parts.push(part);
+        self.delivered.seq += 1;
     }
+}
+
+/// The sink at `at`, an index found among the same `sinks`.
+fn sink_at<'s, 'a>(sinks: &'s mut [TableSink<'a>], at: usize) -> Result<&'s mut TableSink<'a>> {
+    let held = sinks.len();
+    sinks.get_mut(at).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            format!("cdc: a change was routed to table sink {at} of {held}"),
+        )
+    })
 }
 
 /// The **durable sequence** for one roll — the invariant that makes the run at-least-once.
@@ -707,23 +746,146 @@ pub(crate) fn roll_wrote_a_part(part_counts: &[usize]) -> bool {
     part_counts.iter().any(|&n| n > 0)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn roll_all(
-    sinks: &mut [TableSink<'_>],
-    stream: &mut dyn ChangeStream,
-    run: &SinkRun<'_>,
-    last_commit: &Option<Position>,
-    unacked_commit: &mut bool,
-) -> Result<()> {
-    let pending: Vec<usize> = (0..sinks.len()).filter(|&i| sinks[i].has_rows()).collect();
-    let unmarked: Vec<usize> = pending
+/// The tables of one file drain and the changes they hold between rolls.
+struct FileSink<'r, 'a> {
+    sinks: Vec<TableSink<'a>>,
+    run: SinkRun<'r>,
+    policy: RolloverPolicy,
+    reschema: Option<Reschema<'a>>,
+    /// Whether the outputs' columns were read after the last change this run reads was written.
+    columns_settled: bool,
+    /// Cumulative decoded bytes read from the source this run.
+    read_bytes: Arc<std::sync::atomic::AtomicU64>,
+    /// The changes held since the last roll.
+    held: usize,
+    /// The resident bytes of the changes held since the last roll.
+    held_bytes: ResidentBytes,
+}
+
+impl FileSink<'_, '_> {
+    /// Drain the stream into parts, rolling and acknowledging at commit boundaries until it is dry or capped.
+    fn drain(&mut self, mut drain: Drain<'_>) -> Result<()> {
+        loop {
+            let over = match drain.read()? {
+                Read::Change(ev) => {
+                    if !self.take(*ev, &mut drain)? {
+                        continue;
+                    }
+                    true
+                }
+                Read::PassOver => false,
+                Read::End => true,
+            };
+            if pass_must_roll(drain.owes_an_ack(), self.held) {
+                self.roll(&mut drain)?;
+            }
+            if over {
+                break;
+            }
+        }
+        let tables: Vec<String> = self.sinks.iter().map(|s| s.out.table.clone()).collect();
+        drain.close(&tables).map(drop)
+    }
+
+    /// Take one change, rolling when a part is due; whether the event cap ends the drain with it.
+    fn take(&mut self, ev: ChangeEvent, drain: &mut Drain<'_>) -> Result<bool> {
+        let committed = ev.committed;
+        let commit_at = committed.then(|| ev.position.clone());
+        seeded!(
+            "cdc-roll-checkpoints-its-trigger",
+            {
+                if committed {
+                    drain.commit(ev.position.clone());
+                }
+            },
+            ()
+        );
+        let engine = self.run.engine;
+        let captured = self
+            .sinks
+            .iter()
+            .position(|s| table_matches(engine, &s.out.table, &ev.schema, &ev.table));
+        if let Some(at) = captured {
+            self.buffer(at, ev, drain)?;
+        }
+        if let Some(at) = commit_at {
+            drain.commit(at);
+        }
+        if captured.is_some() && self.roll_is_due(committed) {
+            self.roll(drain)?;
+        }
+        Ok(committed && drain.stops_at_cap()?)
+    }
+
+    /// Whether the changes held make a part, asked after a change that ended its transaction or not.
+    fn roll_is_due(&self, committed: bool) -> bool {
+        self.policy
+            .should_roll(self.held, self.held_bytes.bytes(), committed)
+    }
+
+    /// Buffer one change of the table at `at`, under the columns it was written by.
+    fn buffer(&mut self, at: usize, ev: ChangeEvent, drain: &mut Drain<'_>) -> Result<()> {
+        ev.raise_poison()?;
+        let committed = ev.committed;
+        let sink = sink_at(&mut self.sinks, at)?;
+        let lacking = seeded!(
+            "cdc-hot-added-column-dropped",
+            Vec::<String>::new(),
+            columns_the_schema_lacks(&sink.out.columns, &sink.shape.gone, &ev)
+        );
+        let moved = sink.columns_moved(&ev, &lacking, &mut self.reschema, self.columns_settled)?;
+        if let Some((fresh, moved)) = moved {
+            self.roll(drain)?;
+            log::warn!("{moved}");
+            sink_at(&mut self.sinks, at)?.continue_under(fresh);
+        }
+        let sink = sink_at(&mut self.sinks, at)?;
+        sink.refuse_a_replaced_column(&ev)?;
+        #[expect(clippy::as_conversions)]
+        self.read_bytes.fetch_add(
+            ev.payload_bytes() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let split = partition_guard::split_move(
+            &ev,
+            &sink.out.key,
+            sink.out.partition_guard.as_ref(),
+            &sink.out.columns,
+            self.run.engine,
+            self.run.cells,
+        )?;
+        let routed = match split {
+            Some((delete, mut insert)) => {
+                insert.seq = drain.next_seq(&insert.position);
+                vec![(delete, false), (insert, true)]
+            }
+            None => vec![(ev, false)],
+        };
+        let added = sink.buffer_routed(routed, &mut self.held_bytes);
+        self.held += added;
+        drain.count(added);
+        if !self.roll_is_due(committed) {
+            sink_at(&mut self.sinks, at)?.take_portion(&self.run)?;
+        }
+        Ok(())
+    }
+
+    /// Deliver every change held and acknowledge the last commit taken.
+    fn roll(&mut self, drain: &mut Drain<'_>) -> Result<()> {
+        roll_all(&mut self.sinks, &self.run, drain)?;
+        self.held = 0;
+        self.held_bytes.reset();
+        Ok(())
+    }
+}
+
+/// Deliver every part held, then checkpoint and acknowledge the last commit taken, in that order.
+fn roll_all(sinks: &mut [TableSink<'_>], run: &SinkRun<'_>, drain: &mut Drain<'_>) -> Result<()> {
+    let mut pending: Vec<&mut TableSink<'_>> = sinks.iter_mut().filter(|s| s.has_rows()).collect();
+    let markers: Vec<(&dyn crate::destination::Destination, RunManifest)> = pending
         .iter()
-        .copied()
-        .filter(|&i| seeded!("cdc-run-start-marker", false, !sinks[i].marked))
-        .collect();
-    let markers: Vec<(&dyn crate::destination::Destination, RunManifest)> = unmarked
-        .iter()
-        .map(|&i| (sinks[i].out.dest, sinks[i].running_marker(run)))
+        .filter(|s| s.owes_marker())
+        .map(|s| (s.out.dest, s.running_marker(run)))
         .collect();
     crate::workers::run_each(&markers, |(dest, marker)| {
         write_manifest_as(*dest, marker, Commit::RunCopyOnly).map(|_| ())
@@ -731,14 +893,13 @@ fn roll_all(
     .into_iter()
     .collect::<Result<()>>()?;
     drop(markers);
-    for i in unmarked {
-        sinks[i].marked = true;
+    for sink in pending.iter_mut().filter(|s| s.owes_marker()) {
+        sink.delivered.marked = true;
     }
     let uploaded = {
-        let view: Vec<std::sync::Mutex<&mut TableSink<'_>>> = sinks
+        let view: Vec<std::sync::Mutex<&mut TableSink<'_>>> = pending
             .iter_mut()
-            .filter(|s| s.has_rows())
-            .map(std::sync::Mutex::new)
+            .map(|s| std::sync::Mutex::new(&mut **s))
             .collect();
         let (cells, format, run_token) = (run.cells, run.format, run.run_token);
         crate::workers::run_each(&view, |s| {
@@ -748,11 +909,11 @@ fn roll_all(
     };
     let mut first_err = None;
     let mut part_counts = Vec::new();
-    for (i, flushed) in pending.into_iter().zip(uploaded) {
+    for (sink, flushed) in pending.into_iter().zip(uploaded) {
         let (parts, outcome) = flushed.unwrap_or_else(|panicked| (Vec::new(), Err(panicked)));
         part_counts.push(parts.len());
         for (part, held) in parts {
-            sinks[i].record_part(
+            sink.record_part(
                 part,
                 held,
                 run.format,
@@ -771,33 +932,37 @@ fn roll_all(
     if wrote_parts {
         crate::test_hook::maybe_pause_at("cdc_after_parts_before_ack");
     }
-    if *unacked_commit && let Some(p) = last_commit {
-        let dirty: Vec<usize> = (0..sinks.len())
-            .filter(|&i| sinks[i].parts.len() != sinks[i].manifested_parts)
-            .collect();
-        let pending: Vec<(&dyn crate::destination::Destination, RunManifest)> = dirty
-            .iter()
-            .map(|&i| (sinks[i].out.dest, sinks[i].manifest(run)))
-            .collect();
-        crate::workers::run_each(&pending, |(dest, manifest)| {
-            write_manifest_as(*dest, manifest, Commit::RunCopyOnly).map(|_| ())
-        })
-        .into_iter()
-        .collect::<Result<()>>()?;
-        drop(pending);
-        for i in dirty {
-            sinks[i].manifested_parts = sinks[i].parts.len();
-        }
-        if let Some(ck) = run.checkpoint {
-            stream.checkpoint_of(p).save(ck)?;
-        }
+    if drain.owes_an_ack() {
+        declare_parts(sinks, run)?;
+        drain.save_last()?;
         crate::test_hook::maybe_panic_at("cdc_after_checkpoint_before_ack");
-        stream.ack(p)?;
+        drain.ack()?;
         crate::test_hook::maybe_panic_at("cdc_after_ack");
         if wrote_parts {
             crate::test_hook::maybe_panic_at("cdc_after_ack_of_parts");
         }
-        *unacked_commit = false;
+    }
+    Ok(())
+}
+
+/// Write the manifest of every table that delivered parts since its last one.
+fn declare_parts(sinks: &mut [TableSink<'_>], run: &SinkRun<'_>) -> Result<()> {
+    let mut dirty: Vec<&mut TableSink<'_>> = sinks
+        .iter_mut()
+        .filter(|s| s.delivered.parts.len() != s.delivered.manifested)
+        .collect();
+    let pending: Vec<(&dyn crate::destination::Destination, RunManifest)> = dirty
+        .iter()
+        .map(|s| (s.out.dest, s.manifest(run)))
+        .collect();
+    crate::workers::run_each(&pending, |(dest, manifest)| {
+        write_manifest_as(*dest, manifest, Commit::RunCopyOnly).map(|_| ())
+    })
+    .into_iter()
+    .collect::<Result<()>>()?;
+    drop(pending);
+    for sink in &mut dirty {
+        sink.delivered.manifested = sink.delivered.parts.len();
     }
     Ok(())
 }
@@ -808,149 +973,38 @@ pub(crate) fn run_to_files(
     cfg: SinkConfig<'_>,
 ) -> (Vec<RunManifest>, Result<()>) {
     let run_token = file_token(&cfg.run_id);
-    let read_bytes = std::sync::Arc::clone(&cfg.read_bytes);
-    let mut reschema = cfg.reschema;
-    let mut sinks: Vec<TableSink<'_>> = cfg.outputs.into_iter().map(TableSink::new).collect();
-
-    let policy = RolloverPolicy {
-        rollover_rows: cfg.rollover,
-        rollover_bytes: cfg.rollover_memory_bytes,
+    let mut files = FileSink {
+        sinks: cfg.outputs.into_iter().map(TableSink::new).collect(),
+        run: SinkRun {
+            engine: cfg.engine,
+            cells: cfg.cells,
+            format: cfg.format,
+            export_name: &cfg.export_name,
+            run_token: &run_token,
+            run_id: &cfg.run_id,
+            started_at: &cfg.started_at,
+            state: cfg.state,
+            held_caps: (max_tx_rows(), max_tx_bytes()),
+        },
+        policy: RolloverPolicy {
+            rollover_rows: cfg.rollover,
+            rollover_bytes: cfg.rollover_memory_bytes,
+        },
+        reschema: cfg.reschema,
+        columns_settled: cfg.columns_settled,
+        read_bytes: cfg.read_bytes,
+        held: 0,
+        held_bytes: ResidentBytes::default(),
     };
-    let checkpoint = cfg.checkpoint.as_deref();
-    let run = SinkRun {
-        engine: cfg.engine,
-        cells: cfg.cells,
-        format: cfg.format,
-        export_name: &cfg.export_name,
-        run_token: &run_token,
-        run_id: &cfg.run_id,
-        started_at: &cfg.started_at,
-        checkpoint,
-        state: cfg.state,
-        held_caps: (max_tx_rows(), max_tx_bytes()),
-    };
-    let (mut total_rows, mut emitted) = (0usize, 0usize);
-    let mut total_bytes = ResidentBytes::default();
-    let mut last_commit: Option<Position> = None;
-    let mut unacked_commit = false;
-    let mut txn_seq = TxnSeq::default();
-
-    let mut hit_max = false;
-    let drain: Result<()> = (|| {
-        loop {
-            let mut yielded_this_pass = 0usize;
-            while let Some(ev) = stream.next_change() {
-                let mut ev = ev?;
-                yielded_this_pass += seeded!("cdc-drain-pass-count-pinned-at-zero", 0, 1);
-                txn_seq.stamp(&mut ev);
-                let committed = ev.committed;
-                let commit_at = committed.then(|| ev.position.clone());
-                seeded!(
-                    "cdc-roll-checkpoints-its-trigger",
-                    {
-                        if committed {
-                            last_commit = Some(ev.position.clone());
-                            unacked_commit = true;
-                        }
-                    },
-                    ()
-                );
-                let mut buffered = false;
-                if let Some(at) = sinks
-                    .iter()
-                    .position(|s| table_matches(cfg.engine, &s.out.table, &ev.schema, &ev.table))
-                {
-                    ev.raise_poison()?;
-                    let lacking = seeded!(
-                        "cdc-hot-added-column-dropped",
-                        Vec::<String>::new(),
-                        columns_the_schema_lacks(&sinks[at].out.columns, &sinks[at].gone, &ev)
-                    );
-                    if let Some((fresh, moved)) = sinks[at].columns_moved(
-                        &ev,
-                        &lacking,
-                        &mut reschema,
-                        cfg.columns_settled,
-                    )? {
-                        roll_all(&mut sinks, stream, &run, &last_commit, &mut unacked_commit)?;
-                        total_rows = 0;
-                        total_bytes.reset();
-                        log::warn!("{moved}");
-                        sinks[at].continue_under(fresh);
-                    }
-                    sinks[at].refuse_a_replaced_column(&ev)?;
-                    let sink = &mut sinks[at];
-                    #[expect(clippy::as_conversions)]
-                    read_bytes.fetch_add(
-                        ev.payload_bytes() as u64,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
-                    let split = partition_guard::split_move(
-                        &ev,
-                        &sink.out.key,
-                        sink.out.partition_guard.as_ref(),
-                        &sink.out.columns,
-                        cfg.engine,
-                        run.cells,
-                    )?;
-                    let routed = match split {
-                        Some((delete, mut insert)) => {
-                            insert.seq = txn_seq.next(&insert.position);
-                            vec![(delete, false), (insert, true)]
-                        }
-                        None => vec![(ev, false)],
-                    };
-                    let added = sink.buffer_routed(routed, &mut total_bytes);
-                    total_rows += added;
-                    emitted += added;
-                    if !policy.should_roll(total_rows, total_bytes.bytes(), committed) {
-                        sink.take_portion(&run)?;
-                    }
-                    buffered = true;
-                }
-                if let Some(at) = commit_at {
-                    last_commit = Some(at);
-                    unacked_commit = true;
-                }
-                if buffered && policy.should_roll(total_rows, total_bytes.bytes(), committed) {
-                    roll_all(&mut sinks, stream, &run, &last_commit, &mut unacked_commit)?;
-                    total_rows = 0;
-                    total_bytes.reset();
-                }
-                if committed && cfg.max_events.is_some_and(|m| emitted >= m) {
-                    hit_max = true;
-                    if seeded!("capped-run-skips-remainder", true, false) {
-                        while let Some(Ok(rest)) = stream.next_change() {
-                            if rest.committed {
-                                last_commit = Some(rest.position.clone());
-                                unacked_commit = true;
-                            }
-                        }
-                    }
-                    break;
-                }
-            }
-            if pass_must_roll(unacked_commit, total_rows) {
-                roll_all(&mut sinks, stream, &run, &last_commit, &mut unacked_commit)?;
-                total_rows = 0;
-                total_bytes.reset();
-            }
-            if drain_is_complete(hit_max, yielded_this_pass) {
-                break;
-            }
-        }
-        let tables: Vec<String> = sinks.iter().map(|s| s.out.table.clone()).collect();
-        let end = if hit_max || unacked_commit {
-            DrainEnd::Short
-        } else {
-            DrainEnd::Drained
-        };
-        end_drain(stream, &tables, run.checkpoint, end)
-    })();
+    let drained = files.drain(Drain::new(
+        stream,
+        cfg.checkpoint.as_deref(),
+        cfg.max_events,
+    ));
 
     crate::test_hook::maybe_panic_at("cdc_before_manifest");
 
-    close_run(&sinks, &run, drain)
+    close_run(&files.sinks, &files.run, drained)
 }
 
 /// Write every table's manifest after a clean drain, or close the markers of a failed one.
@@ -973,7 +1027,10 @@ fn close_run(
         .filter_map(Result::err)
         .min_by_key(is_unmarked_stop)
     } else {
-        for s in sinks.iter().filter(|s| s.marked && s.manifested_parts == 0) {
+        for s in sinks
+            .iter()
+            .filter(|s| s.delivered.marked && s.delivered.manifested == 0)
+        {
             if let Err(e) = s.close_marker(run) {
                 log::warn!(
                     "cdc: could not close the running marker of '{}': {e:#}",
@@ -1080,11 +1137,6 @@ pub(crate) fn image_cell<'e>(
 /// Must this drain pass ROLL — flush, checkpoint and ack?
 pub(crate) fn pass_must_roll(unacked_commit: bool, buffered_rows: usize) -> bool {
     unacked_commit || buffered_rows > 0
-}
-
-/// Has the drain loop finished — the cap, or a pass that yielded nothing?
-pub(crate) fn drain_is_complete(hit_max: bool, yielded_this_pass: usize) -> bool {
-    hit_max || yielded_this_pass == 0
 }
 
 /// The O(1) name-lookup memo `image_cell` takes.
@@ -1596,7 +1648,7 @@ mod tests {
         assert!(
             CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 100_000,
             "a test stream was polled 100_000 times — the drive loop is not \
-             terminating (drain_is_complete never fired)"
+             terminating (the drain never ended)"
         );
     }
 
@@ -2439,7 +2491,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_rolls_for_rows_or_for_an_unacked_commit_and_the_drain_ends_only_when_dry() {
+    fn a_pass_rolls_for_rows_or_for_an_unacked_commit() {
         assert!(
             pass_must_roll(true, 0),
             "an unacked commit boundary with NO buffered rows must still roll — that \
@@ -2452,21 +2504,6 @@ mod tests {
             "nothing consumed and nothing buffered is not a roll; rolling here would \
              checkpoint a position the run never reached"
         );
-
-        assert!(
-            drain_is_complete(false, 0),
-            "a pass that yielded nothing has drained to the bound"
-        );
-        assert!(
-            !drain_is_complete(false, 1),
-            "a pass that yielded events must be followed by another — stopping here \
-             is one pass per run, which is the starvation the re-drain loop replaced"
-        );
-        assert!(
-            drain_is_complete(true, 5),
-            "the cap stops the run even mid-stream, or `max_events` is advisory"
-        );
-        assert!(drain_is_complete(true, 0));
     }
 
     /// A DELETE's decimal scale comes from the BEFORE image.
@@ -3283,7 +3320,6 @@ mod tests {
             run_token: "r",
             run_id: "r",
             started_at: "",
-            checkpoint: None,
             state: None,
             held_caps,
         }
@@ -3325,12 +3361,12 @@ mod tests {
             let mut sc = cfg(dest.as_ref(), &cols, FormatType::Parquet, 10);
             let mut sink = TableSink::new(sc.outputs.remove(0));
             for i in 1..=rows {
-                assert_eq!(sink.buf.len(), i - 1, "no portion is due yet");
+                assert_eq!(sink.buf.rows.len(), i - 1, "no portion is due yet");
                 sink.buffer(insert(1), false, bytes);
                 sink.take_portion(&run).unwrap();
             }
-            assert!(sink.buf.is_empty());
-            assert_eq!((sink.buf_bytes, sink.fresh), (0, (0, 0)));
+            assert!(sink.buf.rows.is_empty());
+            assert_eq!((sink.buf.bytes, sink.buf.fresh), (0, (0, 0)));
             assert_eq!(
                 sink.open.as_ref().unwrap().held.rows,
                 i64::try_from(rows).unwrap()
@@ -3421,7 +3457,7 @@ mod tests {
         let mut sink = sink_of();
         feed(&mut sink, (usize::MAX, usize::MAX)).unwrap();
         assert_eq!(sink.open.as_ref().unwrap().held.rows, 10);
-        assert_eq!(sink.buf.len(), PORTION.0 - 10);
+        assert_eq!(sink.buf.rows.len(), PORTION.0 - 10);
         let delete = ChangeEvent {
             op: ChangeOp::Delete,
             before: Some(vec![RivetValue::Int(10)]),
@@ -3431,7 +3467,10 @@ mod tests {
             ..in_one_transaction(10)
         };
         sink.buffer(delete, false, 1);
-        let (first, last) = (sink.buf.first().unwrap(), sink.buf.last().unwrap());
+        let (first, last) = (
+            sink.buf.rows.first().unwrap(),
+            sink.buf.rows.last().unwrap(),
+        );
         assert_eq!((first.op, first.seq), (ChangeOp::Delete, 10));
         assert_eq!(last.row_id.as_deref(), Some("row 10"));
         assert_eq!(last.seq, u64::try_from(PORTION.0).unwrap());
@@ -5380,7 +5419,11 @@ mod tests {
     /// A destination whose every write fails — to drive the *failure* branch of the durable sequence, which the other sink tests (all happy-path) never reach.
     struct FailingDestination;
     impl crate::destination::Destination for FailingDestination {
-        fn write(&self, _local: &Path, _key: &str) -> Result<crate::destination::WriteOutcome> {
+        fn write(
+            &self,
+            _local: &std::path::Path,
+            _key: &str,
+        ) -> Result<crate::destination::WriteOutcome> {
             Err(test_anyhow!("injected destination write failure"))
         }
         fn capabilities(&self) -> crate::destination::DestinationCapabilities {
@@ -5877,7 +5920,7 @@ mod tests {
     }
 
     /// `(file, v, __op, __pos, __seq)` of every row of every parquet part under `dir`, in file order.
-    fn part_rows(dir: &Path) -> Vec<(String, i64, String, String, i64)> {
+    fn part_rows(dir: &std::path::Path) -> Vec<(String, i64, String, String, i64)> {
         use arrow::array::{Int64Array, StringArray};
         let mut files: Vec<_> = std::fs::read_dir(dir)
             .unwrap()

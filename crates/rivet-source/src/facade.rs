@@ -32,11 +32,12 @@ pub mod source {
     pub mod cdc {
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::source::cdc::assert_names_refused_port;
+        pub use crate::source::cdc::drain::{Drain, Read};
         pub use crate::source::cdc::{
             CdcConfig, CdcOpts, CdcSchemaResolver, ChangeEvent, ChangeOp, ChangeStream,
-            DeclaredText, DrainEnd, DrainMode, MONGO_CDC_HINT, MSSQL_CDC_HINT, MYSQL_CDC_HINT,
+            DeclaredText, DrainMode, MONGO_CDC_HINT, MSSQL_CDC_HINT, MYSQL_CDC_HINT,
             ORACLE_CDC_HINT, PG_CDC_HINT, PORTION, PeekBound, Position, PriorRun, ReadableColumns,
-            ResidentBytes, RowImage, TxnFramer, TxnSeq, create_change_stream, end_drain,
+            ResidentBytes, RowImage, TxnFramer, TxnSeq, create_change_stream,
             enrich_schema_and_table, ensure_checkpoint_anchor, grants_moved_mid_resolve,
             lob_delete_refusal, max_tx_bytes, max_tx_rows, named_image_arity_mismatch,
             open_partial_image_refusal, partial_image_refusal, refuse_a_partial_image,
@@ -72,7 +73,7 @@ pub mod source {
         }
         pub mod tx_buffer {
             pub use crate::source::cdc::tx_buffer::{
-                SpooledTail, TxBuffer, TxTerms, check_tx_buffer_caps, replay,
+                Committed, SpooledTail, TxBuffer, TxTerms, check_tx_buffer_caps, replay,
             };
         }
         pub mod value {
