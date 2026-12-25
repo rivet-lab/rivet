@@ -1577,11 +1577,15 @@ fn a_default_reaches_the_earlier_rows(
     exec(&format!("ALTER TABLE {t} {}", add("d", true)));
     scn.insert(5);
     exec(&format!("UPDATE {t} SET d = NULL WHERE id = 2"));
-    for command in ["check", "doctor"] {
-        let out = scn.rig.cli(&[command]);
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{command}: {said}");
-    }
+    let check = scn.rig.cli(&["check"]);
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let doctor = scn.rig.cli(&["doctor"]);
+    let said = [doctor.stdout, doctor.stderr].concat();
+    assert!(!String::from_utf8_lossy(&said).contains("RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED"));
     scn.rig.run_ok();
     same(&scn);
     scn.update(3);

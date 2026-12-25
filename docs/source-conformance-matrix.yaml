@@ -154,6 +154,14 @@ scenarios:
     oracle: { test: source_finer_than_microsecond_in_query_oracle }
     mongo: { test: source_finer_than_microsecond_in_query_mongo }
 
+  - id: source_refuse_read
+    what: "the catalog's refuse_read lets a read of a whole table pass, and refuses the one the engine cannot carry (Oracle: a cursor finer than a microsecond, with RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND; MongoDB: a query that names fields, with RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED; the other engines have none)"
+    postgres: { test: source_refuse_read_postgres }
+    mysql: { test: source_refuse_read_mysql }
+    mssql: { test: source_refuse_read_mssql }
+    oracle: { test: source_refuse_read_oracle }
+    mongo: { test: source_refuse_read_mongo }
+
   - id: source_native_column_types
     what: "the catalog's native_column_types adds the full type where the wire metadata lacks it (MySQL `datetime(6)`), and nothing elsewhere"
     postgres: { test: source_native_column_types_postgres }

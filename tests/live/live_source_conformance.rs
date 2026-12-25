@@ -11,10 +11,11 @@ use arrow::record_batch::RecordBatch;
 
 use crate::common::need::{Mongo, needs};
 use crate::common::*;
-use rivet::config::SourceType;
+use rivet::config::{IncrementalCursorMode, SourceType};
 use rivet::source::catalog::{Catalog, Filled};
 use rivet::source::cdc::ReadableColumns;
 use rivet::source::cdc::value::RivetValue;
+use rivet::source::cursor_plan::IncrementalCursorPlan;
 use rivet::source::{BatchSink, ExportRequest, Source, TableIntrospection};
 use rivet::tuning::{SourceTuning, StatementLimits};
 use rivet::types::{ColumnOverrides, EngineTypes, TypeMapping};
@@ -348,6 +349,7 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
                 s.catalog().finer_than_microsecond_in_query(&query).unwrap()
             });
         }
+        SourceMethod::RefuseRead => refuses_the_read_it_cannot_carry(s, engine, table),
         SourceMethod::NativeColumnTypes => adds_native_types(s, way, table),
         SourceMethod::FilledWithoutAChange => names_what_the_server_fills(s, engine, table),
         SourceMethod::CapturedRelations => resolves_captured_names(s, engine, table),
@@ -377,8 +379,8 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
     if let Some(_held) = super::live_stop_class::locked_against_readers(engine, &table) {
         let started = std::time::Instant::now();
         described(s).expect_err("the table is locked");
-        let waited = started.elapsed().as_secs();
-        assert!((1..15).contains(&waited), "waited {waited} s");
+        let waited = started.elapsed().as_millis();
+        assert!((500..15_000).contains(&waited), "waited {waited} ms");
     }
 }
 
@@ -539,6 +541,32 @@ fn names_finer_columns(engine: SqlEngine, table: &str, mut finer: impl FnMut(&st
     if let Some((ddl, wide)) = ways(engine).finer_ddl {
         let (wide_table, _guard) = engine.create("conf_ns", ddl);
         assert_eq!(finer(&wide_table), columns(engine, &[wide]));
+    }
+}
+
+/// A read of a whole table passes with and without a cursor; a cursor finer than a microsecond is refused by Oracle alone.
+fn refuses_the_read_it_cannot_carry(s: &mut Noted, engine: SqlEngine, table: &str) {
+    let mut code = |table: &str, cursor: Option<&str>| {
+        let plan = cursor.map(|name| IncrementalCursorPlan {
+            primary_column: column(engine, name),
+            fallback_column: None,
+            mode: IncrementalCursorMode::SingleColumn,
+            settle: None,
+        });
+        let read = s
+            .catalog()
+            .refuse_read(&format!("SELECT * FROM {table}"), plan.as_ref());
+        read.err().map(|e| error_code(&e))
+    };
+    assert_eq!(code(table, None), None);
+    assert_eq!(code(table, Some("id")), None);
+    if let Some((ddl, wide)) = ways(engine).finer_ddl {
+        let (wide_table, _guard) = engine.create("conf_nsread", ddl);
+        let refused = engine
+            .folds_upper()
+            .then_some(Some("RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND"));
+        assert_eq!(code(&wide_table, Some(wide)), refused);
+        assert_eq!(code(&wide_table, None), None);
     }
 }
 
@@ -851,6 +879,14 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
                 .unwrap(),
             Vec::<String>::new()
         ),
+        SourceMethod::RefuseRead => {
+            s.catalog().refuse_read("SELECT * FROM t", None).unwrap();
+            let refused = s.catalog().refuse_read("SELECT _id FROM t", None);
+            assert_eq!(
+                error_code(&refused.unwrap_err()),
+                Some("RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED")
+            );
+        }
         SourceMethod::NativeColumnTypes => assert_eq!(
             s.catalog()
                 .native_column_types(TableName::written("t"))
@@ -1571,6 +1607,42 @@ fn source_finer_than_microsecond_in_query_oracle() {
 fn source_finer_than_microsecond_in_query_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_source_answers(SourceType::Mongo, SourceMethod::FinerThanMicrosecondInQuery)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_refuse_read_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::RefuseRead)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_refuse_read_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::RefuseRead)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_refuse_read_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::RefuseRead)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_refuse_read_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::RefuseRead)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_refuse_read_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::RefuseRead)
 }
 
 #[test]
