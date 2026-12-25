@@ -201,12 +201,13 @@ pub(crate) fn decode(kind: ColKind, text: &str) -> std::result::Result<RivetValu
     })
 }
 
-/// Reads `text` as a value of every kind, for the fuzz target.
-#[cfg(feature = "fuzzing")]
-pub fn read_any_text(text: &str) {
-    for kind in ColKind::ALL {
-        let _ = decode(kind, text);
-    }
+/// The number of kinds `text` reads as a value of, for the fuzz target.
+#[cfg(any(test, feature = "fuzzing"))]
+pub fn read_any_text(text: &str) -> usize {
+    ColKind::ALL
+        .into_iter()
+        .filter(|kind| decode(*kind, text).is_ok())
+        .count()
 }
 
 /// The plain fields of a mined date or timestamp, on Oracle's own calendar (Julian before 1582-10-15, no year 0).
@@ -2901,6 +2902,12 @@ mod tests {
         }
     }
 
+    /// The fuzz entry reads its text as every kind: digits are more than one of them, a broken number is text alone.
+    #[test]
+    fn the_fuzz_entry_counts_the_kinds_that_read_a_text() {
+        assert_eq!([read_any_text("12"), read_any_text("1,5")], [7, 1]);
+    }
+
     #[test]
     fn numbers_read_back_in_the_batch_exports_plain_form() {
         for (mined, plain) in [
@@ -2919,6 +2926,9 @@ mod tests {
         ] {
             assert_eq!(canonical_number(mined).as_deref(), Some(plain), "{mined}");
         }
+        let widest = format!("1{}", "0".repeat(170));
+        assert_eq!(canonical_number("1E170"), Some(widest));
+        assert_eq!(canonical_number("1E171"), None);
         assert_eq!(canonical_number("1,5"), None);
         assert_eq!(canonical_number(""), None);
     }

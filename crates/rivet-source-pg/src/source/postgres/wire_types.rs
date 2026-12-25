@@ -162,14 +162,14 @@ fn list_elements(raw: &[u8]) -> Option<Vec<Option<&[u8]>>> {
     Some(out)
 }
 
-/// Reads `raw` as a message, as a list and as a value of every type with a binary decoder, for the fuzz target.
-#[cfg(feature = "fuzzing")]
-pub fn read_any_bytes(raw: &[u8]) {
+/// The number of types with a binary decoder that read `raw` as a value, after it was read as a message and as a list; for the fuzz target.
+#[cfg(any(test, feature = "fuzzing"))]
+pub fn read_any_bytes(raw: &[u8]) -> usize {
     let _ = super::pgoutput::decode(raw);
     let _ = list_elements(raw);
-    for oid in 16..=3802 {
-        let _ = value_from_binary(oid, raw);
-    }
+    (16..=3802)
+        .filter(|oid| value_from_binary(*oid, raw).is_ok())
+        .count()
 }
 
 /// A one-dimensional array as a list, or `None` when it or an element has no list form.
@@ -430,6 +430,12 @@ fn render_statement(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fuzz entry reads its bytes as every type: eight bytes are a value of more types than none are.
+    #[test]
+    fn the_fuzz_entry_counts_the_types_that_read_the_bytes() {
+        assert_eq!([read_any_bytes(&[0; 8]), read_any_bytes(&[])], [12, 6]);
+    }
 
     /// A binary array: dimensions, then each element's length and bytes.
     fn array(dims: &[i32], elem: u32, cells: &[Option<&[u8]>]) -> Vec<u8> {

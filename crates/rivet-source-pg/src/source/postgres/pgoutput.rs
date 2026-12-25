@@ -2218,6 +2218,8 @@ mod tests {
                     Some("RIVET_SOURCE_CDC_CELL_UNSUPPORTED"),
                     "{oid} {raw:?}"
                 );
+                let why = refused.to_string();
+                assert!(why.contains("claims more elements"), "{oid} {raw:?}: {why}");
             }
             let nulls = value_from_binary(oid, &claims(&[2], &[0xff; 8])).unwrap();
             assert_eq!(nulls, V::Array(vec![V::Null, V::Null]), "{oid}");
