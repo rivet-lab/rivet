@@ -106,13 +106,16 @@ fn try_greet(s: &mut TcpStream) -> io::Result<()> {
     try_write_packet(s, 2, &OK)
 }
 
-/// Answer a query with one row of text cells.
-fn try_write_row(s: &mut TcpStream, cells: &[&str]) -> io::Result<()> {
+/// Answer a query with one row of text cells; `None` is NULL.
+fn try_write_row(s: &mut TcpStream, cells: &[Option<&str>]) -> io::Result<()> {
     let count = u8::try_from(cells.len()).map_err(io::Error::other)?;
     let mut row = Vec::new();
     try_write_packet(s, 1, &[count])?;
     for (seq, cell) in (2..).zip(cells) {
-        lenc_bytes(&mut row, cell.as_bytes());
+        match cell {
+            Some(text) => lenc_bytes(&mut row, text.as_bytes()),
+            None => row.push(0xfb),
+        }
         try_write_packet(s, seq, &column_definition("c", 33, 255, 0xfd, 0, 0))?;
     }
     try_write_packet(s, count + 2, &EOF)?;
@@ -120,14 +123,16 @@ fn try_write_row(s: &mut TcpStream, cells: &[&str]) -> io::Result<()> {
     try_write_packet(s, count + 4, &EOF)
 }
 
-/// Serve one connection: every query holding `COUNT(` answers the one cell `answer`, every other command is OK.
-fn serve_counts(mut s: TcpStream, answer: &str) -> io::Result<()> {
+/// Serve one connection: every query holding `asked` answers the one cell `answer`, every other command is OK.
+fn serve_cell(mut s: TcpStream, asked: &str, answer: Option<&str>) -> io::Result<()> {
     try_greet(&mut s)?;
     while let Ok(command) = try_read_packet(&mut s) {
         if command.first() == Some(&0x01) {
             break;
         }
-        if command.first() == Some(&0x03) && command.windows(6).any(|w| w == b"COUNT(") {
+        if command.first() == Some(&0x03)
+            && command.windows(asked.len()).any(|w| w == asked.as_bytes())
+        {
             try_write_row(&mut s, &[answer])?;
         } else {
             try_write_packet(&mut s, 1, &OK)?;
@@ -138,6 +143,11 @@ fn serve_counts(mut s: TcpStream, answer: &str) -> io::Result<()> {
 
 /// The URL of a loopback server that answers every count query with `answer`, ended with the calling thread.
 pub fn answering_counts(answer: &'static str) -> String {
+    answering("COUNT(", Some(answer))
+}
+
+/// The URL of a loopback server that answers every query holding `asked` with the one cell `answer`.
+pub(crate) fn answering(asked: &'static str, answer: Option<&'static str>) -> String {
     let listener = crate::test_stub::bind();
     let port = listener.local_addr().map_or_else(
         |e| {
@@ -149,7 +159,7 @@ pub fn answering_counts(answer: &'static str) -> String {
     std::thread::spawn(move || {
         for client in listener.incoming().flatten() {
             std::thread::spawn(move || {
-                if let Err(e) = serve_counts(client, answer) {
+                if let Err(e) = serve_cell(client, asked, answer) {
                     eprintln!("fake MySQL server: {e:?}");
                 }
             });
@@ -189,9 +199,9 @@ pub(crate) fn dumping_quiet_files(
             if command.first() == Some(&0x12) {
                 break;
             } else if asks(b"SHOW BINARY LOG STATUS") {
-                try_write_row(&mut s, &[end.0, end.1]).expect("the end of the log");
+                try_write_row(&mut s, &[Some(end.0), Some(end.1)]).expect("the end of the log");
             } else if asks(b"lower_case_table_names") {
-                try_write_row(&mut s, &["0"]).expect("the case rule");
+                try_write_row(&mut s, &[Some("0")]).expect("the case rule");
             } else {
                 write_packet(&mut s, 1, &OK);
             }
