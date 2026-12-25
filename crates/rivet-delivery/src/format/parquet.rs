@@ -124,6 +124,13 @@ impl super::FormatWriter for ParquetFormatWriter {
             self.inner.bytes_written() as u64
         )
     }
+
+    fn release_past(&mut self, bytes: usize) -> Result<()> {
+        if self.inner.memory_size() > bytes {
+            self.inner.flush()?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -233,6 +240,22 @@ mod tests {
             .find(|kv| kv.key == "rivet.partition_buckets")
             .and_then(|kv| kv.value.clone());
         assert_eq!(note.as_deref(), Some("d|day|3"));
+    }
+
+    /// The buffered rows become a row group of their own once they pass the bound, and not at it.
+    #[test]
+    fn rows_past_the_memory_bound_are_written_out_as_a_row_group() {
+        let schema = int64_schema();
+        let sink: Box<dyn Write + Send> = Box::new(Vec::new());
+        let mut inner = ArrowWriter::try_new(sink, schema.clone(), None).unwrap();
+        inner.write(&one_batch(&schema)).unwrap();
+        let held = inner.memory_size();
+        let mut w = ParquetFormatWriter { inner };
+        crate::format::FormatWriter::release_past(&mut w, held).unwrap();
+        assert_eq!(w.inner.flushed_row_groups().len(), 0);
+        crate::format::FormatWriter::release_past(&mut w, held - 1).unwrap();
+        assert_eq!(w.inner.flushed_row_groups().len(), 1);
+        assert_eq!(w.inner.memory_size(), 0);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use std::fmt::Display;
 use std::path::PathBuf;
 
-use super::spill::{SpillFile, SpooledGroups, SpooledTx};
+use super::spill::{Shapes, SpillFile, SpooledGroups, SpooledTx};
 use super::{ChangeEvent, Position, TxnFramer, max_tx_bytes, max_tx_rows};
 use crate::error::Result;
 
@@ -20,6 +20,8 @@ pub struct TxTerms {
     pub label: &'static str,
     /// Why the spill line may repeat.
     pub repeats: &'static str,
+    /// The `(rows, bytes)` of one buffer kept in memory while the rest can go to disk.
+    pub head: (usize, usize),
 }
 
 /// The buffered-transaction memory backstop at `(row, byte)` caps.
@@ -62,11 +64,18 @@ pub struct TxBuffer {
     caps: (usize, usize),
     head: Vec<ChangeEvent>,
     bytes: super::ResidentBytes,
-    spill: Option<SpillFile>,
+    spill: Option<(SpillFile, Shapes)>,
+    /// How loud the open spill's two lines are: a warning past a cap, else a debug line.
+    level: log::Level,
+    /// Why the spill directory could not be used; the buffer then stays in memory up to the caps.
+    unspillable: Option<anyhow::Error>,
 }
 
 /// A closed transaction's tail on disk, replayed after its head by [`replay`].
-pub struct SpooledTail(Spooled);
+pub struct SpooledTail {
+    rows: Spooled,
+    shapes: Shapes,
+}
 
 /// The shape of a spooled tail.
 enum Spooled {
@@ -95,34 +104,53 @@ impl TxBuffer {
             head: Vec::new(),
             bytes: super::ResidentBytes::default(),
             spill: None,
+            level: log::Level::Debug,
+            unspillable: None,
         }
     }
 
-    /// Buffer `ev`, or append `record(&ev)` to the spill once a cap was crossed.
+    /// Buffer `ev`, or append `record(&ev)` to the spill once the memory a buffer may hold was crossed.
     pub fn push(
         &mut self,
         ev: ChangeEvent,
         record: impl FnOnce(&ChangeEvent) -> Vec<u8>,
         at: &dyn Display,
     ) -> Result<()> {
-        if let Some(sp) = self.spill.as_mut() {
-            return sp.push(&record(&ev));
+        if let Some((sp, shapes)) = self.spill.as_mut() {
+            return sp.push(&shapes.seal(ev, record));
         }
         self.bytes.add(&ev);
         self.head.push(ev);
-        let Err(cap) =
-            check_tx_buffer_caps(self.terms, self.head.len(), self.bytes.bytes(), self.caps)
-        else {
+        let (rows, bytes) = (self.head.len(), self.bytes.bytes());
+        let over = check_tx_buffer_caps(self.terms, rows, bytes, self.caps);
+        let past_head = rows > self.terms.head.0 || bytes > self.terms.head.1;
+        if over.is_ok() && (!past_head || self.unspillable.is_some()) {
             return Ok(());
-        };
+        }
         let Some(dir) = self.spill_dir.as_deref() else {
-            return Err(cap);
+            return over;
         };
-        log::warn!(target: "rivet::source::cdc::tx_buffer",
-            "{}",
-            spill_line(self.terms, at, self.head.len(), self.bytes.bytes(), dir)
-        );
-        self.spill = Some(SpillFile::create(dir, self.terms.label)?);
+        if let Some(e) = self.unspillable.take() {
+            return Err(e);
+        }
+        match SpillFile::create(dir, self.terms.label) {
+            Ok(file) => {
+                self.level = spill_level(over.is_err());
+                log::log!(target: "rivet::source::cdc::tx_buffer", self.level,
+                    "{}",
+                    spill_line(self.terms, at, rows, bytes, dir)
+                );
+                self.spill = Some((file, Shapes::default()));
+            }
+            Err(e) if over.is_ok() => {
+                log::warn!(target: "rivet::source::cdc::tx_buffer",
+                    "{} cdc: cannot spill to {}: {e:#}; a {} stays in memory up to the caps",
+                    self.terms.tag, dir.display(), self.terms.unit
+                );
+                self.unspillable = Some(e);
+            }
+            Err(e) => return Err(e),
+        }
         Ok(())
     }
 
@@ -140,7 +168,7 @@ impl TxBuffer {
 
     /// Rows on disk, `None` while nothing has spilled.
     pub fn spilled_rows(&self) -> Option<usize> {
-        self.spill.as_ref().map(SpillFile::len)
+        self.spill.as_ref().map(|(sp, _)| sp.len())
     }
 
     /// Close ONE transaction at `commit`: the head to deliver now, then the tail to [`replay`].
@@ -151,17 +179,21 @@ impl TxBuffer {
     ) -> Result<(Vec<ChangeEvent>, Option<SpooledTail>)> {
         let mut head = std::mem::take(&mut self.head);
         self.bytes.reset();
-        let Some(sp) = self.spill.take() else {
+        let Some((sp, _)) = self.spill.take() else {
             TxnFramer::close_group(&mut head, commit);
             return Ok((head, None));
         };
         TxnFramer::close_head_of_group(&mut head, commit, sp.len());
-        log::warn!(target: "rivet::source::cdc::tx_buffer",
+        log::log!(target: "rivet::source::cdc::tx_buffer", self.level,
             "{}",
             split_line(self.terms, at, head.len(), sp.len(), sp.bytes())
         );
         let tail = SpooledTx::new(sp.into_reader()?, commit.clone());
-        Ok((head, Some(SpooledTail(Spooled::One(tail)))))
+        let tail = SpooledTail {
+            rows: Spooled::One(tail),
+            shapes: Shapes::default(),
+        };
+        Ok((head, Some(tail)))
     }
 
     /// Close a buffer of SEVERAL transactions whose rows carry their own commit position.
@@ -172,14 +204,16 @@ impl TxBuffer {
     ) -> Result<(Vec<ChangeEvent>, Option<SpooledTail>)> {
         let mut head = std::mem::take(&mut self.head);
         self.bytes.reset();
+        let mut shapes = Shapes::default();
         let tail = match self.spill.take() {
             None => None,
-            Some(sp) => {
-                log::warn!(target: "rivet::source::cdc::tx_buffer",
+            Some((sp, _)) => {
+                log::log!(target: "rivet::source::cdc::tx_buffer", self.level,
                     "{}",
                     split_line(self.terms, at, head.len(), sp.len(), sp.bytes())
                 );
-                Some(SpooledGroups::new(sp.into_reader()?, decode)?)
+                let open = |rec: &[u8]| shapes.open(rec, decode);
+                Some(SpooledGroups::new(sp.into_reader()?, open)?)
             }
         };
         close_runs(
@@ -188,8 +222,20 @@ impl TxBuffer {
         );
         Ok((
             head,
-            tail.map(|g| SpooledTail(Spooled::Groups(Box::new(g)))),
+            tail.map(|g| SpooledTail {
+                rows: Spooled::Groups(Box::new(g)),
+                shapes,
+            }),
         ))
+    }
+}
+
+/// A spill past a cap is a warning; one that only keeps memory low is routine.
+fn spill_level(past_cap: bool) -> log::Level {
+    if past_cap {
+        log::Level::Warn
+    } else {
+        log::Level::Debug
     }
 }
 
@@ -207,10 +253,7 @@ fn spill_line(
     format!(
         "{tag} cdc: {unit} at {at} passed the in-memory cap at {rows} rows / {bytes} \
          bytes — spilling the rest to {} rather than failing the run. Every \
-         transaction is still delivered whole and atomically. Note this moves the \
-         ADAPTER's copy to disk; the sink still holds the whole transaction (a part \
-         is never split across one), so peak memory falls only modestly — measured \
-         ~11% on PostgreSQL's 100k-row transaction, not to the cap.{repeats}",
+         transaction is still delivered whole and atomically, in one part.{repeats}",
         dir.display()
     )
 }
@@ -251,15 +294,17 @@ impl SpooledTail {
         &mut self,
         decode: impl Fn(&[u8]) -> Result<ChangeEvent>,
     ) -> Result<Option<ChangeEvent>> {
-        match &mut self.0 {
-            Spooled::One(t) => t.next_event(decode),
-            Spooled::Groups(g) => g.next_event(decode),
+        let shapes = &mut self.shapes;
+        let open = |rec: &[u8]| shapes.open(rec, &decode);
+        match &mut self.rows {
+            Spooled::One(t) => t.next_event(open),
+            Spooled::Groups(g) => g.next_event(open),
         }
     }
 
     /// Rows not yet handed out.
     fn remaining(&self) -> usize {
-        match &self.0 {
+        match &self.rows {
             Spooled::One(t) => t.remaining(),
             Spooled::Groups(g) => g.remaining(),
         }
@@ -294,6 +339,7 @@ mod tests {
         subject: "one unit of work",
         unit: "unit",
         label: "eng-unit",
+        head: (usize::MAX, usize::MAX),
         repeats: " Once more.",
     };
 
@@ -420,6 +466,99 @@ mod tests {
         );
     }
 
+    const LOW_HEAD: TxTerms = TxTerms {
+        head: (2, usize::MAX),
+        ..TERMS
+    };
+
+    /// Past the head an engine keeps, the rest goes to disk far under the caps, as a debug line; without a directory it stays in memory.
+    #[test]
+    fn the_rows_past_an_engines_head_go_to_disk_under_the_caps() {
+        let d = tempfile::tempdir().expect("dir");
+        let caps = (100, usize::MAX);
+        let rows = [(1, "x"), (2, "x"), (3, "x"), (4, "x"), (5, "x")];
+        let mut buf = TxBuffer::with_caps(&LOW_HEAD, Some(d.path().to_path_buf()), caps);
+        fill(&mut buf, &rows);
+        assert_eq!((buf.head().len(), buf.spilled_rows()), (3, Some(2)));
+        assert_eq!(buf.level, log::Level::Debug);
+        assert_eq!(spill_level(true), log::Level::Warn);
+
+        const WIDE: TxTerms = TxTerms {
+            head: (usize::MAX, 1),
+            ..TERMS
+        };
+        let mut buf = TxBuffer::with_caps(&WIDE, Some(d.path().to_path_buf()), caps);
+        fill(&mut buf, &rows);
+        assert_eq!(buf.spilled_rows(), Some(4), "the byte half of the head");
+
+        let mut buf = TxBuffer::with_caps(&LOW_HEAD, None, caps);
+        fill(&mut buf, &rows);
+        assert_eq!((buf.head().len(), buf.spilled_rows()), (5, None));
+    }
+
+    /// A directory that cannot be used costs memory, not the run, until a cap is crossed; then its own error is the refusal.
+    #[test]
+    fn an_unusable_spill_directory_fails_only_past_a_cap() {
+        let d = tempfile::tempdir().expect("dir");
+        let file = d.path().join("a-file");
+        std::fs::write(&file, b"").unwrap();
+        let mut buf = TxBuffer::with_caps(&LOW_HEAD, Some(file.join("under")), (4, usize::MAX));
+        fill(&mut buf, &[(1, "x"), (2, "x"), (3, "x"), (4, "x")]);
+        assert_eq!((buf.head().len(), buf.spilled_rows()), (4, None));
+        let err = buf
+            .push(row(5, "x"), encode_event, &"x")
+            .expect_err("past the cap");
+        assert!(err.downcast_ref::<std::io::Error>().is_some(), "{err:#}");
+    }
+
+    /// Rows read back from disk share one copy of the column lists they have in common.
+    #[test]
+    fn replayed_rows_share_their_column_lists() {
+        let d = tempfile::tempdir().expect("dir");
+        let mut buf = TxBuffer::with_caps(&LOW_HEAD, Some(d.path().to_path_buf()), (100, 1 << 30));
+        for (i, col) in ["a", "a", "a", "a", "a", "b"].iter().enumerate() {
+            let list = || Some(std::sync::Arc::from(vec![col.to_string()]));
+            let ev = ChangeEvent {
+                image_names: list(),
+                before_names: list(),
+                image_types: list(),
+                image_labels: Some(std::sync::Arc::from(vec![
+                    super::super::value::WireLabels {
+                        column: col.to_string(),
+                        labels: None,
+                    },
+                ])),
+                ..row(i64::try_from(i).unwrap(), "x")
+            };
+            buf.push(ev, encode_event, &"x").unwrap();
+        }
+        let (_, mut tail) = buf
+            .close_transaction(&Position::new(json!({ "lsn": "c" })), &"c")
+            .expect("close");
+        let mut next = || replay(&mut tail, decode_event).unwrap().unwrap();
+        let (a, same, b) = (next(), next(), next());
+        let one = |x: &ChangeEvent, y: &ChangeEvent| {
+            let eq = |x: &Option<std::sync::Arc<[String]>>,
+                      y: &Option<std::sync::Arc<[String]>>| {
+                std::sync::Arc::ptr_eq(x.as_ref().unwrap(), y.as_ref().unwrap())
+            };
+            [
+                eq(&x.image_names, &y.image_names),
+                eq(&x.before_names, &y.before_names),
+                eq(&x.image_types, &y.image_types),
+                std::sync::Arc::ptr_eq(
+                    x.image_labels.as_ref().unwrap(),
+                    y.image_labels.as_ref().unwrap(),
+                ),
+            ]
+        };
+        assert_eq!(one(&a, &same), [true; 4]);
+        assert_eq!(same.image_types.as_deref(), Some(&["a".to_string()][..]));
+        assert_eq!(same.image_labels.as_ref().unwrap()[0].column, "a");
+        assert_eq!(one(&same, &b), [false; 4]);
+        assert_eq!(b.image_names.as_deref(), Some(&["b".to_string()][..]));
+    }
+
     /// A cap is crossed only strictly past it, on rows and on bytes.
     #[test]
     fn a_buffer_exactly_at_a_cap_still_fits() {
@@ -441,7 +580,7 @@ mod tests {
         assert!(
             spill.starts_with("eng cdc: unit at 0/A passed the in-memory cap at 3 rows / 99 bytes")
                 && spill.contains("spilling the rest to /spill")
-                && spill.ends_with("not to the cap. Once more."),
+                && spill.ends_with("in one part. Once more."),
             "{spill}"
         );
         assert_eq!(
@@ -597,6 +736,7 @@ mod error_code_tests {
         subject: "one unit of work",
         unit: "unit",
         label: "eng-unit",
+        head: (usize::MAX, usize::MAX),
         repeats: "",
     };
 

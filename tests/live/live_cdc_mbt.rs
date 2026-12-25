@@ -368,7 +368,10 @@ fn cdc_oversized_transaction_by_bytes_bails_loudly() {
     c.query_drop(format!("INSERT INTO {tbl} VALUES (1, '{big}')"))
         .unwrap();
 
-    let res = rig.run_with_env("RIVET_CDC_MAX_TX_BYTES", "1000");
+    let res = rig.run_with_envs(&[
+        ("RIVET_CDC_MAX_TX_BYTES", "1000"),
+        ("RIVET_CDC_SPILL_DIR", "0"),
+    ]);
     assert!(
         !res.status.success(),
         "an oversized-by-bytes transaction must bail loudly, not OOM or succeed"
@@ -2187,7 +2190,10 @@ fn roast_mysql_cdc_oversized_transaction_bails_loud_not_oom() {
         .join(",");
     let sql = format!("INSERT INTO {} VALUES {vals}", scn.table);
     scn.sql(&sql);
-    let output = scn.rig.run_with_env("RIVET_CDC_MAX_TX_ROWS", "10");
+    let output = scn.rig.run_with_envs(&[
+        ("RIVET_CDC_MAX_TX_ROWS", "10"),
+        ("RIVET_CDC_SPILL_DIR", "0"),
+    ]);
     assert!(
         !output.status.success(),
         "an over-cap transaction must FAIL the run, not OOM or silently truncate"
@@ -2206,6 +2212,19 @@ fn roast_mysql_cdc_oversized_transaction_bails_loud_not_oom() {
         "the failure must name the cap, why the transaction is buffered whole, and \
          the way out — got:\n{err}"
     );
+    // With nothing said about spilling the same transaction is delivered through the disk.
+    let output = scn.rig.run_with_env("RIVET_CDC_MAX_TX_ROWS", "10");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{err}");
+    assert!(
+        err.contains("delivered 11 rows from memory and 9 from disk"),
+        "{err}"
+    );
+    let ids: std::collections::BTreeSet<i64> = read_cdc_changes(&scn.rig.out_dir())
+        .iter()
+        .map(|ch| ch.id)
+        .collect();
+    assert_eq!(ids, (1..=20).collect());
 }
 
 #[test]

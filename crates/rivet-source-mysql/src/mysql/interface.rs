@@ -10,7 +10,7 @@ use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, MYSQL_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, spill_dir_for, with_setup_hint,
+    ensure_checkpoint_anchor, spill_dir_unless_off, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, no_key_ranges,
@@ -111,7 +111,7 @@ impl EngineInterface for MysqlEngine {
                 cfg.tls.as_ref(),
                 opts.configured_tables.clone(),
                 opts.resolved_grants.clone(),
-                spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir),
+                spill_dir_unless_off(cfg.checkpoint.as_deref(), &cfg.config_dir),
             )
             .map_err(|e| with_setup_hint(e, MYSQL_CDC_HINT))?,
         ))

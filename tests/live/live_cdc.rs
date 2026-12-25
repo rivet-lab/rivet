@@ -8116,6 +8116,64 @@ fn a_prepared_xa_branch_is_never_published_by_another_transactions_commit() {
     );
 }
 
+/// A prepared XA branch of another table is dropped whole even when most of it was spilled, and one of the captured table still stops the run.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_spilled_xa_branch_stops_the_run_only_when_it_touches_a_captured_table() {
+    let _mysql_cdc = needs::<MysqlCdc>();
+    let mut c = conn();
+    let tbl = unique_name("rivet_xa_cap").to_lowercase();
+    let other = unique_name("rivet_xa_oth").to_lowercase();
+    for t in [&tbl, &other] {
+        c.query_drop(format!("CREATE TABLE {t} (id BIGINT PRIMARY KEY, v INT)"))
+            .expect("create table");
+    }
+    let _guards = [MysqlCdcTable(tbl.clone()), MysqlCdcTable(other.clone())];
+    let rig = Rig::mysql_cdc(&tbl);
+    rig.run_ok();
+
+    let mut prepare = |table: &str, first: i64| {
+        let xid = format!("s{}-{table}", std::process::id());
+        let rows: Vec<String> = (first..first + 12).map(|i| format!("({i},{i})")).collect();
+        let rows = rows.join(",");
+        c.query_drop(format!(
+            "XA START '{xid}'; INSERT INTO {table} VALUES {rows}; XA END '{xid}'; \
+             XA PREPARE '{xid}'"
+        ))
+        .expect("prepare an XA branch");
+        c.query_drop(format!("INSERT INTO {tbl} VALUES ({}, 1)", first + 100))
+            .expect("a commit after the branch");
+        c.query_drop(format!("XA ROLLBACK '{xid}'"))
+            .expect("roll the branch back");
+    };
+    let run = || rig.run_with_envs(&[("RIVET_CDC_MAX_TX_ROWS", "4"), ("RIVET_CDC_SPILL_DIR", "1")]);
+
+    prepare(&other, 1);
+    let out = run();
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("passed the in-memory cap"),
+        "the branch never spilled: {said}"
+    );
+    let ids = || -> Vec<i64> {
+        read_cdc_changes(&rig.out_dir())
+            .iter()
+            .map(|ch| ch.id)
+            .collect()
+    };
+    assert_eq!(ids(), [101]);
+
+    prepare(&tbl, 21);
+    let out = run();
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        !out.status.success() && said.contains("XA PREPARE") && said.contains(&tbl),
+        "{said}"
+    );
+    assert_eq!(ids(), [101], "nothing past the branch is delivered");
+}
+
 /// `rivet doctor` must grade the checkpoint the RUN will open.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -8720,6 +8778,36 @@ fn mysql_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
         changes.last().map(|(id, _)| *id),
         Some(i64::try_from(ROWS + TAIL_TX).unwrap()),
         "the transaction AFTER the spilled one must still arrive, and arrive last"
+    );
+}
+
+/// A MySQL transaction twelve times larger costs the run next to no more memory, and is delivered whole in one part.
+#[test]
+#[ignore = "live: requires docker compose mysql-cdc (binlog ROW + REPLICATION grant)"]
+fn mysql_cdc_memory_does_not_grow_with_the_transaction() {
+    let _mysql_cdc = needs::<MysqlCdc>();
+    let peak = |rows: usize| {
+        let tbl = unique_name("cdc_txmem_my");
+        let mut c = conn();
+        c.query_drop(format!("CREATE TABLE {tbl} {ONE_TRANSACTION_DDL}"))
+            .unwrap();
+        let _t = Table(tbl.clone());
+        let rig = Rig::mysql_cdc(&tbl).measure_peak_memory();
+        rig.pin_binlog_here();
+        mysql_seed_one_transaction_wide(&mut c, &tbl, 1..=rows, 1000);
+        rig.run_ok();
+        assert_eq!(cdc_id_ops(&rig.out_dir()).len(), rows);
+        assert_eq!(
+            declared_parquet_parts(&rig.out_dir()).len(),
+            1,
+            "one transaction, one part"
+        );
+        rig.peak_child_rss_bytes() >> 20
+    };
+    let (small, large) = (peak(5_000), peak(60_000));
+    assert!(
+        large < small + 48,
+        "the peak grew from {small} MiB at 5,000 rows to {large} MiB at 60,000"
     );
 }
 

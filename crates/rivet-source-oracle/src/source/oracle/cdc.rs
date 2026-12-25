@@ -24,6 +24,7 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
         unit: "commit SCN",
         label: "oracle-scn",
         repeats: "",
+        head: (usize::MAX, usize::MAX),
     };
 
 /// What an Oracle change stream does to a captured cell: a date or timestamp in a text column printed as the batch prints it.
