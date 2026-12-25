@@ -709,7 +709,7 @@ fn part_file_name(
 }
 
 /// `err` as `RIVET_CONFIG_CURSOR_COLUMN_CASE` when the base query names the cursor column only in another case.
-fn refuse_a_cursor_case_miss(
+pub(super) fn refuse_a_cursor_case_miss(
     err: anyhow::Error,
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,

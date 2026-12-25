@@ -165,6 +165,14 @@ impl Catalog for ScriptedCatalog {
         (self.mappings)(query, column_overrides)
     }
 
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<TypeMapping>> {
+        self.type_mappings(query, column_overrides)
+    }
+
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         if let Some(f) = self.key_with.as_mut() {
             return f(table.as_written());
@@ -190,6 +198,14 @@ impl Catalog for ScriptedCatalog {
         self.finer_in_query_reads += 1;
         failure(&self.finer_in_query_error)?;
         Ok(self.finer_in_query.clone())
+    }
+
+    fn refuse_read(
+        &mut self,
+        _query: &str,
+        _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
+    ) -> Result<()> {
+        Ok(())
     }
 
     fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
