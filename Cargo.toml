@@ -133,7 +133,6 @@ rivet-cli = ["*"]
 rivet-scenarios = ["rivet-cli"]
 
 [dev-dependencies]
-harness-anyhow = { package = "anyhow", version = "1" }
 arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
 uuid = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }

@@ -4088,7 +4088,6 @@ dependencies = [
 name = "rivet-cli"
 version = "0.34.0"
 dependencies = [
- "anyhow",
  "arrow",
  "arrow-schema",
  "atoi 3.1.1",

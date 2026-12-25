@@ -21,11 +21,60 @@
 
 #![allow(dead_code)] // stages fill in cell-by-cell; the scaffold lands first.
 
-use harness_anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
+
+/// Why a harness step failed: its words, with the cause after them.
+#[derive(Debug)]
+pub struct Failed(String);
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl<E: std::error::Error> From<E> for Failed {
+    fn from(e: E) -> Self {
+        Failed(e.to_string())
+    }
+}
+
+type Result<T, E = Failed> = std::result::Result<T, E>;
+
+/// Words put before a cause, or in the place of a missing value.
+trait Context<T> {
+    fn with_context<D: std::fmt::Display>(self, words: impl FnOnce() -> D) -> Result<T>;
+
+    fn context(self, words: &str) -> Result<T>
+    where
+        Self: Sized,
+    {
+        self.with_context(|| words.to_string())
+    }
+}
+
+impl<T, E: Into<Failed>> Context<T> for std::result::Result<T, E> {
+    fn with_context<D: std::fmt::Display>(self, words: impl FnOnce() -> D) -> Result<T> {
+        self.map_err(|e| Failed(format!("{}: {}", words(), e.into())))
+    }
+}
+
+impl<T> Context<T> for Option<T> {
+    fn with_context<D: std::fmt::Display>(self, words: impl FnOnce() -> D) -> Result<T> {
+        self.ok_or_else(|| Failed(words().to_string()))
+    }
+}
+
+macro_rules! bail {
+    ($($words:tt)*) => { return Err(Failed(format!($($words)*))) };
+}
+
+macro_rules! ensure {
+    ($held:expr, $($words:tt)*) => { if !$held { bail!($($words)*); } };
+}
 
 /// The `rivet` these cells grade: the binary cargo built from this tree, or the one `RIVET_BIN_OVERRIDE` names (a release under comparison). Never whatever `rivet` is on PATH: an installed older release there made every cell pass on a tree whose load was broken. The binary and its version are printed once.
 fn rivet() -> Command {
@@ -1821,7 +1870,7 @@ fn single_line(text: &str, what: &str) -> Result<String> {
     let line = lines
         .next()
         .with_context(|| format!("{what}: no data row"))?;
-    harness_anyhow::ensure!(lines.next().is_none(), "{what}: more than one data row");
+    ensure!(lines.next().is_none(), "{what}: more than one data row");
     Ok(line.to_string())
 }
 
@@ -1832,7 +1881,7 @@ fn parse_int_row(what: &str, line: &str, sep: char, n: usize) -> Result<Vec<i64>
         .map(|x| x.trim().parse::<i64>())
         .collect::<Result<Vec<_>, _>>()
         .with_context(|| format!("parse {what} integers from `{line}`"))?;
-    harness_anyhow::ensure!(
+    ensure!(
         vals.len() == n,
         "{what}: {} values, expected {n}",
         vals.len()
@@ -1859,7 +1908,7 @@ fn null_counts(
     let mut out = Vec::with_capacity(cols.len());
     for chunk in cols.chunks(NULL_PROFILE_COLUMNS_PER_QUERY) {
         let got = run(&null_count_select(chunk, &col, table), chunk.len())?;
-        harness_anyhow::ensure!(
+        ensure!(
             got.len() == chunk.len(),
             "null-profile: {} counts for {} columns",
             got.len(),
@@ -2014,7 +2063,7 @@ fn sf_read(conn: &str, sql: &str) -> Result<Vec<Vec<serde_json::Value>>> {
         &var("RIVET_SF_WAREHOUSE")?,
         sql,
     )
-    .map_err(harness_anyhow::Error::msg)
+    .map_err(Failed)
 }
 
 /// The one row of `sql` as `n` integers.
@@ -2023,7 +2072,7 @@ fn sf_ints(conn: &str, sql: &str, n: usize) -> Result<Vec<i64>> {
     let [row] = rows.as_slice() else {
         bail!("snowflake: {} rows, expected 1", rows.len());
     };
-    harness_anyhow::ensure!(
+    ensure!(
         row.len() == n,
         "snowflake: {} values, expected {n}",
         row.len()
