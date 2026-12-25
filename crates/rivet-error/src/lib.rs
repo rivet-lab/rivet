@@ -196,6 +196,11 @@ impl Error {
         self.chain.downcast_ref::<E>()
     }
 
+    /// The chain alone, for a library that takes `anyhow`'s own error.
+    pub fn into_chain(self) -> anyhow::Error {
+        self.chain
+    }
+
     /// The context or wrapped error of type `E` by value, else this error back.
     pub fn downcast<E: Display + Debug + Send + Sync + 'static>(self) -> Result<E, Self> {
         let origin = self.origin;
@@ -211,20 +216,6 @@ impl<E: Coded> From<E> for Error {
     }
 }
 
-impl std::ops::Deref for Error {
-    type Target = dyn StdError + Send + Sync + 'static;
-
-    fn deref(&self) -> &Self::Target {
-        &*self.chain
-    }
-}
-
-impl AsRef<dyn StdError + Send + Sync> for Error {
-    fn as_ref(&self) -> &(dyn StdError + Send + Sync + 'static) {
-        &**self
-    }
-}
-
 impl Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         Display::fmt(&self.chain, f)
@@ -234,24 +225,6 @@ impl Display for Error {
 impl Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         Debug::fmt(&self.chain, f)
-    }
-}
-
-impl From<Error> for Box<dyn StdError + Send + Sync + 'static> {
-    fn from(error: Error) -> Self {
-        error.chain.into()
-    }
-}
-
-impl From<Error> for Box<dyn StdError + 'static> {
-    fn from(error: Error) -> Self {
-        error.chain.into()
-    }
-}
-
-impl From<Error> for anyhow::Error {
-    fn from(error: Error) -> Self {
-        error.chain
     }
 }
 

@@ -6315,7 +6315,10 @@ mod refusal_text_tests {
             )
         );
         let other = binlog_read_error(server(1236, SAME_ID), "binlog.000007");
-        assert_eq!(crate::error::error_code(&other), None);
+        assert_eq!(
+            crate::error::error_code(&other),
+            Some("RIVET_SOURCE_QUERY_FAILED")
+        );
         assert!(other.to_string().contains(SAME_ID), "{other}");
     }
 

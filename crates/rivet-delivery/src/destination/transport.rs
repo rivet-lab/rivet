@@ -109,7 +109,7 @@ impl HttpTransport for CloudTransport {
             )
             .set_temporary()
             .with_operation("reqsign::LoadCredential")
-            .set_source(e)
+            .set_source(e.into_chain())
         })?;
         self.inner.fetch(Request::from_parts(parts, body)).await
     }

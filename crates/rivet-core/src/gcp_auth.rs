@@ -584,7 +584,8 @@ impl ProvideCredential for AdcUserTokenLoader {
         _ctx: &reqsign::Context,
     ) -> reqsign::Result<Option<GoogleCredential>> {
         let refused = |e: anyhow::Error| {
-            reqsign::Error::credential_invalid("Google ADC gave no access token").with_source(e)
+            reqsign::Error::credential_invalid("Google ADC gave no access token")
+                .with_source(e.into_chain())
         };
         let client = crate::http::shared_client()
             .or_code(&codes::DEST_CREDENTIALS_INVALID)

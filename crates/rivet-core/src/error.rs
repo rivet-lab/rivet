@@ -460,7 +460,7 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.0.source()
+        self.0.chain().nth(1)
     }
 }
 
@@ -2791,7 +2791,7 @@ mod stop_marker_tests {
     fn opendal_carrying(source: Option<anyhow::Error>, temporary: bool) -> anyhow::Error {
         let mut e = opendal::Error::new(opendal::ErrorKind::Unexpected, "write");
         if let Some(source) = source {
-            e = e.set_source(source);
+            e = e.set_source(source.into_chain());
         }
         if temporary {
             e = e.set_temporary();
