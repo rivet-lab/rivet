@@ -41,15 +41,16 @@ pub mod source {
             lob_delete_refusal, max_tx_bytes, max_tx_rows, named_image_arity_mismatch,
             open_partial_image_refusal, partial_image_refusal, refuse_a_partial_image,
             refuse_by_override_table, refuse_reserved_columns, resolve_cdc_columns,
-            resolve_checkpoint, retype_for_stream, run, schema_read_error, source_type_from_url,
-            spill_dir_for, spill_dir_unless_off, stream_override_refusal, table_absent,
-            table_unreadable, undeclared_key_column, validate_table_ident, with_setup_hint,
+            resolve_checkpoint, resumes_from, retype_for_stream, run, schema_read_error,
+            source_type_from_url, spill_dir_for, spill_dir_unless_off, stream_override_refusal,
+            table_absent, table_unreadable, undeclared_key_column, validate_table_ident,
+            with_setup_hint,
         };
         pub mod checkpoint_identity {
             pub use crate::source::cdc::checkpoint_identity::{
                 ALTER_BACK, CheckpointOwner, IdentityVerdict, RECOVER, canonical_place,
                 checkpoint_invalid, claim_checkpoint, log_gap, lost_file_anchor, owner_of,
-                truncated, undecodable,
+                refuse_a_shared_checkpoint, truncated, undecodable,
             };
         }
         pub mod identity {
