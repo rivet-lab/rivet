@@ -150,6 +150,14 @@ impl Semaphore {
         st.count += 1;
     }
 
+    /// How many permits are held now.
+    pub fn held(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .count
+    }
+
     /// Return a permit and wake one blocked acquirer (if any).
     pub fn release(&self) {
         let mut st = self
@@ -260,6 +268,7 @@ mod tests {
             "worker must be blocked while 2/2 permits are taken"
         );
 
+        assert_eq!(sem.held(), 2, "a parked acquirer holds nothing");
         sem.release();
         admitted(&woke, "worker should have entered after release");
         sem.release();

@@ -2640,6 +2640,32 @@ fn a_stale_low_estimate_does_not_run_chunked_as_one_pass(kind: SourceType) {
     );
 }
 
+/// The chunking row `range_parallel_over_memory_threshold_ends` on the source `kind`: a threshold no process fits in slows a plain parallel chunked run, never stops it.
+fn a_parallel_chunked_run_over_its_memory_threshold_ends(kind: SourceType) {
+    let engine = sql(kind);
+    let (table, _guard) = keyed_table_with_stale_estimate(engine, "oc_memwait", ROWS, ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("chunked")
+        .source_line("tuning: { memory_threshold_mb: 1 }")
+        .export_line("chunk_size: 20")
+        .export_line("parallel: 2");
+    let run = rig
+        .run_with_envs_bounded(&[], std::time::Duration::from_secs(90))
+        .expect("the run waits without end for memory that nothing frees");
+    let said = text(&run);
+    assert!(run.status.success(), "the run delivers the table\n{said}");
+    assert!(
+        said.contains("memory threshold exceeded, waiting before chunk"),
+        "fixture: the run is over its threshold on the plain parallel runner\n{said}"
+    );
+    assert_eq!(
+        parquet_rows(&rig.out_dir()),
+        usize::try_from(ROWS).unwrap(),
+        "every row is delivered\n{said}"
+    );
+}
+
 /// An `(id, v)` table of `ids 1..=n` whose catalog estimate stays at the `analyzed` rows it was last analyzed over.
 fn keyed_table_with_stale_estimate(
     engine: SqlEngine,
@@ -7191,6 +7217,35 @@ fn a_stale_low_estimate_does_not_run_chunked_as_one_pass_mssql() {
 fn a_stale_low_estimate_does_not_run_chunked_as_one_pass_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_stale_low_estimate_does_not_run_chunked_as_one_pass(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parallel_chunked_run_over_its_memory_threshold_ends_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parallel_chunked_run_over_its_memory_threshold_ends_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parallel_chunked_run_over_its_memory_threshold_ends_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parallel_chunked_run_over_its_memory_threshold_ends_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Oracle)
 }
 
 #[test]
