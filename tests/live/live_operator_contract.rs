@@ -2065,6 +2065,60 @@ fn a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command(kind: 
     refuse(s, "compression: snappy", "RIVET_LOAD_RESERVED_COLUMN");
 }
 
+/// An incremental read of a cursor spelled in another case, of a `settle.column` the table does not have and (Oracle) of a cursor finer than a microsecond: check, doctor, plan and run give one refusal, and the read spelled right passes all four.
+fn an_incremental_read_the_table_cannot_carry_is_refused_by_every_command(kind: SourceType) {
+    needs_source::<()>(kind);
+    let engine = sql(kind);
+    let (table, _guard) = id_v_table(engine, "oc_increads", ROWS);
+    let mut rig = engine.rig(&table).mode("incremental");
+    rig.set_export_lines(&["cursor_column: V"]);
+    every_command_refuses(
+        &rig,
+        true,
+        Refused::by_code("RIVET_CONFIG_CURSOR_COLUMN_CASE", 1),
+    );
+    let cursor = format!("cursor_column: {}", engine.col("id"));
+    rig.set_export_lines(&[&cursor, "settle: { column: nope, after: 1h }"]);
+    every_command_refuses(&rig, true, Refused::by_code("RIVET_SOURCE_QUERY_FAILED", 1));
+    #[cfg(feature = "oracle")]
+    if let SqlEngine::Oracle = engine {
+        let (fine, _fine) = engine.create("oc_finecur", "ID NUMBER(9), TS TIMESTAMP(9) NOT NULL");
+        let rig = engine.rig(&fine).mode("incremental");
+        let rig = rig
+            .export_line("cursor_column: TS")
+            .export_line("columns: { TS: timestamp }");
+        every_command_refuses(
+            &rig,
+            true,
+            Refused::by_code("RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND", 5),
+        );
+    }
+    rig.set_export_lines(&[&cursor]);
+    every_command_accepts(&rig, usize::try_from(ROWS).unwrap());
+}
+
+/// A change stream whose `load.pk` names a column the table does not have: check, doctor and run give one refusal, and `run` passes the real key.
+fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command(kind: SourceType) {
+    needs_stream::<ClickHouse>(kind);
+    let mut s = stream_with_column(kind, "oc_streamkey", None, |r| r);
+    s.rig.run_ok();
+    let load = |pk: &str| {
+        format!(
+            "load: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTP_URL}\", database: default, \
+             user: {}, password_env: OC_CH_PASSWORD, pk: [{pk}] }}",
+            CLICKHOUSE_USER.get()
+        )
+    };
+    s.rig.set_top_line(&load("nope"));
+    every_command_refuses(
+        &s.rig,
+        false,
+        Refused::by_code("RIVET_LOAD_KEY_COLUMN_INVALID", 1),
+    );
+    s.rig.set_top_line(&load(s.pk()));
+    s.rig.run_ok();
+}
+
 /// A stream over a column whose name is lower case and starts with an underscore delivers its changes.
 fn a_stream_over_an_underscored_column_is_delivered(kind: SourceType) {
     needs_stream::<()>(kind);
@@ -5007,6 +5061,36 @@ fn a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo() {
             "cycle {cycle}: the refused stream left no checkpoint"
         );
     }
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_over_a_mongo_collection_is_refused_by_every_command() {
+    let (url, _m, _guard) = mongo_db("oc_query", 3);
+    let rig = Rig::mongo_batch("t").source_url(&url);
+    every_command_accepts(&rig, 3);
+    let rig = rig.query("SELECT _id FROM t");
+    every_command_refuses(
+        &rig,
+        true,
+        Refused::by_code("RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED", 1),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_mysql_url_without_a_database_is_refused_by_every_command_and_by_check_strict() {
+    let _mysql = needs::<Mysql>();
+    let (rig, key, _guard) = full_rig(SourceType::Mysql, "oc_nodb", 3);
+    let (server, _) = MYSQL_URL.rsplit_once('/').unwrap();
+    let rig = rig
+        .mode("chunked")
+        .export_line(&format!("chunk_by_key: {key}"));
+    every_command_accepts(&rig, 3);
+    let rig = rig.source_url(server);
+    let want = Refused::by_code("RIVET_CONFIG_SOURCE_URL_INVALID", 1);
+    assert_refused(&rig.cli(&["check", "--strict"]), want);
+    every_command_refuses(&rig, true, want);
 }
 
 #[test]
@@ -9749,6 +9833,71 @@ fn a_read_the_table_cannot_carry_is_refused_by_every_command_mssql() {
 fn a_read_the_table_cannot_carry_is_refused_by_every_command_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_read_the_table_cannot_carry_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_incremental_read_the_table_cannot_carry_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_incremental_read_the_table_cannot_carry_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_incremental_read_the_table_cannot_carry_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_incremental_read_the_table_cannot_carry_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_keyed_by_a_missing_column_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_keyed_by_a_missing_column_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_keyed_by_a_missing_column_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_keyed_by_a_missing_column_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_keyed_by_a_missing_column_is_refused_by_every_command(SourceType::Mongo)
 }
 
 #[test]
