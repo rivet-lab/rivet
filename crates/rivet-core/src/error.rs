@@ -1252,7 +1252,7 @@ pub(crate) mod codes {
         /// A checkpointed run found its `chunk_run` row gone when it came to complete it.
         pub const STATE_CHUNK_CHECKPOINT_GONE: Code = refusal(
             "RIVET_STATE_CHUNK_CHECKPOINT_GONE",
-            "run the export again: it starts a new chunk run (the parts the lost run wrote stay in the destination, in no manifest)",
+            "make sure nothing else resets or restores the state of this export while it runs, then run the export again: it starts a new chunk run (the parts the lost run wrote stay in the destination, in no manifest)",
         );
         /// A resume, reconcile or repair met a stored chunk run planned under another query or other chunk settings.
         pub const STATE_CHUNK_PLAN_CHANGED: Code = refusal(
@@ -2152,6 +2152,150 @@ fn kind_exit(kind: ErrorKind) -> &'static str {
     }
 }
 
+/// What `rivet validate` found wrong at a destination, under its stable id. A finding ends no process by itself: the exit comes from the [`codes`] entry its verdict is raised as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Finding {
+    pub id: &'static str,
+    pub action: &'static str,
+}
+
+impl Finding {
+    /// The finding `id` and what the operator does about it.
+    const fn new(id: &'static str, action: &'static str) -> Self {
+        Finding { id, action }
+    }
+}
+
+/// Every finding of `rivet validate`.
+pub mod findings {
+    use super::Finding;
+
+    pub const PART_MISSING: Finding = Finding::new(
+        "RIVET_VERIFY_PART_MISSING",
+        "restore the part from a copy, or run the export again and load the new run",
+    );
+    pub const PART_SIZE_MISMATCH: Finding = Finding::new(
+        "RIVET_VERIFY_PART_SIZE_MISMATCH",
+        "the part was cut or replaced after the run: restore it, or run the export again",
+    );
+    pub const PART_CHECKSUM_MISMATCH: Finding = Finding::new(
+        "RIVET_VERIFY_PART_CHECKSUM_MISMATCH",
+        "the part's bytes changed after the run: restore it, or run the export again",
+    );
+    pub const VALUE_CHECKSUM: Finding = Finding::new(
+        "RIVET_VERIFY_VALUE_CHECKSUM",
+        "do not load the part: its values are not the ones the run wrote; run the export again",
+    );
+    pub const PART_ROW_COUNT: Finding = Finding::new(
+        "RIVET_VERIFY_PART_ROW_COUNT",
+        "do not load the part: it holds another number of rows than the manifest says; run the export again",
+    );
+    pub const SOURCE_READBACK: Finding = Finding::new(
+        "RIVET_VERIFY_SOURCE_READBACK",
+        "if the source has changed since the run, run the export again; else grade the files alone with `rivet validate --depth full`",
+    );
+    pub const SOURCE_READBACK_NOT_AVAILABLE: Finding = Finding::new(
+        "RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE",
+        "fix what the message names, or use `--depth full`, which does not read the source",
+    );
+    pub const CDC_POSITION: Finding = Finding::new(
+        "RIVET_VERIFY_CDC_POSITION",
+        "do not load the prefix: a change is missing or doubled; keep the files and find what else wrote there before the stream runs again",
+    );
+    pub const SUCCESS_MALFORMED: Finding = Finding::new(
+        "RIVET_VERIFY_SUCCESS_MALFORMED",
+        "another program wrote `_SUCCESS`: find it, then run the export again",
+    );
+    pub const SUCCESS_STALE: Finding = Finding::new(
+        "RIVET_VERIFY_SUCCESS_STALE",
+        "`manifest.json` was replaced after `_SUCCESS` was written: find what replaced it, then run the export again",
+    );
+    pub const MANIFEST_INCONSISTENT: Finding = Finding::new(
+        "RIVET_VERIFY_MANIFEST_INCONSISTENT",
+        "`manifest.json` was cut or edited: restore it, or run the export again",
+    );
+    pub const MANIFEST_READ_ERROR: Finding = Finding::new(
+        "RIVET_VERIFY_MANIFEST_READ_ERROR",
+        "give rivet read access to the destination, then validate again",
+    );
+    pub const SUCCESS_READ_ERROR: Finding = Finding::new(
+        "RIVET_VERIFY_SUCCESS_READ_ERROR",
+        "give rivet read access to the destination, then validate again",
+    );
+    pub const LIST_ERROR: Finding = Finding::new(
+        "RIVET_VERIFY_LIST_ERROR",
+        "give rivet permission to list the destination, then validate again",
+    );
+    pub const UNTRACKED_OBJECT: Finding = Finding::new(
+        "RIVET_VERIFY_UNTRACKED_OBJECT",
+        "a warning: no manifest names the file, so no load reads it; delete it once no run is writing to the prefix",
+    );
+    pub const CONTENT_UNMET: Finding = Finding::new(
+        "RIVET_VERIFY_CONTENT_UNMET",
+        "raise `destination.oneshot_budget_mb` above the size of the parts uploading at once and run the export again, or set `verify: size`",
+    );
+    pub const MANIFEST_REQUIRED: Finding = Finding::new(
+        "RIVET_VERIFY_MANIFEST_REQUIRED",
+        "run the export, or drop `--prefix` to validate the destination the config names",
+    );
+    pub const PARTITION_NOT_DELIVERED: Finding = Finding::new(
+        "RIVET_VERIFY_PARTITION_NOT_DELIVERED",
+        "run the export: the source holds rows for this partition",
+    );
+    pub const DELIVERY_ABSENT: Finding = Finding::new(
+        "RIVET_VERIFY_DELIVERY_ABSENT",
+        "the files of a recorded run are gone: restore them, or run the export again",
+    );
+    pub const MANIFEST_MISSING: Finding = Finding::new(
+        "RIVET_VERIFY_MANIFEST_MISSING",
+        "`manifest.json` is gone while `_SUCCESS` stands: restore it, or run the export again",
+    );
+    pub const RUN_NOT_SUCCESSFUL: Finding = Finding::new(
+        "RIVET_VERIFY_RUN_NOT_SUCCESSFUL",
+        "the run that wrote the prefix did not finish: run the export again, then validate",
+    );
+    pub const VALUE_CHECK_NOT_AVAILABLE: Finding = Finding::new(
+        "RIVET_VERIFY_VALUE_CHECK_NOT_AVAILABLE",
+        "a warning: the values of this format are not compared; use `format: parquet` to have them checked",
+    );
+    pub const CHECKSUM_NOT_RECORDED: Finding = Finding::new(
+        "RIVET_VERIFY_CHECKSUM_NOT_RECORDED",
+        "a warning: the manifest records no checksum for these parts, so their bytes were not compared",
+    );
+    pub const CELLS_WRITTEN_AS_NULL: Finding = Finding::new(
+        "RIVET_VERIFY_CELLS_WRITTEN_AS_NULL",
+        "a warning: the source held a zero or partial date, which the file's type cannot carry; repair it in the source, or accept the NULL",
+    );
+
+    /// Every finding: the docs page and the guard tests read this one list.
+    pub const ALL: &[Finding] = &[
+        PART_MISSING,
+        PART_SIZE_MISMATCH,
+        PART_CHECKSUM_MISMATCH,
+        VALUE_CHECKSUM,
+        PART_ROW_COUNT,
+        SOURCE_READBACK,
+        SOURCE_READBACK_NOT_AVAILABLE,
+        CDC_POSITION,
+        SUCCESS_MALFORMED,
+        SUCCESS_STALE,
+        MANIFEST_INCONSISTENT,
+        MANIFEST_READ_ERROR,
+        SUCCESS_READ_ERROR,
+        LIST_ERROR,
+        UNTRACKED_OBJECT,
+        CONTENT_UNMET,
+        MANIFEST_REQUIRED,
+        PARTITION_NOT_DELIVERED,
+        DELIVERY_ABSENT,
+        MANIFEST_MISSING,
+        RUN_NOT_SUCCESSFUL,
+        VALUE_CHECK_NOT_AVAILABLE,
+        CHECKSUM_NOT_RECORDED,
+        CELLS_WRITTEN_AS_NULL,
+    ];
+}
+
 /// The Markdown error-code reference, generated from [`codes::ALL`].
 pub fn codes_markdown() -> String {
     let mut out = String::from(
@@ -2180,6 +2324,15 @@ pub fn codes_markdown() -> String {
             kind_exit(c.kind),
             c.action.replace('|', "\\|")
         ));
+    }
+    out.push_str(
+        "\n## Findings of `rivet validate`\n\n`rivet validate` prints one line for each thing it finds, \
+         and its JSON names each as `code`. A finding has no exit of its own: one that proves the \
+         data wrong makes the command exit 3, one that kept rivet from checking exits 1 or 2, and a \
+         warning changes nothing.\n\n| finding | what to do |\n|---|---|\n",
+    );
+    for f in findings::ALL {
+        out.push_str(&format!("| `{}` | {} |\n", f.id, f.action));
     }
     out.push_str(
         "\n## Decided by a value\n\n`rivet check` reads at most the first row of an export that \

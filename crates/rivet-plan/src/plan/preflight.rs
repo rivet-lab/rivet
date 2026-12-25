@@ -23,8 +23,29 @@ pub fn diagnose_exports(
     config: &Config,
     exports: &[&ExportConfig],
 ) -> Result<Vec<ExportDiagnostic>> {
+    refuse_hidden_columns(engines, config, exports)?;
     on_probe(engines, config, |engine, source, probe| {
         diagnosed_then_vetted(engine, source, exports, probe)
+    })
+}
+
+/// Refuse, as the plan of a run does, a batch export that reads a column hidden from the account under `columns_from: grants`.
+fn refuse_hidden_columns(
+    engines: Engines,
+    config: &Config,
+    exports: &[&ExportConfig],
+) -> Result<()> {
+    let source = &config.source;
+    let mut batch = exports
+        .iter()
+        .filter(|e| source.columns_from_grants() && !super::type_probe::is_stream(e))
+        .peekable();
+    if batch.peek().is_none() {
+        return Ok(());
+    }
+    let mut src = super::build::connect_source(engines.of, source)?;
+    batch.try_for_each(|export| {
+        super::build::project_table_read(Some(src.as_mut()), engines.of, source, export).map(drop)
     })
 }
 

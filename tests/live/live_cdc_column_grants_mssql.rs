@@ -594,6 +594,11 @@ fn a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_mssql() {
         let out = rig.run();
         let said = said_by(&out);
         assert_refused(&out, Refused::by_code("RIVET_SOURCE_COLUMNS_UNREADABLE", 1));
+        let checked = rig.cli(&["check"]);
+        assert_refused(
+            &checked,
+            Refused::by_code("RIVET_SOURCE_COLUMNS_UNREADABLE", 1),
+        );
         assert!(
             said.contains("`pass`") && said.contains(what),
             "{what}: the refusal names the column and the setting:\n{said}"

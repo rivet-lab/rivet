@@ -129,7 +129,7 @@ pub(super) fn run_cdc_export(
                 0,
                 0,
                 started.elapsed().as_millis() as i64,
-                Some(crate::redact::redact_error(&e)),
+                Some(crate::redact::coded_line(&e)),
             );
             return (Err(e), summary);
         }
@@ -186,7 +186,7 @@ pub(super) fn run_cdc_export(
         duration_ms,
         outcome.as_ref().err().map(|e| match delivered {
             true => super::manifest_writer::unmarked_record(&format!("{e:#}")),
-            false => crate::redact::redact_error(e),
+            false => crate::redact::coded_line(e),
         }),
     );
     summary.peak_rss_mb = peak_rss_mb;
@@ -281,7 +281,7 @@ pub(super) fn refused_run(
     ) {
         log::warn!("{e:#}");
     }
-    let why = Some(crate::redact::redact_error(stopped));
+    let why = Some(crate::redact::coded_line(stopped));
     let mut summary = cdc_summary(&run_id, export, "failed", 0, 0, 0, 0, 0, why);
     publish_run(config_path, config, export, state, &mut summary, false);
     summary

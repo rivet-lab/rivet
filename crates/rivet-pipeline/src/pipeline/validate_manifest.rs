@@ -235,33 +235,37 @@ impl Failure {
 
     /// Stable `RIVET_VERIFY_*` error code for this failure variant.
     pub fn error_code(&self) -> &'static str {
+        self.finding().id
+    }
+
+    /// The registered finding this variant is.
+    fn finding(&self) -> crate::error::Finding {
+        use crate::error::findings;
         match self {
-            Failure::PartMissing { .. } => "RIVET_VERIFY_PART_MISSING",
-            Failure::PartSizeMismatch { .. } => "RIVET_VERIFY_PART_SIZE_MISMATCH",
-            Failure::PartChecksumMismatch { .. } => "RIVET_VERIFY_PART_CHECKSUM_MISMATCH",
-            Failure::ValueChecksumMismatch { .. } => "RIVET_VERIFY_VALUE_CHECKSUM",
-            Failure::PartRowCountMismatch { .. } => "RIVET_VERIFY_PART_ROW_COUNT",
-            Failure::SourceReadbackMismatch { .. } => "RIVET_VERIFY_SOURCE_READBACK",
-            Failure::SourceReadbackNotAvailable { .. } => {
-                "RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE"
-            }
-            Failure::CdcPositionViolation { .. } => "RIVET_VERIFY_CDC_POSITION",
-            Failure::SuccessMarkerMalformed { .. } => "RIVET_VERIFY_SUCCESS_MALFORMED",
-            Failure::SuccessMarkerStale { .. } => "RIVET_VERIFY_SUCCESS_STALE",
-            Failure::ManifestSelfInconsistent { .. } => "RIVET_VERIFY_MANIFEST_INCONSISTENT",
-            Failure::ManifestReadError { .. } => "RIVET_VERIFY_MANIFEST_READ_ERROR",
-            Failure::SuccessMarkerReadError { .. } => "RIVET_VERIFY_SUCCESS_READ_ERROR",
-            Failure::ListPrefixError { .. } => "RIVET_VERIFY_LIST_ERROR",
-            Failure::UntrackedObject { .. } => "RIVET_VERIFY_UNTRACKED_OBJECT",
-            Failure::ContentVerificationUnmet { .. } => "RIVET_VERIFY_CONTENT_UNMET",
-            Failure::ManifestRequiredButAbsent { .. } => "RIVET_VERIFY_MANIFEST_REQUIRED",
-            Failure::PartitionNotDelivered { .. } => "RIVET_VERIFY_PARTITION_NOT_DELIVERED",
-            Failure::RecordedDeliveryAbsent { .. } => "RIVET_VERIFY_DELIVERY_ABSENT",
-            Failure::ManifestMissingUnderMarker { .. } => "RIVET_VERIFY_MANIFEST_MISSING",
-            Failure::RunNotSuccessful { .. } => "RIVET_VERIFY_RUN_NOT_SUCCESSFUL",
-            Failure::ValueCheckNotAvailable { .. } => "RIVET_VERIFY_VALUE_CHECK_NOT_AVAILABLE",
-            Failure::ChecksumNotRecorded { .. } => "RIVET_VERIFY_CHECKSUM_NOT_RECORDED",
-            Failure::CellsWrittenAsNull { .. } => "RIVET_VERIFY_CELLS_WRITTEN_AS_NULL",
+            Failure::PartMissing { .. } => findings::PART_MISSING,
+            Failure::PartSizeMismatch { .. } => findings::PART_SIZE_MISMATCH,
+            Failure::PartChecksumMismatch { .. } => findings::PART_CHECKSUM_MISMATCH,
+            Failure::ValueChecksumMismatch { .. } => findings::VALUE_CHECKSUM,
+            Failure::PartRowCountMismatch { .. } => findings::PART_ROW_COUNT,
+            Failure::SourceReadbackMismatch { .. } => findings::SOURCE_READBACK,
+            Failure::SourceReadbackNotAvailable { .. } => findings::SOURCE_READBACK_NOT_AVAILABLE,
+            Failure::CdcPositionViolation { .. } => findings::CDC_POSITION,
+            Failure::SuccessMarkerMalformed { .. } => findings::SUCCESS_MALFORMED,
+            Failure::SuccessMarkerStale { .. } => findings::SUCCESS_STALE,
+            Failure::ManifestSelfInconsistent { .. } => findings::MANIFEST_INCONSISTENT,
+            Failure::ManifestReadError { .. } => findings::MANIFEST_READ_ERROR,
+            Failure::SuccessMarkerReadError { .. } => findings::SUCCESS_READ_ERROR,
+            Failure::ListPrefixError { .. } => findings::LIST_ERROR,
+            Failure::UntrackedObject { .. } => findings::UNTRACKED_OBJECT,
+            Failure::ContentVerificationUnmet { .. } => findings::CONTENT_UNMET,
+            Failure::ManifestRequiredButAbsent { .. } => findings::MANIFEST_REQUIRED,
+            Failure::PartitionNotDelivered { .. } => findings::PARTITION_NOT_DELIVERED,
+            Failure::RecordedDeliveryAbsent { .. } => findings::DELIVERY_ABSENT,
+            Failure::ManifestMissingUnderMarker { .. } => findings::MANIFEST_MISSING,
+            Failure::RunNotSuccessful { .. } => findings::RUN_NOT_SUCCESSFUL,
+            Failure::ValueCheckNotAvailable { .. } => findings::VALUE_CHECK_NOT_AVAILABLE,
+            Failure::ChecksumNotRecorded { .. } => findings::CHECKSUM_NOT_RECORDED,
+            Failure::CellsWrittenAsNull { .. } => findings::CELLS_WRITTEN_AS_NULL,
         }
     }
 }

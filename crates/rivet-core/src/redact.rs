@@ -637,6 +637,14 @@ pub fn error_object(err: &anyhow::Error) -> serde_json::Value {
     })
 }
 
+/// The failure as the run history and the last line of a command give it: `[CODE] text`, redacted.
+pub fn coded_line(e: &anyhow::Error) -> String {
+    match crate::error::error_code(e) {
+        Some(code) => format!("[{code}] {}", redact_error(e)),
+        None => redact_error(e),
+    }
+}
+
 /// Convenience: format an `anyhow::Error` with `{:#}` and redact the
 /// result in one call.  Use at the boundary of every error-to-artifact
 /// path (`summary.error_message = ...`, `log::error!(... e ...)`).
