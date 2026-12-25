@@ -868,6 +868,110 @@ fn an_interrupted_run_login_picks_another_schema(e: SqlEngine) {
     assert!(said.contains("source.url") && whole == 10, "{ids:?}");
 }
 
+/// The source table dropped and created again with the rows it held and more: refused twice, walked out by a reset, an export of its own or an acceptance that keeps the cursor. On MySQL, whose catalog shows no number of a table, the run continues.
+fn incremental_table_dropped_and_created_again(e: SqlEngine) {
+    e.alive();
+    let (table, _guard) = e.range_table("mode_transition");
+    e.insert(&table, 1..=10, 180, Some(10));
+    let dest = Stages::fresh();
+    let mut rig = staged_for(e, e.rig(&table), &INCREMENTAL_ID, dest.path());
+    rig.run_ok();
+    rig.run_ok();
+    assert_eq!(
+        delivered_ids(e, dest.added().path()),
+        (1..=10).collect::<Vec<_>>()
+    );
+    e.drop_and_create_again(&table);
+    e.insert(&table, 11..=13, 170, Some(10));
+    if !e.numbers_a_new_table() {
+        return delivers_only(e, &rig, &dest, [11, 12, 13], "a new table on MySQL");
+    }
+    for command in ["check", "plan"] {
+        let out = rig.cli(&[command]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && said.contains("RIVET_STATE_CURSOR_STREAM_MISMATCH"),
+            "{command} passes a table created again:\n{said}"
+        );
+    }
+    let elsewhere = tempfile::tempdir().unwrap();
+    let own = format!("{table}_own");
+    let said = rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        STREAM_REFUSED,
+        vec![
+            crate::common::Remedy::new(
+                &format!("`rivet state reset -c <config> --export {table}` starts over"),
+                Then::DeliversTheSource,
+                |r| {
+                    let reset = r.cli(&["state", "reset", "--export", &table]);
+                    assert!(reset.status.success());
+                },
+            ),
+            crate::common::Remedy::new(
+                "give the export a name, a destination",
+                Then::DeliversTheSource,
+                |r| {
+                    r.rebuilt(|r| {
+                        r.export_named(&own)
+                            .dest_path(elsewhere.path().to_path_buf())
+                    })
+                },
+            ),
+            crate::common::Remedy::wrong(
+                "runs `rivet state reset-chunks`, the sibling of the command the text names",
+                Then::Refuses(STREAM_REFUSED),
+                |r| {
+                    let reset = r.cli(&["state", "reset-chunks", "--export", &table]);
+                    assert!(reset.status.success());
+                },
+            ),
+            crate::common::Remedy::new(
+                &format!("`rivet state accept -c <config> --export {table}` takes it"),
+                Then::DeliversTheSource,
+                |r| accept(r, &table),
+            ),
+        ],
+    );
+    let delta = delivered_ids(e, dest.added().path());
+    if said.every_remedy_applied() {
+        assert_eq!(delta, [11, 12, 13], "the accepted run keeps the cursor");
+    }
+    rig.run_ok();
+}
+
+/// An interrupted range-chunk run over a table dropped and created again: refused twice and abandoned by `state reset-chunks`. On MySQL the resume finishes the run.
+fn an_interrupted_run_table_created_again(e: SqlEngine) {
+    e.alive();
+    let (table, _guard) = e.range_table("mode_transition");
+    e.insert(&table, 1..=10, 180, Some(10));
+    let dest = Stages::fresh();
+    let mut rig = staged_for(e, e.rig(&table), &RANGE_CHUNKED, dest.path());
+    let crash = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_chunk_complete:1");
+    assert_eq!(crash.status.code(), Some(101), "the run is interrupted");
+    e.drop_and_create_again(&table);
+    if !e.numbers_a_new_table() {
+        rig.run_ok();
+        let ids = delivered_ids(e, dest.path());
+        return assert_eq!(ids, (1..=10).collect::<Vec<_>>());
+    }
+    let said = rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        Refused::by_code("RIVET_STATE_RUN_SHAPE_CHANGED", 5),
+        vec![crate::common::Remedy::new(
+            "abandons it and the next run starts with a full pass",
+            Then::DeliversTheSource,
+            |r| {
+                let reset = r.cli(&["state", "reset-chunks", "--export", &table]);
+                assert!(reset.status.success());
+            },
+        )],
+    );
+    assert!(said.contains("source table"), "{said}");
+}
+
 /// The source URL moved from `url:` to `url_file:` to `url_env:`: the cursor is kept under each.
 fn incremental_source_url_moved_between_slots(e: SqlEngine) {
     let (table, _guard, dest, rig) = ready_to_run(e);
@@ -2691,6 +2795,64 @@ fn incremental_query_param_value_changes_between_runs_mssql() {
 fn incremental_query_param_value_changes_between_runs_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     incremental_query_param_value_changes_between_runs(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_table_dropped_and_created_again_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_table_dropped_and_created_again(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_table_dropped_and_created_again_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_table_dropped_and_created_again(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_table_dropped_and_created_again_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_table_dropped_and_created_again(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_table_dropped_and_created_again_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_table_dropped_and_created_again(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_table_created_again_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_interrupted_run_table_created_again(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_table_created_again_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_interrupted_run_table_created_again(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_table_created_again_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_interrupted_run_table_created_again(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_table_created_again_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_interrupted_run_table_created_again(sql(SourceType::Oracle))
 }
 
 #[test]

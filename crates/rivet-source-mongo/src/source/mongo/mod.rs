@@ -677,7 +677,7 @@ impl Catalog for MongoSource {
     fn schemas_of(
         &mut self,
         _relations: &[Vec<crate::sql::NamePart>],
-    ) -> Result<Vec<Option<String>>> {
+    ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
         Ok(Vec::new())
     }
 }

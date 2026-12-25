@@ -3747,6 +3747,22 @@ seeds:
         na: "the database is part of the MongoDB URL; the collection is bound to its incarnation instead"
       oracle:
         cells: [incremental_login_picks_another_schema_oracle]
+  - name: recreated-table-read-on
+    class: "the stored cursor of a SQL export is not bound to the table it was written reading, so after that table is dropped and created again under its name the run goes on from the old position, skips the new rows below it and ends exit 0"
+    history: "2026-12-24 - the case left by the refilled-source refusal: a table created again whose rows already reach past the cursor; the number the catalog gives a table (PostgreSQL oid, SQL Server object_id, Oracle object_id) is now part of the stored population and of the run shape; this seed compares no number of a stored cursor"
+    scope: source
+    switch: recreated-table-read-on
+    engines:
+      postgres:
+        cells: [incremental_table_dropped_and_created_again_postgres]
+      mysql:
+        na: "the MySQL catalog shows a login no number of a table that survives an ALTER, so nothing there is compared"
+      mssql:
+        cells: [incremental_table_dropped_and_created_again_mssql]
+      mongo:
+        na: "a collection is bound to its UUID by mongo-progress-not-bound-to-incarnation"
+      oracle:
+        cells: [incremental_table_dropped_and_created_again_oracle]
   - name: dropped-source-table-uncoded
     class: "a verdict every engine types (the relation the export reads does not exist) is recognised by no path, so each path ends with the raw driver error or a generic query-failed code instead of the one refusal"
     history: "2026-10-16 - found by hand on the pilot client's shape (MySQL -> GCS -> BigQuery, cron): an export whose source table was dropped failed as `MySqlError { ERROR 1146 (42S02): Table 'rivet.drop_probe_b' doesn't exist }` with no RIVET_* code (PostgreSQL too), RIVET_SOURCE_QUERY_FAILED on SQL Server and Oracle, through 0.31.0; fixed by one `names_a_missing_relation` / `code_a_missing_relation` on every path that reads the table"

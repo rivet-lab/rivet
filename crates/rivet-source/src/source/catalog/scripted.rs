@@ -18,7 +18,7 @@ pub struct ScriptedCatalog {
     finer_columns: Vec<String>,
     finer_in_query: Vec<String>,
     finer_in_query_error: Option<String>,
-    schemas: Vec<Option<String>>,
+    schemas: Vec<Option<crate::sql::FoundRelation>>,
     schemas_error: Option<String>,
     /// How many times `finer_than_microsecond_in_query` was asked.
     pub finer_in_query_reads: usize,
@@ -49,10 +49,9 @@ impl Default for ScriptedCatalog {
 }
 
 impl ScriptedCatalog {
-    /// Answer `schemas_of` with `schemas` whatever is asked, an empty one as no relation.
+    /// Answer `schemas_of` with `schemas` whatever is asked, each as a server joins it with a table's number, an empty one as no relation.
     pub fn schemas(mut self, schemas: &[&str]) -> Self {
-        let found = |s: &&str| (!s.is_empty()).then(|| s.to_string());
-        self.schemas = schemas.iter().map(found).collect();
+        self.schemas = crate::sql::answers_of(&schemas.join("\u{1f}"));
         self
     }
 
@@ -208,7 +207,7 @@ impl Catalog for ScriptedCatalog {
     fn schemas_of(
         &mut self,
         _relations: &[Vec<crate::sql::NamePart>],
-    ) -> Result<Vec<Option<String>>> {
+    ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
         failure(&self.schemas_error)?;
         Ok(self.schemas.clone())
     }

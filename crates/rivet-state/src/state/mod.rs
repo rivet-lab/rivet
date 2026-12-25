@@ -13,7 +13,9 @@ mod load_journal_store;
 mod load_lease;
 pub use cdc_snapshot_store::joins_capture;
 pub use cursor::{Accepted, Landing, ProgressClaim, ProgressKey};
-pub use cursor::{found_table, incarnation_of_tables, picked_by_the_login, population_of};
+pub use cursor::{
+    found_table, incarnation_of_tables, numbered, picked_by_the_login, population_of,
+};
 pub use load_lease::{LoadLease, NOTHING_DONE, file_token, lock_wait_s, set_lock_wait};
 mod load_spec_store;
 mod metrics;

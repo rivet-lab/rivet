@@ -106,7 +106,8 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>], with_database: bool) 
                 _ => "false".to_string(),
             };
             format!(
-                "coalesce((SELECT {database}n.nspname::pg_catalog.text FROM pg_catalog.pg_class c \
+                "coalesce((SELECT {database}n.nspname::pg_catalog.text || chr(30) || \
+                 CASE WHEN c.relkind IN ('r', 'p', 'm', 'f') THEN c.oid::pg_catalog.text ELSE '' END FROM pg_catalog.pg_class c \
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE {found}), '')"
             )
         })
@@ -707,7 +708,7 @@ impl Catalog for PostgresSource {
     fn schemas_of(
         &mut self,
         relations: &[Vec<crate::sql::NamePart>],
-    ) -> Result<Vec<Option<String>>> {
+    ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
         let Some(sql) = schemas_of_sql(relations, self.database_of_login) else {
             return Ok(Vec::new());
         };
@@ -1233,6 +1234,7 @@ mod tests {
             "to_regclass('Tab')",
             "to_regclass('\"O''x\"')",
             "n.nspname = 's' AND c.relname = 'Tab'",
+            "CASE WHEN c.relkind IN ('r', 'p', 'm', 'f') THEN c.oid",
         ] {
             assert!(sql.contains(part), "{part}: {sql}");
         }

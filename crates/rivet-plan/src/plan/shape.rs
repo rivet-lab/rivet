@@ -23,6 +23,7 @@ pub(crate) const NOT_SHAPING: &[&str] = &[
     "single_pass_of",
     "collection_incarnation",
     "found_tables",
+    "table_numbers",
     "strategy",
     "destination",
     "quality",
@@ -105,6 +106,13 @@ impl ResolvedRunPlan {
             .collect();
         let found = crate::state::picked_by_the_login(&self.found_tables)
             .map(|tables| ("source.url".to_string(), digest(Some(&Value::from(tables)))));
+        let numbers = self.table_numbers.iter().map(|(table, number)| {
+            let table = table.trim_start_matches('=');
+            (
+                format!("source table {table}"),
+                digest(Some(&Value::from(number.as_str()))),
+            )
+        });
         RunShape::new(
             names
                 .into_iter()
@@ -116,6 +124,7 @@ impl ResolvedRunPlan {
                     (key.to_string(), digest(fields.get(name)))
                 })
                 .chain(found)
+                .chain(numbers)
                 .collect(),
         )
     }
@@ -175,6 +184,24 @@ mod tests {
             })
             .collect();
         assert_eq!(keys, want);
+    }
+
+    /// The number of each table a run read is part of its shape, by the table's name, whoever picked its schema.
+    #[test]
+    fn a_run_over_a_table_created_again_has_another_shape() {
+        let numbered = |table: &str, number: &str| {
+            let mut plan = test_plan();
+            plan.table_numbers = [(table.to_string(), number.to_string())].into();
+            plan.run_shape()
+        };
+        let was = numbered("mta.t", "7");
+        assert_eq!(numbered("=mta.t", "7"), was);
+        assert_eq!(
+            numbered("mta.t", "8").changed_from(&was),
+            ["source table mta.t"]
+        );
+        assert!(numbered("mtb.t", "8").changed_from(&was).is_empty());
+        assert!(test_plan().run_shape().changed_from(&was).is_empty());
     }
 
     /// The schemas a run found its tables in are part of its shape once they are known.

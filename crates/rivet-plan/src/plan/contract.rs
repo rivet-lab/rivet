@@ -135,6 +135,9 @@ pub struct ResolvedRunPlan {
     /// The query's tables, each as `state::found_table` records the schema the server finds it in for the login the run reads as, found before the progress claim.
     #[serde(skip)]
     pub found_tables: Vec<String>,
+    /// The number the source's catalog gives each table of `found_tables` it has one for.
+    #[serde(skip)]
+    pub table_numbers: std::collections::BTreeMap<String, String>,
     pub strategy: ExtractionStrategy,
     pub format: FormatType,
     pub compression: CompressionType,
@@ -236,7 +239,10 @@ impl ResolvedRunPlan {
                 )),
                 self.collection_incarnation
                     .clone()
-                    .or_else(|| crate::state::incarnation_of_tables(&self.found_tables))
+                    .or_else(|| {
+                        let found = crate::state::incarnation_of_tables(&self.found_tables)?;
+                        Some(crate::state::numbered(found, &self.table_numbers))
+                    })
                     .as_deref(),
             ),
             column: self.strategy.cursor_identity(),

@@ -170,7 +170,7 @@ pub mod sql {
     #[cfg(feature = "oracle")]
     pub use crate::sql::oracle_range_int_pred;
     pub use crate::sql::{
-        NamePart, aggregate_sql, alias, answers_of, bare_column_source, bind_marker,
+        FoundRelation, NamePart, aggregate_sql, alias, answers_of, bare_column_source, bind_marker,
         bounded_count_sql, count_expr, derived, first_relation, first_rows, null_key_probe_sql,
         oracle_catalog_name, oracle_catalog_preds, outer_from_relation, page_limit, quote_ident,
         relations_read, row_at, row_estimate_sql, row_set, select_over, single_relation,

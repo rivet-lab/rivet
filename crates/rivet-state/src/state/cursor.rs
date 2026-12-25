@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::error::Result;
 use crate::types::CursorState;
 
@@ -80,6 +82,54 @@ pub fn incarnation_of_tables(tables: &[String]) -> Option<String> {
     (!seen.is_empty()).then(|| format!("{FOUND}{}", seen.join(", ")))
 }
 
+/// What follows the tables of an incarnation when the catalog's numbers of them are known.
+const NUMBERED: &str = " ; numbered ";
+
+/// The incarnation `found` of a query's tables with the number the catalog gives each; the login and the query do not tell two numbers apart, so a number never makes another stream.
+pub fn numbered(found: String, numbers: &BTreeMap<String, String>) -> String {
+    if numbers.is_empty() {
+        return found;
+    }
+    format!("{found}{NUMBERED}{}", serde_json::json!(numbers))
+}
+
+/// `text` without the numbers [`numbered`] ends it with, and those numbers.
+fn split_numbers(text: &str) -> (&str, BTreeMap<String, String>) {
+    text.rsplit_once(NUMBERED)
+        .and_then(|(found, json)| Some((found, serde_json::from_str(json).ok()?)))
+        .unwrap_or((text, BTreeMap::new()))
+}
+
+/// A table that was dropped and created again under the name progress was written reading, with the catalog's two numbers of it.
+#[derive(Debug, PartialEq, Eq)]
+struct Recreated {
+    table: String,
+    was: String,
+    now: String,
+}
+
+impl Recreated {
+    /// The first table of `now` that `was` names with another number.
+    fn between(was: &str, now: &str) -> Option<Self> {
+        let bare = |name: &str| name.trim_start_matches(WRITTEN).to_string();
+        let then: BTreeMap<String, String> = split_numbers(was)
+            .1
+            .into_iter()
+            .map(|(t, n)| (bare(&t), n))
+            .collect();
+        let since = split_numbers(now).1.into_iter();
+        since.map(|(t, n)| (bare(&t), n)).find_map(|(table, now)| {
+            let was = then.get(&table).filter(|was| **was != now)?.clone();
+            Some(Self { table, was, now })
+        })
+    }
+
+    /// The table by one of its numbers, as a message names it.
+    fn numbered(&self, number: &str) -> String {
+        format!("{} (number {number} in the source's catalog)", self.table)
+    }
+}
+
 /// The incarnation of those of `tables` whose schema the query does not write.
 pub fn picked_by_the_login(tables: &[String]) -> Option<String> {
     let picked = tables.iter().filter(|t| !t.starts_with(WRITTEN));
@@ -137,15 +187,17 @@ fn quoted(population: &str) -> &str {
     }
 }
 
-/// Whether `stored` names the rows of `now` and no incarnation, and `now` names one.
+/// Whether `stored` names the rows of `now` and no incarnation or no table's number, and `now` names one.
 fn lacks_the_incarnation(stored: &str, now: &str) -> bool {
-    rows_and_incarnation(stored).1.is_none()
-        && rows_and_incarnation(now).1.is_some()
-        && same_rows(stored, now)
+    let incarnation = |p| rows_and_incarnation(p).1.is_some();
+    let numbers = |p| !split_numbers(p).1.is_empty();
+    let lacks = (!incarnation(stored) && incarnation(now)) || (!numbers(stored) && numbers(now));
+    lacks && same_rows(stored, now)
 }
 
-/// A population split into its rows and the collection incarnation it names, if any.
+/// A population split into its rows and the collection incarnation it names, if any, without the numbers of its tables.
 fn rows_and_incarnation(population: &str) -> (&str, Option<&str>) {
+    let population = split_numbers(population).0;
     match population.rsplit_once(INCARNATION) {
         Some((rows, incarnation)) => (rows, Some(incarnation)),
         None => (population, None),
@@ -305,6 +357,14 @@ impl StoredStream {
     }
 }
 
+impl StoredStream {
+    /// The table `key` reads that was created again since the row was written.
+    fn recreated(&self, key: &ProgressKey) -> Option<Recreated> {
+        Recreated::between(self.population.as_deref()?, &key.population)
+            .filter(|_| seeded!("recreated-table-read-on", false, true))
+    }
+}
+
 /// What the row of a progress key holds: the run it is anchored on with that run's owner, the progress a run of the key would continue from (worded) with the stream it was written reading, and the cursor a clean run would seek from with the landing it was stored for (`None`: before landings were recorded).
 #[derive(Default)]
 struct StoredProgress {
@@ -320,11 +380,12 @@ pub enum Accepted {
     NoProgress,
     /// The progress already belongs to what the key reads.
     Unchanged,
-    /// The progress `held` was re-bound from the stream `was` to the stream `now`.
+    /// The progress `held` was re-bound from the stream `was` to the stream `now`; `recreated` when only a table of it was created again.
     Rebound {
         held: String,
         was: String,
         now: String,
+        recreated: bool,
     },
     /// The progress `held`, stored under the source `from`, was moved onto the key's source.
     Rekeyed { held: String, from: String },
@@ -919,6 +980,26 @@ impl StateStore {
                  it as belonging to `{now}` — rows of `{now}` below it are not delivered."
             );
         }
+        if let Some(of) = stored.recreated(&key) {
+            crate::rivet_bail!(
+                crate::error::codes::STATE_CURSOR_STREAM_MISMATCH,
+                "export '{export_name}': table `{}` was dropped and created again since its stored \
+                 progress ({held}) was written (number {} in the source's catalog then, {} now) — \
+                 continuing from it would skip the rows of the new table below it; nothing was \
+                 read or written.\n  \
+                 Hint: if the new table holds the rows the old one had, `rivet state accept -c \
+                 <config> --export {export_name}` takes it as this export's table and the next run \
+                 goes on from the stored progress — rows of the new table below it are not \
+                 delivered. To read the whole new table, `rivet state reset -c <config> --export \
+                 {export_name}` starts over with a full pass, and a `rivet load` of it REPLACES \
+                 the rows in the warehouse that have the same key: to keep them, give the export a \
+                 name, a destination and a warehouse table of its own instead. A table that is \
+                 rebuilt on a schedule needs `rivet state accept` after each rebuild.",
+                of.table,
+                of.was,
+                of.now
+            );
+        }
         if let Some((cursor, landing)) = landed {
             self.claim_landing(&key, &cursor, landing)?;
         }
@@ -1419,7 +1500,11 @@ impl StateStore {
         if let Some(column) = &key.column {
             self.get_owned(export_name, scope, column)?;
         }
-        let Some((was, now)) = stored.another_than(key) else {
+        let of = stored.recreated(key);
+        let recreated = || of.map(|of| (of.numbered(&of.was), of.numbered(&of.now)));
+        let edited = stored.another_than(key);
+        let recreated_only = edited.is_none();
+        let Some((was, now)) = edited.or_else(recreated) else {
             return Ok(Accepted::Unchanged);
         };
         self.execute(
@@ -1438,7 +1523,12 @@ impl StateStore {
                 key.population.as_str().into(),
             ],
         )?;
-        Ok(Accepted::Rebound { held, was, now })
+        Ok(Accepted::Rebound {
+            held,
+            was,
+            now,
+            recreated: recreated_only,
+        })
     }
 
     pub fn list_all(&self) -> Result<Vec<CursorState>> {
@@ -3147,6 +3237,81 @@ mod tests {
         assert_eq!(bound(&s), recorded);
     }
 
+    /// [`found_in`] with the number the catalog gives each table.
+    fn numbered_in(tables: &[(&str, &str)]) -> ProgressKey {
+        let names: Vec<String> = tables.iter().map(|(t, _)| t.to_string()).collect();
+        let numbers = tables.iter().map(|(t, n)| (t.to_string(), n.to_string()));
+        let found = numbered(incarnation_of_tables(&names).unwrap(), &numbers.collect());
+        reading(
+            "orders",
+            "",
+            &population_of("select * from ?".into(), Some(&found)),
+        )
+    }
+
+    /// A table with another number is refused by both numbers until it is accepted; another spelling of the name, a table only one side numbers and a source without numbers are not.
+    #[test]
+    fn a_table_created_again_is_refused_until_it_is_accepted() {
+        let s = store();
+        let first = [("mta.t", "7"), ("ref.u", "8")];
+        s.update_with_column(&numbered_in(&first), "10").unwrap();
+        for same in [
+            numbered_in(&first),
+            numbered_in(&[("=mta.t", "7"), ("ref.u", "8")]),
+            numbered_in(&[("mta.t", "7"), ("ref.v", "9")]),
+            found_in(&["mta.t", "ref.u"]),
+        ] {
+            s.claim(same.clone()).expect("the same tables");
+            assert_eq!(s.accept(&same).unwrap(), Accepted::Unchanged);
+        }
+        let again = numbered_in(&[("=mta.t", "7"), ("ref.u", "88")]);
+        let said = refusal(s.claim(again.clone()), "RIVET_STATE_CURSOR_STREAM_MISMATCH");
+        for part in [
+            "table `ref.u` was dropped and created again",
+            "cursor `10`",
+            "number 8 in the source's catalog then, 88 now",
+            "rivet state accept",
+            "rivet state reset",
+            "REPLACES the rows in the warehouse",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        let accepted = s.accept(&again).unwrap();
+        assert!(
+            matches!(&accepted, Accepted::Rebound { was, now, recreated: true, .. }
+                if was.contains("ref.u (number 8 ") && now.contains("ref.u (number 88 ")),
+            "{accepted:?}"
+        );
+        s.claim(again).expect("accepted as the table it reads now");
+        refusal(
+            s.claim(numbered_in(&first)),
+            "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+        );
+    }
+
+    /// The first claim over progress written without numbers records them, and an interrupted keyset run is bound to them like a cursor.
+    #[test]
+    fn numbers_are_recorded_by_the_first_claim_and_bind_an_unfinished_run() {
+        let s = store();
+        s.update_with_column(&found_in(&["mta.t"]), "10").unwrap();
+        s.claim(numbered_in(&[("mta.t", "7")]))
+            .expect("adopted once");
+        refusal(
+            s.claim(numbered_in(&[("mta.t", "8")])),
+            "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+        );
+        let s = store();
+        let keyset = |number: &str| ProgressKey {
+            mode: "keyset",
+            resumable: true,
+            continues_high_water: false,
+            ..numbered_in(&[("mta.t", number)])
+        };
+        s.set_resume_run_id(&keyset("7"), "run_7").unwrap();
+        s.claim(keyset("7")).expect("the same table");
+        refusal(s.claim(keyset("8")), "RIVET_STATE_CURSOR_STREAM_MISMATCH");
+    }
+
     /// A schema is marked as written only when it is the one the query names, whatever its letter case.
     #[test]
     fn a_table_is_recorded_with_who_picked_its_schema() {
@@ -3240,7 +3405,13 @@ mod tests {
                 "RIVET_STATE_CURSOR_STREAM_MISMATCH",
             );
 
-            let Accepted::Rebound { held, was, now: is } = s.accept(&edited).unwrap() else {
+            let Accepted::Rebound {
+                held,
+                was,
+                now: is,
+                recreated: false,
+            } = s.accept(&edited).unwrap()
+            else {
                 panic!("the edit is accepted");
             };
             assert_eq!(held, "cursor `10`");

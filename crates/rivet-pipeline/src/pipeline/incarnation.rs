@@ -1,5 +1,7 @@
 //! **Layer: Execution** — binds the progress of an export to what its source finds under the names it reads: a MongoDB collection's incarnation, the schemas of a SQL query's tables.
 
+use std::collections::BTreeMap;
+
 use crate::config::capability::{EngineCapabilities as _, ProgressIdentity};
 use crate::error::Result;
 use crate::journal::RunEvent;
@@ -42,17 +44,21 @@ pub(crate) fn bound_to_schemas(
         return Ok(None);
     }
     let schemas = src.catalog().schemas_of(&tables)?;
-    let found_tables = tables
-        .iter()
-        .zip(schemas)
-        .filter_map(|(name, schema)| {
-            let (table, written) = name.split_last()?;
-            let written = written.last().map(|part| part.name.as_str());
-            Some(crate::state::found_table(&schema?, written, &table.name))
-        })
-        .collect();
+    let (mut found_tables, mut table_numbers) = (Vec::new(), BTreeMap::new());
+    for (name, found) in tables.iter().zip(schemas) {
+        let (Some((table, written)), Some(found)) = (name.split_last(), found) else {
+            continue;
+        };
+        let written = written.last().map(|part| part.name.as_str());
+        let name = crate::state::found_table(&found.schema, written, &table.name);
+        if let Some(number) = found.number {
+            table_numbers.insert(name.clone(), number);
+        }
+        found_tables.push(name);
+    }
     Ok(Some(ResolvedRunPlan {
         found_tables,
+        table_numbers,
         ..plan.clone()
     }))
 }
@@ -370,9 +376,17 @@ mod tests {
     #[test]
     fn the_schemas_found_are_carried_by_the_plan() {
         let plan = sql_plan(crate::config::SourceType::Postgres, keyset(true, true));
-        let mut found = ScriptedSource::over(ScriptedCatalog::default().schemas(&["mta", "S"]));
+        let mut found =
+            ScriptedSource::over(ScriptedCatalog::default().schemas(&["mta\u{1e}7", "S"]));
         let bound = bound_to_schemas(&plan, &mut found).unwrap().unwrap();
         assert_eq!(bound.found_tables, ["mta.t", "=S.u"]);
+        assert_eq!(bound.table_numbers, [("mta.t".into(), "7".into())].into());
+        assert!(
+            bound
+                .progress_key()
+                .population
+                .ends_with("{\"mta.t\":\"7\"}")
+        );
         assert_ne!(
             bound.progress_key().population,
             plan.progress_key().population

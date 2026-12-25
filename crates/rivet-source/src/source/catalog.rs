@@ -1,6 +1,6 @@
 use super::cdc::ReadableColumns;
 use crate::error::Result;
-use crate::sql::NamePart;
+use crate::sql::{FoundRelation, NamePart};
 use crate::types::{ColumnOverrides, TypeMapping};
 
 /// The questions check, plan and run put to a source's catalog; every engine answers each one and none has a default.
@@ -33,8 +33,8 @@ pub trait Catalog {
     /// The catalog's number of the table each name of a CDC stream stands for now, in their order, `None` for a name that finds no table; an engine whose log or capture tells that another table took the name answers with an empty list.
     fn table_numbers(&mut self, captured: &[String]) -> Result<Vec<Option<String>>>;
 
-    /// The schema the server finds each name of `relations` (one part or two) in for this login, in their order, `None` for a name that finds no relation; an engine whose URL already names what a bare name means answers with an empty list.
-    fn schemas_of(&mut self, relations: &[Vec<NamePart>]) -> Result<Vec<Option<String>>>;
+    /// The schema the server finds each name of `relations` (one part or two) in for this login and the number its catalog gives a table, in their order, `None` for a name that finds no relation; an engine whose URL already names what a bare name means answers with an empty list.
+    fn schemas_of(&mut self, relations: &[Vec<NamePart>]) -> Result<Vec<Option<FoundRelation>>>;
 }
 
 /// The primary key of `relation` for a record of the run, or `None` when the table has none, the engine does not say, or the read failed (the failure is logged).

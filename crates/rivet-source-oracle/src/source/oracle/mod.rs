@@ -856,8 +856,10 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>]) -> Option<String> {
             };
             let synonym = |of: &str| {
                 format!(
-                    "(SELECT MIN(s.table_owner || NVL2(s.db_link, '@' || s.db_link, '')) \
-                     FROM all_synonyms s WHERE s.owner = {of} AND s.synonym_name = {table})"
+                    "(SELECT MIN(s.table_owner || NVL2(s.db_link, '@' || s.db_link, '') || CHR(30) || b.object_id) \
+                     FROM all_synonyms s LEFT JOIN all_objects b ON b.owner = s.table_owner \
+                     AND b.object_name = s.table_name AND b.object_type = 'TABLE' AND s.db_link IS NULL \
+                     WHERE s.owner = {of} AND s.synonym_name = {table})"
                 )
             };
             let public = if public {
@@ -866,7 +868,8 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>]) -> Option<String> {
                 String::new()
             };
             format!(
-                "COALESCE((SELECT MIN(o.owner) FROM all_objects o WHERE o.owner = {owner} \
+                "COALESCE((SELECT NVL2(MIN(o.owner), MIN(o.owner) || CHR(30) \
+                 || MAX(DECODE(o.object_type, 'TABLE', o.object_id)), NULL) FROM all_objects o WHERE o.owner = {owner} \
                  AND o.object_name = {table} \
                  AND o.object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW')), {}{public})",
                 synonym(&owner)
@@ -945,7 +948,7 @@ impl Catalog for OracleSource {
     fn schemas_of(
         &mut self,
         relations: &[Vec<crate::sql::NamePart>],
-    ) -> Result<Vec<Option<String>>> {
+    ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
         let Some(sql) = schemas_of_sql(relations) else {
             return Ok(Vec::new());
         };
@@ -1233,6 +1236,8 @@ mod tests {
             "s.owner = 'PUBLIC' AND s.synonym_name = 'T'",
             "o.owner = 'HR' AND o.object_name = 'O''x'",
             "s.owner = 'HR' AND s.synonym_name = 'O''x'",
+            "MAX(DECODE(o.object_type, 'TABLE', o.object_id))",
+            "b.object_type = 'TABLE' AND s.db_link IS NULL",
         ] {
             assert!(sql.contains(part), "{part}: {sql}");
         }

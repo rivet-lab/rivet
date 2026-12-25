@@ -293,6 +293,7 @@ pub fn build_plan_on(
         single_pass_of,
         collection_incarnation: None,
         found_tables: Vec::new(),
+        table_numbers: Default::default(),
         partition_rollover: partition_rollover_of(config, export),
         source_table: export
             .snapshot_label
