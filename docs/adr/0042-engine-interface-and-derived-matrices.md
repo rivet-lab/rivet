@@ -182,7 +182,7 @@ Facts at `origin/main` 2e48728. 35 files `docs/*-matrix.yaml` plus `docs/bench/m
 | cdc-cli-surface | `rivet cdc` flags from `docs/reference/cli-reference.md`, generated from clap (`cdc_cli_surface_guard.rs`) | `SourceType`, text | 53 / 0 / 12 / 0 | fully generated | both axes come from code |
 | cdc-evidence | hand (mutation shapes) | engines with a `src/source/<engine>/cdc.rs` (`cdc_evidence_matrix_guard.rs`) | 0 / 0 / 19 / 66 sound | stays hand | a cell grades whether a mutant is caught; that is a review verdict |
 | cdc | hand | `SourceType`, text | 152 / 3 / 145 / 0 | semi-generated | some `na` are CDC capabilities |
-| cdc-type-fidelity | `RivetType`, text, through the hand map `RIVET_TYPE_ROWS` | `SourceType`, text | 63 / 1 / 61 / 0 | fully generated | rows become `CommonKind`; ADR-0043 H9 generates the type bodies |
+| cdc-type-fidelity | `RivetType`, text, through the hand map `RIVET_TYPE_ROWS` | `SourceType`, text | 63 / 1 / 61 / 0 | fully generated | rows are `CommonKind` (delivered 2026-12-24) |
 | chunking | hand | `SourceType`, text | 152 / 0 / 83 / 0 | semi-generated | some `na` are chunking capabilities |
 | cli-flag | hand | `SourceType`, text | 37 / 0 / 23 / 0 | semi-generated | rows are strategy cases, not flags of one command |
 | cli-surface | hand | hand (the `state` subcommands) | 10 / 0 / 4 / 0 | semi-generated | columns can be read from clap |
@@ -300,7 +300,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | cdc-cli-surface | P | the `cdc` arguments of the clap tree (`Commands`, `src/cli/args.rs:62`) | `SourceType::ALL` (`crates/rivet-core/src/engine.rs:39`) | `Capability::Mode(Cdc)`; an engine-owned flag by `CdcOption::owner` (to add) | none |
 | cdc-evidence | R | seeded recall over `dev/seeded` | engines from `SourceType::answer(Capability::Mode(Cdc))`, not file presence | capability answer | none |
 | cdc | S | scenario attribute; op rows from `ChangeOp::ALL` (to add on `crates/rivet-source/src/source/cdc/mod.rs:123`) | `SourceType::ALL` | `Capability::Mode(Cdc)`, `CdcMultiTable`, `CdcPublication`, `ContinuousCdc` | none |
-| cdc-type-fidelity | A | `CommonKind::ALL` (to add) plus the native types of the per-engine tables (to add) | `SourceType::ALL` | `TargetOutcome::of` (`crates/rivet-core/src/types/outcome.rs:26`); no native type of that kind on the engine | none |
+| cdc-type-fidelity | A | `CommonKind::ALL`, derived in `tests/scenarios/src/kind.rs`; a `RivetType` that is no common kind and the hand value tests as scenario rows | `SourceType::ALL` | no column of that kind the change stream captures: `EngineTypes::cdc_common_kinds` does not list it | none |
 | chunking | S | scenario attribute | `SourceType::ALL` | `Capability::RangeSplit` and `Mode(Chunked)` | none |
 | cli-flag | S | scenario attribute; its flags are compared with the clap tree, one `--mode` row per `ExportMode` | `SourceType::ALL` | `Capability::Mode(_)`, `RangeSplit` | none |
 | cli-surface | S | scenario attribute; the `--export` and `--last` rows are each one test over the leaves whose clap arguments hold the flag | `Leaf::ALL` (`src/cli/roles.rs:97`), replacing the hand `state` subcommand columns | none | none |
@@ -335,7 +335,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 
 | Type | Crate (ADR-0044) | Replaces | Matrices |
 |---|---|---|---|
-| `CommonKind::ALL` through `enum_with_all!` on `CommonKind` (`crates/rivet-core/src/types/kind.rs:7`), done 2026-12-24, with `EngineTypes::common_kinds`, each engine's own answer read off its type mapping | `rivet-core` | the test-local `const ALL: [CommonKind; 16]` (`crates/rivet-core/src/types/kind_doc.rs:10`) and the hand map `RIVET_TYPE_ROWS` | type-fidelity, cdc-type-fidelity, warehouse-load, csv-fidelity |
+| `CommonKind::ALL` through `enum_with_all!` on `CommonKind` (`crates/rivet-core/src/types/kind.rs:7`), done 2026-12-24, with `EngineTypes::common_kinds`, each engine's own answer read off its type mapping | `rivet-core` | the test-local `const ALL: [CommonKind; 16]` (`crates/rivet-core/src/types/kind_doc.rs:10`) and the hand map `RIVET_TYPE_ROWS`, both deleted | type-fidelity, cdc-type-fidelity, warehouse-load, csv-fidelity |
 | `EngineTypes::native_types`, done 2026-12-24: the names of the native types the engine's own mapping delivers, enumerated from the wire types it reads | each engine crate | the review that a new native type has a type-capability row | type-capability |
 | `PartitionForm::VARIANT_NAMES` and `Granularity::ALL`, done 2026-12-24; no `PartitionKind`, which only a test would read | `rivet-config` | the hand load-spec rows | load-spec |
 | `CdcPhase` with `ALL`, one variant per crash point | `rivet-core`, beside `test_hook` (`crates/rivet-core/src/test_hook.rs:77`) | the seven `maybe_panic_at("cdc_…")` strings (`src/pipeline/cdc/mod.rs:95`, `:100`; `src/pipeline/cdc/sink.rs:388`, `:412`, `:414`, `:416`, `:606`) | cdc-axis, durability-ordering |

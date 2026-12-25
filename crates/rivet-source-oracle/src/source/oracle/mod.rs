@@ -839,13 +839,17 @@ fn result_columns<M: Clone>(
     (all.len() >= tail).then_some((row_index, metas))
 }
 
-/// The query for the `OBJECT_ID` of the table a CDC stream names `cfg`; a TRUNCATE or a MOVE keeps the number.
-fn table_number_sql(cfg: &str) -> String {
-    let (owner, table) = crate::sql::oracle_catalog_preds(cfg);
-    format!(
-        "SELECT TO_CHAR(object_id) FROM all_objects \
-           WHERE owner = {owner} AND object_name = {table} AND object_type = 'TABLE'"
-    )
+/// The name a CDC stream gives a table as `cfg`, each part as the catalog spells it.
+fn captured_relation(cfg: &str) -> Vec<crate::sql::NamePart> {
+    let parts = match cfg.rsplit_once('.') {
+        Some((owner, table)) => vec![owner, table],
+        None => vec![cfg],
+    };
+    let exact = |part| crate::sql::NamePart {
+        name: crate::sql::oracle_catalog_name(part),
+        quoted: true,
+    };
+    parts.into_iter().map(exact).collect()
 }
 
 /// The read of the owner each name of `relations` is found under, a synonym followed to the object it stands for, joined by `CHR(31)` in their order (empty for a name that finds nothing); `None` when nothing is asked.
@@ -871,8 +875,10 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>]) -> Option<String> {
             };
             let synonym = |of: &str| {
                 format!(
-                    "(SELECT MIN(s.table_owner || NVL2(s.db_link, '@' || s.db_link, '')) \
-                     FROM all_synonyms s WHERE s.owner = {of} AND s.synonym_name = {table})"
+                    "(SELECT MIN(s.table_owner || NVL2(s.db_link, '@' || s.db_link, '') || CHR(30) || b.object_id) \
+                     FROM all_synonyms s LEFT JOIN all_objects b ON b.owner = s.table_owner \
+                     AND b.object_name = s.table_name AND b.object_type = 'TABLE' AND s.db_link IS NULL \
+                     WHERE s.owner = {of} AND s.synonym_name = {table})"
                 )
             };
             let public = if public {
@@ -881,7 +887,8 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>]) -> Option<String> {
                 String::new()
             };
             format!(
-                "COALESCE((SELECT MIN(o.owner) FROM all_objects o WHERE o.owner = {owner} \
+                "COALESCE((SELECT NVL2(MIN(o.owner), MIN(o.owner) || CHR(30) \
+                 || MAX(DECODE(o.object_type, 'TABLE', o.object_id)), NULL) FROM all_objects o WHERE o.owner = {owner} \
                  AND o.object_name = {table} \
                  AND o.object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW')), {}{public})",
                 synonym(&owner)
@@ -950,17 +957,20 @@ impl Catalog for OracleSource {
         Ok(Vec::new())
     }
 
-    fn table_numbers(&mut self, captured: &[String]) -> Result<Vec<Option<String>>> {
-        captured
+    fn captured_relations(
+        &mut self,
+        captured: &[String],
+    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
+        Ok(captured
             .iter()
-            .map(|cfg| self.query_scalar(&table_number_sql(cfg)))
-            .collect()
+            .map(|c| Some(captured_relation(c)))
+            .collect())
     }
 
     fn schemas_of(
         &mut self,
         relations: &[Vec<crate::sql::NamePart>],
-    ) -> Result<Vec<Option<String>>> {
+    ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
         let Some(sql) = schemas_of_sql(relations) else {
             return Ok(Vec::new());
         };
@@ -1248,6 +1258,8 @@ mod tests {
             "s.owner = 'PUBLIC' AND s.synonym_name = 'T'",
             "o.owner = 'HR' AND o.object_name = 'O''x'",
             "s.owner = 'HR' AND s.synonym_name = 'O''x'",
+            "MAX(DECODE(o.object_type, 'TABLE', o.object_id))",
+            "b.object_type = 'TABLE' AND s.db_link IS NULL",
         ] {
             assert!(sql.contains(part), "{part}: {sql}");
         }
@@ -1271,12 +1283,15 @@ mod tests {
     }
 
     #[test]
-    fn the_number_of_a_captured_table_is_its_object_id_under_its_owner() {
-        let sql = super::table_number_sql("rivet.orders");
-        assert!(sql.starts_with("SELECT TO_CHAR(object_id) FROM all_objects"));
-        let (owner, table) = crate::sql::oracle_catalog_preds("rivet.orders");
-        assert!(sql.contains(&format!("owner = {owner} AND object_name = {table}")));
-        assert!(sql.ends_with("object_type = 'TABLE'"));
+    fn a_captured_name_is_looked_up_as_the_catalog_spells_it() {
+        let names = |cfg: &str| -> Vec<String> {
+            let parts = super::captured_relation(cfg);
+            assert!(parts.iter().all(|p| p.quoted));
+            parts.into_iter().map(|p| p.name).collect()
+        };
+        assert_eq!(names("rivet.orders"), ["RIVET", "ORDERS"]);
+        assert_eq!(names("rivet.\"Orders\""), ["RIVET", "Orders"]);
+        assert_eq!(names("orders"), ["ORDERS"]);
     }
 
     #[test]

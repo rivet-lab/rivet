@@ -1468,7 +1468,7 @@ fn a_known_defect_fixed_in_the_ledger_only_is_refused() {
         .as_sequence_mut()
         .unwrap()
         .iter_mut()
-        .find(|sc| sc["id"] == "type_network")
+        .find(|sc| sc["id"] == "type_text")
         .and_then(|sc| sc["postgres"].as_mapping_mut())
         .unwrap();
     cell.insert(

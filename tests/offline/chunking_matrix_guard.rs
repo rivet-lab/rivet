@@ -369,19 +369,7 @@ const MATRICES: &[(&str, usize)] = &[
     // Raised 0 -> 3 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 3 -> 0 (2026-10-08): the three Oracle split stand cells.
     ("docs/pool-split-matrix.yaml", 0),
-    // CDC per-type value fidelity — the change-stream sibling of type-fidelity, the
-    // axis where findings #2 (MSSQL MONEY>2^53), #3 (MySQL ENUM cross-db) and #4
-    // (BIT(64) bit 63) lived: batch correct, CDC/edge sibling not. Workhorse cells
-    // cite each engine's ledger-generated *_cdc_delivers_values_as_batch_does
-    // (CDC==batch and both==source via DuckDB); edge scenarios cite the range-specific
-    // tests. Row axis is
-    // GENERATIVELY complete over RivetType (matrix_cdc_type_rows_cover_every_rivet_type).
-    // 0 gaps: every (type × engine) cell is a test or a justified n/a.
-    // Raised 0 -> 11 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
-    // Lowered 11 -> 5 (2026-09-30): the Oracle integer/float/decimal/date-time/text/binary
-    // cells are graded independently by oracle_cdc_delivers_values_as_batch_does.
-    // Lowered 5 -> 1 (2026-10-08): four Oracle kinds CDC refuses at open are na.
-    // Lowered 1 -> 0 (2026-10-08): the Oracle non-UTC-session cell asserts hard-coded UTC instants.
+    // Generated from `CommonKind::ALL`, `EngineTypes::cdc_common_kinds` and the scenario registry.
     // Raised 0 -> 1 (2026-11-22): the PostgreSQL timestamp-as-text cell is a disagreement of batch and stream, an open defect with a ledger entry (#1162).
     // Lowered 1 -> 0 (2026-12-24): the stream delivers the server's text of a PostgreSQL timestamp declared text, as batch does.
     ("docs/cdc-type-fidelity-matrix.yaml", 0),
@@ -510,27 +498,25 @@ const ORACLE_STRENGTHS: &[&str] = &["independent", "differential", "self", "fail
 /// raise it — the ratchet drives the shared-decode-blind self-oracle debt to 0.
 const ORACLE_TRACKED: &[(&str, usize)] = &[
     // ratchet-pin: matrix-weak-oracles (review 2027-02-01) sum
-    // CDC value-decode — the differential debt was ground to 0: every (type × SQL
-    // engine) cell is now an INDEPENDENT DuckDB-vs-source oracle (via the ledger-generated
-    // *_cdc_delivers_values_as_batch_does tests) or a fail_loud/na,
-    // never the shared-decode *_matches_batch self-oracle. Ceiling 0: any new
-    // differential CDC-type cell fails CI.
+    // CDC type fidelity: every cell is read by DuckDB against the source or asserts a coded refusal. Ceiling 0.
     ("docs/cdc-type-fidelity-matrix.yaml", 0),
     // Batch type fidelity: a cell per kind and engine graded by the DuckDB oracle, and the hand value tests. Ceiling 0.
     ("docs/type-fidelity-matrix.yaml", 0),
 ]; // ratchet-pin: end
 
 impl Scenario {
-    /// Whether the row grades a kind that no column of `engine` is read as.
-    fn unread_on(&self, engine: &str) -> bool {
+    /// Whether the row of the ledger `path` grades a kind that `engine` does not hold.
+    fn unread_on(&self, engine: &str, path: &str) -> bool {
         self.reads.as_deref().is_some_and(|label| {
             let kind = CommonKind::ALL
                 .into_iter()
                 .find(|k| k.label() == label)
                 .unwrap_or_else(|| panic!("scenario '{}' reads no common kind `{label}`", self.id));
-            !rivet_scenarios::kind::engines(kind)
-                .iter()
-                .any(|e| e.label() == engine)
+            let engines = match path {
+                "docs/cdc-type-fidelity-matrix.yaml" => rivet_scenarios::kind::cdc_engines(kind),
+                _ => rivet_scenarios::kind::engines(kind),
+            };
+            !engines.iter().any(|e| e.label() == engine)
         })
     }
 
@@ -560,7 +546,10 @@ impl Scenario {
             .iter()
             .filter_map(|eng| match self.cells.get(eng) {
                 Some(cell) => Some((eng.as_str(), cell)),
-                None if !self.needs.is_empty() || self.reach.is_some() || self.unread_on(eng) => {
+                None if !self.needs.is_empty()
+                    || self.reach.is_some()
+                    || self.unread_on(eng, path) =>
+                {
                     None
                 }
                 None => panic!("{path} scenario '{}' is missing column '{}'", self.id, eng),
@@ -1143,55 +1132,32 @@ fn matrix_columns_equal_the_axis_enum_they_are_keyed_on() {
     }
 }
 
-/// The RivetType FAMILY → cdc-type scenario id each variant must map to: the
-/// authoritative type enumeration paired with the required matrix row. Parametric
-/// variants (`Decimal{}`, `Time{}`, `Timestamp{}`, `List{}`) map by family;
-/// `Unsupported` is not a real column type (n/a by nature) and is excluded below.
-const RIVET_TYPE_ROWS: &[(&str, &str)] = &[
-    ("Bool", "type_boolean"),
-    ("Int16", "type_integer_families"),
-    ("Int32", "type_integer_families"),
-    ("Int64", "type_integer_families"),
-    ("UInt64", "type_integer_families"),
-    ("Float32", "type_float"),
-    ("Float64", "type_float"),
-    ("Decimal", "type_decimal"),
-    ("Date", "type_date_time"),
-    ("Time", "type_date_time"),
-    ("Timestamp", "type_timestamp_tz"),
-    ("String", "type_text"),
-    ("Text", "type_text"),
-    ("Binary", "type_binary"),
-    ("Json", "type_json"),
-    ("Uuid", "type_uuid"),
-    ("Enum", "type_enum"),
-    ("Interval", "type_interval"),
-    ("List", "type_list"),
-];
-
-/// GENERATIVE row-completeness (the row-axis sibling of the column guard): `RIVET_TYPE_ROWS` names exactly the `RivetType` variants, `Unsupported` apart, and every row it maps to exists in the CDC type-fidelity matrix. A new `RivetType` cannot ship without a CDC-fidelity row.
+/// GENERATIVE row-completeness: a `RivetType` variant is a common kind, whose CDC row is derived, or has a CDC type-fidelity row of its own name, `Unsupported` apart.
 #[test]
-fn matrix_cdc_type_rows_cover_every_rivet_type() {
-    let variants: BTreeSet<&str> = RivetType::VARIANT_NAMES
+fn every_rivet_type_outside_the_common_kinds_has_a_cdc_type_row() {
+    let variant = |debug: String| debug.split([' ', '{']).next().unwrap_or("").to_string();
+    let common: BTreeSet<String> = CommonKind::ALL
         .into_iter()
-        .filter(|v| *v != "Unsupported")
+        .flat_map(|k| {
+            let read = k
+                .rivet_type()
+                .map_or("Decimal".into(), |t| format!("{t:?}"));
+            [variant(read), format!("{k:?}")]
+        })
         .collect();
-    let mapped: BTreeSet<&str> = RIVET_TYPE_ROWS.iter().map(|(v, _)| *v).collect();
-    assert_eq!(
-        mapped, variants,
-        "RIVET_TYPE_ROWS must name exactly the RivetType variants (Unsupported apart). A NEW type \
-         must not ship without a CDC-fidelity row: map it to a `type_*` scenario (add the row to \
-         docs/cdc-type-fidelity-matrix.yaml if it is a new family)"
-    );
     let matrix = load_matrix("docs/cdc-type-fidelity-matrix.yaml");
     let ids: HashSet<&str> = matrix.scenarios.iter().map(|s| s.id.as_str()).collect();
-    for (variant, scenario) in RIVET_TYPE_ROWS {
-        assert!(
-            ids.contains(scenario),
-            "RivetType::{variant} maps to cdc-type row '{scenario}', MISSING from \
-             docs/cdc-type-fidelity-matrix.yaml: add the scenario (a test/gap/na cell per engine)"
-        );
-    }
+    let outside: Vec<&str> = RivetType::VARIANT_NAMES
+        .into_iter()
+        .filter(|v| *v != "Unsupported" && !common.contains(*v))
+        .collect();
+    let mut with_a_row = outside.clone();
+    with_a_row.retain(|v| ids.contains(v.to_lowercase().as_str()));
+    assert_eq!(
+        with_a_row, outside,
+        "a RivetType is no common kind and docs/cdc-type-fidelity-matrix.yaml has no row of its \
+         name: add a `CdcTypeFidelity` scenario to tests/scenarios/src/attr.rs"
+    );
 }
 
 /// GENERATIVE row-completeness for the cycle ledger: one row per `ExportMode` variant per
