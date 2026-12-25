@@ -286,10 +286,7 @@ fn three_mongo_full_cycles(kind: WarehouseKind) {
 
     for (cycle, rows) in [(1, FIRST), (2, FIRST), (3, FIRST + 5)] {
         if cycle == 3 {
-            let docs = DELTA
-                .map(|i| mongodb::bson::doc! { "_id": i, "v": format!("row{i}") })
-                .collect();
-            m.insert_many(&coll, docs);
+            add_documents(&m, &coll, DELTA, |i| i.into());
         }
         rig.run_ok();
         let said = w.load(&rig);
@@ -313,27 +310,37 @@ fn three_mongo_full_cycles(kind: WarehouseKind) {
     }
 }
 
-/// A MongoDB `resume: true` export under `layout: base_buffer`.
+/// Insert one document per id of `ids`, its `_id` spelled by `key`.
+fn add_documents(
+    m: &MongoTest,
+    coll: &str,
+    ids: std::ops::RangeInclusive<i64>,
+    key: fn(i64) -> mongodb::bson::Bson,
+) {
+    let docs = ids
+        .map(|i| mongodb::bson::doc! { "_id": key(i), "v": format!("row{i}") })
+        .collect();
+    m.insert_many(coll, docs);
+}
+
+/// A MongoDB `resume: true` export under `layout: base_buffer`, its `_id` a string, which a warehouse can order.
 fn three_mongo_resume_base_cycles(kind: WarehouseKind) {
     let Some(mut w) = Warehouse::of(kind, "cyc_resume") else {
         return;
     };
     let (db, coll) = (unique_name("cyc"), unique_name("cyc"));
-    let _guard = MongoDbGuard {
-        port: 27017,
-        db: db.clone(),
+    let url = mongo_url(SourceType::Mongo, &db);
+    let source = MongoCollection {
+        db: MongoTest::connect_url(&url, &db),
+        name: coll.clone(),
     };
-    let m = MongoTest::connect(27017, &db);
     w.adopt(&coll);
     let rig = Rig::mongo_batch(&coll)
-        .source_url(&MongoTest::url(27017, &db))
+        .source_url(&url)
         .mongo("page_size: 7, resume: true");
     let rig = w.shape_base_buffer(rig, "_id");
     base_takes_every_delta(&w, &rig, &coll, ("_id", "_id"), |ids| {
-        let docs = ids
-            .map(|i| mongodb::bson::doc! { "_id": format!("{i:04}"), "v": format!("row{i}") })
-            .collect();
-        m.insert_many(&coll, docs);
+        add_documents(&source.db, &coll, ids, |i| format!("{i:04}").into());
     });
 }
 
