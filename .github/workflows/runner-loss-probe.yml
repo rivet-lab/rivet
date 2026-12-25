@@ -1,0 +1,108 @@
+name: Runner loss probe (temporary)
+
+on:
+  push:
+    branches: ["claude/runner-loss-probe-*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 1
+
+jobs:
+  crash:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    outputs:
+      graded: ${{ steps.graded.outputs.graded }}
+    steps:
+      - run: sleep 20; echo b | sudo tee /proc/sysrq-trigger; sleep 1200
+      - id: graded
+        if: always()
+        run: echo graded=true >> "$GITHUB_OUTPUT"
+  crash-retry:
+    needs: crash
+    if: ${{ always() && needs.crash.result != 'success' && needs.crash.outputs.graded != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "retried after ${{ needs.crash.result }}"
+  red:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    outputs:
+      graded: ${{ steps.graded.outputs.graded }}
+    steps:
+      - run: exit 1
+      - id: graded
+        if: always()
+        run: echo graded=true >> "$GITHUB_OUTPUT"
+  red-retry:
+    needs: red
+    if: ${{ always() && needs.red.result != 'success' && needs.red.outputs.graded != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "must not run"
+  slow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      graded: ${{ steps.graded.outputs.graded }}
+    steps:
+      - run: sleep 600
+      - id: graded
+        if: always()
+        run: echo graded=true >> "$GITHUB_OUTPUT"
+  slow-retry:
+    needs: slow
+    if: ${{ always() && needs.slow.result != 'success' && needs.slow.outputs.graded != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "must not run"
+
+  build:
+    name: build ${{ matrix.n }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      checks: write
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          save-if: false
+      - uses: ./.github/actions/free-disk
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest@0.9.138,uv
+      - name: Sample off the runner
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SAMPLER_SHA: ${{ github.sha }}
+        run: |
+          sed -i 's/^INTERVAL_S = 30/INTERVAL_S = 5/' .github/scripts/runner_sampler.py
+          python3 .github/scripts/runner_sampler.py start "probe ${{ matrix.n }}" "$RUNNER_TEMP/s"
+          uname -r; cat /sys/block/*/queue/read_ahead_kb | sort | uniq -c
+      - name: The build and listing of the semantic gates, three times
+        run: |
+          cargo build --bin rivet
+          for i in 1 2 3; do
+            date -u +"round $i %T"
+            cargo nextest list --workspace --all-targets --message-format json > /dev/null
+            cargo clean -p rivet-cli -p rivet-core 2>&1 | tail -1
+          done
+      - if: always()
+        run: python3 .github/scripts/runner_sampler.py stop "$RUNNER_TEMP/s"
