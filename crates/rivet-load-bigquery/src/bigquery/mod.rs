@@ -402,6 +402,7 @@ impl TargetLoader for BigQueryLoader {
         specs: &[TargetColumnSpec],
         uris: &[String],
         _pk: &[String],
+        over_held: Option<i64>,
     ) -> Result<u64> {
         self.check_cluster_by()?;
         let mut full = crate::load::cdc::meta_column_specs(&crate::bigquery::BigQuery);
@@ -415,6 +416,12 @@ impl TargetLoader for BigQueryLoader {
 
         let changes = format!("{table}__changes");
         let changes_fqtn = self.fqtn(&changes);
+
+        if let Some(mark) = over_held {
+            let rank_below =
+                crate::load::cdc::rank_held_below_sql(&format!("`{changes_fqtn}`"), mark);
+            self.run_sql(&rank_below, "load", &changes)?;
+        }
 
         let log_partition_decl = if self.layout.log_is_disposable() {
             None
@@ -488,7 +495,7 @@ impl TargetLoader for BigQueryLoader {
         specs: &[TargetColumnSpec],
         pk: &[String],
     ) -> Result<u64> {
-        self.append_changelog(table, specs, &[], pk)?;
+        self.append_changelog(table, specs, &[], pk, None)?;
         let changes = format!("{table}__changes");
         let columns: Vec<&str> = specs
             .iter()

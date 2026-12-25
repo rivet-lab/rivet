@@ -362,7 +362,8 @@ pub(crate) fn event_pipeline(grants: &HashMap<String, ReadableColumns>) -> Vec<D
     );
     vec![
         doc! { "$match": { "$or": [
-            { "ns.coll": { "$in": tables } },
+            { "ns.coll": { "$in": &tables } },
+            { "operationType": "rename", "to.coll": { "$in": &tables } },
             { "operationType": { "$in": ["dropDatabase", "invalidate"] } },
         ] } },
         doc! { "$project": {
@@ -495,6 +496,22 @@ mod tests {
             let why = view_fields(&pipeline).unwrap_err();
             assert!(why.contains(said), "{pipeline:?}: {why}");
         }
+    }
+
+    #[test]
+    fn a_stream_under_grants_still_hears_a_collection_renamed_onto_its_own() {
+        let grants = HashMap::from([(
+            "orders".to_string(),
+            ReadableColumns {
+                columns: vec!["_id".to_string()],
+                select: String::new(),
+            },
+        )]);
+        let matched = event_pipeline(&grants)[0].to_string();
+        assert!(
+            matched.contains(r#""operationType": "rename", "to.coll": { "$in": ["orders"] }"#),
+            "{matched}"
+        );
     }
 
     fn privilege(db: &str, coll: &str, actions: &[&str]) -> Bson {

@@ -125,6 +125,14 @@ pub trait EngineInterface: Sync {
     /// Whether the server-side resume slot `slot` exists; an engine that keeps no slot holds none.
     fn cdc_slot_exists(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<bool>;
 
+    /// Whether the stream of `slot` reads a change by the table's name, so a table swapped in under a captured name reads on; `false` where only a table published before is read.
+    fn cdc_slot_follows_names(
+        &self,
+        url: &str,
+        slot: &str,
+        tls: Option<&TlsConfig>,
+    ) -> Result<bool>;
+
     /// Drop the server-side resume slot `slot`; an engine that keeps no slot has nothing to drop.
     fn drop_cdc_slot(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()>;
 
@@ -350,6 +358,15 @@ impl EngineInterface for ReadsNothing {
 
     fn cdc_slot_exists(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<bool> {
         Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn cdc_slot_follows_names(
+        &self,
+        _url: &str,
+        _slot: &str,
+        _tls: Option<&TlsConfig>,
+    ) -> Result<bool> {
+        Ok(true)
     }
 
     fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {

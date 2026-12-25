@@ -156,6 +156,15 @@ impl EngineInterface for MssqlEngine {
         Ok(false)
     }
 
+    fn cdc_slot_follows_names(
+        &self,
+        _url: &str,
+        _slot: &str,
+        _tls: Option<&TlsConfig>,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
     fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
         Ok(())
     }

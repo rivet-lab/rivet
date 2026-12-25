@@ -1706,6 +1706,18 @@ fn search_path_schema(client: &mut Client, cfg: &str) -> Result<Option<String>> 
         .map(|r| r.get(0)))
 }
 
+/// The `oid` of the relation routing elects for `cfg`; a TRUNCATE or a rewrite of the table keeps it.
+pub(crate) fn table_number(client: &mut Client, cfg: &str) -> Result<Option<String>> {
+    let Some((schema, table)) = PgChangeStream::elect_relation(client, cfg, false)? else {
+        return Ok(None);
+    };
+    let row = client.query_one(
+        "SELECT to_regclass(format('%I.%I', $1::pg_catalog.text, $2::pg_catalog.text))::pg_catalog.oid::pg_catalog.text",
+        &[&schema, &table],
+    )?;
+    Ok(row.get(0))
+}
+
 /// The type labels of a captured table's change that the session has not met, in the order they appear.
 fn unmet_labels<'a>(
     line: &'a td_line::Line<'_>,
@@ -5422,6 +5434,51 @@ mod tests {
             let all = sent(queries);
             assert_eq!(asked("pg_logical_slot_peek_changes", &all), 1, "{all:?}");
             assert_eq!(asked("AS untouched", &all), 1, "{all:?}");
+        }
+    }
+
+    /// A bare name two schemas hold is the table the search path finds, and its number is that table's `oid`; a name the catalog lacks has none.
+    #[test]
+    fn a_table_number_is_the_oid_of_the_table_the_search_path_elects() {
+        use crate::connect::postgres::wire_recorder::Script;
+        use postgres::types::Type;
+        let text = |s: &str| Some(s.as_bytes().to_vec());
+        for held in [true, false] {
+            let found = |schema: &str| vec![text(schema), text("t"), text("r"), Some(vec![1])];
+            let (mut stream, _queries) = scripted_stream(vec![
+                Script {
+                    statement: "AS capturable",
+                    params: vec![Type::TEXT.oid()],
+                    columns: [Type::TEXT, Type::TEXT, Type::TEXT, Type::BOOL]
+                        .map(|t| t.oid())
+                        .to_vec(),
+                    rows: if held {
+                        vec![found("other"), found("public")]
+                    } else {
+                        vec![]
+                    },
+                },
+                Script {
+                    statement: "SELECT n.nspname::pg_catalog.text FROM pg_class",
+                    params: vec![Type::TEXT.oid()],
+                    columns: vec![Type::TEXT.oid()],
+                    rows: if held {
+                        vec![vec![text("public")]]
+                    } else {
+                        vec![]
+                    },
+                },
+                Script {
+                    statement: "to_regclass(format(",
+                    params: vec![Type::TEXT.oid(), Type::TEXT.oid()],
+                    columns: vec![Type::TEXT.oid()],
+                    rows: vec![vec![text("16385")]],
+                },
+            ]);
+            let elected = PgChangeStream::elect_relation(&mut stream.client, "t", false).unwrap();
+            assert_eq!(elected, held.then(|| ("public".into(), "t".into())));
+            let number = table_number(&mut stream.client, "t").unwrap();
+            assert_eq!(number.as_deref(), held.then_some("16385"));
         }
     }
 

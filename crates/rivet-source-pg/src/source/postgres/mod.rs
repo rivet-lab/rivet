@@ -700,6 +700,13 @@ impl Catalog for PostgresSource {
         Ok(Vec::new())
     }
 
+    fn table_numbers(&mut self, captured: &[String]) -> Result<Vec<Option<String>>> {
+        captured
+            .iter()
+            .map(|cfg| cdc::table_number(&mut self.client, cfg))
+            .collect()
+    }
+
     fn schemas_of(
         &mut self,
         relations: &[Vec<crate::sql::NamePart>],

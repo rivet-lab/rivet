@@ -189,7 +189,7 @@ Facts at `origin/main` 2e48728. 35 files `docs/*-matrix.yaml` plus `docs/bench/m
 | csv-fidelity | hand | hand (`no_silent_loss`, `no_corruption_on_escape`) | 17 / 0 / 19 / 0 | semi-generated | value rows are `CommonKind`, columns `CsvPromise` (delivered 2026-12-24) |
 | cycle | `ExportMode` x `ExportTarget`, text | `SourceType`, text | 72 / 0 / 28 / 0 | fully generated | every axis is an enum already; test names follow `<mode>_into_<target>_three_cycles_<engine>` |
 | destination | hand | `DestinationType`, text | 15 / 0 / 15 / 0 | semi-generated | rows are destination properties |
-| durability-ordering | hand | `BatchRunner::ALL` plus `cdc` | 44 / 0 / 134 / 2 | semi-generated | most `na` say a runner has no such step |
+| durability-ordering | hand | `BatchRunner::ALL` plus `cdc` | 44 / 0 / 134 / 2 | generated | delivered 2026-12-24 from `tests/scenarios/src/runner.rs`; no `na` is left |
 | fail-loud | hand | `SourceType`, text | 82 / 0 / 88 / 0 | semi-generated | rows need a type |
 | fuzz | hand (fuzz entry fns in `src/fuzz.rs`) | `SourceType`, text | 19 / 2 / 14 / 0 | semi-generated | rows can be the fuzz targets |
 | guarantee | hand (sentences of the docs) | hand `held_by` keys (`guarantee_matrix_guard.rs`); the four phase rows from `UnitPhase::ALL` (`tests/offline/guarantee_cells.rs`) | 268 / 15 / 0 / 35 | stays hand | a row is a sentence the docs state; only the phase guarantees are typed |
@@ -201,7 +201,7 @@ Facts at `origin/main` 2e48728. 35 files `docs/*-matrix.yaml` plus `docs/bench/m
 | pool-split | hand | `SourceType`, text | 16 / 0 / 44 / 0 | semi-generated | most `na` say the property does not depend on the engine |
 | release-gate | gate checks (`sc_*`, `verify_*` in `dev/release_oracle`) and hand preflights and infra (`release_gate_matrix_guard.rs`) | hand `ENGINES` compared with `SourceType`, text | 116 / 0 / 20 / 4 partial | stays hand | the gate is Python; its rows wait for typed gate ids (ADR-0043 H10) |
 | resilience | 4 of 14 from `UnitPhase::ALL` (`guarantee_cells.rs`), 10 hand | `SourceType`, text; `runners:` keys from `BatchRunner::ALL` | 32 / 3 / 16 / 19 guarantee | fully generated for the crash rows, semi for the rest | the crash rows are guarantee x phase x runner x engine (D8) |
-| runner-coverage | hand | `BatchRunner::ALL` plus `cdc` | 165 / 0 / 213 / 0 | semi-generated | most `na` say a runner has no such step |
+| runner-coverage | hand | `BatchRunner::ALL` plus `cdc` | 165 / 0 / 213 / 0 | generated | delivered 2026-12-24 from `tests/scenarios/src/runner.rs`; no `na` is left |
 | sabotage | 71 `refusal_*` rows equal the refusal codes of `docs/reference/errors.md` (generated from `Code::ALL`); 144 hand | `SourceType`, text | 611 / 109 / 355 / 0 | semi-generated; refusal rows fully generated | 74 Mongo `na` cite the mode refusal, a capability; others say the fault does not depend on the engine |
 | scenario-artifact | hand scenarios; artifact classes hand | `SourceType`, text (`scenario_artifact_matrix_guard.rs`) | 14 rows | semi-generated | artifact classes become `ArtifactClass::ALL` |
 | source-conformance | hand (methods of `Source`) | `SourceType`, text | 63 / 1 / 1 / 0 | semi-generated | one body for every engine already |
@@ -307,7 +307,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | csv-fidelity | A | `CommonKind::ALL` for value rows, both columns graded by `crates/rivet-delivery/src/format/csv_kinds.rs`, a leading `=` included; the hand tests as scenario rows | `CsvPromise::ALL`, a harness enum of the two CSV properties (decision 1 allows a test enum for a harness axis) | none | none |
 | cycle | P | `ExportMode::ALL` x `ExportTarget::ALL` (`crates/rivet-core/src/types/target.rs:40`), done | `SourceType::ALL` | capability answer | none |
 | destination | S | scenario attribute | `DestinationType::ALL` (`crates/rivet-config/src/config/destination.rs:71`) | none | none |
-| durability-ordering | S | scenario attribute; crash-order rows from `UnitPhase::ALL` (`crates/rivet-core/src/runner.rs`) and `CdcPhase::ALL` (to add) | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
+| durability-ordering | S | the rows of `tests/scenarios/src/runner.rs`; the crash-order rows by phase are the resilience matrix's | `Runner::all()`: `BatchRunner::ALL`, then the change stream; a harness axis (decision 1) | `Reach`, derived from what a runner is (how it cuts the source, parallel, resumes); a runner carried by a `Seam` has no cell of its own | none |
 | fail-loud | S | scenario rows, each a condition its body triggers through the product and declares the codes it must raise; completeness is read from `codes::ALL` (`crates/rivet-core/src/error.rs:762`): every code whose `ErrorKind` (`error.rs:459`) is Refusal, Integrity or Internal has at least one row, else the guard is RED | `SourceType::ALL` for a body that takes a `SourceType`; a row whose bodies live in other crates or on a stand lists them as external cells | capability answer; a code no engine can reach is a finding, not a cell | none |
 | fuzz | A | `FuzzTarget::ALL` (to add), one variant per entry fn of `src/fuzz.rs` (six today, from `:16`); `fuzz_outbound_url_gate` has no entry fn and is deleted | `FuzzTarget::engine()` (to add): one engine or none | none | waits for step 6 (`fuzz.rs` moves to `rivet-pipeline`) |
 | guarantee | R | the owner's sentence list; each test names its guarantee id in its scenario attribute | none | none | none |
@@ -319,7 +319,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | pool-split | S | scenario attribute; a row with no engine axis declares it there | `SourceType::ALL` | `Capability::RangeSplit` | none |
 | release-gate | R | typed gate-check ids (ADR-0043 H10) | engines from `SourceType::ALL` | capability answer | none |
 | resilience | P | crash rows `UnitPhase::ALL` x `BatchRunner::ALL` (`crates/rivet-core/src/runner.rs`), derived in `tests/scenarios/src/crash.rs`; outage rows as scenario rows | `SourceType::ALL` | `runs_on`, `needs()` | none |
-| runner-coverage | S | scenario attribute | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
+| runner-coverage | S | the rows of `tests/scenarios/src/runner.rs` | `Runner::all()`: `BatchRunner::ALL`, then the change stream; a harness axis (decision 1) | `Reach`, derived from what a runner is (how it cuts the source, parallel, resumes); a runner carried by a `Seam` has no cell of its own | none |
 | sabotage | P | refusal rows `codes::ALL` with `ErrorKind::Refusal`; kill rows `UnitPhase::ALL` x `BatchRunner::ALL`; corrupt and edit rows by state table role (`TableRole`, `crates/rivet-state/src/state/migrations.rs:935`) and `Leftover::ALL`; beside rows by `Leaf` pairs; ddl and hostile rows as scenario rows. 2026-12-23: the hand rows moved first, as scenario rows; every code of `codes::ALL` whose kind is Refusal or Busy has a row, else the guard is RED; the derivation of the kill, corrupt, edit and beside rows from product types is still owed | `SourceType::ALL` | capability answer | none |
 | scenario-artifact | S | scenario registry | `ArtifactClass::ALL` (`tests/scenarios/src/artifact.rs`), a harness axis (decision 1) | capability answer; an engine missing from the runner's tables of stands (`driver_gap`) is not absent, it is a counted gap | none |
 | source-conformance | A | `EngineStep::ALL` (to add): the D2 steps; `Source` (`crates/rivet-source/src/source/mod.rs:310`) and `Catalog` (`catalog.rs:6`) methods map onto them | `SourceType::ALL` | none: every step is required (D2) | none |
@@ -337,7 +337,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | per-engine native type table: one const list per engine of its native types, read by that engine's type mapping | `rivet-source`, `source/<engine>/`; moves to the engine crate at step 3 | the hand native-type rows of type-capability | type-capability, cdc-type-fidelity |
 | `PartitionKind` (data-free view of `PartitionForm`) with `ALL`, and `Granularity::ALL` | `rivet-config` | the hand load-spec rows | load-spec |
 | `CdcPhase` with `ALL`, one variant per crash point | `rivet-core`, beside `test_hook` (`crates/rivet-core/src/test_hook.rs:77`) | the seven `maybe_panic_at("cdc_…")` strings (`src/pipeline/cdc/mod.rs:95`, `:100`; `src/pipeline/cdc/sink.rs:388`, `:412`, `:414`, `:416`, `:606`) | cdc-axis, durability-ordering |
-| `Runner` {batch runner, CDC} with `ALL` | `rivet-core`, with `UnitPhase` and `BatchRunner` (decision 11) | the hand `cdc` column beside `BatchRunner::ALL` | durability-ordering, runner-coverage |
+| `Runner` {batch runner, CDC}, done 2026-12-24 in the harness over the product's `BatchRunner::ALL`; no product enum, which only a test would read | `tests/scenarios` | the hand `cdc` column beside `BatchRunner::ALL` | durability-ordering, runner-coverage |
 | `ChangeOp::ALL` through `enum_with_all!` | `rivet-source` | hand op rows | cdc |
 | `CdcOption` with `ALL` and `owner() -> Option<SourceType>` | `rivet-config`, beside `CdcExportConfig` | the hand engine column of engine-owned `cdc` flags (`--slot`, `--server-id`, `--capture-instance`) | cdc-cli-surface |
 | `EngineStep` with `ALL`: the D2 steps | `rivet-source`, beside `EngineInterface` | the hand method rows | source-conformance |
@@ -380,7 +380,7 @@ A report's guard checks that the file equals its generator's output and that eve
 | 4 | `PartitionKind`, `Granularity::ALL` | load-spec | no |
 | 5 | `CdcPhase` | cdc-axis | no |
 | 6 | `EngineStep` | source-conformance | no |
-| 7 | `Runner` | durability-ordering, runner-coverage | yes: `UnitPhase` and `BatchRunner` in `rivet-core` (decision 11, step 6) |
+| 7 | `Runner`, in `tests/scenarios` | durability-ordering, runner-coverage | no |
 | 8 | `FuzzTarget` | fuzz | yes: step 6 |
 | 9 | typed gate-check id (ADR-0043 H10) | release-gate | no |
 | 10 | none | attestation, guarantee, perf, bench, cdc-evidence | no |

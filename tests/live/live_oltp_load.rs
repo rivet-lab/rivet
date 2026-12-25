@@ -131,6 +131,7 @@ fn an_export_holds_under_writes(
             upper_bound: None,
             key_rest: &[],
             key_range: false,
+            edge: None,
         },
         &mut sink,
     );

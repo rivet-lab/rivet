@@ -159,6 +159,15 @@ scenarios:
     mssql: { test: a_cursor_past_the_manifest_is_refused_and_walked_out_mssql }
     oracle: { test: a_cursor_past_the_manifest_is_refused_and_walked_out_oracle }
 
+  - id: refusal_state_cursor_past_source
+    what: "RIVET_STATE_CURSOR_PAST_SOURCE: an incremental export (MongoDB: a `resume: true` export; SQL engines also `keyset_incremental`) whose newest source rows were deleted, then all of them; `state reset` over an emptied destination and the export under another name and destination deliver the source whole, `state accept` continues after the newest row left and is refused over an empty source, `state reset-chunks` leaves the refusal"
+    code: [RIVET_STATE_CURSOR_PAST_SOURCE]
+    postgres: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_postgres }
+    mysql: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mysql }
+    mssql: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mssql }
+    oracle: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_oracle }
+    mongo: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mongo }
+
   - id: refusal_state_cursor_stream_mismatch
     what: "RIVET_STATE_CURSOR_STREAM_MISMATCH: an incremental export repointed at another table; own names and `state reset` deliver, `state reset-chunks` leaves the refusal (`state accept`, the third named remedy, is walked by incremental_query_filter_edited and incremental_query_cosmetic_edit_accepted in docs/mode-transition-matrix.yaml)"
     code: [RIVET_STATE_CURSOR_STREAM_MISMATCH]
@@ -1053,7 +1062,7 @@ scenarios:
     cell: { test: snowflake_full_load_of_a_mysql_table_that_fails_keeps_the_last_table }
 
   - id: kill_full
-    what: "the process killed at each named point of a run (`mode: full`; points: after_source_read, after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes"
+    what: "the process killed at each named point of a run (`mode: full`; points: after_source_read, after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once"
     postgres: { test: a_full_run_killed_at_each_point_recovers_postgres }
     mysql: { test: a_full_run_killed_at_each_point_recovers_mysql }
     mssql: { test: a_full_run_killed_at_each_point_recovers_mssql }
@@ -1061,7 +1070,7 @@ scenarios:
     mongo: { test: a_full_run_killed_at_each_point_recovers_mongo }
 
   - id: kill_incremental
-    what: "the process killed at each named point of a run (`mode: incremental`; points: after_source_read, after_file_write, after_manifest_update, after_cursor_commit): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes"
+    what: "the process killed at each named point of a run (`mode: incremental`; points: after_source_read, after_file_write, after_manifest_update, after_cursor_commit): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once"
     needs: [mode_incremental]
     postgres: { test: a_incremental_run_killed_at_each_point_recovers_postgres }
     mysql: { test: a_incremental_run_killed_at_each_point_recovers_mysql }
@@ -1069,7 +1078,7 @@ scenarios:
     oracle: { test: a_incremental_run_killed_at_each_point_recovers_oracle }
 
   - id: kill_range
-    what: "the process killed at each named point of a run (range-chunked, no checkpoint; points: after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes"
+    what: "the process killed at each named point of a run (range-chunked, no checkpoint; points: after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once"
     needs: [mode_chunked]
     postgres: { test: a_range_run_killed_at_each_point_recovers_postgres }
     mysql: { test: a_range_run_killed_at_each_point_recovers_mysql }
@@ -1077,7 +1086,7 @@ scenarios:
     oracle: { test: a_range_run_killed_at_each_point_recovers_oracle }
 
   - id: kill_range_checkpoint
-    what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`; points: after_chunk_file:2, after_chunk_complete:2, after_chunk_complete:9, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes"
+    what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`; points: after_chunk_file:2, after_chunk_complete:2, after_chunk_complete:9, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once"
     needs: [mode_chunked]
     postgres: { test: a_range_checkpoint_run_killed_at_each_point_recovers_postgres }
     mysql: { test: a_range_checkpoint_run_killed_at_each_point_recovers_mysql }
@@ -1085,7 +1094,7 @@ scenarios:
     oracle: { test: a_range_checkpoint_run_killed_at_each_point_recovers_oracle }
 
   - id: kill_range_checkpoint_parallel
-    what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`, `parallel: 2`; points: after_chunk_file:2, after_chunk_complete:2): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes"
+    what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`, `parallel: 2`; points: after_chunk_file:2, after_chunk_complete:2): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once"
     needs: [mode_chunked]
     postgres: { test: a_range_checkpoint_parallel_run_killed_at_each_point_recovers_postgres }
     mysql: { test: a_range_checkpoint_parallel_run_killed_at_each_point_recovers_mysql }
@@ -1093,7 +1102,7 @@ scenarios:
     oracle: { test: a_range_checkpoint_parallel_run_killed_at_each_point_recovers_oracle }
 
   - id: kill_keyset
-    what: "the process killed at each named point of a run (keyset, no checkpoint; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes"
+    what: "the process killed at each named point of a run (keyset, no checkpoint; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once"
     needs: [mode_incremental, mode_chunked, mode_time_window]
     postgres: { test: a_keyset_run_killed_at_each_point_recovers_postgres }
     mysql: { test: a_keyset_run_killed_at_each_point_recovers_mysql }
@@ -1101,7 +1110,7 @@ scenarios:
     oracle: { test: a_keyset_run_killed_at_each_point_recovers_oracle }
 
   - id: kill_keyset_checkpoint
-    what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes"
+    what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once"
     needs: [mode_incremental, mode_chunked, mode_time_window]
     postgres: { test: a_keyset_checkpoint_run_killed_at_each_point_recovers_postgres }
     mysql: { test: a_keyset_checkpoint_run_killed_at_each_point_recovers_mysql }
@@ -1109,7 +1118,7 @@ scenarios:
     oracle: { test: a_keyset_checkpoint_run_killed_at_each_point_recovers_oracle }
 
   - id: kill_keyset_checkpoint_parallel
-    what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`, `parallel: 2`; points: keyset_parallel_range_committed:0): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes"
+    what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`, `parallel: 2`; points: keyset_parallel_range_committed:0): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once"
     needs: [mode_incremental, mode_chunked, mode_time_window]
     postgres: { test: a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_postgres }
     mysql: { test: a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_mysql }
@@ -1452,6 +1461,14 @@ scenarios:
     mysql: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mysql }
     mssql: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mssql }
     oracle: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_oracle }
+
+  - id: equal_cursor_versions_clickhouse
+    what: "every row changed at the source under its old cursor value (the cursor is the key: `cursor_column`, `keyset_incremental`, a MongoDB `resume` export), then `state reset` and a whole pass loaded into the ClickHouse log that already holds the rows, twice: the view serves the source's values after the load and after ClickHouse merges the log's parts, and a later delta is added to them"
+    postgres: { test: a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_postgres }
+    mysql: { test: a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mysql }
+    mssql: { test: a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mssql }
+    oracle: { test: a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_oracle }
+    mongo: { test: a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mongo }
 
   - id: edit_destination_store
     what: "the destination moved to another store (local to s3) between two runs with no reset, an incremental export that ran once: refused twice (RIVET_STATE_CURSOR_DESTINATION_MISMATCH); `state reset-chunks` leaves the refusal and `state reset` delivers the source into the bucket"

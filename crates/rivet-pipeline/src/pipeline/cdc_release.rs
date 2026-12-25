@@ -50,6 +50,12 @@ impl<'a> EngineSlots<'a> {
         self.url.expose()
     }
 
+    /// Whether a table swapped in under a captured name reads on through `slot`.
+    pub(super) fn follows_names(&self, slot: &str) -> Result<bool> {
+        self.engine
+            .cdc_slot_follows_names(self.url(), slot, self.tls)
+    }
+
     /// Move `slot`, read through `publication` over `tables`, to the output plugin a new slot gets.
     pub(super) fn move_slot(
         &self,

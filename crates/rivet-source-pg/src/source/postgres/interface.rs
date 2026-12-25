@@ -157,6 +157,16 @@ impl EngineInterface for PostgresEngine {
         super::cdc::slot_exists(url, slot, tls)
     }
 
+    fn cdc_slot_follows_names(
+        &self,
+        url: &str,
+        slot: &str,
+        tls: Option<&TlsConfig>,
+    ) -> Result<bool> {
+        let plugin = super::cdc::slot_plugin_on(&mut super::connect_client(url, tls)?, slot)?;
+        Ok(plugin != Some(super::cdc::SlotPlugin::Pgoutput))
+    }
+
     fn drop_cdc_slot(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()> {
         super::cdc::drop_slot(url, slot, tls)
     }

@@ -13,6 +13,7 @@ use rivet_scenarios::attr::{
 };
 use rivet_scenarios::csv::CsvPromise;
 use rivet_scenarios::leftover::column_runner;
+use rivet_scenarios::runner::{Graded, RUNNER_ROWS, Reach, Runner, RunnerMatrix, RunnerRow, Seam};
 use rivet_scenarios::{UnitPhase, crash, guarantees, kind};
 use std::collections::{BTreeSet, HashSet};
 use std::io::Write as _;
@@ -68,7 +69,7 @@ fn registry() -> serde_json::Value {
             serde_json::json!({ "slug": matrix.slug(), "header": matrix.header(), "axis": axis, "columns": labels, "crashes": crashes(*matrix), "rows": rows })
         })
         .collect();
-    serde_json::json!({ "matrices": matrices, "artifacts": artifacts() })
+    serde_json::json!({ "matrices": matrices, "artifacts": artifacts(), "runners": runners() })
 }
 
 /// What a row of a kind promises and its cells.
@@ -153,6 +154,108 @@ fn artifacts() -> serde_json::Value {
         .collect();
     let engines: Vec<&str> = SourceType::ALL.iter().map(|e| e.label()).collect();
     serde_json::json!({ "header": HEADER, "engines": engines, "classes": classes, "rows": rows })
+}
+
+/// The runner matrices as the generator reads them: their columns and rows, each with the cells of the runners it grades itself.
+fn runners() -> Vec<serde_json::Value> {
+    let columns: Vec<&str> = Runner::all().into_iter().map(Runner::label).collect();
+    let cell = |row: &RunnerRow, runner: Runner| {
+        let (kind, name) = match row.graded(runner)? {
+            Graded::Test(name) => ("test", name.to_string()),
+            Graded::Holds(guarantee) => ("guarantee", format!("{guarantee:?}")),
+        };
+        Some(serde_json::json!({ "column": runner.label(), "kind": kind, "name": name }))
+    };
+    let row = |r: &RunnerRow| {
+        let cells: Vec<_> = Runner::all()
+            .into_iter()
+            .filter_map(|on| cell(r, on))
+            .collect();
+        serde_json::json!({ "id": r.id, "what": r.what, "reach": r.reach.label(), "seam": r.seam.map(Seam::label), "cells": cells })
+    };
+    RunnerMatrix::ALL
+        .into_iter()
+        .map(|m| {
+            let rows: Vec<_> = RUNNER_ROWS.iter().filter(|r| r.matrix == m).map(row).collect();
+            serde_json::json!({ "slug": m.slug(), "header": m.header(), "columns": columns, "rows": rows })
+        })
+        .collect()
+}
+
+/// Every runner a row is about has a cell or passes through the row's seam, and no other runner has one.
+#[test]
+fn every_runner_row_answers_for_every_runner() {
+    let faults: Vec<String> = RUNNER_ROWS
+        .iter()
+        .flat_map(|r| r.faults(&Runner::all()))
+        .collect();
+    assert_eq!(faults, Vec::<String>::new());
+    let ids: BTreeSet<&str> = RUNNER_ROWS.iter().map(|r| r.id).collect();
+    assert_eq!(ids.len(), RUNNER_ROWS.len(), "a row id is named twice");
+}
+
+/// A row over the change stream and the single runner.
+fn runner_row(
+    reach: Reach,
+    seam: Option<Seam>,
+    cells: &'static [(&'static [Runner], Graded)],
+) -> RunnerRow {
+    RunnerRow {
+        matrix: RunnerMatrix::Coverage,
+        id: "fixture",
+        what: "a fixture",
+        reach,
+        seam,
+        cells,
+    }
+}
+
+#[test]
+fn a_runner_row_names_each_hole_it_has() {
+    const ON_CDC: &[(&[Runner], Graded)] = &[(&[Runner::Cdc], Graded::Test("t"))];
+    const TWICE: &[(&[Runner], Graded)] = &[
+        (&[Runner::Cdc], Graded::Test("t")),
+        (&[Runner::Cdc], Graded::Test("u")),
+    ];
+    let single = Runner::all()[0];
+    let runners = [single, Runner::Cdc];
+    for (row, want) in [
+        (runner_row(Reach::Stream, None, ON_CDC), vec![]),
+        (
+            runner_row(Reach::Every, Some(Seam::JobWrapper), ON_CDC),
+            vec![],
+        ),
+        (
+            runner_row(Reach::Every, None, ON_CDC),
+            vec!["fixture: single has no cell and no seam"],
+        ),
+        (
+            runner_row(Reach::Every, Some(Seam::ChunkPreamble), ON_CDC),
+            vec![
+                "fixture: single has no cell and no seam",
+                "fixture: no cell, or a seam no runner needs",
+            ],
+        ),
+        (
+            runner_row(Reach::Stream, Some(Seam::JobWrapper), ON_CDC),
+            vec!["fixture: no cell, or a seam no runner needs"],
+        ),
+        (
+            runner_row(Reach::WholeQuery, None, &[]),
+            vec![
+                "fixture: single has no cell and no seam",
+                "fixture: no cell, or a seam no runner needs",
+            ],
+        ),
+        (
+            runner_row(Reach::Stream, None, TWICE),
+            vec!["fixture: cdc is graded twice"],
+        ),
+    ] {
+        assert_eq!(row.faults(&runners), want);
+    }
+    let outside = runner_row(Reach::Batch, None, ON_CDC).faults(&[Runner::Cdc]);
+    assert_eq!(outside, ["fixture: cdc is outside its reach"]);
 }
 
 /// A row's id in `matrix` and its kind there: the flag matrix keys a row that grades a flag by the flag.

@@ -4105,6 +4105,26 @@ define_scenarios! {
             test: "a_partitioned_table_exchanged_with_a_captured_table_stops_the_stream_mysql",
         }),
     };
+    CdcMysqlACapturedTableRenamedAwayOrReplacedByARenameStopsTheStream => {
+        matrix: Cdc,
+        id: "cdc_mysql_a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream",
+        what: "MySQL binlog statements: RENAME TABLE and ALTER TABLE ... RENAME that take a captured table's name away or give it to another table are refused with RIVET_SOURCE_CDC_TRUNCATED, also when the copy carries the gh-ost name of another table.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mysql_statement_seam.rs",
+            test: "a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream",
+        }),
+    };
+    CdcMysqlTheCutOverOfGhOstAndPtOscLeavesTheStreamRunning => {
+        matrix: Cdc,
+        id: "cdc_mysql_the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running",
+        what: "MySQL binlog statements: the rename that swaps in the copy gh-ost (`_<table>_gho`) or pt-online-schema-change (`_<table>_new`) made of a captured table leaves the stream running, and the rows written after it are delivered.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mysql_statement_seam.rs",
+            test: "the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running",
+        }),
+    };
     CdcMysqlTheSameStatementsOnTablesTheExportDoesNotCaptureLeaveTheStreamRunning => {
         matrix: Cdc,
         id: "cdc_mysql_the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_running",
@@ -5908,6 +5928,29 @@ define_scenarios! {
             stem: "a_cdc_truncate_is_refused_by_code",
         }),
     };
+    ContractCdcTableReplacedCode => {
+        matrix: OperatorContract,
+        id: "cdc_table_replaced_code",
+        what: "another table under a captured name (swapped in by a rename, or created after the old one was dropped) is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source; SQL Server's capture instance follows the renamed table, so the stream is refused as RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH (exit 1) and reads nothing",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_replaced_cdc_table_is_refused_by_code",
+            stem: "a_replaced_cdc_table_is_refused_by_code",
+        }),
+    };
+    ContractCdcCopySwappedInAccepted => {
+        matrix: OperatorContract,
+        id: "cdc_copy_swapped_in_accepted",
+        what: "a copy with the same rows swapped in under a captured name (a schema-change tool) is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5) until `rivet state accept` keeps the stream; then the changes made after the swap are delivered. PostgreSQL only: MySQL reads the cut-over of gh-ost and pt-osc on (row `cdc_mysql_the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running`), and on Oracle and MongoDB the log names the old changes by the name of today or ends the stream, so only the re-baseline is offered",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept",
+        }),
+    };
     ContractCdcReplacedColumnCode => {
         matrix: OperatorContract,
         also: &[Matrix::Sabotage],
@@ -7472,6 +7515,14 @@ define_scenarios! {
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_cursor_past_the_manifest_is_refused_and_walked_out", stem: "a_cursor_past_the_manifest_is_refused_and_walked_out" }),
     };
+    SabotageRefusalStateCursorPastSource => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_cursor_past_source",
+        what: "RIVET_STATE_CURSOR_PAST_SOURCE: an incremental export (MongoDB: a `resume: true` export; SQL engines also `keyset_incremental`) whose newest source rows were deleted, then all of them; `state reset` over an emptied destination and the export under another name and destination deliver the source whole, `state accept` continues after the newest row left and is refused over an empty source, `state reset-chunks` leaves the refusal",
+        codes: &[codes::STATE_CURSOR_PAST_SOURCE],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_source_whose_newest_rows_are_gone_is_refused_and_walked_out", stem: "a_source_whose_newest_rows_are_gone_is_refused_and_walked_out" }),
+    };
     SabotageRefusalStateCursorStreamMismatch => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
@@ -8426,14 +8477,14 @@ define_scenarios! {
     SabotageKillFull => {
         matrix: Sabotage,
         id: "kill_full",
-        what: "the process killed at each named point of a run (`mode: full`; points: after_source_read, after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (`mode: full`; points: after_source_read, after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_full_run_killed_at_each_point_recovers", stem: "a_full_run_killed_at_each_point_recovers" }),
     };
     SabotageKillIncremental => {
         matrix: Sabotage,
         id: "kill_incremental",
-        what: "the process killed at each named point of a run (`mode: incremental`; points: after_source_read, after_file_write, after_manifest_update, after_cursor_commit): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (`mode: incremental`; points: after_source_read, after_file_write, after_manifest_update, after_cursor_commit): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_incremental_run_killed_at_each_point_recovers", stem: "a_incremental_run_killed_at_each_point_recovers" }),
@@ -8441,7 +8492,7 @@ define_scenarios! {
     SabotageKillRange => {
         matrix: Sabotage,
         id: "kill_range",
-        what: "the process killed at each named point of a run (range-chunked, no checkpoint; points: after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (range-chunked, no checkpoint; points: after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_run_killed_at_each_point_recovers", stem: "a_range_run_killed_at_each_point_recovers" }),
@@ -8449,7 +8500,7 @@ define_scenarios! {
     SabotageKillRangeCheckpoint => {
         matrix: Sabotage,
         id: "kill_range_checkpoint",
-        what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`; points: after_chunk_file:2, after_chunk_complete:2, after_chunk_complete:9, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`; points: after_chunk_file:2, after_chunk_complete:2, after_chunk_complete:9, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_checkpoint_run_killed_at_each_point_recovers", stem: "a_range_checkpoint_run_killed_at_each_point_recovers" }),
@@ -8457,7 +8508,7 @@ define_scenarios! {
     SabotageKillRangeCheckpointParallel => {
         matrix: Sabotage,
         id: "kill_range_checkpoint_parallel",
-        what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`, `parallel: 2`; points: after_chunk_file:2, after_chunk_complete:2): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`, `parallel: 2`; points: after_chunk_file:2, after_chunk_complete:2): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_checkpoint_parallel_run_killed_at_each_point_recovers", stem: "a_range_checkpoint_parallel_run_killed_at_each_point_recovers" }),
@@ -8465,7 +8516,7 @@ define_scenarios! {
     SabotageKillKeyset => {
         matrix: Sabotage,
         id: "kill_keyset",
-        what: "the process killed at each named point of a run (keyset, no checkpoint; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (keyset, no checkpoint; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: STRATEGIES,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_run_killed_at_each_point_recovers", stem: "a_keyset_run_killed_at_each_point_recovers" }),
@@ -8473,7 +8524,7 @@ define_scenarios! {
     SabotageKillKeysetCheckpoint => {
         matrix: Sabotage,
         id: "kill_keyset_checkpoint",
-        what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: STRATEGIES,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_checkpoint_run_killed_at_each_point_recovers", stem: "a_keyset_checkpoint_run_killed_at_each_point_recovers" }),
@@ -8481,7 +8532,7 @@ define_scenarios! {
     SabotageKillKeysetCheckpointParallel => {
         matrix: Sabotage,
         id: "kill_keyset_checkpoint_parallel",
-        what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`, `parallel: 2`; points: keyset_parallel_range_committed:0): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`, `parallel: 2`; points: keyset_parallel_range_committed:0): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: STRATEGIES,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers", stem: "a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers" }),
@@ -8829,6 +8880,14 @@ define_scenarios! {
         codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened", stem: "a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened" }),
+    };
+    SabotageEqualCursorVersionsClickhouse => {
+        matrix: Sabotage,
+        id: "equal_cursor_versions_clickhouse",
+        what: "every row changed at the source under its old cursor value (the cursor is the key: `cursor_column`, `keyset_incremental`, a MongoDB `resume` export), then `state reset` and a whole pass loaded into the ClickHouse log that already holds the rows, twice: the view serves the source's values after the load and after ClickHouse merges the log's parts, and a later delta is added to them",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one", stem: "a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one" }),
     };
     SabotageEditDestinationStore => {
         matrix: Sabotage,
