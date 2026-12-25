@@ -10322,6 +10322,38 @@ seeds:
       oracle:
         cells: [an_incremental_load_over_a_dropped_table_oracle]
 
+  - name: keyset-pass-builds-no-base
+    class: "under `layout: base_buffer` the first run of an export that continues past its last key goes to the buffer, `rivet load` exits 0, and `rivet compact` finds no base to merge into"
+    history: "2026-12-24 - MongoDB `source.mongo.resume` into BigQuery, seen by a hand run; `keyset_incremental` shares the path"
+    scope: target
+    switch: keyset-pass-builds-no-base
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_keyset_pass_from_the_first_key_builds_the_base_of_a_base_and_buffer_load"
+      snowflake:
+        cells:
+          - "lib:a_keyset_pass_from_the_first_key_builds_the_base_of_a_base_and_buffer_load"
+      clickhouse:
+        na: "ClickHouse has no base: `layout: base_buffer` is refused when the config is read"
+
+  - name: changes-buffered-without-a-base
+    class: "a load that brings no whole pass and no baseline fills the buffer of a base that does not exist, exit 0, and no `rivet compact` can deliver the rows"
+    history: "2026-12-24 - found beside keyset-pass-builds-no-base: a keyset run staged by rivet 0.34 or older does not say where it began; a CDC stream with neither `backfill:` nor `initial: snapshot`, run by hand into BigQuery"
+    scope: target
+    switch: changes-buffered-without-a-base
+    engines:
+      bigquery:
+        cells:
+          - "lib:changes_without_a_base_are_refused_before_a_write"
+          - "lib:a_stream_without_a_base_is_refused_before_a_write"
+      snowflake:
+        cells:
+          - "lib:changes_without_a_base_are_refused_before_a_write"
+          - "lib:a_stream_without_a_base_is_refused_before_a_write"
+      clickhouse:
+        na: "ClickHouse has no base: `layout: base_buffer` is refused when the config is read"
+
   - name: later-pass-refuses-its-own-table
     class: "a first load that lands in several appends refuses the table its own first append created, so the load can never finish"
     history: "2026-12-25 - after #1794 cut a load into passes: a_resume_load_into_another_database red on main df612fd9, RIVET_LOAD_TARGET_NOT_RIVETS on the second pass"
