@@ -14,6 +14,8 @@ struct Failure {
     socket: Option<std::io::ErrorKind>,
     /// Whether a driver's own DNS lookup failed.
     failed_lookup: bool,
+    /// Whether the TLS library itself ended the handshake.
+    refused_by_tls: bool,
     /// The retry class of the whole error.
     class: retry::RetryClass,
     /// The rendered error.
@@ -26,6 +28,7 @@ impl Failure {
         Failure {
             socket: err.chain().find_map(retry::socket_kind),
             failed_lookup: err.chain().any(is_failed_lookup),
+            refused_by_tls: err.chain().any(is_tls_error),
             class: retry::classify_error(err),
             text: format!("{err:#}"),
         }
@@ -38,6 +41,7 @@ impl Failure {
         Failure {
             socket: links().find_map(retry::socket_kind),
             failed_lookup: links().any(is_failed_lookup),
+            refused_by_tls: links().any(is_tls_error),
             class: retry::classify_driver(err),
             text: said.join(": "),
         }
@@ -51,19 +55,20 @@ impl Failure {
         }
     }
 
-    /// Whether it is a failed TLS handshake: a failure its type calls final, told from the other final ones by its words.
+    /// Whether it is a failed TLS handshake: by the TLS library's own error, or a failure its type calls final, told from the other final ones by its words.
     fn is_tls(&self) -> bool {
         let t = self.text.to_ascii_lowercase();
-        self.is_final()
-            && [
-                "tls handshake",
-                "tlserror",
-                "does not support tls",
-                "invalid peer certificate",
-                "certificate verify failed",
-            ]
-            .iter()
-            .any(|p| t.contains(p))
+        self.refused_by_tls
+            || self.is_final()
+                && [
+                    "tls handshake",
+                    "tlserror",
+                    "does not support tls",
+                    "invalid peer certificate",
+                    "certificate verify failed",
+                ]
+                .iter()
+                .any(|p| t.contains(p))
     }
 
     /// Why the dial of `host` never reached the server; `None` when it was reached or the type does not say.
@@ -89,6 +94,14 @@ impl Failure {
         let (host, _) = url_host_port(url);
         self.unreachable(&host).map(DialFailure::Unreachable)
     }
+}
+
+/// Whether one link of an error chain is the TLS library's own error, bare or inside a socket error.
+fn is_tls_error(e: &(dyn std::error::Error + 'static)) -> bool {
+    e.is::<rustls::Error>()
+        || e.downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+            .is_some_and(|inner| is_tls_error(inner))
 }
 
 /// Whether one link of an error chain is a driver's own failed DNS lookup.
