@@ -63,7 +63,7 @@ More auth paths (MinIO, Azurite, SAS details): [cloud-auth.md](cloud-auth.md) ·
   `rivet check` refuses a database or schema the login cannot see.
   rivet creates the file format, stage, tables and views itself, which is why the
   role needs the `CREATE` grants above.
-- **ClickHouse** (preview): the database must already exist, and `rivet check` refuses one the user cannot see. rivet creates the tables
+- **ClickHouse**: the database must already exist, and `rivet check` refuses one the user cannot see. rivet creates the tables
   and views over HTTP. Known limits: [recipes/clickhouse-load.md](recipes/clickhouse-load.md).
 
 ---
@@ -374,7 +374,7 @@ load:
   {{LOAD_TARGET}}
   pk: auto                      # auto (recorded source PK) | none | [col, ...]   — incremental/cdc dedup key
   cluster_by: auto              # auto | none | [col, ...]  (≤4 on BigQuery; a full-load table's ORDER BY on ClickHouse)
-  partition:                    # none (default) | exactly one of column / range / ingestion. Not on ClickHouse
+  partition:                    # none (default) | exactly one of column / range / ingestion. ClickHouse takes column only
     column: {{CURSOR}}
     granularity: day            # hour | day | month | year
     # range: { column: n, start: 0, end: 1000000, interval: 1000 }   # not on Snowflake or ClickHouse
