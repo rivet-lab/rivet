@@ -67,7 +67,7 @@ fn shared_http() -> Result<reqwest::blocking::Client> {
     if let Some(http) = HTTP.get() {
         return Ok(http.clone());
     }
-    let built = reqwest::blocking::Client::builder()
+    let built = crate::http::blocking_client(Vec::new())?
         .timeout(HTTP_TIMEOUT)
         .build()
         .context("building the BigQuery HTTP client")?;
@@ -1242,7 +1242,7 @@ mod tests {
             .unwrap()
             .unwrap()
         };
-        let http = reqwest::blocking::Client::new();
+        let http = crate::http::test_client();
         let a = gcp_auth::shared_blocking_source(adc("user-a-refresh"), &http);
         let b = gcp_auth::shared_blocking_source(adc("user-a-refresh"), &http);
         let other = gcp_auth::shared_blocking_source(adc("user-b-refresh"), &http);
@@ -1371,7 +1371,7 @@ mod tests {
             dataset: dataset.map(str::to_string),
             dataset_location: std::sync::OnceLock::new(),
             endpoint: "https://e".into(),
-            http: reqwest::blocking::Client::new(),
+            http: crate::http::test_client(),
             auth: Auth::Static(Secret::new("t")),
             journal: Default::default(),
         };
@@ -1615,7 +1615,7 @@ mod tests {
             dataset: None,
             dataset_location: std::sync::OnceLock::new(),
             endpoint: format!("http://{addr}"),
-            http: reqwest::blocking::Client::new(),
+            http: crate::http::test_client(),
             auth: Auth::Static(Secret::new("t")),
             journal: Default::default(),
         };
@@ -1674,7 +1674,7 @@ mod tests {
             dataset: None,
             dataset_location: std::sync::OnceLock::new(),
             endpoint: "https://e".into(),
-            http: reqwest::blocking::Client::new(),
+            http: crate::http::test_client(),
             auth: Auth::Static(Secret::new("t")),
             journal: Default::default(),
         };
@@ -1706,7 +1706,7 @@ mod tests {
             dataset: None,
             dataset_location: std::sync::OnceLock::new(),
             endpoint: "https://e".into(),
-            http: reqwest::blocking::Client::new(),
+            http: crate::http::test_client(),
             auth: Auth::Static(Secret::new("t")),
             journal: Default::default(),
         };
@@ -1730,7 +1730,7 @@ mod tests {
             dataset: None,
             dataset_location: std::sync::OnceLock::new(),
             endpoint: DEFAULT_ENDPOINT.into(),
-            http: reqwest::blocking::Client::new(),
+            http: crate::http::test_client(),
             auth: Auth::Static(Secret::new("ya29.SECRET-TOKEN")),
             journal: Default::default(),
         };
@@ -2504,7 +2504,7 @@ pub(crate) mod stand {
                 dataset: None,
                 dataset_location: std::sync::OnceLock::new(),
                 endpoint: self.endpoint().to_string(),
-                http: reqwest::blocking::Client::new(),
+                http: crate::http::test_client(),
                 auth: Auth::Static(Secret::new("stand-token")),
                 journal: Default::default(),
             }

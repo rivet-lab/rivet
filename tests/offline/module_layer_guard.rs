@@ -59,6 +59,10 @@ const LAYERS: &[(&str, &str)] = &[
     ("tuning", "source tuning profiles and adaptive sizing"),
     ("types", "the internal type system and delivered text forms"),
     (
+        "http",
+        "the one HTTP client setup and the certificate roots it trusts",
+    ),
+    (
         "gcp_auth",
         "Google credentials and the access tokens minted from them",
     ),

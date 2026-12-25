@@ -10,7 +10,7 @@
  opentls = { git = "https://github.com/rivet-lab/opentls", rev = "b7c9d874d51a37f5d0fc8757db3a59dcf374375a" }
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -2755,7 +2755,8 @@
+@@ -2778,7 +2778,8 @@
  [[package]]
  name = "mysql_common"
  version = "0.37.3"
@@ -19,4 +19,4 @@
 +checksum = "0f27695f286b461da077b8c2f72f47feaa04ce3c3f9c0976257410e90e21208a"
  dependencies = [
   "base64 0.22.1",
-  "bitflags 2.13.2",
+  "bitflags",

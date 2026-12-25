@@ -528,10 +528,6 @@ KNOWN_RED: tuple[KnownRed, ...] = (
              _EXPIRES, _dt.date(2026, 11, 14),
              alt=tuple(nightly_red("refusal_names_true_cause", kind, cause) for kind, cause in (
                  ("reader", "the"), ("word", "printed"), ("wording", "remedy")))),
-    _open("live_partition_cloud::open_defect_gcs_anonymous_partition_names",
-          "rig oracle: success-marker: created_at=2023-01-01/{export}/_SUCCESS added (22 bytes)",
-          Leftover.SUCCESS_MARKER, Cause.PRODUCT, _dt.date(2026, 12, 5),
-          "2026-12-05: GCS anonymous write double-encodes object names (opendal 0.55); closes with #1388; " + RENEWED),
     _open("check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run",
           "refusal contract: the invocation ended with success (exit 0), expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]",
           Code.RIVET_TYPE_UNSAFE_MAPPING, Cause.PRODUCT, _dt.date(2026, 11, 24),
@@ -1156,7 +1152,6 @@ PROBE = (
     "byte-identical[mssql/full_as_init_writes_it]: schema lost columns (TIMESTAMP_NS present)",
     "upgrade[oracle/cdc-load]: cycle4/load: THIS exit 1 [RIVET_LOAD_BLOCK_MISSING]",
     "check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run — ended with [RIVET_SOURCE_CONNECT_FAILED] (exit 3), expected [RIVET_TYPE_UNSAFE_MAPPING]",
-    "live_partition_cloud::open_defect_gcs_anonymous_partition_names — success-marker: missing; 0 of 12 partitions written",
     "no_silent_null_cdc[mssql]: SILENT_NULL over 2 pairs #ab (was CHECK_RUN_SPLIT)",
 )
 
@@ -1172,7 +1167,6 @@ REJECTED = (
     "no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT",
     " no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over 3 source->override pairs #1d290db3",
     "m::open_defect_drift — refused[RIVET_X exit 1] at src/b.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml (12.4s)",
-    "live_partition_cloud::open_defect_gcs_anonymous_partition_names — rig oracle: orphan-part: created_at=2023-01-01/{export}/part-0.parquet added (22 bytes)",
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK.replace('prev exit 1', 'this exit 1')}",
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK.replace('cycle1/', 'cycle2/')}",
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} [RIVET_SOURCE_CONNECT_FAILED]",
@@ -1226,7 +1220,6 @@ BENIGN = (
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK.replace(' config ', ' config /tmp/r/rivet.yaml ')} (12.4s)",
     "ab-diff[keyset_parallel]: DIFFERS from the previous release in files, manifest.fingerp, manifest.part_co, manifest.fingerprints[len], "
     "manifest.fingerprints[0], manifest.part_count — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression) /rows/lost",
-    "live_partition_cloud::open_defect_gcs_anonymous_partition_names — rig oracle: success-marker: created_at=2023-01-01/{export}/_SUCCESS added (22 bytes) /permission-denied",
     f"{_CHECK}success (exit 0), expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1] at src/check.rs:1",
     "m::open_defect_sided — batch and the stream disagree on a timestamp declared text: "
     "batch delivered, stream /refused/elsewhere side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",
