@@ -34,9 +34,11 @@ fn delivers(e: SqlEngine, rig: &Rig, ids: std::ops::RangeInclusive<i64>) {
 
 /// The decimal places the parts of `rig` give the column `amount`.
 fn amount_scales(rig: &Rig) -> Vec<Option<i8>> {
-    let scale = |ty: &DataType| match ty {
-        DataType::Decimal128(_, scale) => Some(*scale),
-        _ => None,
+    let scale = |ty: &DataType| {
+        let DataType::Decimal128(_, scale) = ty else {
+            return None;
+        };
+        Some(*scale)
     };
     read_all_parts(&rig.out_dir())
         .iter()
