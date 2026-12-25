@@ -586,6 +586,22 @@ def gate_ceiling(key: str, matrix: Path = GATE_MATRIX) -> int:
     return row[key]
 
 
+class StrictLedger(Ledger):
+    """The ledger of a recall run on its own: a ✗ line that records no row, such as a cell red on the unpatched tree, makes the run red too."""
+
+    said_bad = False
+
+    def bad(self, msg: str) -> None:
+        """Print the ✗ and remember it."""
+        self.said_bad = True
+        super().bad(msg)
+
+    @property
+    def red(self) -> bool:
+        """Red on a failed row or on any ✗ line."""
+        return self.said_bad or super().red
+
+
 def record(led: Ledger, out: list[Verdict], ceiling: int | None = None, owed_fails: bool = False) -> bool:
     """One ledger row per verdict: CAUGHT passes, STAND-DOWN is an INFRA row (the run is NOT GRADED), N/A is a counted N/A row held by its own reason, NOT-GRADED-HERE is a SKIP row held under `ceiling` (more is a FAIL), OWED is a DESIGN SKIP row (a FAIL on the island that owes it, `owed_fails`), anything else (MISSED, STALE, BROKEN, NO-CONTROL, ABORTED) fails the gate; True when no row failed."""
     here, owed, nas, green = [], [], 0, True
@@ -842,7 +858,7 @@ def recall(led: Ledger, rows: list[Row], *, complete: bool = True, owed_fails: b
     verdicts.update(grade_seeds(led, live, control, control_skips, workers, logs, control_stand=control_stand))
 
     out = [verdicts.get(r) or grade(r, control, {}, control_skips, control_stand) for r in rows]
-    green = record(led, out, owed_fails=owed_fails)
+    green = record(led, out, owed_fails=owed_fails) and not (isinstance(led, StrictLedger) and led.red)
     dirty = evidence.tree_dirty(ROOT)
     run_record.append_run(base / run_record.RUNS_FILE, sha=sha, complete=complete, green=green, dirty=dirty,
                           seeds=sorted({r.seed for r in rows}), not_graded_here=sum(v.status == NOT_GRADED_HERE for v in out))
@@ -1301,6 +1317,7 @@ def self_test() -> int:
                "      - COUNT(*): source 10, delivered 6\n\n"
                "    thread 'live_a::t4' panicked at tests/x.rs:2:2:\n    Connection reset by peer (os error 104)\n\n"
                "    thread 'live_a::t5' panicked at tests/x.rs:3:3:\n    assertion `left == right` failed\n")
+    real_seed = parse_manifest(read_yaml(MANIFEST))[0].seed
     spoke = Ledger(colour=False)
     spoke._buf = []
     with mock.patch.dict(SKIP_ALLOWED, {"live_a::listed": "why", "live_a::twin": "why"}):
@@ -1308,6 +1325,17 @@ def self_test() -> int:
             control_line(spoke, "control", cell, verdict, {"live_a::listed": "r", "live_a::other": "r", "live_a::twin": "r", "live_b::twin": "r"})
     assert [line.split()[0] for line in spoke._buf] == ["⊘", "✗", "✗", "✓", "✗"], \
         f"a control skip is named only when every cell of that name is in SKIP_ALLOWED: {spoke._buf}"
+    for verdict, red in (("PASS", False), ("FAIL", True), ("ABSENT", True)):
+        alone = StrictLedger(colour=False)
+        control_line(alone, "control", "t1", verdict, {})
+        assert alone.red is red, f"a cell {verdict} on the unpatched tree reads red={alone.red} in a recall run on its own"
+
+        def one_control(led: Ledger, *_: object, verdict: str = verdict, **__: object) -> None:
+            """A recall that runs one control cell and records no row."""
+            control_line(led, "control", "t1", verdict, {})
+
+        with mock.patch.dict(globals(), {"recall": one_control}):
+            assert main(["--seeds", real_seed]) == int(red), f"the exit code of a run whose control cell is {verdict}"
     cells = ("t1", "t2", "t3", "t4", "t5")
     assert cell_outcomes(crashed, {}, cells) == {"t1": STAND, "t2": STAND, "t3": "FAIL", "t4": "FAIL", "t5": "FAIL"}, \
         "a red whose panic is the oracle's own crash graded nothing, a disagreement or a product io error is a verdict"
@@ -1536,7 +1564,7 @@ def main(argv: list[str] | None = None) -> int:
     rows = select(parse_manifest(read_yaml(MANIFEST)), ns.seeds, ns.engines)
     if ns.platform_rows:
         rows = platform_rows(rows)
-    led = Ledger()
+    led = StrictLedger()
     recall(led, rows, complete=not (ns.seeds or ns.engines or ns.platform_rows), owed_fails=ns.platform_rows,
            archive=Path(ns.archive).resolve() if ns.archive else None)
     return 1 if led.red else 0
