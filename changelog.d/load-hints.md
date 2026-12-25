@@ -3,5 +3,5 @@
   date" side by side; and it advised to rename a view, which some warehouses refuse and which leaves
   the view reading a table by its old name. **Now** it says that the stopped run's message names the
   way on, prints "nothing to load, no staged run is Success", and tells to drop such a view and then
-  its change log. Exit codes and the `--summary-output` document are unchanged. **What to do:**
+  its change log. Exit codes and the `--json` document are unchanged. **What to do:**
   nothing.
