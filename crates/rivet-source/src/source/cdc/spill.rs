@@ -2,6 +2,7 @@
 
 use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::error::Result;
 use crate::source::cdc::value::{RivetValue, WireLabels};
@@ -135,6 +136,20 @@ fn flock_refusal(path: &std::path::Path, err: std::io::Error) -> anyhow::Error {
     )
 }
 
+/// The checksum a record is written with: its bytes and its place in the log.
+fn record_sum(place: usize, record: &[u8]) -> Result<[u8; 8]> {
+    let place = u64::try_from(place)?;
+    Ok(xxhash_rust::xxh3::xxh3_64_with_seed(record, place).to_be_bytes())
+}
+
+/// The spill log could not take another record.
+fn write_refusal(err: std::io::Error) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_SPILL_UNWRITABLE,
+        format!("cdc spill: writing a change to the log: {err}"),
+    )
+}
+
 /// The spill log could not be flushed to disk before being read back.
 fn flush_refusal(err: std::io::Error) -> anyhow::Error {
     crate::error::coded(
@@ -163,11 +178,11 @@ impl SpillFile {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = dir.join(format!("rivet-spill-{label}-{seq}-{}.bin", process_token()));
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.open(&path)?;
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd as _;
@@ -206,10 +221,13 @@ impl SpillFile {
                 "cdc spill: pushed after the log was sealed".to_string(),
             )
         })?;
-        w.write_all(&len.to_be_bytes())?;
-        w.write_all(record)?;
+        let sum = record_sum(self.records, record)?;
+        w.write_all(&len.to_be_bytes())
+            .and_then(|()| w.write_all(&sum))
+            .and_then(|()| w.write_all(record))
+            .map_err(write_refusal)?;
         self.records += 1;
-        self.bytes += 4 + u64::from(len);
+        self.bytes += 12 + u64::from(len);
         Ok(())
     }
 
@@ -289,16 +307,20 @@ impl SpillReader {
 
     fn read_one(&mut self, i: usize) -> Result<Vec<u8>> {
         let mut len = [0u8; 4];
-        self.reader.read_exact(&mut len).map_err(|e| {
-            anyhow::Error::new(crate::error::CodedError::new(
-                crate::error::codes::INTERNAL_SPILL,
-                format!(
-                    "cdc spill: record {i} of {} has no length prefix — the log is \
+        let mut sum = [0u8; 8];
+        let prefix = self.reader.read_exact(&mut len);
+        prefix
+            .and_then(|()| self.reader.read_exact(&mut sum))
+            .map_err(|e| {
+                anyhow::Error::new(crate::error::CodedError::new(
+                    crate::error::codes::INTERNAL_SPILL,
+                    format!(
+                        "cdc spill: record {i} of {} has no length prefix — the log is \
                  truncated, and a torn transaction is worse than none: {e}",
-                    self.total
-                ),
-            ))
-        })?;
+                        self.total
+                    ),
+                ))
+            })?;
         #[expect(clippy::as_conversions)]
         let len = u32::from_be_bytes(len) as usize;
         let mut buf = Vec::with_capacity(len.min(1 << 20));
@@ -320,6 +342,16 @@ impl SpillReader {
                 crate::error::codes::INTERNAL_SPILL,
                 "cdc spill: record {i} of {} declares {len} bytes the log does not \
                  hold — truncated at {got}",
+                self.total
+            );
+        }
+        if record_sum(i, &buf)? != sum {
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_SPILL,
+                "cdc spill: record {i} of {} is not the one that was written (its checksum \
+                 differs) — the disk changed it, so nothing of this transaction is delivered. \
+                 Run again: the transaction is read from the source once more. If it repeats, \
+                 point RIVET_CDC_SPILL_DIR at another disk.",
                 self.total
             );
         }
@@ -353,6 +385,48 @@ mod tests {
         tempfile::tempdir().expect("spill dir")
     }
 
+    /// A spill holds source rows, so only its owner may read it.
+    #[cfg(unix)]
+    #[test]
+    fn a_spill_file_is_private_to_its_owner() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = dir();
+        let _spill = SpillFile::create(d.path(), "t").unwrap();
+        let file = std::fs::read_dir(d.path()).unwrap().next().unwrap();
+        let mode = file.unwrap().metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// A byte changed anywhere in the file, or two records of one length changed places, is refused and never handed out as a row.
+    #[test]
+    fn a_record_the_disk_changed_is_refused() {
+        let d = dir();
+        let written = [b"first".to_vec(), b"other".to_vec()];
+        let frame = 12 + 5;
+        for damage in (0..2 * frame).map(Some).chain([None]) {
+            let mut s = SpillFile::create(d.path(), "bits").expect("create");
+            for r in &written {
+                s.push(r).expect("push");
+            }
+            let path = s.path.clone().unwrap();
+            let mut reader = s.into_reader().expect("seal");
+            let mut bytes = std::fs::read(&path).unwrap();
+            match damage {
+                Some(at) => bytes[at] ^= 1,
+                None => bytes.rotate_left(frame),
+            }
+            std::fs::write(&path, bytes).unwrap();
+            let read: Vec<_> = std::iter::from_fn(|| reader.next_record()).collect();
+            assert!(
+                read.iter().any(Result::is_err),
+                "damage {damage:?} went unseen"
+            );
+            for (got, want) in read.iter().zip(&written).take_while(|(g, _)| g.is_ok()) {
+                assert_eq!(got.as_ref().unwrap(), want, "damage {damage:?}");
+            }
+        }
+    }
+
     /// Records come back in ORDER and byte-identical.
     #[test]
     fn records_round_trip_in_the_order_they_were_written() {
@@ -363,7 +437,7 @@ mod tests {
             s.push(r).expect("push");
         }
         assert_eq!(s.len(), 3);
-        assert_eq!(s.bytes(), (4 + 1) + (4 + 4) + (4 + 2));
+        assert_eq!(s.bytes(), (12 + 1) + (12 + 4) + (12 + 2));
         assert_eq!(s.drain().expect("drain"), written);
     }
 
@@ -844,6 +918,78 @@ pub(crate) struct SpooledTx {
     at: usize,
 }
 
+/// The column lists of the last row that went through a spill: a row that repeats them is stored without them and read back sharing them.
+#[derive(Default)]
+pub(crate) struct Shapes {
+    names: Option<Arc<[String]>>,
+    before_names: Option<Arc<[String]>>,
+    types: Option<Arc<[String]>>,
+    labels: Option<Arc<[WireLabels]>>,
+}
+
+impl Shapes {
+    /// `record(ev)` without the lists the last row held, behind one byte that marks them.
+    pub(crate) fn seal(
+        &mut self,
+        mut ev: ChangeEvent,
+        record: impl FnOnce(&ChangeEvent) -> Vec<u8>,
+    ) -> Vec<u8> {
+        let marks = [
+            take_repeated(&mut self.names, &mut ev.image_names),
+            take_repeated(&mut self.before_names, &mut ev.before_names),
+            take_repeated(&mut self.types, &mut ev.image_types),
+            take_repeated(&mut self.labels, &mut ev.image_labels),
+        ];
+        let mut out = record(&ev);
+        out.insert(0, marks.iter().fold(0, |m, held| m << 1 | u8::from(*held)));
+        out
+    }
+
+    /// The row [`Self::seal`] stored as `rec`, with the lists it repeats put back.
+    pub(crate) fn open(
+        &mut self,
+        rec: &[u8],
+        decode: impl FnOnce(&[u8]) -> Result<ChangeEvent>,
+    ) -> Result<ChangeEvent> {
+        let Some((marks, rec)) = rec.split_first() else {
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_SPILL,
+                "cdc spill: a record without its leading byte"
+            );
+        };
+        let mut ev = decode(rec)?;
+        put_back(marks & 8 != 0, &mut self.names, &mut ev.image_names);
+        put_back(marks & 4 != 0, &mut self.before_names, &mut ev.before_names);
+        put_back(marks & 2 != 0, &mut self.types, &mut ev.image_types);
+        put_back(marks & 1 != 0, &mut self.labels, &mut ev.image_labels);
+        Ok(ev)
+    }
+}
+
+/// Takes `now` out when it repeats `last`, else remembers it as the last.
+fn take_repeated<T: PartialEq>(last: &mut Option<Arc<[T]>>, now: &mut Option<Arc<[T]>>) -> bool {
+    let same = match (&*last, &*now) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    };
+    if same {
+        *now = None;
+    } else {
+        last.clone_from(now);
+    }
+    same
+}
+
+/// Fills `now` from `last` when the row was stored without it, else remembers it as the last.
+fn put_back<T>(repeated: bool, last: &mut Option<Arc<[T]>>, now: &mut Option<Arc<[T]>>) {
+    if repeated {
+        now.clone_from(last);
+    } else {
+        last.clone_from(now);
+    }
+}
+
 impl SpooledTx {
     pub(crate) fn new(reader: SpillReader, commit: Position) -> Self {
         Self {
@@ -894,19 +1040,19 @@ impl SpooledGroups {
     /// Seal a spill into a group-aware tail, priming the lookahead.
     pub(crate) fn new(
         reader: SpillReader,
-        decode: impl Fn(&[u8]) -> Result<ChangeEvent>,
+        mut decode: impl FnMut(&[u8]) -> Result<ChangeEvent>,
     ) -> Result<Self> {
         let mut me = Self {
             reader,
             peeked: None,
         };
-        me.peeked = me.read_one(&decode)?;
+        me.peeked = me.read_one(&mut decode)?;
         Ok(me)
     }
 
     fn read_one(
         &mut self,
-        decode: &impl Fn(&[u8]) -> Result<ChangeEvent>,
+        mut decode: impl FnMut(&[u8]) -> Result<ChangeEvent>,
     ) -> Result<Option<ChangeEvent>> {
         match self.reader.next_record() {
             None => Ok(None),
@@ -922,12 +1068,12 @@ impl SpooledGroups {
     /// The next row, with `committed` set from the row that follows it.
     pub(crate) fn next_event(
         &mut self,
-        decode: impl Fn(&[u8]) -> Result<ChangeEvent>,
+        mut decode: impl FnMut(&[u8]) -> Result<ChangeEvent>,
     ) -> Result<Option<ChangeEvent>> {
         let Some(mut ev) = self.peeked.take() else {
             return Ok(None);
         };
-        self.peeked = self.read_one(&decode)?;
+        self.peeked = self.read_one(&mut decode)?;
         ev.committed = closes_group(&ev.position, self.peeked.as_ref().map(|n| &n.position));
         Ok(Some(ev))
     }
@@ -1351,6 +1497,32 @@ mod frame_tests {
             image_labels: None,
             image_types: None,
         }
+    }
+
+    /// A list that goes from present to absent and back is never taken for the one before it, and a repeated list takes no room.
+    #[test]
+    fn a_row_is_read_back_with_its_own_lists() {
+        let list = |c: &str| Some(Arc::from(vec![c.to_string()]));
+        let lists = [None, list("a"), list("a"), None, list("a"), list("b")];
+        let rows: Vec<ChangeEvent> = lists
+            .into_iter()
+            .map(|names: Option<Arc<[String]>>| ChangeEvent {
+                image_names: names,
+                before_names: list("k"),
+                ..ev()
+            })
+            .collect();
+        let (mut out, mut back) = (Shapes::default(), Shapes::default());
+        let mut sizes = Vec::new();
+        for ev in rows {
+            let rec = out.seal(ev.clone(), encode_event);
+            sizes.push(rec.len());
+            let got = back.open(&rec, decode_event).unwrap();
+            assert_eq!(format!("{got:?}"), format!("{ev:?}"));
+        }
+        assert!(sizes[2] < sizes[1], "{sizes:?}");
+        let err = back.open(&[], decode_event).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_SPILL", 6);
     }
 
     /// Compare the DECODED event against the ORIGINAL, field by field.
@@ -2006,6 +2178,8 @@ mod error_code_tests {
     #[cfg(unix)]
     #[test]
     fn spill_refusals_carry_their_codes() {
+        let err = write_refusal(std::io::Error::from(std::io::ErrorKind::StorageFull));
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_SPILL_UNWRITABLE", 1);
         let err = flock_refusal(
             std::path::Path::new("/spills/tx.spill"),
             std::io::Error::from_raw_os_error(libc::ENOLCK),

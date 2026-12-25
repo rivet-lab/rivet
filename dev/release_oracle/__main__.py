@@ -1332,15 +1332,24 @@ def _known_red_lanes_follow_the_measured_stages() -> None:
     print(f"self-test ok: known_red lanes — {len(measured_names)} measured stages own their keys, every ledger entry sits in the lane of its stage, a full gate run owes no island red")
 
 
+#: Seconds the self-test's sections may take together before the ones still running are stopped and named; the slowest green CI run took 381 s and nextest stops the whole test at 1,200 s without a word.
+SECTIONS_DEADLINE_S = 900.0
+
+
 def _forked_sections(sections: Sequence[Callable[[], int | None]]) -> list[tuple[str, int, object]]:
-    """Start each section in a forked child that writes its output to a file of its own; a child exits 1 when its section raises or returns non-zero."""
+    """Start each section in a forked child, leader of its own process group, that writes its output to a file of its own; a child exits 1 when its section raises or returns non-zero, and prints every thread's stack on SIGUSR1."""
+    import faulthandler
+    import signal
+
     sys.stdout.flush()
     sys.stderr.flush()
     started = []
     for section in sections:
         out = tempfile.TemporaryFile()
+        faulthandler.register(signal.SIGUSR1, file=out, all_threads=True)
         pid = os.fork()
         if pid == 0:
+            os.setpgid(0, 0)
             os.dup2(out.fileno(), 1)
             os.dup2(out.fileno(), 2)
             try:
@@ -1353,38 +1362,85 @@ def _forked_sections(sections: Sequence[Callable[[], int | None]]) -> list[tuple
             sys.stderr.flush()
             os._exit(1 if rc else 0)
         started.append((f"{section.__module__}.{section.__qualname__}", pid, out))
+    faulthandler.unregister(signal.SIGUSR1)
     return started
 
 
-def _joined_sections(started: list[tuple[str, int, object]]) -> int:
-    """Wait for every section `_forked_sections` started and print its output in start order; 1 when any failed."""
+def _reaped(pid: int, until: float) -> int | None:
+    """The wait status of child `pid`, or None when it still runs at monotonic time `until`."""
+    while True:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            return status
+        if time.monotonic() >= until:
+            return None
+        time.sleep(0.05)
+
+
+def _stopped(pid: int) -> str:
+    """Make a hung section write its stacks to its output, kill its process group, and return the processes that were running in it."""
+    import signal
+
+    os.kill(pid, signal.SIGUSR1)
+    time.sleep(1.0)
+    running = run(["ps", "-A", "-o", "pgid=,pid=,etime=,args="], timeout=30).out
+    os.killpg(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    return "\n".join(line[:300] for line in running.splitlines() if line.split()[:1] == [str(pid)])
+
+
+def _joined_sections(started: list[tuple[str, int, object]], deadline: float = SECTIONS_DEADLINE_S) -> int:
+    """Wait for every section `_forked_sections` started and print its output in start order; 1 when any failed or still ran after `deadline` seconds, which is stopped and named with its stacks and processes."""
     failed = []
+    until = time.monotonic() + deadline
     for name, pid, out in started:
-        _, status = os.waitpid(pid, 0)
+        status = _reaped(pid, until)
+        held = _stopped(pid) if status is None else ""
         out.seek(0)
         print(f"\n── {name} ──\n{out.read().decode(errors='replace')}", end="")
         out.close()
-        if os.waitstatus_to_exitcode(status) != 0:
+        if status is None:
+            print(f"FAIL: self-test section {name} HUNG: still running after {deadline:.0f}s; its stacks are above, its processes were:\n{held}")
+        if status is None or os.waitstatus_to_exitcode(status) != 0:
             failed.append(name)
     if failed:
         print(f"FAIL: self-test section(s) failed: {', '.join(failed)}")
     return 1 if failed else 0
 
 
+def _a_section_that_hangs() -> None:
+    """A section that waits on a child process for a minute."""
+    import subprocess
+
+    subprocess.run(["sleep", "61"], check=False)
+
+
+def _hung_section_self_test() -> None:
+    """A section still running at the deadline fails the run, is named with the line and the process it waits on, and leaves no process behind; one that ends is not touched."""
+    import contextlib
+    import io
+
+    started = _forked_sections((_a_section_that_hangs, lambda: print("ended")))
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        rc = _joined_sections(started, deadline=2.0)
+    text = said.getvalue()
+    assert rc == 1 and "_a_section_that_hangs HUNG" in text and "in _a_section_that_hangs" in text and "sleep 61" in text, text
+    assert "ended" in text and text.count("HUNG") == 1, text
+    pid = next(line.split()[1] for line in text.splitlines() if line.endswith("sleep 61"))
+    assert not run(["ps", "-o", "stat=", "-p", pid], timeout=30).out.strip().rstrip("+").startswith(("S", "R", "D")), f"the hung section's child {pid} outlived it"
+
+
 def _all_self_tests() -> int:
-    """`_self_test` here while the slow sections, which share no state with it, run in forked children at once; 1 when any fails."""
+    """Every section of the self-test, which share no state, in forked children at once; 1 when any fails or hangs."""
     from dev.seeded import recall as seeded
 
     from . import split_timers
     live_modules.live_test_table()
-    started = _forked_sections((seeded.self_test, _stages_self_test, scenarios.store_probe_self_test, regression._self_test,
-                                live_modules.self_test, readiness.self_test, seed_charset.self_test, split_timers._self_test,
-                                _lanes_self_test, guarantees.self_test, _stand_down_self_test))
-    try:
-        rc = _self_test()
-    finally:
-        failed = _joined_sections(started)
-    return rc or failed
+    return _joined_sections(_forked_sections((
+        _self_test, seeded.self_test, _stages_self_test, scenarios.store_probe_self_test, regression._self_test,
+        live_modules.self_test, readiness.self_test, seed_charset.self_test, split_timers._self_test,
+        _lanes_self_test, guarantees.self_test, _stand_down_self_test, _hung_section_self_test)))
 
 
 def _self_test() -> int:

@@ -96,7 +96,7 @@ pub(crate) fn readable_relation(
     src: &mut MssqlSource,
     configured: &str,
 ) -> Result<(String, String, ReadableColumns)> {
-    let MssqlSource { rt, client, .. } = src;
+    let (rt, client) = src.session()?;
     let Some(read) = read_columns(rt, client, configured)? else {
         crate::rivet_bail!(
             crate::error::codes::SOURCE_COLUMNS_UNREADABLE,
@@ -133,7 +133,7 @@ pub(crate) struct Capture {
 
 /// The capture instance `instance` as the catalog holds it; `None` when it names no instance.
 pub(crate) fn captured_columns(src: &mut MssqlSource, instance: &str) -> Result<Option<Capture>> {
-    let MssqlSource { rt, client, .. } = src;
+    let (rt, client) = src.session()?;
     let rows = rt
         .block_on(async {
             client
@@ -262,11 +262,14 @@ impl KeyCatalog for MssqlKeys<'_> {
     }
 
     fn primary_key(&mut self, configured: &str) -> Result<Vec<String>> {
-        crate::source::catalog::primary_key_or_empty(&mut *self.src, configured)
+        crate::source::catalog::primary_key_or_empty(
+            &mut *self.src,
+            crate::sql::TableName::written(configured),
+        )
     }
 
     fn denies(&mut self, configured: &str, column: &str) -> Result<bool> {
-        let MssqlSource { rt, client, .. } = &mut *self.src;
+        let (rt, client) = self.src.session()?;
         let rows = rt
             .block_on(async {
                 client
