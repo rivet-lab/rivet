@@ -1937,11 +1937,8 @@ fn a_stream_over_an_underscored_column_is_delivered(kind: SourceType) {
     needs_stream::<()>(kind);
     let mut s = stream_with_column(kind, "oc_undercol", Some("_x"), |r| r);
     s.rig.run_ok();
-    s.sql(&format!(
-        "INSERT INTO {} (id, v, {}) VALUES (1, 1, 7)",
-        s.table,
-        sql(kind).quoted("_x")
-    ));
+    let columns = format!("id, v, {}", sql(kind).quoted("_x"));
+    s.sql(&insert_into(&s.table, &columns, "1, 1, 7"));
     s.settle();
     s.rig.run_ok();
     assert_eq!(parquet_rows(&s.rig.out_dir()), 1);

@@ -835,7 +835,15 @@ mod tests {
                 None,
             ))
         };
+        let whole = crate::source::cdc::ReadableColumns {
+            select: "SELECT id, __op FROM t".into(),
+            ..readable.clone()
+        };
         assert_eq!(ask(describes().readable("t", readable), true), None);
+        assert_eq!(
+            ask(describes().readable("t", whole), true),
+            Some("RIVET_LOAD_RESERVED_COLUMN")
+        );
         assert_eq!(ask(describes(), true), None);
         assert_eq!(ask(describes(), false), Some("RIVET_LOAD_RESERVED_COLUMN"));
     }
