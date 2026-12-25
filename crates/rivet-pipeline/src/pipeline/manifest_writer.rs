@@ -1,7 +1,7 @@
 //! **Layer: Coordinator**
 
 use crate::error::codes;
-use anyhow::OrCode as _;
+use anyhow::{Context as _, OrCode as _};
 use std::io::Read;
 use std::path::Path;
 
@@ -527,7 +527,15 @@ fn write_manifest_staged(
     let bytes = serde_json::to_vec_pretty(manifest).or_code(&codes::INTERNAL_RUN_INVARIANT)?;
     let success = matches!(manifest.status, ManifestStatus::Success);
 
-    let manifest_tmp = stage(staging, &bytes).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+    let manifest_tmp = stage(staging, &bytes)
+        .or_code(&codes::RUN_PART_NOT_WRITTEN)
+        .with_context(|| {
+            let dir = std::env::temp_dir();
+            format!(
+                "writing a manifest in the temporary directory {}",
+                dir.display()
+            )
+        })?;
     let run_copy = run_unique_manifest_name(&manifest.run_id);
     let put = |name: &str| dest.write(manifest_tmp.path(), name).map(|_| ());
     let retire = || match success && how != Commit::HoldMarker {

@@ -34,6 +34,7 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
         repeats: " Expect this line once per peek until the sink acks past the commit: a \
                   slot peek does not consume, so an un-acked transaction is re-read (and \
                   re-spilled) on the next pass.",
+        head: (usize::MAX, usize::MAX),
     };
 
 /// What a PostgreSQL change stream does to a captured cell: a uuid in a text column printed as the server prints it.

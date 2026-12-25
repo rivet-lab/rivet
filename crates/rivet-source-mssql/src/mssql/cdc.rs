@@ -33,6 +33,7 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
         unit: "poll batch",
         label: "mssql-batch",
         repeats: "",
+        head: (usize::MAX, usize::MAX),
     };
 
 /// The query for the table's columns the capture instance carries by name vs all it must carry, as `name:got/all`; `all` is the table's column count, or the readable count under `columns_from: grants`.

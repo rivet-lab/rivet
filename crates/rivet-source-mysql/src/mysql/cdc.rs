@@ -36,6 +36,7 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
         unit: "transaction",
         label: "mysql-tx",
         repeats: "",
+        head: crate::source::cdc::PORTION,
     };
 
 /// What a MySQL change stream does to a captured cell: the wire fixes, and a date in a text column printed as the batch prints it.
@@ -206,6 +207,8 @@ pub(crate) struct MysqlChangeStream {
     pending: VecDeque<ChangeEvent>,
     /// The current transaction, held until its commit marker so it is released atomically with the commit position.
     tx: crate::source::cdc::tx_buffer::TxBuffer,
+    /// The first captured table the open transaction changed.
+    tx_captured: Option<(String, String)>,
     /// A committed transaction whose tail is still being handed out from disk.
     spooled: Option<crate::source::cdc::tx_buffer::SpooledTail>,
     /// A failure while SEALING a spill, raised on the next `next()`.
@@ -980,6 +983,7 @@ impl MysqlChangeStream {
             pending: VecDeque::new(),
             spooled: None,
             spill_error: None,
+            tx_captured: None,
             tx: crate::source::cdc::tx_buffer::TxBuffer::new(&TX_TERMS, None),
             file,
             bound,
@@ -1271,6 +1275,7 @@ impl MysqlChangeStream {
     /// Release the buffered transaction at `log_pos`, or end the stream when the commit sits past the open-time ceiling.
     fn close_transaction_at(&mut self, log_pos: u64, commit: Json) -> bool {
         self.in_transaction = false;
+        self.tx_captured = None;
         if commit_past_bound(&self.file, log_pos, self.bound.as_ref()) {
             self.tx.clear();
             self.past_bound = true;
@@ -1439,6 +1444,8 @@ impl MysqlChangeStream {
                     Some(k) => grants::project_row(r, k),
                     None => r,
                 };
+                let first = self.tx_captured.take();
+                self.tx_captured = first_captured(first, &schema, &table, &self.configured_tables);
                 let position = self.position_at(log_pos);
                 for row in re.rows(&tme) {
                     let (before, after) = row.or_code(&codes::SOURCE_CDC_UNDECODABLE)?;
@@ -1501,22 +1508,10 @@ impl MysqlChangeStream {
                 }
             }
             Some(EventData::XaPrepareLogEvent(_)) => {
-                if let Some(ev) = self.tx.head().iter().find(|ev| {
-                    undecodable_event_is_ours(
-                        Some((&ev.schema, &ev.table)),
-                        &self.configured_tables,
-                    )
-                }) {
+                if let Some((schema, table)) = self.tx_captured.take() {
                     return Err(crate::source::cdc::checkpoint_identity::undecodable(
-                        xa_prepare_refusal_message(&ev.schema, &ev.table),
+                        xa_prepare_refusal_message(&schema, &table),
                     ));
-                }
-                if let Some(rows) = self.tx.spilled_rows() {
-                    crate::rivet_bail!(
-                        crate::error::codes::SOURCE_CDC_TRANSACTION_TOO_LARGE,
-                        "{}",
-                        xa_prepare_spilled_tail_refusal_message(rows)
-                    );
                 }
                 self.tx.clear();
             }
@@ -1533,6 +1528,19 @@ impl MysqlChangeStream {
         }
         Ok(true)
     }
+}
+
+/// The captured table an open transaction changed first, `first` when it is known already.
+fn first_captured(
+    first: Option<(String, String)>,
+    schema: &str,
+    table: &str,
+    configured: &[String],
+) -> Option<(String, String)> {
+    first.or_else(|| {
+        undecodable_event_is_ours(Some((schema, table)), configured)
+            .then(|| (schema.to_string(), table.to_string()))
+    })
 }
 
 /// One rendered row image: its values and the positions no decoder read.
@@ -2740,23 +2748,6 @@ pub(crate) fn truncate_refusal_message(schema: &str, table: &str) -> String {
     )
 }
 
-/// A prepared XA branch this reader cannot frame — and must not let another transaction publish.
-pub(crate) fn xa_prepare_spilled_tail_refusal_message(tail_rows: usize) -> String {
-    format!(
-        "mysql cdc: an XA PREPARE arrived while this transaction's tail \
-         ({tail_rows} row(s)) is spilled to disk, so rivet cannot see whether the \
-         branch touches a captured table — and dropping a branch whose captured \
-         rows sit only in the tail would lose them silently. This is a HARD STOP: \
-         the PREPARE event is permanent in the binlog, so re-running refuses again \
-         at the same event; committing the branch does not clear it (the commit \
-         lands AFTER the PREPARE the re-read stops at). To proceed: raise \
-         RIVET_CDC_MAX_TX_ROWS/_BYTES past this branch's size so the whole branch \
-         is scanned in memory — if the branch does not touch a captured table, \
-         capture then continues; if it does, the plain XA refusal fires next and \
-         names the re-baseline that moves the stream past the branch."
-    )
-}
-
 /// rolled-back row as committed.
 pub(crate) fn xa_prepare_refusal_message(schema: &str, table: &str) -> String {
     let qualified = if schema.is_empty() {
@@ -3229,33 +3220,6 @@ mod tests {
     }
 
     /// Every arm of the checkpoint-identity verdict.
-    #[test]
-    fn the_xa_spill_refusal_names_the_stop_the_loop_and_the_ladder() {
-        let msg = xa_prepare_spilled_tail_refusal_message(7);
-        assert!(msg.contains("7 row(s)"), "names the spilled tail size");
-        assert!(msg.contains("HARD STOP"), "says the stream is stopped");
-        assert!(
-            msg.contains("re-running refuses again"),
-            "says the loop out loud — the PREPARE is permanent in the binlog"
-        );
-        assert!(
-            msg.contains("committing the branch does not clear it"),
-            "the first version prescribed exactly this non-remedy"
-        );
-        assert!(
-            msg.contains("RIVET_CDC_MAX_TX_ROWS"),
-            "the one rung that can un-wedge a not-ours branch"
-        );
-        assert!(
-            msg.contains("the plain XA refusal fires next and names the re-baseline"),
-            "the always-working escape is the plain refusal's re-baseline"
-        );
-        assert!(
-            !msg.contains("frames normally"),
-            "the retired false promise must not drift back in"
-        );
-    }
-
     #[test]
     fn a_checkpoint_from_another_server_is_refused_and_says_why() {
         use super::CheckpointIdentity as C;
@@ -4826,6 +4790,27 @@ mod tests {
             classify_mysql_routing("x", Some("SYSTEM VIEW")),
             MysqlRoutingVerdict::Never(_)
         ));
+    }
+
+    /// The refusal of an XA branch names the first captured table it changed, and nothing for a branch of other tables.
+    #[test]
+    fn an_open_transaction_remembers_the_first_captured_table_it_changed() {
+        let cfg = ["orders".to_string(), "users".to_string()];
+        let pair = |t: &str| Some(("rivet".to_string(), t.to_string()));
+        assert_eq!(first_captured(None, "rivet", "audit", &cfg), None);
+        assert_eq!(
+            first_captured(None, "rivet", "orders", &cfg),
+            pair("orders")
+        );
+        let first = pair("orders");
+        assert_eq!(
+            first_captured(first, "rivet", "users", &cfg),
+            pair("orders")
+        );
+        assert_eq!(
+            first_captured(pair("orders"), "rivet", "audit", &cfg),
+            pair("orders")
+        );
     }
 
     /// The refusal message IS the remediation — an operator has nothing else to go on.

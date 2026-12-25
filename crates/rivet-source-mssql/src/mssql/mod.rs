@@ -46,7 +46,10 @@ const SERVER_COUNTERS_GRANTED: &str = "SELECT CAST(CASE WHEN HAS_PERMS_BY_NAME(N
 
 pub struct MssqlSource {
     rt: Runtime,
-    client: MssqlClient,
+    /// The open connection; `None` after a cancelled read, whose leftover answer would reach the next one.
+    client: Option<MssqlClient>,
+    /// What `client` was opened with, to open it again.
+    config: Config,
     /// Pooler/gateway classification, sampled once at connect time.
     proxy_kind: MssqlProxyKind,
     /// Whether the export issued `SET LOCK_TIMEOUT` on this connection, so the `Drop` teardown knows to reset it (Epic 18 B2.
@@ -117,6 +120,7 @@ impl Drop for MssqlSource {
             (true, true) => "SET LOCK_TIMEOUT -1; SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
         };
         let Self { rt, client, .. } = self;
+        let Some(client) = client else { return };
         let _ = rt.block_on(async {
             tokio::time::timeout(std::time::Duration::from_secs(2), async {
                 client.simple_query(reset).await?.into_results().await
@@ -278,11 +282,12 @@ impl MssqlSource {
                 .build(),
         )?;
 
-        let client = rt.block_on(dial(config, url))?;
+        let client = rt.block_on(dial(config.clone(), url))?;
 
         let mut src = Self {
             rt,
-            client,
+            client: Some(client),
+            config,
             proxy_kind: MssqlProxyKind::Direct,
             lock_timeout_applied: false,
             snapshot_applied: false,
@@ -291,10 +296,23 @@ impl MssqlSource {
             catalog_hints: HashMap::new(),
         };
         src.query_scalar("SELECT 1")?;
-        let kind = detect_mssql_proxy_kind(&src.rt, &mut src.client);
+        let (rt, client) = src.session()?;
+        let kind = detect_mssql_proxy_kind(rt, client);
         warn_proxy_kind(kind);
         src.proxy_kind = kind;
         Ok(src)
+    }
+
+    /// The runtime and the open connection, opened again when a cancelled read closed it.
+    pub(crate) fn session(&mut self) -> Result<(&Runtime, &mut MssqlClient)> {
+        let client = match self.client.take() {
+            Some(open) => open,
+            None => {
+                let at = format!("mssql://{}", self.config.get_addr());
+                self.rt.block_on(dial(self.config.clone(), &at))?
+            }
+        };
+        Ok((&self.rt, self.client.insert(client)))
     }
 
     /// Expose the proxy classification for diagnostics (preflight, integration tests).
@@ -305,7 +323,7 @@ impl MssqlSource {
 
     /// Decide whether this incremental read runs under `SNAPSHOT`; warn once when it cannot and the request reads rows to deliver.
     fn prepare_incremental_isolation(&mut self, delivers: bool) -> Result<bool> {
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session()?;
         let (db, snapshot_state, rcsi) = rt.block_on(async {
             let row = client
                 .query(
@@ -433,7 +451,7 @@ impl MssqlSource {
              AND t.name IN ('decimal', 'numeric')",
             object_id(TableName::written(table))
         );
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session()?;
         let rows = rt.block_on(async {
             client
                 .query(sql.as_str(), &[])
@@ -523,6 +541,9 @@ fn object_id(table: TableName<'_>) -> String {
     format!("OBJECT_ID(N'{table}')")
 }
 
+/// How long a cancelled read may take to stop on the server before its connection is closed.
+const CANCEL_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The first cell of `sql`'s first row on `client`.
 async fn scalar_on(client: &mut MssqlClient, sql: &str) -> Result<Option<String>> {
     let row = client
@@ -575,7 +596,7 @@ impl Catalog for MssqlSource {
         let catalog_hints = self.mssql_catalog_hints_opt(query);
         let wrapped = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0");
         let overrides = column_overrides.clone();
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session()?;
         rt.block_on(async {
             let mut stream = client.query(wrapped.as_str(), &[]).await.map_err(|e| {
                 crate::error::coded_driver(
@@ -668,7 +689,7 @@ impl MssqlSource {
             "EXEC sp_describe_first_result_set @tsql = N'{}', @params = NULL, @browse_information_mode = 0",
             query.replace('\'', "''")
         );
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session()?;
         rt.block_on(async {
             let rows = client
                 .query(describe.as_str(), &[])
@@ -792,7 +813,7 @@ impl Source for MssqlSource {
         let snapshot_read = request.incremental.is_some()
             && self.prepare_incremental_isolation(request.edge.is_none())?;
 
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session()?;
         rt.block_on(async {
             use futures_util::stream::TryStreamExt;
             use tiberius::QueryItem;
@@ -921,7 +942,7 @@ impl Source for MssqlSource {
     }
 
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session()?;
         rt.block_on(scalar_on(client, sql))
     }
 
@@ -934,21 +955,21 @@ impl Source for MssqlSource {
             return self.query_scalar(sql);
         }
         let budget = std::time::Duration::from_secs(statement_timeout_s);
-        let Self { rt, client, .. } = self;
-        rt.block_on(async {
+        let (rt, client) = self.session()?;
+        let read = rt.block_on(async {
             match tokio::time::timeout(budget, scalar_on(client, sql)).await {
-                Ok(read) => read,
+                Ok(read) => Some(read),
                 Err(_) => {
-                    client.cancel_query().await.map_err(|e| {
-                        crate::error::coded_driver(
-                            crate::error::codes::SOURCE_QUERY_FAILED,
-                            "mssql: cancelling the timed-out scalar query failed",
-                            e,
-                        )
-                    })?;
-                    Err(crate::source::StatementDurationTimeout::mssql(statement_timeout_s).into())
+                    let _ = tokio::time::timeout(CANCEL_WAIT, client.cancel_query()).await;
+                    None
                 }
             }
+        });
+        read.unwrap_or_else(|| {
+            self.client = None;
+            self.lock_timeout_applied = false;
+            self.snapshot_applied = false;
+            Err(crate::source::StatementDurationTimeout::mssql(statement_timeout_s).into())
         })
     }
 
@@ -960,7 +981,7 @@ impl Source for MssqlSource {
         if !self.server_counters_readable() {
             return None;
         }
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session().ok()?;
         let sql = "SELECT cntr_value FROM sys.dm_os_performance_counters \
                    WHERE counter_name LIKE 'Log Flush Waits%' AND instance_name = '_Total'";
         rt.block_on(async {
@@ -1011,7 +1032,7 @@ impl MssqlSource {
         if !self.server_counters_readable() {
             return None;
         }
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session().ok()?;
         let sql = "SELECT (SELECT SUM(waiting_tasks_count) FROM sys.dm_os_wait_stats \
                            WHERE wait_type LIKE 'LCK%'), \
                           (SELECT SUM(wait_time_ms) FROM sys.dm_os_wait_stats \
@@ -1069,7 +1090,7 @@ impl MssqlSource {
 
     /// Does the current login hold `VIEW SERVER STATE` — the permission [`harm_counters`] needs?
     pub(crate) fn has_view_server_state(&mut self) -> Option<bool> {
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session().ok()?;
         rt.block_on(async {
             let row = client
                 .query(
@@ -1087,7 +1108,7 @@ impl MssqlSource {
 
     /// One-shot CDC health probe for `rivet doctor` (see the `doctor` module).
     pub fn cdc_health(&mut self, capture_instance: Option<&str>) -> Result<MssqlCdcProbe> {
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session()?;
         rt.block_on(async {
             let max: Option<String> = client
                 .query(
