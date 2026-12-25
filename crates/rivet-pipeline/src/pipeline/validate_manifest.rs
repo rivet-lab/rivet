@@ -192,6 +192,8 @@ pub enum Failure {
     SourceReadbackNotAvailable { reason: String },
     /// Advisory: `--depth full` re-counted this CSV export's rows per part.
     ValueCheckNotAvailable { format: String },
+    /// Advisory: `--depth full` had no recorded checksum to compare the bytes of these parts with.
+    ChecksumNotRecorded { parts: usize, total: usize },
     /// Advisory: the run wrote these cells as NULL because MySQL held a zero or partial date.
     CellsWrittenAsNull { detail: String },
 }
@@ -203,6 +205,7 @@ impl Failure {
             self,
             Failure::UntrackedObject { .. }
                 | Failure::ValueCheckNotAvailable { .. }
+                | Failure::ChecksumNotRecorded { .. }
                 | Failure::CellsWrittenAsNull { .. }
         )
     }
@@ -256,6 +259,7 @@ impl Failure {
             Failure::ManifestMissingUnderMarker { .. } => "RIVET_VERIFY_MANIFEST_MISSING",
             Failure::RunNotSuccessful { .. } => "RIVET_VERIFY_RUN_NOT_SUCCESSFUL",
             Failure::ValueCheckNotAvailable { .. } => "RIVET_VERIFY_VALUE_CHECK_NOT_AVAILABLE",
+            Failure::ChecksumNotRecorded { .. } => "RIVET_VERIFY_CHECKSUM_NOT_RECORDED",
             Failure::CellsWrittenAsNull { .. } => "RIVET_VERIFY_CELLS_WRITTEN_AS_NULL",
         }
     }
@@ -386,6 +390,11 @@ impl std::fmt::Display for Failure {
                 f,
                 "cell values were not re-read: {format} parts carry no value checksum \
                  (only parquet does); each part's row count was re-counted instead"
+            ),
+            Failure::ChecksumNotRecorded { parts, total } => write!(
+                f,
+                "{parts} of {total} part(s) have no recorded checksum and were not compared with \
+                 the bytes the run wrote"
             ),
         }
     }
@@ -2536,6 +2545,10 @@ mod tests {
                 "RIVET_VERIFY_VALUE_CHECK_NOT_AVAILABLE",
             ),
             (
+                Failure::ChecksumNotRecorded { parts: 1, total: 2 },
+                "RIVET_VERIFY_CHECKSUM_NOT_RECORDED",
+            ),
+            (
                 Failure::CellsWrittenAsNull {
                     detail: "d=2".into(),
                 },
@@ -2606,6 +2619,7 @@ mod tests {
                 Failure::ManifestMissingUnderMarker { .. } => "ManifestMissingUnderMarker",
                 Failure::RunNotSuccessful { .. } => "RunNotSuccessful",
                 Failure::ValueCheckNotAvailable { .. } => "ValueCheckNotAvailable",
+                Failure::ChecksumNotRecorded { .. } => "ChecksumNotRecorded",
                 Failure::CellsWrittenAsNull { .. } => "CellsWrittenAsNull",
                 Failure::SourceReadbackMismatch { .. } => "SourceReadbackMismatch",
                 Failure::SourceReadbackNotAvailable { .. } => "SourceReadbackNotAvailable",
@@ -2632,6 +2646,7 @@ mod tests {
                 Failure::ValueCheckNotAvailable {
                     format: "csv".into(),
                 },
+                Failure::ChecksumNotRecorded { parts: 1, total: 2 },
                 Failure::CellsWrittenAsNull {
                     detail: "d=2".into(),
                 },

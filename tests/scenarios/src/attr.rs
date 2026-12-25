@@ -745,6 +745,12 @@ macro_rules! define_scenarios {
 /// What every engine-complete CDC row needs.
 const CDC: &[Capability] = &[Capability::Mode(ExportMode::Cdc)];
 
+/// What a stream over a table that declares its columns needs: a document store has no column to cut a window on.
+const CDC_COLUMNS: &[Capability] = &[
+    Capability::Mode(ExportMode::Cdc),
+    Capability::Mode(ExportMode::TimeWindow),
+];
+
 /// What a CDC row over several tables of one export needs.
 const CDC_TABLES: &[Capability] = &[Capability::Mode(ExportMode::Cdc), Capability::CdcMultiTable];
 
@@ -5588,6 +5594,18 @@ define_scenarios! {
             stem: "validate_does_not_pass_a_part_whose_bytes_changed",
         }),
     };
+    ContractValidatePartWithoutAChecksum => {
+        matrix: OperatorContract,
+        id: "validate_part_without_a_checksum",
+        what: "`rivet validate` over a manifest that records no fingerprint for a part passes and warns by RIVET_VERIFY_CHECKSUM_NOT_RECORDED how many parts were not compared, in text and in JSON; a manifest that records them all gives no warning",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_names_the_parts_without_a_recorded_checksum",
+            stem: "validate_names_the_parts_without_a_recorded_checksum",
+        }),
+    };
     ContractValidateChangedCdcPart => {
         matrix: OperatorContract,
         id: "validate_changed_cdc_part",
@@ -5742,6 +5760,18 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "a_run_past_its_cursor_is_not_told_to_clear_its_prefix",
             stem: "a_run_past_its_cursor_is_not_told_to_clear_its_prefix",
+        }),
+    };
+    ContractCursorRunWarnsOfLateRows => {
+        matrix: OperatorContract,
+        id: "cursor_run_warns_of_late_rows",
+        what: "a run that continues past its stored cursor or key (incremental on an id, keyset_incremental, MongoDB resume) says, as `check` does, that a row which appears late under a lower value is never exported; a whole re-read does not",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_past_its_cursor_warns_of_late_rows",
+            stem: "a_run_past_its_cursor_warns_of_late_rows",
         }),
     };
     ContractReadOnlyState => {
@@ -5919,6 +5949,18 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "a_wave_retry_reruns_the_export_whose_last_run_never_connected",
             stem: "a_wave_retry_reruns_the_export_whose_last_run_never_connected",
+        }),
+    };
+    ContractResumeAfterARunOnAnotherHostFailed => {
+        matrix: OperatorContract,
+        id: "resume_after_a_run_on_another_host_failed",
+        what: "`--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5) and `apply --resume` skips it when the export's newest failed run read another host: the failed run belongs to that source, not to this one",
+        codes: &[codes::DEST_ALREADY_COMPLETE],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_resume_after_a_run_on_another_host_failed_is_refused_as_complete",
+            stem: "a_resume_after_a_run_on_another_host_failed_is_refused_as_complete",
         }),
     };
     ContractResumeForceRemedy => {
@@ -6507,6 +6549,66 @@ define_scenarios! {
             test: "range_chunking_takes_a_number_19_key_and_refuses_one_past_64_bits_oracle",
         }),
     };
+    ContractRuleOnAMissingColumnIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "rule_on_a_missing_column_is_one_verdict",
+        what: "2026-12-25 finding: a `quality` or `row_hash` rule on a column the export does not deliver: `check` and `doctor` said good and `run` refused; `check`, `doctor`, `plan` and `run` now give one refusal",
+        codes: &[codes::CONFIG_QUALITY_COLUMN_UNKNOWN, codes::CONFIG_ROW_HASH_INVALID],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_rule_on_a_missing_column_is_refused_by_every_command",
+            stem: "a_rule_on_a_missing_column_is_refused_by_every_command",
+        }),
+    };
+    ContractRulesOverAnEmptyTable => {
+        matrix: OperatorContract,
+        id: "rules_over_an_empty_table_pass",
+        what: "2026-12-25 finding: `row_hash` and `quality` over the key of an EMPTY table: `run` refused `row_hash` on PostgreSQL and MySQL, whose readers describe no column of a result with no rows, and `check` passed; every command now passes",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "rules_over_an_empty_table_pass_every_command",
+            stem: "rules_over_an_empty_table_pass_every_command",
+        }),
+    };
+    ContractReadTheTableCannotCarryIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "read_the_table_cannot_carry_is_one_verdict",
+        what: "2026-12-25 finding: a NULL `chunk_column`, `chunk_by_days` on an integer, a missing `time_column`, a source column `_rivet_row_hash` and a sparse chunk key: `check` and `doctor` said good and `run` refused; `check`, `doctor`, `plan` and `run` now give one answer",
+        codes: &[codes::PLAN_CHUNK_KEY_NULL, codes::PLAN_CHUNK_KEY_SPARSE, codes::CONFIG_META_COLUMN_COLLISION],
+        needs: STRATEGIES,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_read_the_table_cannot_carry_is_refused_by_every_command",
+            stem: "a_read_the_table_cannot_carry_is_refused_by_every_command",
+        }),
+    };
+    ContractStreamColumnsAreOneVerdict => {
+        matrix: OperatorContract,
+        id: "stream_columns_are_one_verdict",
+        what: "2026-12-25 finding: a change stream with a `row_hash` list naming a missing column, or over a table with a column `_rivet_row_hash` or `__op`: `check` and `doctor` said good and `run` refused, or wrote `_rivet_row_hash` twice in one file; `check`, `doctor` and `run` now give one refusal",
+        codes: &[codes::CONFIG_ROW_HASH_INVALID, codes::CONFIG_META_COLUMN_COLLISION, codes::LOAD_RESERVED_COLUMN],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command",
+            stem: "a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command",
+        }),
+    };
+    ContractStreamOverAnUnderscoredColumn => {
+        matrix: OperatorContract,
+        id: "stream_over_an_underscored_column",
+        what: "2026-12-25 finding: an Oracle change stream over a table with a lower-case or underscored column was refused (ORA-00911, or RIVET_SOURCE_CDC_UNDECODABLE blaming the supplemental logging) after `check` said good, because LogMiner folds an unquoted name; the stream now delivers",
+        codes: &[],
+        needs: CDC_COLUMNS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stream_over_an_underscored_column_is_delivered",
+            stem: "a_stream_over_an_underscored_column_is_delivered",
+        }),
+    };
     ContractDecimalChunkColumnVerdictFollowsTheEstimate => {
         matrix: OperatorContract,
         id: "decimal_chunk_column_verdict_follows_the_estimate",
@@ -6761,6 +6863,18 @@ define_scenarios! {
             test: "an_mssql_read_blocked_past_its_lock_timeout_exits_retryable",
         }),
     };
+    ContractTimeLimitsHoldForEveryStatement => {
+        matrix: OperatorContract,
+        id: "time_limits_hold_for_every_statement",
+        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read waits for no lock, and MongoDB has neither",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "every_statement_of_a_run_keeps_the_time_limits",
+            stem: "time_limits_hold_for_every_statement",
+        }),
+    };
     TransitionFullThenIncremental => {
         matrix: ModeTransition,
         id: "full_then_incremental",
@@ -6963,6 +7077,18 @@ define_scenarios! {
             file: "tests/live/live_mode_transition.rs",
             body: "incremental_source_credentials_changed",
             stem: "incremental_source_credentials_changed",
+        }),
+    };
+    TransitionPasswordHoldingAProperty => {
+        matrix: ModeTransition,
+        id: "password_holding_a_property_two_servers",
+        what: "two servers read with one password that holds `;pwd=`, one export name, one state database: the second is a source of its own and its destination holds the table whole",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "a_password_holding_a_property_keeps_two_servers_apart",
+            stem: "a_password_holding_a_property_keeps_two_servers_apart",
         }),
     };
     TransitionIncrementalSourceUrlMovedBetweenSlots => {
