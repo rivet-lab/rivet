@@ -32,7 +32,6 @@ serde_yaml_ng = "0.10"
 tempfile = "3"
 
 [features]
-fuzzing = []
 seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-source/seeded"]
 
 [lints.rust]

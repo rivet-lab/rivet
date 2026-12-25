@@ -18,7 +18,6 @@ pub mod source {
                 Domains, drop_slot, parse_test_decoding, slot_exists,
             };
         }
-        #[cfg(any(test, feature = "fuzzing"))]
         pub mod pgoutput {
             pub use crate::source::postgres::wire_types::read_any_bytes;
         }

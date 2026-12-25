@@ -204,7 +204,7 @@ seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "
 # Exposes `rivet::fuzz` — thin, panic-only entry points into the untrusted-input
 # parsers (one per `FuzzTarget` of tests/scenarios/src/fuzz.rs) for the cargo-fuzz targets in `fuzz/`. Off by
 # default; NOT part of the public API and never built for `cargo install`.
-fuzzing = ["rivet-source-oracle?/fuzzing", "rivet-source-pg/fuzzing"]
+fuzzing = []
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }

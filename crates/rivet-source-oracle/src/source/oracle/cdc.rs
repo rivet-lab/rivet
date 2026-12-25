@@ -202,7 +202,6 @@ pub(crate) fn decode(kind: ColKind, text: &str) -> std::result::Result<RivetValu
 }
 
 /// The number of kinds `text` reads as a value of, for the fuzz target.
-#[cfg(any(test, feature = "fuzzing"))]
 pub fn read_any_text(text: &str) -> usize {
     ColKind::ALL
         .into_iter()
