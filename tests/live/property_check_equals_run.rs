@@ -21,8 +21,6 @@ const CONTROL_REFUSED: &str = "control refused:";
 const R_WRAP: &str = "2026-11-08: doctor and plan wrap a stop in their own code where run names it; closes when each passes the stop's code through";
 const R_CODES: &str = "2026-11-08: check and run name one stop with two codes; closes when both read the stop from one seam";
 const R_DOCTOR: &str = "2026-11-08: doctor passes a config run refuses; closes when doctor runs the preflight run runs";
-const R_PLAN: &str =
-    "2026-11-08: plan passes a config apply refuses; closes when plan runs the checks apply runs";
 const R_LOADS: &str = "2026-11-10: state loads on a config path that does not exist prints an empty list and exits 0; closes when it opens the config through the seam its state siblings use";
 const R_STRICT: &str = "2026-11-08: check --strict refuses a config target run accepts; closes when run and check agree on config target";
 
@@ -47,23 +45,8 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
         R_LOADS,
     ),
     (
-        "incremental/cursor-missing",
-        "check-run pre[exit=1 code=RIVET_CLI_CHECK_REPORTED_ERRORS] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
-        R_CODES,
-    ),
-    (
         "full/grant-gap",
         "check-run pre[exit=1 code=RIVET_SOURCE_QUERY_FAILED] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
-        R_CODES,
-    ),
-    (
-        "cdc/unknown-table",
-        "check-run pre[exit=1 code=RIVET_SOURCE_TABLE_NOT_FOUND] run[exit=1 code=RIVET_SOURCE_CDC_PREREQUISITE]",
-        R_CODES,
-    ),
-    (
-        "incremental/cursor-missing",
-        "check-strict-run pre[exit=1 code=RIVET_CLI_CHECK_REPORTED_ERRORS] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
         R_CODES,
     ),
     (
@@ -77,11 +60,6 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
         R_CODES,
     ),
     (
-        "cdc/unknown-table",
-        "check-strict-run pre[exit=1 code=RIVET_SOURCE_TABLE_NOT_FOUND] run[exit=1 code=RIVET_SOURCE_CDC_PREREQUISITE]",
-        R_CODES,
-    ),
-    (
         "full/unknown-table",
         "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_COLLECTION_NOT_FOUND]",
         R_DOCTOR,
@@ -89,11 +67,6 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
     (
         "full/grant-gap",
         "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
-        R_DOCTOR,
-    ),
-    (
-        "incremental/cursor-missing",
-        "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
         R_DOCTOR,
     ),
     (
@@ -105,11 +78,6 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
         "full/secret-malformed",
         "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_SOURCE_CONNECTION_INVALID]",
         R_WRAP,
-    ),
-    (
-        "incremental/cursor-missing",
-        "plan-apply pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
-        R_PLAN,
     ),
     (
         "full/secret-missing",
@@ -132,19 +100,9 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
         R_WRAP,
     ),
     (
-        "incremental/cursor-missing",
-        "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
-        R_WRAP,
-    ),
-    (
         "full/path-ExportConfig-query_file-cwd-only",
         "check-strict-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=-]",
         R_UNCODED,
-    ),
-    (
-        "cdc/unknown-table",
-        "check-strict-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_SOURCE_URL_INVALID]",
-        R_WRAP,
     ),
     (
         "full/override-time_spent-",
