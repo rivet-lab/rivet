@@ -411,6 +411,9 @@ fn a_source_answers_every_method_mysql() {
 #[ignore = "live: requires docker compose mssql"]
 fn a_source_answers_every_method_mssql() {
     conforms(SqlEngine::Mssql);
+    let mut source =
+        rivet::engines::connect(SourceType::Mssql, SqlEngine::Mssql.url(), None, None).unwrap();
+    super::live_keyset_parallel::assert_tds_scalar_within_obeys_its_budget(source.as_mut());
 }
 
 /// Oracle's scalars that are no NUMBER or text, its missing replication slots, and a table LogMiner cannot stream.

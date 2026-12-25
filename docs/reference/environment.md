@@ -21,7 +21,7 @@ Every variable rivet reads by a fixed name. A config can also name its own varia
 | `RIVET_PIPELINE_WRITES` | The pipelined write path: `0` turns it off, a number sets the encode channel depth. |
 | `RIVET_CDC_MAX_TX_ROWS` | The most rows one CDC transaction may hold in memory. |
 | `RIVET_CDC_MAX_TX_BYTES` | The most bytes one CDC transaction may hold in memory. |
-| `RIVET_CDC_SPILL_DIR` | The directory an oversized CDC transaction spills to; unset, empty, `0`, `false`, `off` or `no` turns spilling off. |
+| `RIVET_CDC_SPILL_DIR` | The directory a large CDC transaction spills to; `0`, `false`, `off` or `no` turns spilling off. Unset or empty: MySQL spills beside the checkpoint, the other engines do not spill. |
 | `RIVET_STATE_LEASE_TTL_S` | Seconds a PostgreSQL state lease outlives its last renewal (default 30). |
 | `RIVET_GOVERNOR_INTERVAL_MS` | Milliseconds between two samples of the adaptive governor. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | The Google service-account key file of Application Default Credentials. |
