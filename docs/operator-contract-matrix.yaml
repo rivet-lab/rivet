@@ -79,6 +79,22 @@ scenarios:
     oracle: { test: validate_does_not_pass_over_a_run_copy_the_store_withholds_oracle }
     mongo: { test: validate_does_not_pass_over_a_run_copy_the_store_withholds_mongo }
 
+  - id: validate_changed_part
+    what: "`rivet validate` of a Parquet or CSV part with one bit changed, wherever in the file, exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH and never crashes, and passes once the file is put back"
+    postgres: { test: validate_does_not_pass_a_part_whose_bytes_changed_postgres }
+    mysql: { test: validate_does_not_pass_a_part_whose_bytes_changed_mysql }
+    mssql: { test: validate_does_not_pass_a_part_whose_bytes_changed_mssql }
+    oracle: { test: validate_does_not_pass_a_part_whose_bytes_changed_oracle }
+    mongo: { test: validate_does_not_pass_a_part_whose_bytes_changed_mongo }
+
+  - id: validate_changed_cdc_part
+    what: "`rivet validate` of a CDC export with one bit changed in the baseline's part or in a change part of an earlier run exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH, and passes once the file is put back"
+    postgres: { test: validate_does_not_pass_a_cdc_part_whose_bytes_changed_postgres }
+    mysql: { test: validate_does_not_pass_a_cdc_part_whose_bytes_changed_mysql }
+    mssql: { test: validate_does_not_pass_a_cdc_part_whose_bytes_changed_mssql }
+    oracle: { test: validate_does_not_pass_a_cdc_part_whose_bytes_changed_oracle }
+    mongo: { test: validate_does_not_pass_a_cdc_part_whose_bytes_changed_mongo }
+
   - id: missing_success_marker_is_a_delivery
     what: "an incremental (MongoDB: `resume`) run whose `_SUCCESS` cannot be written exits by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN and moves its cursor: the next run takes no row again and marks the prefix"
     code: [RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN]

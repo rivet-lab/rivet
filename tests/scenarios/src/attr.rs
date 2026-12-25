@@ -5555,6 +5555,30 @@ define_scenarios! {
             stem: "validate_does_not_pass_over_a_run_copy_the_store_withholds",
         }),
     };
+    ContractValidateChangedPart => {
+        matrix: OperatorContract,
+        id: "validate_changed_part",
+        what: "`rivet validate` of a Parquet or CSV part with one bit changed, wherever in the file, exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH and never crashes, and passes once the file is put back",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_does_not_pass_a_part_whose_bytes_changed",
+            stem: "validate_does_not_pass_a_part_whose_bytes_changed",
+        }),
+    };
+    ContractValidateChangedCdcPart => {
+        matrix: OperatorContract,
+        id: "validate_changed_cdc_part",
+        what: "`rivet validate` of a CDC export with one bit changed in the baseline's part or in a change part of an earlier run exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH, and passes once the file is put back",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_does_not_pass_a_cdc_part_whose_bytes_changed",
+            stem: "validate_does_not_pass_a_cdc_part_whose_bytes_changed",
+        }),
+    };
     ContractMissingSuccessMarker => {
         matrix: OperatorContract,
         id: "missing_success_marker_is_a_delivery",

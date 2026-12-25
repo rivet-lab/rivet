@@ -305,7 +305,10 @@ fn refuse_stream_columns(
     for (table, query) in crate::plan::type_probe::report_units(export, config_dir, params)? {
         let table = table.as_deref().or(export.table.as_deref()).unwrap_or("");
         let query = if grants {
-            match src.catalog().readable_columns(table) {
+            match src
+                .catalog()
+                .readable_columns(crate::sql::TableName::written(table))
+            {
                 Ok(Some(readable)) => readable.select,
                 _ => continue,
             }
