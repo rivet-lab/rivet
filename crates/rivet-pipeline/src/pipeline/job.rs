@@ -1494,6 +1494,58 @@ fn run_batch_runner(
     }
 }
 
+/// `e` with the code of a revoked column or a missing relation where the read failed for one.
+fn coded_read_failure(
+    e: anyhow::Error,
+    plan: &ResolvedRunPlan,
+    cdc_leg: bool,
+    meta: &MetaConn<'_>,
+) -> anyhow::Error {
+    let e = crate::source::column_grants::code_a_revoked_column(
+        e,
+        &plan.export_name,
+        meta.engines().grants_of(&plan.source),
+        cdc_leg,
+    );
+    crate::source::code_a_missing_relation(
+        e,
+        &plan.export_name,
+        plan.source_table.as_deref(),
+        Some(&plan.base_query),
+    )
+}
+
+/// Refuse a run that read no row because its source holds none at or past the stored cursor; the run leaves nothing to resume.
+fn refuse_an_empty_read_of_a_refilled_source(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    progress: &ProgressClaim<'_>,
+    summary: &mut RunSummary,
+    meta: &mut MetaConn<'_>,
+) -> Result<()> {
+    let read_nothing = summary.total_rows == 0 && summary.manifest_parts.is_empty();
+    if !read_nothing || !plan.strategy.continues_stored_cursor() {
+        return Ok(());
+    }
+    let stored = progress.cursor()?;
+    if stored.last_cursor_value.is_none() {
+        return Ok(());
+    }
+    let held = meta
+        .get()
+        .map(|src| super::refilled::behind(src, plan, &stored));
+    let behind = match held {
+        Some(Ok(answer)) => answer,
+        _ => super::refilled::behind(meta.reopen()?, plan, &stored)?,
+    };
+    let refused = super::refilled::refuse_when_behind(plan, behind);
+    if refused.is_err() {
+        summary.cursor_high = None;
+        state.forget_run_shape(&summary.run_id)?;
+    }
+    refused
+}
+
 /// The refusals a run meets after its record is opened and before it reads a row, a binding question its source did not answer among them.
 fn refused_before_reading(
     plan: &ResolvedRunPlan,
@@ -1573,24 +1625,15 @@ fn execute_resolved_plan(
     };
     let settled = settle_run_lease(result, &run_lease, state, plan, &summary.run_id);
     let lease_lost = settled.lost();
-    let result = settled.into_result();
+    let result = settled.into_result().and_then(|()| {
+        refuse_an_empty_read_of_a_refilled_source(state, plan, &progress, &mut summary, &mut meta)
+    });
     let data_complete = result.is_ok();
     let result = match result {
         Ok(()) => super::finalize::finalize_export(plan, Some(state), &mut summary),
         Err(e) => {
             super::finalize::finalize_export_records(&mut summary);
-            let e = crate::source::column_grants::code_a_revoked_column(
-                e,
-                &plan.export_name,
-                meta.engines().grants_of(&plan.source),
-                tail.cdc_leg,
-            );
-            Err(crate::source::code_a_missing_relation(
-                e,
-                &plan.export_name,
-                plan.source_table.as_deref(),
-                Some(&plan.base_query),
-            ))
+            Err(coded_read_failure(e, plan, tail.cdc_leg, &meta))
         }
     };
 

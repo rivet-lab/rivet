@@ -156,8 +156,7 @@ fn pg_content_export_under_update_pressure() {
             base_relation: None,
             upper_bound: None,
             key_rest: &[],
-            key_range: false,
-        },
+            key_range: false, edge: None, },
         &mut sink,
     );
 
@@ -277,6 +276,7 @@ fn pg_full_content_export_max_pressure() {
             upper_bound: None,
             key_rest: &[],
             key_range: false,
+            edge: None,
         },
         &mut sink,
     );

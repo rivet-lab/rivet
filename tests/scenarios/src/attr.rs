@@ -7472,6 +7472,14 @@ define_scenarios! {
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_cursor_past_the_manifest_is_refused_and_walked_out", stem: "a_cursor_past_the_manifest_is_refused_and_walked_out" }),
     };
+    SabotageRefusalStateCursorPastSource => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_cursor_past_source",
+        what: "RIVET_STATE_CURSOR_PAST_SOURCE: an incremental export (MongoDB: a `resume: true` export; SQL engines also `keyset_incremental`) whose newest source rows were deleted, then all of them; `state reset` over an emptied destination and the export under another name and destination deliver the source whole, `state accept` continues after the newest row left and is refused over an empty source, `state reset-chunks` leaves the refusal",
+        codes: &[codes::STATE_CURSOR_PAST_SOURCE],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_source_whose_newest_rows_are_gone_is_refused_and_walked_out", stem: "a_source_whose_newest_rows_are_gone_is_refused_and_walked_out" }),
+    };
     SabotageRefusalStateCursorStreamMismatch => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
