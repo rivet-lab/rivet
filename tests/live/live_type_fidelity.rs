@@ -9,10 +9,10 @@ use rivet::types::kind::CommonKind;
 const TYPE_TABLE: &str = "rivet_type_matrix";
 
 /// How a kind is delivered: the `rivet_type` and the start of the `arrow_type` a type report prints, and the start of the column's type in the file, an extension by its name.
-struct Delivered(&'static str, &'static str, &'static str);
+pub(crate) struct Delivered(&'static str, &'static str, pub(crate) &'static str);
 
 /// The delivery of `kind`, the same on every engine.
-const fn delivery_of(kind: CommonKind) -> Delivered {
+pub(crate) const fn delivery_of(kind: CommonKind) -> Delivered {
     match kind {
         CommonKind::Bool => Delivered("bool", "Boolean", "Boolean"),
         CommonKind::I16 => Delivered("int2", "Int16", "Int16"),

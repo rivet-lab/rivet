@@ -20,6 +20,10 @@ impl EngineTypes for OracleEngine {
         super::arrow_convert::native_types()
     }
 
+    fn cdc_common_kinds(&self) -> Vec<CommonKind> {
+        super::cdc::common_kinds()
+    }
+
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool {
         oracle_reads(native, src, tgt)
     }
