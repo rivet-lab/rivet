@@ -3,6 +3,7 @@
 use crate::csv::CsvPromise;
 use rivet::cli_for_tests::Leaf;
 use rivet::config::capability::{Capability, EngineCapabilities as _};
+use rivet::config::load::LoadTargetKind;
 use rivet::config::{DestinationType, ExportMode, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
 use rivet::load::LoadMode;
@@ -101,6 +102,10 @@ define_matrix! {
         slug: "csv-fidelity",
         header: "# CSV-fidelity matrix: what a CSV part holds of a value, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `CsvPromise::ALL` (tests/scenarios/src/csv.rs): `no_silent_loss`, a value is its exact text and never an empty cell; `no_corruption_on_escape`, a comma, quote or line\n# break inside a value leaves the neighbouring columns and rows in place. A `type_*` row with `reads:` is a kind of `CommonKind::ALL`; one test per column writes a column\n# of every kind through an exhaustive match (crates/rivet-delivery/src/format/csv_kinds.rs), so a new kind does not compile without its CSV text.\n# Every other row runs once: it names one test and claims only what it asserts. The expected text is written by hand or read back by DuckDB or the `csv` crate, never rendered\n# by the writer under test. The CDC sink builds its CSV parts through the same `Format::create_writer` as the batch sink, so it has no rows of its own rendering.\n\n"
     };
+    LoadSpec => {
+        slug: "load-spec",
+        header: "# Load-spec matrix (ADR-0034): the partition, the clustering and the ownership of the table `rivet load` writes, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `PartitionBy::ALL`, `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `LoadTargetKind::ALL`. A `partition_*` row is a form of a `partition:` block (tests/scenarios/src/partition.rs), the column form once per kind of `CommonKind::ALL`.\n# One test resolves every form on every load target over every kind, `Granularity::ALL` and `LoadMode::ALL`, and compares the SQL with text written by hand or asks for the coded refusal\n# (src/load_tests/partition.rs): a new form, kind or granularity does not compile without its answer. It reads the SQL text; what lands is graded by the `*_lands_*` rows.\n# Every other row runs once: it opens with the warehouse it is about, names one test and claims only what it asserts. The BigQuery live tests skip without an account.\n\n"
+    };
 }
 
 /// What a row varies over, read off its body: nothing, or the columns of a product enum.
@@ -112,6 +117,7 @@ pub enum Axis {
     Command,
     LoadMode,
     CsvPromise,
+    LoadTarget,
 }
 
 /// One column of a matrix: a variant of the product enum the matrix's axis reads.
@@ -122,6 +128,7 @@ pub enum Column {
     Command(Leaf),
     LoadMode(LoadMode),
     Csv(CsvPromise),
+    LoadTarget(LoadTargetKind),
 }
 
 impl Column {
@@ -133,6 +140,7 @@ impl Column {
             Column::Command(l) => l.path(),
             Column::LoadMode(m) => m.ledger_str(),
             Column::Csv(p) => p.label(),
+            Column::LoadTarget(t) => t.label(),
         }
     }
 
@@ -144,6 +152,7 @@ impl Column {
             Column::Command(_) => "Command",
             Column::LoadMode(_) => "LoadMode",
             Column::Csv(_) => "Csv",
+            Column::LoadTarget(_) => "LoadTarget",
         }
     }
 
@@ -155,6 +164,7 @@ impl Column {
             Column::Command(l) => ("Leaf", format!("{l:?}")),
             Column::LoadMode(m) => ("LoadMode", format!("{m:?}")),
             Column::Csv(p) => ("CsvPromise", format!("{p:?}")),
+            Column::LoadTarget(t) => ("LoadTargetKind", format!("{t:?}")),
         }
     }
 }
@@ -168,7 +178,8 @@ impl Axis {
             | Axis::Source
             | Axis::Command
             | Axis::LoadMode
-            | Axis::CsvPromise => "columns",
+            | Axis::CsvPromise
+            | Axis::LoadTarget => "columns",
         }
     }
 
@@ -193,6 +204,7 @@ impl Axis {
                 .map(Column::LoadMode)
                 .collect(),
             Axis::CsvPromise => CsvPromise::ALL.into_iter().map(Column::Csv).collect(),
+            Axis::LoadTarget => LoadTargetKind::ALL.map(Column::LoadTarget).to_vec(),
         }
     }
 }
@@ -204,6 +216,7 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         Matrix::Destination => ("DestinationType", Axis::Destination.columns()),
         Matrix::LoadMode => ("LoadMode", Axis::LoadMode.columns()),
         Matrix::CsvFidelity => ("CsvPromise", Axis::CsvPromise.columns()),
+        Matrix::LoadSpec => ("LoadTargetKind", Axis::LoadTarget.columns()),
         Matrix::FailLoud
         | Matrix::PoolSplit
         | Matrix::Chunking
@@ -397,9 +410,12 @@ impl Decl {
     pub const fn needs_have_a_source_axis(&self) -> bool {
         match self.body.axis() {
             Axis::Source => true,
-            Axis::Once | Axis::Destination | Axis::Command | Axis::LoadMode | Axis::CsvPromise => {
-                self.needs.is_empty()
-            }
+            Axis::Once
+            | Axis::Destination
+            | Axis::Command
+            | Axis::LoadMode
+            | Axis::CsvPromise
+            | Axis::LoadTarget => self.needs.is_empty(),
         }
     }
 
@@ -414,7 +430,8 @@ impl Decl {
                 Column::Destination(_)
                 | Column::Command(_)
                 | Column::LoadMode(_)
-                | Column::Csv(_) => false,
+                | Column::Csv(_)
+                | Column::LoadTarget(_) => false,
             })
             .collect()
     }
@@ -10044,6 +10061,456 @@ define_scenarios! {
         body: Body::External(External {
             file: "crates/rivet-pipeline/src/pipeline/cdc/sink.rs",
             test: "a_cdc_manifest_declares_the_compression_the_part_actually_has",
+        }),
+    };
+    LoadSpecTimestampLandsBigquery => {
+        matrix: LoadSpec,
+        id: "timestamp_lands_bigquery",
+        what: "BigQuery: a table partitioned by a TIMESTAMP column at every granularity has that partition in its metadata",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_timestamp_partitions_land_at_every_granularity",
+        }),
+    };
+    LoadSpecUnsupportedPartitionSnowflake => {
+        matrix: LoadSpec,
+        id: "unsupported_partition_snowflake",
+        what: "Snowflake: the refusal of a form or column it cannot cluster by names the column and its type; `expiration_days` and `require_filter` are refused",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms",
+        }),
+    };
+    LoadSpecUnsupportedPartitionClickhouse => {
+        matrix: LoadSpec,
+        id: "unsupported_partition_clickhouse",
+        what: "ClickHouse: the refusal of a form or column it cannot partition by names the column, its type and why; `expiration_days` and `require_filter` are refused",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms",
+        }),
+    };
+    LoadSpecDatetimeLandsBigquery => {
+        matrix: LoadSpec,
+        id: "datetime_lands_bigquery",
+        what: "BigQuery: a table partitioned by a DATETIME column at every granularity has that partition in its metadata",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_datetime_partitions_land_at_every_granularity",
+        }),
+    };
+    LoadSpecMonthLandsClickhouse => {
+        matrix: LoadSpec,
+        id: "month_lands_clickhouse",
+        what: "ClickHouse: a full load partitioned by month is partitioned so on the server",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_full_load_into_clickhouse_is_partitioned_by_month_as_declared",
+        }),
+    };
+    LoadSpecDateLandsBigquery => {
+        matrix: LoadSpec,
+        id: "date_lands_bigquery",
+        what: "BigQuery: a table partitioned by a DATE column by day, month and year has that partition in its metadata",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_date_partitions_land_by_day_month_and_year",
+        }),
+    };
+    LoadSpecUnsupportedPartitionBigquery => {
+        matrix: LoadSpec,
+        id: "unsupported_partition_bigquery",
+        what: "BigQuery: the refusal of a column names it, its type and why; a column the export does not have and an unsafe name are refused",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "bigquery_partition_refuses_a_form_the_column_type_cannot_take",
+        }),
+    };
+    LoadSpecRangeAndIngestionLandBigquery => {
+        matrix: LoadSpec,
+        id: "range_and_ingestion_land_bigquery",
+        what: "BigQuery: a table loaded with an integer range, or by load time at every granularity, has that partition in its metadata",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_range_and_load_time_partitions_land_as_declared",
+        }),
+    };
+    LoadSpecOneFormPerBlock => {
+        matrix: LoadSpec,
+        id: "one_form_per_block",
+        what: "Every warehouse: a `partition:` block with two forms, a stray granularity, a zero expiry, a reversed or too fine range, or an expiry on a range is refused when the config is read",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/load.rs",
+            test: "partition_block_refuses_two_forms_bad_ranges_and_zero_expiry",
+        }),
+    };
+    LoadSpecPerExportOverrideAndNone => {
+        matrix: LoadSpec,
+        id: "per_export_override_and_none",
+        what: "Every warehouse: a per-export `partition:` replaces the top-level one, `none` included",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/load.rs",
+            test: "with_override_replaces_some_fields_and_inherits_the_rest",
+        }),
+    };
+    LoadSpecExpirationAndFilterOptionsBigquery => {
+        matrix: LoadSpec,
+        id: "expiration_and_filter_options_bigquery",
+        what: "BigQuery: a full load sets the expiry and the partition filter, changes them in place, and refuses a changed partition key with nothing touched",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_full_load_partitions_by_day_and_keeps_the_options_in_step",
+        }),
+    };
+    LoadSpecChangelogInheritsTheTablePartitionBigquery => {
+        matrix: LoadSpec,
+        id: "changelog_inherits_the_table_partition_bigquery",
+        what: "BigQuery: the change log inherits the partition of the table it grew from, without the partition filter",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_changelog_inherits_the_partition_rivet_gave_the_table",
+        }),
+    };
+    LoadSpecChangelogInheritsTheTablePartitionSnowflake => {
+        matrix: LoadSpec,
+        id: "changelog_inherits_the_table_partition_snowflake",
+        what: "Snowflake: the first delta renames the table to the change log and adds the meta columns",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-snowflake/src/snowflake.rs",
+            test: "adoption_renames_the_table_and_adds_the_meta_columns",
+        }),
+    };
+    LoadSpecChangelogInheritsTheTablePartitionClickhouse => {
+        matrix: LoadSpec,
+        id: "changelog_inherits_the_table_partition_clickhouse",
+        what: "ClickHouse: a partitioned change log serves the latest rows",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_partitioned_incremental_export_into_clickhouse_serves_the_latest_rows",
+        }),
+    };
+    LoadSpecChangelogCreatedByRivetIsPartitionedWithoutAFilterBigquery => {
+        matrix: LoadSpec,
+        id: "changelog_created_by_rivet_is_partitioned_without_a_filter_bigquery",
+        what: "BigQuery: a change log rivet creates is partitioned as declared and never requires a partition filter",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-bigquery/src/bigquery/tests.rs",
+            test: "a_changelog_is_partitioned_like_the_table_but_never_requires_a_filter",
+        }),
+    };
+    LoadSpecChangelogCreatedByRivetIsPartitionedWithoutAFilterSnowflake => {
+        matrix: LoadSpec,
+        id: "changelog_created_by_rivet_is_partitioned_without_a_filter_snowflake",
+        what: "Snowflake: the partition expression leads the clustering key",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-snowflake/src/snowflake.rs",
+            test: "a_partition_expression_leads_the_clustering_key",
+        }),
+    };
+    LoadSpecChangelogCreatedByRivetIsPartitionedWithoutAFilterClickhouse => {
+        matrix: LoadSpec,
+        id: "changelog_created_by_rivet_is_partitioned_without_a_filter_clickhouse",
+        what: "ClickHouse: a CDC log partitioned by a column that moves serves one latest row per key",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_cdc_log_partitioned_by_a_moving_column_serves_one_latest_row_per_key",
+        }),
+    };
+    LoadSpecChangelogKeepsItsShapeUnderTheDefaultsBigquery => {
+        matrix: LoadSpec,
+        id: "changelog_keeps_its_shape_under_the_defaults_bigquery",
+        what: "BigQuery: a change log keeps its shape while no partition or clustering is written",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-bigquery/src/bigquery/tests.rs",
+            test: "changelog_drift_follows_only_a_declared_partition_or_clustering",
+        }),
+    };
+    LoadSpecChangelogKeepsItsShapeUnderTheDefaultsClickhouse => {
+        matrix: LoadSpec,
+        id: "changelog_keeps_its_shape_under_the_defaults_clickhouse",
+        what: "ClickHouse: a change log partitioned otherwise than declared is refused",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-clickhouse/src/clickhouse.rs",
+            test: "a_change_log_partitioned_otherwise_than_declared_is_refused",
+        }),
+    };
+    LoadSpecChangelogReclusteredInPlace => {
+        matrix: LoadSpec,
+        id: "changelog_reclustered_in_place",
+        what: "BigQuery: a change log is reclustered in place, a changed partition is refused, and `--rebuild-changelog` swaps a repartitioned copy in",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_changelog_follows_a_written_cluster_by_and_repartitions_only_on_rebuild",
+        }),
+    };
+    LoadSpecChangelogPartitionChangeRefusedUntilRebuildClickhouse => {
+        matrix: LoadSpec,
+        id: "changelog_partition_change_refused_until_rebuild_clickhouse",
+        what: "ClickHouse: a changed partition is refused before it touches the change log",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_changed_partition_is_refused_before_it_touches_the_change_log",
+        }),
+    };
+    LoadSpecSpanOverTheJobCapRefused => {
+        matrix: LoadSpec,
+        id: "span_over_the_job_cap_refused",
+        what: "BigQuery: one file that spans more partitions than a job may write is refused before any job, naming the file and a granularity that fits",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_partition_batches.rs",
+            test: "a_file_spanning_the_whole_history_is_refused_by_name_before_any_job",
+        }),
+    };
+    LoadSpecSpanOverTheJobCapLoadsInBatches => {
+        matrix: LoadSpec,
+        id: "span_over_the_job_cap_loads_in_batches",
+        what: "BigQuery: files that together span more partitions than one job may write are loaded in several jobs",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_partition_batches.rs",
+            test: "a_wide_history_read_by_keyset_loads_daily_partitions_in_batches",
+        }),
+    };
+    LoadSpecHourlyLifetimeWarning => {
+        matrix: LoadSpec,
+        id: "hourly_lifetime_warning",
+        what: "BigQuery only: hourly partitions with no expiry of at most 416 days are warned of",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "hourly_partitions_outlive_the_table_without_a_short_expiry",
+        }),
+    };
+    LoadSpecSpanBudgetCountsEveryPartThatHasStatistics => {
+        matrix: LoadSpec,
+        id: "span_budget_counts_every_part_that_has_statistics",
+        what: "BigQuery: a part with no statistics does not hide the partition span of the others",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/partition_budget.rs",
+            test: "a_stats_less_file_does_not_hide_the_other_files_span",
+        }),
+    };
+    LoadSpecChangelogNeverExpiresTheExportStamp => {
+        matrix: LoadSpec,
+        id: "changelog_never_expires_the_export_stamp",
+        what: "BigQuery: a change log partitioned by the export stamp or the load time gets no expiry",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-bigquery/src/bigquery/tests.rs",
+            test: "the_log_never_expires_partitions_on_the_export_stamp",
+        }),
+    };
+    LoadSpecForeignTableRefusalHoldsOnEveryAttemptBigquery => {
+        matrix: LoadSpec,
+        id: "foreign_table_refusal_holds_on_every_attempt_bigquery",
+        what: "BigQuery: a table rivet did not load is refused on every attempt",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_load_refuses_a_table_it_did_not_load_on_every_attempt",
+        }),
+    };
+    LoadSpecForeignTableRefusalHoldsOnEveryAttempt => {
+        matrix: LoadSpec,
+        id: "foreign_table_refusal_holds_on_every_attempt",
+        what: "A refused load does not make a foreign table rivet's own: the next load refuses again",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_refused_load_does_not_make_a_foreign_table_rivets_own",
+        }),
+    };
+    LoadSpecUnwrittenClusterByFollowsTheTable => {
+        matrix: LoadSpec,
+        id: "unwritten_cluster_by_follows_the_table",
+        what: "BigQuery: a full load with no written `cluster_by` keeps the clustering of its table",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_full_load_follows_the_clustering_of_the_table_it_overwrites",
+        }),
+    };
+    LoadSpecWholeTableRunOntoTheViewJoinsTheLogBigquery => {
+        matrix: LoadSpec,
+        id: "whole_table_run_onto_the_view_joins_the_log_bigquery",
+        what: "BigQuery: the first incremental run lands as a table and the first delta starts the change log",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_incremental_first_run_lands_as_a_table_and_the_first_delta_starts_the_changelog",
+        }),
+    };
+    LoadSpecWholeTableRunOntoTheViewJoinsTheLog => {
+        matrix: LoadSpec,
+        id: "whole_table_run_onto_the_view_joins_the_log",
+        what: "Every warehouse: a whole-table incremental run whose name is already the view is appended to the log, never refused",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_whole_table_run_joins_the_log_whenever_the_target_already_exists",
+        }),
+    };
+    LoadSpecFullThenIncrementalAdoptsTheTableBigquery => {
+        matrix: LoadSpec,
+        id: "full_then_incremental_adopts_the_table_bigquery",
+        what: "BigQuery: an export switched from full to incremental adopts its table as the change log and never overwrites it",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_incremental_never_overwrites_an_existing_table_and_adopts_it_as_the_log",
+        }),
+    };
+    LoadSpecFullThenIncrementalAdoptsTheTableClickhouse => {
+        matrix: LoadSpec,
+        id: "full_then_incremental_adopts_the_table_clickhouse",
+        what: "ClickHouse: the first delta adopts the table and the view serves the latest rows",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "an_incremental_export_into_clickhouse_adopts_the_table_and_serves_the_latest_rows",
+        }),
+    };
+    LoadSpecIncrementalOntoAPreExistingTableRefusedBigquery => {
+        matrix: LoadSpec,
+        id: "incremental_onto_a_pre_existing_table_refused_bigquery",
+        what: "BigQuery: a first incremental load onto a table already in the dataset is refused every time",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_incremental_onto_a_table_already_in_the_dataset_is_refused_every_time",
+        }),
+    };
+    LoadSpecIncrementalOntoAPreExistingTableRefused => {
+        matrix: LoadSpec,
+        id: "incremental_onto_a_pre_existing_table_refused",
+        what: "Every warehouse: a table the ledger does not know is not taken over",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_table_rivet_did_not_load_is_not_taken_over",
+        }),
+    };
+    LoadSpecAppendOntoAForeignViewOrLogRefusedEveryCycleBigquery => {
+        matrix: LoadSpec,
+        id: "append_onto_a_foreign_view_or_log_refused_every_cycle_bigquery",
+        what: "BigQuery: an incremental load onto a view or a change log rivet did not load is refused every time",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_incremental_onto_a_view_or_a_log_it_did_not_load_is_refused_every_time",
+        }),
+    };
+    LoadSpecAppendOntoAForeignViewOrLogRefusedEveryCycle => {
+        matrix: LoadSpec,
+        id: "append_onto_a_foreign_view_or_log_refused_every_cycle",
+        what: "Every warehouse: an append onto a view or a change log the ledger does not know is refused on every cycle and writes nothing",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "an_append_refuses_a_foreign_view_or_log_on_every_cycle_and_writes_nothing",
+        }),
+    };
+    LoadSpecOwnViewAndLogFromAnotherStateDbRefusedEveryCycleClickhouse => {
+        matrix: LoadSpec,
+        id: "own_view_and_log_from_another_state_db_refused_every_cycle_clickhouse",
+        what: "ClickHouse: rivet's own view and log met from a state database that never recorded them are refused every cycle",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "an_incremental_load_from_another_state_db_refuses_rivets_own_view_and_log_every_cycle",
+        }),
+    };
+    LoadSpecBufferAppendBesideAForeignBaseRefused => {
+        matrix: LoadSpec,
+        id: "buffer_append_beside_a_foreign_base_refused",
+        what: "A base-and-buffer delta beside a base, or onto a buffer, the ledger does not know is refused",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_buffer_append_onto_a_base_or_buffer_the_ledger_has_no_record_of_is_refused",
+        }),
+    };
+    LoadSpecViewUnderTheBaseNameRefused => {
+        matrix: LoadSpec,
+        id: "view_under_the_base_name_refused",
+        what: "A base-and-buffer load that meets a view under the base name stops before any write, by code, on every load leg",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_view_under_the_base_name_stops_every_load_leg_with_the_coded_conflict",
+        }),
+    };
+    LoadSpecStaleBufferRefusalLeavesTheBaseForeign => {
+        matrix: LoadSpec,
+        id: "stale_buffer_refusal_leaves_the_base_foreign",
+        what: "The refusal of a stale buffer does not make a foreign base rivet's own",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_stale_buffer_refusal_does_not_make_a_foreign_base_rivets_own",
+        }),
+    };
+    LoadSpecStopBeforeTheWriteIsJournaledRefused => {
+        matrix: LoadSpec,
+        id: "stop_before_the_write_is_journaled_refused",
+        what: "A stop between the ledger read and the first write is journaled as a refusal, so it does not make the table rivet's own",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_stop_between_the_ledger_read_and_the_write_is_journaled_as_a_refusal",
+        }),
+    };
+    LoadSpecOwnershipAskedBeforeTheWritingMarker => {
+        matrix: LoadSpec,
+        id: "ownership_asked_before_the_writing_marker",
+        what: "A load killed at the ownership question leaves no row that claims the table",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_load_killed_while_asking_about_a_foreign_table_leaves_it_foreign",
+        }),
+    };
+    LoadSpecFailedClosingWriteLeavesTheTableForeign => {
+        matrix: LoadSpec,
+        id: "failed_closing_write_leaves_the_table_foreign",
+        what: "A closing ledger write that fails after a refusal leaves the table foreign",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_failed_closing_write_after_a_foreign_refusal_leaves_the_table_foreign",
+        }),
+    };
+    LoadSpecRebuildCarriesTheLogsProperties => {
+        matrix: LoadSpec,
+        id: "rebuild_carries_the_logs_properties",
+        what: "BigQuery: `--rebuild-changelog` carries the log's description, labels, expiry and key, and refuses a log with policies a copy cannot carry",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-bigquery/src/bigquery/tests.rs",
+            test: "a_rebuild_carries_the_logs_properties_and_refuses_the_policies_it_cannot",
         }),
     };
 }

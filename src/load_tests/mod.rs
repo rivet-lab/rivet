@@ -6,6 +6,7 @@ mod clickhouse;
 mod compact;
 pub(crate) mod driver;
 mod orchestrate;
+mod partition;
 mod plan;
 mod target_range;
 
