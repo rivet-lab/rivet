@@ -175,7 +175,7 @@ pub(crate) fn server_version_num(client: &mut Client) -> Result<i32> {
 /// The first PostgreSQL version whose publications carry column lists and row filters.
 const NARROWED_FROM: i32 = 150_000;
 
-/// Read one publication from the catalog; `None` when it does not exist.
+/// Read one publication from the catalog, each of its tables looked up by oid so the read does not grow with the database's other tables; `None` when it does not exist.
 fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication>> {
     let Some(head) = client.query_opt(
         "SELECT pubinsert AND pubupdate AND pubdelete AND pubtruncate, \
@@ -187,28 +187,30 @@ fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication
         return Ok(None);
     };
     let narrowed = if server_version_num(client)? >= NARROWED_FROM {
-        "EXISTS (SELECT 1 FROM pg_publication_rel r JOIN pg_publication p ON p.oid = r.prpubid \
-                  WHERE p.pubname = t.pubname AND r.prattrs IS NOT NULL \
-                    AND (r.prrelid = c.oid OR r.prrelid IN (SELECT relid FROM pg_partition_ancestors(c.oid)))), \
-         t.rowfilter IS NOT NULL"
+        "EXISTS (SELECT 1 FROM (SELECT c.oid UNION ALL SELECT relid FROM pg_partition_ancestors(c.oid)) a(relid) \
+                  WHERE a.relid IN (SELECT r.prrelid FROM pg_publication_rel r JOIN pg_publication q ON q.oid = r.prpubid \
+                                     WHERE q.pubname = $1 AND r.prattrs IS NOT NULL)), \
+         t.qual IS NOT NULL"
     } else {
         "false, false"
     };
     let by_schema = if server_version_num(client)? >= NARROWED_FROM {
-        "AND NOT EXISTS (SELECT 1 FROM pg_publication_namespace s WHERE s.pnpubid = p.oid AND s.pnnspid = n.oid)"
+        "AND NOT EXISTS (SELECT 1 FROM pg_publication_namespace s WHERE s.pnpubid = p.oid AND s.pnnspid = c.relnamespace)"
     } else {
         ""
     };
     let rows = client.query(
         &format!(
-            "SELECT t.schemaname::pg_catalog.text, t.tablename::pg_catalog.text, {narrowed}, \
-                    EXISTS (SELECT 1 FROM pg_publication p WHERE p.pubname = t.pubname AND NOT p.puballtables \
-                              AND NOT EXISTS (SELECT 1 FROM pg_publication_rel m WHERE m.prpubid = p.oid AND m.prrelid = c.oid) \
-                              {by_schema}) \
-               FROM pg_publication_tables t \
-               JOIN pg_namespace n ON n.nspname = t.schemaname \
-               JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = t.tablename \
-              WHERE t.pubname = $1"
+            "SELECT c.nspname::pg_catalog.text, c.relname::pg_catalog.text, {narrowed}, \
+                    NOT p.puballtables \
+                      AND NOT EXISTS (SELECT 1 FROM pg_publication_rel m WHERE m.prpubid = p.oid AND m.prrelid = c.oid) \
+                      {by_schema} \
+               FROM pg_publication p, \
+                    LATERAL pg_get_publication_tables(p.pubname::pg_catalog.text) t, \
+                    LATERAL (SELECT k.oid, k.relname, k.relnamespace, \
+                                    (SELECT n.nspname FROM pg_namespace n WHERE n.oid = k.relnamespace) AS nspname \
+                               FROM pg_class k WHERE k.oid = t.relid OFFSET 0) c \
+              WHERE p.pubname = $1"
         ),
         &[&name],
     )?;
