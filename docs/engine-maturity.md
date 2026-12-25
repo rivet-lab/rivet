@@ -16,7 +16,7 @@ code does not count.
 | M6 | Release gate: the engine has cells in the gate, green on the release candidate. | live module in the gate | gate cells for each mode, plus the version matrix |
 | M7 | Mutation: in-diff mutants for the engine's code are CAUGHT or have a written, reviewed exclusion. | required | required |
 | M8 | Docs: the reference page states prerequisites, refusals and known limits, and a document-driven run of it (followed literally) finds no divergence. | the reference page | a driven run |
-| M9 | Field: a real workload outside the stand has run it. A source with no production database to run on is instead checked on two server versions, with loads into two warehouses compared with the source in every column and an independent CDC reader that agrees. | — | required |
+| M9 | Field: a real workload outside the stand has run it. A source with no production database to run on is instead checked on two server versions, with loads into two warehouses compared with the source in every column and an independent CDC reader that agrees. A warehouse with none is instead checked on every supported server version, with every documented type compared with the source. | — | required |
 
 ## Where each engine stands (2026-09-28)
 
@@ -84,10 +84,10 @@ code does not count.
   - M6: the release gate runs the live module; its CDC stage has no Oracle arm yet;
   - the driver: Oracle has published no stable `oracledb` crate, only betas.
 
-### ClickHouse load target — Preview (#308, ADR-0035)
+### ClickHouse load target — GA (2026-12-25, #308, ADR-0035)
 
 - **Met:**
-  - M1 (the common types: the load matrix and the uuid/json/time/array cell, read back from ClickHouse);
+  - M1 (every row of `docs/type-capability-matrix.yaml` from each source engine, loaded and compared with the source's own values: 5430 checks, 0 red, on each of the five server versions, 2026-12-25; `dev/release_oracle/property_no_silent_null_load.py`);
   - M2 (a part holding a timestamp past DateTime64's range, or one whose footer cannot bound it, is refused before insert whether rivet sends it or ClickHouse pulls it, CH12; the rest are divergences in the type report);
   - M3 (a load killed after appending re-runs without changing the view; a load killed after adopting the table resumes into the log; a full load killed at each of its four fault points in `crates/rivet-core/src/test_hook.rs` re-runs to the source; a lost INSERT answer is resent only where a copy collapses, CH13);
   - M4 (a naive timestamp, declared `DateTime64(p, 'UTC')`, reads back as written in three session zones and on a server in Asia/Tokyo; a zone-less column of an older table loads with a warning naming the `ALTER`);
@@ -96,9 +96,16 @@ code does not count.
   - M7 (the loader's HTTP methods are excluded in `.cargo/mutants.toml`, each exclusion naming the live test that kills it, all of which the gate runs);
   - `partition:` by column and granularity in every mode, the change log's view pinned to a cross-partition `FINAL` (CH8; live cells for full, CDC with a moving partition value, incremental, and a changed partition refused);
   - version order across a MySQL binlog renumbering: a checkpoint into a binlog `RESET MASTER` renumbered, or on another server, is refused with a remedy that empties the change log (#729); a changes-only stream whose checkpoint file is gone is refused (#730);
-  - server versions: the release gate's `clickhouse_load` cells run on the stand's default server, 24.8 (`RIVET_CLICKHOUSE_TAG` picks another version); `dev/clickhouse/version_matrix.py` runs the same cells on 24.8, 25.8, 26.3, 26.8 and 26.10 only when started by hand (2026-10-31), and nothing in the Makefile, the workflows or the gate calls it;
+  - server versions: 24.8, 25.8, 26.3, 26.8 and 26.10 (2026-12-25, on commit a25f4b3d). On each, the gate's ClickHouse
+    cells (40), the type matrix of M1, 76 load cells from the five sources (three load cycles of every mode, dropped and
+    emptied tables, equal parts, a changed column type), and 23 cells on two replicas of a `Replicated` database, read back from both.
+    Repeated on 8485bb20, the first commit that loads an Oracle change stream: 90 load cells, the 40 gate cells and 25
+    replica cells pass on every version.
+    The release gate runs 24.8; `dev/clickhouse/version_matrix.py` runs its cells on the others when started by hand;
   - `load.ca_file`: a load over `https://` to a server whose certificate a private CA signed is refused by its TLS cause without `ca_file` and lands with it (the stand serves HTTPS on 8443);
   - the named-collection pull from real GCS through an HMAC key: a live cell stages a CDC stream on a real bucket and ClickHouse reads its parts itself (`RIVET_TEST_GCS_HMAC_ID`/`_SECRET`; measured 2026-10-31);
   - M8 (the reference page, [recipes/clickhouse-load.md](recipes/clickhouse-load.md), with its known limits; a driven run on 2026-11-02 followed it on ClickHouse 24.8 from PostgreSQL CDC into real GCS: init, run, load, an insert/update/delete cycle, a re-load, `compact`, the type report, the pull through an HMAC-key collection with and without its grant, a changed partition with and without new parts, all under exactly the grants the page lists. The source took `--tls disable`, because the stand's PostgreSQL has no TLS; the divergences it found are fixed in the page and the messages).
-- **Open for GA:**
-  - M9.
+  - M9, by the version runs above. No production workload has run it.
+- **Known limits:**
+  - ClickHouse Cloud is not tested;
+  - the limits the [recipe](recipes/clickhouse-load.md#known-limits) lists.
