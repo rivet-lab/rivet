@@ -435,7 +435,10 @@ fn an_mssql_read_blocked_past_its_lock_timeout_exits_retryable() {
 }
 
 /// Another session holding `table` against every reader; dropping it lets go. `None` on Oracle, whose reads wait for no lock.
-fn locked_against_readers(engine: SqlEngine, table: &str) -> Option<Box<dyn std::any::Any>> {
+pub(super) fn locked_against_readers(
+    engine: SqlEngine,
+    table: &str,
+) -> Option<Box<dyn std::any::Any>> {
     match engine {
         SqlEngine::Pg => {
             let mut c = pg_connect();
