@@ -122,7 +122,7 @@ impl Knob {
     }
 
     /// The most workers one export runs, each a source connection and a thread.
-    const MAX_WORKERS: u64 = 1024;
+    const MAX_WORKERS: u64 = 512;
 
     /// Refuse a `parallel` past [`Knob::MAX_WORKERS`].
     pub(crate) fn workers(scope: &str, value: usize) -> Result<()> {
