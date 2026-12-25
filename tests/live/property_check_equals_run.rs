@@ -1266,9 +1266,10 @@ fn assert_ledger_stops_on_a_refused_clean_control() {
 
 #[test]
 fn an_accepted_red_covers_its_own_shape_only() {
-    let sig = "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]";
-    assert!(accepted("incremental/cursor-missing", sig));
-    assert!(!accepted("time_window/time-column-missing", sig));
+    for (shape, sig, _) in ACCEPTED_RED {
+        assert!(accepted(shape, sig), "{shape} {sig}");
+        assert!(!accepted("no-mode/no-shape", sig), "{shape} {sig}");
+    }
 }
 
 #[test]
