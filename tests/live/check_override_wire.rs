@@ -2,7 +2,6 @@
 
 use crate::common::need::*;
 use crate::common::*;
-use mysql::prelude::Queryable;
 use rivet::config::SourceType;
 
 const CODE: &str = "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH";
@@ -590,13 +589,8 @@ fn a_mysql_null_literal_column_is_refused_by_check_like_the_run() {
 #[ignore = "live: requires docker compose stand"]
 fn a_mysql_null_literal_read_in_chunks_is_admitted_by_check_and_delivered() {
     let _mysql = needs::<Mysql>();
-    let table = MysqlTable::adopt(unique_name("null_chunk"));
+    let table = seed_mysql_numeric_table(3);
     let t = table.name();
-    let mut conn = mysql_connect();
-    conn.query_drop(format!("CREATE TABLE {t} (id BIGINT PRIMARY KEY)"))
-        .unwrap();
-    conn.query_drop(format!("INSERT INTO {t} VALUES (1), (2), (3)"))
-        .unwrap();
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::mysql_batch(t)
         .query(&format!("SELECT DISTINCT id, NULL AS g FROM {t}"))
@@ -609,6 +603,7 @@ fn a_mysql_null_literal_read_in_chunks_is_admitted_by_check_and_delivered() {
         let said = String::from_utf8_lossy(&o.stderr);
         assert_eq!(o.status.code(), Some(0), "{args:?}: {said}");
     }
+    assert_eq!(duckdb_total_parquet_rows(out.path()), 3);
 }
 
 #[test]
