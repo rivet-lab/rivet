@@ -92,8 +92,8 @@ fn facts_mysql(
     let base_query = base_query.as_str();
     let base_table_owned = preflight_base_table(export, base_query);
     let base_table = base_table_owned.as_deref();
-    let auto_pk: Option<String> =
-        auto_pk_probe_target(export, base_table).and_then(|t| single_int_pk_mysql(conn, t));
+    let auto_pk: Option<String> = auto_pk_probe_target(export, base_table)
+        .and_then(|t| single_int_pk_mysql(conn, crate::sql::TableName::written(t)));
     let range_col = preflight_range_col_resolved(export, auto_pk.as_deref());
     let effective_query =
         if let Some(order) = incremental_key_expr(export, crate::sql::dialect::SqlEngine::Mysql) {
@@ -187,8 +187,10 @@ fn facts_mysql(
         }
     };
 
-    let catalog_index = index_probe_target(export, auto_pk.as_deref(), base_table)
-        .and_then(|(table, col)| column_has_index_mysql(conn, table, col));
+    let catalog_index =
+        index_probe_target(export, auto_pk.as_deref(), base_table).and_then(|(table, col)| {
+            column_has_index_mysql(conn, crate::sql::TableName::written(table), col)
+        });
 
     Ok(ProbeFacts {
         reading: Reading::ByMode,
@@ -233,14 +235,15 @@ fn answered(read: mysql::Result<Option<Option<String>>>) -> Option<String> {
 }
 
 /// The single-integer primary key `build_plan` auto-resolves an unset chunked `chunk_column` to.
-fn single_int_pk_mysql(conn: &mut mysql::PooledConn, qualified_table: &str) -> Option<String> {
+fn single_int_pk_mysql(
+    conn: &mut mysql::PooledConn,
+    qualified_table: crate::sql::TableName<'_>,
+) -> Option<String> {
     use mysql::prelude::Queryable;
-    let (schema, table) = match qualified_table.split_once('.') {
-        Some((s, t)) => (s.to_string(), t.to_string()),
-        None => (
-            answered(super::current_database(conn).map(Some)).unwrap_or_default(),
-            qualified_table.to_string(),
-        ),
+    let (schema, table) = qualified_table.schema_and_name();
+    let schema = match schema {
+        Some(schema) => schema.to_string(),
+        None => answered(super::current_database(conn).map(Some)).unwrap_or_default(),
     };
     let col = answered(conn.exec_first(
         "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
@@ -271,14 +274,11 @@ fn single_int_pk_mysql(conn: &mut mysql::PooledConn, qualified_table: &str) -> O
 /// True when `column` is the leading key of *any* index on `table`.
 fn column_has_index_mysql(
     conn: &mut mysql::PooledConn,
-    qualified_table: &str,
+    qualified_table: crate::sql::TableName<'_>,
     column: &str,
 ) -> Option<bool> {
     use mysql::prelude::Queryable;
-    let (schema_opt, table) = match qualified_table.split_once('.') {
-        Some((s, t)) => (Some(s.to_string()), t.to_string()),
-        None => (None, qualified_table.to_string()),
-    };
+    let (schema_opt, table) = qualified_table.schema_and_name();
     let sql = match &schema_opt {
         Some(_) => {
             "SELECT 1 FROM information_schema.statistics \

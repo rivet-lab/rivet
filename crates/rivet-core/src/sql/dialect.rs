@@ -209,11 +209,8 @@ pub fn comma_joined(engine: SqlEngine, items: &[String]) -> String {
 pub fn sampler_estimate_sql(engine: SqlEngine, table: &str) -> Option<String> {
     match engine {
         SqlEngine::Mysql => {
-            let (schema, name) = table
-                .split_once('.')
-                .map_or(("DATABASE()".to_string(), table), |(s, t)| {
-                    (format!("'{s}'"), t)
-                });
+            let (schema, name) = super::TableName::written(table).schema_and_name();
+            let schema = schema.map_or("DATABASE()".to_string(), |s| format!("'{s}'"));
             Some(format!(
                 "SELECT TABLE_ROWS FROM information_schema.TABLES \
                  WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = '{name}'"
@@ -328,7 +325,8 @@ pub fn row_estimate_sql(engine: SqlEngine, table_ident: &str) -> Option<String> 
              WHERE p.object_id = OBJECT_ID('{table_ident}') AND p.index_id IN (0,1)"
         )),
         SqlEngine::Oracle => {
-            let (owner, table) = super::oracle_catalog_preds(table_ident);
+            let (owner, table) =
+                super::oracle_catalog_preds(super::TableName::written(table_ident));
             Some(format!(
                 "SELECT num_rows FROM all_tables WHERE owner = {owner} AND table_name = {table}"
             ))

@@ -1,6 +1,7 @@
 //! Build a [`ResolvedRunPlan`](super::contract::ResolvedRunPlan) from config and CLI flags.
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::sql::TableName;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -129,7 +130,7 @@ pub fn project_table_read(
     source: &crate::config::SourceConfig,
     export: &ExportConfig,
 ) -> Result<Option<ExportConfig>> {
-    let Some(table) = export.table.as_ref().filter(|_| {
+    let Some(table) = export.table_name().filter(|_| {
         seeded!(
             "column-grants-batch-read-unprojected",
             false,
@@ -145,7 +146,7 @@ pub fn project_table_read(
             .readable_columns(table)?,
     };
     if let Some(readable) = &readable {
-        refuse_hidden_read_columns(table, export, &readable.columns)?;
+        refuse_hidden_read_columns(table.as_written(), export, &readable.columns)?;
     }
     let select = readable.map(|r| r.select);
     let mut out = export.clone();
@@ -442,12 +443,13 @@ pub fn chunked_without_table_error(export: &ExportConfig) -> Option<String> {
 fn introspect_table(
     src: &mut dyn crate::source::Source,
     source_type: crate::config::SourceType,
-    tbl: &str,
+    table: TableName<'_>,
     export: &ExportConfig,
 ) -> Result<crate::source::TableIntrospection> {
     let engine = SqlEngine::try_from(source_type)?;
+    let tbl = table.as_written();
     let mut introspection = src
-        .introspect_for_chunking(tbl)
+        .introspect_for_chunking(table)
         .map_err(|e| absent_or(src, engine, e, export, tbl))?;
     confirm_relation_exists(src, engine, tbl, &introspection)
         .map_err(|e| missing_relation_refusal(e, &export.name, Some(tbl), None))?;
@@ -464,7 +466,7 @@ fn introspect_table(
         let overrides = parse_column_overrides(&export.columns, &export.name)?;
         let mappings = src
             .catalog()
-            .type_mappings(&key_base_query(export, tbl), &overrides)?;
+            .type_mappings(&key_base_query(export, table), &overrides)?;
         introspection.admit_keyset_keys(source_type, &mappings);
     }
     if composite {
@@ -472,8 +474,8 @@ fn introspect_table(
         introspection.read_composite_key(
             source_type,
             src,
-            tbl,
-            &key_base_query(export, tbl),
+            table,
+            &key_base_query(export, table),
             &overrides,
         )?;
     }
@@ -594,11 +596,11 @@ fn confirm_one_chunk_estimate(
 }
 
 /// The query whose delivered columns a keyset key is checked against.
-fn key_base_query(export: &ExportConfig, tbl: &str) -> String {
+fn key_base_query(export: &ExportConfig, table: TableName<'_>) -> String {
     export
         .table_select
         .clone()
-        .unwrap_or_else(|| format!("SELECT * FROM {tbl}"))
+        .unwrap_or_else(|| table.select_all())
 }
 
 fn resolve_chunked_strategy(
@@ -672,7 +674,7 @@ fn resolve_chunked_strategy(
     }
 
     #[expect(clippy::expect_used)]
-    let Some(tbl) = export.table.as_ref() else {
+    let Some(table) = export.table_name() else {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_MODE_SETTING_INVALID,
             "{}",
@@ -680,6 +682,7 @@ fn resolve_chunked_strategy(
                 .expect("no `table:` in chunked mode past the fast path is always an error")
         );
     };
+    let tbl = table.as_written();
 
     if let Some(r) = config
         .source
@@ -699,7 +702,7 @@ fn resolve_chunked_strategy(
         )
     })?;
     let introspection_result = match probe {
-        Some(src) => introspect_table(src, config.source.source_type, tbl, export),
+        Some(src) => introspect_table(src, config.source.source_type, table, export),
         None => engines(config.source.source_type)
             .connect(
                 url.expose(),
@@ -707,7 +710,7 @@ fn resolve_chunked_strategy(
                 config.source.mongo.as_ref(),
             )
             .and_then(|mut src| {
-                introspect_table(src.as_mut(), config.source.source_type, tbl, export)
+                introspect_table(src.as_mut(), config.source.source_type, table, export)
             }),
     };
     let introspection = match introspection_result {
@@ -1688,8 +1691,13 @@ mod tests {
         export: &ExportConfig,
     ) -> (Vec<String>, Vec<String>) {
         let mut catalog = catalog.build();
-        let introspection = introspect_table(&mut catalog, source_type, "t", export)
-            .expect("the catalog probe answers");
+        let introspection = introspect_table(
+            &mut catalog,
+            source_type,
+            crate::sql::TableName::written("t"),
+            export,
+        )
+        .expect("the catalog probe answers");
         (introspection.keyset_keys, catalog.catalog.seen_queries)
     }
 
@@ -1792,9 +1800,13 @@ mod tests {
         let composite = chunked_by(Some(&["k", "x"]), None);
         for (rivet_type, advances) in [(RivetType::Int64, true), (RivetType::Bool, false)] {
             let mut catalog = KeyedCatalog::of(rivet_type.clone(), 10).build();
-            let introspection =
-                introspect_table(&mut catalog, SourceType::Postgres, "t", &composite)
-                    .expect("the catalog probe answers");
+            let introspection = introspect_table(
+                &mut catalog,
+                SourceType::Postgres,
+                crate::sql::TableName::written("t"),
+                &composite,
+            )
+            .expect("the catalog probe answers");
             assert_eq!(
                 introspection.tuple_cursor_columns,
                 if advances {
@@ -1995,8 +2007,13 @@ mod tests {
         let mut float = KeyedCatalog::of(RivetType::String, 10);
         float.mapping = float.mapping.with_text(TextForm::DecimalPlain);
         float.wider = Some(Wider::InexactNumber);
-        let kept = introspect_table(&mut float.build(), SourceType::Oracle, "t", &composite)
-            .expect("the catalog probe answers");
+        let kept = introspect_table(
+            &mut float.build(),
+            SourceType::Oracle,
+            crate::sql::TableName::written("t"),
+            &composite,
+        )
+        .expect("the catalog probe answers");
         assert_eq!(kept.tuple_cursor_columns, vec!["k".to_string()]);
 
         let mut finer = KeyedCatalog::of(
@@ -2007,8 +2024,13 @@ mod tests {
             10,
         );
         finer.wider = Some(Wider::FinerTimestamp);
-        let refused = introspect_table(&mut finer.build(), SourceType::Oracle, "t", &composite)
-            .expect("the catalog probe answers");
+        let refused = introspect_table(
+            &mut finer.build(),
+            SourceType::Oracle,
+            crate::sql::TableName::written("t"),
+            &composite,
+        )
+        .expect("the catalog probe answers");
         assert!(refused.tuple_cursor_columns.is_empty());
     }
 
@@ -2895,8 +2917,13 @@ mod tests {
         catalog.rows = rows;
         catalog.single_int_pk = Some("id".into());
         let mut catalog = catalog.build();
-        let introspection = introspect_table(&mut catalog, source_type, "t", export)
-            .expect("the catalog probe answers");
+        let introspection = introspect_table(
+            &mut catalog,
+            source_type,
+            crate::sql::TableName::written("t"),
+            export,
+        )
+        .expect("the catalog probe answers");
         let (strategy, _) =
             chunked_strategy_from_introspection(source_type, export, "t", 3, &introspection)
                 .expect("a chunked shape plans");

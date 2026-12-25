@@ -145,7 +145,7 @@ pub enum Failure {
         expected: u64,
         actual: u64,
     },
-    /// Part present at the recorded size but its content MD5 (from the store's listing metadata) differs from the manifest's.
+    /// Part present at the recorded size but its bytes differ: the MD5 the store lists, or at `--depth full` the fingerprint of the part as read, is not the manifest's.
     PartChecksumMismatch {
         part_id: u32,
         path: String,
@@ -309,7 +309,7 @@ impl std::fmt::Display for Failure {
                 actual,
             } => write!(
                 f,
-                "part {} content mismatch at {}: manifest md5 {}, dest {}",
+                "part {} content mismatch at {}: manifest checksum {}, dest {}",
                 part_id, path, expected, actual
             ),
             Failure::SuccessMarkerMalformed { body_preview } => {

@@ -390,10 +390,7 @@ impl TargetLoader for SnowflakeLoader {
         let base = self.fqtn(table);
         let kinds = [
             (format!("{table}__changes"), "the buffer"),
-            (
-                format!("{table}__changes__merging"),
-                "the leftover of a merge",
-            ),
+            (merging_table(table), "the leftover of a merge"),
         ];
         let mut found = [false; 2];
         for (i, (name, what)) in kinds.iter().enumerate() {
@@ -732,7 +729,7 @@ impl SnowflakeLoader {
         use crate::load::cdc::{merge_inputs, replace_compact_sql};
         let base = self.fqtn(table);
         let changes_fqtn = self.fqtn(&format!("{table}__changes"));
-        let merging = format!("{table}__changes__merging");
+        let merging = merging_table(table);
         let merging_fqtn = self.fqtn(&merging);
         let (columns, keys, deleted_flag) = merge_inputs(specs, pk);
         let merge = replace_compact_sql(
@@ -909,6 +906,11 @@ fn needs_parse_json(spec: &TargetColumnSpec) -> bool {
     spec.target_type == TargetType::Snowflake(SfType::Variant)
 }
 
+/// The table a compaction of `table` moves its change log to while it merges.
+fn merging_table(table: &str) -> String {
+    format!("{table}__changes__merging")
+}
+
 /// A staging table name of `table` no earlier load used: `<table>__rivet_load_<16 hex>`.
 fn staging_table(table: &str) -> String {
     use rand::RngExt;
@@ -1078,6 +1080,15 @@ impl crate::load::target::Warehouse for Snowflake {
 
     fn asks_with_the_destination_credential(&self) -> bool {
         false
+    }
+
+    fn scratch_tables(&self, table: &str, mode: crate::load::plan::LoadMode) -> Vec<String> {
+        match mode {
+            crate::load::plan::LoadMode::Full => Vec::new(),
+            crate::load::plan::LoadMode::Incremental | crate::load::plan::LoadMode::Cdc => {
+                vec![merging_table(table)]
+            }
+        }
     }
 }
 

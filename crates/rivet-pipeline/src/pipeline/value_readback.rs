@@ -55,6 +55,51 @@ pub(crate) enum ReadbackFault {
     ValueChecksum(String),
     /// A part's declared row count disagreed: the bytes may be fine and the manifest is wrong.
     PartRowCount(String),
+    /// A part's bytes are not the ones the run fingerprinted when it wrote them.
+    AlteredPart(AlteredPart),
+}
+
+/// A committed part whose bytes no longer give the fingerprint its manifest recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AlteredPart {
+    part_id: u32,
+    path: String,
+    expected: String,
+    actual: String,
+}
+
+impl From<AlteredPart> for crate::pipeline::validate_manifest::Failure {
+    /// The verdict an altered part earns.
+    fn from(p: AlteredPart) -> Self {
+        Self::PartChecksumMismatch {
+            part_id: p.part_id,
+            path: p.path,
+            expected: p.expected,
+            actual: p.actual,
+        }
+    }
+}
+
+/// One part's body as the run wrote it, or the fingerprints that differ; an altered body is never handed to a decoder.
+pub(crate) fn read_part(
+    dest: &dyn crate::destination::Destination,
+    prefix: &str,
+    part: &crate::manifest::ManifestPart,
+) -> Result<std::result::Result<Vec<u8>, AlteredPart>> {
+    let body = dest.read(&crate::manifest::join_key(prefix, &part.path))?;
+    let Some(expected) = part.recorded_fingerprint() else {
+        return Ok(Ok(body));
+    };
+    let actual = format!("xxh3:{:016x}", xxhash_rust::xxh3::xxh3_64(&body));
+    if seeded!("altered-part-bytes-ignored", true, actual == expected) {
+        return Ok(Ok(body));
+    }
+    Ok(Err(AlteredPart {
+        part_id: part.part_id,
+        path: part.path.clone(),
+        expected: expected.to_string(),
+        actual,
+    }))
 }
 
 /// Each part's DECLARED row count against the rows the file actually holds.
@@ -174,28 +219,29 @@ pub(crate) fn latest_split_generation(
     Ok(latest.iter().map(|r| r.manifest.clone()).collect())
 }
 
-/// Every committed part of `manifest` copied to a temp file, in manifest order.
+/// Every committed part of `manifest` copied to a temp file, in manifest order, or the first altered one.
 pub(crate) fn materialize_committed_parts(
     dest: &dyn crate::destination::Destination,
     prefix: &str,
     manifest: &crate::manifest::RunManifest,
-) -> Result<Vec<tempfile::NamedTempFile>> {
+) -> Result<std::result::Result<Vec<tempfile::NamedTempFile>, AlteredPart>> {
     use std::io::Write;
-
-    use crate::manifest::join_key;
 
     let mut tmps: Vec<tempfile::NamedTempFile> = Vec::with_capacity(manifest.parts.len());
     for part in &manifest.parts {
         if part.status != crate::manifest::PartStatus::Committed {
             continue;
         }
-        let body = dest.read(&join_key(prefix, &part.path))?;
+        let body = match read_part(dest, prefix, part)? {
+            Ok(body) => body,
+            Err(altered) => return Ok(Err(altered)),
+        };
         let mut tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         tmp.write_all(&body).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         tmp.flush().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         tmps.push(tmp);
     }
-    Ok(tmps)
+    Ok(Ok(tmps))
 }
 
 /// Re-read ONE manifest's parts and check per-part row counts + per-column checksums against what THAT manifest recorded.
@@ -204,7 +250,10 @@ fn validate_one_manifest_checksums(
     prefix: &str,
     manifest: &crate::manifest::RunManifest,
 ) -> Result<Option<ReadbackFault>> {
-    let tmps = materialize_committed_parts(dest, prefix, manifest)?;
+    let tmps = match materialize_committed_parts(dest, prefix, manifest)? {
+        Ok(tmps) => tmps,
+        Err(altered) => return Ok(Some(ReadbackFault::AlteredPart(altered))),
+    };
     let paths: Vec<std::path::PathBuf> = tmps.iter().map(|t| t.path().to_path_buf()).collect();
 
     if let Some(detail) = part_row_count_mismatch(manifest, &paths)? {
@@ -622,6 +671,47 @@ mod tests {
             .collect();
         runs.sort_unstable();
         assert_eq!(runs, ["b0", "b1"]);
+    }
+
+    /// A part whose bytes no longer give the recorded fingerprint is reported and not handed on; with no comparable fingerprint recorded it is read as it is.
+    #[test]
+    fn a_part_whose_bytes_changed_is_not_handed_to_a_reader() {
+        use crate::manifest::PartStatus::Committed;
+        use crate::pipeline::manifest_writer::compute_part_checksums;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.csv");
+        let dest = local_prefix(dir.path());
+        std::fs::write(&file, b"id\n1\n").unwrap();
+        let mut part = csv_part("a.csv", 1, Committed);
+        let written = compute_part_checksums(&file).unwrap().0;
+        part.content_fingerprint = written.clone();
+        assert_eq!(
+            read_part(&dest, "", &part).unwrap(),
+            Ok(b"id\n1\n".to_vec())
+        );
+
+        std::fs::write(&file, b"id\n3\n").unwrap();
+        let altered = AlteredPart {
+            part_id: 0,
+            path: "a.csv".into(),
+            expected: written,
+            actual: compute_part_checksums(&file).unwrap().0,
+        };
+        assert_eq!(read_part(&dest, "", &part).unwrap(), Err(altered.clone()));
+        let manifest = csv_manifest(vec![part.clone()]);
+        assert!(matches!(
+            validate_one_manifest_checksums(&dest, "", &manifest).unwrap(),
+            Some(ReadbackFault::AlteredPart(a)) if a == altered
+        ));
+
+        for none in [
+            "",
+            "xxh3:1",
+            crate::manifest::SCHEMA_FINGERPRINT_UNAVAILABLE,
+        ] {
+            part.content_fingerprint = none.into();
+            assert!(read_part(&dest, "", &part).unwrap().is_ok(), "{none:?}");
+        }
     }
 
     /// A family-less canonical is checked alone, whatever else the prefix holds.

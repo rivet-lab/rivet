@@ -23,6 +23,7 @@ use arrow::record_batch::RecordBatch;
 
 use crate::config::SourceConfig;
 use crate::error::Result;
+use crate::sql::TableName;
 use crate::tuning::SourceTuning;
 use crate::types::{ColumnOverrides, CursorState, TypeMapping};
 use cursor_plan::IncrementalCursorPlan;
@@ -138,7 +139,7 @@ impl TableIntrospection {
         &mut self,
         source: crate::config::SourceType,
         src: &mut dyn Source,
-        table: &str,
+        table: TableName<'_>,
         base: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<()> {
@@ -344,10 +345,13 @@ pub trait Source: Send {
     fn replication_slot_exists(&mut self, slot: &str) -> Result<bool>;
 
     /// The chunk planner's catalog probe of `qualified_table`, on this connection.
-    fn introspect_for_chunking(&mut self, qualified_table: &str) -> Result<TableIntrospection>;
+    fn introspect_for_chunking(
+        &mut self,
+        qualified_table: TableName<'_>,
+    ) -> Result<TableIntrospection>;
 
     /// Refuse a table this source's change stream cannot capture whole; an engine that captures every table answers `Ok(())`.
-    fn refuse_unstreamable(&mut self, table: &str) -> Result<()>;
+    fn refuse_unstreamable(&mut self, table: TableName<'_>) -> Result<()>;
 
     /// The catalog this source answers check, plan and run from.
     fn catalog(&mut self) -> &mut dyn catalog::Catalog;
@@ -1327,7 +1331,7 @@ mod composite_key_read_tests {
         let res = intro.read_composite_key(
             SourceType::Postgres,
             &mut src,
-            "public.t",
+            crate::sql::TableName::written("public.t"),
             "SELECT * FROM public.t",
             &ColumnOverrides::default(),
         );

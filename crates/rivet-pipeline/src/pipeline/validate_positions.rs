@@ -4,6 +4,7 @@ use crate::destination::Destination;
 use crate::error::Result;
 use crate::error::codes;
 use crate::manifest::{MANIFEST_FILENAME, RunManifest, join_key};
+use crate::pipeline::value_readback::{AlteredPart, read_part};
 use anyhow::OrCode as _;
 use rivet_core::facade::change_order::{Key, key};
 
@@ -16,11 +17,13 @@ pub(crate) struct PositionCheck {
     pub last: Option<String>,
     /// Out-of-order / unparseable `__pos` findings — empty ⇒ clean.
     pub violations: Vec<String>,
+    /// Parts whose bytes are not the ones their run wrote; their positions were not read.
+    pub altered: Vec<AlteredPart>,
 }
 
 impl PositionCheck {
     pub(crate) fn is_ok(&self) -> bool {
-        self.violations.is_empty()
+        self.violations.is_empty() && self.altered.is_empty()
     }
 }
 
@@ -111,14 +114,19 @@ pub(crate) fn check_positions(dest: &dyn Destination, prefix: &str) -> Result<Po
     let (mut parts, mut rows) = (0usize, 0usize);
     let (mut first, mut last): (Option<String>, Option<String>) = (None, None);
     let mut violations = Vec::new();
+    let mut altered = Vec::new();
     for manifest in &manifests {
         let mut items: Vec<(u32, String)> = Vec::new();
         for part in &manifest.parts {
             if part.status != crate::manifest::PartStatus::Committed {
                 continue;
             }
-            let body = match dest.read(&join_key(prefix, &part.path)) {
-                Ok(b) => b,
+            let body = match read_part(dest, prefix, part) {
+                Ok(Ok(b)) => b,
+                Ok(Err(a)) => {
+                    altered.push(a);
+                    continue;
+                }
                 Err(e)
                     if format!("{e:#}").contains("NotFound")
                         || format!("{e:#}").contains("No such file") =>
@@ -157,6 +165,7 @@ pub(crate) fn check_positions(dest: &dyn Destination, prefix: &str) -> Result<Po
         first,
         last,
         violations,
+        altered,
     })
 }
 
@@ -413,6 +422,25 @@ mod v016_checkpoint_compat {
         let got = super::check_positions(&dest, "cdc").expect("positions");
         assert_eq!((got.parts, got.rows), (1, 2));
         assert!(got.violations.is_empty(), "{:?}", got.violations);
+    }
+
+    /// A part whose bytes are not the recorded ones is named as altered, not read for positions, and the check is not clean.
+    #[test]
+    fn a_part_whose_bytes_changed_is_altered_and_gives_no_positions() {
+        let (dir, dest) = dest_with_part("cdc-000000.parquet");
+        let mut m = crate::manifest::RunManifest::for_test("r1", &[("cdc-000000.parquet", 2)]);
+        m.parts[0].content_fingerprint = "xxh3:0123456789abcdef".into();
+        std::fs::write(
+            dir.path().join("cdc").join("manifest-r1.json"),
+            serde_json::to_string(&m).expect("serialize"),
+        )
+        .expect("manifest");
+        let got = super::check_positions(&dest, "cdc").expect("positions");
+        assert_eq!(
+            (got.rows, got.altered.len(), got.violations.len()),
+            (0, 1, 0)
+        );
+        assert!(!got.is_ok());
     }
 
     /// With no successful copy the canonical manifest answers, as before.

@@ -480,6 +480,7 @@ pub fn plan_loads(
     let (reports, keys) = crate::type_report::load_type_reports(&cfg, &state, target, &keep)?;
 
     let mut plans = build_plans_keyed(&cfg, &load, reports, &keys, SpecFit::Deferred, targets)?;
+    refuse_writing_over_an_unselected_target(&cfg, &plans)?;
     for plan in &mut plans {
         plan.source_key = state.spec_source(
             cfg.source.try_state_key().ok(),
@@ -754,12 +755,8 @@ pub fn build_plans_keyed(
             targets: targets.clone(),
         });
     }
-    reject_duplicate_target_tables(
-        &plans
-            .iter()
-            .map(|p| (p.table.as_str(), p.mode))
-            .collect::<Vec<_>>(),
-    )?;
+    let tables: Vec<_> = plans.iter().map(|p| (p.table.as_str(), p.mode)).collect();
+    reject_duplicate_target_tables(targets.warehouse_of(&load.target), &tables)?;
     Ok(plans)
 }
 
@@ -1252,28 +1249,67 @@ pub fn base_type(target_type: &TargetType) -> String {
         .to_ascii_uppercase()
 }
 
-/// What a whole-table BigQuery load appends to its table's name for the copy it counts first.
-pub const FULL_LOAD_STAGING: &str = "__rivet_staging";
+/// The names a load of `table` writes beside it: its change log and the warehouse's scratch tables.
+fn made_beside(
+    warehouse: &dyn crate::load::target::Warehouse,
+    table: &str,
+    mode: LoadMode,
+) -> Vec<String> {
+    let mut names = warehouse.scratch_tables(table, mode);
+    if !matches!(mode, LoadMode::Full) {
+        names.push(format!("{table}__changes"));
+    }
+    names
+}
+
+/// The refusal of load targets `a` and `b` that both write the warehouse object `object`.
+fn target_collision(object: &str, a: &str, b: &str) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::LOAD_TARGET_COLLISION,
+        format!(
+            "two exports resolve to the same warehouse object `{object}` (load targets `{a}` \
+         and `{b}`) — each would clobber the other (a full OVERWRITE vs a \
+         cdc/incremental append share the object and its ledger). Give each export \
+         its own `table:` or destination."
+        ),
+    )
+}
 
 /// Reject two exports that touch the SAME warehouse object.
-pub fn reject_duplicate_target_tables(plans: &[(&str, LoadMode)]) -> Result<()> {
+pub fn reject_duplicate_target_tables(
+    warehouse: &dyn crate::load::target::Warehouse,
+    plans: &[(&str, LoadMode)],
+) -> Result<()> {
     let mut seen: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
     for (t, mode) in plans {
-        let mut objects = vec![t.to_string(), format!("{t}{FULL_LOAD_STAGING}")];
-        if !matches!(mode, LoadMode::Full) {
-            objects.push(format!("{t}__changes"));
-            objects.push(format!("{t}__changes__staging"));
-            objects.push(format!("{t}__changes__merging"));
-        }
-        for o in objects {
+        let beside = made_beside(warehouse, t, *mode);
+        for o in std::iter::once(t.to_string()).chain(beside) {
             if let Some(prior) = seen.insert(o.clone(), t) {
-                crate::rivet_bail!(
-                    crate::error::codes::LOAD_TARGET_COLLISION,
-                    "two exports resolve to the same warehouse object `{o}` (load targets `{prior}` \
-                     and `{t}`) — each would clobber the other (a full OVERWRITE vs a \
-                     cdc/incremental append share the object and its ledger). Give each export \
-                     its own `table:` or destination."
-                );
+                return Err(target_collision(&o, prior, t));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a load that writes beside its table a name which an export of `cfg` outside the selection loads into.
+fn refuse_writing_over_an_unselected_target(
+    cfg: &crate::config::Config,
+    plans: &[LoadPlan],
+) -> Result<()> {
+    let declared = crate::config::declared_exports(cfg, None)?;
+    let targets: std::collections::HashSet<String> = declared
+        .iter()
+        .flat_map(|e| match e.multiplex_tables() {
+            Some(units) => units.iter().map(|u| folded_table(u)).collect(),
+            None => vec![folded_table(&source_table_of(e, None))],
+        })
+        .collect();
+    for plan in plans {
+        let warehouse = plan.targets.warehouse_of(&plan.load.target);
+        for name in made_beside(warehouse, &plan.table, plan.mode) {
+            if targets.contains(&name) {
+                return Err(target_collision(&name, &plan.table, &name));
             }
         }
     }

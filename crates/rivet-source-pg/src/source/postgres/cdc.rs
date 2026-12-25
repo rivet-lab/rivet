@@ -513,7 +513,7 @@ impl<'a> Probe<'a> {
     /// The statement that describes `table`: every column, or only the ones the account may read.
     fn select_of(&self, client: &mut Client, table: &str) -> Result<String> {
         match self {
-            Self::Whole => Ok(format!("SELECT * FROM {table}")),
+            Self::Whole => Ok(crate::sql::TableName::written(table).select_all()),
             Self::Readable(resolved) => match (*resolved).and_then(|r| r.get(table)) {
                 Some(r) => Ok(r.select.clone()),
                 None => super::column_grants::readable_columns(client, table.trim())

@@ -1016,8 +1016,10 @@ impl<'s> CdcSchemaResolver<'s> {
         readable: Option<&ReadableColumns>,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         validate_table_ident(table)?;
-        let select =
-            readable.map_or_else(|| format!("SELECT * FROM {table}"), |r| r.select.clone());
+        let select = readable.map_or_else(
+            || crate::sql::TableName::written(table).select_all(),
+            |r| r.select.clone(),
+        );
         let mut mappings = match self
             .source()
             .catalog()
@@ -1059,7 +1061,10 @@ impl<'s> CdcSchemaResolver<'s> {
                 m.column_name
             );
         }
-        let full = self.source().catalog().native_column_types(table)?;
+        let full = self
+            .source()
+            .catalog()
+            .native_column_types(crate::sql::TableName::written(table))?;
         for m in &mut mappings {
             if let Some(ct) = native_type_for(&full, &m.column_name) {
                 m.source_native_type = ct.to_string();
@@ -1280,7 +1285,10 @@ fn grants_moved_under_a_failed_read(
     {
         return err;
     }
-    let Ok(Some(now)) = src.catalog().readable_columns(table) else {
+    let Ok(Some(now)) = src
+        .catalog()
+        .readable_columns(crate::sql::TableName::written(table))
+    else {
         return err;
     };
     let named =

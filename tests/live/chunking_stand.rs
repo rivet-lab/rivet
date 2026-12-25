@@ -1648,7 +1648,7 @@ fn stand_wide_table_introspection_mssql() {
          stderr:\n{stderr}"
     );
     assert!(
-        !stderr.contains("9829"),
+        !stderr.contains("code: 9829"),
         "STRING_AGG must not hit the 8000-byte cap: {stderr}"
     );
     assert_eq!(

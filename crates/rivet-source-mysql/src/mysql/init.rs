@@ -114,6 +114,7 @@ fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<init::Introsp
 
     let info = TableInfo {
         cdc_capture_instance: None,
+        hidden: false,
         cdc_unmineable: None,
         density: None,
         schema: String::new(),

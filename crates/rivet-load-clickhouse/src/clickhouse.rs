@@ -553,7 +553,7 @@ impl TargetLoader for ClickhouseLoader {
             self.role(PartRole::CdcBaseline),
         ))?;
         let target = self.quoted(table);
-        let swap = self.quoted(&format!("{table}__rivet_swap"));
+        let swap = self.quoted(&swap_table(table));
         let engine = table_engine("MergeTree", self.in_replicated_database()?);
         self.query(&create_table_sql(
             "CREATE OR REPLACE TABLE",
@@ -825,6 +825,11 @@ fn pull_source(
             literal(&format!("{bucket}/{key}"))
         ),
     }
+}
+
+/// The table a whole-table load of `table` fills and counts before it takes `table`'s place.
+fn swap_table(table: &str) -> String {
+    format!("{table}__rivet_swap")
 }
 
 /// The statements that put a filled `swap` table in `target`'s place, each with whether it may be resent and the fault point after it.
@@ -1702,6 +1707,10 @@ impl Warehouse for ClickHouse {
 
     fn asks_with_the_destination_credential(&self) -> bool {
         false
+    }
+
+    fn scratch_tables(&self, table: &str, _: crate::load::plan::LoadMode) -> Vec<String> {
+        vec![swap_table(table)]
     }
 }
 

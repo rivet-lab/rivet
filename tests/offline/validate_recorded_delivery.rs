@@ -104,7 +104,10 @@ fn stage_dataset(prefix: &Path) {
             path: "part-000001.parquet".into(),
             rows: 1,
             size_bytes: std::fs::metadata(&part).unwrap().len(),
-            content_fingerprint: "xxh3:1111111111111111".into(),
+            content_fingerprint: format!(
+                "xxh3:{:016x}",
+                xxhash_rust::xxh3::xxh3_64(&std::fs::read(&part).unwrap())
+            ),
             content_md5: String::new(),
             status: PartStatus::Committed,
         }],

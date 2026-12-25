@@ -101,7 +101,7 @@ impl BigQueryLoader {
         batches: &[Vec<String>],
         partition: Option<&TablePartition>,
     ) -> Result<()> {
-        let staging = format!("{changes}__staging");
+        let staging = append_staging(changes);
         let staging_fqtn = self.fqtn(&staging);
         let schema = build_file_schema(specs, &self.renames);
         let partition_expr = partition.map(|p| p.expr.as_str());
@@ -341,7 +341,7 @@ impl TargetLoader for BigQueryLoader {
         }
         let held = any_policy(&self.row_policies(table, existing.as_ref())?);
         let batches = self.batches(uris, self.partition.as_ref())?;
-        let staging = format!("{table}{}", crate::load::plan::FULL_LOAD_STAGING);
+        let staging = full_load_staging(table);
         let staging_fqtn = self.fqtn(&staging);
         eprintln!(
             "  {target}: {} files in {} load jobs (≤ {} partitions each) via `{staging_fqtn}`",
@@ -548,7 +548,7 @@ impl TargetLoader for BigQueryLoader {
         let key = self.partition.as_ref().map(|p| &p.key);
         let arm = compact_arm(key);
 
-        let merging = format!("{table}__changes__merging");
+        let merging = merging_table(table);
         let merging_fqtn = self.fqtn(&merging);
         let leftover =
             crate::load::before_write(api.table_metadata(&self.dataset, &merging))?.is_some();
@@ -1101,6 +1101,30 @@ impl crate::load::target::Warehouse for BigQuery {
     fn asks_with_the_destination_credential(&self) -> bool {
         true
     }
+
+    fn scratch_tables(&self, table: &str, mode: crate::load::plan::LoadMode) -> Vec<String> {
+        let mut names = vec![full_load_staging(table)];
+        if !matches!(mode, crate::load::plan::LoadMode::Full) {
+            names.push(append_staging(&format!("{table}__changes")));
+            names.push(merging_table(table));
+        }
+        names
+    }
+}
+
+/// The table a whole-table load of `table` fills and counts before it takes `table`'s place.
+fn full_load_staging(table: &str) -> String {
+    format!("{table}__rivet_staging")
+}
+
+/// The table a renamed append to the change log `changes` goes through.
+fn append_staging(changes: &str) -> String {
+    format!("{changes}__staging")
+}
+
+/// The table a compaction of `table` moves its change log to while it merges.
+fn merging_table(table: &str) -> String {
+    format!("{table}__changes__merging")
 }
 
 /// Wire a [`BigQueryLoader`] from a resolved plan's fields — `partition` and `cluster_by` applied ONLY when set.

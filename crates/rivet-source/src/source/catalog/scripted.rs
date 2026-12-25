@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::SourceType;
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
+use crate::sql::TableName;
 use crate::types::{EngineTypes, UnreadTypes};
 use std::collections::HashMap;
 
@@ -164,16 +165,16 @@ impl Catalog for ScriptedCatalog {
         (self.mappings)(query, column_overrides)
     }
 
-    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
+    fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         if let Some(f) = self.key_with.as_mut() {
-            return f(table);
+            return f(table.as_written());
         }
         Ok(None)
     }
 
-    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
+    fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
         failure(&self.readable_error)?;
-        Ok(self.readable.get(table).cloned())
+        Ok(self.readable.get(table.as_written()).cloned())
     }
 
     fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Option<bool>> {
@@ -181,7 +182,7 @@ impl Catalog for ScriptedCatalog {
         Ok(self.nullable)
     }
 
-    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
         Ok(self.finer_columns.clone())
     }
 
@@ -191,7 +192,7 @@ impl Catalog for ScriptedCatalog {
         Ok(self.finer_in_query.clone())
     }
 
-    fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
+    fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
     }
 
@@ -387,9 +388,9 @@ impl Source for ScriptedSource {
         (self.scalar)(sql)
     }
 
-    fn introspect_for_chunking(&mut self, table: &str) -> Result<TableIntrospection> {
+    fn introspect_for_chunking(&mut self, table: TableName<'_>) -> Result<TableIntrospection> {
         match self.introspect.as_mut() {
-            Some(f) => f(table),
+            Some(f) => f(table.as_written()),
             None => crate::rivet_bail!(
                 crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
                 "chunked mode is not supported for this source"
@@ -407,9 +408,9 @@ impl Source for ScriptedSource {
         }
     }
 
-    fn refuse_unstreamable(&mut self, table: &str) -> Result<()> {
+    fn refuse_unstreamable(&mut self, table: TableName<'_>) -> Result<()> {
         match self.unstreamable.as_mut() {
-            Some(f) => f(table),
+            Some(f) => f(table.as_written()),
             None => Ok(()),
         }
     }
