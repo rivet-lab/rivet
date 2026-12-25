@@ -4377,19 +4377,19 @@ define_scenarios! {
             stem: "stand_non_integer_chunk_column_bail",
         }),
     };
-    CliNondefaultSchemaProbeDegrades => {
+    CliNondefaultSchemaUnqualifiedPostgres => {
         matrix: CliFlag,
-        id: "nondefault_schema_chunked_degrades__postgres",
-        what: "GARBAGE, PostgreSQL: an unqualified `table:` reached through search_path in a non-default schema makes the introspection probe (which assumes `public`) throw; the run degrades to the fast path with a can't-verify warning and exports every row. SQL Server introspection names the dbo schema, so it has no such probe.",
+        id: "nondefault_schema_chunked__postgres",
+        what: "PostgreSQL: an unqualified `table:` in a non-default schema, reached through search_path, is probed where it is read: range-chunks every row once with no can't-verify warning.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/chunking_stand.rs",
-            test: "stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres",
+            test: "stand_chunked_nondefault_schema_is_probed_and_exports_all_postgres",
         }),
     };
     CliCurrentSchemaUnqualifiedOracle => {
         matrix: CliFlag,
-        id: "nondefault_schema_chunked_degrades__oracle_current_schema",
+        id: "nondefault_schema_chunked__oracle_current_schema",
         what: "Oracle: an unqualified `table:` another schema owns, reached through the session's CURRENT_SCHEMA, range-chunks every row once.",
         codes: &[],
         body: Body::External(External {
