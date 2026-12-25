@@ -559,7 +559,10 @@ mod tests {
     }
 
     fn transient_err() -> anyhow::Error {
-        test_anyhow!("connection reset by peer")
+        crate::test_stub::socket_failed(
+            std::io::ErrorKind::ConnectionReset,
+            "connection reset by peer",
+        )
     }
 
     fn permanent_err() -> anyhow::Error {
@@ -569,7 +572,10 @@ mod tests {
     /// The CONNECT decisions, which `is_port_closed`'s own test does not reach.
     #[test]
     fn a_dead_endpoint_bails_on_the_first_attempt_and_a_blip_still_retries() {
-        let dead = test_anyhow!("connection refused");
+        let dead = crate::test_stub::socket_failed(
+            std::io::ErrorKind::ConnectionRefused,
+            "connection refused",
+        );
 
         assert!(
             should_fail_fast_on_connect(0, &dead),
@@ -670,33 +676,28 @@ mod tests {
 
     #[test]
     fn is_port_closed_fast_bails_dead_endpoints_not_transient_blips() {
-        assert!(is_port_closed(&test_anyhow!(
-            "error connecting to server: Connection refused (os error 61)"
-        )));
-        assert!(is_port_closed(&test_anyhow!(
-            "No route to host (os error 65)"
-        )));
+        use std::io::ErrorKind as K;
+        let failed = |kind| crate::test_stub::socket_failed(kind, "x");
+        for dead in [
+            K::ConnectionRefused,
+            K::HostUnreachable,
+            K::NetworkUnreachable,
+        ] {
+            assert!(is_port_closed(&failed(dead)), "{dead:?}");
+        }
         let unresolved = crate::unreachable::describe_unreachable(
             "postgresql://rivet-no-such-host.invalid:5432/db",
             crate::unreachable::Surface::Source,
-            test_anyhow!(
-                "dns error: failed to lookup address information: Name or service not known"
-            ),
+            failed(K::Other),
         );
         assert!(is_port_closed(&unresolved), "{unresolved:#}");
+        for blip in [K::ConnectionReset, K::BrokenPipe, K::Other] {
+            assert!(!is_port_closed(&failed(blip)), "{blip:?}");
+        }
         assert!(
-            !is_port_closed(&test_anyhow!(
-                "dns error: failed to lookup address information: Name or service not known"
-            )),
-            "the seam's marker, not the words of an error, says the host did not resolve"
+            !is_port_closed(&test_anyhow!("Connection refused (os error 61)")),
+            "the type of the error, not its words, says nothing listens"
         );
-        assert!(!is_port_closed(&test_anyhow!(
-            "connection reset by peer (os error 54)"
-        )));
-        assert!(!is_port_closed(&test_anyhow!("broken pipe")));
-        assert!(!is_port_closed(&test_anyhow!(
-            "db error: FATAL: the database system is starting up"
-        )));
     }
 
     #[test]

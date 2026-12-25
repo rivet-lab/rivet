@@ -215,7 +215,7 @@ pub mod test_num {
 }
 #[cfg(any(test, feature = "testkit"))]
 pub mod test_stub {
-    pub use crate::test_stub::{Listener, bind};
+    pub use crate::test_stub::{Listener, bind, socket_failed};
     pub mod http {
         pub use crate::test_stub::http::{
             SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
@@ -290,7 +290,7 @@ pub mod types {
 pub mod unreachable {
     pub use crate::unreachable::{
         DialFailure, Surface, describe_http_error, describe_met, describe_unreachable,
-        is_tls_handshake_failure, met_at_dial, tls_handshake_failed, url_host_port,
+        is_tls_handshake_failure, met_at_dial, met_by_driver, tls_handshake_failed, url_host_port,
     };
 }
 pub mod url_text {

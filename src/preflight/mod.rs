@@ -1132,8 +1132,11 @@ mod tests {
     #[test]
     fn source_dns_translate_host_is_connectivity() {
         let seen = crate::connect::describe_connect_error(
-            "postgresql://u:p@db.bad:5432/db",
-            test_anyhow!("could not translate host name \"db.bad\" to address"),
+            "postgresql://u:p@db.invalid:5432/db",
+            rivet_core::facade::test_stub::socket_failed(
+                std::io::ErrorKind::Other,
+                "could not translate host name",
+            ),
         );
         assert_eq!(categorize_source_error(&seen), "connectivity error");
     }
@@ -1141,8 +1144,11 @@ mod tests {
     #[test]
     fn source_name_not_known_is_connectivity() {
         let seen = crate::connect::describe_connect_error(
-            "postgresql://u:p@db.bad:5432/db",
-            test_anyhow!("Name or service not known"),
+            "postgresql://u:p@db.invalid:5432/db",
+            rivet_core::facade::test_stub::socket_failed(
+                std::io::ErrorKind::Other,
+                "Name or service not known",
+            ),
         );
         assert_eq!(categorize_source_error(&seen), "connectivity error");
     }

@@ -2358,8 +2358,8 @@ mod tests {
 
     #[test]
     fn transient_error_classifies_to_2_syntax_error_to_1() {
-        // Transient (string fallback in retry::classify_error) → retryable.
-        let transient = test_anyhow!("connection reset by peer");
+        let transient =
+            anyhow::Error::uncoded(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
         assert_eq!(
             classify_exit(&transient),
             2,
@@ -2665,7 +2665,10 @@ mod representative_failure_tests {
             )
             .into()
         };
-        let failures = vec![refused(), test_anyhow!("connection reset by peer")];
+        let failures = vec![
+            refused(),
+            anyhow::Error::uncoded(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+        ];
         assert_eq!(classify_exit(&failures[1]), ExitClass::Retryable.code());
         let idx = representative_failure_idx(&failures).unwrap();
         assert_eq!(classify_exit(&failures[idx]), ExitClass::Refusal.code());
@@ -2678,7 +2681,12 @@ mod representative_failure_tests {
     #[test]
     fn the_worst_typed_failure_is_picked_by_code_class_or_decided_exit() {
         use super::{PreclassifiedExit, worst_typed_failure_idx};
-        let transient = || test_anyhow!("connection reset by peer");
+        let transient = || {
+            crate::test_stub::socket_failed(
+                std::io::ErrorKind::ConnectionReset,
+                "connection reset by peer",
+            )
+        };
         assert_eq!(worst_typed_failure_idx(&[transient(), transient()]), None);
         let typed: [fn() -> anyhow::Error; 3] = [
             || crate::error::coded(crate::error::codes::RUN_UNITS_FAILED, "permanent"),

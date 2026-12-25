@@ -800,23 +800,24 @@ mod tests {
 
     use super::*;
 
-    /// A state host that does not resolve exits as the source host does, by the verdict the connect seam gave, on any resolver's words.
+    /// A state host that does not resolve exits as the source host does, by the verdict the connect seam gave.
     #[test]
     fn a_state_host_that_cannot_resolve_exits_as_a_source_host_does() {
         let url = "postgres://u:p@db.invalid:5432/d";
-        for driver in [
-            "error connecting to server: failed to lookup address information: nodename nor servname provided, or not known",
-            "error connecting to server: failed to lookup address information: Temporary failure in name resolution",
-            "error connecting to server: failed to lookup address information: Name or service not known",
+        let lookup = "error connecting to server: failed to lookup address information";
+        for kind in [
+            std::io::ErrorKind::Other,
+            std::io::ErrorKind::ConnectionRefused,
         ] {
-            let source = crate::config::dial::describe_connect_error(url, test_anyhow!("{driver}"));
+            let failed = rivet_core::facade::test_stub::socket_failed(kind, lookup);
+            let source = crate::config::dial::describe_connect_error(url, failed);
             let state = state_connect_failed(url, &source);
-            assert_eq!(crate::error::classify_exit(&source), 2, "{driver}");
-            assert_eq!(crate::error::classify_exit(&state), 2, "{driver}");
+            assert_eq!(crate::error::classify_exit(&source), 2, "{kind:?}");
+            assert_eq!(crate::error::classify_exit(&state), 2, "{kind:?}");
             assert_eq!(
                 crate::error::error_code(&state),
                 Some("RIVET_STATE_BACKEND_FAILED"),
-                "{driver}"
+                "{kind:?}"
             );
         }
     }
@@ -826,8 +827,6 @@ mod tests {
     fn a_state_connect_that_failed_otherwise_exits_as_the_source_side_does() {
         let url = "postgres://u:p@db.example:5432/d";
         for driver in [
-            "error connecting to server: Connection refused (os error 111)",
-            "error connecting to server: connection timed out",
             "db error: FATAL: password authentication failed for user \"u\"",
             "db error: FATAL: database \"d\" does not exist",
         ] {

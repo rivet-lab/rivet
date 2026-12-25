@@ -3,43 +3,91 @@
 use crate::error::{Code, TlsHandshakeFailed, UnreachableKind, UnreachableTarget, codes, retry};
 use crate::url_text::host_port_span;
 
-/// Whether `err` is a failed TLS handshake or an untrusted certificate: a failure its type calls final, told from the other final ones by its words.
+/// Whether `err` is a failed TLS handshake or an untrusted certificate.
 pub fn is_tls_handshake_failure(err: &anyhow::Error) -> bool {
-    if !is_final(err) {
-        return false;
-    }
-    let t = format!("{err:#}").to_ascii_lowercase();
-    [
-        "tls handshake",
-        "tlserror",
-        "does not support tls",
-        "invalid peer certificate",
-        "certificate verify failed",
-    ]
-    .iter()
-    .any(|p| t.contains(p))
+    Failure::of(err).is_tls()
 }
 
-/// Whether the type of a failed connect's error says no retry can mend it; the socket's own kind speaks before the driver around it.
-fn is_final(err: &anyhow::Error) -> bool {
-    match err.chain().find_map(retry::socket_kind) {
-        Some(kind) => retry::classify_io_kind(kind) == Some(retry::PERMANENT),
-        None => !retry::classify_error(err).is_transient(),
-    }
+/// A failed dial as its types tell it, with its words beside them.
+struct Failure {
+    /// The socket's own kind, where a driver kept one.
+    socket: Option<std::io::ErrorKind>,
+    /// Whether a driver's own DNS lookup failed.
+    failed_lookup: bool,
+    /// The retry class of the whole error.
+    class: retry::RetryClass,
+    /// The rendered error.
+    text: String,
 }
 
-/// Why the connect to `host` never reached the server, by the type of the socket's error; `None` when it was reached or the type does not say.
-fn unreachable_kind(host: &str, err: &anyhow::Error) -> Option<UnreachableKind> {
-    use std::io::ErrorKind;
-    if err.chain().any(is_failed_lookup) {
-        return Some(UnreachableKind::Unresolvable);
+impl Failure {
+    /// The failure an error of rivet's own type carries.
+    fn of(err: &anyhow::Error) -> Self {
+        Failure {
+            socket: err.chain().find_map(retry::socket_kind),
+            failed_lookup: err.chain().any(is_failed_lookup),
+            class: retry::classify_error(err),
+            text: format!("{err:#}"),
+        }
     }
-    let kind = err.chain().find_map(retry::socket_kind)?;
-    match retry::classify_io_kind(kind) {
-        Some(_) if kind == ErrorKind::ConnectionRefused => Some(UnreachableKind::Refused),
-        Some(_) if kind == ErrorKind::TimedOut => Some(UnreachableKind::NoAnswer),
-        Some(_) => None,
-        None => (!resolves(host)).then_some(UnreachableKind::Unresolvable),
+
+    /// The failure a driver's own error carries.
+    fn of_driver(err: &(dyn std::error::Error + 'static)) -> Self {
+        let links = || std::iter::successors(Some(err), |e| e.source());
+        let said: Vec<String> = links().map(ToString::to_string).collect();
+        Failure {
+            socket: links().find_map(retry::socket_kind),
+            failed_lookup: links().any(is_failed_lookup),
+            class: retry::classify_driver(err),
+            text: said.join(": "),
+        }
+    }
+
+    /// Whether no retry can mend it; the socket's own kind speaks before the driver around it.
+    fn is_final(&self) -> bool {
+        match self.socket {
+            Some(kind) => retry::classify_io_kind(kind) == Some(retry::PERMANENT),
+            None => !self.class.is_transient(),
+        }
+    }
+
+    /// Whether it is a failed TLS handshake: a failure its type calls final, told from the other final ones by its words.
+    fn is_tls(&self) -> bool {
+        let t = self.text.to_ascii_lowercase();
+        self.is_final()
+            && [
+                "tls handshake",
+                "tlserror",
+                "does not support tls",
+                "invalid peer certificate",
+                "certificate verify failed",
+            ]
+            .iter()
+            .any(|p| t.contains(p))
+    }
+
+    /// Why the dial of `host` never reached the server; `None` when it was reached or the type does not say.
+    fn unreachable(&self, host: &str) -> Option<UnreachableKind> {
+        use std::io::ErrorKind;
+        if self.failed_lookup {
+            return Some(UnreachableKind::Unresolvable);
+        }
+        let kind = self.socket?;
+        match retry::classify_io_kind(kind) {
+            Some(_) if kind == ErrorKind::ConnectionRefused => Some(UnreachableKind::Refused),
+            Some(_) if kind == ErrorKind::TimedOut => Some(UnreachableKind::NoAnswer),
+            Some(_) => None,
+            None => (!resolves(host)).then_some(UnreachableKind::Unresolvable),
+        }
+    }
+
+    /// What it says of the dial of `url`.
+    fn met(&self, url: &str) -> Option<DialFailure> {
+        if self.is_tls() {
+            return Some(DialFailure::Tls);
+        }
+        let (host, _) = url_host_port(url);
+        self.unreachable(&host).map(DialFailure::Unreachable)
     }
 }
 
@@ -168,10 +216,12 @@ pub enum DialFailure {
 
 /// What the type of `err`, the failed dial of `url`, says of it; `None` when the server was reached or the type does not say.
 pub fn met_at_dial(url: &str, err: &anyhow::Error) -> Option<DialFailure> {
-    if is_tls_handshake_failure(err) {
-        return Some(DialFailure::Tls);
-    }
-    unreachable_kind(&url_host_port(url).0, err).map(DialFailure::Unreachable)
+    Failure::of(err).met(url)
+}
+
+/// [`met_at_dial`] for a driver's own error, before it is wrapped.
+pub fn met_by_driver(url: &str, err: &(dyn std::error::Error + 'static)) -> Option<DialFailure> {
+    Failure::of_driver(err).met(url)
 }
 
 /// `err` under the hint and the marker `met` names, or as it is when `met` names none.

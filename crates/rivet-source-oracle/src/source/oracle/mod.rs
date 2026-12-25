@@ -43,14 +43,26 @@ pub(crate) trait Ora<T> {
 
 impl<T> Ora<T> for std::result::Result<T, oracledb::Error> {
     fn ora(self) -> Result<T> {
-        self.map_err(|e| {
-            let number = server_number(&e);
-            let class = number.map_or_else(
-                || crate::error::retry::classify_driver(&e),
-                crate::error::retry::oracle_number_class,
-            );
-            failure_of_class(with_causes(&e), number, class)
-        })
+        self.map_err(|e| coded_failure(&e))
+    }
+}
+
+/// The coded failure of the driver's error, classed by the server's number, else by the driver's type.
+fn coded_failure(e: &oracledb::Error) -> anyhow::Error {
+    let number = server_number(e);
+    let class = number.map_or_else(|| driver_class(e), crate::error::retry::oracle_number_class);
+    failure_of_class(with_causes(e), number, class)
+}
+
+/// The class of a failure the driver raised itself: a closed or silent connection reconnects, a socket error follows its kind, anything else is final.
+fn driver_class(e: &oracledb::Error) -> crate::error::retry::RetryClass {
+    use crate::error::retry::{TRANSIENT_RECONNECT, classify_driver};
+    #[expect(clippy::wildcard_enum_match_arm)]
+    match e.kind() {
+        oracledb::ErrorKind::DeadConnection
+        | oracledb::ErrorKind::NotConnected
+        | oracledb::ErrorKind::CallTimeoutExceeded => TRANSIENT_RECONNECT,
+        _ => classify_driver(e),
     }
 }
 
@@ -97,6 +109,14 @@ fn failure_of_class(
         Some(number) => stop.ruled(OraNumber(number)),
         None => stop,
     })
+}
+
+/// [`failure_of_class`] by the server's number alone, as a test names a failure.
+#[cfg(test)]
+fn driver_failure(msg: String, number: Option<usize>) -> anyhow::Error {
+    let permanent = crate::error::retry::PERMANENT;
+    let class = number.map_or(permanent, crate::error::retry::oracle_number_class);
+    failure_of_class(msg, number, class)
 }
 
 /// Connect-time failures (listener, credentials, a connection closed during setup) against statement-time ones.
@@ -256,9 +276,10 @@ pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> 
         .set_connect_string(&connect_string(&parts, tls)?)
         .ora()?
         .set_stmtcachesize(0);
-    let conn = oracledb::connect(config)
-        .ora()
-        .map_err(|e| crate::source::describe_connect_error(url, e))?;
+    let conn = oracledb::connect(config).map_err(|e| {
+        let met = met_at_dial(url, &e);
+        crate::source::describe_connect_met(url, coded_failure(&e), met)
+    })?;
     for sql in SESSION_PIN {
         conn.execute(sql, &[]).ora()?;
     }
@@ -267,6 +288,15 @@ pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> 
         conn.execute(sql, &[]).ora()?;
     }
     Ok(conn)
+}
+
+/// What a failed dial met; the driver turns a connect no server answered into its call timeout and drops the socket's error.
+fn met_at_dial(url: &str, e: &oracledb::Error) -> Option<crate::unreachable::DialFailure> {
+    if matches!(e.kind(), oracledb::ErrorKind::CallTimeoutExceeded) {
+        let silent = crate::error::UnreachableKind::NoAnswer;
+        return Some(crate::unreachable::DialFailure::Unreachable(silent));
+    }
+    crate::unreachable::met_by_driver(url, e)
 }
 
 /// Rows to fetch per round trip and in the first (probe) batch.
@@ -1895,16 +1925,16 @@ mod error_code_tests {
         }
     }
 
-    /// A failure whose number is transient, or not typed, is decided exactly as before.
+    /// A failure is decided by its number, whatever its words say.
     #[test]
-    fn an_oracle_failure_that_is_not_a_typed_permanent_number_is_decided_as_before() {
+    fn an_oracle_failure_is_decided_by_its_number() {
         for (number, message, exit) in [
             (12541, "ORA-12541: TNS:no listener", 2),
             (3113, "ORA-03113: end-of-file on communication channel", 2),
             (18, "ORA-00018: maximum number of sessions exceeded", 2),
             (12170, "ORA-12170: TNS:Connect timeout occurred", 2),
             (1555, "ORA-01555: snapshot too old", 1),
-            (1555, "ORA-01555: snapshot too old, login timeout", 2),
+            (1555, "ORA-01555: snapshot too old, login timeout", 1),
             (
                 60,
                 "ORA-00060: deadlock detected while waiting for resource",
@@ -1943,7 +1973,8 @@ mod error_code_tests {
         crate::error::assert_coded(&err, "RIVET_SOURCE_CONNECT_FAILED", 1);
         let err = driver_failure("ORA-00942: table or view does not exist".into(), Some(942));
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
-        let err = driver_failure("unexpected end of file".into(), None);
+        let closed = crate::error::retry::TRANSIENT_RECONNECT;
+        let err = failure_of_class("unexpected end of file".into(), None, closed);
         crate::error::assert_coded(&err, "RIVET_SOURCE_CONNECT_FAILED", 2);
         assert!(err.to_string().contains("hint:"), "{err}");
         let err = alias_required("ROWID");

@@ -10,6 +10,9 @@ mod connect_error_tests {
     use crate::error::retry::{PERMANENT, TRANSIENT_RECONNECT, classify_error};
     use crate::unreachable::{Surface, describe_http_error, describe_unreachable, url_host_port};
 
+    use crate::test_stub::socket_failed;
+    use std::io::ErrorKind;
+
     fn said(e: &anyhow::Error) -> String {
         format!("{e:#}")
     }
@@ -60,7 +63,7 @@ mod connect_error_tests {
         assert_eq!(
             classify_error(&raw),
             PERMANENT,
-            "the shared text arm reads no resolver word"
+            "the client's error names no failed lookup by its type"
         );
         for surface in [Surface::ClickhouseLoad, Surface::BigQueryApi] {
             let seen = describe_http_error(url, surface, failed_get(url));
@@ -225,48 +228,36 @@ mod connect_error_tests {
         assert_eq!(classify_error(&seen), raw, "{seen:#}");
     }
 
-    fn described(url: &str, driver: &str) -> String {
-        said(&describe_connect_error(url, test_anyhow!("{driver}")))
+    /// What the connect seam says of a dial of `url` whose socket failed with `kind`.
+    fn described(url: &str, kind: ErrorKind, driver: &str) -> anyhow::Error {
+        describe_connect_error(url, socket_failed(kind, driver))
     }
 
     #[test]
     fn an_unresolvable_host_is_named_on_every_engine() {
-        let cases = [
-            (
-                "postgresql://u:p@nosuch-host.invalid:5432/db",
-                "error connecting to server: failed to lookup address information: nodename nor servname provided, or not known",
-            ),
-            (
-                "mysql://u:p@nosuch-host.invalid:3306/db",
-                "DriverError { Could not connect to address `nosuch-host.invalid:3306': failed to lookup address information: nodename nor servname provided, or not known }",
-            ),
-            (
-                "sqlserver://u:p@nosuch-host.invalid:1433/db",
-                "mssql: TCP connect failed: failed to lookup address information: nodename nor servname provided, or not known",
-            ),
-            (
-                "mongodb://nosuch-host.invalid:27017/db",
-                "Kind: Server selection timeout: No available servers. Topology: { Type: Unknown, Servers: [ { Address: nosuch-host.invalid:27017, Type: Unknown, Error: Kind: I/O error: failed to lookup address information: nodename nor servname provided, or not known, labels: {}, source: None } ] }",
-            ),
-            (
-                "postgresql://u:p@nosuch-host.invalid/db",
-                "error connecting to server: Name or service not known",
-            ),
-        ];
-        for (url, driver) in cases {
-            let msg = described(url, driver);
+        for url in [
+            "postgresql://u:p@nosuch-host.invalid:5432/db",
+            "mysql://u:p@nosuch-host.invalid:3306/db",
+            "sqlserver://u:p@nosuch-host.invalid:1433/db",
+            "mongodb://nosuch-host.invalid:27017/db",
+            "oracle://u:p@nosuch-host.invalid:1521/db",
+            "postgresql://u:p@nosuch-host.invalid/db",
+        ] {
+            let msg = said(&described(url, ErrorKind::Other, "the driver's own words"));
             assert!(
                 msg.starts_with(
                     "cannot resolve host `nosuch-host.invalid` — check the host name in `url:`"
                 ),
                 "{url}: {msg}"
             );
-            assert!(msg.contains("driver:"), "the driver's text stays: {msg}");
+            assert!(
+                msg.contains("driver: the driver's own words"),
+                "the driver's text stays: {msg}"
+            );
         }
     }
 
     const MONGO_TLS_EOF: &str = "Kind: Server selection timeout: No available servers. Topology: { Type: Unknown, Servers: [ { Address: 127.0.0.1:27017, Type: Unknown, Error: Kind: I/O error: tls handshake eof, labels: {\"SystemOverloadedError\", \"RetryableError\"}, source: None, server response: None } ] }, labels: {}, source: None, server response: None";
-    const MONGO_UNREACHABLE: &str = "Kind: Server selection timeout: No available servers. Topology: { Type: Unknown, Servers: [ { Address: 10.0.0.9:27017, Type: Unknown, Error: Kind: I/O error: connection timed out, labels: {}, source: None } ] }";
 
     #[test]
     fn a_mongo_tls_handshake_failure_is_permanent_and_says_tls_first() {
@@ -286,9 +277,10 @@ mod connect_error_tests {
 
     #[test]
     fn an_unreachable_mongo_host_stays_transient() {
-        let e = describe_connect_error(
+        let e = described(
             "mongodb://10.0.0.9:27017/rivet",
-            test_anyhow!("{MONGO_UNREACHABLE}"),
+            ErrorKind::TimedOut,
+            "Kind: Server selection timeout: No available servers.",
         );
         assert!(crate::error::retry::classify_error(&e).is_transient());
         assert!(said(&e).starts_with("no answer from 10.0.0.9:27017"));
@@ -296,18 +288,14 @@ mod connect_error_tests {
 
     #[test]
     fn a_refused_port_and_a_timeout_name_the_endpoint() {
-        let refused = described(
-            "postgresql://u:p@127.0.0.1:1/db",
-            "error connecting to server: Connection refused (os error 61)",
-        );
+        let url = "postgresql://u:p@127.0.0.1:1/db";
+        let refused = said(&described(url, ErrorKind::ConnectionRefused, "x"));
         assert!(
             refused.starts_with("nothing is listening on 127.0.0.1:1"),
             "{refused}"
         );
-        let timeout = described(
-            "mysql://u:p@10.0.0.9:3306/db",
-            "DriverError { Could not connect to address `10.0.0.9:3306': connection timed out }",
-        );
+        let url = "mysql://u:p@10.0.0.9:3306/db";
+        let timeout = said(&described(url, ErrorKind::TimedOut, "x"));
         assert!(
             timeout.starts_with("no answer from 10.0.0.9:3306"),
             "{timeout}"
@@ -317,8 +305,8 @@ mod connect_error_tests {
     #[test]
     fn other_errors_keep_their_words_under_the_connect_code() {
         let auth = "MySqlError { ERROR 1045 (28000): Access denied for user 'u'@'%' }";
-        assert_eq!(described("mysql://u:p@db.example:3306/db", auth), auth);
         let e = describe_connect_error("mysql://u:p@db.example:3306/db", test_anyhow!("{auth}"));
+        assert_eq!(said(&e), auth);
         assert_eq!(
             crate::error::error_code(&e),
             Some("RIVET_SOURCE_CONNECT_FAILED")
@@ -339,21 +327,15 @@ mod connect_error_tests {
     fn the_connect_code_keeps_the_retry_class_and_the_typed_marker() {
         let refused = describe_connect_error(
             "postgresql://u:p@127.0.0.1:1/db",
-            test_anyhow!("error connecting to server: Connection refused (os error 61)"),
+            socket_failed(ErrorKind::ConnectionRefused, "x"),
         );
         assert_eq!(
             crate::error::error_code(&refused),
             Some("RIVET_SOURCE_CONNECT_FAILED")
         );
         assert!(refused.downcast_ref::<super::UnreachableTarget>().is_some());
-        let text = "error connecting to server: Connection refused (os error 61)";
-        let uncoded = anyhow::Error::msg(text);
-        let before = crate::error::retry::classify_error(&uncoded);
-        assert_eq!(crate::error::retry::classify_error(&refused), before);
-        assert_eq!(
-            crate::error::classify_exit(&refused),
-            if before.is_transient() { 2 } else { 1 }
-        );
+        assert_eq!(classify_error(&refused), TRANSIENT_RECONNECT);
+        assert_eq!(crate::error::classify_exit(&refused), 2);
     }
 
     #[test]
@@ -419,31 +401,19 @@ mod connect_error_tests {
         );
     }
 
-    /// A connect whose host does not resolve is a reconnect retry by its marker; a refused or silent port keeps the class its text gives.
+    /// A connect whose host does not resolve, refuses or stays silent is a reconnect retry by its type; the same words without the type are not.
     #[test]
     fn a_connect_that_cannot_resolve_its_host_is_a_reconnect_retry() {
         let url = "postgres://u:p@db.invalid:5432/d";
-        for driver in [
-            "error connecting to server: failed to lookup address information: Name or service not known",
-            "failed to lookup address information: nodename nor servname provided, or not known",
-            "Could not connect to address `db.invalid:3306': Temporary failure in name resolution",
-            "Io { kind: Uncategorized, message: \"No such host is known.\" }",
-            "dial tcp: lookup db.invalid: no such host",
-            "Kind: An error occurred during DNS resolution: no record found",
-            "could not translate host name \"db.invalid\" to address",
+        for (kind, driver) in [
+            (ErrorKind::Other, "failed to lookup address information"),
+            (ErrorKind::ConnectionRefused, "connection refused"),
+            (ErrorKind::TimedOut, "connection timed out"),
         ] {
-            let connect =
-                crate::config::dial::describe_connect_error(url, test_anyhow!("{driver}"));
-            assert_eq!(classify_error(&connect), TRANSIENT_RECONNECT, "{driver}");
-        }
-        for driver in ["connection refused (os error 111)", "connection timed out"] {
-            let connect =
-                crate::config::dial::describe_connect_error(url, test_anyhow!("{driver}"));
-            assert_eq!(
-                classify_error(&connect),
-                classify_error(&test_anyhow!("{driver}")),
-                "{driver}"
-            );
+            let typed = described(url, kind, driver);
+            assert_eq!(classify_error(&typed), TRANSIENT_RECONNECT, "{driver}");
+            let words = describe_connect_error(url, test_anyhow!("{driver}"));
+            assert_eq!(classify_error(&words), PERMANENT, "{driver}");
         }
     }
 

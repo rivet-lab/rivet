@@ -1582,7 +1582,11 @@ mod tests {
             e.downcast_ref::<crate::error::CodedError>()
                 .map(|c| c.code())
         };
-        let conversion = || test_anyhow!("ORA-01722: invalid number");
+        let conversion = || {
+            let code = crate::error::codes::SOURCE_QUERY_FAILED;
+            let said = crate::error::CodedError::new(code, "ORA-01722: invalid number");
+            anyhow::Error::new(said.refusing_value(true))
+        };
         let refused = refuse_an_incomparable_cursor(conversion(), Some(&cursor), &plan);
         assert_eq!(code(&refused), Some("RIVET_STATE_CURSOR_INCOMPARABLE"));
         assert!(
@@ -1597,6 +1601,6 @@ mod tests {
         assert_eq!(code(&other), None);
         assert_eq!(other.to_string(), "ORA-00942: table or view does not exist");
         let first_run = refuse_an_incomparable_cursor(conversion(), None, &plan);
-        assert_eq!(code(&first_run), None);
+        assert_eq!(code(&first_run), Some("RIVET_SOURCE_QUERY_FAILED"));
     }
 }

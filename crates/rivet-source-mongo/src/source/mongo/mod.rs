@@ -108,7 +108,7 @@ impl MongoSession {
                     .ok()
                     .and_then(|mut kept| kept.take());
                 let met = match seen {
-                    Some(cause) => met_by_heartbeat(url, is_tls_on(tls), cause),
+                    Some(cause) => met_by_heartbeat(url, is_tls_on(tls), &cause),
                     None => crate::unreachable::met_at_dial(url, &e),
                 };
                 crate::source::describe_connect_met(url, e, met)
@@ -153,7 +153,7 @@ fn is_tls_on(tls: Option<&TlsConfig>) -> bool {
 fn met_by_heartbeat(
     url: &str,
     tls: bool,
-    cause: mongodb::error::Error,
+    cause: &mongodb::error::Error,
 ) -> Option<crate::unreachable::DialFailure> {
     use std::io::ErrorKind::{InvalidData, UnexpectedEof};
     if tls
@@ -162,8 +162,7 @@ fn met_by_heartbeat(
     {
         return Some(crate::unreachable::DialFailure::Tls);
     }
-    let cause = anyhow::Error::surfaced(&codes::SOURCE_CONNECT_FAILED, cause);
-    crate::unreachable::met_at_dial(url, &cause)
+    crate::unreachable::met_by_driver(url, cause)
 }
 
 /// Cap server selection at 10 s unless the URL sets `serverSelectionTimeoutMS` (the driver's 30 s default made an unreachable or TLS-refusing server take ~90 s to fail).
