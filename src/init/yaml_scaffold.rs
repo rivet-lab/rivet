@@ -1304,7 +1304,7 @@ omitting differ per engine — see cdc.md)",
             ),
         }),
         CdcStream::LogMiner => lines.push(format!(
-            "      # LogMiner (preview): the table needs ALTER TABLE {qualified_table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS; the user is a common C## user"
+            "      # LogMiner: the table needs ALTER TABLE {qualified_table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS; the user is a common C## user"
         )),
         CdcStream::ChangeStream => {}
     }

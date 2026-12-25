@@ -237,9 +237,9 @@ A qualified key naming a table the export does not capture is a **config
 error** (a typo must fail at load, never silently miss its target).
 
 **Whole-database CDC across engines — and why the config shape differs.**
-`tables:` multiplexing is **PostgreSQL/MySQL only**, and that is a property of the
-*engine*, not a rivet or driver limit. MySQL exposes one server-wide binlog and
-PostgreSQL one logical slot — a single stream carrying every table's changes, so
+`tables:` multiplexing is for **PostgreSQL, MySQL and Oracle**, and that is a property of the
+*engine*, not a rivet or driver limit. MySQL exposes one server-wide binlog,
+PostgreSQL one logical slot and Oracle one redo log per database — a single stream carrying every table's changes, so
 rivet reads it once and routes by table (and two exports sharing the
 slot/`server_id` would collide — exactly the scarce resource the one-stream form
 conserves). SQL Server has no such stream: CDC is enabled **per table**

@@ -120,7 +120,7 @@ Running the test suites: [CONTRIBUTING.md § Running tests](CONTRIBUTING.md#runn
 | Start here | [getting started](docs/getting-started.md) · [concepts](docs/concepts.md) · [who is this for](docs/who-is-this-for.md) · [all docs](docs/README.md) |
 | Run it in production | [pilot guide](docs/pilot/README.md) · [production checklist](docs/pilot/production-checklist.md) · [best practices](docs/best-practices/) · [recipes](docs/recipes/) |
 | CDC and the warehouse | [CDC reference](docs/reference/cdc.md) · [full cycle](docs/cdc-full-cycle.md) · [BigQuery load](docs/cdc-bigquery-load.md) · [ClickHouse load](docs/recipes/clickhouse-load.md) (preview) |
-| Reference | [config](docs/reference/config.md) · [CLI](docs/reference/cli.md) · [tuning](docs/reference/tuning.md) · [init](docs/reference/init.md) · [destinations](docs/destinations/) · [Oracle source](docs/reference/oracle.md) (preview) |
+| Reference | [config](docs/reference/config.md) · [CLI](docs/reference/cli.md) · [tuning](docs/reference/tuning.md) · [init](docs/reference/init.md) · [destinations](docs/destinations/) · [Oracle source](docs/reference/oracle.md) |
 | Trust | [semantics](docs/semantics.md) · [reliability matrix](docs/reliability-matrix.md) · [security](SECURITY.md) · [cloud permissions](docs/cloud-permissions.md) · [benchmarks](docs/bench/) |
 | Internals | [architecture](docs/architecture.md) · [ADRs](docs/adr/) · [contributing](CONTRIBUTING.md) |
 
