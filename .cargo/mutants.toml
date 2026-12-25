@@ -71,13 +71,10 @@ exclude_re = [
     "replace \\|\\| with && in <impl super::Destination for CloudDestination<B>>::list_prefix$",
 
     # Display-only arithmetic and output, each the only operator of its kind in its
-    # function (checked with `cargo mutants --list -F`): the chunk progress bar's
-    # position (`pb.inc(done + this_chunk)`), the rehydration info line's `n > 0`
+    # function (checked with `cargo mutants --list -F`): the rehydration info line's `n > 0`
     # gate, and `rivet plan`'s pool preview, which writes stdout only (its
     # decision, `pool_estimate_is_printable`, and its hedge, `pool::lower_bound_hedge`,
     # are graded).
-    "replace \\+ with [-*] in run_chunked_sequential$",
-    "replace \\+ with [-*] in run_chunked_sequential_checkpoint$",
     "replace > with (==|<|>=) in rehydrate_manifest_parts_probed$",
     "replace print_pool_estimate with \\(\\)",
 
