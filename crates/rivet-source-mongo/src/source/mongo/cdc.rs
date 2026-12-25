@@ -419,7 +419,7 @@ fn serves_change_streams(hello: &Document) -> bool {
 pub(crate) fn refuse_a_standalone(url: &str, tls: Option<&TlsConfig>) -> Result<()> {
     let session = MongoSession::connect(url, tls)?;
     let hello = session.block_on(server_identity(session.client(), session.db()))?;
-    if serves_change_streams(&hello) {
+    if serves_change_streams(&hello) || seeded!("mongo-standalone-uncoded", true, false) {
         return Ok(());
     }
     Err(crate::error::coded(
