@@ -57,6 +57,7 @@ enum CloudDest {
     Azure {
         container: String,
         prefix: String,
+        endpoint: String,
     },
     GcsLive {
         bucket: String,
@@ -526,10 +527,16 @@ impl Rig {
 
     /// The azurite sibling: the well-known dev account via
     /// `RIVET_TEST_AZURITE_KEY` (pass it in the run env), same layout.
-    pub fn dest_azure(mut self, container: &str, prefix: &str) -> Self {
+    pub fn dest_azure(self, container: &str, prefix: &str) -> Self {
+        self.dest_azure_at(container, prefix, crate::common::env::AZURITE_ENDPOINT)
+    }
+
+    /// The [`Rig::dest_azure`] destination reached at `endpoint`.
+    pub fn dest_azure_at(mut self, container: &str, prefix: &str, endpoint: &str) -> Self {
         self.cloud_dest = Some(CloudDest::Azure {
             container: container.to_string(),
             prefix: prefix.to_string(),
+            endpoint: endpoint.to_string(),
         });
         self
     }

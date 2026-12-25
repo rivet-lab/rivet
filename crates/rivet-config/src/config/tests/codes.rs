@@ -334,7 +334,7 @@ fn a_qualified_override_naming_an_uncaptured_table_is_coded_column_override_tabl
     );
 }
 
-/// A setting whose bytes, milliseconds or workers overflow is refused one past its largest value, at the source and at the export, on every engine.
+/// A setting whose bytes or milliseconds overflow, or a `parallel` past 512 workers, is refused one past its largest value, at the source and at the export, on every engine.
 #[test]
 fn a_setting_past_what_rivet_can_compute_with_is_refused_at_load() {
     let mb = u64::try_from(i64::MAX).unwrap() / (1024 * 1024);
@@ -361,7 +361,7 @@ fn a_setting_past_what_rivet_can_compute_with_is_refused_at_load() {
         (&tuning, "statement_timeout_s", seconds),
         (&shared, "statement_timeout_s", seconds),
         (&export, "chunk_size_memory_mb", mb),
-        (&fanned, "parallel", u64::from(u32::MAX)),
+        (&fanned, "parallel", 512),
     ];
     let engines = [
         ("postgres", "postgresql"),
