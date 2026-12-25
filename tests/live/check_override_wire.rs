@@ -584,6 +584,32 @@ fn a_null_literal_column_is_refused_by_check_like_the_run_mysql() {
     unmapped_column_is_refused_like_the_run(rig, &name, "g");
 }
 
+/// A chunked run reads its query as a derived table, where a NULL literal has a type: `check` admits it and the run delivers it.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_null_literal_read_in_chunks_is_admitted_by_check_and_delivered_mysql() {
+    let _mysql = needs::<Mysql>();
+    let table = MysqlTable::adopt(unique_name("null_chunk"));
+    let t = table.name();
+    let mut conn = mysql_connect();
+    conn.query_drop(format!("CREATE TABLE {t} (id BIGINT PRIMARY KEY)"))
+        .unwrap();
+    conn.query_drop(format!("INSERT INTO {t} VALUES (1), (2), (3)"))
+        .unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let rig = Rig::mysql_batch(t)
+        .query(&format!("SELECT DISTINCT id, 1 AS one, NULL AS g FROM {t}"))
+        .mode("chunked")
+        .export_line("chunk_column: id")
+        .export_line("chunk_size: 2")
+        .dest_path(out.path().to_path_buf());
+    for args in [&["check", "--export", t][..], &["run", "--export", t][..]] {
+        let o = rig.cli(args);
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {said}");
+    }
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn check_still_accepts_a_csv_decimal128_export_and_a_declared_cidr_postgres() {

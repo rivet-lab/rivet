@@ -40,6 +40,8 @@ macro_rules! source_methods {
             Catalog {
                 TypeMappings: "the catalog's type_mappings lists every column of the query in order with a native type and an Arrow type"
                     => fn type_mappings(&mut self, query: &str, column_overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>>;
+                StatementMappings: "the catalog's statement_mappings lists every column of the query in order, typed as a run that sends the query itself reads it (MySQL: a literal is BIGINT there and INT in a derived table)"
+                    => fn statement_mappings(&mut self, query: &str, column_overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>>;
                 PrimaryKey: "the catalog's primary_key answers the key columns in KEY order (a two-column key declared `(b, a)`), and unknown for a table without a key (MongoDB: always `_id`)"
                     => fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>>;
                 ReadableColumns: "the catalog's readable_columns answers every column of a table for an account with no column grants and the SELECT naming them (MongoDB: refused with RIVET_SOURCE_COLUMNS_UNREADABLE for a collection with no column-grant view)"

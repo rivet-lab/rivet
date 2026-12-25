@@ -376,17 +376,15 @@ pub fn capture_load_units(
         OnUnresolvedCapture::Fail,
     )?;
     let mut src = connect_source(reach, config)?;
-    let stream = is_stream(export);
     units
         .into_iter()
-        .map(|unit| captured_unit(src.as_mut(), stream, export, column_overrides, unit))
+        .map(|unit| captured_unit(src.as_mut(), export, column_overrides, unit))
         .collect()
 }
 
 /// One unit as the load later plans from it: its mappings, key and sub-microsecond columns, each read once.
 fn captured_unit(
     src: &mut dyn source::Source,
-    stream: bool,
     export: &ExportConfig,
     column_overrides: &ColumnOverrides,
     unit: ReportUnit,
