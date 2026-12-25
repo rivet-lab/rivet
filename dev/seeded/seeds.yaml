@@ -340,6 +340,23 @@ seeds:
           - "lib:a_coded_refusal_in_one_worker_decides_the_runs_exit_and_code"
           - "lib:the_most_stop_worthy_coded_unit_failure_decides"
 
+  - name: keyset-connection-per-range
+    class: "a parallel `chunk_by_key` run opens a new source connection for every key range (16 ranges per worker) instead of one per worker, so `parallel: 4` costs the server 66 connections"
+    history: "2026-12-25 #1531: 66 connections at `parallel: 4` on PostgreSQL, MySQL, SQL Server and Oracle, on 0.34.0 and on main; the chunked runner already kept its connections"
+    scope: source
+    switch: keyset-connection-per-range
+    engines:
+      postgres:
+        cells: [keyset_parallel_fanout_postgres]
+      mysql:
+        cells: [keyset_parallel_fanout_mysql]
+      mssql:
+        cells: [keyset_parallel_fanout_mssql]
+      oracle:
+        cells: [keyset_parallel_fanout_oracle]
+      mongo:
+        na: "no `chunk_by_key`: a parallel `mode: full` reads its `_id` ranges through its own runner, 6 connections at `parallel: 1` and at 4"
+
   - name: keyset-anchor-kept-without-a-part
     class: a keyset run that stops before its first part keeps its resume anchor, so the run of another mode the refusal names as the remedy is refused as continuing an interrupted run
     history: "Sweep 14, 2026-10-12: a resumed MongoDB keyset run refused for a mixed-type `_id` left its claim on the cursor row; removing `page_size` (the remedy it names) was refused RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH, exit 5 (v0.31.0)"
