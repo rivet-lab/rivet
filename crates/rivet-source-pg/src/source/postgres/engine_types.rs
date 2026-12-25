@@ -1,14 +1,19 @@
 //! What PostgreSQL knows about its own column types, as the override table asks it.
 
 use crate::config::SourceType;
-use crate::types::override_table::{Kind, TEXTS, declares_text, is_xml_native, kind_of};
-use crate::types::{CdcText, ColumnOverrides, EngineTypes, RivetType};
+use crate::types::kind::CommonKind;
+use crate::types::override_table::{Kind, TEXTS, is_xml_native, kind_of};
+use crate::types::{EngineTypes, RivetType};
 
 use super::PostgresEngine;
 
 impl EngineTypes for PostgresEngine {
     fn engine_name(&self) -> &dyn std::fmt::Debug {
         &SourceType::Postgres
+    }
+
+    fn common_kinds(&self) -> Vec<CommonKind> {
+        super::arrow_convert::common_kinds()
     }
 
     fn reads(&self, _native: &str, src: Kind, tgt: Kind) -> bool {
@@ -55,20 +60,8 @@ impl EngineTypes for PostgresEngine {
         native
     }
 
-    fn cdc_text(&self, _native: &str, src: &RivetType) -> CdcText {
-        if is_server_text(src) {
-            CdcText::Refused
-        } else {
-            CdcText::Alike
-        }
-    }
-
-    fn guards_cdc_baseline_text(&self, overrides: &ColumnOverrides) -> bool {
-        declares_text(overrides) && seeded!("cdc-leg-text-declaration", false, true)
-    }
-
-    fn full_range_declaration(&self, _native: &str) -> Option<&'static str> {
-        None
+    fn stream_refuses_unread_text(&self, _src: &RivetType) -> bool {
+        false
     }
 
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
@@ -273,9 +266,9 @@ mod tests {
         }
     }
 
-    /// A date, time, timestamp or non-numeric array declared text is refused on the CDC legs and unordered as a cursor, and nothing else is.
+    /// A date, time, timestamp or non-numeric array declared text is unordered as a cursor, nothing else is, and the stream refuses none of them itself.
     #[test]
-    fn a_server_rendered_column_is_refused_on_the_cdc_legs_and_as_a_text_cursor() {
+    fn a_server_rendered_column_is_refused_as_a_text_cursor_and_not_by_the_stream() {
         use crate::types::TimeUnit;
         let unordered = PostgresEngine.unordered_text_cursor().unwrap();
         let time = RivetType::Time {
@@ -287,11 +280,7 @@ mod tests {
             stamp(TimeUnit::Microsecond),
             list_of(RivetType::Int32),
         ] {
-            assert_eq!(
-                PostgresEngine.cdc_text("x", &src),
-                CdcText::Refused,
-                "{src:?}"
-            );
+            assert!(!PostgresEngine.stream_refuses_unread_text(&src), "{src:?}");
             assert!(unordered(&src), "{src:?}");
         }
         let numeric = RivetType::Decimal {
@@ -310,17 +299,8 @@ mod tests {
             list_of(numeric),
             list_of(unmapped_numeric),
         ] {
-            assert_eq!(
-                PostgresEngine.cdc_text("x", &src),
-                CdcText::Alike,
-                "{src:?}"
-            );
+            assert!(!PostgresEngine.stream_refuses_unread_text(&src), "{src:?}");
             assert!(!unordered(&src), "{src:?}");
         }
-        let declared = |t| ColumnOverrides::from([("c".to_string(), t)]);
-        assert!(PostgresEngine.guards_cdc_baseline_text(&declared(RivetType::Text)));
-        assert!(!PostgresEngine.guards_cdc_baseline_text(&declared(RivetType::Int64)));
-        assert!(!PostgresEngine.guards_cdc_baseline_text(&ColumnOverrides::new()));
-        assert_eq!(PostgresEngine.full_range_declaration("timestamp"), None);
     }
 }

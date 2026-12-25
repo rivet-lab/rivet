@@ -40,13 +40,21 @@ impl From<rivet_core::facade::types::target::ExportTarget> for WarehouseKind {
     }
 }
 
-/// Drops the ClickHouse database a cell created.
-struct ChDatabase(String);
+/// Drops the ClickHouse database a cell created, on the server it created it on.
+struct ChDatabase(String, String);
+
+impl ChDatabase {
+    /// A new database `name` of the server at `url`, with the `ENGINE` clause `engine`.
+    fn created(url: &str, name: &str, engine: &str) -> Self {
+        clickhouse_run_sql_json_at(url, &format!("CREATE DATABASE {name} {engine}"));
+        ChDatabase(name.to_string(), url.to_string())
+    }
+}
 
 impl Drop for ChDatabase {
     fn drop(&mut self) {
         let sql = format!("DROP DATABASE IF EXISTS {}", self.0);
-        let _ = std::panic::catch_unwind(|| clickhouse_run_sql_json(&sql));
+        let _ = std::panic::catch_unwind(|| clickhouse_run_sql_json_at(&self.1, &sql));
     }
 }
 
@@ -112,13 +120,30 @@ impl Warehouse {
             WarehouseKind::ClickHouse => {
                 ensure_gcs_bucket(CH_BUCKET);
                 let db = unique_name(label);
-                clickhouse_run_sql_json(&format!("CREATE DATABASE {db}"));
-                w.ch = Some(ChDatabase(db));
+                w.ch = Some(ChDatabase::created(CLICKHOUSE_HTTP_URL.get(), &db, ""));
             }
             WarehouseKind::BigQuery => w.bq = Some(BqLive::from_env(label)?),
             WarehouseKind::Snowflake => w.sf = Some(SfLive::from_env(label)?),
         }
         Some(w)
+    }
+
+    /// A ClickHouse database that the stand's server and the one at `replica_url` hold as two replicas of one `Replicated` database.
+    pub fn on_two_replicas(label: &str, replica_url: &str) -> Self {
+        ensure_gcs_bucket(CH_BUCKET);
+        let db = unique_name(label);
+        let engine = format!(
+            "ENGINE = Replicated('/clickhouse/databases/{db}', '{{shard}}', '{{replica}}')"
+        );
+        let here = ChDatabase::created(CLICKHOUSE_HTTP_URL.get(), &db, &engine);
+        let there = ChDatabase::created(replica_url, &db, &engine);
+        Warehouse {
+            kind: WarehouseKind::ClickHouse,
+            bq: None,
+            sf: None,
+            ch: Some(here),
+            guards: vec![Box::new(there)],
+        }
     }
 
     /// `(key, value)` integer pairs over the parts the Success manifests under `dir` declare, read by the rig oracle's DuckDB: every run's, or the newest run's alone (`latest`).
@@ -175,8 +200,54 @@ impl Warehouse {
         }
     }
 
+    /// `rig` staging under a prefix it has not used yet, the rest of its config as it was.
+    pub fn restage(&self, rig: &mut Rig) {
+        let (bucket, prefix) = match self.kind {
+            WarehouseKind::DuckDb => panic!("the local destination has no load"),
+            WarehouseKind::ClickHouse => {
+                return rig
+                    .rebuilt(|r| r.dest_gcs(CH_BUCKET, &unique_name("cyc"), FAKE_GCS_ENDPOINT));
+            }
+            WarehouseKind::BigQuery => {
+                let bq = self.bq.as_ref().expect("BigQuery");
+                (
+                    bq.bucket.clone(),
+                    format!("{}/{}", bq.prefix, unique_name("again")),
+                )
+            }
+            WarehouseKind::Snowflake => {
+                let sf = self.sf.as_ref().expect("Snowflake");
+                (
+                    sf.bucket.clone(),
+                    format!("{}/{}", sf.prefix, unique_name("again")),
+                )
+            }
+        };
+        rig.rebuilt(|r| r.dest_gcs_live(&bucket, &prefix));
+    }
+
+    /// TRUNCATE the change log of `table`, through the second client.
+    pub fn empty_log(&self, table: &str) {
+        let changes = format!("{table}__changes");
+        match self.kind {
+            WarehouseKind::DuckDb => panic!("the local destination has no change log"),
+            WarehouseKind::ClickHouse => {
+                clickhouse_run_sql_json(&format!("TRUNCATE TABLE {}.{changes}", self.database()));
+            }
+            WarehouseKind::BigQuery => {
+                let bq = self.bq.as_ref().expect("BigQuery");
+                let (project, dataset) = (&bq.project, &bq.dataset);
+                bq.exec(&format!("TRUNCATE TABLE `{project}.{dataset}.{changes}`"));
+            }
+            WarehouseKind::Snowflake => {
+                let sf = self.sf.as_ref().expect("Snowflake");
+                sf.exec(&format!("TRUNCATE TABLE {}", sf.fq(&changes)));
+            }
+        }
+    }
+
     /// The ClickHouse `load:` line over `url`, keyed on `pk`.
-    fn clickhouse_load_line(&self, url: &str, pk: &str) -> String {
+    pub fn clickhouse_load_line(&self, url: &str, pk: &str) -> String {
         format!(
             "load: {{ target: clickhouse, url: \"{url}\", database: {}, \
              user: {CLICKHOUSE_USER}, password_env: {CH_PASSWORD_ENV}, pk: [{pk}] }}",
@@ -207,6 +278,11 @@ impl Warehouse {
     pub fn repoint_clickhouse_url(&self, rig: &mut Rig, pk: &str, url: &str) {
         assert_eq!(self.kind, WarehouseKind::ClickHouse);
         rig.replace_top_line("load:", &self.clickhouse_load_line(url, pk));
+    }
+
+    /// The database a cell's ClickHouse tables land in.
+    pub fn database(&self) -> &str {
+        &self.ch.as_ref().expect("a ClickHouse database").0
     }
 
     /// Drop `table` and its change log when the cell ends, however it ends.
@@ -256,6 +332,12 @@ impl Warehouse {
             self.kind
         );
         said
+    }
+
+    /// Have ClickHouse merge the parts of the change log of `table`, which it otherwise does at a time of its own.
+    pub fn merge_change_log(&self, table: &str) {
+        let db = &self.ch.as_ref().expect("ClickHouse").0;
+        clickhouse_run_sql_json(&format!("OPTIMIZE TABLE {db}.{table}__changes FINAL"));
     }
 
     /// What the warehouse holds under `table` and its change log, by metadata alone (kinds, row counts, modification stamps; the local parts by name and size): equal before and after a cycle means the cycle wrote nothing there.

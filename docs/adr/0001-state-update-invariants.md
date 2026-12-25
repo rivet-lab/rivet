@@ -152,8 +152,8 @@ labels it accordingly.  A failure at step 2 leaves
 | Failure point | Cursor | Manifest | Metric | Recovery |
 |---|---|---|---|---|
 | Kill during extraction | not advanced | no entry | no entry | re-extract from last cursor |
-| Kill after write, before manifest | not advanced | no entry | no entry | re-extract; duplicate file at destination |
-| Kill after manifest, before cursor | not advanced | entry exists | no entry | re-extract; duplicate file + manifest entry |
+| Kill after write, before manifest | not advanced | no entry | no entry | the dead run's file is removed, then re-extract (`time_window`: the file stays, a duplicate) |
+| Kill after manifest, before cursor | not advanced | entry exists | no entry | the same; a second manifest entry |
 | Kill after cursor update | advanced | entry exists | no entry | metric missing; next run starts from new cursor |
 | Clean failure (Err return) | not advanced | no entry | `failed` status | normal retry |
 | Clean success | advanced | entry exists | `success` status | — |

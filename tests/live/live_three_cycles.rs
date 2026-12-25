@@ -171,6 +171,81 @@ fn three_batch_cycles(e: SqlEngine, batch: Batch, kind: WarehouseKind) {
         "no row travels twice: {} rows would be a re-read of the first cycle",
         2 * FIRST + 5
     );
+    match batch {
+        Batch::Full | Batch::TimeWindow => {}
+        Batch::Incremental => three_base_cycles(e, batch, kind, None),
+        Batch::KeysetIncremental => {
+            for parallel in ["parallel: 1", "parallel: 3"] {
+                three_base_cycles(e, batch, kind, Some(parallel));
+            }
+        }
+    }
+}
+
+/// `batch` of `e` under `layout: base_buffer`, for a warehouse that compacts.
+fn three_base_cycles(e: SqlEngine, batch: Batch, kind: WarehouseKind, parallel: Option<&str>) {
+    if !compacts(kind) {
+        return;
+    }
+    let Some(mut w) = Warehouse::of(kind, "cyc_base") else {
+        return;
+    };
+    let (table, _guard) = e.table("cyc_base");
+    w.adopt(&table);
+    let (key, value) = match e.folds_upper() {
+        true => ("ID", "EXT_ID"),
+        false => ("id", "ext_id"),
+    };
+    let staged = batch.stage(e, e.rig(&table));
+    let staged = match parallel {
+        Some(line) => staged.export_line(line),
+        None => staged,
+    };
+    let rig = w.shape_base_buffer(staged, key);
+    base_takes_every_delta(&w, &rig, &table, (key, value), |ids| {
+        e.insert(&table, ids, 10, Some(1));
+    });
+}
+
+/// Whether `rivet compact` runs on `kind`.
+fn compacts(kind: WarehouseKind) -> bool {
+    match kind {
+        WarehouseKind::BigQuery | WarehouseKind::Snowflake => true,
+        WarehouseKind::DuckDb | WarehouseKind::ClickHouse => false,
+    }
+}
+
+/// The first load builds `table` as the base, and each later delta reaches it through `rivet compact`.
+fn base_takes_every_delta(
+    w: &Warehouse,
+    rig: &Rig,
+    table: &str,
+    (key, value): (&str, &str),
+    mut add: impl FnMut(std::ops::RangeInclusive<i64>),
+) {
+    let served = || -> Vec<i64> {
+        let rows = w.loaded_pairs(table, key, value, false);
+        rows.iter().map(|(k, _)| *k).collect()
+    };
+    for (from, to) in [(1, FIRST), (FIRST + 1, FIRST + 5), (FIRST + 6, FIRST + 10)] {
+        add(from..=to);
+        rig.run_ok();
+        let said = w.load(rig);
+        assert!(said.contains("LOAD OK"), "rows {from}..={to}:\n{said}");
+        if from > 1 {
+            let out = rig.cli(&["compact"]);
+            assert!(
+                out.status.success(),
+                "rivet compact: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        assert_eq!(
+            served(),
+            (1..=to).collect::<Vec<_>>(),
+            "the base must hold the source"
+        );
+    }
 }
 
 /// The body of a batch row of docs/cycle-matrix.yaml: `mode` into `target` on `kind`, three cycles.
@@ -211,10 +286,7 @@ fn three_mongo_full_cycles(kind: WarehouseKind) {
 
     for (cycle, rows) in [(1, FIRST), (2, FIRST), (3, FIRST + 5)] {
         if cycle == 3 {
-            let docs = DELTA
-                .map(|i| mongodb::bson::doc! { "_id": i, "v": format!("row{i}") })
-                .collect();
-            m.insert_many(&coll, docs);
+            add_documents(&m, &coll, DELTA, |i| i.into());
         }
         rig.run_ok();
         let said = w.load(&rig);
@@ -233,6 +305,43 @@ fn three_mongo_full_cycles(kind: WarehouseKind) {
         keys(1..=FIRST + 5),
         "full into {kind:?}: the warehouse must hold every document once"
     );
+    if compacts(kind) {
+        three_mongo_resume_base_cycles(kind);
+    }
+}
+
+/// Insert one document per id of `ids`, its `_id` spelled by `key`.
+fn add_documents(
+    m: &MongoTest,
+    coll: &str,
+    ids: std::ops::RangeInclusive<i64>,
+    key: fn(i64) -> mongodb::bson::Bson,
+) {
+    let docs = ids
+        .map(|i| mongodb::bson::doc! { "_id": key(i), "v": format!("row{i}") })
+        .collect();
+    m.insert_many(coll, docs);
+}
+
+/// A MongoDB `resume: true` export under `layout: base_buffer`, its `_id` a string, which a warehouse can order.
+fn three_mongo_resume_base_cycles(kind: WarehouseKind) {
+    let Some(mut w) = Warehouse::of(kind, "cyc_resume") else {
+        return;
+    };
+    let (db, coll) = (unique_name("cyc"), unique_name("cyc"));
+    let url = mongo_url(SourceType::Mongo, &db);
+    let source = MongoCollection {
+        db: MongoTest::connect_url(&url, &db),
+        name: coll.clone(),
+    };
+    w.adopt(&coll);
+    let rig = Rig::mongo_batch(&coll)
+        .source_url(&url)
+        .mongo("page_size: 7, resume: true");
+    let rig = w.shape_base_buffer(rig, "_id");
+    base_takes_every_delta(&w, &rig, &coll, ("_id", "_id"), |ids| {
+        add_documents(&source.db, &coll, ids, |i| format!("{i:04}").into());
+    });
 }
 
 /// The body of a CDC row of docs/cycle-matrix.yaml: a stream of `kind` into `target`, three cycles.
@@ -240,6 +349,43 @@ fn cdc_cycles(target: ExportTarget, kind: SourceType) {
     let warehouse = WarehouseKind::from(target);
     warehouse.needs_stream::<()>(kind);
     three_cdc_cycles(kind, warehouse);
+    if warehouse == WarehouseKind::BigQuery {
+        changes_wait_for_a_baseline(kind, warehouse);
+    }
+}
+
+/// A `base_buffer` stream with no baseline is refused with nothing written, and loads once it is given one; Snowflake refuses such a config when it is read.
+fn changes_wait_for_a_baseline(kind: SourceType, warehouse: WarehouseKind) {
+    let Some(mut w) = Warehouse::of(warehouse, "cyc_nosnap") else {
+        return;
+    };
+    let shape = |rig: Rig, pk: &str| w.shape_base_buffer(rig, pk);
+    let mut scn = CdcScenario::seeded(kind, "cyc_nosnap", FIRST, &shape);
+    let (table, key) = (scn.table.clone(), scn.pk());
+    w.adopt(&table);
+    scn.settle();
+    scn.rig.run_ok();
+    scn.insert(FIRST + 1);
+    scn.settle();
+    scn.rig.run_ok();
+    let before = w.fingerprint(&scn.rig, &table);
+    let refused = Refused::by_code("RIVET_LOAD_TARGET_MISSING", 5);
+    for _ in 0..2 {
+        assert_refused(&scn.rig.load_args_env(&[], &w.load_envs()), refused);
+        assert_eq!(w.fingerprint(&scn.rig, &table), before, "it wrote");
+    }
+
+    scn.rig.amend_cdc_line("initial: snapshot");
+    w.restage(&mut scn.rig);
+    scn.rig.run_ok();
+    w.load(&scn.rig);
+    let served = w.loaded_pairs(&table, key, key, true);
+    let source = scn.id_v_pairs();
+    assert_eq!(
+        served.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+        source.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+        "the base must hold the source after the printed remedy"
+    );
 }
 
 /// A CDC stream of `kind`, three cycles into `warehouse`.
@@ -341,6 +487,47 @@ fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
         Vec::<String>::new(),
         "cycle 3 takes no baseline again over the emptied staging"
     );
+    if warehouse == WarehouseKind::ClickHouse {
+        crate::live_load_missing_part::a_stream_that_lost_a_part_waits_for_a_fresh_snapshot(
+            &w, &mut scn,
+        );
+    } else if w.loads() {
+        a_second_baseline_waits_for_a_truncate(&w, &mut scn);
+    }
+}
+
+/// A row the source deleted between two baselines, with only the first in the log: the second is refused twice with nothing written, then served after a TRUNCATE.
+fn a_second_baseline_waits_for_a_truncate(w: &Warehouse, scn: &mut CdcScenario) {
+    let (table, key) = (scn.table.clone(), scn.pk());
+    let serves_the_source = |scn: &mut CdcScenario, when: &str| {
+        let live = w.pairs(&scn.rig, &table, key, key, true, false);
+        let source = scn.id_v_pairs();
+        assert_eq!(
+            live.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            source.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            "{when}: the live keys must be the source's"
+        );
+    };
+    w.empty_log(&table);
+    w.restage(&mut scn.rig);
+    scn.rig.run_ok();
+    w.load(&scn.rig);
+    serves_the_source(scn, "a baseline into the emptied log");
+
+    scn.delete(1);
+    scn.settle();
+    scn.rig.run_ok();
+    w.restage(&mut scn.rig);
+    scn.rig.run_ok();
+    let before = w.fingerprint(&scn.rig, &table);
+    let refused = Refused::by_code("RIVET_LOAD_REBASELINE_OVER_CHANGES", 5);
+    for _ in 0..2 {
+        assert_refused(&scn.rig.load_args_env(&[], &w.load_envs()), refused);
+        assert_eq!(w.fingerprint(&scn.rig, &table), before, "it wrote");
+    }
+    w.empty_log(&table);
+    w.load(&scn.rig);
+    serves_the_source(scn, "the second baseline after a TRUNCATE");
 }
 
 /// Removes every object `rig` staged for `warehouse`, the baseline's `_SUCCESS` among them, where the stand owns the store; a live bucket is left as it is.

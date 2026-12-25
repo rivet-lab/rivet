@@ -6,6 +6,9 @@ use crate::load;
 #[cfg(test)]
 use crate::load::ledger::ledger_status;
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of};
+use crate::load::missing_tables::{
+    is_whole_pass, refuse_changes_without_a_base, refuse_missing_table,
+};
 use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partition_label};
 use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
 use crate::load::result::{TableDone, Work};
@@ -297,7 +300,19 @@ fn base_was_never_built(
     let target = loader.fqtn(&plan.table);
     Ok(state.loaded_baseline_legs(&target)? == (1, 0)
         && !state.has_merged_rows(&target)?
-        && loader.object_kind(&plan.table)? == load::ObjectKind::Absent)
+        && loader.object_kind(&plan.table)? == load::ObjectKind::Absent
+        && !buffered_rows_are_gone(plan, state, loader)?)
+}
+
+/// Whether a stream's earlier runs delivered rows into a buffer the warehouse no longer has.
+fn buffered_rows_are_gone(
+    plan: &load::plan::LoadPlan,
+    state: &StateStore,
+    loader: &dyn load::TargetLoader,
+) -> Result<bool> {
+    let delivered = state.delivered_runs(&plan.table, &plan.gcs_prefix)?;
+    Ok(delivered.iter().any(|r| r.carried_rows)
+        && loader.object_kind(&format!("{}__changes", plan.table))? == load::ObjectKind::Absent)
 }
 
 /// The columns of a base-and-buffer base: the plan's, and the delete flag when the base carries it.
@@ -374,6 +389,7 @@ fn append_of<'a>(
         expected_delta: Some(expected_delta),
         cleanup: cleanup.as_ref().map(|(s, c)| (*s, c)),
         ownership,
+        outranks_held: false,
     }
 }
 
@@ -678,12 +694,42 @@ pub fn no_success_note(
     (manifests_seen > 0 && success_runs == 0).then(|| {
         format!(
             "  load [{table}]: {manifests_seen} manifest(s) under {prefix} and NOT ONE is Success — \
-             every run there aborted or is still writing, so nothing has been loaded. \
+             every run there aborted, failed `--reconcile` or is still writing, so nothing has been loaded. \
              This is not 'up to date': re-run the export, then load. A crashed run's \
              parts are deliberately left unread; the retry returns them under a new \
              run id."
         )
     })
+}
+
+/// The part URIs of `runs`, re-read right before the write that loads them.
+fn uris_to_write(
+    store: &crate::destination::gcs::GcsStore,
+    plan: &load::plan::LoadPlan,
+    runs: &[(String, crate::manifest::RunManifest)],
+) -> Result<Vec<String>> {
+    let uris = load::reconcile::select_load_uris(store, &plan.gcs_prefix, runs, plan.mode);
+    load::before_write(uris)
+}
+
+/// The selected runs a newer whole-table run replaces: recorded as loaded, their files never read.
+fn superseded_runs(
+    plan: &load::plan::LoadPlan,
+    new: &[(String, crate::manifest::RunManifest)],
+) -> Result<Vec<String>> {
+    match plan.mode {
+        load::plan::LoadMode::Full => Ok(Vec::new()),
+        load::plan::LoadMode::Incremental => Ok(split_runs(new, plan.layout).superseded),
+        load::plan::LoadMode::Cdc if plan.layout.compacts() => {
+            let baseline = new
+                .iter()
+                .filter(|(_, m)| is_baseline_leg(m))
+                .cloned()
+                .collect();
+            load::reconcile::latest_baseline_generation(baseline).map(|(_, ids)| ids)
+        }
+        load::plan::LoadMode::Cdc => Ok(Vec::new()),
+    }
 }
 
 /// Reconcile the manifests under a load's prefix into its [`LoadInputs`], mode-aware and ledger-filtered.
@@ -799,7 +845,14 @@ pub fn prepare_load(
         eprintln!("{note}");
     }
     let integrity = load::reconcile::reconcile(&manifests, allow_source_drift)?;
-    let uris = load::reconcile::select_load_uris(store, &plan.gcs_prefix, &new)?;
+    let superseded = superseded_runs(plan, &new)?;
+    let uris = load::reconcile::select_load_uris_except(
+        store,
+        &plan.gcs_prefix,
+        &new,
+        plan.mode,
+        &superseded,
+    )?;
     let source_run_ids: Vec<String> = new.iter().map(|(_, m)| m.run_id.clone()).collect();
     if nothing_to_load(holds_whole_table_pass(plan, &new), uris.is_empty()) {
         eprintln!(
@@ -1047,7 +1100,15 @@ pub fn execute_load<R>(
         job.state,
         &target_fqtn,
         job.allow_source_drift,
-    );
+    )
+    .and_then(|inputs| {
+        let runs = inputs.as_ref().map_or(&[][..], |i| &i.runs);
+        let note = refuse_missing_table(job.plan, job.state, &**loader, runs)?;
+        if let Some(note) = note {
+            log::warn!(target: "rivet::load::missing_tables", "{note}");
+        }
+        Ok(inputs)
+    });
     let inputs = match seeded!(
         "load-refusal-not-journaled",
         prepared,
@@ -1188,19 +1249,11 @@ pub fn load_one_cdc_base(
             let stream_uris = if stream.is_empty() {
                 Vec::new()
             } else {
-                load::before_write(load::reconcile::select_load_uris(
-                    store,
-                    &plan.gcs_prefix,
-                    &stream,
-                ))?
+                uris_to_write(store, plan, &stream)?
             };
             let stream_uris = buffer_uris(stream_uris);
             if !rebaseline && let [_, ..] = baseline.as_slice() {
-                let uris = load::before_write(load::reconcile::select_load_uris(
-                    store,
-                    &plan.gcs_prefix,
-                    &baseline,
-                ))?;
+                let uris = uris_to_write(store, plan, &baseline)?;
                 let manifests: Vec<_> = baseline.iter().map(|(_, m)| m.clone()).collect();
                 let integrity =
                     load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
@@ -1245,6 +1298,9 @@ pub fn load_one_cdc_base(
                 baseline_leg = Some(r);
             }
             if let Some(uris) = stream_uris {
+                if baseline_leg.is_none() {
+                    refuse_changes_without_a_base(plan, loader)?;
+                }
                 let manifests: Vec<_> = stream.iter().map(|(_, m)| m.clone()).collect();
                 let integrity =
                     load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
@@ -1567,12 +1623,11 @@ pub fn snapshot_over_full_table_stop(
 fn rebaseline_refusal_text(quoted_changes: &str) -> String {
     format!(
         "refusing to append a RE-baseline: this load carries snapshot parquet, but \
-         {quoted_changes} already holds real change rows — a re-baseline row \
-         carries NULL `__pos` and LOSES the dedup to every prior change, so the \
-         current-state view would keep serving PRE-GAP values for exactly the rows \
-         this re-baseline fixed — and even an anchor-stamped baseline cannot \
-         express a PK DELETED during the gap (no row, no tombstone: its stale \
-         pre-gap rows would win). Nothing was consumed by this refusal. Recovery: \
+         {quoted_changes} already holds rows of earlier loads. A key the source \
+         DELETED since then has no row in the new baseline, so its old row would stay \
+         live in the current-state view; and a baseline row without `__pos` loses the \
+         dedup to every older change of its key, so the view would keep serving the \
+         older value. Nothing was consumed by this refusal. Recovery: \
          1) TRUNCATE TABLE {quoted_changes}; 2) re-run this same `rivet load` \
          — it will then append the baseline into the empty log and proceed \
          (cdc-failure-modes.md)."
@@ -1759,7 +1814,7 @@ impl IncrementalReport {
 }
 
 /// Whether an incremental run's manifest says it re-read the whole table.
-fn is_first_pass(m: &crate::manifest::RunManifest) -> bool {
+pub(crate) fn is_first_pass(m: &crate::manifest::RunManifest) -> bool {
     m.source
         .extraction
         .as_ref()
@@ -1786,6 +1841,75 @@ impl SplitRuns {
                 .sort_by(|a, b| a.1.started_at.cmp(&b.1.started_at));
         }
     }
+}
+
+/// Runs that land in the change log by one append: only the first of them may re-read rows an earlier run delivered.
+pub struct LogPass {
+    pub uris: Vec<String>,
+    pub rows: u64,
+    pub rereads: bool,
+}
+
+/// `deltas` (oldest first) cut into the appends that land them; a cut whose runs hold no part is left out.
+fn passes_over_the_log(
+    store: &crate::destination::gcs::GcsStore,
+    plan: &load::plan::LoadPlan,
+    deltas: &[(String, crate::manifest::RunManifest)],
+) -> Result<Vec<LogPass>> {
+    let mut passes = Vec::new();
+    for (runs, rereads) in runs_by_pass(deltas) {
+        let Some(uris) = buffer_uris(uris_to_write(store, plan, runs)?) else {
+            continue;
+        };
+        let rows = runs.iter().map(|(_, m)| u64::try_from(m.row_count));
+        passes.push(LogPass {
+            uris,
+            rows: rows.sum::<std::result::Result<u64, _>>()?,
+            rereads,
+        });
+    }
+    Ok(passes)
+}
+
+/// `deltas` cut before each run that does not say it continued an earlier one, each cut with whether it starts at such a run.
+pub fn runs_by_pass(
+    deltas: &[(String, crate::manifest::RunManifest)],
+) -> impl Iterator<Item = (&[(String, crate::manifest::RunManifest)], bool)> {
+    deltas
+        .chunk_by(|_, (_, next)| next.continues_an_earlier_run())
+        .map(|runs| {
+            let continues =
+                |(_, m): &(String, crate::manifest::RunManifest)| m.continues_an_earlier_run();
+            (runs, !runs.first().is_some_and(continues))
+        })
+}
+
+/// Land `passes` one after another by `land`, so each may outrank the rows of those before it; the staged parts are cleaned up with the last.
+pub fn append_passes<'a>(
+    whole: load::Append<'a>,
+    passes: &'a [LogPass],
+    land: impl Fn(load::Append<'a>) -> Result<load::CdcLoadReport>,
+) -> Result<load::CdcLoadReport> {
+    let mut landed: Option<load::CdcLoadReport> = None;
+    for (nth, pass) in passes.iter().enumerate() {
+        let is_last = nth + 1 == passes.len();
+        let before = landed.map_or(0, |r| r.rows_appended);
+        let mut report = land(load::Append {
+            uris: &pass.uris,
+            expected_delta: Some(pass.rows),
+            outranks_held: pass.rereads,
+            cleanup: whole.cleanup.filter(|_| is_last),
+            ownership: seeded!(
+                "later-pass-refuses-its-own-table",
+                whole.ownership,
+                ownership_after_leg(nth, whole.ownership)
+            ),
+            ..whole
+        })?;
+        report.rows_appended += before;
+        landed = Some(report);
+    }
+    landed.context("a load of no pass over the log")
 }
 
 /// Whether a whole-table run joins the change log rather than landing as `<table>`.
@@ -1834,10 +1958,22 @@ pub fn whole_table_run_note(kind: load::ObjectKind, fqtn: &str, run_id: &str) ->
     }
 }
 
-pub fn split_runs(runs: &[(String, crate::manifest::RunManifest)]) -> SplitRuns {
+/// Split `runs`; under base-and-buffer a keyset run from the first key is a whole-table run too, since only such a run can build the base.
+pub fn split_runs(
+    runs: &[(String, crate::manifest::RunManifest)],
+    layout: load::plan::CdcLayout,
+) -> SplitRuns {
+    let keyset_too = seeded!(
+        "keyset-pass-builds-no-base",
+        false,
+        layout.log_is_disposable()
+    );
     let first_pass = runs
         .iter()
-        .filter(|(_, m)| is_first_pass(m))
+        .filter(|(_, m)| match keyset_too {
+            true => is_whole_pass(m),
+            false => is_first_pass(m),
+        })
         .max_by(|a, b| a.1.started_at.cmp(&b.1.started_at))
         .cloned();
     let mut out = SplitRuns {
@@ -1969,7 +2105,7 @@ pub fn load_incremental_job(
         },
         |loader, store, inputs, legs| {
             let base_and_buffer = plan.layout.log_is_disposable();
-            let mut split = split_runs(&inputs.runs);
+            let mut split = split_runs(&inputs.runs, plan.layout);
             if let Some((_, first)) = split.first_pass.as_ref() {
                 let kind = load::before_write(loader.object_kind(&plan.table))?;
                 let changes =
@@ -1994,23 +2130,12 @@ pub fn load_incremental_job(
             let mut rows = 0u64;
             let mut report = None;
             let landed_table = split.first_pass.is_some();
-            let delta_uris = match split.has_deltas() {
-                true => buffer_uris(load::before_write(load::reconcile::select_load_uris(
-                    store,
-                    &plan.gcs_prefix,
-                    &split.deltas,
-                ))?),
-                false => None,
-            };
-            let has_deltas = delta_uris.is_some();
+            let passes = passes_over_the_log(store, plan, &split.deltas)?;
+            let has_deltas = !passes.is_empty();
             if let Some(first) = split.first_pass {
                 let mut landed_ids = split.superseded.clone();
                 landed_ids.push(first.1.run_id.clone());
-                let uris = load::before_write(load::reconcile::select_load_uris(
-                    store,
-                    &plan.gcs_prefix,
-                    std::slice::from_ref(&first),
-                ))?;
+                let uris = uris_to_write(store, plan, std::slice::from_ref(&first))?;
                 let integrity = load::before_write(load::reconcile::reconcile(
                     std::slice::from_ref(&first.1),
                     allow_source_drift,
@@ -2056,7 +2181,10 @@ pub fn load_incremental_job(
                 legs.landed(&landed_ids, r.rows_loaded);
                 report = Some(IncrementalReport::Table(r));
             }
-            if let Some(uris) = delta_uris {
+            if has_deltas {
+                if base_and_buffer && !landed_table {
+                    refuse_changes_without_a_base(plan, loader)?;
+                }
                 let manifests: Vec<_> = split.deltas.iter().map(|(_, m)| m.clone()).collect();
                 let integrity =
                     load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
@@ -2073,20 +2201,11 @@ pub fn load_incremental_job(
                     )
                     .as_ref(),
                 );
-                let append = append_of(
-                    loader,
-                    plan,
-                    &uris,
-                    pk,
-                    integrity.file_rows,
-                    &cleanup,
-                    ownership,
-                );
-                let r = if base_and_buffer {
-                    load::run_load_buffer(append, "incremental")?
-                } else {
-                    load::run_load_incremental(append, cursor, rebuild_changelog)?
-                };
+                let append = append_of(loader, plan, &[], pk, 0, &cleanup, ownership);
+                let r = append_passes(append, &passes, |pass| match base_and_buffer {
+                    true => load::run_load_buffer(pass, "incremental"),
+                    false => load::run_load_incremental(pass, cursor, rebuild_changelog),
+                })?;
                 eprintln!("{}", cdc_done_line(&integrity, &r));
                 rows += r.rows_appended;
                 report = Some(IncrementalReport::Changelog(r));

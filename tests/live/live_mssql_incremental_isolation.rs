@@ -137,12 +137,18 @@ fn mssql_incremental_on_a_locking_database_warns_with_the_fix() {
         0,
         "fixture: the shared rivet database must run locking READ COMMITTED"
     );
-    let (_rig, _guard, said) = run_across_a_mid_scan_commit("rivet");
+    let (rig, _guard, said) = run_across_a_mid_scan_commit("rivet");
     assert!(
         said.contains(
             "mssql: database 'rivet' has neither READ_COMMITTED_SNAPSHOT nor ALLOW_SNAPSHOT_ISOLATION on"
         ) && said.contains("`ALTER DATABASE [rivet] SET ALLOW_SNAPSHOT_ISOLATION ON`"),
         "{said}"
+    );
+    let idle = rig.run_ok_capture();
+    assert_eq!(
+        idle.matches("nor ALLOW_SNAPSHOT_ISOLATION on").count(),
+        1,
+        "a run that found nothing new warns once: {idle}"
     );
 }
 

@@ -169,6 +169,7 @@ stand_entries! {
     DuckDb => "duckdb",
     ClickHouse => "clickhouse",
     ClickHouseTz => "clickhouse-tz",
+    ClickHouseReplica => "clickhouse-replica",
     Mongo => "mongo",
     MongoRs => "mongo-rs",
     MongoAuth => "mongo-auth",

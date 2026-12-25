@@ -56,10 +56,8 @@ pub(crate) fn plan_batch_export(
     if flags.validate || flags.reconcile {
         refuse_unvalidatable_export(export)?;
     }
-    let mut probe = probe;
-    #[expect(clippy::as_conversions)]
     let plan = crate::plan::build::build_plan_on(
-        probe.as_deref_mut().map(|s| s as &mut dyn Source),
+        probe,
         engines.of,
         config,
         export,
@@ -70,9 +68,6 @@ pub(crate) fn plan_batch_export(
         params,
     )
     .map_err(missing_relation_of(export))?;
-    refuse_text_the_stream_renders_otherwise(engines, config, export, &plan, probe, |source| {
-        crate::plan::build::connect_source(engines.of, source)
-    })?;
     let diags = crate::plan::validate_plan(&plan);
     if let Some(err) = log_plan_diagnostics(&plan.export_name, &diags) {
         return Err(err);
@@ -88,78 +83,6 @@ pub(crate) fn refuse_unvalidatable_export(export: &ExportConfig) -> Result<()> {
         export.destination.destination_type,
         "run without `--validate` / `--reconcile`, or set `verify: size` on the export.",
     )
-}
-
-/// Refuses a CDC baseline leg that declares `text` over a column the server renders as text, which the change stream renders in its own form into the same `__changes` log; a source it cannot read leaves the guard with a warning and no refusal.
-fn refuse_text_the_stream_renders_otherwise(
-    engines: crate::source::engine_interface::Engines,
-    config: &Config,
-    export: &ExportConfig,
-    plan: &ResolvedRunPlan,
-    probe: Option<&mut dyn Source>,
-    connect: impl FnOnce(&crate::config::SourceConfig) -> Result<Box<dyn Source>>,
-) -> Result<()> {
-    use crate::types::override_table::{CdcLeg, refuse_cdc_text_declaration};
-    let Some(parent) = export.snapshot_parent.as_deref() else {
-        return Ok(());
-    };
-    let types = (engines.of)(config.source.source_type).types();
-    if !types.guards_cdc_baseline_text(&plan.column_overrides) {
-        return Ok(());
-    }
-    let Some(detected) =
-        catalog_for_text_check(parent, &config.source, &plan.base_query, probe, connect)
-    else {
-        return Ok(());
-    };
-    refuse_cdc_text_declaration(
-        types,
-        CdcLeg::Baseline(parent),
-        &detected,
-        &plan.column_overrides,
-    )
-}
-
-/// The catalog a baseline leg's text check reads, on the caller's probe or on a connection opened for it; a source it cannot connect to or describe draws the unchecked warning and no catalog.
-fn catalog_for_text_check(
-    parent: &str,
-    source: &crate::config::SourceConfig,
-    base_query: &str,
-    probe: Option<&mut dyn Source>,
-    connect: impl FnOnce(&crate::config::SourceConfig) -> Result<Box<dyn Source>>,
-) -> Option<Vec<crate::types::TypeMapping>> {
-    let mut own;
-    let src: &mut dyn Source = match probe {
-        Some(probe) => probe,
-        None => match connect(source) {
-            Ok(connected) => {
-                own = connected;
-                own.as_mut()
-            }
-            Err(e) => {
-                warn_text_declaration_unchecked(parent, "connect", &e);
-                return None;
-            }
-        },
-    };
-    match src
-        .catalog()
-        .type_mappings(base_query, &crate::types::ColumnOverrides::new())
-    {
-        Ok(detected) => Some(detected),
-        Err(e) => {
-            warn_text_declaration_unchecked(parent, "describe", &e);
-            None
-        }
-    }
-}
-
-/// The warning that the text-declaration check of a baseline leg did not run because the source could not be read.
-fn warn_text_declaration_unchecked(parent: &str, step: &str, cause: &anyhow::Error) {
-    log::warn!(
-        "export '{parent}': the check of its `columns:` text declarations against the source did not run, the {step} failed: {}; a date, time, timestamp or array column declared `text` there was not checked against the change stream's rendering",
-        crate::redact::redact_error(cause)
-    );
 }
 
 /// The refusals the source's own catalog decides before a write: an override the wire type cannot take, a missing relation, a strict or settle column.
@@ -204,7 +127,7 @@ pub(crate) fn admit_columns(
     if let Some(w) = unsettled_timestamp_cursor_warning(plan, Some(&mappings)) {
         log::warn!("{w}");
     }
-    plan_open_columns(plan, &mut Some(mappings), strict)
+    plan_open_columns(plan, &mut Some(mappings), strict, None)
 }
 
 /// The exports `config` runs for `export_name` with every `partition_by` expanded, as `run` selects them.
@@ -244,7 +167,10 @@ pub fn plan_and_admit(
         flags,
         params,
     )
-    .and_then(|p| refuse_stored_progress(state, &p.plan).map(|()| p))
+    .and_then(|p| {
+        let src = src.as_deref_mut().ok().map(|s| s as &mut dyn Source);
+        refuse_stored_progress(state, config, &p.plan, src).map(|()| p)
+    })
     .and_then(|p| refuse_recorded_unit(engines, state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
@@ -267,14 +193,33 @@ pub fn plan_and_admit(
 }
 
 /// The refusal `run` meets claiming the progress stored for `plan`'s export, read from the state beside the config and written nowhere.
-fn refuse_stored_progress(state: Option<&StateStore>, plan: &ResolvedRunPlan) -> Result<()> {
-    let Some(state) = state else {
-        return Ok(());
-    };
+fn refuse_stored_progress(
+    state: Option<&StateStore>,
+    config: &Config,
+    plan: &ResolvedRunPlan,
+    src: Option<&mut dyn Source>,
+) -> Result<()> {
     if !seeded!("check-skips-stored-progress", false, true) {
         return Ok(());
     }
-    state.refuse_what_a_run_refuses(plan.progress_key(), plan.strategy.needs_cursor_state())
+    super::lost_state::refuse_lost_state(state, plan, config.load.is_some())?;
+    let Some(state) = state else {
+        return Ok(());
+    };
+    let Some(src) = src else {
+        return refused_by_state(state, config, plan);
+    };
+    let bound = super::incarnation::bound_to_schemas(plan, src)?;
+    let plan = bound.as_ref().unwrap_or(plan);
+    refused_by_state(state, config, plan)?;
+    super::refilled::refuse_progress_past_the_source(state, plan, src)
+}
+
+/// The refusal the stored progress alone gives a run of `plan`.
+fn refused_by_state(state: &StateStore, config: &Config, plan: &ResolvedRunPlan) -> Result<()> {
+    let key = plan.progress_key();
+    super::renamed::refuse_renamed_export(config, state, &key)?;
+    state.refuse_what_a_run_refuses(key, plan.strategy.needs_cursor_state())
 }
 
 /// The recorded-unit refusal `run` meets, read from the state beside the config.
@@ -451,51 +396,6 @@ pub mod test_support {
         let mut export = stream_leg(config);
         export.snapshot_parent = Some(parent.into());
         export
-    }
-
-    /// The captured WARN lines that mention the export `parent`.
-    pub fn warnings_of(parent: &str) -> Vec<String> {
-        crate::test_stub::warn_log::install_warn_capture();
-        crate::test_stub::warn_log::captured_warnings_mentioning(&format!("export '{parent}'"))
-    }
-
-    /// A nullable microsecond timestamp column `v` of the native type `native`.
-    pub fn dated(native: &str) -> crate::types::TypeMapping {
-        use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
-        TypeMapping::from_source(
-            &SourceColumn::simple("v", native, true),
-            RivetType::Timestamp {
-                unit: TimeUnit::Microsecond,
-                timezone: None,
-            },
-        )
-    }
-
-    /// The overrides that declare `v` as `ty`.
-    pub fn declare(ty: crate::types::RivetType) -> crate::types::ColumnOverrides {
-        crate::types::ColumnOverrides::from([("v".to_string(), ty)])
-    }
-
-    /// The CDC baseline text guard of planning, for the tests over the real engine types.
-    pub fn baseline_text_guard(
-        engines: crate::source::engine_interface::Engines,
-        config: &Config,
-        export: &ExportConfig,
-        plan: &crate::plan::ResolvedRunPlan,
-        probe: Option<&mut dyn crate::source::Source>,
-        connect: impl FnOnce(&crate::config::SourceConfig) -> Result<Box<dyn crate::source::Source>>,
-    ) -> Result<()> {
-        super::refuse_text_the_stream_renders_otherwise(
-            engines, config, export, plan, probe, connect,
-        )
-    }
-
-    /// A PostgreSQL config whose column `d` is declared `string`, and its baseline leg under `parent`.
-    pub fn declared_text_leg(parent: &str) -> Result<(Config, ExportConfig)> {
-        let mut config = one_export_config("postgres", "")?;
-        config.exports[0].columns = [("d".to_string(), "string".to_string())].into();
-        let leg = named_leg(&config, parent);
-        Ok((config, leg))
     }
 }
 

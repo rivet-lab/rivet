@@ -10,7 +10,10 @@ use tokio::net::TcpStream;
 use tokio_util::compat::Compat;
 
 use super::arrow_convert::{
-    cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text,
+    cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text, utf8_is_rendered,
+};
+use super::partition_switch::{
+    RecordedDdl, first_switch, history_sql, is_denied, refusal, unread_warning,
 };
 use crate::config::TlsConfig;
 use crate::error::Result;
@@ -437,6 +440,25 @@ pub(crate) fn capture_instance_reads(
     Ok(tables.iter().map(|t| (t.clone(), read.clone())).collect())
 }
 
+/// The refusal of a stream whose capture instance the database no longer has.
+fn capture_instance_absent(ci: &str, tables: &[String]) -> anyhow::Error {
+    let of = tables
+        .first()
+        .map_or_else(String::new, |t| format!(" of table `{t}`"));
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        format!(
+            "sqlserver cdc: capture instance '{ci}'{of} is not in `cdc.change_tables`, so no \
+             change can be read. Enable CDC on the table (`sys.sp_cdc_enable_table`), or fix \
+             `capture_instance:` in the export, then re-run. Dropping a table, or disabling CDC \
+             on it, removes its capture instance with every change it held: if the table was \
+             dropped, take it out of the config: the rows it had stay in the destination until \
+             you delete them there; if it is still there, enable CDC again, and the next run says \
+             how to re-baseline the stream."
+        ),
+    )
+}
+
 /// The refusal of a `table:` that names another relation than its capture instance emits.
 fn capture_instance_mismatch(
     export: &str,
@@ -567,12 +589,28 @@ pub(crate) struct MssqlChangeStream {
     batch_limit: i64,
     /// A poll that returns no rows has drained the window up to the current max LSN.
     exhausted: bool,
+    /// The login may not read `cdc.ddl_history`; the operator was told once.
+    switches_unread: bool,
     /// Open-time max-LSN ceiling (bare hex) for a bounded run.
     bound: Option<String>,
     /// The grants the run resolved before its anchor.
     readable: Option<
         std::sync::Arc<std::collections::HashMap<String, crate::source::cdc::ReadableColumns>>,
     >,
+    /// The columns `columns:` declares text, read as a batch export reads them.
+    declared_text: crate::source::cdc::DeclaredText,
+}
+
+/// Whether the stream reads column `name` of wire type `ct` as the server's text: a type no Arrow type holds, or a rendered type `columns:` declares text.
+fn reads_as_text(
+    ct: tiberius::ColumnType,
+    name: &str,
+    declared_text: Option<&std::collections::BTreeSet<String>>,
+) -> bool {
+    let declared = declared_text.is_some_and(|c| c.contains(name))
+        && utf8_is_rendered(ct)
+        && seeded!("cdc-declared-text-reprinted", false, true);
+    declared || renders_as_text(ct)
 }
 
 impl MssqlChangeStream {
@@ -615,23 +653,31 @@ impl MssqlChangeStream {
         }
         let from_lsn = cfg.from_lsn.clone();
 
-        let meta: Option<(String, String)> = rt.block_on(async {
-            let row = client
+        let row = rt.block_on(async {
+            client
                 .query(
                     "SELECT OBJECT_SCHEMA_NAME(source_object_id), \
                             OBJECT_NAME(source_object_id) \
                      FROM cdc.change_tables WHERE capture_instance = @P1",
                     &[&cfg.capture_instance.as_str()],
                 )
-                .await
-                .ok()?
+                .await?
                 .into_row()
                 .await
-                .ok()??;
-            let s: Option<&str> = row.get(0);
-            let t: Option<&str> = row.get(1);
-            Some((s?.to_string(), t?.to_string()))
         });
+        let meta: Option<(String, String)> = match row {
+            Ok(None) => {
+                return Err(capture_instance_absent(
+                    &cfg.capture_instance,
+                    configured_tables,
+                ));
+            }
+            Ok(Some(row)) => row
+                .get::<&str, _>(0)
+                .zip(row.get::<&str, _>(1))
+                .map(|(s, t)| (s.to_string(), t.to_string())),
+            Err(_) => None,
+        };
         let (schema, table) = meta.unwrap_or_else(|| {
             cfg.capture_instance
                 .split_once('_')
@@ -708,8 +754,10 @@ impl MssqlChangeStream {
             spooled: None,
             batch_limit: peek.rows_capped() as i64,
             exhausted: false,
+            switches_unread: false,
             bound,
             readable: None,
+            declared_text: crate::source::cdc::DeclaredText::default(),
         })
     }
 
@@ -753,6 +801,15 @@ impl MssqlChangeStream {
         })
     }
 
+    /// This stream with the columns of `declared` read as the text a batch export delivers.
+    pub(crate) fn reading_declared_text(
+        mut self,
+        declared: crate::source::cdc::DeclaredText,
+    ) -> Self {
+        self.declared_text = declared;
+        self
+    }
+
     /// Refuse a batch read while the readable columns of the captured table differ from the ones the run resolved.
     fn refuse_grants_moved(&mut self) -> Result<()> {
         if seeded!("column-grants-mssql-batch-grants-not-reread", true, false) {
@@ -774,6 +831,35 @@ impl MssqlChangeStream {
                      resumes from the checkpoint, so nothing is lost"
                 ),
             )),
+            None => Ok(()),
+        }
+    }
+
+    /// Refuse the stream when the DDL history holds an `ALTER TABLE ... SWITCH` past the cursor; asked after the rows of a poll were read, so a switch between them is seen.
+    fn refuse_a_partition_switch(&mut self) -> Result<()> {
+        if self.switches_unread {
+            return Ok(());
+        }
+        let sql = history_sql(&self.capture_instance, self.from_lsn.as_deref());
+        let Self { rt, client, .. } = self;
+        let read = rt.block_on(async { client.simple_query(sql).await?.into_first_result().await });
+        let history = match read {
+            Ok(history) => history,
+            Err(e) if is_denied(e.code()) => {
+                self.switches_unread = true;
+                log::warn!(target: "rivet::source::mssql::cdc", "{}", unread_warning(&self.schema, &self.table));
+                return Ok(());
+            }
+            Err(e) => return Err(anyhow::Error::new(e).context(crate::source::cdc::MSSQL_CDC_HINT)),
+        };
+        let history = history.iter().filter_map(|r| {
+            Some(RecordedDdl {
+                lsn: bare_lsn(r.get::<&str, _>(0)?),
+                statement: r.get::<&str, _>(1)?.to_string(),
+            })
+        });
+        match first_switch(history) {
+            Some(switch) => Err(refusal(&self.schema, &self.table, &switch)),
             None => Ok(()),
         }
     }
@@ -807,6 +893,8 @@ impl MssqlChangeStream {
                     }
                 })?
         };
+        self.refuse_a_partition_switch()?;
+        let declared_text = self.declared_text.columns(&self.table);
         let mut max_lsn: Option<String> = None;
         let mut batch =
             crate::source::cdc::tx_buffer::TxBuffer::new(&TX_TERMS, self.spill_dir.clone());
@@ -815,6 +903,7 @@ impl MssqlChangeStream {
             let mut lsn = String::new();
             let mut values: Vec<RivetValue> = Vec::new();
             let mut names: Vec<String> = Vec::new();
+            let mut types: Vec<String> = Vec::new();
             for (idx, (col, data)) in r.cells().enumerate() {
                 match col.name() {
                     "__$operation" => {
@@ -830,7 +919,11 @@ impl MssqlChangeStream {
                     n if n.starts_with("__$") => {}
                     n => {
                         names.push(n.to_string());
-                        values.push(if renders_as_text(col.column_type()) {
+                        let ct = col.column_type();
+                        if self.bound.is_none() {
+                            types.push(format!("{ct:?}"));
+                        }
+                        values.push(if reads_as_text(ct, n, declared_text) {
                             match cell_text(data) {
                                 Some(t) => RivetValue::Bytes(t.into_bytes()),
                                 None => cell_fallthrough(data)?,
@@ -859,6 +952,7 @@ impl MssqlChangeStream {
                 after,
                 position: Position::new(json!({ "lsn": lsn })),
                 committed: false,
+                image_types: self.bound.is_none().then(|| std::sync::Arc::from(types)),
                 image_names: Some(std::sync::Arc::from(names)),
                 seq: 0,
                 poison: None,
@@ -1233,6 +1327,44 @@ fn probe_max_lsn(probe: &crate::mssql::MssqlCdcProbe) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// A declared column is read as text only where the batch reader renders its type, an undeclared one only where no Arrow type holds it.
+    #[test]
+    fn a_cell_is_read_as_text_where_the_batch_export_reads_it_so() {
+        use tiberius::ColumnType as T;
+        let declared = std::collections::BTreeSet::from(["at".to_string()]);
+        for (ct, name, want) in [
+            (T::Datetime2, "at", true),
+            (T::Datetime2, "other", false),
+            (T::Daten, "at", false),
+            (T::Xml, "other", true),
+        ] {
+            let read = super::reads_as_text(ct, name, Some(&declared));
+            assert_eq!(read, want, "{ct:?} {name}");
+        }
+        assert!(!super::reads_as_text(T::Datetime2, "at", None));
+    }
+
+    #[test]
+    fn an_absent_capture_instance_is_refused_by_code_with_what_to_do() {
+        let err = super::capture_instance_absent("dbo_orders", &["dbo.orders".to_string()]);
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        assert_eq!(
+            err.to_string(),
+            "sqlserver cdc: capture instance 'dbo_orders' of table `dbo.orders` is not in \
+             `cdc.change_tables`, so no change can be read. Enable CDC on the table \
+             (`sys.sp_cdc_enable_table`), or fix `capture_instance:` in the export, then re-run. \
+             Dropping a table, or disabling CDC on it, removes its capture instance with every \
+             change it held: if the table was dropped, take it out of the config: the rows it had \
+             stay in the destination until you delete them there; if it is still there, enable CDC \
+             again, and the next run says how to re-baseline the stream."
+        );
+        let bare = super::capture_instance_absent("dbo_orders", &[]).to_string();
+        assert!(
+            bare.starts_with("sqlserver cdc: capture instance 'dbo_orders' is not in"),
+            "{bare}"
+        );
+    }
+
     #[test]
     fn a_table_contradicting_its_capture_instance_is_refused_by_code() {
         let err =
