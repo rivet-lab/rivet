@@ -9299,6 +9299,147 @@ seeds:
       lib:
         cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
 
+  - name: check-skips-the-state-write
+    class: "`check`, `doctor` and `plan` say good over a state database the run cannot write, and `run` refuses"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-state-write
+    engines:
+      postgres:
+        cells:
+          - a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_postgres
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_mysql
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_mssql
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_oracle
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_mongo
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_mongo
+
+  - name: check-skips-the-manifest-cursor
+    class: "`check`, `doctor` and `plan` say good over a stored cursor past the last value the destination's manifest names, and `run` refuses"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-manifest-cursor
+    engines:
+      postgres:
+        cells:
+          - a_cursor_past_the_manifest_is_refused_and_walked_out_postgres
+      mysql:
+        cells:
+          - a_cursor_past_the_manifest_is_refused_and_walked_out_mysql
+      mssql:
+        cells:
+          - a_cursor_past_the_manifest_is_refused_and_walked_out_mssql
+      oracle:
+        cells:
+          - a_cursor_past_the_manifest_is_refused_and_walked_out_oracle
+      mongo:
+        na: "MongoDB has no `mode: incremental`; its continued `_id` read stores a typed key the manifest comparison does not order"
+
+  - name: check-skips-the-interrupted-run
+    class: "`check`, `doctor` and `plan` say good over an interrupted run whose plan, shape or windows the config no longer fits, and `run` refuses to resume it"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-interrupted-run
+    engines:
+      postgres:
+        cells:
+          - a_changed_chunk_plan_is_refused_on_resume_and_walked_out_postgres
+          - broken_chunk_windows_are_refused_on_resume_and_walked_out_postgres
+          - an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_postgres
+      mysql:
+        cells:
+          - a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mysql
+          - broken_chunk_windows_are_refused_on_resume_and_walked_out_mysql
+          - an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mysql
+      mssql:
+        cells:
+          - a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mssql
+          - broken_chunk_windows_are_refused_on_resume_and_walked_out_mssql
+          - an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mssql
+      oracle:
+        cells:
+          - a_changed_chunk_plan_is_refused_on_resume_and_walked_out_oracle
+          - broken_chunk_windows_are_refused_on_resume_and_walked_out_oracle
+          - an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_oracle
+      mongo:
+        na: "MongoDB has no range chunks and no parallel keyset run over a sequential anchor: its workers split the `_id` range"
+
+  - name: check-skips-the-prefix-mode
+    class: "`check`, `doctor` and `plan` say good over a prefix that holds the manifest of the other kind of export, batch or change stream, and `run` refuses"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-prefix-mode
+    engines:
+      postgres:
+        cells:
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_mongo
+
+  - name: check-skips-the-partition-token
+    class: "`check`, `doctor` and `plan` say good over a destination that names `{partition}` without `partition_by:`, and `run` refuses"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-partition-token
+    engines:
+      postgres:
+        cells:
+          - a_partition_token_without_partition_by_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_partition_token_without_partition_by_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_partition_token_without_partition_by_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_partition_token_without_partition_by_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_partition_token_without_partition_by_is_refused_by_every_command_mongo
+
+  - name: check-uncodes-an-incomparable-cursor
+    class: "`check`, `doctor` and `plan` name a failed source query over a stored cursor of another type, where `run` names the cursor"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-uncodes-an-incomparable-cursor
+    engines:
+      postgres:
+        cells:
+          - a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_postgres
+      mysql:
+        na: "the server turns the text into 0 and compares it, so no command refuses; the run reads the table again"
+      mssql:
+        cells:
+          - a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_mssql
+      oracle:
+        cells:
+          - a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_oracle
+      mongo:
+        na: "MongoDB has no `mode: incremental`; its typed cursor is refused by its own reader, which every command asks"
+
   - name: check-run-refusal-split
     class: "check, plan and doctor pass a batch export that run then refuses by code: a column the export's format cannot write (csv of a nested list; parquet of a negative-scale decimal) and a column no Arrow type carries and no `columns:` entry declares, because those two refusals were raised only where run opens its writer or converts a row"
     history: "issues #912 and #918; RED on main 2026-11-19 by the no_silent_null matrix CHECK_RUN_SPLIT verdict (batch full tier: mssql 10 pairs, mysql 19, oracle 19, postgres 24)"
