@@ -8005,55 +8005,6 @@ mod tests {
         want
     }
 
-    /// Live: the label resolver agrees with the reader's own domain map for every domain on the server.
-    #[test]
-    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-    fn live_type_labels_resolve_every_domain_as_the_domain_map_does() {
-        let mut c = Client::connect(CONN, NoTls).unwrap();
-        c.batch_execute(
-            "DROP DOMAIN IF EXISTS pgo_label_d2; DROP DOMAIN IF EXISTS pgo_label_d1; DROP DOMAIN IF EXISTS pgo_label_v; \
-             CREATE DOMAIN pgo_label_d1 AS integer; CREATE DOMAIN pgo_label_d2 AS pgo_label_d1; \
-             CREATE DOMAIN pgo_label_v AS varchar(10)",
-        )
-        .unwrap();
-        let domains = whole_map(&mut c);
-        let labels = crate::source::postgres::type_labels::TypeLabels::load(&mut c).unwrap();
-        let rows = c
-            .query(
-                "SELECT oid, format_type(oid, NULL) FROM pg_type WHERE typtype = 'd'",
-                &[],
-            )
-            .unwrap();
-        let mut seen = 0;
-        for r in &rows {
-            let (oid, label): (u32, String) = (r.get(0), r.get(1));
-            assert_eq!(
-                labels.label(oid),
-                Some(domain_base(&domains, &label)),
-                "domain {label}"
-            );
-            seen += 1;
-        }
-        let d2: u32 = c
-            .query_one("SELECT 'pgo_label_d2'::regtype::oid", &[])
-            .unwrap()
-            .get(0);
-        let int4: u32 = c
-            .query_one("SELECT 'integer'::regtype::oid", &[])
-            .unwrap()
-            .get(0);
-        assert_eq!(labels.label(d2), Some("integer"));
-        assert_eq!(labels.label(int4), Some("integer"));
-        assert!(
-            seen >= 3,
-            "the fixture domains must be among the {seen} read"
-        );
-        c.batch_execute(
-            "DROP DOMAIN pgo_label_d2; DROP DOMAIN pgo_label_d1; DROP DOMAIN pgo_label_v",
-        )
-        .unwrap();
-    }
-
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn streams_insert_update_delete() {

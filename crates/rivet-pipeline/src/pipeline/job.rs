@@ -15,7 +15,7 @@ use super::manifest_writer::Delivery;
 use super::single::{
     commit_incremental_cursor, refuse_a_cursor_past_the_manifest, run_with_reconnect,
 };
-use super::summary::RunSummary;
+use super::summary::{FailedAfterDelivery, RunSummary};
 use super::unit_driver::runner_of;
 use crate::journal::RunEvent;
 
@@ -842,7 +842,7 @@ fn judge_reconcile(
         && seeded!("failed-reconcile-recorded-as-success", false, true)
     {
         mark_failed(summary, kind, e);
-        summary.failed_by_reconcile = true;
+        summary.failed_after_delivery = Some(FailedAfterDelivery::Reconcile);
     }
     gate
 }
@@ -985,8 +985,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         pg_temp_bytes_delta: None,
         skip_reason: None,
         reconciled: None,
-        failed_by_reconcile: false,
-        delivered_unmarked: false,
+        failed_after_delivery: None,
         manifest_parts: Vec::new(),
         schema_fingerprint: None,
         manifest_verification: None,
@@ -1378,7 +1377,7 @@ fn record_what_the_prefix_lacks(summary: &mut RunSummary, gap: Option<&str>, del
 pub(super) fn report_an_unmarked_delivery_failed(summary: &mut RunSummary, unmarked: bool) {
     if seeded!("unmarked-delivery-reported-as-success", false, unmarked) {
         summary.status = "failed".into();
-        summary.delivered_unmarked = true;
+        summary.failed_after_delivery = Some(FailedAfterDelivery::Marker);
     }
 }
 
@@ -1886,7 +1885,8 @@ fn cdc_outcome_with_legs(
             let mut failed = synthetic_failed_summary(export_name, &e);
             failed.mode = "cdc".into();
             failed.run_id = run_id;
-            failed.delivered_unmarked = super::manifest_writer::is_unmarked_stop(&e);
+            failed.failed_after_delivery =
+                super::manifest_writer::is_unmarked_stop(&e).then_some(FailedAfterDelivery::Marker);
             (Err(e), failed)
         }
         None => stream(),
@@ -2519,7 +2519,7 @@ mod snapshot_leg_tests {
         let (result, summary) =
             cdc_outcome_with_legs("pg_cdc", legs, || panic!("the stream must not run"));
         assert_eq!(result.unwrap_err().to_string(), "b broke");
-        assert!(!summary.delivered_unmarked);
+        assert_eq!(summary.failed_after_delivery, None);
     }
 
     /// Without legs the stream's outcome is the export's, unchanged.
@@ -2749,8 +2749,8 @@ mod tests {
         assert_eq!(summary.status, "success");
         report_an_unmarked_delivery_failed(&mut summary, true);
         assert_eq!(
-            (summary.status.as_str(), summary.delivered_unmarked),
-            ("failed", true)
+            (summary.status.as_str(), summary.failed_after_delivery),
+            ("failed", Some(FailedAfterDelivery::Marker))
         );
         let pass = || [Ok(()), Ok(()), Ok(())];
         let unmarked = resolve_final_result(false, Ok(()), &marker_missing(), pass());

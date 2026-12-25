@@ -515,6 +515,53 @@ fn mutate(engine: SqlEngine, table: &str, value: &str) {
     }
 }
 
+/// Whether a re-run of `shape` over a table created again must be refused: a checkpointed read on an engine whose catalog numbers a table.
+fn refuses_a_new_table(src: Src, shape: axes::Shape) -> bool {
+    matches!(src, Src::Sql(engine) if engine.numbers_a_new_table())
+        && matches!(shape, axes::Shape::Range | axes::Shape::Keyset)
+}
+
+/// The interrupted run of `rig` is refused twice over a table created again with the destination unchanged, then abandoned by the command the refusal prints; the exits of the refused runs, or what went another way.
+fn refused_until_abandoned(
+    rig: &Rig,
+    envs: &[(&str, &str)],
+    look: &dyn Fn() -> Value,
+) -> Result<Vec<Option<i32>>, String> {
+    let mut exits = vec![];
+    let mut printed = String::new();
+    let seen = look();
+    for _ in 0..2 {
+        let out = rig.run_args_env(&["--resume"], envs);
+        let said = String::from_utf8_lossy(&out.stderr);
+        let coded = said.contains("RIVET_STATE_RUN_SHAPE_CHANGED")
+            && said.contains("was dropped and created again");
+        let same = seen["files"] == look()["files"];
+        if out.status.code() != Some(5) || !coded || !same {
+            return Err(format!(
+                "a re-run over the new table exited {:?}, refusal named: {coded}, destination unchanged: {same}: {}",
+                out.status.code(),
+                said.lines().last().unwrap_or("")
+            ));
+        }
+        exits.push(exit_of(&out));
+        printed = said.into_owned();
+    }
+    let verb = printed
+        .split("Hint: `rivet state ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .ok_or_else(|| format!("the refusal names no command: {printed}"))?;
+    let out = rig.cli_env(&["state", verb, "--export", rig.export_name()], envs);
+    match out.status.success() {
+        true => Ok(exits),
+        false => Err(format!(
+            "`rivet state {verb}` exited {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        )),
+    }
+}
+
 /// The run id of the export's `running` run_status row, by `rivet state runs --running --json`.
 fn running_run_id(rig: &Rig, envs: &[(&str, &str)]) -> Option<String> {
     let out = rig.cli_env(&["state", "runs", "--running", "--json"], envs);
@@ -822,8 +869,22 @@ fn grade(
 
     let mut again = String::new();
     let mut tail = String::new();
-    if rerun {
+    let new_table = axis == Some(Axis::Mutation)
+        && value == "drop_recreate"
+        && refuses_a_new_table(src, cell.shape);
+    if new_table {
+        match refused_until_abandoned(&rig, &envs, &|| look(&base)) {
+            Ok(refused) => {
+                exits.extend(refused);
+                tail =
+                    "refused twice over the new table, then abandoned as the refusal says; ".into();
+            }
+            Err(why) => again = format!("extra stop: {why}"),
+        }
+    }
+    if rerun && again.is_empty() {
         let resume: &[&str] = if rerun_rig.is_none()
+            && !new_table
             && matches!(cell.shape, axes::Shape::Range | axes::Shape::Keyset)
         {
             &["--resume"]

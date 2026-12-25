@@ -6,6 +6,19 @@ use crate::error::Result;
 
 use super::StateStore;
 
+/// What the shape field of a table's number in the source's catalog is named with, before the table.
+const SOURCE_TABLE: &str = "source table ";
+
+/// The shape field that holds the number the source's catalog gives `table`.
+pub fn source_table_field(table: &str) -> String {
+    format!("{SOURCE_TABLE}{table}")
+}
+
+/// The table whose number the shape field `name` holds, if it holds one.
+pub(super) fn table_of_field(name: &str) -> Option<&str> {
+    name.strip_prefix(SOURCE_TABLE)
+}
+
 /// What shapes the bytes a run writes, one digest per field by the config key that sets it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunShape(BTreeMap<String, String>);

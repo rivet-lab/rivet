@@ -971,7 +971,7 @@ fn an_interrupted_run_table_created_again(e: SqlEngine) {
                 },
             ),
             crate::common::Remedy::new(
-                "abandons it and the next run starts with a full pass",
+                "and the next run reads the new table from the start",
                 Then::DeliversTheSource,
                 |r| {
                     let reset = r.cli(&["state", "reset-chunks", "--export", &table]);
@@ -980,7 +980,13 @@ fn an_interrupted_run_table_created_again(e: SqlEngine) {
             ),
         ],
     );
-    assert!(said.contains("source table"), "{said}");
+    for part in [
+        "was dropped and created again",
+        "`rivet state reset-chunks -c <config> --export",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("restore"), "{said}");
 }
 
 /// The source URL moved from `url:` to `url_file:` to `url_env:`: the cursor is kept under each.
