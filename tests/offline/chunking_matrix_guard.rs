@@ -1320,7 +1320,7 @@ const FAN_IN_DRAIN: &str = "fan_in::FanIn::default()";
 const INLINE_DRAIN: &str = "fan_in::commit_unit(";
 const CHUNK_DRIVE: &str = "drive_chunk(";
 const PAGE_DRIVE: &str = "drive_page(";
-const CDC_DRAIN: &str = "].record_part(";
+const CDC_DRAIN: &str = "sink.record_part(";
 const CDC_ROOT: &str = "crates/rivet-pipeline/src/pipeline/cdc";
 
 const RUNNER_MATRIX: &str = "docs/runner-coverage-matrix.yaml";
