@@ -63,6 +63,16 @@ pub fn clickhouse_run_sql_json_at(url: &str, sql: &str) -> Vec<serde_json::Value
         .collect()
 }
 
+/// Create the ClickHouse table `table` with the columns, engine and order `rest` states.
+pub fn clickhouse_create_table(table: &str, rest: &str) {
+    clickhouse_run_sql_json(&format!("CREATE TABLE {table} {rest}"));
+}
+
+/// Drop each ClickHouse table or view of the comma-separated `names` that exists, and wait until it is gone.
+pub fn clickhouse_drop(names: &str) {
+    clickhouse_run_sql_json(&format!("DROP TABLE IF EXISTS {names} SYNC"));
+}
+
 /// Turn a ClickHouse `DESCRIBE TABLE …` result (as returned by
 /// [`clickhouse_run_sql_json`]) into a `column_name → column_type` map.
 /// JSONEachRow yields objects with `name` / `type` fields, so the parse is

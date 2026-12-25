@@ -73,14 +73,15 @@ impl Replicated {
             true => "(__ver)",
             false => "",
         };
+        let made = format!("{db}.one_replica");
+        clickhouse_create_table(&made, &format!("AS {name} ENGINE = {head}{version}{rest}"));
         for sql in [
-            format!("CREATE TABLE {db}.one_replica AS {name} ENGINE = {head}{version}{rest}"),
-            format!("INSERT INTO {db}.one_replica SELECT * FROM {name}"),
-            format!("EXCHANGE TABLES {db}.one_replica AND {name}"),
-            format!("DROP TABLE {db}.one_replica SYNC"),
+            format!("ALTER TABLE {made} ATTACH PARTITION tuple() FROM {name}"),
+            format!("EXCHANGE TABLES {made} AND {name}"),
         ] {
             clickhouse_run_sql_json(&sql);
         }
+        clickhouse_drop(&made);
     }
 }
 
@@ -121,8 +122,7 @@ fn a_log_on_one_replica_is_walked_out(served: Option<Served>) {
             }),
             Remedy::new(&sentence, Then::DeliversTheSource, |rig| {
                 assert_eq!(held(), before, "no refused load writes");
-                clickhouse_run_sql_json(&format!("DROP VIEW {db}.{view} SYNC"));
-                clickhouse_run_sql_json(&format!("DROP TABLE {db}.{log} SYNC"));
+                clickhouse_drop(&format!("{db}.{view}, {db}.{log}"));
                 if resets {
                     let out = rig.cli(&["state", "reset", "--export", rig.export_name()]);
                     assert!(out.status.success(), "state reset: {out:?}");
