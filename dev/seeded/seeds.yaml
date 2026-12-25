@@ -1688,6 +1688,23 @@ seeds:
       oracle:
         cells: [run_validate_does_not_pass_over_a_manifest_the_store_withholds_oracle, "lib:the_manifest_pass_withdraws_validated_when_the_store_does_not_answer"]
 
+  - name: unread-run-copy-ignored
+    class: "`rivet validate` drops the manifest copy of an earlier run that the store does not return: PASSED, exit 0, with that run's parts unchecked"
+    history: "see #1335 - an incremental prefix whose last run had no rows, on local disk or S3, one `manifest-<run_id>.json` refused with 403, 503 or EACCES: PASSED, 0 parts verified, exit 0, also with that run's part gone; a CDC prefix already exits 1"
+    scope: source
+    switch: unread-run-copy-ignored
+    engines:
+      postgres:
+        cells: [validate_does_not_pass_over_a_run_copy_the_store_withholds_postgres, "lib:an_unread_run_copy_is_could_not_verify"]
+      mysql:
+        cells: [validate_does_not_pass_over_a_run_copy_the_store_withholds_mysql, "lib:an_unread_run_copy_is_could_not_verify"]
+      mssql:
+        cells: [validate_does_not_pass_over_a_run_copy_the_store_withholds_mssql, "lib:an_unread_run_copy_is_could_not_verify"]
+      mongo:
+        cells: [validate_does_not_pass_over_a_run_copy_the_store_withholds_mongo, "lib:an_unread_run_copy_is_could_not_verify"]
+      oracle:
+        cells: [validate_does_not_pass_over_a_run_copy_the_store_withholds_oracle, "lib:an_unread_run_copy_is_could_not_verify"]
+
   - name: success-marker-precedes-validate-verdict
     class: "`run --validate` writes `_SUCCESS` before its verdict, so a CDC snapshot that failed it is skipped by every later run"
     history: "see #1337 - a table added to a CDC stream fails `--validate` on its snapshot and loses its parts: the next plain run exits 0 and never takes it again; a failed first snapshot leaves every later run refused; PG, MySQL, MSSQL, MongoDB, Oracle"

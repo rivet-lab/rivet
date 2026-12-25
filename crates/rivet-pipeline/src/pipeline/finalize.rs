@@ -522,6 +522,7 @@ pub(super) fn finalize_validate_manifest(
         }
         Err(e) => ManifestVerification::unread(crate::redact::redact_error(&e)),
     };
+    v.disregard_unread_run_copies();
     v.enforce_content_policy(plan.verify.requires_content());
     if summary.failed_by_reconcile {
         v.disregard_the_run_status();
@@ -2041,6 +2042,33 @@ pub(crate) mod tests {
             );
             assert!(!v.has_verified_wrong_failure() && !v.legacy_run, "{case}");
         }
+    }
+
+    /// An earlier run's manifest copy the store does not return is no verdict on this run: `rivet validate` reports it.
+    #[test]
+    fn the_manifest_pass_keeps_validated_over_an_unread_copy_of_an_earlier_run() {
+        use crate::pipeline::validate_manifest::{ValidateDepth, verify_at_destination};
+        let dir = tempfile::tempdir().unwrap();
+        let plan = fin_plan(dir.path());
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let mut summary = fin_summary(&plan, "success");
+        summary.validated = Some(true);
+        finalize_manifest(&plan, "e", &state, &summary, "export");
+        std::fs::write(dir.path().join("part-000001.parquet"), b"PARTONE").unwrap();
+        let copy = crate::manifest::run_unique_manifest_name("earlier");
+        let past_the_cap = std::fs::File::create(dir.path().join(copy)).unwrap();
+        past_the_cap
+            .set_len(crate::manifest::MANIFEST_MAX_BYTES + 1)
+            .unwrap();
+
+        let dest = crate::destination::create_destination(&plan.destination).unwrap();
+        let command = verify_at_destination(&*dest, "", ValidateDepth::Full).unwrap();
+        assert!(command.could_not_verify() && !command.passed, "{command:?}");
+
+        finalize_validate_manifest(&plan, &mut summary, "export");
+        let v = summary.manifest_verification.expect("a verdict");
+        assert_eq!(summary.validated, Some(true), "{v:?}");
+        assert!(v.passed && !v.could_not_verify(), "{v:?}");
     }
 
     /// `--validate` of a run that only `--reconcile` failed grades its parts: an intact one passes, a missing one is named.
