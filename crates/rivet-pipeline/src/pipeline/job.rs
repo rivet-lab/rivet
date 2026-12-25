@@ -1935,6 +1935,30 @@ fn run_snapshot_legs(
     }
 }
 
+/// Refuse captured tables this run cannot go on with (another table under a name, mixed `_id` types under a baseline), else what it reads.
+fn hold_tables(
+    opts: &RunOptions<'_>,
+    (config, export, config_path): (&Config, &ExportConfig, &str),
+    state: &StateStore,
+    meta: &mut Option<Box<dyn crate::source::Source>>,
+    pending: &[ExportConfig],
+) -> Result<super::cdc_tables::CapturedNumbers> {
+    let tables = super::cdc_tables::refuse_replaced_tables(
+        opts.engines,
+        config,
+        export,
+        state,
+        config_path,
+        meta.as_deref_mut(),
+        pending,
+    )?;
+    if !pending.is_empty() {
+        let config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
+        refuse_mixed_id_types(opts.engines, config, export, config_dir)?;
+    }
+    Ok(tables)
+}
+
 /// A stop before the baseline legs: releases a first run's anchor, notifies and fails the export.
 fn stop_around_baseline(
     config: &Config,
@@ -1988,11 +2012,7 @@ pub fn run_export_job_inner(
         let cdc_config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
         let grants = match super::cdc_job::resolve_grants(opts.engines, config, export) {
             Ok(g) => g,
-            Err(e) => {
-                let summary = synthetic_failed_summary(&export.name, &e);
-                crate::notify::maybe_send(config.notifications.as_ref(), &summary);
-                return (Err(e), summary);
-            }
+            Err(e) => return stop_around_baseline(config, export, state, None, e),
         };
         let mut meta = opts.engines.create_source(&config.source).ok();
         let first_run = super::cdc_release::FirstRun::of(
@@ -2016,15 +2036,18 @@ pub fn run_export_job_inner(
         };
         if let Err(e) = super::cdc_job::refuse_lost_file_anchor(config, export, state, config_path)
         {
-            let summary = synthetic_failed_summary(&export.name, &e);
-            crate::notify::maybe_send(config.notifications.as_ref(), &summary);
-            return (Err(e), summary);
+            return stop_around_baseline(config, export, state, None, e);
         }
-        if !pending.is_empty()
-            && let Err(e) = refuse_mixed_id_types(opts.engines, config, export, cdc_config_dir)
-        {
-            return stop_around_baseline(config, export, state, first_run, e);
-        }
+        let tables = match hold_tables(
+            opts,
+            (config, export, config_path),
+            state,
+            &mut meta,
+            &pending,
+        ) {
+            Ok(tables) => tables,
+            Err(e) => return stop_around_baseline(config, export, state, first_run, e),
+        };
         let meta = if pending.is_empty() { meta } else { None };
         let outcomes = run_snapshot_legs(
             config_path,
@@ -2053,6 +2076,7 @@ pub fn run_export_job_inner(
                 meta,
             );
             super::cdc_job::record_file_anchor(config, export, state, config_path, &outcome.0);
+            tables.keep(state, &outcome.0);
             outcome
         });
         if let Some(first) = first_run {
@@ -2577,6 +2601,38 @@ mod tests {
             ("orders", "failed")
         );
         assert!(state.get_metrics(Some("orders"), 1).unwrap().is_empty());
+    }
+
+    /// A stream whose source cannot be opened fails its run under its own name.
+    #[test]
+    fn a_stream_with_no_source_is_a_failed_run_of_that_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("a.yaml").display().to_string();
+        let config = Config::from_yaml(
+            "source: { type: postgres, url: \"postgresql://u:p@127.0.0.1:1/db\" }\n\
+             exports:\n  - name: c\n    mode: cdc\n    tables: [orders]\n    format: parquet\n\
+             \x20   cdc: { slot: s1 }\n    destination: { type: local, path: ./out }\n",
+        )
+        .unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let opts = RunOptions {
+            validate: false,
+            reconcile: false,
+            resume: false,
+            force: false,
+            params: None,
+            parallel_snapshots: false,
+            strict: false,
+            engines: crate::pipeline::TEST_ENGINES,
+        };
+        let export = &config.exports[0];
+        let (result, summary) =
+            run_export_job_inner(&config_path, &config, export, &state, dir.path(), &opts);
+        assert!(result.is_err(), "the test engines open no source");
+        assert_eq!(
+            (summary.export_name.as_str(), summary.status.as_str()),
+            ("c", "failed")
+        );
     }
 
     /// A resume that ADOPTS a prior run's id must still close the row the ledger was opened under.

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 type KeyFn = Box<dyn FnMut(&str) -> Result<Option<Vec<String>>> + Send>;
 type Mappings = Box<dyn FnMut(&str, &ColumnOverrides) -> Result<Vec<TypeMapping>> + Send>;
 
-/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query` and `native_column_types` give an empty list.
+/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types` and `table_numbers` give an empty list.
 pub struct ScriptedCatalog {
     mappings: Mappings,
     key_with: Option<KeyFn>,
@@ -22,6 +22,7 @@ pub struct ScriptedCatalog {
     schemas_error: Option<String>,
     /// How many times `finer_than_microsecond_in_query` was asked.
     pub finer_in_query_reads: usize,
+    numbers: Vec<Option<String>>,
     /// Every query `type_mappings` was asked, in order.
     pub seen_queries: Vec<String>,
 }
@@ -41,6 +42,7 @@ impl Default for ScriptedCatalog {
             schemas: Vec::new(),
             schemas_error: None,
             finer_in_query_reads: 0,
+            numbers: Vec::new(),
             seen_queries: Vec::new(),
         }
     }
@@ -137,6 +139,12 @@ impl ScriptedCatalog {
         self.finer_in_query_error = Some(message.to_string());
         self
     }
+
+    /// The numbers of the captured tables, in order.
+    pub fn numbers(mut self, numbers: &[Option<&str>]) -> Self {
+        self.numbers = numbers.iter().map(|n| n.map(str::to_string)).collect();
+        self
+    }
 }
 
 /// `Ok` when no failure is scripted, else the scripted message as an error.
@@ -191,6 +199,10 @@ impl Catalog for ScriptedCatalog {
 
     fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
+    }
+
+    fn table_numbers(&mut self, _captured: &[String]) -> Result<Vec<Option<String>>> {
+        Ok(self.numbers.clone())
     }
 
     fn schemas_of(

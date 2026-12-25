@@ -630,6 +630,10 @@ impl Catalog for MssqlSource {
         Ok(Vec::new())
     }
 
+    fn table_numbers(&mut self, _captured: &[String]) -> Result<Vec<Option<String>>> {
+        Ok(Vec::new())
+    }
+
     fn schemas_of(
         &mut self,
         relations: &[Vec<crate::sql::NamePart>],
