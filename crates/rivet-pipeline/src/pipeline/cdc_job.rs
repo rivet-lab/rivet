@@ -1313,6 +1313,19 @@ mod tests {
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_CHECKPOINT_SHARED", 5);
     }
 
+    /// The arguments printed with a rivet command survive a shell: a path or a name with a space stays one argument.
+    #[test]
+    fn the_printed_arguments_name_the_export_to_a_shell() {
+        assert_eq!(
+            super::export_args("conf/r.yaml", "orders"),
+            "-c conf/r.yaml -e orders"
+        );
+        assert_eq!(
+            super::export_args("my r.yaml", "all orders"),
+            "-c 'my r.yaml' -e 'all orders'"
+        );
+    }
+
     /// `resolve_checkpoint` prefers the config dir and keeps an existing cwd file.
     #[test]
     fn resolve_checkpoint_prefers_the_config_dir_and_keeps_an_existing_cwd_file() {
