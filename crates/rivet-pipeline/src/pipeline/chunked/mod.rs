@@ -205,11 +205,15 @@ impl IdleSources {
         &self,
         cfg: &crate::config::SourceConfig,
     ) -> Result<Box<dyn crate::source::Source>> {
-        let idle = self.idle.lock().unwrap_or_else(|p| p.into_inner()).pop();
-        match idle {
+        match self.idle() {
             Some(src) => Ok(src),
             None => self.engines.create_source(cfg),
         }
+    }
+
+    /// An idle connection, if there is one.
+    pub(super) fn idle(&self) -> Option<Box<dyn crate::source::Source>> {
+        self.idle.lock().unwrap_or_else(|p| p.into_inner()).pop()
     }
 
     /// Return a connection after a chunk that SUCCEEDED; a failed chunk's connection is dropped instead.

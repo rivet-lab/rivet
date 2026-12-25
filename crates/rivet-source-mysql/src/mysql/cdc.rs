@@ -1967,7 +1967,7 @@ fn mode_of(status_vars: &[u8]) -> SqlMode {
 }
 
 /// The pieces of `sql` that are not blanks, without the semicolons that end it.
-fn significant(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
+pub(super) fn significant(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
     let mut toks: Vec<_> = tokens(sql, mode)
         .into_iter()
         .filter(|t| !matches!(t, Tok::Blank(_)))
@@ -1979,12 +1979,15 @@ fn significant(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
 }
 
 /// Whether the piece at `at` is the unquoted word `w`, in any case.
-fn word_is(toks: &[Tok<'_>], at: usize, w: &str) -> bool {
+pub(super) fn word_is(toks: &[Tok<'_>], at: usize, w: &str) -> bool {
     matches!(toks.get(at), Some(Tok::Word(t)) if t.eq_ignore_ascii_case(w))
 }
 
 /// The table name read at `at` as `(schema when given, table, index past it)`; `None` when no name stands there.
-fn table_name_at(toks: &[Tok<'_>], at: usize) -> Option<(Option<String>, String, usize)> {
+pub(super) fn table_name_at(
+    toks: &[Tok<'_>],
+    at: usize,
+) -> Option<(Option<String>, String, usize)> {
     #[expect(clippy::wildcard_enum_match_arm)]
     let part = |i: usize| match toks.get(i)? {
         Tok::Word(w) => Some((*w).to_string()),
@@ -2483,7 +2486,9 @@ pub(crate) fn query_refusal(
     {
         return Some(QueryRefusal::StatementWrite(t));
     }
-    mention.map(|table| QueryRefusal::Mention(table.to_string()))
+    mention
+        .filter(|_| !super::harmless_ddl::is_harmless(text.raw, mode))
+        .map(|table| QueryRefusal::Mention(table.to_string()))
 }
 
 /// Refuse a captured table renamed under `columns_from: grants`: privileges stay with the name the table had.
@@ -2910,9 +2915,10 @@ pub(crate) fn statement_mentions<'a>(
 pub(crate) fn statement_mention_refusal_message(table: &str) -> String {
     format!(
         "mysql cdc: a statement in the log being read names the captured table `{table}`, \
-         under `columns_from: grants`. Its text is not read to tell a rename of the table or of \
-         a column (privileges stay with the name and do not follow a rename), a drop or a \
-         change of the columns, from a statement that leaves them as they are, so the rows \
+         under `columns_from: grants`. It is not one of the statements read as leaving every \
+         column as it was (an index added or dropped, a table comment, a nullable column added \
+         without a default), and it may rename, drop, retype or hide a column (privileges stay \
+         with the name and do not follow a rename), so the rows \
          logged before it and after it could be read through different columns. Nothing past \
          the statement was delivered. GRANT SELECT on the columns the export needs if they \
          are missing, then: {}",
@@ -5882,8 +5888,12 @@ mod tests {
             Some(QueryRefusal::StatementWrite(at("kinds")))
         );
         assert_eq!(
-            refusal(true, false, b"ALTER TABLE shop.kinds ADD INDEX i (a)"),
+            refusal(true, false, b"ALTER TABLE shop.kinds MODIFY a BIGINT"),
             Some(QueryRefusal::Mention("shop.kinds".to_string()))
+        );
+        assert_eq!(
+            refusal(true, false, b"ALTER TABLE shop.kinds ADD INDEX i (a)"),
+            None
         );
         for other in [
             &b"TRUNCATE TABLE shop.other"[..],
