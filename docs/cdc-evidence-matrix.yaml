@@ -446,10 +446,11 @@ shapes:
       Tombstones and the 'live current state is WHERE NOT __is_deleted' contract must be
       asserted against real rows read back, on every engine that can delete.
     mutant: "invert the __is_deleted flag; a sound cell goes RED on the read-back"
-    needs: [cdc_load]
+    needs: [cdc_load_clickhouse]
     postgres: { sound: "covered by the delete-capture cells in cdc-matrix" }
     mysql:    { sound: "covered by the delete-capture cells in cdc-matrix" }
     mssql:    { sound: "covered by the delete-capture cells in cdc-matrix" }
+    oracle:   { sound: "an_oracle_cdc_stream_loads_and_the_clickhouse_view_matches_the_source (live_clickhouse_load.rs) deletes a key and moves another, loads, and reads the view back with ClickHouse's own client: the live rows are Oracle's and exactly the deleted keys carry __is_deleted" }
     mongo:
       sound: "closed 2026-08-25. The pre-existing test asserts the DEFAULT case (pre-images
         off ⇒ document NULL) and says so, which left rivet's own

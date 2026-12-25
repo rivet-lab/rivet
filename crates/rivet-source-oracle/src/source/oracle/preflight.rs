@@ -140,8 +140,7 @@ fn facts_oracle(
         .query_scalar("SELECT value FROM v$parameter WHERE name = 'processes'")
         .ok()
         .flatten()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .filter(|&n| n > 0);
+        .and_then(|s| process_limit(&s));
 
     Ok(ProbeFacts {
         reading: Reading::ByMode,
@@ -155,6 +154,11 @@ fn facts_oracle(
         catalog_index,
         db_max_connections,
     })
+}
+
+/// The server's `processes` limit from its parameter text; zero or no number is no limit.
+fn process_limit(value: &str) -> Option<u32> {
+    value.trim().parse::<u32>().ok().filter(|&n| n > 0)
 }
 
 /// The preflight's verdict on a failed parse.
@@ -307,6 +311,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_process_limit_is_a_positive_number() {
+        let read = ["300", " 1 ", "0", "", "-5", "many"].map(process_limit);
+        assert_eq!(read, [Some(300), Some(1), None, None, None, None]);
+    }
+
+    #[test]
     fn the_schema_verdict_codes_a_missing_relation_and_names_a_missing_column() {
         let orders = ExportConfig {
             table: Some("ORDERS".to_string()),
@@ -381,6 +391,11 @@ mod tests {
         let lower = ("updated_at".to_string(), false);
         assert!(
             unknown_key_column_detail("UPDATED_AT", Some(&lower)).ends_with("spelled 'updated_at'")
+        );
+        assert_eq!(
+            unknown_key_column_detail("ID", Some(&real)),
+            "column 'ID' is not in the export's result",
+            "a name spelled as the catalog holds it is not called misspelled"
         );
         let hidden = ("K".to_string(), true);
         assert!(unknown_key_column_detail("K", Some(&hidden)).contains("is INVISIBLE"));

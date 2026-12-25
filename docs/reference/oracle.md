@@ -1,10 +1,11 @@
 # Oracle Database (source)
 
-> **Status: Preview.** Live-tested against Oracle AI Database 26ai Free
-> (release 23.26.3, `gvenzl/oracle-free:23-slim-faststart`, the stand's `oracle` compose service).
-> `mode: cdc` reads the redo logs through LogMiner (preview; see the Oracle section of
+> **Status: GA** on Oracle AI Database 26ai and Oracle 21c; 19c is not verified. Every change runs
+> against 26ai Free
+> (release 23.26.3, `gvenzl/oracle-free:23-slim-faststart`, the stand's `oracle` compose service); 21c XE was run by hand.
+> `mode: cdc` reads the redo logs through LogMiner (see the Oracle section of
 > [cdc.md](cdc.md) for the prerequisites). The driver is Oracle's pure-Rust thin
-> driver `oracledb 26.0.0-beta.4`; no Oracle client install is needed.
+> driver `oracledb 26.0.0-beta.7`; no Oracle client install is needed.
 
 ## Connecting
 
@@ -128,8 +129,9 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
 
 ## Known limits
 
-- The driver is a **beta**: `oracledb =26.0.0-beta.4`, pinned exactly, behind the
-  `oracle` cargo feature, which is **on by default**.
+- The driver is itself a **beta**: Oracle has published no stable `oracledb` crate, so rivet pins
+  `oracledb =26.0.0-beta.7` exactly and moves it only after the Oracle live tests pass on the new
+  version. It sits behind the `oracle` cargo feature, which is **on by default**.
 - TLS verifies the server against the public CA bundle compiled into the driver
   (`webpki-roots`) only: no system trust store, no `tls.ca_file` (refused), no
   Oracle wallet.
@@ -141,9 +143,7 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   delivers the same values as batch, an undeclared column included (the same nine-digit text): `timestamp_ns` and `timestamp_tz_ns` keep all nine
   digits, and `text` carries the batch text byte for byte (`SYYYY-MM-DDTHH24:MI:SS.FF6`,
   nine fraction digits when a value is finer than a microsecond; the stream used to print
-  a space and a variable fraction). One value differs: a DATE only the Julian calendar holds
-  (`1500-02-29`) declared `text` is delivered by batch and refused by the stream with
-  `RIVET_SOURCE_CDC_CELL_UNSUPPORTED`. Such a column is also refused as an incremental cursor.
+  a space and a variable fraction). Such a column is also refused as an incremental cursor.
 - An `INTERVAL DAY TO SECOND(7..9)` value with a sub-microsecond fraction is refused with
   `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column; a value that holds only
   microseconds is delivered as before. Select `TO_CHAR(col) AS col` to export the exact text.
@@ -151,17 +151,21 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   9.99E125 stores), and an exact `1E125`, which the client prints with the same bytes, are refused
   with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column. Select
   `TO_CHAR(col) AS col` to export the server's own text (infinity prints as `~`).
-- CDC (LogMiner) is a preview and runs only as a bounded drain to files, to the SCN
+- CDC (LogMiner) runs only as a bounded drain, to the SCN
   current at open; continuous CDC (`until_current: false`, `rivet cdc --stream`) is refused at config load
-  (`RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED`), and an Oracle CDC export cannot feed a
-  `load:` block. A `TRUNCATE` (table, partition or subpartition) of a captured table
+  (`RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED`), and an Oracle CDC export loads
+  into ClickHouse and BigQuery (a Snowflake `load:` block is refused). Rows written by a direct-path insert
+  (`INSERT /*+ APPEND */`) are delivered as inserts; into a `NOLOGGING` table the redo holds no rows and the run is refused.
+  A statement that takes rows out of a captured table, or swaps others in, without row changes (a `TRUNCATE` of the table,
+  a partition or a subpartition, also through `CASCADE` from a parent, or `TRUNCATE CLUSTER`; `DROP` or `EXCHANGE PARTITION`; `INCLUDING ROWS`;
+  the table dropped, alone or with its cluster, or renamed away)
   is refused after the changes before it are delivered and checkpointed, and every
   re-run stops there until you [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream. It captures NUMBER, FLOAT, BINARY_FLOAT/DOUBLE, DATE, TIMESTAMP
   (every zone form), VARCHAR2/NVARCHAR2/CHAR/NCHAR and RAW columns and refuses a table
   with any other type by name.
-- Graded only against Oracle AI Database 23ai/26ai Free. 21c XE (amd64-only) does
-  not start under the arm64 stand's emulation (ORA-00442), and 19c has no freely
-  pullable image, so both are untested.
+- Tested against Oracle AI Database 26ai Free on every change, and against Oracle 21c XE by
+  hand (2026-12-24: the live batch and CDC tests, loads into ClickHouse and BigQuery, and a CDC
+  comparison with Debezium). 19c has no freely pullable image and is untested.
 - A non-Unicode database character set is live-tested on one: a WE8ISO8859P1 PDB
   (national character set AL16UTF16). Latin-1 text in `VARCHAR2`/`CHAR`/`CLOB` and
   non-Latin text (Cyrillic, CJK, a supplementary character) in
@@ -169,6 +173,7 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   character sets are untested.
 - A table of exactly 1000 columns that has LOBs: the server-side empty-value flags
   would exceed Oracle's 1000-column select list, so zero-length LOBs read as NULL,
-  with a warning.
+  with a warning. On 21c an export of such a table by `chunk_by_key` fails with
+  ORA-01792.
 - Each chunk or page reads its own statement-level snapshot; there is no
   cross-chunk consistency.

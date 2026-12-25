@@ -727,7 +727,10 @@ const CDC_TABLES: &[Capability] = &[Capability::Mode(ExportMode::Cdc), Capabilit
 const INCREMENTAL: &[Capability] = &[Capability::Mode(ExportMode::Incremental)];
 
 /// What a row over a loaded change stream needs.
-const CDC_LOADED: &[Capability] = &[Capability::Mode(ExportMode::Cdc), Capability::CdcLoad];
+const CDC_LOADED: &[Capability] = &[
+    Capability::Mode(ExportMode::Cdc),
+    Capability::CdcLoad(rivet::config::load::LoadTargetKind::Clickhouse),
+];
 
 /// What a row over a chunked read needs.
 const CHUNKED: &[Capability] = &[Capability::Mode(ExportMode::Chunked)];
@@ -883,6 +886,16 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_cdc_oracledb.rs",
             test: "oracle_cdc_refuses_a_truncate_of_a_captured_table_on_every_rerun",
+        }),
+    };
+    CdcTruncateLoudNotASilentDivergenceOracleCdcRefusesADdlThatMovesRowsWithoutRowChanges => {
+        matrix: FailLoud,
+        id: "cdc_truncate_loud_not_a_silent_divergence__oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes",
+        what: "a partition dropped or exchanged, a table dropped and created again, moved INCLUDING ROWS or emptied through its parent, on Oracle: the condition of row `cdc_truncate_loud_not_a_silent_divergence`.",
+        codes: &[codes::SOURCE_CDC_TRUNCATED],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_oracledb.rs",
+            test: "oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes",
         }),
     };
     CdcTruncateLoudNotASilentDivergenceMssqlCdcRefusesASwitchThatMovesRowsWithoutChangeRows => {

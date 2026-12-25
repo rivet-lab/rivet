@@ -2332,7 +2332,7 @@ seeds:
       mongo:
         cells: ["lib:a_batch_load_skips_the_runs_of_a_cdc_export_nested_in_its_prefix_and_says_so"]
       oracle:
-        na: "an Oracle CDC export has no `rivet load` yet (ADR-0037), so no CDC run of it is ever loaded beside a batch one"
+        cells: [a_batch_load_leaves_an_oracle_stream_nested_in_its_prefix_alone]
       lib:
         cells: ["lib:a_batch_load_skips_the_runs_of_a_cdc_export_nested_in_its_prefix_and_says_so"]
 
@@ -3223,7 +3223,7 @@ seeds:
       mongo:
         cells: [snowflake_compact_cycle_mongo, "lib:the_winner_ranks_a_missing_position_last_on_snowflake_only"]
       oracle:
-        na: "a CDC load refuses Oracle (Capability::CdcLoad), so no Oracle change log is ordered or compacted by this path"
+        na: "a CDC load into Snowflake refuses Oracle (Capability::CdcLoad), and the patched rank is the Snowflake one"
       lib:
         cells: ["lib:the_winner_ranks_a_missing_position_last_on_snowflake_only"]
 
@@ -3242,7 +3242,7 @@ seeds:
       mongo:
         cells: [snowflake_compact_cycle_mongo, "lib:snowflake_takes_a_base_unless_log_view_is_written"]
       oracle:
-        na: "an Oracle cdc export into a warehouse is refused at config load, and an Oracle incremental export reaches the same cdc_layout seam the lib cell grades"
+        na: "an Oracle cdc export into Snowflake is refused at config load, and an Oracle incremental export reaches the same cdc_layout seam the lib cell grades"
       lib:
         cells: ["lib:snowflake_takes_a_base_unless_log_view_is_written"]
 
@@ -3261,7 +3261,7 @@ seeds:
       mongo:
         cells: [snowflake_baseline_without_the_flag_lands_live_mongo, "lib:the_delete_flag_is_false_for_a_row_the_file_does_not_flag"]
       oracle:
-        na: "an Oracle cdc export into a warehouse is refused at config load, and the COPY select the lib cell grades is engine-independent"
+        na: "an Oracle cdc export into Snowflake is refused at config load, and the COPY select the lib cell grades is engine-independent"
       lib:
         cells: ["lib:the_delete_flag_is_false_for_a_row_the_file_does_not_flag"]
 
@@ -6215,7 +6215,7 @@ seeds:
       mongo:
         cells: [a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_view_bigquery, a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_view_snowflake, a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_compact_bigquery, a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_compact_snowflake]
       oracle:
-        na: "a CDC load refuses Oracle (Capability::CdcLoad), so no Oracle change log is ranked by this path"
+        na: "the Mongo row of the order table is the only one patched; an Oracle position keeps its own row, pinned by each_row_renders_its_order_for_both_dialects"
       lib:
         cells: ["lib:a_mongo_position_orders_by_cluster_time_then_ordinal_then_token", "lib:mongo_orders_by_cluster_time_ordinal_then_token_and_partitions_by_id"]
 
@@ -6434,8 +6434,25 @@ seeds:
       mongo:
         na: "the change stream carries no statement text: this path is never reached"
 
+  - name: oracle-direct-insert-skipped
+    class: "LogMiner files a direct-path insert (INSERT /*+ APPEND */, a MERGE with APPEND, FORALL with APPEND_VALUES) as DIRECT INSERT, the contents query asks for INSERT only, and the run passes over the rows, exit 0, with the checkpoint past them"
+    history: "found 2026-12-24 on 26ai by the performance measurements (2 plain and 500 direct rows, 2 delivered, exit 0); RED on main 746411b9"
+    scope: source
+    engines:
+      oracle:
+        switch: oracle-direct-insert-skipped
+        cells: [oracle_cdc_a_direct_path_insert_is_delivered]
+      postgres:
+        na: "no direct path: COPY is decoded as INSERT"
+      mysql:
+        na: "no direct path: LOAD DATA is logged as row events"
+      mssql:
+        na: "a bulk insert reaches the change table as ordinary insert rows (__$operation 2)"
+      mongo:
+        na: "every insert is an oplog entry of its own"
+
   - name: cdc-partition-data-change-not-refused
-    class: "an ALTER TABLE ... TRUNCATE PARTITION, DROP PARTITION or EXCHANGE PARTITION of a captured table (on SQL Server an ALTER TABLE ... SWITCH) is not read by the log reader: the rows it takes out have no row events, so the run exits 0 and they stay live in the destination"
+    class: "an ALTER TABLE ... TRUNCATE PARTITION, DROP PARTITION or EXCHANGE PARTITION of a captured table (on SQL Server an ALTER TABLE ... SWITCH, on Oracle also a DROP TABLE, a rename away and INCLUDING ROWS) is not read by the log reader: the rows it takes out have no row events, so the run exits 0 and they stay live in the destination"
     history: "owner roast 2026-10-31, handoff issue-no-policy-drop-database-partition; RED on main 2026-11-01 (the invocation ends with success (exit 0), expected RIVET_SOURCE_CDC_TRUNCATED (exit 5))"
     scope: source
     engines:
@@ -6448,7 +6465,8 @@ seeds:
         switch: cdc-partition-data-change-not-refused
         cells: [mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows, "lib:the_first_switch_of_the_history_is_the_stop"]
       oracle:
-        na: "LogMiner rows are decoded changes, not statement text this reader lexes: this path is never reached"
+        switch: cdc-partition-data-change-not-refused
+        cells: [oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes]
       mongo:
         na: "the change stream carries no statement text: this path is never reached"
 
@@ -7951,7 +7969,7 @@ seeds:
       mongo:
         na: "MongoDB timestamps are at most a millisecond"
       oracle:
-        na: "an Oracle CDC stream cannot be loaded (RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so no CDC key is admitted by landing"
+        cells: [an_oracle_stream_keyed_finer_than_a_microsecond_is_refused_by_check_as_by_load, "lib:key_admission_reads_only_an_incremental_or_cdc_export_with_a_load"]
       lib:
         cells: ["lib:key_admission_reads_only_an_incremental_or_cdc_export_with_a_load"]
 
@@ -10387,7 +10405,9 @@ seeds:
           - a_resume_load_over_a_dropped_table
           - a_stream_load_into_another_database_mongo
       oracle:
-        cells: [an_incremental_load_over_a_dropped_table_oracle]
+        cells:
+          - an_incremental_load_over_a_dropped_table_oracle
+          - a_stream_load_into_another_database_oracle
 
   - name: keyset-pass-builds-no-base
     class: "under `layout: base_buffer` the first run of an export that continues past its last key goes to the buffer, `rivet load` exits 0, and `rivet compact` finds no base to merge into"
@@ -10458,3 +10478,4 @@ seeds:
           - a_second_baseline_waits_for_an_emptied_log_mysql
           - a_second_baseline_waits_for_an_emptied_log_mssql
           - a_second_baseline_waits_for_an_emptied_log_mongo
+          - a_second_baseline_waits_for_an_emptied_log_oracle

@@ -648,10 +648,11 @@ scenarios:
 
   - id: replicated_database__cdc
     what: "a change stream into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source"
-    needs: [mode_cdc, cdc_load]
+    needs: [mode_cdc, cdc_load_clickhouse]
     postgres: { test: a_stream_load_into_a_replicated_database_postgres }
     mysql: { test: a_stream_load_into_a_replicated_database_mysql }
     mssql: { test: a_stream_load_into_a_replicated_database_mssql }
+    oracle: { test: a_stream_load_into_a_replicated_database_oracle }
     mongo: { test: a_stream_load_into_a_replicated_database_mongo }
 
   - id: reserved_source_column_bigquery

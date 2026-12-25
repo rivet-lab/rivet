@@ -54,7 +54,12 @@ fn may_select(src: &OracleSource, owner: &str, table: &str, column: &str) -> Res
         "{} WHERE 1 = 0",
         projection_sql(owner, table, &[column.to_string()])
     );
-    match src.conn.query(&sql, &[]) {
+    answered(src.conn.query(&sql, &[]))
+}
+
+/// `false` for a server's denial of `asked`, `true` for an answer; any other failure stays one.
+fn answered<T>(asked: std::result::Result<T, oracledb::Error>) -> Result<bool> {
+    match asked {
         Ok(_) => Ok(true),
         Err(e)
             if matches!(
@@ -150,6 +155,15 @@ pub(crate) fn resolve_grants(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the server's own denial means the account may not read a column.
+    #[test]
+    fn a_failure_that_is_no_denial_is_not_an_unreadable_column() {
+        let refused = || oracledb::Error::from(std::io::Error::other("connection reset"));
+        assert!(answered(Ok(())).unwrap());
+        let err = answered::<()>(Err(refused())).expect_err("no answer came from the server");
+        assert!(format!("{err:#}").contains("connection reset"), "{err:#}");
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

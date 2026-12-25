@@ -16,7 +16,8 @@ const CELL_MACRO_CEILING: u64 = 1; // ratchet-pin: harness-cell-macros (review 2
 // 193 -> 189 (2026-12-21): the per-engine hand tests of nine chunking rows call one body through generated cells.
 // 189 -> 188 (2026-12-22): ADR-0043 H4, the `services=` port lists of the gate's rig tests are gone.
 // 188 -> 187 (2026-12-23): docs/resilience-matrix.yaml is generated from the scenario registry and the product's phases and runners; the typed runner list of its live cells and the MongoDB branch of the two-run keyset row are gone, the engines of one row's gaps are a list.
-const ENGINE_LIST_CEILING: u64 = 187; // ratchet-pin: harness-engine-lists (review 2027-02-01)
+// 187 -> 186 (2026-12-24): the CDC differential names the engines of its liveness probe once.
+const ENGINE_LIST_CEILING: u64 = 186; // ratchet-pin: harness-engine-lists (review 2027-02-01)
 
 // 0 -> 14 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); H9 PR 3 generates the sibling families from the engine axis.
 // 14 -> 13 (2026-12-21): the per-engine hand tests of nine chunking rows call one body through generated cells.

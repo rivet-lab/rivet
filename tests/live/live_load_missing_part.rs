@@ -444,7 +444,7 @@ pub(crate) fn a_stream_that_lost_a_part_waits_for_a_fresh_snapshot(
     w: &Warehouse,
     scn: &mut CdcScenario,
 ) {
-    let (table, key) = (scn.table.clone(), scn.pk());
+    let (table, key) = (scn.landed(), scn.pk());
     let served = |rig: &Rig| -> Vec<i64> {
         let pairs = w.pairs(rig, &table, key, key, true, false);
         pairs.into_iter().map(|(k, _)| k).collect()
