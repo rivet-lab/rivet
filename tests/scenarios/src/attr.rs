@@ -5756,6 +5756,18 @@ define_scenarios! {
             stem: "a_run_past_its_cursor_is_not_told_to_clear_its_prefix",
         }),
     };
+    ContractCursorRunWarnsOfLateRows => {
+        matrix: OperatorContract,
+        id: "cursor_run_warns_of_late_rows",
+        what: "a run that continues past its stored cursor or key (incremental on an id, keyset_incremental, MongoDB resume) says, as `check` does, that a row which appears late under a lower value is never exported; a whole re-read does not",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_past_its_cursor_warns_of_late_rows",
+            stem: "a_run_past_its_cursor_warns_of_late_rows",
+        }),
+    };
     ContractReadOnlyState => {
         matrix: OperatorContract,
         id: "read_only_state",
