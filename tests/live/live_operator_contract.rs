@@ -112,6 +112,13 @@ fn unreachable(url: &str) -> String {
     format!("{scheme}://{user}127.0.0.1:9/{path}")
 }
 
+/// `url` with its credentials replaced by ones the server refuses, keeping the source it names.
+fn refused_credentials(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").expect("a URL");
+    let hosts = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
+    format!("{scheme}://nobody_rivet:wrong@{hosts}")
+}
+
 /// The MinIO credentials a rig's S3 destination reads.
 const MINIO_ENV: &[(&str, &str)] = &[
     ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
@@ -803,6 +810,51 @@ fn incremental_with_a_pending_delta(engine: SqlEngine, tag: &str) -> (Rig, Box<d
     (rig, guard)
 }
 
+/// Issue 1350: over the prefix `rig` delivered to, the next run reads past its cursor and is not told to clear the rows it will not read again.
+fn cursor_run_keeps_its_prefix(rig: &Rig, add: &dyn Fn()) {
+    for pass in 0..2 {
+        add();
+        let said = rig.run_ok_capture();
+        assert!(
+            !said.contains("clear the prefix"),
+            "pass {pass}: the prefix holds rows this export never reads again\n{said}"
+        );
+    }
+}
+
+/// [`cursor_run_keeps_its_prefix`] for `mode: incremental` and `keyset_incremental` of `engine`.
+fn sql_cursor_run_keeps_its_prefix(engine: SqlEngine) {
+    for (mode, lines) in [
+        ("incremental", &["cursor_column: id"][..]),
+        ("chunked", KEYSET_INCREMENTAL),
+    ] {
+        let (table, _guard) = id_v_table(engine, "oc_keepprefix", ROWS);
+        let rig = lines
+            .iter()
+            .fold(engine.rig(&table).mode(mode), |r, l| r.export_line(l));
+        rig.run_ok();
+        let next = std::cell::Cell::new(ROWS + 1);
+        cursor_run_keeps_its_prefix(&rig, &|| {
+            let id = next.replace(next.get() + 1);
+            insert_ids(engine, &table, id..=id);
+        });
+    }
+}
+
+/// [`cursor_run_keeps_its_prefix`] for a MongoDB `resume: true` export.
+fn mongo_cursor_run_keeps_its_prefix() {
+    let (url, m, _guard) = mongo_db("oc_keepprefix", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 40, resume: true");
+    rig.run_ok();
+    let next = std::cell::Cell::new(ROWS + 1);
+    cursor_run_keeps_its_prefix(&rig, &|| {
+        let id = next.replace(next.get() + 1);
+        m.append_int_id("t", id, 1);
+    });
+}
+
 /// RESULTS 3: a run over a state it cannot write is refused before it exports, and runs once the state is writable.
 fn read_only_state(engine: SqlEngine) {
     let (rig, _guard) = incremental_with_a_pending_delta(engine, "oc_rostate");
@@ -1381,11 +1433,11 @@ fn forced_resume_over_a_marker(engine: SqlEngine) {
 /// `apply --resume` after a run that never connected runs the export again: its journal says the last run failed, whatever marker an earlier run left.
 fn wave_retry_after_never_connected(mut rig: Rig, url: &str, grow: impl FnOnce()) {
     rig.run_ok();
-    let dead = unreachable(url);
+    let dead = refused_credentials(url);
     rig.rebuilt(|r| r.source_url(&dead));
     assert!(
         !rig.run().status.success(),
-        "fixture: nothing listens at {dead}"
+        "fixture: the server refuses {dead}"
     );
     rig.rebuilt(|r| r.source_url(url));
     grow();
@@ -1413,6 +1465,50 @@ fn wave_retry_sql(engine: SqlEngine) {
     wave_retry_after_never_connected(engine.rig(&table), engine.url(), move || {
         insert_ids(engine, &grown, ROWS + 1..=ROWS + 5)
     });
+}
+
+/// A run on another host failed and left the state; the source URL restored, `run --resume` is refused as complete and `apply --resume` skips: the failed run belongs to the other source.
+fn resume_after_a_run_on_another_host_failed(mut rig: Rig, url: &str) {
+    rig.run_ok();
+    let other = unreachable(url);
+    rig.rebuilt(|r| r.source_url(&other));
+    assert!(
+        !rig.run().status.success(),
+        "fixture: nothing listens at {other}"
+    );
+    rig.rebuilt(|r| r.source_url(url));
+    let store = Store::Local(rig.out_dir());
+    let parts = || {
+        store
+            .files()
+            .keys()
+            .filter(|k| k.ends_with(".parquet"))
+            .count()
+    };
+    let before = parts();
+    assert_refused(&rig.run_args(&["--resume"]), ALREADY_COMPLETE);
+    let applied = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
+    assert!(applied.status.success(), "{}", text(&applied));
+    assert_eq!(
+        parts(),
+        before,
+        "`apply --resume` re-exported a complete export whose newest failed run read another host\n{}",
+        text(&applied)
+    );
+}
+
+/// The operator-contract row `resume_after_a_run_on_another_host_failed` on the source `kind`.
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, _guard) = id_v_table(engine, "oc_other_host", ROWS);
+            resume_after_a_run_on_another_host_failed(engine.rig(&table), engine.url());
+        }
+        LiveSource::Mongo => {
+            let (url, _m, _guard) = mongo_db("oc_other_host", 20);
+            resume_after_a_run_on_another_host_failed(Rig::mongo_batch("t").source_url(&url), &url);
+        }
+    }
 }
 
 // (c) refusal -> remedy
@@ -3122,6 +3218,60 @@ fn validate_does_not_pass_a_part_whose_bytes_changed(kind: SourceType) {
     }
 }
 
+/// The operator-contract row `validate_part_without_a_checksum` on the source `kind`.
+fn validate_names_the_parts_without_a_recorded_checksum(kind: SourceType) {
+    needs_source::<()>(kind);
+    let graded = |rig: Rig| {
+        rig.run_ok();
+        let validated = |args: &[&str], said: bool| {
+            let out = rig.cli(args);
+            let printed = text(&out);
+            assert!(out.status.success(), "{printed}");
+            assert_eq!(
+                printed.contains("RIVET_VERIFY_CHECKSUM_NOT_RECORDED"),
+                said,
+                "{args:?}\n{printed}"
+            );
+            printed
+        };
+        validated(&["validate"], false);
+
+        let manifest = rig.out_dir().join("manifest.json");
+        let mut m: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        m["parts"][0]["content_fingerprint"] = "".into();
+        let parts = m["parts"].as_array().unwrap().len();
+        let bytes = serde_json::to_vec_pretty(&m).unwrap();
+        std::fs::write(&manifest, &bytes).unwrap();
+        std::fs::write(
+            rig.out_dir().join("_SUCCESS"),
+            rivet::manifest::success_marker_body(&bytes),
+        )
+        .unwrap();
+
+        let printed = validated(&["validate"], true);
+        let line = format!(
+            "warning: [RIVET_VERIFY_CHECKSUM_NOT_RECORDED] 1 of {parts} part(s) have no recorded checksum"
+        );
+        assert!(
+            printed.contains(&line) && printed.contains("status: PASSED"),
+            "{printed}"
+        );
+        validated(&["validate", "--format", "json"], true);
+        validated(&["validate", "--depth", "sample"], false);
+    };
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, _guard) = id_v_table(engine, "oc_nosum", ROWS);
+            graded(engine.rig(&table));
+        }
+        LiveSource::Mongo => {
+            let (url, _m, _guard) = mongo_db("oc_nosum", ROWS);
+            graded(Rig::mongo_batch("t").source_url(&url));
+        }
+    }
+}
+
 /// The operator-contract row `validate_changed_cdc_part` on the source `kind`: the baseline's part, and a change part of a run that was not the last.
 fn validate_does_not_pass_a_cdc_part_whose_bytes_changed(kind: SourceType) {
     needs_stream::<()>(kind);
@@ -3436,6 +3586,18 @@ fn run_validate_failure_leaves_a_whole_table_reread_unchanged_postgres() {
     failed_validate_rereads_the_whole_table(pg, "chunked", &keyset);
     let checkpoint = [&keyset[..], &["chunk_checkpoint: true"]].concat();
     failed_validate_rereads_the_whole_table(pg, "chunked", &checkpoint);
+}
+
+/// The operator-contract row `cursor_run_keeps_its_prefix` on the source `kind`.
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            sql_cursor_run_keeps_its_prefix(engine);
+        }
+        LiveSource::Mongo => {
+            mongo_cursor_run_keeps_its_prefix();
+        }
+    }
 }
 
 /// The operator-contract row `read_only_state` on the source `kind`.
@@ -7644,6 +7806,42 @@ fn validate_does_not_pass_a_part_whose_bytes_changed_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn validate_names_the_parts_without_a_recorded_checksum_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_names_the_parts_without_a_recorded_checksum(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_names_the_parts_without_a_recorded_checksum_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_names_the_parts_without_a_recorded_checksum(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_names_the_parts_without_a_recorded_checksum_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_names_the_parts_without_a_recorded_checksum(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_names_the_parts_without_a_recorded_checksum_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_names_the_parts_without_a_recorded_checksum(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_names_the_parts_without_a_recorded_checksum_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_names_the_parts_without_a_recorded_checksum(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn validate_does_not_pass_a_cdc_part_whose_bytes_changed_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     validate_does_not_pass_a_cdc_part_whose_bytes_changed(SourceType::Postgres)
@@ -8055,6 +8253,42 @@ fn run_validate_failure_holds_the_parallel_keyset_cursor_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_past_its_cursor_is_not_told_to_clear_its_prefix(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_past_its_cursor_is_not_told_to_clear_its_prefix(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_past_its_cursor_is_not_told_to_clear_its_prefix(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_past_its_cursor_is_not_told_to_clear_its_prefix(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_past_its_cursor_is_not_told_to_clear_its_prefix(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable(SourceType::Postgres)
@@ -8412,6 +8646,42 @@ fn a_wave_retry_reruns_the_export_whose_last_run_never_connected_oracle() {
 fn a_wave_retry_reruns_the_export_whose_last_run_never_connected_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_wave_retry_reruns_the_export_whose_last_run_never_connected(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(SourceType::Mongo)
 }
 
 #[test]

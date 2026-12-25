@@ -1667,6 +1667,54 @@ fn assert_scalar_within_obeys_its_budget(
     );
 }
 
+/// The slow count of `engine`, the read of 42 beside it and the guard of what they read: every row costs the server a fixed time, so the whole count outlasts a 1 s budget.
+fn slow_scalar(engine: SqlEngine) -> (String, &'static str, Option<Box<dyn std::any::Any>>) {
+    match engine {
+        SqlEngine::Pg => (
+            format!(
+                "SELECT COUNT(*) FROM generate_series(1, {TIMEOUT_ROWS}) g WHERE pg_sleep(0.002) IS NOT NULL"
+            ),
+            "SELECT 41 + 1",
+            None,
+        ),
+        SqlEngine::Mysql => {
+            let (table, guard) = engine.range_table("pk_sto_sc");
+            engine.insert(&table, 1..=TIMEOUT_ROWS, 5, None);
+            (
+                format!("SELECT COUNT(*) FROM {table} WHERE SLEEP(0.002) = 0"),
+                "SELECT 41 + 1",
+                Some(guard),
+            )
+        }
+        SqlEngine::Mssql => (
+            format!(
+                "SELECT COUNT(*) FROM (SELECT TOP {TIMEOUT_ROWS} ROW_NUMBER() OVER (ORDER BY (SELECT 1)) l FROM sys.all_columns) t \
+                 WHERE (SELECT COUNT(*) FROM sys.all_columns a CROSS JOIN (SELECT TOP 2 name FROM sys.all_columns) b WHERE CHECKSUM(a.name, b.name, t.l) <> 0) > 1"
+            ),
+            "SELECT 41 + 1",
+            None,
+        ),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => (
+            format!(
+                "SELECT COUNT(*) FROM (SELECT LEVEL l FROM dual CONNECT BY LEVEL <= {TIMEOUT_ROWS}) \
+                 WHERE (SELECT COUNT(*) FROM dual CONNECT BY LEVEL <= 20000 + MOD(l, 1)) > 0"
+            ),
+            "SELECT 41 + 1 FROM dual",
+            None,
+        ),
+    }
+}
+
+/// The bounded scalar read of `source`, connected to `engine`, is cancelled at its budget and leaves the connection usable.
+pub(crate) fn assert_scalar_within_obeys_on(
+    engine: SqlEngine,
+    source: &mut dyn rivet::source::Source,
+) {
+    let (slow_count, forty_two, _guard) = slow_scalar(engine);
+    assert_scalar_within_obeys_its_budget(source, &slow_count, forty_two);
+}
+
 /// PostgreSQL: the bounded scalar read is cancelled by `SET LOCAL statement_timeout` and leaves the connection usable.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -1674,71 +1722,16 @@ fn a_bounded_scalar_read_is_cancelled_at_its_budget_postgres() {
     let pg = needs::<Postgres>();
     let pg_url = pg.url();
     let mut source = rivet::source::postgres::PostgresSource::connect(pg_url.as_str()).unwrap();
-    assert_scalar_within_obeys_its_budget(
-        &mut source,
-        &format!(
-            "SELECT COUNT(*) FROM generate_series(1, {TIMEOUT_ROWS}) g WHERE pg_sleep(0.002) IS NOT NULL"
-        ),
-        "SELECT 41 + 1",
-    );
+    assert_scalar_within_obeys_on(SqlEngine::Pg, &mut source);
 }
 
 /// MySQL: the bounded scalar read is cancelled by `max_execution_time` and leaves the session as it was.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_bounded_scalar_read_is_cancelled_at_its_budget_mysql() {
-    use mysql::prelude::Queryable;
     let mysql = needs::<Mysql>();
-    let table = unique_name("pk_sto_sc");
-    let mut c = mysql_connect();
-    c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
-        .unwrap();
-    c.query_drop(format!(
-        "CREATE TABLE {table} (id BIGINT NOT NULL PRIMARY KEY)"
-    ))
-    .unwrap();
-    c.query_drop("SET SESSION cte_max_recursion_depth = 5000")
-        .unwrap();
-    c.query_drop(format!(
-        "INSERT INTO {table} (id) \
-         WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n < {TIMEOUT_ROWS}) \
-         SELECT n FROM seq"
-    ))
-    .unwrap();
     let mut source = rivet::source::mysql::MysqlSource::connect(&mysql.url()).unwrap();
-    assert_scalar_within_obeys_its_budget(
-        &mut source,
-        &format!("SELECT COUNT(*) FROM {table} WHERE SLEEP(0.002) = 0"),
-        "SELECT 41 + 1",
-    );
-    let _ = c.query_drop(format!("DROP TABLE IF EXISTS {table}"));
-}
-
-/// SQL Server: the bounded scalar read of `source` is stopped at its budget by the setting's code, and the next read answers its own question.
-pub(crate) fn assert_tds_scalar_within_obeys_its_budget(source: &mut dyn rivet::source::Source) {
-    assert_scalar_within_obeys_its_budget(
-        source,
-        &format!(
-            "SELECT COUNT(*) FROM (SELECT TOP {TIMEOUT_ROWS} ROW_NUMBER() OVER (ORDER BY (SELECT 1)) l FROM sys.all_columns) t \
-             WHERE (SELECT COUNT(*) FROM sys.all_columns a CROSS JOIN (SELECT TOP 2 name FROM sys.all_columns) b WHERE CHECKSUM(a.name, b.name, t.l) <> 0) > 1"
-        ),
-        "SELECT 41 + 1",
-    );
-}
-
-/// Oracle: the bounded scalar read is cancelled by the call timeout and leaves the connection usable; the caller holds the stand.
-#[cfg(feature = "oracle")]
-pub(crate) fn assert_oracle_scalar_within_obeys_its_budget() {
-    let mut source =
-        rivet::engines::connect(rivet::config::SourceType::Oracle, ORACLE_URL, None, None).unwrap();
-    assert_scalar_within_obeys_its_budget(
-        source.as_mut(),
-        &format!(
-            "SELECT COUNT(*) FROM (SELECT LEVEL l FROM dual CONNECT BY LEVEL <= {TIMEOUT_ROWS}) \
-             WHERE (SELECT COUNT(*) FROM dual CONNECT BY LEVEL <= 20000 + MOD(l, 1)) > 0"
-        ),
-        "SELECT 41 + 1 FROM dual",
-    );
+    assert_scalar_within_obeys_on(SqlEngine::Mysql, &mut source);
 }
 
 /// Dense keys of a skew fixture: a block at the bottom of the key axis, the nil uuid among them.
@@ -2407,7 +2400,7 @@ fn a_skewed_uniqueidentifier_keyset_keeps_row_percentiles_mssql() {
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
 }
 
-/// `chunk_by_key` with `parallel: 4` delivers every key of `1..=3000` exactly once and fans out to at least two range workers.
+/// `chunk_by_key` with `parallel: 4` delivers every key exactly once, over more ranges than it opens source connections.
 fn parallel_keyset_fans_out_and_reads_every_key(kind: SourceType) {
     let e = sql(kind);
     let _duckdb = e.alive_with::<DuckDb>();
@@ -2415,8 +2408,10 @@ fn parallel_keyset_fans_out_and_reads_every_key(kind: SourceType) {
     let (table, _guard) = e.create("pk_par", &columns);
     e.insert_rows(&table, "id, payload", 1..=3000, |i| format!("({i}, {i})"));
     let lines = ["chunk_by_key: id", "parallel: 4", "chunk_size: 500"];
-    let rig = e.staged(e.rig(&table), "chunked", &lines);
+    let (forward, via) = respelled_source(e.url());
+    let rig = e.staged(e.rig(&table).source_url(&via), "chunked", &lines);
     rig.run_ok();
+    let opened = forward.accepted();
     let out = rig.out_dir();
     assert_eq!(
         duckdb_total_parquet_rows(&out),
@@ -2428,10 +2423,14 @@ fn parallel_keyset_fans_out_and_reads_every_key(kind: SourceType) {
         (1..=3000).collect::<BTreeSet<i64>>(),
         "the union of all workers' keys must equal 1..=n"
     );
-    let workers = worker_fanout(&out);
+    let ranges = worker_fanout(&out);
     assert!(
-        workers >= 2,
-        "parallel keyset must fan out to ≥2 workers, got {workers} — the boundary probe collapsed"
+        ranges > 6,
+        "{ranges} ranges: the boundary probe collapsed, or a connection per range would fit too"
+    );
+    assert!(
+        opened <= 6,
+        "{opened} source connections for 4 workers over {ranges} ranges"
     );
 }
 
@@ -2476,6 +2475,46 @@ fn parallel_keyset_rerun_after_a_range_committed(kind: SourceType) {
     );
 }
 
+/// `tuning.throttle_ms` pauses a chunked export between its chunks: a chunk whose pauses add up past the source's limit on an open read is read in time, by key and by range.
+fn a_chunk_rests_after_its_read_not_inside_it(kind: SourceType) {
+    let e = sql(kind);
+    let _duckdb = e.alive_with::<DuckDb>();
+    let (payload, value) = match e {
+        SqlEngine::Pg => ("TEXT", "REPEAT('x', 40000)"),
+        SqlEngine::Mysql => ("LONGTEXT", "REPEAT('x', 100000)"),
+        SqlEngine::Mssql => (
+            "VARCHAR(MAX)",
+            "REPLICATE(CAST('x' AS VARCHAR(MAX)), 40000)",
+        ),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => ("VARCHAR2(4000)", "RPAD('x', 4000, 'x')"),
+    };
+    let columns = format!(
+        "id {} PRIMARY KEY, payload {payload} NOT NULL",
+        e.range_int()
+    );
+    let (table, _guard) = e.create("rest_after", &columns);
+    e.insert_rows(&table, "id, payload", 1..=600, |i| {
+        format!("({i}, {value})")
+    });
+    let limit = "?options=-c%20idle_in_transaction_session_timeout%3D500";
+    let suffix = if kind == SourceType::Postgres {
+        limit
+    } else {
+        ""
+    };
+    let url = format!("{}{suffix}", e.url());
+    for by in ["chunk_by_key: id", "chunk_column: id"] {
+        let lines = [
+            by,
+            "chunk_size: 300",
+            "tuning: {batch_size: 50, throttle_ms: 800, statement_timeout_s: 2, max_retries: 0}",
+        ];
+        e.staged(e.rig(&table).source_url(&url), "chunked", &lines)
+            .run_ok();
+    }
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
@@ -2505,6 +2544,35 @@ fn keyset_parallel_fanout_mssql() {
 fn keyset_parallel_fanout_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     parallel_keyset_fans_out_and_reads_every_key(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pause_after_the_read_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_chunk_rests_after_its_read_not_inside_it(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pause_after_the_read_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_chunk_rests_after_its_read_not_inside_it(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pause_after_the_read_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_chunk_rests_after_its_read_not_inside_it(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pause_after_the_read_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_chunk_rests_after_its_read_not_inside_it(SourceType::Oracle)
 }
 
 #[test]

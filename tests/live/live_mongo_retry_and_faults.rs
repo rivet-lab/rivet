@@ -5,14 +5,13 @@
 //!
 //! These prove the Mongo batch read path RECOVERS from a mid-scan transport
 //! outage via rivet's chunk retry loop — the operational parity the SQL engines
-//! have. A dropped socket surfaces as `mongodb::error::ErrorKind::Io`; rivet
-//! classifies it TRANSIENT and retries on a fresh connection rather than aborting.
+//! have. A socket closed inside a reply surfaces as `ErrorKind::InvalidResponse`
+//! (driver 3.10), a reset one as `ErrorKind::Io`; rivet classifies both TRANSIENT
+//! by type and retries on a fresh connection rather than aborting.
 //!
-//! Scope note: an `Io` drop is *also* matched by the retry string fallback
-//! ("connection reset" / "unexpected eof"), so these tests do not, on their own,
-//! isolate the typed `classify_mongo_error` arm — its non-redundant value is the
-//! retryable-read COMMAND CODES (replica-set failover: stepdown / election),
-//! which Toxiproxy (network faults, not server command errors) cannot induce.
+//! Scope note: the retryable-read COMMAND CODES (replica-set failover: stepdown /
+//! election) are server command errors, which Toxiproxy (network faults) cannot
+//! induce.
 //!
 //! Reads cross Toxiproxy (`:27019` → `mongo:27017`); the collection is seeded
 //! over the DIRECT `:27017` driver so the fault only ever hits rivet's reads.

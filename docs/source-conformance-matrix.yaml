@@ -1,109 +1,171 @@
-# Source conformance matrix: every method of the `Source` trait (crates/rivet-source/src/source/mod.rs), per engine, called directly on a live source.
+# Source conformance matrix: every method of the `Source` and `Catalog` traits, called directly on a live source, mapped to the test that grades it.
+# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
+# (dev/pytools/scenario_matrix.py over `SourceMethod::ALL` of tests/scenarios/src/source_method.rs).
+#
+# Columns = `SourceType::ALL`. A row is a method; `Source::catalog` lends the `Catalog` whose methods have rows of their own. The live cells call through a source that implements both
+# traits from the same list and records each call (tests/live/live_source_conformance.rs): a method added to a trait, which has no default body, does not compile there before it has
+# a row, and a cell that never calls its method is red. What an engine answers in its own way is an arm of the shared body.
 
 axis: SourceType
-engines: [postgres, mysql, mssql, mongo, oracle]
+engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
-  - id: source_query_scalar
-    what: "query_scalar returns a number as text and a NULL as none (MongoDB: the reconcile count, and none for any other scalar)"
-    postgres: { test: a_source_answers_every_method_postgres }
-    mysql:    { test: a_source_answers_every_method_mysql }
-    mssql:    { test: a_source_answers_every_method_mssql }
-    mongo:    { test: a_source_answers_every_method_mongo }
-    oracle:   { test: a_source_answers_every_method_oracle }
-
-  - id: source_primary_key
-    what: "the catalog's primary_key answers the key columns in KEY order (a two-column key declared `(b, a)`), and unknown for a table without a key (MongoDB: always `_id`)"
-    postgres: { test: a_source_answers_every_method_postgres }
-    mysql:    { test: a_source_answers_every_method_mysql }
-    mssql:    { test: a_source_answers_every_method_mssql }
-    mongo:    { test: a_source_answers_every_method_mongo }
-    oracle:   { test: a_source_answers_every_method_oracle }
-
-  - id: source_introspect_for_chunking
-    what: "introspect_for_chunking names the single integer key, the keyset keys with the primary key first, the integer columns and the row count; a keyless table has none of the keys"
-    postgres: { test: a_source_answers_every_method_postgres }
-    mysql:    { test: a_source_answers_every_method_mysql }
-    mssql:    { test: a_source_answers_every_method_mssql }
-    mongo:    { test: a_source_answers_every_method_mongo }
-    oracle:   { test: a_source_answers_every_method_oracle }
-
-  - id: source_type_mappings
-    what: "the catalog's type_mappings lists every column of the query in order with a native type and an Arrow type"
-    postgres: { test: a_source_answers_every_method_postgres }
-    mysql:    { test: a_source_answers_every_method_mysql }
-    mssql:    { test: a_source_answers_every_method_mssql }
-    mongo:    { test: a_source_answers_every_method_mongo }
-    oracle:   { test: a_source_answers_every_method_oracle }
-
-  - id: source_native_column_types
-    what: "the catalog's native_column_types adds the full type where the wire metadata lacks it (MySQL `datetime(6)`), and nothing elsewhere"
-    postgres: { test: a_source_answers_every_method_postgres }
-    mysql:    { test: a_source_answers_every_method_mysql }
-    mssql:    { test: a_source_answers_every_method_mssql }
-    mongo:    { test: a_source_answers_every_method_mongo }
-    oracle:   { test: a_source_answers_every_method_oracle }
-
-  - id: source_readable_columns
-    what: "the catalog's readable_columns answers every column of a table for an account with no column grants and the SELECT naming them (MongoDB: refused with RIVET_SOURCE_COLUMNS_UNREADABLE for a collection with no column-grant view)"
-    postgres: { test: a_source_answers_every_method_postgres }
-    mysql:    { test: a_source_answers_every_method_mysql }
-    mssql:    { test: a_source_answers_every_method_mssql }
-    mongo:    { test: a_source_answers_every_method_mongo }
-    oracle:   { test: a_source_answers_every_method_oracle }
-
-  - id: source_column_nullable
-    what: "the catalog's column_nullable answers the server's NOT NULL flag of a described column, and unknown for a column the query lacks (MongoDB: always unknown)"
-    postgres: { test: a_source_answers_every_method_postgres }
-    mysql:    { test: a_source_answers_every_method_mysql }
-    mssql:    { test: a_source_answers_every_method_mssql }
-    mongo:    { test: a_source_answers_every_method_mongo }
-    oracle:   { test: a_source_answers_every_method_oracle }
-
-  - id: source_finer_than_microsecond
-    what: "the catalog's finer_than_microsecond_columns and finer_than_microsecond_in_query name the timestamp columns finer than a microsecond (SQL Server datetime2(7), Oracle TIMESTAMP(9)) and none elsewhere"
-    postgres: { test: a_source_answers_every_method_postgres }
-    mysql:    { test: a_source_answers_every_method_mysql }
-    mssql:    { test: a_source_answers_every_method_mssql }
-    mongo:    { test: a_source_answers_every_method_mongo }
-    oracle:   { test: a_source_answers_every_method_oracle }
-
-  - id: source_query_scalar_within
-    what: "query_scalar_within cancels a read that outlasts its budget with the coded statement-timeout error, serves the next read, and with no budget returns the read's value"
-    postgres: { test: a_bounded_scalar_read_is_cancelled_at_its_budget_postgres }
-    mysql:    { test: a_bounded_scalar_read_is_cancelled_at_its_budget_mysql }
-    mssql:    { test: a_source_answers_every_method_mssql }
-    mongo:    { na: "MongoDB keeps the default query_scalar_within, which is query_scalar, and its one scalar is a reconcile count that is not a timed statement" }
-    oracle:   { test: a_source_answers_every_method_oracle }
-
-  - id: source_server_context
-    what: "server_context is a JSON object naming the engine and a version"
-    postgres: { test: a_source_answers_every_method_postgres }
-    mysql:    { test: a_source_answers_every_method_mysql }
-    mssql:    { test: a_source_answers_every_method_mssql }
-    mongo:    { test: a_source_answers_every_method_mongo }
-    oracle:   { test: a_source_answers_every_method_oracle }
-
-  - id: source_harm_counters
-    what: "harm_counters are named after their engine, each once, and none is negative"
-    postgres: { test: a_source_answers_every_method_postgres }
-    mysql:    { test: a_source_answers_every_method_mysql }
-    mssql:    { test: a_source_answers_every_method_mssql }
-    mongo:    { test: a_source_answers_every_method_mongo }
-    oracle:   { test: a_source_answers_every_method_oracle }
-
-  - id: source_sample_governor_pressure
-    what: "sample_governor_pressure is a counter that does not go down between two samples (MongoDB: none, it has no foreign-pressure counter)"
-    postgres: { test: a_source_answers_every_method_postgres }
-    mysql:    { test: a_source_answers_every_method_mysql }
-    mssql:    { test: a_source_answers_every_method_mssql }
-    mongo:    { test: a_source_answers_every_method_mongo }
-    oracle:   { test: a_source_answers_every_method_oracle }
+  - id: source_types
+    what: "types names the engine the source reads"
+    postgres: { test: source_types_postgres }
+    mysql: { test: source_types_mysql }
+    mssql: { test: source_types_mssql }
+    oracle: { test: source_types_oracle }
+    mongo: { test: source_types_mongo }
 
   - id: source_export
     what: "export hands the sink every row once under the query's columns, and no row for an empty result"
-    postgres: { test: a_source_answers_every_method_postgres }
-    mysql:    { test: a_source_answers_every_method_mysql }
-    mssql:    { test: a_source_answers_every_method_mssql }
-    mongo:    { test: a_source_answers_every_method_mongo }
-    oracle:   { test: a_source_answers_every_method_oracle }
+    postgres: { test: source_export_postgres }
+    mysql: { test: source_export_mysql }
+    mssql: { test: source_export_mssql }
+    oracle: { test: source_export_oracle }
+    mongo: { test: source_export_mongo }
+
+  - id: source_pin_incarnation
+    what: "pin_incarnation makes a read of a MongoDB collection under another UUID stop with RIVET_SOURCE_COLLECTION_NOT_FOUND, and changes nothing on an engine that keeps no incarnation"
+    postgres: { test: source_pin_incarnation_postgres }
+    mysql: { test: source_pin_incarnation_mysql }
+    mssql: { test: source_pin_incarnation_mssql }
+    oracle: { test: source_pin_incarnation_oracle }
+    mongo: { test: source_pin_incarnation_mongo }
+
+  - id: source_query_scalar
+    what: "query_scalar returns a number as text and a NULL as none (MongoDB: the reconcile count, and none for any other scalar)"
+    postgres: { test: source_query_scalar_postgres }
+    mysql: { test: source_query_scalar_mysql }
+    mssql: { test: source_query_scalar_mssql }
+    oracle: { test: source_query_scalar_oracle }
+    mongo: { test: source_query_scalar_mongo }
+
+  - id: source_query_scalar_within
+    what: "query_scalar_within cancels a read that outlasts its budget with the coded statement-timeout error, serves the next read, and with no budget returns the read's value (MongoDB: the reconcile count, which is no timed statement)"
+    postgres: { test: source_query_scalar_within_postgres }
+    mysql: { test: source_query_scalar_within_mysql }
+    mssql: { test: source_query_scalar_within_mssql }
+    oracle: { test: source_query_scalar_within_oracle }
+    mongo: { test: source_query_scalar_within_mongo }
+
+  - id: source_replication_slot_exists
+    what: "replication_slot_exists tells a slot of the server from a name that is none (every engine but PostgreSQL: refused with RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED)"
+    postgres: { test: source_replication_slot_exists_postgres }
+    mysql: { test: source_replication_slot_exists_mysql }
+    mssql: { test: source_replication_slot_exists_mssql }
+    oracle: { test: source_replication_slot_exists_oracle }
+    mongo: { test: source_replication_slot_exists_mongo }
+
+  - id: source_introspect_for_chunking
+    what: "introspect_for_chunking names the single integer key, the keyset keys with the primary key first, the integer columns and the row count; a keyless table has none of the keys (MongoDB: refused, it has no chunked mode)"
+    postgres: { test: source_introspect_for_chunking_postgres }
+    mysql: { test: source_introspect_for_chunking_mysql }
+    mssql: { test: source_introspect_for_chunking_mssql }
+    oracle: { test: source_introspect_for_chunking_oracle }
+    mongo: { test: source_introspect_for_chunking_mongo }
+
+  - id: source_refuse_unstreamable
+    what: "refuse_unstreamable lets a table the change stream captures whole pass (Oracle: a table with a CLOB is refused by the column's name)"
+    postgres: { test: source_refuse_unstreamable_postgres }
+    mysql: { test: source_refuse_unstreamable_mysql }
+    mssql: { test: source_refuse_unstreamable_mssql }
+    oracle: { test: source_refuse_unstreamable_oracle }
+    mongo: { test: source_refuse_unstreamable_mongo }
+
+  - id: source_sample_governor_pressure
+    what: "sample_governor_pressure is the server's own counter, between two direct reads of it (MongoDB: none, it has no foreign-pressure counter)"
+    postgres: { test: source_sample_governor_pressure_postgres }
+    mysql: { test: source_sample_governor_pressure_mysql }
+    mssql: { test: source_sample_governor_pressure_mssql }
+    oracle: { test: source_sample_governor_pressure_oracle }
+    mongo: { test: source_sample_governor_pressure_mongo }
+
+  - id: source_harm_counters
+    what: "harm_counters are named after their engine, each once, and none is negative"
+    postgres: { test: source_harm_counters_postgres }
+    mysql: { test: source_harm_counters_mysql }
+    mssql: { test: source_harm_counters_mssql }
+    oracle: { test: source_harm_counters_oracle }
+    mongo: { test: source_harm_counters_mongo }
+
+  - id: source_server_context
+    what: "server_context is a JSON object naming the engine and a version"
+    postgres: { test: source_server_context_postgres }
+    mysql: { test: source_server_context_mysql }
+    mssql: { test: source_server_context_mssql }
+    oracle: { test: source_server_context_oracle }
+    mongo: { test: source_server_context_mongo }
+
+  - id: source_type_mappings
+    what: "the catalog's type_mappings lists every column of the query in order with a native type and an Arrow type"
+    postgres: { test: source_type_mappings_postgres }
+    mysql: { test: source_type_mappings_mysql }
+    mssql: { test: source_type_mappings_mssql }
+    oracle: { test: source_type_mappings_oracle }
+    mongo: { test: source_type_mappings_mongo }
+
+  - id: source_primary_key
+    what: "the catalog's primary_key answers the key columns in KEY order (a two-column key declared `(b, a)`), and unknown for a table without a key (MongoDB: always `_id`)"
+    postgres: { test: source_primary_key_postgres }
+    mysql: { test: source_primary_key_mysql }
+    mssql: { test: source_primary_key_mssql }
+    oracle: { test: source_primary_key_oracle }
+    mongo: { test: source_primary_key_mongo }
+
+  - id: source_readable_columns
+    what: "the catalog's readable_columns answers every column of a table for an account with no column grants and the SELECT naming them (MongoDB: refused with RIVET_SOURCE_COLUMNS_UNREADABLE for a collection with no column-grant view)"
+    postgres: { test: source_readable_columns_postgres }
+    mysql: { test: source_readable_columns_mysql }
+    mssql: { test: source_readable_columns_mssql }
+    oracle: { test: source_readable_columns_oracle }
+    mongo: { test: source_readable_columns_mongo }
+
+  - id: source_column_nullable
+    what: "the catalog's column_nullable answers the server's NOT NULL flag of a described column, and unknown for a column the query lacks (MongoDB: always unknown)"
+    postgres: { test: source_column_nullable_postgres }
+    mysql: { test: source_column_nullable_mysql }
+    mssql: { test: source_column_nullable_mssql }
+    oracle: { test: source_column_nullable_oracle }
+    mongo: { test: source_column_nullable_mongo }
+
+  - id: source_finer_than_microsecond_columns
+    what: "the catalog's finer_than_microsecond_columns names the timestamp columns of a table finer than a microsecond (SQL Server datetime2(7), Oracle TIMESTAMP(9)) and none elsewhere"
+    postgres: { test: source_finer_than_microsecond_columns_postgres }
+    mysql: { test: source_finer_than_microsecond_columns_mysql }
+    mssql: { test: source_finer_than_microsecond_columns_mssql }
+    oracle: { test: source_finer_than_microsecond_columns_oracle }
+    mongo: { test: source_finer_than_microsecond_columns_mongo }
+
+  - id: source_finer_than_microsecond_in_query
+    what: "the catalog's finer_than_microsecond_in_query names the timestamp columns of a query's result finer than a microsecond (SQL Server datetime2(7), Oracle TIMESTAMP(9)) and none elsewhere"
+    postgres: { test: source_finer_than_microsecond_in_query_postgres }
+    mysql: { test: source_finer_than_microsecond_in_query_mysql }
+    mssql: { test: source_finer_than_microsecond_in_query_mssql }
+    oracle: { test: source_finer_than_microsecond_in_query_oracle }
+    mongo: { test: source_finer_than_microsecond_in_query_mongo }
+
+  - id: source_native_column_types
+    what: "the catalog's native_column_types adds the full type where the wire metadata lacks it (MySQL `datetime(6)`), and nothing elsewhere"
+    postgres: { test: source_native_column_types_postgres }
+    mysql: { test: source_native_column_types_mysql }
+    mssql: { test: source_native_column_types_mssql }
+    oracle: { test: source_native_column_types_oracle }
+    mongo: { test: source_native_column_types_mongo }
+
+  - id: source_captured_relations
+    what: "the catalog's captured_relations answers the relation a stream's table name stands for, and none for a name that finds nothing on PostgreSQL (Oracle: the name as its catalog spells it; the other engines: an empty list)"
+    postgres: { test: source_captured_relations_postgres }
+    mysql: { test: source_captured_relations_mysql }
+    mssql: { test: source_captured_relations_mssql }
+    oracle: { test: source_captured_relations_oracle }
+    mongo: { test: source_captured_relations_mongo }
+
+  - id: source_schemas_of
+    what: "the catalog's schemas_of answers the schema a bare name is found in and the server's own number of the table, and none for a name that finds nothing (MySQL and MongoDB: an empty list)"
+    postgres: { test: source_schemas_of_postgres }
+    mysql: { test: source_schemas_of_mysql }
+    mssql: { test: source_schemas_of_mssql }
+    oracle: { test: source_schemas_of_oracle }
+    mongo: { test: source_schemas_of_mongo }

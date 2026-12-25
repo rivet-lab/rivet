@@ -6,6 +6,7 @@ pub(crate) mod checkpoint_identity;
 mod declared_text;
 pub use declared_text::DeclaredText;
 pub(crate) mod identity;
+pub(crate) mod mysql_retype;
 pub(crate) mod partition_guard;
 /// The routing rule under the name the engines call it by; the file sink is `pipeline::cdc::sink`.
 pub(crate) mod sink {
@@ -824,10 +825,16 @@ pub fn ensure_checkpoint_anchor(
             ),
         )
     })?;
-    if Position::load(ckpt)?.is_some() {
-        return Ok(());
+    match resumes_from(engine, ckpt, prior)? {
+        Some(_) => Ok(()),
+        None => pin(ckpt),
     }
-    if prior.any() {
+}
+
+/// The position `ckpt` holds, `None` on a first run; refused when the file is gone while a run before left evidence.
+pub fn resumes_from(engine: SourceType, ckpt: &Path, prior: PriorRun) -> Result<Option<Position>> {
+    let position = Position::load(ckpt)?;
+    if position.is_none() && prior.any() {
         return Err(checkpoint_identity::checkpoint_invalid(format!(
             "{} cdc: checkpoint '{}' is missing but prior-run evidence exists — \
              restore the checkpoint file, or: {}",
@@ -836,7 +843,7 @@ pub fn ensure_checkpoint_anchor(
             checkpoint_identity::RECOVER
         )));
     }
-    pin(ckpt)
+    Ok(position)
 }
 
 /// Add an engine's setup hint only to errors rivet did not raise itself.
@@ -2479,6 +2486,28 @@ mod tests {
                 Some("RIVET_SOURCE_CDC_CHECKPOINT_INVALID"),
                 "{engine:?}"
             );
+        }
+    }
+
+    /// A first run has no position, and a held position is returned whatever ran before.
+    #[test]
+    fn a_position_is_asked_for_only_where_a_run_before_left_evidence() {
+        let d = tempfile::tempdir().unwrap();
+        let ckpt = d.path().join("c.ckpt");
+        let asked = |snapshot: bool| {
+            let checkpoint = ckpt.exists();
+            let prior = PriorRun {
+                checkpoint,
+                snapshot,
+            };
+            resumes_from(SourceType::Mysql, &ckpt, prior)
+        };
+        assert!(asked(false).unwrap().is_none());
+        assert!(asked(true).is_err());
+        let held = Position::new(serde_json::json!({"file": "b.1", "pos": 4}));
+        held.save(&ckpt).unwrap();
+        for snapshot in [false, true] {
+            assert_eq!(asked(snapshot).unwrap().as_ref(), Some(&held));
         }
     }
 
