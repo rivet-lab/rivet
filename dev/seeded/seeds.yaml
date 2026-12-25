@@ -1671,6 +1671,23 @@ seeds:
       oracle:
         cells: [run_validate_fails_the_run_over_a_failed_validation_oracle]
 
+  - name: run-validate-passes-over-an-unanswering-store
+    class: "`run --validate` keeps its pass when the store does not return the manifest it is to check: `validated: pass`, `_SUCCESS` written, exit 0"
+    history: "see #1335 - an S3, GCS or Azure store that takes the parts and answers a read of `manifest.json` with 403, 503 or a closed connection: exit 0, while `rivet validate` on that prefix exits 1"
+    scope: source
+    switch: run-validate-passes-over-an-unanswering-store
+    engines:
+      postgres:
+        cells: [run_validate_does_not_pass_over_a_manifest_the_store_withholds_postgres, "lib:the_manifest_pass_withdraws_validated_when_the_store_does_not_answer"]
+      mysql:
+        cells: [run_validate_does_not_pass_over_a_manifest_the_store_withholds_mysql, "lib:the_manifest_pass_withdraws_validated_when_the_store_does_not_answer"]
+      mssql:
+        cells: [run_validate_does_not_pass_over_a_manifest_the_store_withholds_mssql, "lib:the_manifest_pass_withdraws_validated_when_the_store_does_not_answer"]
+      mongo:
+        cells: [run_validate_does_not_pass_over_a_manifest_the_store_withholds_mongo, "lib:the_manifest_pass_withdraws_validated_when_the_store_does_not_answer"]
+      oracle:
+        cells: [run_validate_does_not_pass_over_a_manifest_the_store_withholds_oracle, "lib:the_manifest_pass_withdraws_validated_when_the_store_does_not_answer"]
+
   - name: success-marker-precedes-validate-verdict
     class: "`run --validate` writes `_SUCCESS` before its verdict, so a CDC snapshot that failed it is skipped by every later run"
     history: "see #1337 - a table added to a CDC stream fails `--validate` on its snapshot and loses its parts: the next plain run exits 0 and never takes it again; a failed first snapshot leaves every later run refused; PG, MySQL, MSSQL, MongoDB, Oracle"

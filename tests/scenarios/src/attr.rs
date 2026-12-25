@@ -5458,6 +5458,18 @@ define_scenarios! {
             stem: "run_validate_fails_the_run_over_a_failed_validation",
         }),
     };
+    ContractRunValidateUnreadManifest => {
+        matrix: OperatorContract,
+        id: "run_validate_unread_manifest",
+        what: "RESULTS 2: `run --validate` into S3, GCS or Azure that does not return `manifest.json` exits by RIVET_VALIDATE_UNVERIFIED with no `_SUCCESS`, as `rivet validate` does, and passes once the store answers",
+        codes: &[codes::VALIDATE_UNVERIFIED],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "run_validate_does_not_pass_over_a_manifest_the_store_withholds",
+            stem: "run_validate_does_not_pass_over_a_manifest_the_store_withholds",
+        }),
+    };
     ContractMissingSuccessMarker => {
         matrix: OperatorContract,
         id: "missing_success_marker_is_a_delivery",

@@ -248,6 +248,81 @@ fn run_validate_flag_on(rig: Rig) {
     std::fs::remove_file(planted).expect("unplant");
 }
 
+const UNREAD_BUCKET: &str = "rivet-qa-unread-manifest";
+
+/// RESULTS 2: `run --validate` into S3, GCS and Azure that take the parts and refuse to read `manifest.json` back is not a pass; once they answer, the same command passes.
+fn run_validate_over_an_unread_manifest(table: &str, fresh: impl Fn() -> Rig) {
+    ensure_minio_bucket(UNREAD_BUCKET);
+    ensure_gcs_bucket(UNREAD_BUCKET);
+    ensure_azure_container(UNREAD_BUCKET);
+    type Dest = fn(Rig, &str, &str) -> Rig;
+    type Names = fn(&str, &str) -> Vec<String>;
+    let stores: [(&str, Dest, Names); 3] = [
+        (
+            MINIO_ENDPOINT,
+            |r, p, at| r.dest_s3(UNREAD_BUCKET, p, at),
+            minio_object_names,
+        ),
+        (
+            FAKE_GCS_ENDPOINT,
+            |r, p, at| r.dest_gcs(UNREAD_BUCKET, p, at),
+            fake_gcs_names,
+        ),
+        (
+            AZURITE_ENDPOINT,
+            |r, p, at| r.dest_azure_at(UNREAD_BUCKET, p, at),
+            azure_blob_names,
+        ),
+    ];
+    let keys = [
+        ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
+        ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
+        ("RIVET_TEST_AZURITE_KEY", AZURITE_KEY),
+    ];
+    for (endpoint, dest, names) in stores {
+        let front = StoreFront::start(endpoint);
+        let prefix = unique_name(table);
+        let rig = delivered_run_may_stay(dest(fresh(), &prefix, &front.respell(endpoint)));
+        let marked = || {
+            let all = names(UNREAD_BUCKET, &prefix);
+            assert!(all.iter().any(|n| n.ends_with(".parquet")), "{all:?}");
+            all.iter().any(|n| n.ends_with("_SUCCESS"))
+        };
+        let graded = |args: &[&str]| {
+            let out = rig.cli_env(args, &keys);
+            let said = text(&out);
+            (
+                out.status.code(),
+                said.contains("[RIVET_VALIDATE_UNVERIFIED]"),
+                said.split_whitespace()
+                    .skip_while(|w| *w != "validated:")
+                    .nth(1)
+                    .map(str::to_string),
+                marked(),
+            )
+        };
+        let verdict = |v: &str| Some(v.to_string());
+
+        assert_eq!(
+            graded(&["run", "--validate"]),
+            (Some(1), true, verdict("FAIL"), false),
+            "(exit, coded, card, _SUCCESS) while {endpoint} does not return the manifest"
+        );
+        assert!(front.refused() > 0, "fixture: the read was refused");
+        assert_eq!(
+            graded(&["validate"]).0,
+            Some(1),
+            "`rivet validate` gives the same prefix the same exit"
+        );
+        front.allow_reads();
+        assert_eq!(
+            graded(&["run", "--validate"]),
+            (Some(0), false, verdict("pass"), true),
+            "(exit, coded, card, _SUCCESS) once {endpoint} answers"
+        );
+    }
+}
+
 /// The refusal of a validation that `verify: content` can never pass.
 const UNMEETABLE: Refused<'static> = Refused::by_code("RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE", 1);
 
@@ -2821,6 +2896,23 @@ fn run_validate_fails_the_run_over_a_failed_validation(kind: SourceType) {
         LiveSource::Mongo => {
             let (url, _m, _guard) = mongo_db("oc_validate", ROWS);
             run_validate_flag_on(Rig::mongo_batch("t").source_url(&url));
+        }
+    }
+}
+
+/// The operator-contract row `run_validate_unread_manifest` on the source `kind`.
+fn run_validate_does_not_pass_over_a_manifest_the_store_withholds(kind: SourceType) {
+    let _stores = needs_source::<(Minio, FakeGcs, Azurite)>(kind);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, _guard) = id_v_table(engine, "oc_unread", ROWS);
+            run_validate_over_an_unread_manifest("oc_unread", || engine.rig(&table));
+        }
+        LiveSource::Mongo => {
+            let (url, _m, _guard) = mongo_db("oc_unread", ROWS);
+            run_validate_over_an_unread_manifest("oc_unread", || {
+                Rig::mongo_batch("t").source_url(&url)
+            });
         }
     }
 }
@@ -7166,6 +7258,42 @@ fn run_validate_fails_the_run_over_a_failed_validation_oracle() {
 fn run_validate_fails_the_run_over_a_failed_validation_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     run_validate_fails_the_run_over_a_failed_validation(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_validate_does_not_pass_over_a_manifest_the_store_withholds_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    run_validate_does_not_pass_over_a_manifest_the_store_withholds(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_validate_does_not_pass_over_a_manifest_the_store_withholds_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    run_validate_does_not_pass_over_a_manifest_the_store_withholds(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_validate_does_not_pass_over_a_manifest_the_store_withholds_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    run_validate_does_not_pass_over_a_manifest_the_store_withholds(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_validate_does_not_pass_over_a_manifest_the_store_withholds_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    run_validate_does_not_pass_over_a_manifest_the_store_withholds(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_validate_does_not_pass_over_a_manifest_the_store_withholds_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    run_validate_does_not_pass_over_a_manifest_the_store_withholds(SourceType::Mongo)
 }
 
 #[test]
