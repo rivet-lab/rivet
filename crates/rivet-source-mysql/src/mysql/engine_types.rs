@@ -20,6 +20,10 @@ impl EngineTypes for MysqlEngine {
         super::arrow_convert::native_types()
     }
 
+    fn cdc_common_kinds(&self) -> Vec<CommonKind> {
+        self.common_kinds()
+    }
+
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool {
         mysql_reads(is_bit_native(native), src, tgt)
     }
