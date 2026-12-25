@@ -680,9 +680,7 @@ impl<'a> MysqlSessionGuard<'a> {
         for set in &sets {
             conn.query_drop(set)?;
         }
-        if !sets.is_empty() {
-            plan.record(id, wanted);
-        }
+        plan.record(id, wanted);
         let offset_s: i64 = conn.query_first(SESSION_OFFSET)?.unwrap_or(0);
         if offset_s != 0 {
             let zone: Option<String> = conn.query_first("SELECT @@session.time_zone")?;

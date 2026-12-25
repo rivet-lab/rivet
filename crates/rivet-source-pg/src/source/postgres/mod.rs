@@ -1068,6 +1068,56 @@ fn empty_result_needs_schema(had_schema: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::connect::postgres::wire_recorder::{Answer, BEGIN_PINNED, answering_server, sent};
+    use crate::source::Source as _;
+
+    /// What `read` returns from a server that refuses every prepared statement with `sqlstate`, and what it was sent after the dial.
+    fn refused<T>(
+        sqlstate: &'static str,
+        read: impl FnOnce(&mut super::PostgresSource) -> crate::error::Result<T>,
+    ) -> (bool, Vec<String>) {
+        let (url, queries) = answering_server(Answer::Error(sqlstate));
+        let mut source = super::PostgresSource::connect(&url).unwrap();
+        source.limits.lock_timeout_s = 2;
+        let e = read(&mut source)
+            .err()
+            .expect("the server refuses the read");
+        let typed = e.is::<crate::source::StatementDurationTimeout>();
+        drop(source);
+        let sent = sent(queries);
+        let begun = sent.iter().position(|q| q.starts_with("BEGIN"));
+        (typed, begun.map_or(Vec::new(), |at| sent[at..].to_vec()))
+    }
+
+    /// A cancelled read is the typed timeout only when it ran under a statement limit, and any other refusal keeps its own error.
+    #[test]
+    fn a_cancelled_read_is_a_timeout_only_under_a_limit_of_its_own() {
+        for (sqlstate, seconds, timeout, set) in [
+            ("57014", 5, true, "; SET LOCAL statement_timeout = '5s'"),
+            ("57014", 0, false, ""),
+            ("42P01", 5, false, "; SET LOCAL statement_timeout = '5s'"),
+        ] {
+            let (typed, sent) = refused(sqlstate, |s| s.scalar_within("SELECT 1", seconds));
+            assert_eq!(typed, timeout, "{sqlstate} under {seconds} s");
+            let begin = format!("{BEGIN_PINNED}{set}; SET LOCAL lock_timeout = '2s'");
+            assert_eq!(sent.first(), Some(&begin));
+        }
+    }
+
+    /// The introspection reads under the limits of the export, and with none as it is.
+    #[test]
+    fn an_introspection_reads_in_a_transaction_only_under_limits() {
+        let table = crate::sql::TableName::written("t");
+        let (_, sent) = refused("42P01", |s| s.introspect_for_chunking(table));
+        let begin = format!("{BEGIN_PINNED}; SET LOCAL lock_timeout = '2s'");
+        assert_eq!(sent.first(), Some(&begin));
+        let (_, sent) = refused("42P01", |s| {
+            s.limits = crate::tuning::StatementLimits::default();
+            s.introspect_for_chunking(table)
+        });
+        assert!(sent.is_empty(), "{sent:?}");
+    }
+
     /// The primary key is asked of the server under the name as written, and only a lone integer column is taken.
     #[test]
     fn the_integer_primary_key_is_read_under_the_name_as_written() {
