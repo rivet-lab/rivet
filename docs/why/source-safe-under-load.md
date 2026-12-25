@@ -18,7 +18,7 @@ depends on the engine:
 
 | Engine | What `mode: full` holds for the whole table |
 |---|---|
-| PostgreSQL | a server-side cursor: each `FETCH` is short (7 ms for 10,000 narrow rows, measured), but one transaction, with the cursor's snapshot, stays open until the last row |
+| PostgreSQL | a protocol portal, read a portion of rows at a time, so nothing executes between two portions, but one transaction, with the portal's snapshot, stays open until the last row |
 | MySQL | one streaming statement |
 | SQL Server | one streaming statement |
 | Oracle | one cursor, fetched an array at a time; no transaction |

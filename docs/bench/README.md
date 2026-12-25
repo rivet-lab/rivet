@@ -24,7 +24,7 @@ How rivet compares to six other extraction tools — `duckdb`, `clickhouse-local
 
 ## Headline
 
-rivet wins **peak memory** (15–60× lower — it streams via a server-side cursor,
+rivet wins **peak memory** (15–60× lower — it streams the result in portions,
 never buffering the result set) and **type fidelity** (0 drift on every engine,
 while also checksumming every value). It is **not** the throughput leader —
 ingestr and clickhouse beat its rows/s, and the report says so. Full numbers and

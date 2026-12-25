@@ -64,8 +64,8 @@ CLIENT-side fetch window — it never enters the source SQL (page size is
 server work.
 
 **What stays open on the server while a chunk drains** (per-engine hold
-model): PostgreSQL reads through a server cursor — between `FETCH N` calls
-nothing executes, but the snapshot transaction stays open (vacuum-horizon
+model): PostgreSQL reads through a protocol portal, `batch_size` rows at a time —
+between two portions nothing executes, but the snapshot transaction stays open (vacuum-horizon
 cost); MySQL and SQL Server hold one streaming `SELECT` per chunk, drained
 under socket flow control — the query stays visible (`Sending data`) for the
 chunk's drain duration and holds the MVCC read view. A chunked or keyset
@@ -89,7 +89,7 @@ worst case held by any single query.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `profile` | `fast` \| `balanced` \| `safe` | `balanced` | Base profile (sets defaults for all other fields) |
-| `batch_size` | integer | profile default | Rows fetched per query batch. Explicit value disables the profile's adaptive (memory-based) sizing — see footnote ¹ above |
+| `batch_size` | integer | profile default | Rows fetched per query batch: 10,000 by default, 50,000 on PostgreSQL, where each batch is a round trip. Explicit value disables the profile's adaptive (memory-based) sizing — see footnote ¹ above |
 | `batch_size_memory_mb` | integer | — | Target memory per batch in MB (adaptive sizing; mutually exclusive with `batch_size`) |
 | `throttle_ms` | integer | profile default | Pause in ms for every batch's worth of rows read. A chunked or keyset export takes it between chunks and pages, with nothing open on the source; an unpaged read takes it between batches, inside its open query |
 | `statement_timeout_s` | integer | profile default | Database statement timeout in seconds (0 = no timeout); it also bounds each read of the parallel keyset range sampler (a `COUNT`, an `OFFSET` skip, a `MIN`/`MAX` or snap seek) and the statement a run sends to learn the column types of a `query:`. It does not bound the `COUNT(*)` of `--reconcile` |
@@ -238,8 +238,9 @@ wall time (more index seeks / round-trips for the same rows). It is **not** a
 throughput win — it trades total speed and query count for shorter individual
 statements. Pick the point that fits your source's tolerance.
 
-> **PostgreSQL** is unaffected: it streams each chunk through a server-side
-> cursor (`DECLARE … FETCH N`, `N` capped by `work_mem`), so its per-statement
+> **PostgreSQL** is unaffected: it reads each chunk through a protocol portal, a
+> portion of `batch_size` rows at a time (50,000 by default, fewer where 32 MB
+> hold fewer), so its per-statement
 > work is already bounded regardless of `chunk_size`. The lever above matters
 > for **MySQL / SQL Server**, which run one statement per chunk.
 >

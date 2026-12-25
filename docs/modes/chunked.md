@@ -290,7 +290,7 @@ the run's opening queries scan the key's index.
 if the table has no single-integer PK but *does* have a usable single-column
 unique key, Rivet auto-selects keyset on it and logs a `warn` naming the key
 (set `chunk_by_key:` to pin the choice and silence the warning). On PostgreSQL,
-auto-resolution stays off — its `DECLARE CURSOR` snapshot is already bounded, so
+auto-resolution stays off — its read is already bounded, a portion at a time, so
 `mode: full` is the safe answer there; `chunk_by_key:` still works if you want
 per-page files.
 

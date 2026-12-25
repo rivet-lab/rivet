@@ -496,12 +496,18 @@ fn introspect_pg_on(
 
 /// The most rows one portion can ask for: the protocol counts them in 31 bits.
 fn portion(rows: usize) -> i32 {
+    if seeded!("pg-portal-read-without-a-row-limit", true, false) {
+        return 0;
+    }
     i32::try_from(rows).unwrap_or(i32::MAX)
 }
 
 /// `sql` under a row limit the planner cannot see, so it plans for the first rows as it does for a cursor and does not sort where an index gives the order.
 fn read_in_portions(sql: &str) -> String {
-    format!("SELECT * FROM ({sql}\n) AS _rivet_read LIMIT (SELECT NULL::bigint)")
+    if seeded!("pg-portal-planned-for-every-row", true, false) {
+        return sql.to_owned();
+    }
+    format!("SELECT * FROM ({sql}\n) AS _rivet_read LIMIT (SELECT NULL::pg_catalog.int8)")
 }
 
 /// No parallel plan: a portal read in portions runs one without its workers.
@@ -986,7 +992,9 @@ fn empty_result_needs_schema(had_schema: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::connect::postgres::wire_recorder::{Answer, BEGIN_PINNED, answering_server, sent};
+    use crate::connect::postgres::wire_recorder::{
+        Answer, BEGIN_PINNED, Script, answering_server, sent,
+    };
     use crate::source::Source as _;
 
     /// What `read` returns from a server that refuses every prepared statement with `sqlstate`, and what it was sent after the dial.
@@ -1039,7 +1047,6 @@ mod tests {
     /// The primary key is asked of the server under the name as written, and only a lone integer column is taken.
     #[test]
     fn the_integer_primary_key_is_read_under_the_name_as_written() {
-        use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
         for (ty, want) in [("int8", Some("id")), ("text", None)] {
             let (url, statements) = answering_server(Answer::Scripted(vec![Script {
                 statement: "$1::pg_catalog.text::pg_catalog.regclass",
@@ -1055,6 +1062,107 @@ mod tests {
             drop(client);
             assert_eq!(statements.recv().expect("the statements").len(), 1);
         }
+    }
+
+    /// Counts the rows of each batch and the schemas it is handed.
+    #[derive(Default)]
+    struct Batches(Vec<usize>, usize);
+
+    impl crate::source::BatchSink for Batches {
+        fn on_schema(&mut self, _: arrow::datatypes::SchemaRef) -> crate::error::Result<()> {
+            self.1 += 1;
+            Ok(())
+        }
+        fn on_batch(
+            &mut self,
+            batch: &arrow::record_batch::RecordBatch,
+        ) -> crate::error::Result<()> {
+            self.0.push(batch.num_rows());
+            Ok(())
+        }
+        fn set_source_cursor(&mut self, _: String) {}
+        fn note_nulled(&mut self, _: &str, _: u64) {}
+    }
+
+    /// The batches of an export of `rows` bigint rows at `tuning`, what `pg_run_export` returned, and what the server was sent.
+    fn portions_of(
+        rows: i64,
+        tuning: &crate::tuning::TuningConfig,
+    ) -> (Batches, (usize, bool), Vec<String>) {
+        let (url, queries) = answering_server(Answer::Scripted(vec![Script {
+            statement: "SELECT id FROM t",
+            params: vec![],
+            columns: vec![20],
+            rows: (0..rows)
+                .map(|i| vec![Some(i.to_be_bytes().to_vec())])
+                .collect(),
+        }]));
+        let mut client = super::connect_client(&url, None).unwrap();
+        let mut sink = Batches::default();
+        let read = super::pg_run_export(
+            &mut client,
+            "SELECT id FROM t",
+            &crate::tuning::SourceTuning::from_config(Some(tuning)),
+            &crate::types::ColumnOverrides::new(),
+            &mut sink,
+            None,
+        )
+        .unwrap();
+        drop(client);
+        let sent = queries.recv().unwrap();
+        let begun = sent
+            .iter()
+            .position(|q| q.contains("SET LOCAL TimeZone"))
+            .unwrap();
+        (sink, read, sent[begun..].to_vec())
+    }
+
+    /// One statement is read a portion at a time, the probe first, until a portion comes back short.
+    #[test]
+    fn an_export_reads_one_portal_in_portions() {
+        let cfg = crate::tuning::TuningConfig {
+            batch_size: Some(600),
+            throttle_ms: Some(0),
+            statement_timeout_s: Some(7),
+            lock_timeout_s: Some(3),
+            ..Default::default()
+        };
+        let (sink, read, sent) = portions_of(1_200, &cfg);
+        assert_eq!((sink.0, sink.1), (vec![500, 600, 100], 1));
+        assert_eq!(read, (1_200, true));
+        assert!(
+            sent[0].ends_with(
+                "; SET LOCAL max_parallel_workers_per_gather = 0; \
+                 SET LOCAL statement_timeout = '7s'; SET LOCAL lock_timeout = '3s'"
+            ),
+            "{sent:?}"
+        );
+        let read_sql = "SELECT * FROM (SELECT id FROM t\n) AS _rivet_read LIMIT (SELECT NULL::pg_catalog.int8)";
+        assert!(sent.iter().any(|q| q.starts_with(read_sql)), "{sent:?}");
+        assert_eq!(
+            sent.iter()
+                .filter(|q| q.starts_with("EXECUTE"))
+                .collect::<Vec<_>>(),
+            ["EXECUTE 500", "EXECUTE 600", "EXECUTE 600"]
+        );
+        assert_eq!(sent.last().map(String::as_str), Some("COMMIT"));
+        let (sink, read, _) = portions_of(1_100, &cfg);
+        assert_eq!((sink.0, read), (vec![500, 600], (1_100, true)));
+        let (sink, read, _) = portions_of(0, &cfg);
+        assert_eq!((sink.0, sink.1, read), (vec![], 0, (0, false)));
+    }
+
+    /// A budget of 1 MB holds 16,384 rows at the 64 bytes a narrow row counts for, fewer than the configured rows.
+    #[test]
+    fn the_memory_budget_bounds_every_portion_after_the_first() {
+        let cfg = crate::tuning::TuningConfig {
+            batch_size: Some(20_000),
+            batch_size_memory_mb: Some(1),
+            throttle_ms: Some(0),
+            ..Default::default()
+        };
+        let (sink, ..) = portions_of(20_000, &cfg);
+        assert_eq!(sink.0, [500, 16_384, 3_116]);
     }
 
     #[test]

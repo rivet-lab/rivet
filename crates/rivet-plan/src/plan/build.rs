@@ -183,6 +183,19 @@ fn profile_label_of(
     }
 }
 
+/// The settings of a batch read, whose rows a batch are the engine's own default where the config names none.
+fn batch_tuning(
+    config: &Config,
+    merged: Option<&crate::tuning::TuningConfig>,
+    fallback_profile: TuningProfile,
+) -> SourceTuning {
+    let tuning = SourceTuning::from_config_with_default_profile(merged, fallback_profile);
+    match SqlEngine::try_from(config.source.source_type) {
+        Ok(engine) => tuning.with_default_rows(merged, default_batch_rows(engine)),
+        Err(_) => tuning,
+    }
+}
+
 /// [`build_plan`], with the chunk planner's catalog probe asked on `probe` when the caller holds one.
 #[allow(clippy::too_many_arguments)]
 pub fn build_plan_on(
@@ -223,11 +236,7 @@ pub fn build_plan_on(
         .environment
         .map(|e| e.default_profile())
         .unwrap_or(TuningProfile::Balanced);
-    let mut tuning =
-        SourceTuning::from_config_with_default_profile(merged.as_ref(), fallback_profile);
-    if let Ok(engine) = SqlEngine::try_from(config.source.source_type) {
-        tuning = tuning.with_default_rows(merged.as_ref(), default_batch_rows(engine));
-    }
+    let tuning = batch_tuning(config, merged.as_ref(), fallback_profile);
     if let Some(src) = probe.as_deref_mut() {
         src.limit_statements(tuning.probe_limits())?;
     }
