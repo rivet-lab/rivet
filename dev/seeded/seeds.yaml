@@ -10606,3 +10606,21 @@ seeds:
         na: "no replication slot: the command answers that nothing changed"
       mongo:
         na: "no replication slot: the command answers that nothing changed"
+  - name: pg-fetch-sized-without-rounding
+    class: "a FETCH is sized by the plain row width while the server rounds each held row up to a power of two, so every FETCH outgrows `work_mem` and the source writes the table to temp files"
+    history: "2026-12-25 - #1861: a 60 MB table cost PostgreSQL 55 MB of temp files at the default work_mem, v0.34.0 and main alike"
+    scope: source
+    switch: pg-fetch-sized-without-rounding
+    engines:
+      postgres:
+        cells:
+          - a_chunked_run_writes_no_temp_files_on_the_source
+          - "lib:the_fetch_cap_keeps_the_cursor_under_work_mem"
+      mysql:
+        na: "the reader streams one SELECT - no FETCH is held by the server"
+      mssql:
+        na: "the reader streams one SELECT - no FETCH is held by the server"
+      oracle:
+        na: "the reader fetches from an open query - the server holds no fetched rows"
+      mongo:
+        na: "a cursor's getMore returns documents as they are read - the server holds no batch in a sort area"
