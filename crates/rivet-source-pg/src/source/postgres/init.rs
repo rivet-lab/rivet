@@ -53,14 +53,17 @@ fn hidden(client: &mut Client, schema: &str, table: &str) -> Result<bool> {
     Ok(row.get(0))
 }
 
-/// A column as `information_schema.columns` describes it: its type, `is_nullable` and `(numeric_precision, numeric_scale)`.
+/// A column as `information_schema.columns` describes it: its type, `is_nullable` and `(numeric_precision, numeric_scale)`, with whether it is in the primary key and leads an index.
 fn declared_column(
     name: String,
     data_type: String,
     is_nullable: &str,
     (precision, scale): (Option<i32>, Option<i32>),
+    (is_primary_key, is_indexed): (bool, bool),
 ) -> ColumnInfo {
     ColumnInfo {
+        is_primary_key,
+        is_indexed,
         name,
         data_type,
         is_nullable: is_nullable.eq_ignore_ascii_case("YES"),
@@ -136,11 +139,9 @@ fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::In
         .iter()
         .map(|row| {
             let name: String = row.get(0);
-            ColumnInfo {
-                is_primary_key: pk_cols.contains(&name),
-                is_indexed: indexed_cols.contains(&name),
-                ..declared_column(name, row.get(1), row.get(2), (row.get(3), row.get(4)))
-            }
+            let keys = (pk_cols.contains(&name), indexed_cols.contains(&name));
+            let digits = (row.get(3), row.get(4));
+            declared_column(name, row.get(1), row.get(2), digits, keys)
         })
         .collect();
     let unreadable = init::probe_keyset_refusals(
@@ -323,19 +324,19 @@ mod tests {
     /// A catalog row keeps its name, type, nullability and declared digits.
     #[test]
     fn a_catalog_row_is_the_column_it_describes() {
-        let of = |nullable, digits| {
-            super::declared_column("amount".into(), "numeric".into(), nullable, digits)
+        let of = |nullable, digits, keys| {
+            super::declared_column("amount".into(), "numeric".into(), nullable, digits, keys)
         };
-        let c = of("YES", (Some(5), Some(2046)));
+        let c = of("YES", (Some(5), Some(2046)), (true, false));
         assert_eq!(
             (c.name.as_str(), c.data_type.as_str()),
             ("amount", "numeric")
         );
         assert_eq!((c.numeric_precision, c.numeric_scale), (Some(5), Some(-2)));
-        assert!(c.is_nullable);
-        let c = of("NO", (None, None));
+        assert!(c.is_nullable && c.is_primary_key && !c.is_indexed);
+        let c = of("NO", (None, None), (false, true));
         assert_eq!((c.numeric_precision, c.numeric_scale), (None, None));
-        assert!(!c.is_nullable);
+        assert!(!c.is_nullable && !c.is_primary_key && c.is_indexed);
     }
 
     /// A scale PostgreSQL reports in 11 bits is read back as the negative one it was declared with.
