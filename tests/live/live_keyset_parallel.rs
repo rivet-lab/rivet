@@ -2479,12 +2479,17 @@ fn parallel_keyset_rerun_after_a_range_committed(kind: SourceType) {
 fn a_chunk_rests_after_its_read_not_inside_it(kind: SourceType) {
     let e = sql(kind);
     let _duckdb = e.alive_with::<DuckDb>();
-    let (payload, value) = match e {
-        SqlEngine::Pg => ("TEXT", "REPEAT('x', 40000)"),
-        SqlEngine::Mysql => ("LONGTEXT", "REPEAT('x', 200000)"),
-        SqlEngine::Mssql => ("VARCHAR(MAX)", "REPLICATE(CAST('x' AS VARCHAR(MAX)), 4000)"),
+    let (payload, value, pause_ms, limit_s) = match e {
+        SqlEngine::Pg => ("TEXT", "REPEAT('x', 40000)", 800, 2),
+        SqlEngine::Mysql => ("LONGTEXT", "REPEAT('x', 200000)", 2_000, 4),
+        SqlEngine::Mssql => (
+            "VARCHAR(MAX)",
+            "REPLICATE(CAST('x' AS VARCHAR(MAX)), 4000)",
+            800,
+            2,
+        ),
         #[cfg(feature = "oracle")]
-        SqlEngine::Oracle => ("VARCHAR2(4000)", "RPAD('x', 4000, 'x')"),
+        SqlEngine::Oracle => ("VARCHAR2(4000)", "RPAD('x', 4000, 'x')", 800, 2),
     };
     let columns = format!(
         "id {} PRIMARY KEY, payload {payload} NOT NULL",
@@ -2501,10 +2506,6 @@ fn a_chunk_rests_after_its_read_not_inside_it(kind: SourceType) {
         ""
     };
     let url = format!("{}{suffix}", e.url());
-    let (pause_ms, limit_s) = match e {
-        SqlEngine::Mysql => (2_000, 4),
-        _ => (800, 2),
-    };
     let tuning = format!(
         "tuning: {{batch_size: 50, throttle_ms: {pause_ms}, statement_timeout_s: {limit_s}, max_retries: 0}}"
     );
