@@ -27,6 +27,7 @@ mod source {
 }
 
 pub(crate) use rivet_config::facade::config;
+pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::redact;

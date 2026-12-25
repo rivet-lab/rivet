@@ -1,0 +1,10 @@
+id: no-slot-plugin-name-in-pipeline
+valid:
+  - 'fn f(s: &dyn CdcSlots) -> String { s.drop_statement("rivet_slot") }'
+  - 'fn f() -> &str { "replication slot" }'
+  - 'mod tests { fn f() -> &str { "SELECT pg_drop_replication_slot(1)" } }'
+invalid:
+  - 'fn f(s: &str) -> String { format!("SELECT pg_drop_replication_slot({s})") }'
+  - 'fn f() -> &str { "the slot uses the pgoutput plugin" }'
+  - 'fn f() -> &str { r"EXEC sys.sp_cdc_help_jobs" }'
+  - 'fn f() -> &str { "SHOW MASTER STATUS" }'

@@ -13,5 +13,6 @@ pub use memory::estimate_row_bytes;
 pub(crate) use memory::rows_within;
 pub use profile::retry_backoff_ms;
 pub use profile::{
-    BatchMemoryPolicy, SourceTuning, TuningConfig, TuningProfile, merge_tuning_config,
+    BatchMemoryPolicy, SourceTuning, StatementLimits, TuningConfig, TuningProfile,
+    merge_tuning_config,
 };

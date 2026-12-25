@@ -422,10 +422,14 @@ pub(crate) fn refuse_a_standalone(url: &str, tls: Option<&TlsConfig>) -> Result<
     if serves_change_streams(&hello) {
         return Ok(());
     }
-    Err(crate::error::coded(
-        crate::error::codes::SOURCE_CDC_PREREQUISITE,
-        STANDALONE_MESSAGE,
-    ))
+    seeded!(
+        "mongo-standalone-uncoded",
+        Ok(()),
+        Err(crate::error::coded(
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            STANDALONE_MESSAGE,
+        ))
+    )
 }
 
 /// The TIME bound: an event whose `cluster_time` is past the open-time cluster time arrived AFTER we opened.

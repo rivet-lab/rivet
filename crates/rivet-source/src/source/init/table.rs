@@ -12,7 +12,7 @@ pub struct ColumnInfo {
     pub is_nullable: bool,
     /// Filled for NUMERIC / DECIMAL columns from `information_schema.columns`.
     pub numeric_precision: Option<u32>,
-    pub numeric_scale: Option<u32>,
+    pub numeric_scale: Option<i32>,
     /// `true` when the column is backed by an index (PK, unique, or secondary).
     #[serde(default)]
     pub is_indexed: bool,

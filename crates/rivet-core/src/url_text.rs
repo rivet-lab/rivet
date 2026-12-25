@@ -171,6 +171,82 @@ pub fn server_and_path(url: &str) -> &str {
     }
 }
 
+/// `url` with its user and password written the way they are typed, not percent-encoded; `None` without a userinfo.
+pub fn with_typed_credentials(url: &str) -> Option<String> {
+    let userinfo = authority(url)?.userinfo?;
+    Some(url.replacen(userinfo, &pct_decode(userinfo), 1))
+}
+
+/// Where the credentials of a connection URL end.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CredentialsEnd<'a> {
+    /// The text the driver reads as the server and the path.
+    Server(&'a str),
+    /// The text carries no raw separator that decides it; the masked URL is cut.
+    Undisputed,
+    /// A raw separator lets the text be read as two different servers.
+    Disputed,
+}
+
+/// Read where the credentials of `url` end as the driver that dials it does, or say that its raw separators leave two readings; `holds_a_property` answers whether a text holds a `password=` pair.
+pub fn credentials_end(url: &str, holds_a_property: impl Fn(&str) -> bool) -> CredentialsEnd<'_> {
+    use CredentialsEnd::{Disputed, Server, Undisputed};
+    let Some(a) = authority(url) else {
+        return Undisputed;
+    };
+    let path = a.rest.split(['?', '#']).next().unwrap_or(a.rest);
+    let Some(userinfo) = a.userinfo else {
+        return match is_host_list(a.hosts) {
+            true => Undisputed,
+            false => raw_password_end(url, holds_a_property),
+        };
+    };
+    let raw_at_in_path = path
+        .rsplit_once('@')
+        .is_some_and(|(_, after)| a.hosts.is_empty() || after.contains('/'));
+    if raw_at_in_path || a.hosts.contains(';') {
+        return Disputed;
+    }
+    match holds_a_property(userinfo) {
+        false => Undisputed,
+        true if opens_a_property_list(userinfo) => Disputed,
+        true => Server(server_and_path(url)),
+    }
+}
+
+/// Whether `credentials` could be the head of a `host:port;key=value` list instead of a user and a password.
+fn opens_a_property_list(credentials: &str) -> bool {
+    is_host_list(credentials.split(';').next().unwrap_or(credentials))
+}
+
+/// [`credentials_end`] of a URL whose raw password holds a `/`, `?` or `#`: its first `@`, unless a later one could end the password too.
+fn raw_password_end(url: &str, holds_a_property: impl Fn(&str) -> bool) -> CredentialsEnd<'_> {
+    use CredentialsEnd::{Disputed, Server, Undisputed};
+    let after_scheme = url.split_once("://").map_or(url, |(_, after)| after);
+    let Some((credentials, server)) = after_scheme.split_once('@') else {
+        return Undisputed;
+    };
+    if holds_a_property(credentials) && opens_a_property_list(credentials) {
+        return Disputed;
+    }
+    match server.contains('@') && !names_a_database(server) {
+        true => Disputed,
+        false => Server(server),
+    }
+}
+
+/// Whether `server` reads as `hosts/database?key=…` up to its first `@`, so that `@` belongs to a query value.
+fn names_a_database(server: &str) -> bool {
+    server.split_once('?').is_some_and(|(at_host, query)| {
+        let named = at_host
+            .split_once('/')
+            .is_some_and(|(hosts, db)| !hosts.is_empty() && is_host_list(hosts) && !db.is_empty());
+        named
+            && !at_host.contains(['@', '#'])
+            && query.split('@').next().is_some_and(|q| q.contains('='))
+    })
+}
+
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod corpus {
     /// Every `scheme://userinfo host tail` shape: each userinfo form, host list, path and query/fragment with an `@`.
@@ -303,6 +379,47 @@ mod authority_tests {
         assert_eq!(server_and_path("no scheme"), "no scheme");
     }
 
+    /// The end of the credentials for each form a raw separator decides, and each it leaves open.
+    #[test]
+    fn credentials_end_where_the_driver_ends_them_or_stay_disputed() {
+        let end = |rest: &str| {
+            let url = format!("pg://{rest}");
+            match credentials_end(&url, |s| s.contains("pwd=")) {
+                CredentialsEnd::Server(server) => server.to_string(),
+                open @ (CredentialsEnd::Undisputed | CredentialsEnd::Disputed) => {
+                    format!("{open:?}")
+                }
+            }
+        };
+        for (rest, expected) in [
+            ("u:p@h/db", "Undisputed"),
+            ("u@srv;database=x", "Disputed"),
+            ("u:p@h/a@b/c", "Disputed"),
+            ("u:p;pwd=y@h/db", "h/db"),
+            ("u:1234;pwd=y@h/db", "Disputed"),
+            ("u:p/w@h/db", "h/db"),
+            ("u:p/w;pwd=y@h/db", "h/db"),
+            ("u:1;pwd=y/z@h/db", "Disputed"),
+            ("u:p/w@h/db?k=v@y", "h/db?k=v@y"),
+            ("u:p/w@h/db?kv@y", "Disputed"),
+            ("u:p/w@h/?k=v@y", "Disputed"),
+            ("u:p/w@/db?k=v@y", "Disputed"),
+            ("u:p/w@h:x/db?k=v@y", "Disputed"),
+            ("u:p/w@h?k=v@y", "Disputed"),
+        ] {
+            assert_eq!(end(rest), expected, "{rest}");
+        }
+    }
+
+    #[test]
+    fn typed_credentials_replace_the_encoded_userinfo_only() {
+        assert_eq!(
+            with_typed_credentials("pg://u:p%3Bw@h/a%20b?x=p%3Bw").as_deref(),
+            Some("pg://u:p;w@h/a%20b?x=p%3Bw")
+        );
+        assert_eq!(with_typed_credentials("pg://h/db"), None);
+    }
+
     /// The engines whose driver parses the URL read a portless bracketed host and a percent-encoded database as the hand-rolled readers now do.
     #[test]
     fn the_driver_parsed_engines_read_a_portless_bracketed_host_and_an_encoded_database() {
@@ -327,5 +444,21 @@ mod authority_tests {
             .unwrap();
         assert_eq!(mongo.default_database.as_deref(), Some("sales_db"));
         assert_eq!(mongo.hosts[0].to_string(), "::1:27017");
+    }
+
+    /// Where the credentials end is found in time linear in the URL, whatever separators the password repeats.
+    #[test]
+    fn the_end_of_a_long_password_is_found_in_linear_time() {
+        use crate::test_budget::{SCALE, SMALL, linear_cost};
+        for unit in ["p;pwd=y ", "p/w?a=b", "@;/?#=", "pwd = "] {
+            let url = move |bytes: usize| {
+                let password = unit.repeat(bytes / unit.len());
+                format!("postgresql://u:{password}@h/db?a=b@c")
+            };
+            let (small, large) = linear_cost(unit, url(SMALL), url(SMALL * SCALE), |url| {
+                credentials_end(url, |text| text.contains("pwd")) == CredentialsEnd::Disputed
+            });
+            assert_eq!(small, large, "{unit}: the length decides nothing");
+        }
     }
 }

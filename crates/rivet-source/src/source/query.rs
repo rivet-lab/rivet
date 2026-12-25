@@ -98,6 +98,30 @@ pub(crate) fn build_incremental_query(
     BuiltQuery { sql, cursor_param }
 }
 
+/// The rows of `base_query` an incremental read selects by `plan`, unordered: every column the read names, in a form a source describes without reading.
+pub fn incremental_rows_query(
+    base_query: &str,
+    plan: &IncrementalCursorPlan,
+    engine: SqlEngine,
+) -> String {
+    let prefix = format!("{}.", alias(engine, "_rivet"));
+    let mut preds = vec![format!(
+        "{} IS NOT NULL",
+        cursor_expr(plan, &prefix, engine)
+    )];
+    if let Some(settle) = &plan.settle {
+        let (column, after) = (settle.column.as_deref(), settle.after_secs);
+        preds.extend(settle_predicates(
+            plan, column, after, &prefix, base_query, None, engine,
+        ));
+    }
+    format!(
+        "SELECT * FROM ({base_query}) {} WHERE {}",
+        derived(engine, "_rivet"),
+        preds.join(" AND ")
+    )
+}
+
 /// The one row of `base_query` at `edge` of the cursor column.
 fn build_edge_query(
     base_query: &str,

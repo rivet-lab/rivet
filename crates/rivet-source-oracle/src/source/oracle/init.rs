@@ -304,7 +304,7 @@ fn column_info(f: &[Option<String>]) -> Option<ColumnInfo> {
         is_indexed: is_pk || ix.as_deref() == Some("1"),
         is_nullable: nullable.as_deref() == Some("Y"),
         numeric_precision: precision,
-        numeric_scale: scale.and_then(|s| u32::try_from(s).ok()),
+        numeric_scale: scale,
         ..Default::default()
     })
 }

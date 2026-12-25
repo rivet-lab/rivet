@@ -122,7 +122,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         "crates/rivet-pipeline/src/pipeline/validate_manifest.rs::verify_unredacted#1",
         188,
     ),
-    ("crates/rivet-plan/src/plan/build.rs::build_plan_on#1", 162),
+    ("crates/rivet-plan/src/plan/build.rs::build_plan_on#1", 151),
     (
         "crates/rivet-plan/src/plan/build.rs::chunked_strategy_from_introspection#1",
         154,

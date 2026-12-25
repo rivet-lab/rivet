@@ -147,7 +147,7 @@ fn parse_columns_agg(agg: &str) -> Vec<ColumnInfo> {
                 is_primary_key: *key == "1",
                 is_nullable: nullable.eq_ignore_ascii_case("YES"),
                 numeric_precision: precision.parse::<u32>().ok(),
-                numeric_scale: scale.parse::<u32>().ok(),
+                numeric_scale: scale.parse::<i32>().ok(),
                 ..Default::default()
             })
         })

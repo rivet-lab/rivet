@@ -738,20 +738,7 @@ impl OracleSource {
         };
         let mut native = projection.native.clone();
         native.extend(metas.iter().skip(projection.native.len()).map(native_type));
-        let cursor_cols: Vec<(&str, bool, &str)> = metas
-            .iter()
-            .zip(&native)
-            .map(|(m, n)| {
-                let sub = arrow_convert::sub_microsecond(&kind::native_label(m), m.scale());
-                (m.name(), sub, n.as_str())
-            })
-            .collect();
-        if let Some(why) = sub_micro_cursor_refusal(request.incremental, &cursor_cols) {
-            crate::rivet_bail!(
-                crate::error::codes::SOURCE_CURSOR_FINER_THAN_MICROSECOND,
-                "{why}"
-            );
-        }
+        refuse_sub_micro_cursor(request.incremental, &metas, &native)?;
         let empty_flags = projection.empty_flags.clone();
         let schema: SchemaRef = Arc::new(arrow_convert::oracle_schema(
             &metas,
@@ -807,6 +794,29 @@ impl OracleSource {
         }
         Ok(())
     }
+}
+
+/// Refuse an incremental read whose cursor column the server described as a timestamp finer than a microsecond.
+fn refuse_sub_micro_cursor(
+    cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
+    metas: &[Metadata],
+    native: &[String],
+) -> Result<()> {
+    let cursor_cols: Vec<(&str, bool, &str)> = metas
+        .iter()
+        .zip(native)
+        .map(|(m, n)| {
+            let sub = arrow_convert::sub_microsecond(&kind::native_label(m), m.scale());
+            (m.name(), sub, n.as_str())
+        })
+        .collect();
+    if let Some(why) = sub_micro_cursor_refusal(cursor, &cursor_cols) {
+        crate::rivet_bail!(
+            crate::error::codes::SOURCE_CURSOR_FINER_THAN_MICROSECOND,
+            "{why}"
+        );
+    }
+    Ok(())
 }
 
 /// The refusal for an incremental cursor on a TIMESTAMP finer than the microsecond rivet stores.
@@ -980,6 +990,19 @@ impl Catalog for OracleSource {
             .collect())
     }
 
+    fn refuse_read(
+        &mut self,
+        query: &str,
+        cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
+    ) -> Result<()> {
+        if cursor.is_none() {
+            return Ok(());
+        }
+        let metas = self.describe(query)?;
+        let native: Vec<String> = metas.iter().map(native_type).collect();
+        refuse_sub_micro_cursor(cursor, &metas, &native)
+    }
+
     fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
     }
@@ -1065,6 +1088,11 @@ impl OracleSource {
 }
 
 impl Source for OracleSource {
+    /// Nothing to limit: Oracle describes a query without running it, and a read waits for no table lock.
+    fn limit_statements(&mut self, _limits: crate::tuning::StatementLimits) -> Result<()> {
+        Ok(())
+    }
+
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
     fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {

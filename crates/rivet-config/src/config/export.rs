@@ -388,7 +388,8 @@ pub struct ExportConfig {
     /// Keyset only (`chunk_by_key`): on a **clean** re-run, continue from the last
     /// exported key — pull ONLY rows with a key past the high-water mark. This is
     /// incremental-by-key, correct ONLY for APPEND-ONLY tables (a mutable row whose
-    /// key already passed is silently never re-read). Opt-in and off by default;
+    /// key already passed is silently never re-read, and neither is a row committed
+    /// after the run under a lower key: `check` and `run` warn). Opt-in and off by default;
     /// crash-recovery does not need it (that is `chunk_checkpoint`). For a mutable
     /// table use `mode: incremental` on a timestamp cursor instead.
     #[serde(default)]

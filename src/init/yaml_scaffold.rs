@@ -1322,33 +1322,41 @@ omitting differ per engine — see cdc.md)",
     lines
 }
 
-/// `columns:` overrides for NUMERIC/DECIMAL columns so the export doesn't fail with "precision/scale unavailable".
+/// The `decimal(p,s)` that holds every value of a declared `numeric(p,s)`, or none when the declared type needs more digits than one has.
+fn decimal_holding(precision: u32, scale: i32) -> Option<String> {
+    let fits = |p: u32, s: u32, most: u32| (p <= most).then(|| format!("decimal({p},{s})"));
+    if seeded!("init-decimal-as-declared", true, false) {
+        return Some(format!("decimal({precision},{scale})"));
+    }
+    match u32::try_from(scale) {
+        Ok(s) if s <= precision => fits(precision, s, 76),
+        Ok(s) => fits(s, s, 38),
+        Err(_) => fits(precision.saturating_add(scale.unsigned_abs()), 0, 38),
+    }
+}
+
+/// `columns:` overrides for NUMERIC/DECIMAL columns so the export doesn't fail with "precision/scale unavailable"; a declared type no decimal holds gets none and is exported as text.
 fn decimal_override_lines(info: &TableInfo) -> Vec<String> {
-    let decimal_cols: Vec<&super::ColumnInfo> = info
+    let mut lines: Vec<String> = info
         .columns
         .iter()
         .filter(|c| is_decimal_type(&c.data_type))
+        .filter_map(|col| match (col.numeric_precision, col.numeric_scale) {
+            (Some(p), Some(s)) => decimal_holding(p, s).map(|decimal| {
+                format!(
+                    "      {}: {decimal}",
+                    seeded!(
+                        "init-column-key-unquoted",
+                        col.name.clone(),
+                        yaml_quote_if_needed(&col.name)
+                    )
+                )
+            }),
+            _ => Some(init_default_decimal_yaml_line(&col.name)),
+        })
         .collect();
-    let mut lines = Vec::new();
-    if !decimal_cols.is_empty() {
-        lines.push("    columns:".to_string());
-        for col in decimal_cols {
-            match (col.numeric_precision, col.numeric_scale) {
-                (Some(p), Some(s)) => {
-                    lines.push(format!(
-                        "      {}: decimal({p},{s})",
-                        seeded!(
-                            "init-column-key-unquoted",
-                            col.name.clone(),
-                            yaml_quote_if_needed(&col.name)
-                        )
-                    ));
-                }
-                _ => {
-                    lines.push(init_default_decimal_yaml_line(&col.name));
-                }
-            }
-        }
+    if !lines.is_empty() {
+        lines.insert(0, "    columns:".to_string());
     }
     lines
 }
@@ -1476,7 +1484,9 @@ fn cdc_multiplex_column_lines(infos: &[TableInfo]) -> Vec<String> {
         {
             let key = yaml_double_quote(&format!("{}.{}", info.table, col.name));
             match (col.numeric_precision, col.numeric_scale) {
-                (Some(p), Some(s)) => body.push(format!("      {key}: decimal({p},{s})")),
+                (Some(p), Some(s)) => {
+                    body.extend(decimal_holding(p, s).map(|d| format!("      {key}: {d}")))
+                }
                 _ => body.push(format!(
                     "      {key}: decimal({},{})  {INIT_DECIMAL_REVIEW_MARKER} DDL has no numeric(p,s); edit to the real decimal(p,s).",
                     INIT_UNBOUNDED_DECIMAL_DEFAULT_PRECISION, INIT_UNBOUNDED_DECIMAL_DEFAULT_SCALE
@@ -2785,7 +2795,7 @@ mod tests {
         assert!(!yaml.contains("tls:"), "no flag must add no block:\n{yaml}");
     }
 
-    fn decimal_col(name: &str, p: u32, s: u32) -> ColumnInfo {
+    fn decimal_col(name: &str, p: u32, s: i32) -> ColumnInfo {
         ColumnInfo {
             numeric_precision: Some(p),
             numeric_scale: Some(s),
@@ -4548,6 +4558,32 @@ mod tests {
                 Some(expected_query(engine, schema, &info).as_str()),
                 "{engine}\n{yaml}"
             );
+        }
+    }
+
+    /// A declared scale past the precision or below zero is written as the decimal that holds its values, for a table and for a stream, and as nothing when none does.
+    #[test]
+    fn a_decimal_override_holds_every_value_of_the_declared_type() {
+        let declared = [
+            (18, 2, Some("decimal(18,2)")),
+            (76, 76, Some("decimal(76,76)")),
+            (77, 2, None),
+            (5, 7, Some("decimal(7,7)")),
+            (2, 38, Some("decimal(38,38)")),
+            (38, 39, None),
+            (5, -2, Some("decimal(7,0)")),
+            (36, -2, Some("decimal(38,0)")),
+            (36, -3, None),
+        ];
+        for (p, s, want) in declared {
+            let info = make_table(vec![decimal_col("amount", p, s)]);
+            let of = |lines: Vec<String>, key: &str| {
+                let got = want.map(|d| vec!["    columns:".into(), format!("      {key}: {d}")]);
+                assert_eq!(lines, got.unwrap_or_default(), "numeric({p},{s})");
+            };
+            of(decimal_override_lines(&info), "amount");
+            let stream = format!("\"{}.amount\"", info.table);
+            of(cdc_multiplex_column_lines(&[info]), &stream);
         }
     }
 

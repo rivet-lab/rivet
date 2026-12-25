@@ -6484,7 +6484,7 @@ mod tests {
         let mut want = want;
         let kept_as_list = tag == "retype";
         if kept_as_list {
-            let list = RivetValue::Array(vec![bytes("10.0.0.1"), bytes("::1")]);
+            let list = RivetValue::Array(vec![bytes("10.0.0.1/32"), bytes("::1/128")]);
             assert_eq!(
                 ip_cell(&mut got, 0).cloned(),
                 Some(list),
@@ -7082,7 +7082,7 @@ mod tests {
         )
     }
 
-    /// Live: a value written under an array type its column has since left is read as the column holds it now: a list when the column holds an array, the server's literal when it holds text.
+    /// Live: a value written under an array type its column has since left is read as the column holds it now: as the server converts it, a list when the column holds an array and the server's literal when it holds text.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn live_an_array_value_the_column_left_is_read_as_the_column_holds_it() {
@@ -7110,7 +7110,7 @@ mod tests {
                 "inet_arr_to_text_arr",
                 format!("CREATE TABLE t (id int PRIMARY KEY, b inet[]); {RF}"),
                 "INSERT INTO t VALUES (1, '{10.0.0.1,::1}'); ALTER TABLE t ALTER COLUMN b TYPE text[] USING b::text[]; INSERT INTO t VALUES (2, '{x}')",
-                text_list(&["10.0.0.1", "::1"]),
+                text_list(&["10.0.0.1/32", "::1/128"]),
             ),
             (
                 "comp_arr_to_text_arr",
@@ -7152,13 +7152,13 @@ mod tests {
                 "inet_arr_to_cidr_arr",
                 format!("CREATE TABLE t (id int PRIMARY KEY, b inet[]); {RF}"),
                 "INSERT INTO t VALUES (1, '{10.0.0.1,::1}'); ALTER TABLE t ALTER COLUMN b TYPE cidr[] USING b::cidr[]; INSERT INTO t VALUES (2, '{10.0.0.0/8}')",
-                RivetValue::Bytes(b"{10.0.0.1,::1}".to_vec()),
+                RivetValue::Bytes(b"{10.0.0.1/32,::1/128}".to_vec()),
             ),
             (
                 "macaddr_arr_to_macaddr8_arr",
                 format!("CREATE TABLE t (id int PRIMARY KEY, b macaddr[]); {RF}"),
                 "INSERT INTO t VALUES (1, '{08:00:2b:01:02:03}'); ALTER TABLE t ALTER COLUMN b TYPE macaddr8[] USING b::macaddr8[]; INSERT INTO t VALUES (2, '{08:00:2b:01:02:03:04:05}')",
-                RivetValue::Bytes(b"{08:00:2b:01:02:03}".to_vec()),
+                RivetValue::Bytes(b"{08:00:2b:ff:fe:01:02:03}".to_vec()),
             ),
             (
                 "dom_arr_to_other_dom_arr",
@@ -7348,7 +7348,7 @@ mod tests {
             (
                 "text_kept",
                 retyped("text", "'42'", "int USING b::int"),
-                text("42"),
+                Some(RivetValue::Int(42)),
             ),
             ("bytea_enum", by_enum("bytea", bytes), None),
             (

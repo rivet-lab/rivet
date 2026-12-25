@@ -1799,6 +1799,7 @@ mod tests {
         crate::state::ProgressKey {
             export_name: "e".into(),
             source: "p".into(),
+            superseded_source: None,
             stream: String::new(),
             schema: String::new(),
             population: String::new(),

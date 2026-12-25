@@ -37,6 +37,7 @@ pub(super) fn check_from_type_mappings(
         summary.schema_changed.get_or_insert(false);
         return Ok(());
     }
+    src.limit_statements(plan.tuning.probe_limits())?;
     let mappings = match src
         .catalog()
         .type_mappings(&plan.base_query, &plan.column_overrides)
@@ -813,6 +814,7 @@ mod tests {
             .expect_err("a column retyped since the baseline aborts under fail");
         assert!(err.downcast_ref::<SchemaDriftError>().is_some(), "{err:#}");
         assert_eq!(src.catalog.seen_queries, vec![plan.base_query.clone()]);
+        assert_eq!(src.seen_limits, Some(plan.tuning.limits()));
 
         let same = vec![mapping("id", "bigint", crate::types::RivetType::Int64)];
         let mut src = ScriptedSource::over(ScriptedCatalog::default().mapping(same));

@@ -118,7 +118,30 @@ pub fn merge_tuning_config(
     }
 }
 
+/// The time limits one export puts on the statements it sends (0 = none).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StatementLimits {
+    pub statement_timeout_s: u64,
+    pub lock_timeout_s: u64,
+}
+
 impl SourceTuning {
+    /// The limits of the export's own read.
+    pub fn limits(&self) -> StatementLimits {
+        StatementLimits {
+            statement_timeout_s: self.statement_timeout_s,
+            lock_timeout_s: self.lock_timeout_s,
+        }
+    }
+
+    /// The limits of the statements that describe the export's query.
+    pub fn probe_limits(&self) -> StatementLimits {
+        if seeded!("probes-run-without-the-limits", true, false) {
+            return StatementLimits::default();
+        }
+        self.limits()
+    }
+
     /// The per-value byte ceiling: `max_value_mb` in bytes, where `Some(0)` / `None` mean "disabled".
     pub fn max_value_bytes(&self) -> Option<usize> {
         self.max_value_mb
