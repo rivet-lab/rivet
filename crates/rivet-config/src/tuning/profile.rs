@@ -589,10 +589,9 @@ mod tests {
 
     #[test]
     fn the_default_rows_yield_to_a_named_batch_size_and_to_another_profile() {
-        let rows = |cfg: TuningConfig| {
-            SourceTuning::from_config(Some(&cfg))
-                .with_default_rows(Some(&cfg), 50_000)
-                .batch_size
+        let batch = |cfg: TuningConfig| {
+            let t = SourceTuning::from_config(Some(&cfg)).with_default_rows(Some(&cfg), 50_000);
+            (t.batch_size, t.batch_size_memory_mb)
         };
         let safe = TuningConfig {
             profile: Some(TuningProfile::Safe),
@@ -607,14 +606,14 @@ mod tests {
             ..Default::default()
         };
         let budget = TuningConfig {
-            batch_size_memory_mb: Some(8),
+            batch_size_memory_mb: Some(16),
             ..Default::default()
         };
-        assert_eq!(rows(TuningConfig::default()), 50_000);
-        assert_eq!(rows(budget), 50_000);
-        assert_eq!(rows(named), 700);
-        assert_eq!(rows(limited), 10_000);
-        assert_eq!(rows(safe), 2_000);
+        assert_eq!(batch(TuningConfig::default()), (50_000, Some(32)));
+        assert_eq!(batch(budget), (50_000, Some(16)));
+        assert_eq!(batch(named), (700, None));
+        assert_eq!(batch(limited), (10_000, Some(32)));
+        assert_eq!(batch(safe), (2_000, None));
         let unset = SourceTuning::from_config(None).with_default_rows(None, 50_000);
         assert_eq!(unset.batch_size, 50_000);
     }

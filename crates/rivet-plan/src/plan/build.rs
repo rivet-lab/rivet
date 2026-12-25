@@ -183,7 +183,7 @@ fn profile_label_of(
     }
 }
 
-/// The settings of a batch read, whose rows a batch are the engine's own default where the config names none.
+/// The settings of a batch read, whose batch is the engine's own default where the config names none.
 fn batch_tuning(
     config: &Config,
     merged: Option<&crate::tuning::TuningConfig>,

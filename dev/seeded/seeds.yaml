@@ -11090,6 +11090,23 @@ seeds:
         na: "the reader fetches an array at a time from an open query, whose size the driver holds"
       mongo:
         na: "a cursor's getMore bounds every answer by the server's own batch, whatever rivet asks"
+  - name: pg-wide-rows-after-narrow-ones-held-whole
+    class: "a portion sized by narrow rows is held whole when wide rows follow, so rivet's peak memory grows with the widest rows and not with its budget"
+    history: "2026-12-25 - measured on the prototype of the portal read: 20,000 rows of 32 bytes and then 40,000 of 1.8 KB peaked at 209 MB where `FETCH` of 10,000 rows took 91"
+    scope: source
+    switch: pg-wide-rows-after-narrow-ones-held-whole
+    engines:
+      postgres:
+        cells:
+          - "lib:wide_rows_after_narrow_ones_are_handed_on_as_they_fill_the_budget"
+      mysql:
+        na: "the reader streams one SELECT and binds no portal, so no portion is held whole"
+      mssql:
+        na: "the reader streams one SELECT and binds no portal, so no portion is held whole"
+      oracle:
+        na: "the reader fetches an array at a time from an open query, whose size the driver holds"
+      mongo:
+        na: "a cursor's getMore bounds every answer by the server's own batch, whatever rivet asks"
   - name: pg-portal-planned-for-every-row
     class: "a PostgreSQL export's portal is planned for the whole result where a cursor is planned for its first rows, so an ordered read sorts the table through temp files instead of walking the index of its cursor column"
     history: "2026-12-25 - measured on the prototype of the portal read: `ORDER BY` an indexed column of 1.5M rows changed from an index scan to a sort"

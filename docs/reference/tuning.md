@@ -89,7 +89,7 @@ worst case held by any single query.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `profile` | `fast` \| `balanced` \| `safe` | `balanced` | Base profile (sets defaults for all other fields) |
-| `batch_size` | integer | profile default | Rows fetched per query batch: 10,000 by default, 50,000 on PostgreSQL, where each batch is a round trip. Explicit value disables the profile's adaptive (memory-based) sizing — see footnote ¹ above |
+| `batch_size` | integer | profile default | Rows fetched per query batch: 10,000 by default, 50,000 on PostgreSQL, where each batch is a round trip and holds 32 MB at most. Explicit value disables the profile's adaptive (memory-based) sizing — see footnote ¹ above |
 | `batch_size_memory_mb` | integer | — | Target memory per batch in MB (adaptive sizing; mutually exclusive with `batch_size`) |
 | `throttle_ms` | integer | profile default | Pause in ms for every batch's worth of rows read. A chunked or keyset export takes it between chunks and pages, with nothing open on the source; an unpaged read takes it between batches, inside its open query |
 | `statement_timeout_s` | integer | profile default | Database statement timeout in seconds (0 = no timeout); it also bounds each read of the parallel keyset range sampler (a `COUNT`, an `OFFSET` skip, a `MIN`/`MAX` or snap seek) and the statement a run sends to learn the column types of a `query:`. It does not bound the `COUNT(*)` of `--reconcile` |

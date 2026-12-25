@@ -8,8 +8,8 @@ pub(crate) use crate::tuning::memory::DEFAULT_BATCH_TARGET_MB;
 
 const BYTES_PER_MB: usize = 1024 * 1024;
 
-/// What the first batch measured: its Arrow bytes and its row count.
-#[derive(Clone, Copy)]
+/// What a batch, or a portion of several, measured: its Arrow bytes and its row count.
+#[derive(Clone, Copy, Default)]
 pub struct FirstBatch {
     arrow_bytes: usize,
     rows: usize,
@@ -21,6 +21,14 @@ impl FirstBatch {
         Self {
             arrow_bytes: SourceTuning::batch_memory_bytes(batch),
             rows: batch.num_rows(),
+        }
+    }
+
+    /// This one and `next` measured together.
+    pub fn and(self, next: Self) -> Self {
+        Self {
+            arrow_bytes: self.arrow_bytes.saturating_add(next.arrow_bytes),
+            rows: self.rows.saturating_add(next.rows),
         }
     }
 
@@ -145,6 +153,25 @@ impl AdaptiveBatchController {
             log::info!(target: "rivet::source::batch_controller", "{}", rule.describe(first, &fit, rows, self.configured));
         }
         new
+    }
+
+    /// The rows of the next batch from the width of the last ones, asked again after every batch; under pressure they never grow by it.
+    pub fn refit(&mut self, last: FirstBatch, rule: &CapRule) {
+        let Some(fit) = rule.fit(last) else {
+            return;
+        };
+        let target = fit.rows.min(self.configured).max(1);
+        let paced = self.effective < self.base;
+        self.base = target;
+        self.effective = if paced {
+            self.effective.min(target)
+        } else {
+            target
+        };
+        if !self.cap_applied {
+            self.cap_applied = true;
+            log::info!(target: "rivet::source::batch_controller", "{}", rule.describe(last, &fit, target, self.configured));
+        }
     }
 
     fn apply_memory_cap(&mut self, memory_target: usize) -> Option<usize> {
@@ -342,6 +369,34 @@ mod tests {
             my.describe(first(1_000_000, 1_000), &fit, 16_777, 20_000),
             "memory cap: mysql: first batch 1000000 B over 1000 row(s) = 1000 B a row; budget 16 MB; batch_size → 16777 (configured=20000)"
         );
+    }
+
+    #[test]
+    fn a_refit_follows_the_width_of_the_last_batch_both_ways() {
+        let two = first(1_000, 2).and(first(500, 3));
+        assert_eq!((two.arrow_bytes, two.rows), (1_500, 5));
+        let rule = budgeted(1, Some(1));
+        let mut c = AdaptiveBatchController::new(&tuning(false, 0), 5_000);
+        c.refit(first(100_000, 1_000), &rule);
+        assert_eq!(c.target(), 5_000, "never past the configured rows");
+        c.refit(first(0, 0), &rule);
+        assert_eq!(c.target(), 5_000, "an empty batch says nothing");
+        c.refit(first(1_000_000, 1_000), &rule);
+        assert_eq!(c.target(), 1_048);
+        c.refit(first(500_000, 1_000), &rule);
+        assert_eq!(c.target(), 2_097);
+    }
+
+    #[test]
+    fn a_refit_does_not_undo_a_shrink_under_pressure() {
+        let rule = budgeted(1, Some(1));
+        let mut c = AdaptiveBatchController::new(&tuning(true, 0), 5_000);
+        c.refit(first(500_000, 1_000), &rule);
+        c.effective = 1_500;
+        c.refit(first(400_000, 1_000), &rule);
+        assert_eq!((c.target(), c.base), (1_500, 2_621));
+        c.refit(first(1_000_000, 1_000), &rule);
+        assert_eq!((c.target(), c.base), (1_048, 1_048));
     }
 
     #[test]

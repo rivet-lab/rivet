@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
+use postgres::fallible_iterator::FallibleIterator as _;
 use postgres::types::Type;
 use postgres::{Client, GenericClient, Transaction};
 
@@ -543,25 +544,29 @@ fn dollar_string(sql: &str) -> usize {
     }
 }
 
-/// `sql` up to the semicolon that ends its statement; the server has already refused a text of two.
+/// `sql` up to the semicolon that ends it, or all of it when more than comments follow, which the server refuses.
 fn one_statement(sql: &str) -> &str {
-    let (mut at, mut before) = (0, b' ');
+    let (mut at, mut before, mut end) = (0, b' ', None);
     while let Some(&c) = sql.as_bytes().get(at) {
         let rest = &sql.as_bytes()[at..];
         let skipped = match rest {
-            [b';', ..] => return &sql[..at],
+            [b';', ..] => {
+                end = end.or(Some(at));
+                1
+            }
+            [b'-', b'-', ..] => through(&sql[at..], 2, "\n"),
+            [b'/', b'*', ..] => block_comment(&sql[at..]),
+            [c, ..] if end.is_some() && !c.is_ascii_whitespace() => return sql,
             [b'\'', ..] if before.eq_ignore_ascii_case(&b'e') => escaped_string(&sql[at..]),
             [b'\'', ..] => through(&sql[at..], 1, "'"),
             [b'"', ..] => through(&sql[at..], 1, "\""),
-            [b'-', b'-', ..] => through(&sql[at..], 2, "\n"),
-            [b'/', b'*', ..] => block_comment(&sql[at..]),
             [b'$', ..] => dollar_string(&sql[at..]),
             _ => 0,
         };
         at += skipped.max(1);
         before = c;
     }
-    sql
+    &sql[..end.unwrap_or(sql.len())]
 }
 
 /// `sql` under a row limit the planner cannot see, so it plans for the first rows as it does for a cursor and does not sort where an index gives the order.
@@ -582,19 +587,81 @@ fn prepare_read(
     column_overrides: &ColumnOverrides,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> Result<(postgres::Statement, postgres::Statement)> {
-    let described = prepare_fresh(txn, built_sql)?;
+    let one = one_statement(built_sql);
+    let described = prepare_fresh(txn, &read_in_portions(one))?;
     let columns = pg_text_columns(
         described.columns().iter().map(|c| (c.name(), c.type_())),
         column_overrides,
         numeric_hints,
     );
-    let one = one_statement(built_sql);
-    let text_sql = pg_server_text_query(one, &columns);
-    if text_sql.is_some() {
-        txn.batch_execute(SERVER_TEXT_SESSION)?;
+    let Some(text_sql) = pg_server_text_query(one, &columns) else {
+        return Ok((described.clone(), described));
+    };
+    txn.batch_execute(SERVER_TEXT_SESSION)?;
+    Ok((prepare_fresh(txn, &read_in_portions(&text_sql))?, described))
+}
+
+/// The rows received and not handed on yet, and their bytes on the wire.
+struct Held {
+    rows: Vec<postgres::Row>,
+    bytes: usize,
+    max_bytes: usize,
+}
+
+impl Held {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            rows: Vec::new(),
+            bytes: 0,
+            max_bytes,
+        }
     }
-    let read_sql = read_in_portions(text_sql.as_deref().unwrap_or(one));
-    Ok((prepare_fresh(txn, &read_sql)?, described))
+
+    /// Takes `row` in and says whether the rows held fill the budget.
+    fn takes(&mut self, row: postgres::Row) -> bool {
+        self.bytes = self.bytes.saturating_add(row.raw_size_bytes());
+        self.rows.push(row);
+        !seeded!("pg-wide-rows-after-narrow-ones-held-whole", true, false)
+            && self.bytes >= self.max_bytes
+    }
+
+    /// The rows held, leaving none.
+    fn empty(&mut self) -> Vec<postgres::Row> {
+        self.bytes = 0;
+        std::mem::take(&mut self.rows)
+    }
+}
+
+/// Where the rows of a read go: decoded under one schema, declared to the sink before the first batch.
+struct Batches<'a> {
+    columns: Vec<(String, Type)>,
+    declare: &'a dyn Fn() -> Result<SchemaRef>,
+    schema: Option<SchemaRef>,
+    max_value_bytes: Option<usize>,
+    portion: FirstBatch,
+    sink: &'a mut dyn super::BatchSink,
+}
+
+impl Batches<'_> {
+    /// Hands `rows` to the sink as one batch and counts it in the portion; no rows are no batch.
+    fn emit(&mut self, rows: Vec<postgres::Row>) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let schema = match &self.schema {
+            Some(schema) => schema.clone(),
+            None => {
+                let schema = (self.declare)()?;
+                self.sink.on_schema(schema.clone())?;
+                self.schema.insert(schema).clone()
+            }
+        };
+        let batch =
+            rows_to_record_batch_typed(&schema, &self.columns, &rows, self.max_value_bytes)?;
+        drop(rows);
+        self.portion = self.portion.and(FirstBatch::of(&batch));
+        self.sink.on_batch(&batch)
+    }
 }
 
 /// Run the full export transaction against an open Postgres client: one portal, read a portion at a time, so the server holds no fetched rows.
@@ -619,54 +686,47 @@ fn pg_run_export(
     } else {
         None
     });
-    let mut schema: Option<SchemaRef> = None;
     let mut total_rows: usize = 0;
-    let max_value_bytes = tuning.max_value_bytes();
+    let budget = tuning.batch_budget_mb();
+    let cap = CapRule::for_engine(SqlEngine::Postgres, Some(budget));
+    let max_batch_bytes = budget.saturating_mul(1024 * 1024);
 
     let (read, described) = prepare_read(&mut txn, built_sql, column_overrides, numeric_hints)?;
-    let columns: Vec<(String, Type)> = read
-        .columns()
-        .iter()
-        .map(|c| (c.name().to_string(), c.type_().clone()))
-        .collect();
+    let mut out = Batches {
+        columns: read
+            .columns()
+            .iter()
+            .map(|c| (c.name().to_string(), c.type_().clone()))
+            .collect(),
+        declare: &|| {
+            pg_columns_to_schema(described.columns(), column_overrides, numeric_hints).map(Arc::new)
+        },
+        schema: None,
+        max_value_bytes: tuning.max_value_bytes(),
+        portion: FirstBatch::default(),
+        sink,
+    };
     let portal = txn.bind(&read, &[])?;
     let mut first_portion_done = false;
     loop {
         let requested = ctl.target();
-        let rows = txn.query_portal(&portal, portion(requested))?;
+        let mut held = Held::new(max_batch_bytes);
+        let mut portion_rows = 0;
+        let mut rows = txn.query_portal_raw(&portal, portion(requested))?;
+        while let Some(row) = rows.next()? {
+            portion_rows += 1;
+            if held.takes(row) {
+                out.emit(held.empty())?;
+            }
+        }
+        drop(rows);
         if !first_portion_done {
             first_portion_done = true;
             crate::test_hook::maybe_pause_at("pg_after_snapshot_open");
         }
-        if rows.is_empty() {
-            break;
-        }
-
-        let s = match &schema {
-            Some(s) => s.clone(),
-            None => {
-                let s = Arc::new(pg_columns_to_schema(
-                    described.columns(),
-                    column_overrides,
-                    numeric_hints,
-                )?);
-                sink.on_schema(s.clone())?;
-                schema = Some(s.clone());
-                s
-            }
-        };
-
-        let row_count = rows.len();
-        total_rows += row_count;
-        let batch = rows_to_record_batch_typed(&s, &columns, &rows, max_value_bytes)?;
-        drop(rows);
-
-        ctl.cap_from_first_batch(
-            FirstBatch::of(&batch),
-            &CapRule::for_engine(SqlEngine::Postgres, Some(tuning.batch_budget_mb())),
-        );
-
-        sink.on_batch(&batch)?;
+        out.emit(held.empty())?;
+        ctl.refit(std::mem::take(&mut out.portion), &cap);
+        total_rows += portion_rows;
 
         #[expect(clippy::as_conversions)]
         if let Some((new, under_pressure)) =
@@ -685,15 +745,16 @@ fn pg_run_export(
 
         log::info!(target: "rivet::source::postgres", "fetched {} rows so far...", total_rows);
 
-        if is_last_portion(row_count, requested) {
+        if is_last_portion(portion_rows, requested) {
             break;
         }
-        ctl.throttle(row_count);
+        ctl.throttle(portion_rows);
     }
 
+    let had_schema = out.schema.is_some();
     drop(portal);
     txn.commit()?;
-    Ok((total_rows, schema.is_some()))
+    Ok((total_rows, had_schema))
 }
 
 impl Catalog for PostgresSource {
@@ -1138,6 +1199,9 @@ mod tests {
             ("SELECT E'\\';\\\\', 'x\\'", "; -- 'y'"),
             ("SELECT $$;$$, $q$ $$; $q$, a$1", ";"),
             ("SELECT 'é;', é -- it's; so\n, 2", "; "),
+            ("SELECT 1", ";; \n"),
+            ("SELECT 1; DELETE FROM t", ""),
+            ("SELECT 1; 'x'", ""),
             ("SELECT 1 -- open;", ""),
             ("SELECT 'open;", ""),
             ("SELECT E'open;", ""),
@@ -1150,9 +1214,9 @@ mod tests {
 
     /// Counts the rows of each batch and the schemas it is handed.
     #[derive(Default)]
-    struct Batches(Vec<usize>, usize);
+    struct Seen(Vec<usize>, usize);
 
-    impl crate::source::BatchSink for Batches {
+    impl crate::source::BatchSink for Seen {
         fn on_schema(&mut self, _: arrow::datatypes::SchemaRef) -> crate::error::Result<()> {
             self.1 += 1;
             Ok(())
@@ -1172,7 +1236,7 @@ mod tests {
     fn portions_of(
         rows: i64,
         tuning: &crate::tuning::TuningConfig,
-    ) -> (Batches, (usize, bool), Vec<String>) {
+    ) -> (Seen, (usize, bool), Vec<String>) {
         let (url, queries) = answering_server(Answer::Scripted(vec![Script {
             statement: "SELECT id FROM t",
             params: vec![],
@@ -1182,7 +1246,7 @@ mod tests {
                 .collect(),
         }]));
         let mut client = super::connect_client(&url, None).unwrap();
-        let mut sink = Batches::default();
+        let mut sink = Seen::default();
         let read = super::pg_run_export(
             &mut client,
             "SELECT id FROM t",
@@ -1247,6 +1311,39 @@ mod tests {
         };
         let (sink, ..) = portions_of(20_000, &cfg);
         assert_eq!(sink.0, [500, 16_384, 3_116]);
+    }
+
+    /// A portion of more bytes than the budget is handed on in batches that hold it, and the next portions are sized by its rows.
+    #[test]
+    fn wide_rows_after_narrow_ones_are_handed_on_as_they_fill_the_budget() {
+        let row = |i: usize| vec![Some(vec![b'x'; if i < 1_000 { 10 } else { 10_000 }])];
+        let (url, queries) = answering_server(Answer::Scripted(vec![Script {
+            statement: "SELECT t FROM t",
+            params: vec![],
+            columns: vec![25],
+            rows: (0..2_000).map(row).collect(),
+        }]));
+        let cfg = crate::tuning::TuningConfig {
+            batch_size_memory_mb: Some(1),
+            throttle_ms: Some(0),
+            ..Default::default()
+        };
+        let mut client = super::connect_client(&url, None).unwrap();
+        let mut sink = Seen::default();
+        let read = super::pg_run_export(
+            &mut client,
+            "SELECT t FROM t",
+            &crate::tuning::SourceTuning::from_config(Some(&cfg)),
+            &crate::types::ColumnOverrides::new(),
+            &mut sink,
+            None,
+        );
+        assert_eq!(read.unwrap(), (2_000, true));
+        drop(client);
+        drop(queries);
+        assert_eq!(sink.0[..2], [500, 605]);
+        assert!(sink.0[2..].iter().all(|rows| *rows <= 105), "{:?}", sink.0);
+        assert_eq!((sink.0.iter().sum::<usize>(), sink.1), (2_000, 1));
     }
 
     #[test]
