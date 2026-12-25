@@ -5762,6 +5762,18 @@ define_scenarios! {
             stem: "a_run_past_its_cursor_is_not_told_to_clear_its_prefix",
         }),
     };
+    ContractCursorRunWarnsOfLateRows => {
+        matrix: OperatorContract,
+        id: "cursor_run_warns_of_late_rows",
+        what: "a run that continues past its stored cursor or key (incremental on an id, keyset_incremental, MongoDB resume) says, as `check` does, that a row which appears late under a lower value is never exported; a whole re-read does not",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_past_its_cursor_warns_of_late_rows",
+            stem: "a_run_past_its_cursor_warns_of_late_rows",
+        }),
+    };
     ContractReadOnlyState => {
         matrix: OperatorContract,
         id: "read_only_state",
@@ -6895,6 +6907,18 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_stop_class.rs",
             test: "an_mssql_read_blocked_past_its_lock_timeout_exits_retryable",
+        }),
+    };
+    ContractTimeLimitsHoldForEveryStatement => {
+        matrix: OperatorContract,
+        id: "time_limits_hold_for_every_statement",
+        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read waits for no lock, and MongoDB has neither",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "every_statement_of_a_run_keeps_the_time_limits",
+            stem: "time_limits_hold_for_every_statement",
         }),
     };
     TransitionFullThenIncremental => {

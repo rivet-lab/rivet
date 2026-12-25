@@ -358,6 +358,11 @@ high-water mark. Correct **only for append-only tables**: on a mutable table a r
 whose key already passed is silently never re-read. For a mutable table use
 `mode: incremental` on a timestamp cursor instead.
 
+A transaction takes its key before it commits, so a row can become visible after a run with a
+key below the last one read; it is never exported, and the run exits 0. `rivet check` and
+`rivet run` warn. When no row may be missed use `mode: cdc`, or `mode: incremental` with a
+[`settle.column`](incremental.md#settle-window) that holds the row's insert time.
+
 ```yaml
     chunk_by_key: event_uuid
     chunk_checkpoint: true       # crash-recovery (default on for keyset)

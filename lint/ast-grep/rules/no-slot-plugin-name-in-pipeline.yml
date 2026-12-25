@@ -1,0 +1,18 @@
+id: no-slot-plugin-name-in-pipeline
+language: rust
+severity: error
+message: "a server's replication function, catalog or plugin named in the shared pipeline: ask the engine (EngineInterface::cdc_slots)"
+files:
+  - "crates/rivet-pipeline/src/**"
+rule:
+  any:
+    - kind: string_literal
+    - kind: raw_string_literal
+  regex: '(?i)(?:\bpg_(?:drop|create|replication|logical|current|publication)[a-z_]*|pgoutput|test_decoding|\bsp_cdc_|\bcdc\.change_tables|\bDBMS_[A-Z]|\bSHOW (?:MASTER|BINARY) )'
+  not:
+    inside:
+      kind: mod_item
+      has:
+        field: name
+        regex: 'tests?$'
+      stopBy: end

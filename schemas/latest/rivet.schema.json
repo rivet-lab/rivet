@@ -783,7 +783,7 @@
           "default": false
         },
         "keyset_incremental": {
-          "description": "Keyset only (`chunk_by_key`): on a **clean** re-run, continue from the last\nexported key — pull ONLY rows with a key past the high-water mark. This is\nincremental-by-key, correct ONLY for APPEND-ONLY tables (a mutable row whose\nkey already passed is silently never re-read). Opt-in and off by default;\ncrash-recovery does not need it (that is `chunk_checkpoint`). For a mutable\ntable use `mode: incremental` on a timestamp cursor instead.",
+          "description": "Keyset only (`chunk_by_key`): on a **clean** re-run, continue from the last\nexported key — pull ONLY rows with a key past the high-water mark. This is\nincremental-by-key, correct ONLY for APPEND-ONLY tables (a mutable row whose\nkey already passed is silently never re-read, and neither is a row committed\nafter the run under a lower key: `check` and `run` warn). Opt-in and off by default;\ncrash-recovery does not need it (that is `chunk_checkpoint`). For a mutable\ntable use `mode: incremental` on a timestamp cursor instead.",
           "type": "boolean",
           "default": false
         },
