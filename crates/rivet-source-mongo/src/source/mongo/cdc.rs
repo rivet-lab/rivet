@@ -419,13 +419,17 @@ fn serves_change_streams(hello: &Document) -> bool {
 pub(crate) fn refuse_a_standalone(url: &str, tls: Option<&TlsConfig>) -> Result<()> {
     let session = MongoSession::connect(url, tls)?;
     let hello = session.block_on(server_identity(session.client(), session.db()))?;
-    if serves_change_streams(&hello) || seeded!("mongo-standalone-uncoded", true, false) {
+    if serves_change_streams(&hello) {
         return Ok(());
     }
-    Err(crate::error::coded(
-        crate::error::codes::SOURCE_CDC_PREREQUISITE,
-        STANDALONE_MESSAGE,
-    ))
+    seeded!(
+        "mongo-standalone-uncoded",
+        Ok(()),
+        Err(crate::error::coded(
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            STANDALONE_MESSAGE,
+        ))
+    )
 }
 
 /// The TIME bound: an event whose `cluster_time` is past the open-time cluster time arrived AFTER we opened.
