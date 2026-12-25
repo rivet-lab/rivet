@@ -147,7 +147,8 @@ fn refuse_changes_older_than_the_publication(client: &mut Client, at: SlotRef<'_
     Err(refused(&format!(
         "publication '{}' is ready, but slot '{}' may still hold changes written before it, which the new \
          plugin cannot send. Run the export so that it reads them, then repeat this command; \
-         PostgreSQL notes how far the slot has come about every 15 seconds, so it can take two runs.",
+         PostgreSQL notes how far the slot has come about every 15 seconds, and a transaction left \
+         open holds it back, so it can take several runs.",
         at.publication, at.slot
     )))
 }
