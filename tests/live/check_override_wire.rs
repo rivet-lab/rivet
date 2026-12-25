@@ -599,7 +599,7 @@ fn a_mysql_null_literal_read_in_chunks_is_admitted_by_check_and_delivered() {
         .unwrap();
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::mysql_batch(t)
-        .query(&format!("SELECT DISTINCT id, 1 AS one, NULL AS g FROM {t}"))
+        .query(&format!("SELECT DISTINCT id, NULL AS g FROM {t}"))
         .mode("chunked")
         .export_line("chunk_column: id")
         .export_line("chunk_size: 2")
