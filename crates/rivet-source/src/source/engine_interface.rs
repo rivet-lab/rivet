@@ -128,22 +128,8 @@ pub trait EngineInterface: Sync {
         capture_instance: Option<&str>,
     ) -> Result<HashMap<String, String>>;
 
-    /// Whether the server-side resume slot `slot` exists; an engine that keeps no slot holds none.
-    fn cdc_slot_exists(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<bool>;
-
-    /// Whether the stream of `slot` reads a change by the table's name, so a table swapped in under a captured name reads on; `false` where only a table published before is read.
-    fn cdc_slot_follows_names(
-        &self,
-        url: &str,
-        slot: &str,
-        tls: Option<&TlsConfig>,
-    ) -> Result<bool>;
-
-    /// Drop the server-side resume slot `slot`; an engine that keeps no slot has nothing to drop.
-    fn drop_cdc_slot(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()>;
-
-    /// Move the stream's server-side slot to the output plugin a new slot gets, at the position it holds.
-    fn move_cdc_slot(&self, at: &CdcAnchor<'_>) -> Result<SlotMove>;
+    /// The resume slots this engine keeps on its server, `None` for one that keeps none.
+    fn cdc_slots(&self) -> Option<&'static dyn CdcSlots>;
 
     /// The captured tables of `export` whose change keys this engine guards against mixed key types.
     fn cdc_keyed_tables(&self, config: &Config, export: &ExportConfig) -> Vec<String>;
@@ -249,14 +235,84 @@ pub struct CdcAnchor<'a> {
     pub export_args: Option<&'a str>,
 }
 
-/// What [`EngineInterface::move_cdc_slot`] did.
+/// The resume slots an engine keeps on its server: what a stream asks of them and the statements an operator runs on them.
+pub trait CdcSlots: Sync {
+    /// Whether `slot` exists.
+    fn exists(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<bool>;
+
+    /// What the stream of `slot` reads once another table stands under a captured name.
+    fn over_a_replaced_table(
+        &self,
+        url: &str,
+        slot: &str,
+        tls: Option<&TlsConfig>,
+    ) -> Result<ReplacedTable>;
+
+    /// Drop `slot`.
+    fn drop_slot(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()>;
+
+    /// The statement that drops `slot` by hand.
+    fn drop_statement(&self, slot: &str) -> String;
+
+    /// The output plugin a new slot gets.
+    fn new_plugin(&self) -> &'static str;
+
+    /// Move the stream's slot to [`CdcSlots::new_plugin`], at the position it holds.
+    fn move_to_new_plugin(&self, at: &CdcAnchor<'_>) -> Result<SlotMove>;
+}
+
+/// What a slot's stream reads once another table stands under a captured name.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReplacedTable {
+    /// The new table, by its name; `skip_old` is the statement that moves the slot past the changes of the old one.
+    ReadsOn { skip_old: String },
+    /// Neither table, for the reason `why`: the slot is made again.
+    Unread { why: String },
+}
+
+/// What [`CdcSlots::move_to_new_plugin`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotMove {
-    /// The engine keeps no slot on its server.
-    NoSlot,
     /// The slot already has the plugin a new slot gets.
     Already,
     Moved,
+}
+
+/// The slots of [`ReadsNothing`]: every read refuses, a replaced table reads on, and a statement names what it is for.
+#[cfg(any(test, feature = "testkit"))]
+struct UnreadSlots;
+
+#[cfg(any(test, feature = "testkit"))]
+impl CdcSlots for UnreadSlots {
+    fn exists(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<bool> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn over_a_replaced_table(
+        &self,
+        _url: &str,
+        slot: &str,
+        _tls: Option<&TlsConfig>,
+    ) -> Result<ReplacedTable> {
+        let skip_old = format!("SKIP OLD CHANGES OF {slot}");
+        Ok(ReplacedTable::ReadsOn { skip_old })
+    }
+
+    fn drop_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn drop_statement(&self, slot: &str) -> String {
+        format!("DROP SLOT {slot}")
+    }
+
+    fn new_plugin(&self) -> &'static str {
+        "new"
+    }
+
+    fn move_to_new_plugin(&self, _at: &CdcAnchor<'_>) -> Result<SlotMove> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
 }
 
 /// An engine that answers only its identity: every read refuses and no error is a denial, for shared tests that need an interface but read nothing.
@@ -376,25 +432,11 @@ impl EngineInterface for ReadsNothing {
         Err(test_anyhow!("the test engine reads nothing"))
     }
 
-    fn cdc_slot_exists(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<bool> {
-        Err(test_anyhow!("the test engine reads nothing"))
-    }
-
-    fn cdc_slot_follows_names(
-        &self,
-        _url: &str,
-        _slot: &str,
-        _tls: Option<&TlsConfig>,
-    ) -> Result<bool> {
-        Ok(true)
-    }
-
-    fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
-        Err(test_anyhow!("the test engine reads nothing"))
-    }
-
-    fn move_cdc_slot(&self, _at: &CdcAnchor<'_>) -> Result<SlotMove> {
-        Err(test_anyhow!("the test engine reads nothing"))
+    fn cdc_slots(&self) -> Option<&'static dyn CdcSlots> {
+        use crate::config::capability::EngineCapabilities as _;
+        #[expect(clippy::as_conversions)]
+        let slots = &UnreadSlots as &'static dyn CdcSlots;
+        self.0.0.pins_log_for_reader().then_some(slots)
     }
 
     fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
