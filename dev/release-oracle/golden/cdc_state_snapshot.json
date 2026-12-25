@@ -1,7 +1,7 @@
 {
   "export_metrics": "populated",
   "export_schema": "populated",
-  "export_state": "empty",
+  "export_state": "populated",
   "file_log": "populated",
   "run_aggregate": "empty",
   "run_journal": "populated",
