@@ -841,9 +841,8 @@ impl FileSink<'_, '_> {
         }
         let sink = sink_at(&mut self.sinks, at)?;
         sink.refuse_a_replaced_column(&ev)?;
-        #[expect(clippy::as_conversions)]
         self.read_bytes.fetch_add(
-            ev.payload_bytes() as u64,
+            u64::try_from(ev.payload_bytes()).unwrap_or(u64::MAX),
             std::sync::atomic::Ordering::Relaxed,
         );
         let split = partition_guard::split_move(
