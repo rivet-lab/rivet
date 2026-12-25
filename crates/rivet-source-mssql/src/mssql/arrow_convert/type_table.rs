@@ -83,11 +83,6 @@ fn table() -> Vec<Case> {
             "int64 | Int64 | native | exact | reads int64,decimal(18,2),string",
         ),
         case(
-            "intn",
-            of(ColumnType::Intn, None),
-            "int64 | Int64 | native | exact | reads int64,decimal(18,2),string",
-        ),
-        case(
             "float4 (real)",
             of(ColumnType::Float4, None),
             "float32 | Float32 | native | exact | reads float32",
@@ -95,11 +90,6 @@ fn table() -> Vec<Case> {
         case(
             "float8 (float)",
             of(ColumnType::Float8, None),
-            "float64 | Float64 | native | exact | reads float64",
-        ),
-        case(
-            "floatn",
-            of(ColumnType::Floatn, None),
             "float64 | Float64 | native | exact | reads float64",
         ),
         case(

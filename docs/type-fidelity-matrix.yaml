@@ -132,6 +132,14 @@ scenarios:
     postgres: { test: type_interval_postgres, oracle: independent }
     oracle: { test: type_interval_oracle, oracle: independent }
 
+  - id: ledger_native_types
+    what: "docs/type-capability-matrix.yaml has a row for every native type the engine delivers without an override (`EngineTypes::native_types`), read off the golden type table that is generated from it. MongoDB has no typed column and names none."
+    postgres: { test: the_type_ledger_holds_every_native_type_postgres, oracle: independent }
+    mysql: { test: the_type_ledger_holds_every_native_type_mysql, oracle: independent }
+    mssql: { test: the_type_ledger_holds_every_native_type_mssql, oracle: independent }
+    oracle: { test: the_type_ledger_holds_every_native_type_oracle, oracle: independent }
+    mongo: { test: the_type_ledger_holds_every_native_type_mongo, oracle: independent }
+
   - id: pg_payment_decimals
     what: "PostgreSQL: `numeric(18,2)` payments sum to the exact total and are stored as Decimal128"
     varies: none

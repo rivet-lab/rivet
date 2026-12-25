@@ -1,7 +1,16 @@
+use std::sync::Arc;
+
+use futures_util::FutureExt;
 use opendal::Operator;
 use opendal::services::S3;
+use reqsign::ProvideCredentialDyn;
+use reqsign::aws::{
+    AssumeRoleWithWebIdentityCredentialProvider, Credential, DefaultCredentialProvider, Profile,
+    SharedConfig, StaticCredentialProvider,
+};
 
 use super::cloud::{CloudBackend, CloudDestination};
+use super::transport::{credential_context, through_rivet_http};
 use crate::config::{DestinationConfig, DestinationCredential};
 use crate::error::Result;
 
@@ -24,72 +33,80 @@ fn read_credential_env(env_name: &str, label: &str) -> Result<crate::secret::Sec
     Ok(secret)
 }
 
-/// Resolve the shared-file profile `profile` and nothing else.
-fn named_profile_config(profile: &str) -> Result<reqsign::AwsConfig> {
+/// The identity of the shared-file profile `profile` and nothing else.
+fn named_profile_identity(
+    profile: &str,
+) -> Result<Arc<dyn ProvideCredentialDyn<Credential = Credential>>> {
     if seeded!("named-profile-falls-back", true, false) {
-        return Ok(reqsign::AwsConfig {
-            ec2_metadata_disabled: false,
-            ..profile_only(profile)
-        }
-        .from_profile()
-        .from_env());
+        return Ok(Arc::new(DefaultCredentialProvider::new()));
     }
-    let cfg = profile_only(profile).from_profile();
     let invalid =
         |why: String| crate::error::coded(crate::error::codes::DEST_CREDENTIALS_INVALID, why);
-    if cfg.profile != profile {
+    if let Some(other) = crate::host_env::EnvVar::AwsProfile
+        .var()
+        .ok()
+        .filter(|name| name != profile)
+    {
         return Err(invalid(format!(
-            "aws_profile '{profile}' is overridden by AWS_PROFILE='{}' in the environment, which would sign with another identity.\n  Fix: unset AWS_PROFILE for this run (env -u AWS_PROFILE rivet ...), or set aws_profile to '{}'.",
-            cfg.profile, cfg.profile
+            "aws_profile '{profile}' is overridden by AWS_PROFILE='{other}' in the environment, which would sign with another identity.\n  Fix: unset AWS_PROFILE for this run (env -u AWS_PROFILE rivet ...), or set aws_profile to '{other}'."
         )));
     }
-    let static_keys = cfg.access_key_id.is_some() && cfg.secret_access_key.is_some();
-    let web_identity = cfg.role_arn.is_some() && cfg.web_identity_token_file.is_some();
-    if !static_keys && !web_identity {
-        return Err(invalid(format!(
+    let shared = SharedConfig::new().with_profile(profile);
+    let loaded = shared
+        .load(&credential_context())
+        .now_or_never()
+        .and_then(reqsign::Result::ok);
+    loaded.as_ref().and_then(profile_identity).ok_or_else(|| {
+        invalid(format!(
             "aws_profile '{profile}' resolved no static credentials: it is missing from the shared AWS config and credentials files (AWS_CONFIG_FILE / AWS_SHARED_CREDENTIALS_FILE, default ~/.aws), or holds no aws_access_key_id + aws_secret_access_key (an SSO or login profile does not). A named profile is never replaced by environment keys or the instance metadata.\n  Fix: add the static keys to the profile; or export temporary keys (aws configure export-credentials --format env) and use access_key_env / secret_key_env / session_token_env; or remove aws_profile to use the ambient AWS chain."
-        )));
-    }
-    Ok(cfg)
+        ))
+    })
 }
 
-/// The reqsign config that reads `profile` and never the instance metadata, before the shared files are read.
-fn profile_only(profile: &str) -> reqsign::AwsConfig {
-    reqsign::AwsConfig {
-        profile: profile.to_string(),
-        ec2_metadata_disabled: true,
-        ..Default::default()
+/// The identity `profile` spells: its static keys, else its web identity role.
+fn profile_identity(
+    profile: &Profile,
+) -> Option<Arc<dyn ProvideCredentialDyn<Credential = Credential>>> {
+    if let (Some(key), Some(secret)) = (
+        profile.get("aws_access_key_id"),
+        profile.get("aws_secret_access_key"),
+    ) {
+        return Some(static_identity(
+            key,
+            secret,
+            profile.get("aws_session_token"),
+        ));
     }
+    let (role, token_file) = (
+        profile.get("role_arn")?,
+        profile.get("web_identity_token_file")?,
+    );
+    let session = profile.get("role_session_name").unwrap_or("reqsign");
+    let mut web = AssumeRoleWithWebIdentityCredentialProvider::with_config(
+        role.to_string(),
+        token_file.into(),
+    )
+    .with_role_session_name(session.to_string());
+    if let Some(region) = profile.region() {
+        web = web.with_region(region.to_string());
+    }
+    if profile.get("sts_regional_endpoints") == Some("regional") {
+        web = web.with_regional_sts_endpoint();
+    }
+    Some(Arc::new(web))
 }
 
-/// `config` with the instance metadata switched off.
-fn without_instance_metadata(config: reqsign::AwsConfig) -> reqsign::AwsConfig {
-    reqsign::AwsConfig {
-        ec2_metadata_disabled: true,
-        ..config
-    }
-}
-
-/// The reqsign config that carries exactly the three env-read credential parts.
-fn env_credential_config(
-    access_key_id: Option<String>,
-    secret_access_key: Option<String>,
-    session_token: Option<String>,
-) -> reqsign::AwsConfig {
-    reqsign::AwsConfig {
-        access_key_id,
-        secret_access_key,
-        session_token,
-        ..Default::default()
-    }
-}
-
-/// A signer that reads exactly `config` and never the ambient environment, the shared files or the instance metadata.
-fn only_loader(config: reqsign::AwsConfig) -> Box<reqsign::AwsDefaultLoader> {
-    Box::new(reqsign::AwsDefaultLoader::new(
-        reqwest::Client::new(),
-        without_instance_metadata(config),
-    ))
+/// Exactly these keys, never the environment, the shared files or the instance metadata.
+fn static_identity(
+    key: &str,
+    secret: &str,
+    token: Option<&str>,
+) -> Arc<dyn ProvideCredentialDyn<Credential = Credential>> {
+    let keys = StaticCredentialProvider::new(key, secret);
+    Arc::new(match token {
+        Some(token) => keys.with_session_token(token),
+        None => keys,
+    })
 }
 
 impl CloudBackend for S3Backend {
@@ -122,11 +139,7 @@ impl CloudBackend for S3Backend {
         match DestinationCredential::choose(config, "destination")? {
             DestinationCredential::S3Profile(profile) => {
                 log::info!(target: "rivet::destination::s3", "S3: using AWS profile '{}'", profile);
-                let loader = reqsign::AwsDefaultLoader::new(
-                    reqwest::Client::new(),
-                    named_profile_config(&profile)?,
-                );
-                builder = builder.customized_credential_load(Box::new(loader));
+                builder = builder.credential_provider(named_profile_identity(&profile)?);
             }
             DestinationCredential::S3Env {
                 access_key_env,
@@ -141,16 +154,16 @@ impl CloudBackend for S3Backend {
                 let key = read(&access_key_env, "access key")?;
                 let secret = read(&secret_key_env, "secret key")?;
                 let token = read(&session_token_env, "session token")?;
-                builder = builder.customized_credential_load(only_loader(env_credential_config(
-                    key.map(|k| k.expose().to_string()),
-                    secret.map(|k| k.expose().to_string()),
-                    token.map(|k| k.expose().to_string()),
-                )));
+                let expose =
+                    |k: &Option<crate::secret::Secret>| k.as_ref().map(|k| k.expose().to_string());
+                builder = builder.credential_provider(static_identity(
+                    &expose(&key).unwrap_or_default(),
+                    &expose(&secret).unwrap_or_default(),
+                    expose(&token).as_deref(),
+                ));
             }
             DestinationCredential::Anonymous => {
-                builder = builder
-                    .allow_anonymous()
-                    .customized_credential_load(only_loader(reqsign::AwsConfig::default()));
+                builder = builder.skip_signature();
             }
             DestinationCredential::Ambient
             | DestinationCredential::GcsKeyFile(_)
@@ -158,75 +171,74 @@ impl CloudBackend for S3Backend {
             | DestinationCredential::AzureSas { .. } => {}
         }
 
-        Ok(Operator::new(builder)?.finish())
+        through_rivet_http(Operator::new(builder)?, None)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    /// The config a named profile signs with reads that profile and never falls to the instance metadata.
-    #[test]
-    fn a_named_profile_reads_that_profile_and_never_the_instance_metadata() {
-        let cfg = super::profile_only("prod");
-        assert_eq!(cfg.profile, "prod");
-        assert!(cfg.ec2_metadata_disabled);
+    use futures_util::FutureExt as _;
+
+    /// The access key, secret key and session token `identity` answers with, asked without a runtime.
+    fn keys_of(
+        identity: &std::sync::Arc<dyn super::ProvideCredentialDyn<Credential = super::Credential>>,
+    ) -> (String, String, Option<String>) {
+        let ctx = super::credential_context();
+        let got = identity.provide_credential_dyn(&ctx).now_or_never();
+        let key = got.unwrap().unwrap().unwrap();
+        (key.access_key_id, key.secret_access_key, key.session_token)
     }
 
-    /// The signer config switches the instance metadata off and keeps every other field it was given.
+    /// The env-key identity carries exactly the access key, the secret key and the session token it was given.
     #[test]
-    fn the_signer_config_disables_the_instance_metadata_and_keeps_its_fields() {
-        let cfg = super::without_instance_metadata(super::env_credential_config(
-            Some("k".into()),
-            Some("s".into()),
-            Some("t".into()),
-        ));
-        assert!(cfg.ec2_metadata_disabled);
-        assert_eq!(cfg.access_key_id.as_deref(), Some("k"));
-    }
-
-    /// The env-credential config carries the access key, the secret key and the session token.
-    #[test]
-    fn the_env_credential_config_carries_all_three_parts() {
-        let cfg =
-            super::env_credential_config(Some("k".into()), Some("s".into()), Some("t".into()));
-        assert_eq!(cfg.access_key_id.as_deref(), Some("k"));
-        assert_eq!(cfg.secret_access_key.as_deref(), Some("s"));
-        assert_eq!(cfg.session_token.as_deref(), Some("t"));
-        assert!(!cfg.ec2_metadata_disabled);
-    }
-
-    #[test]
-    fn aws_profile_does_not_mutate_aws_profile_env_var() {
-        let before = crate::host_env::EnvVar::AwsProfile.var().ok();
-
-        let profile = "unit-test-profile-rivet";
-        let cred_config = reqsign::AwsConfig {
-            profile: profile.to_string(),
-            ..Default::default()
-        }
-        .from_profile()
-        .from_env();
-        drop(cred_config);
-
-        let after = crate::host_env::EnvVar::AwsProfile.var().ok();
+    fn the_static_identity_carries_all_three_parts() {
+        let with_token = super::static_identity("k", "s", Some("t"));
         assert_eq!(
-            before, after,
-            "building AwsConfig with a named profile must not mutate the AWS_PROFILE env var"
+            keys_of(&with_token),
+            ("k".into(), "s".into(), Some("t".into()))
         );
+        let without = super::static_identity("k", "s", None);
+        assert_eq!(keys_of(&without), ("k".into(), "s".into(), None));
     }
 
+    /// A profile signs with its static keys, else with its web identity role, and holds no identity otherwise.
     #[test]
-    fn aws_profile_independent_configs_are_independent() {
-        let cfg_a = reqsign::AwsConfig {
-            profile: "profile-a".to_string(),
-            ..Default::default()
+    fn a_profile_spells_static_keys_then_a_web_identity_role_or_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("credentials");
+        std::fs::write(
+            &file,
+            "[keys]\naws_access_key_id = K\naws_secret_access_key = S\nrole_arn = r\nweb_identity_token_file = f\n\n[web]\nregion = eu-west-1\nrole_arn = arn:aws:iam::1:role/r\nrole_session_name = me\nweb_identity_token_file = /tok\nsts_regional_endpoints = regional\n\n[sso]\nsso_session = corp\n\n[half]\naws_access_key_id = K\n",
+        )
+        .unwrap();
+        let identity = |name: &str| {
+            let loaded = super::SharedConfig::new()
+                .with_config_file(dir.path().join("none").display().to_string())
+                .with_credentials_file(file.display().to_string())
+                .with_profile(name)
+                .load(&super::credential_context())
+                .now_or_never()
+                .unwrap()
+                .unwrap();
+            super::profile_identity(&loaded)
         };
-        let cfg_b = reqsign::AwsConfig {
-            profile: "profile-b".to_string(),
-            ..Default::default()
-        };
-        assert_eq!(cfg_a.profile, "profile-a");
-        assert_eq!(cfg_b.profile, "profile-b");
+        assert_eq!(
+            keys_of(&identity("keys").unwrap()),
+            ("K".into(), "S".into(), None)
+        );
+        let web = format!("{:?}", identity("web").unwrap());
+        for part in [
+            "AssumeRoleWithWebIdentityCredentialProvider",
+            "arn:aws:iam::1:role/r",
+            "token_source: \"file\"",
+            "eu-west-1",
+            "\"me\"",
+            "use_regional_sts_endpoint: Some(true)",
+        ] {
+            assert!(web.contains(part), "{part}: {web}");
+        }
+        assert!(identity("sso").is_none());
+        assert!(identity("half").is_none());
     }
 
     #[test]

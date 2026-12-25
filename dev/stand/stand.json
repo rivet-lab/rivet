@@ -984,7 +984,8 @@
       "gate": "clickhouse-replica",
       "stacks": [
         "lean",
-        "full"
+        "full",
+        "mongo"
       ],
       "half": null,
       "seed_sql": null,

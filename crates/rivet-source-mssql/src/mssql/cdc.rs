@@ -1984,7 +1984,7 @@ mod tests {
             b.build()
         };
         for lob in [ColumnType::Text, ColumnType::NText, ColumnType::Image] {
-            let r = row(&[("id", ColumnType::Intn), ("body", lob)]);
+            let r = row(&[("id", ColumnType::Int4), ("body", lob)]);
             let err = refuse_legacy_lob_delete(ChangeOp::Delete, &r, "dbo", "t").unwrap_err();
             assert_eq!(
                 crate::error::code_of(&err).map(|c| c.id),
@@ -2001,11 +2001,11 @@ mod tests {
             ColumnType::BigVarBin,
             ColumnType::Xml,
         ] {
-            let r = row(&[("id", ColumnType::Intn), ("body", kept)]);
+            let r = row(&[("id", ColumnType::Int4), ("body", kept)]);
             assert!(refuse_legacy_lob_delete(ChangeOp::Delete, &r, "dbo", "t").is_ok());
         }
         let mixed = row(&[
-            ("id", ColumnType::Intn),
+            ("id", ColumnType::Int4),
             ("t", ColumnType::Text),
             ("v", ColumnType::BigVarChar),
             ("nt", ColumnType::NText),
