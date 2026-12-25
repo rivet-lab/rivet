@@ -507,7 +507,7 @@ fn dispatch_check(
         check_export_selection(&Config::load_with_params(&config, p.as_ref())?, Some(name))?;
     }
     let plans = batch_plans(&config, export.as_deref(), p.as_ref(), strict)?;
-    let type_clean = preflight::check(
+    let checked = preflight::check(
         &config,
         export.as_deref(),
         p.as_ref(),
@@ -516,7 +516,17 @@ fn dispatch_check(
         json,
         tgt,
         &planned_strategies(&plans),
-    )?;
+    );
+    let type_clean = match checked {
+        Ok(clean) => clean,
+        Err(probe) => {
+            let (stop, beside) = stop_of(probe, plans);
+            if let Some(found) = beside {
+                log::warn!("check: {found}");
+            }
+            return Err(stop);
+        }
+    };
     let cfg = Config::load_with_params(&config, p.as_ref())?;
     let declared = crate::config::declared_exports(&cfg, export.as_deref())?;
     crate::load::probe_load_target(&cfg, &declared, &crate::targets::targets())?;
@@ -682,6 +692,21 @@ fn plan_report(plans: Vec<BatchPlan>, json_output: bool) -> (Vec<String>, Option
         }
     }
     (lines, refused)
+}
+
+/// What `check` ends with when its `probe` failed: the first coded refusal `run` would raise over `plans`, with the probe's own words where the refusal does not hold them, else the probe.
+fn stop_of(probe: anyhow::Error, plans: Vec<BatchPlan>) -> (anyhow::Error, Option<String>) {
+    let refused = plans
+        .into_iter()
+        .find_map(|(_, plan)| plan.err())
+        .filter(|refusal| crate::error::error_code(refusal).is_some())
+        .filter(|_| seeded!("check-probe-hides-the-refusal", false, true));
+    let Some(refusal) = refused else {
+        return (probe, None);
+    };
+    let (found, stop) = (format!("{probe:#}"), format!("{refusal:#}"));
+    let beside = (!stop.contains(&found)).then_some(found);
+    (refusal, beside)
 }
 
 /// Print each plan's diagnostics (text mode) and refuse with the first refusal `run` would raise, under `--json` too.
@@ -1633,7 +1658,7 @@ mod subcommand_error_tests {
         assert_eq!(names(&asked), ["s"]);
     }
 
-    /// `rivet check` ends in an error for a config the planner refuses, before any connection is made.
+    /// `rivet check` ends with the refusal of `run` for a config the planner refuses, before any connection is made.
     #[test]
     fn check_fails_on_a_config_the_planner_refuses() {
         let dir = tempfile::tempdir().unwrap();
@@ -1649,10 +1674,31 @@ mod subcommand_error_tests {
         let path = cfg.to_str().unwrap().to_string();
         let err = super::dispatch_check(path, None, vec![], false, false, false, None)
             .expect_err("a config the planner refuses must fail `check`");
-        assert!(
-            format!("{err:#}").contains("1 export(s) cannot be planned"),
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some(crate::error::codes::CONFIG_MODE_SETTING_INVALID.id),
             "{err:#}"
         );
+    }
+
+    /// A failed probe gives way to a coded refusal of `run` alone, and its words stand beside one that does not repeat them.
+    #[test]
+    fn a_failed_probe_gives_way_to_a_coded_refusal_only() {
+        use crate::error::{coded, codes};
+        let stop = |refusal: Option<anyhow::Error>| {
+            let probe = coded(codes::CLI_PREFLIGHT_FAILED, "the probe");
+            let plans = refusal.map(|e| ("orders".to_string(), Err(e)));
+            let (stop, beside) = super::stop_of(probe, plans.into_iter().collect());
+            (crate::error::error_code(&stop), beside.is_some())
+        };
+        let own = (Some(codes::CLI_PREFLIGHT_FAILED.id), false);
+        assert_eq!(stop(None), own);
+        assert_eq!(stop(Some(std::io::Error::other("no code").into())), own);
+        let run = Some(codes::CONFIG_YAML_INVALID.id);
+        let refusal = |words| Some(coded(codes::CONFIG_YAML_INVALID, words));
+        assert_eq!(stop(refusal("no")), (run, true));
+        let repeated = format!("{:#}", coded(codes::CLI_PREFLIGHT_FAILED, "the probe"));
+        assert_eq!(stop(refusal(&repeated)), (run, false));
     }
 
     /// A text-mode `check` closes with the next-run hint only when it ends clean, and offers `--validate` only when no export would refuse it.

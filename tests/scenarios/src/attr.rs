@@ -119,6 +119,10 @@ define_matrix! {
         slug: "source-conformance",
         header: "# Source conformance matrix: every method of the `Source` and `Catalog` traits, called directly on a live source, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `SourceMethod::ALL` of tests/scenarios/src/source_method.rs).\n#\n# Columns = `SourceType::ALL`. A row is a method; `Source::catalog` lends the `Catalog` whose methods have rows of their own. The live cells call through a source that implements both\n# traits from the same list and records each call (tests/live/live_source_conformance.rs): a method added to a trait, which has no default body, does not compile there before it has\n# a row, and a cell that never calls its method is red. What an engine answers in its own way is an arm of the shared body.\n\n"
     };
+    Fuzz => {
+        slug: "fuzz",
+        header: "# Fuzz matrix: the parsers of untrusted input rivet owns, each mapped to the cargo-fuzz target that feeds it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `FuzzTarget::ALL` and `UNFUZZED` of tests/scenarios/src/fuzz.rs).\n#\n# Columns = `SourceType::ALL`. A target reads bytes and never a server, so every row runs once and opens with the engines whose input it is. A `test:` names the entry fn of src/fuzz.rs,\n# which is also the binary of fuzz/fuzz_targets the nightly job runs (.github/workflows/fuzz.yml); an entry fn, a binary or a job without a row is red. A parser named with no target is a gap.\n# Input a driver crate decodes, or a JSON field read through a checked getter, has no row: no parser of rivet reads it.\n\n"
+    };
 }
 
 /// What a row varies over, read off its body: nothing, or the columns of a product enum.
@@ -251,7 +255,8 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         | Matrix::CrossConfig
         | Matrix::TypeFidelity
         | Matrix::CdcTypeFidelity
-        | Matrix::SourceConformance => ("SourceType", Axis::Source.columns()),
+        | Matrix::SourceConformance
+        | Matrix::Fuzz => ("SourceType", Axis::Source.columns()),
     }
 }
 
@@ -6583,6 +6588,52 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "a_read_the_table_cannot_carry_is_refused_by_every_command",
             stem: "a_read_the_table_cannot_carry_is_refused_by_every_command",
+        }),
+    };
+    ContractIncrementalReadIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "incremental_read_is_one_verdict",
+        what: "2026-12-25 finding: a `cursor_column` spelled in another case, a `settle.column` the table does not have and, on Oracle, a cursor finer than a microsecond: `check` and `doctor` said good, or gave another code, and `run` refused; `check`, `doctor`, `plan` and `run` now give one answer",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "an_incremental_read_the_table_cannot_carry_is_refused_by_every_command",
+            stem: "an_incremental_read_the_table_cannot_carry_is_refused_by_every_command",
+        }),
+    };
+    ContractStreamKeyIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "stream_key_is_one_verdict",
+        what: "2026-12-25 finding: a change stream whose `load.pk` names a column the table does not have: `check` and `doctor` said good and `run` refused; `check`, `doctor` and `run` now give one refusal",
+        codes: &[codes::LOAD_KEY_COLUMN_INVALID],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
+            stem: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
+        }),
+    };
+    ContractQueryOverACollectionIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "query_over_a_collection_is_one_verdict",
+        what: "2026-12-25 finding: a MongoDB export with `query:` instead of `table:`: `check`, `doctor` and `plan` said good and `run` refused; all four now give one refusal",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_query_over_a_mongo_collection_is_refused_by_every_command",
+        }),
+    };
+    ContractUrlWithoutADatabaseIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "url_without_a_database_is_one_verdict",
+        what: "2026-12-25 finding: a MySQL URL without a database over a bare `table:` in chunked mode: `check --strict` named a failed type report while `check`, `doctor`, `plan` and `run` named the URL; all five now give one refusal",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_mysql_url_without_a_database_is_refused_by_every_command_and_by_check_strict",
         }),
     };
     ContractStreamColumnsAreOneVerdict => {

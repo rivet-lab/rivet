@@ -1,4 +1,5 @@
 use super::cdc::ReadableColumns;
+use super::cursor_plan::IncrementalCursorPlan;
 use crate::error::Result;
 use crate::sql::{FoundRelation, NamePart, TableName};
 use crate::types::{ColumnOverrides, TypeMapping};
@@ -7,6 +8,13 @@ use crate::types::{ColumnOverrides, TypeMapping};
 pub trait Catalog {
     /// The `TypeMapping` of every column of `query`, without fetching rows.
     fn type_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<TypeMapping>>;
+
+    /// The `TypeMapping` of every column of a run that sends `query` itself; [`Catalog::type_mappings`] answers for one that reads it as a derived table.
+    fn statement_mappings(
         &mut self,
         query: &str,
         column_overrides: &ColumnOverrides,
@@ -26,6 +34,9 @@ pub trait Catalog {
 
     /// The `timestamp` columns of the result of `query` the engine describes finer than a microsecond.
     fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>>;
+
+    /// The refusal a read of `query`, incremental by `cursor` when there is one, meets over the form of the statement or the type of its cursor column.
+    fn refuse_read(&mut self, query: &str, cursor: Option<&IncrementalCursorPlan>) -> Result<()>;
 
     /// `(column, full native type)` for `table` where the wire metadata lacks widths and labels.
     fn native_column_types(&mut self, table: TableName<'_>) -> Result<Vec<(String, String)>>;

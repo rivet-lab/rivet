@@ -2479,15 +2479,17 @@ fn parallel_keyset_rerun_after_a_range_committed(kind: SourceType) {
 fn a_chunk_rests_after_its_read_not_inside_it(kind: SourceType) {
     let e = sql(kind);
     let _duckdb = e.alive_with::<DuckDb>();
-    let (payload, value) = match e {
-        SqlEngine::Pg => ("TEXT", "REPEAT('x', 40000)"),
-        SqlEngine::Mysql => ("LONGTEXT", "REPEAT('x', 100000)"),
+    let (payload, value, pause_ms, limit_s) = match e {
+        SqlEngine::Pg => ("TEXT", "REPEAT('x', 40000)", 800, 2),
+        SqlEngine::Mysql => ("LONGTEXT", "REPEAT('x', 200000)", 2_000, 4),
         SqlEngine::Mssql => (
             "VARCHAR(MAX)",
-            "REPLICATE(CAST('x' AS VARCHAR(MAX)), 40000)",
+            "REPLICATE(CAST('x' AS VARCHAR(MAX)), 4000)",
+            800,
+            2,
         ),
         #[cfg(feature = "oracle")]
-        SqlEngine::Oracle => ("VARCHAR2(4000)", "RPAD('x', 4000, 'x')"),
+        SqlEngine::Oracle => ("VARCHAR2(4000)", "RPAD('x', 4000, 'x')", 800, 2),
     };
     let columns = format!(
         "id {} PRIMARY KEY, payload {payload} NOT NULL",
@@ -2504,12 +2506,11 @@ fn a_chunk_rests_after_its_read_not_inside_it(kind: SourceType) {
         ""
     };
     let url = format!("{}{suffix}", e.url());
+    let tuning = format!(
+        "tuning: {{batch_size: 50, throttle_ms: {pause_ms}, statement_timeout_s: {limit_s}, max_retries: 0}}"
+    );
     for by in ["chunk_by_key: id", "chunk_column: id"] {
-        let lines = [
-            by,
-            "chunk_size: 300",
-            "tuning: {batch_size: 50, throttle_ms: 800, statement_timeout_s: 2, max_retries: 0}",
-        ];
+        let lines = [by, "chunk_size: 300", &tuning];
         e.staged(e.rig(&table).source_url(&url), "chunked", &lines)
             .run_ok();
     }
