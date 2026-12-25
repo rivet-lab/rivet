@@ -8,7 +8,6 @@ use crate::pipeline::planning::{
 };
 use crate::source::Source;
 use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
-use std::path::Path;
 
 /// The coder every `build_plan` caller maps through names a relation the server says is missing, and passes any other error as it is.
 #[test]
