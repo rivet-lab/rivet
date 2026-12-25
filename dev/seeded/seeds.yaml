@@ -10495,3 +10495,20 @@ seeds:
           - a_second_baseline_waits_for_an_emptied_log_mssql
           - a_second_baseline_waits_for_an_emptied_log_mongo
           - a_second_baseline_waits_for_an_emptied_log_oracle
+
+  - name: move-slot-takes-another-databases-slot
+    class: "`rivet state move-slot` acts on a replication slot by its name alone, though names are shared by every database of a server, so it moves a slot of another database into its own at exit 0 and the owner's stream stops"
+    history: "2026-12-25 - a walk of the command's cases with the built binary of main b7338af9 on PostgreSQL 16; the command was in no release"
+    scope: source
+    switch: move-slot-takes-another-databases-slot
+    engines:
+      postgres:
+        cells: ["lib:live_a_slot_of_another_database_is_not_taken"]
+      mysql:
+        na: "a binlog position is a checkpoint of rivet's own: the server keeps no slot, and the command answers that nothing changed"
+      mssql:
+        na: "no replication slot: the command answers that nothing changed"
+      oracle:
+        na: "no replication slot: the command answers that nothing changed"
+      mongo:
+        na: "no replication slot: the command answers that nothing changed"
