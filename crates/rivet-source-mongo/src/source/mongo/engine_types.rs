@@ -16,6 +16,10 @@ impl EngineTypes for MongoEngine {
         Vec::new()
     }
 
+    fn native_types(&self) -> Vec<String> {
+        vec![]
+    }
+
     fn reads(&self, _native: &str, src: Kind, tgt: Kind) -> bool {
         src == Kind::Json && tgt == Kind::Text
     }
@@ -112,6 +116,7 @@ mod tests {
     fn mongo_states_its_column_facts() {
         let types = MongoEngine;
         assert_eq!(format!("{:?}", types.engine_name()), "Mongo");
+        assert_eq!(MongoEngine.native_types(), Vec::<String>::new());
         assert!(types.reads_unmapped("x"));
         assert!(!types.refuses_time_over_time());
         assert_eq!(types.decimal_ceiling(), None);

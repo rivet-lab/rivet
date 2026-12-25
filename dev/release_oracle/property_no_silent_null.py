@@ -703,6 +703,15 @@ def interval_key(text: str) -> tuple[int, int, int] | None:
     return (months, days, micros) if (terms or c) and not _INTERVAL_TERM.sub("", rest).strip() else None
 
 
+_VECTOR_BASE = {"INT2VECTOR": "SMALLINT", "OIDVECTOR": "OID"}
+
+
+def pg_vector_array(lit: str, native: str) -> tuple[str, str] | None:
+    """The array literal and array type a PostgreSQL vector literal (`'1 2 3'`) stands for; None for any other type."""
+    base = _VECTOR_BASE.get(native.upper())
+    return ("'{" + ",".join(lit.strip().strip("'").split()) + "}'", f"{base}[]") if base else None
+
+
 def same_array(engine: str, lit: str, native: str, target: str, got, csv: bool = False) -> str:
     """OK, WRONG, NULLED or PRESENCE for a one-dimensional array: each element against its source literal, never as a whole."""
     base = native[:-2]
@@ -753,6 +762,8 @@ def compare(engine: str, src_lit: str, src_family: str, target: str, got, csv: b
         return spatial_verdict(exp, target, got, csv)
     if target == "binary" and engine == "mysql" and (bits := _bit_bytes(native, exp)) is not None:
         return _same_bit_bytes(bits, got, csv)
+    if engine == "postgres" and (vector := pg_vector_array(src_lit, native)) is not None:
+        src_lit, native = vector
     if engine == "postgres" and native.endswith("[]"):
         return same_array(engine, src_lit, native, target, got, csv)
     if target == "binary" and csv and isinstance(got, str) and not isinstance(exp, bytes):
@@ -1564,6 +1575,9 @@ def self_test() -> None:
     assert pg_array_elements("'{a,\"b,c\",NULL}'", "text") == ["'a'", "'b,c'", "NULL"] and pg_array_elements("ARRAY[1, NULL]::int[]", "int") == ["1", "NULL"]
     assert pg_array_elements("'{{1,2},{3}}'", "int") is None and pg_array_elements("'{}'", "int") == []
     arr = lambda lit, got, nat="INTEGER[]": compare("postgres", lit, "other", "none", got, native=nat)
+    vec = lambda lit, got, csv, nat="INT2VECTOR": compare("postgres", lit, "other", "none", got, csv, nat)
+    assert vec("'1 -2 3'", [1, -2, 3], False) == vec("'1 -2 3'", "[1,-2,3]", True) == vec("''", "[]", True) == vec("'0 4294967295'", "[0,4294967295]", True, "OIDVECTOR") == "OK"
+    assert vec("'1 2'", [1, 3], False) == vec("'1 2'", "[2,1]", True) == vec("'1 2'", "[1]", True) == vec("''", "[0]", True) == WRONG
     assert compare("postgres", "'12345678-1234-1234-1234-123456789012'", "other", "none", bytes.fromhex("12345678123412341234123456789012"), native="UUID") == "OK"
     assert compare("postgres", "'12345678-1234-1234-1234-123456789012'", "other", "none", bytes.fromhex("78563412123412341234123456789012"), native="UUID") == WRONG
     assert arr("'{1,NULL,3}'", [1, None, 3]) == "OK" and arr("'{1,NULL,3}'", [1, 0, 3]) == WRONG and arr("'{1,NULL,3}'", [1, None]) == WRONG

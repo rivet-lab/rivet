@@ -13,6 +13,9 @@ pub trait EngineTypes: Sync {
     /// The common kinds some column of this engine is read as, in declaration order.
     fn common_kinds(&self) -> Vec<CommonKind>;
 
+    /// The names of the native types this engine delivers by default, as a mapping reports them; empty for an engine with no typed column.
+    fn native_types(&self) -> Vec<String>;
+
     /// Whether the batch converter turns a column of kind `src`, declared `native`, into kind `tgt`.
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool;
 
@@ -59,6 +62,10 @@ impl EngineTypes for UnreadTypes {
 
     fn common_kinds(&self) -> Vec<CommonKind> {
         Vec::new()
+    }
+
+    fn native_types(&self) -> Vec<String> {
+        vec![]
     }
 
     fn reads(&self, _native: &str, _src: Kind, _tgt: Kind) -> bool {
@@ -116,6 +123,7 @@ mod tests {
     fn an_unread_engine_reads_nothing_and_claims_nothing() {
         let types = UnreadTypes(SourceType::Oracle);
         assert_eq!(format!("{:?}", types.engine_name()), "Oracle");
+        assert_eq!(types.native_types(), Vec::<String>::new());
         assert!(!types.reads("number", Kind::I32, Kind::I64));
         assert!(!types.reads_unmapped("x"));
         assert!(!types.refuses_time_over_time());

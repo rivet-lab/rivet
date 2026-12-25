@@ -1,6 +1,7 @@
 //! MySQL → Arrow conversion machinery — twin of `postgres/arrow_convert.rs`.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use arrow::array::{
@@ -92,9 +93,9 @@ fn derive_decimal_ps(column_length: u32, scale: u8, signed: bool) -> Option<(u8,
 /// The widest `BIT(n)` whose every value fits a signed 64-bit integer; `BIT(64)` is delivered unsigned.
 const BIT_INT64_MAX_WIDTH: u32 = 63;
 
-/// The common kinds the columns the mapper tells apart are read as: every wire type, signed and not, one wide and wider, binary and text.
-pub(super) fn common_kinds() -> Vec<CommonKind> {
-    let columns = (0..=u8::MAX)
+/// The columns the mapper tells apart: every wire type, signed and not, one wide and wider, binary and text.
+fn told_apart() -> impl Iterator<Item = mysql::Column> {
+    (0..=u8::MAX)
         .filter_map(|n| ColumnType::try_from(n).ok())
         .flat_map(|t| [ColumnFlags::empty(), ColumnFlags::UNSIGNED_FLAG].map(|f| (t, f)))
         .flat_map(|(t, f)| [1, 11].map(|length| (t, f, length)))
@@ -104,8 +105,22 @@ pub(super) fn common_kinds() -> Vec<CommonKind> {
                 .with_flags(flags)
                 .with_column_length(length)
                 .with_character_set(charset)
-        });
-    CommonKind::each_once(columns.filter_map(|c| mysql_common_kind(&c)))
+        })
+}
+
+/// The common kinds the columns the mapper tells apart are read as.
+pub(super) fn common_kinds() -> Vec<CommonKind> {
+    CommonKind::each_once(told_apart().filter_map(|c| mysql_common_kind(&c)))
+}
+
+/// The names of the native types a column is delivered from without an override.
+pub(super) fn native_types() -> Vec<String> {
+    let delivered = told_apart().filter_map(|c| {
+        let source = SourceColumn::simple("c", mysql_native_type_name(&c), true);
+        let mapping = mysql_mapping(&source, mysql_type_to_rivet(&c));
+        mapping.arrow_type.map(|_| source.native_type)
+    });
+    delivered.collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 /// The common kind a MySQL column is read as, or `None` for a type this engine alone carries.

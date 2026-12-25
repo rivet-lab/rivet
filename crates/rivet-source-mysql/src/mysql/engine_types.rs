@@ -16,6 +16,10 @@ impl EngineTypes for MysqlEngine {
         super::arrow_convert::common_kinds()
     }
 
+    fn native_types(&self) -> Vec<String> {
+        super::arrow_convert::native_types()
+    }
+
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool {
         mysql_reads(is_bit_native(native), src, tgt)
     }
@@ -292,5 +296,43 @@ mod tests {
             assert!(!MysqlEngine.stream_refuses_unread_text(&src), "{src:?}");
         }
         assert!(MysqlEngine.unordered_text_cursor().is_none());
+    }
+
+    /// The native types MySQL delivers, named as a mapping reports them.
+    #[test]
+    fn the_native_types_are_the_ones_a_column_is_delivered_from() {
+        assert_eq!(
+            MysqlEngine.native_types(),
+            [
+                "bigint",
+                "bigint unsigned",
+                "binary",
+                "bit",
+                "bit(1)",
+                "blob",
+                "char",
+                "date",
+                "datetime",
+                "decimal",
+                "double",
+                "enum",
+                "float",
+                "geometry",
+                "int",
+                "int unsigned",
+                "json",
+                "set",
+                "smallint",
+                "smallint unsigned",
+                "time",
+                "timestamp",
+                "tinyint",
+                "tinyint unsigned",
+                "tinyint(1)",
+                "varbinary",
+                "varchar",
+                "year"
+            ]
+        );
     }
 }

@@ -16,6 +16,10 @@ impl EngineTypes for PostgresEngine {
         super::arrow_convert::common_kinds()
     }
 
+    fn native_types(&self) -> Vec<String> {
+        super::arrow_convert::native_types()
+    }
+
     fn reads(&self, _native: &str, src: Kind, tgt: Kind) -> bool {
         if seeded!(
             "text-over-a-typed-column-refused",
@@ -302,5 +306,37 @@ mod tests {
             assert!(!PostgresEngine.stream_refuses_unread_text(&src), "{src:?}");
             assert!(!unordered(&src), "{src:?}");
         }
+    }
+
+    /// A scalar the engine reads and an array of one are named, a vector by its elements; an unmapped type, an array of one and an array of arrays are not.
+    #[test]
+    fn the_native_types_are_the_ones_a_column_is_delivered_from() {
+        let named = PostgresEngine.native_types();
+        let holds = |t: &&str| named.iter().any(|n| n == t);
+        let delivered = [
+            "bool",
+            "numeric",
+            "oid",
+            "name",
+            "_name",
+            "_numeric",
+            "_oid",
+            "int2vector",
+            "oidvector",
+        ];
+        assert_eq!(
+            delivered.iter().filter(|t| holds(t)).count(),
+            delivered.len(),
+            "{named:?}"
+        );
+        let refused = [
+            "inet",
+            "_inet",
+            "_int2vector",
+            "_oidvector",
+            "record",
+            "int4range",
+        ];
+        assert_eq!(refused.iter().filter(|t| holds(t)).count(), 0, "{named:?}");
     }
 }
