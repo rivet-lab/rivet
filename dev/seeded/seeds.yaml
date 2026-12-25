@@ -10802,3 +10802,21 @@ seeds:
         na: "the reader fetches from an open query - the server holds no fetched rows"
       mongo:
         na: "a cursor's getMore returns documents as they are read - the server holds no batch in a sort area"
+  - name: continued-key-read-says-nothing-of-late-rows
+    class: "a read continued past the last key of the run before skips a row that appears later under a lower key, and neither `check` nor `run` says so"
+    history: "2026-12-25 - MongoDB `resume: true` delivered 42 of 43 documents at exit 0 with no warning, on main and on every release since the option was added"
+    scope: source
+    switch: continued-key-read-says-nothing-of-late-rows
+    engines:
+      mongo:
+        cells:
+          - a_resume_export_warns_of_documents_written_late
+          - "lib:a_continued_mongo_key_warns_of_late_documents"
+      postgres:
+        na: "rivet gives no such warning for a SQL key yet: there is nothing to remove"
+      mysql:
+        na: "rivet gives no such warning for a SQL key yet: there is nothing to remove"
+      mssql:
+        na: "rivet gives no such warning for a SQL key yet: there is nothing to remove"
+      oracle:
+        na: "rivet gives no such warning for a SQL key yet: there is nothing to remove"
