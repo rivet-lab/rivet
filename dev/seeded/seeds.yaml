@@ -3225,7 +3225,7 @@ seeds:
       mongo:
         cells: [snowflake_compact_cycle_mongo, "lib:snowflake_takes_a_base_unless_log_view_is_written"]
       oracle:
-        na: "an Oracle cdc export into a warehouse is refused at config load, and an Oracle incremental export reaches the same cdc_layout seam the lib cell grades"
+        na: "an Oracle cdc export into Snowflake is refused at config load, and an Oracle incremental export reaches the same cdc_layout seam the lib cell grades"
       lib:
         cells: ["lib:snowflake_takes_a_base_unless_log_view_is_written"]
 
@@ -3244,7 +3244,7 @@ seeds:
       mongo:
         cells: [snowflake_baseline_without_the_flag_lands_live_mongo, "lib:the_delete_flag_is_false_for_a_row_the_file_does_not_flag"]
       oracle:
-        na: "an Oracle cdc export into a warehouse is refused at config load, and the COPY select the lib cell grades is engine-independent"
+        na: "an Oracle cdc export into Snowflake is refused at config load, and the COPY select the lib cell grades is engine-independent"
       lib:
         cells: ["lib:the_delete_flag_is_false_for_a_row_the_file_does_not_flag"]
 
