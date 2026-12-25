@@ -375,8 +375,8 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
     if let Some(_held) = super::live_stop_class::locked_against_readers(engine, &table) {
         let started = std::time::Instant::now();
         described(s).expect_err("the table is locked");
-        let waited = started.elapsed().as_secs();
-        assert!((1..15).contains(&waited), "waited {waited} s");
+        let waited = started.elapsed().as_millis();
+        assert!((500..15_000).contains(&waited), "waited {waited} ms");
     }
 }
 
