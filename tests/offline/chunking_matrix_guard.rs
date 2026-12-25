@@ -358,7 +358,8 @@ const MATRICES: &[(&str, usize)] = &[
     // 109 -> 110 (2026-12-09): the PostgreSQL cell of refusal_state_run_lease_lost is a gap: two live cells assert its code, exit 2 and the whole manifest; the walk needs a repeatable cause (a rerun of a snapshot delivers the rows again by design). The other four engines are na: the lease is the state store's, not the source's.
     // 110 -> 109 (2026-12-10): the PostgreSQL cell of refusal_dest_committed_part_gone is graded by resume_over_a_finished_export_with_a_gone_part_is_refused_*, the walk of a finished export a resume refuses.
     // 109 -> 108 (2026-12-18): the SQL Server cell of refusal_state_cdc_table_rejoined is absent, derived from `needs: [cdc_multi_table]`, which the capability seam refuses on SQL Server.
-    ("docs/sabotage-matrix.yaml", 107),
+    // 107 -> 99 (2026-12-25): the four SQL engines of refusal_state_chunk_run_owner_unknown and refusal_state_chunk_run_superseded are graded on a state the pinned v0.31.0 wrote.
+    ("docs/sabotage-matrix.yaml", 99),
     // Pool-split — `apply --pool --split` per (strategy × source engine), generated from the scenario
     // registry: a live row `needs: [range_split]`, the rest run once. 0 gaps.
     // Raised 0 -> 3 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).

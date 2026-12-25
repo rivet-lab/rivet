@@ -2295,6 +2295,18 @@ const SETTING_CASES: &[SettingCase] = &[
         code: "RIVET_CONFIG_KEYSET_KEY_UUID_OVERRIDE",
         dest: |r| r,
     },
+    SettingCase {
+        key: "partition-token-alone",
+        mode: ExportMode::Full,
+        extra_column: None,
+        ids: Ids::Dense,
+        lines: &[],
+        code: "RIVET_PLAN_PARTITION_TOKEN_UNEXPANDED",
+        dest: |r| {
+            let path = r.out_dir().join("{partition}");
+            r.dest_path(path)
+        },
+    },
 ];
 
 /// Why `case` cannot exist on `e`; `None` where it is a cell.
@@ -2440,6 +2452,25 @@ fn run_bare_name_cell(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: Sourc
     for (pair, o, ev) in grade_cell(&rig_harness(&rig, &[], false), Expect::Refuse, codes) {
         let (o, ev) = provoked(o, ev, code);
         emit(rows, &format!("{key}/{pair}"), o, &ev);
+    }
+}
+
+/// One cell of a `mode: full` export of engine `e` that reads `read` into `dest` and whose `run` ends by `code`.
+fn run_refused_config_cell(
+    rows: &mut Vec<String>,
+    codes: &BTreeSet<String>,
+    e: SourceType,
+    (name, read, dest, code): (&str, &str, &str, &str),
+) {
+    let engine = engine_key(e);
+    let yaml = format!(
+        "source:\n  type: {engine}\n  url_env: {URL_ENV}\nexports:\n  - name: pm_check_equals_run\n    {read}\n    mode: full\n    format: parquet\n    destination: {{ {dest} }}\n"
+    );
+    let dir = tempfile::tempdir().expect("dir").keep();
+    let h = raw_harness(yaml, dir, Some(live_url(e)));
+    for (pair, o, ev) in grade_cell(&h, Expect::Refuse, codes) {
+        let (o, ev) = provoked(o, ev, code);
+        emit(rows, &format!("{engine}/full/{name}/-/{pair}"), o, &ev);
     }
 }
 
@@ -2872,7 +2903,15 @@ fn run_dest_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>) {
             );
         }
     };
-    run_bucket_missing_cells(rows, codes, &fx.table);
+    for ty in ["s3", "gcs"] {
+        let (name, read) = (
+            format!("dest-{ty}-bucket-missing"),
+            format!("table: {}", fx.table),
+        );
+        let code = "RIVET_CONFIG_DESTINATION_SETTING_MISSING";
+        let case = (name.as_str(), read.as_str(), &*format!("type: {ty}"), code);
+        run_refused_config_cell(rows, codes, SourceType::Postgres, case);
+    }
     for ty in destination_types() {
         for n in [1, 2] {
             let key = format!("postgres/full/dest-{}-x{n}/-", ty.to_lowercase());
@@ -2899,22 +2938,6 @@ fn run_dest_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>) {
             for (pair, o, ev) in grade_cell(&h, Expect::Either, codes) {
                 emit(rows, &format!("{key}/{pair}"), o, &ev);
             }
-        }
-    }
-}
-
-/// A bucket destination that names no bucket, for each type that has one.
-fn run_bucket_missing_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, table: &str) {
-    for ty in ["s3", "gcs"] {
-        let yaml = format!(
-            "source:\n  type: postgres\n  url_env: {URL_ENV}\nexports:\n  - name: pm_check_equals_run\n    table: {table}\n    mode: full\n    format: parquet\n    destination: {{ type: {ty} }}\n"
-        );
-        let dir = tempfile::tempdir().expect("dir").keep();
-        let h = raw_harness(yaml, dir, Some(live_url(SourceType::Postgres)));
-        for (pair, o, ev) in grade_cell(&h, Expect::Refuse, codes) {
-            let (o, ev) = provoked(o, ev, "RIVET_CONFIG_DESTINATION_SETTING_MISSING");
-            let key = format!("postgres/full/dest-{ty}-bucket-missing/-/{pair}");
-            emit(rows, &key, o, &ev);
         }
     }
 }
@@ -3067,6 +3090,11 @@ fn the_live_matrix_agrees() {
     }
     if selected_engines().contains(&SourceType::Mysql) {
         run_mysql_grant_gap(&mut rows, &codes);
+    }
+    if selected_engines().contains(&SourceType::Mongo) {
+        let code = "RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED";
+        let case = ("query", "query: SELECT 1", "type: local, path: out", code);
+        run_refused_config_cell(&mut rows, &codes, SourceType::Mongo, case);
     }
     if selected_engines().contains(&SourceType::Postgres) {
         run_path_cells(&mut rows, &codes);

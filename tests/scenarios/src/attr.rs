@@ -8235,18 +8235,26 @@ define_scenarios! {
     SabotageRefusalStateChunkRunOwnerUnknown => {
         matrix: Sabotage,
         id: "refusal_state_chunk_run_owner_unknown",
-        what: "RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN: an unfinished chunk run a rivet that recorded no source left, under a name two sources share",
+        what: "RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN: an unfinished chunk run a rivet that recorded no source left, under a name two sources share; the state is written by the pinned v0.31.0 (`RIVET_MIGRATION_CARRIER_BIN`), `state reset-chunks` delivers and `state reset` does not lift it",
         codes: &[codes::STATE_CHUNK_RUN_OWNER_UNKNOWN],
         needs: CHUNKED,
-        body: Body::OpenSource("needs a state database written by rivet 0.31 or earlier (a `chunk_run` row with no source) holding progress of one export name under two sources: the upgrade stand's fixture, not an edited row"),
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_sabotage.rs",
+            body: "an_old_unsourced_chunk_run_under_a_name_two_sources_share_is_refused_and_walked_out",
+            stem: "an_old_unsourced_chunk_run_under_a_name_two_sources_share_is_refused_and_walked_out",
+        }),
     };
     SabotageRefusalStateChunkRunSuperseded => {
         matrix: Sabotage,
         id: "refusal_state_chunk_run_superseded",
-        what: "RIVET_STATE_CHUNK_RUN_SUPERSEDED: an unfinished chunk run of rivet 0.31 or earlier with a finished run after it",
+        what: "RIVET_STATE_CHUNK_RUN_SUPERSEDED: an unfinished chunk run of rivet 0.31 or earlier with a finished run after it; the state is written by the pinned v0.31.0 (`RIVET_MIGRATION_CARRIER_BIN`), `state reset-chunks` delivers and `state reset` does not lift it",
         codes: &[codes::STATE_CHUNK_RUN_SUPERSEDED],
         needs: CHUNKED,
-        body: Body::OpenSource("needs a state database written by rivet 0.31 or earlier (an unsourced `chunk_run` row and a run that finished after it): since #482 the current binary refuses the run that would create the second half, so the fixture is the upgrade stand's"),
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_sabotage.rs",
+            body: "an_old_unsourced_chunk_run_with_a_finished_run_after_it_is_refused_and_walked_out",
+            stem: "an_old_unsourced_chunk_run_with_a_finished_run_after_it_is_refused_and_walked_out",
+        }),
     };
     SabotageRefusalDestRelativePathMoved => {
         matrix: Sabotage,
