@@ -3578,14 +3578,16 @@ mod live_only_decisions {
             pk: &pk,
             expected_delta: None,
             cleanup: Some((&store, &staged)),
-            ownership: load::Ownership::Own,
+            ownership: load::Ownership::Foreign,
             outranks_held: false,
         };
         let seen = std::cell::RefCell::new(Vec::new());
+        let asked_as = std::cell::RefCell::new(Vec::new());
         let landed = append_passes(whole, &passes, |a| {
             let cleans = a.cleanup.is_some();
             let asked = (a.uris[0].clone(), a.outranks_held, a.expected_delta, cleans);
             seen.borrow_mut().push(asked);
+            asked_as.borrow_mut().push(a.ownership);
             Ok(load::CdcLoadReport {
                 rows_appended: 3,
                 changes_table: "t__changes".into(),
@@ -3597,6 +3599,8 @@ mod live_only_decisions {
         })
         .unwrap();
         assert_eq!(landed.rows_appended, 9);
+        use load::Ownership::{Foreign, Own};
+        assert_eq!(asked_as.into_inner(), [Foreign, Own, Own]);
         let want = [("a", false, false), ("b", true, false), ("c", true, true)];
         assert_eq!(
             seen.into_inner(),
