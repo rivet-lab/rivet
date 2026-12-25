@@ -5867,7 +5867,24 @@ seeds:
     engines:
       mysql:
         switch: column-grants-statement-name-match-dropped
-        cells: [an_add_index_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql, an_add_column_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql, "lib:a_statement_mentions_a_captured_table_by_its_bare_name_in_any_case_and_any_place"]
+        cells: [a_column_retyped_or_added_with_a_default_is_refused_naming_the_table_and_the_remedy_mysql, "lib:a_statement_mentions_a_captured_table_by_its_bare_name_in_any_case_and_any_place"]
+      postgres:
+        na: "the defect is in another engine's reader; the PostgreSQL projection is seeded by its own rows (the column-grants-pg-* rows)"
+      mssql:
+        na: "the mechanism is MySQL binlog handling (statement text, row image or checkpoint of the binlog); SQL Server's change function is enforced by the server and there is no such stream to read"
+      oracle:
+        na: "the mechanism is MySQL binlog handling (statement text, row image or checkpoint of the binlog); Oracle reads LogMiner rows by column name and has no such stream"
+      mongo:
+        na: "a MySQL mechanic (the grant reader, the binlog statement and row image): MongoDB reads a role-granted view, graded by live_cdc_column_grants_mongo.rs"
+
+  - name: column-grants-one-harmless-spec-passes-the-statement
+    class: "under `columns_from: grants` an ALTER TABLE is read past as soon as one of its specifications is harmless: `ADD INDEX ix (name), DROP COLUMN pass` is taken for an index change, and the rows after a dropped, retyped or defaulted column are read through the columns granted today at exit 0"
+    history: "2026-12-25, with the change that reads harmless DDL past; RED from this patch: the invocation ends with success (exit 0), expected RIVET_SOURCE_CDC_UNDECODABLE (exit 5)"
+    scope: source
+    engines:
+      mysql:
+        switch: column-grants-one-harmless-spec-passes-the-statement
+        cells: [only_a_statement_that_changes_no_column_and_no_row_is_read_past_under_the_policy_mysql, "lib:a_statement_that_can_change_a_column_a_row_or_the_key_is_not_harmless"]
       postgres:
         na: "the defect is in another engine's reader; the PostgreSQL projection is seeded by its own rows (the column-grants-pg-* rows)"
       mssql:

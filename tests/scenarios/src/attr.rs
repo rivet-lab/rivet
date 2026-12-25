@@ -3992,11 +3992,21 @@ define_scenarios! {
     CdcMysqlGrantsStatementNamingACapturedTableIsRefused => {
         matrix: Cdc,
         id: "cdc_mysql_grants_statement_naming_a_captured_table_is_refused",
-        what: "MySQL binlog statements: under `columns_from: grants` an `ADD INDEX` statement naming a captured table stops the stream before it, naming the table and the remedy, and the printed remedy gets past it.",
+        what: "MySQL binlog statements: under `columns_from: grants` a statement that retypes a column of a captured table, or adds one with a default, stops the stream before it, naming the table and the remedy, and the printed remedy gets past it.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_column_grants.rs",
-            test: "an_add_index_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql",
+            test: "a_column_retyped_or_added_with_a_default_is_refused_naming_the_table_and_the_remedy_mysql",
+        }),
+    };
+    CdcMysqlGrantsStatementThatChangesNoColumnIsReadPast => {
+        matrix: Cdc,
+        id: "cdc_mysql_grants_statement_that_changes_no_column_is_read_past",
+        what: "MySQL binlog statements: under `columns_from: grants` a statement naming a captured table that changes no column and no stored value (an index added, renamed or dropped, OPTIMIZE TABLE, a table comment, a nullable column added without a default) is read past, and the changes before and after it are delivered; a column change beside or after such a statement still stops the stream.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants.rs",
+            test: "only_a_statement_that_changes_no_column_and_no_row_is_read_past_under_the_policy_mysql",
         }),
     };
     CdcMysqlGrantsTruncateSpelledInAnotherCaseOrFoldedCharacterIsRefused => {
