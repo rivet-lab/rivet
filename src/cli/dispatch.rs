@@ -515,7 +515,7 @@ fn dispatch_check(
     );
     let type_clean = match checked {
         Ok(clean) => clean,
-        Err(probe) => return Err(refusal_of_run(plans).unwrap_or(probe)),
+        Err(probe) => return Err(stop_of(probe, plans)),
     };
     let cfg = Config::load_with_params(&config, p.as_ref())?;
     let declared = crate::config::declared_exports(&cfg, export.as_deref())?;
@@ -677,13 +677,21 @@ fn plan_report(plans: Vec<BatchPlan>, json_output: bool) -> (Vec<String>, Option
     (lines, refused)
 }
 
-/// The first refusal `run` would raise over `plans`; a probe of `check` that failed on the same config gives way to it when it carries a code.
-fn refusal_of_run(plans: Vec<BatchPlan>) -> Option<anyhow::Error> {
-    plans
+/// What `check` ends with when its `probe` failed: the first coded refusal `run` would raise over `plans`, with the probe's own words logged beside it, else the probe.
+fn stop_of(probe: anyhow::Error, plans: Vec<BatchPlan>) -> anyhow::Error {
+    let refused = plans
         .into_iter()
         .find_map(|(_, plan)| plan.err())
         .filter(|refusal| crate::error::error_code(refusal).is_some())
-        .filter(|_| seeded!("check-probe-hides-the-refusal", false, true))
+        .filter(|_| seeded!("check-probe-hides-the-refusal", false, true));
+    let Some(refusal) = refused else {
+        return probe;
+    };
+    let (found, stop) = (format!("{probe:#}"), format!("{refusal:#}"));
+    if !stop.contains(&found) {
+        log::warn!("check: {found}");
+    }
+    refusal
 }
 
 /// Print each plan's diagnostics (text mode) and refuse with the first refusal `run` would raise, under `--json` too.
