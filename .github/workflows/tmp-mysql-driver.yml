@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults: { run: { shell: bash } }
@@ -45,7 +45,7 @@ jobs:
           "$b/mysql.exe" --no-defaults -uroot -ppassword --protocol=tcp -Nse 'select version(), @@socket, @@have_ssl' || "$b/mysql.exe" --no-defaults -uroot -ppassword --protocol=tcp -Nse 'select version(), @@socket'
           ls "/c/Program Files/OpenSSL/lib/VC/x64/MD" || true
           { echo 'OPENSSL_LIB_DIR=C:\Program Files\OpenSSL\lib\VC\x64\MD'; echo 'OPENSSL_INCLUDE_DIR=C:\Program Files\OpenSSL\include'; } >> "$GITHUB_ENV"
-          (cd ../before && export OPENSSL_LIB_DIR='C:\Program Files\OpenSSL\lib\VC\x64\MD' OPENSSL_INCLUDE_DIR='C:\Program Files\OpenSSL\include' && bash ../suite.sh ../before before && bash ../suite.sh ../after after)
+          (cd ../before && export OPENSSL_LIB_DIR='C:\Program Files\OpenSSL\lib\VC\x64\MD' OPENSSL_INCLUDE_DIR='C:\Program Files\OpenSSL\include' && for i in 1 2 3 4 5 6; do bash ../suite.sh ../before before$i; bash ../suite.sh ../after after$i; done)
       - name: MySQL on macOS
         if: runner.os == 'macOS'
         run: |
@@ -60,4 +60,4 @@ jobs:
       - name: Failures in full
         if: always()
         run: |
-          for f in ../before-*.log ../after-*.log; do echo "== $f"; grep -A3 -hE 'panicked at|^error' "$f" | cut -c1-300 | head -40; done; tail -20 ../mysqld.log
+          for f in ../before*-*.log ../after*-*.log; do echo "== $f"; grep -A3 -hE 'panicked at|^error' "$f" | cut -c1-300 | head -40 || true; done; tail -20 ../mysqld.log
