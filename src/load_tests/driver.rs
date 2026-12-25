@@ -1266,14 +1266,22 @@ fn the_pre_write_question_names_the_object_the_verb_and_the_way_out() {
                 "refusing to {verb} `db.{name}`: it exists, and this state DB's load ledger \
                  has no record of a successful rivet load into it — it may hold someone else's \
                  data, or what a first rivet load that never completed left behind (such a \
-                 load consumed no run, so the next load delivers its rows again). Drop or \
-                 rename it, or load into another table"
+                 load consumed no run, so the next load delivers its rows again). It is a \
+                 view and holds no rows of its own: drop it, do not rename it, and then drop or \
+                 rename its change log `db.{name}__changes` when there is one. Or load into \
+                 another table"
             ),
         ))
     };
     assert_eq!(
         said(&["t"], true, Ownership::Foreign),
         foreign("replace", "t")
+    );
+    let table = FakeLoader::default().with_kind("t", ObjectKind::Table);
+    let of_table = ensure_target_own(&table, "t", false, Ownership::Foreign).unwrap_err();
+    assert!(
+        format!("{of_table:#}").ends_with("Drop or rename it, or load into another table"),
+        "{of_table:#}"
     );
     assert_eq!(
         said(&["t__changes"], true, Ownership::Foreign),
