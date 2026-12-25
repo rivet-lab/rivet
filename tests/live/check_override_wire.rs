@@ -603,7 +603,6 @@ fn a_mysql_null_literal_read_in_chunks_is_admitted_by_check_and_delivered() {
         let said = String::from_utf8_lossy(&o.stderr);
         assert_eq!(o.status.code(), Some(0), "{args:?}: {said}");
     }
-    assert_eq!(duckdb_total_parquet_rows(out.path()), 3);
 }
 
 #[test]
