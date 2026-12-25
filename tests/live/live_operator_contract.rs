@@ -2434,21 +2434,22 @@ fn resumes_with_one_change_at(position: &str, reader: Rig) {
     assert_eq!(reader.cli_cdc_ndjson(true).len(), 1, "after {position}");
 }
 
+/// `rig` with a baseline first, reading a replica set the cell starts itself.
+fn on_a_replica_set_of_its_own(rig: Rig) -> Rig {
+    rig.cdc("initial: snapshot")
+        .no_oracle("the rig oracle has no reader for a replica set the cell starts itself")
+}
+
 /// MongoDB: the oplog rolled past the resume token is refused as a log gap; rolled past an older token, with a run in between, it is not. Server-wide, hence on a replica set of the cell's own.
 fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     let rs = ThrowawayReplicaSet::start();
-    let mut s = CdcScenario::mongo_on(rs.port, "oc_gap", |r, _| {
-        r.cdc("initial: snapshot")
-            .no_oracle("the rig oracle has no reader for a replica set the cell starts itself")
-    });
+    let mut s = CdcScenario::mongo_on(rs.port, "oc_gap", |r, _| on_a_replica_set_of_its_own(r));
     s.insert(1);
     s.rig.run_ok();
     if after_a_changes_run {
         let printed = Rig::mongo_cdc(s.rig.cdc_table()).source_url(s.rig.cdc_source_url());
         let reader = || Rig::mongo_cdc(s.rig.cdc_table()).source_url(s.rig.cdc_source_url());
-        let mut open = reader()
-            .cdc("initial: snapshot")
-            .no_oracle("the rig oracle has no reader for a replica set the cell starts itself");
+        let mut open = on_a_replica_set_of_its_own(reader());
         let resumed = reader();
         open.run_ok();
         open.replace_cdc_line("until_current", "until_current: false");
