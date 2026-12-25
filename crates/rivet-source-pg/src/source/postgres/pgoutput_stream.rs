@@ -123,20 +123,25 @@ fn publication_gap(publication: &str) -> anyhow::Error {
     ))
 }
 
+/// The plugin of a new slot on a server of `version`: `pgoutput` from 14 on when the captured tables can be published, else `test_decoding`.
+fn new_slot_plugin(version: i32, publishable: impl FnOnce() -> Result<bool>) -> Result<SlotPlugin> {
+    Ok(if sends_binary(version) && publishable()? {
+        SlotPlugin::Pgoutput
+    } else {
+        SlotPlugin::TestDecoding
+    })
+}
+
 /// Create the slot and the publication it is read through; a stream `pgoutput` cannot carry gets a `test_decoding` slot.
 pub(crate) fn create_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotPlugin> {
-    let published = sends_binary(server_version_num(client)?)
-        && !at.tables.is_empty()
-        && publication::publishable(client, at.tables)?;
-    let (plugin, name) = if published {
-        (SlotPlugin::Pgoutput, "pgoutput")
-    } else {
-        (SlotPlugin::TestDecoding, "test_decoding")
-    };
-    let created = published && publication::publish_for_a_new_slot(client, at)?;
+    let plugin = new_slot_plugin(server_version_num(client)?, || {
+        Ok(!at.tables.is_empty() && publication::publishable(client, at.tables)?)
+    })?;
+    let created =
+        plugin == SlotPlugin::Pgoutput && publication::publish_for_a_new_slot(client, at)?;
     let made = client.execute(
         "SELECT pg_create_logical_replication_slot($1, $2)",
-        &[&at.slot, &name],
+        &[&at.slot, &plugin.name()],
     );
     if made.is_err() && created {
         drop_publications(client, at.slot);
@@ -577,6 +582,20 @@ mod tests {
         skipped.note(&SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE);
         assert!(skipped.take());
         assert!(!skipped.take());
+    }
+
+    /// 12 and 13 get the text parser and are not asked for a publication; 14 and newer get `pgoutput` when the tables can be published.
+    #[test]
+    fn a_new_slot_reads_through_pgoutput_from_postgresql_14_on() {
+        for old in [120_022, 130_023] {
+            let plugin = new_slot_plugin(old, || panic!("asked for a publication on {old}"));
+            assert_eq!(plugin.unwrap(), SlotPlugin::TestDecoding, "{old}");
+        }
+        for new in [140_000, 160_004, 180_001] {
+            let over = |publishable| new_slot_plugin(new, || Ok(publishable)).unwrap();
+            assert_eq!(over(true), SlotPlugin::Pgoutput, "{new}");
+            assert_eq!(over(false), SlotPlugin::TestDecoding, "{new}");
+        }
     }
 
     /// 14.0 is the first server read in binary; the refusal of an older one names the slot, the server and what to do.
