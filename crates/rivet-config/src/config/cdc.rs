@@ -209,6 +209,12 @@ pub fn cdc_captured_tables(export: &ExportConfig) -> Vec<String> {
     }
 }
 
+/// The resume slot of one `mode: cdc` export, by its default when `cdc.slot` is omitted.
+pub fn cdc_slot(export: &ExportConfig) -> &str {
+    let slot = export.cdc.as_ref().and_then(|cdc| cdc.slot.as_deref());
+    slot.unwrap_or(DEFAULT_PG_SLOT)
+}
+
 /// The bare relation name — the last dotted segment.
 fn bare(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)

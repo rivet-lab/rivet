@@ -12,9 +12,10 @@ pub mod config {
         QualityConfig, RowGroupStrategy, RowHash, SchemaDriftPolicy, SlackConfig, SourceConfig,
         SourceEnvironment, SourceType, SplitSynth, TimeColumnType, TlsConfig, TlsMode, VerifyMode,
         any_declares_columns, backfill_recipe_for, batch_plan_skip_reason, canonical_source_key,
-        cdc_captured_tables, declared_exports, effective_columns, generate_config_schema_pretty,
-        key_cut_in_a_password, literal_parts, parallel_fans_out, refuse_backfill_type_conflict,
-        resolve_backfill, resolve_vars, source_state_key, unset_vars,
+        cdc_captured_tables, cdc_slot, declared_exports, effective_columns,
+        generate_config_schema_pretty, key_cut_in_a_password, literal_parts, parallel_fans_out,
+        refuse_backfill_type_conflict, resolve_backfill, resolve_vars, source_state_key,
+        unset_vars,
     };
     pub mod capability {
         pub use crate::config::capability::{
@@ -71,7 +72,7 @@ pub mod config {
 pub mod enrich {
     pub use crate::enrich::{
         COL_EXPORTED_AT, COL_ROW_HASH, DELETE_FLAG_COLUMN, ROW_HASH_RENDER_ID, RowHashContract,
-        enrich_batch, enrich_schema, row_hash_array, row_hash_columns_of,
+        enrich_batch, enrich_schema, row_hash_array, stream_hash_columns,
     };
 }
 pub mod journal {
@@ -83,8 +84,8 @@ pub mod quality {
 pub mod tuning {
     pub use crate::tuning::{
         ADAPTIVE_SAMPLE_INTERVAL, BatchMemoryPolicy, BlindSignal, DecisionCause, Governor,
-        PressureSource, SourceTuning, TuningConfig, TuningProfile, estimate_row_bytes,
-        merge_tuning_config, next_adaptive_batch_size, retry_backoff_ms,
+        PressureSource, SourceTuning, StatementLimits, TuningConfig, TuningProfile,
+        estimate_row_bytes, merge_tuning_config, next_adaptive_batch_size, retry_backoff_ms,
     };
     pub mod memory {
         pub use crate::tuning::memory::{

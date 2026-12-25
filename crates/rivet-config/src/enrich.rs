@@ -52,7 +52,7 @@ impl RowHashContract {
     }
 }
 
-/// Extend an Arrow schema with the columns rivet adds, in [`enrich_batch`]'s order; refuses a `row_hash` column the export does not project.
+/// Extend an Arrow schema with the columns rivet adds, in [`enrich_batch`]'s order; refuses a `row_hash` column the export does not project, unless the schema is the empty one of a result with no rows.
 pub fn enrich_schema(schema: &SchemaRef, meta: &MetaColumns) -> Result<SchemaRef> {
     if !meta.exported_at
         && !meta.row_hash.enabled()
@@ -61,7 +61,10 @@ pub fn enrich_schema(schema: &SchemaRef, meta: &MetaColumns) -> Result<SchemaRef
     {
         return Ok(schema.clone());
     }
-    row_hash_columns(schema, &meta.row_hash)?;
+    let describes_columns = !schema.fields().is_empty();
+    if seeded!("row-hash-refuses-an-empty-table", true, describes_columns) {
+        row_hash_columns(schema, &meta.row_hash)?;
+    }
     let mut fields: Vec<Arc<Field>> = schema.fields().iter().cloned().collect();
     if meta.exported_at {
         fields.push(Arc::new(Field::new(
@@ -84,23 +87,48 @@ pub fn enrich_schema(schema: &SchemaRef, meta: &MetaColumns) -> Result<SchemaRef
     if meta.row_hash.enabled() {
         fields.push(Arc::new(Field::new(COL_ROW_HASH, DataType::Int64, false)));
     }
-    for added in &fields[schema.fields().len()..] {
-        if let Some(src) = schema
-            .fields()
-            .iter()
-            .find(|f| f.name().eq_ignore_ascii_case(added.name()))
-        {
+    let (source, added) = fields.split_at(schema.fields().len());
+    refuse_added_name(
+        source.iter().map(|f| f.name().as_str()),
+        added.iter().map(|f| f.name().as_str()),
+        "rename it in a `query:` (select it under another alias) or turn that meta column off",
+    )?;
+    Ok(Arc::new(Schema::new(fields)))
+}
+
+/// The columns `_rivet_row_hash` covers on a change stream over `available`, none when it is off; a missing column, or a source column of that name, is refused.
+pub fn stream_hash_columns(available: &[String], spec: &RowHash) -> Result<Vec<String>> {
+    if !spec.enabled() {
+        return Ok(Vec::new());
+    }
+    let names = available.iter().map(String::as_str);
+    let added = [COL_ROW_HASH].into_iter();
+    if seeded!("stream-writes-the-row-hash-twice", false, true) {
+        refuse_added_name(
+            names,
+            added,
+            "a change stream cannot rename it: rename it at the source, or turn \
+             `meta_columns.row_hash` off",
+        )?;
+    }
+    row_hash_columns_of(available, spec)
+}
+
+/// Refuse a source column named, in any letter case, like a column rivet adds.
+fn refuse_added_name<'a>(
+    source: impl Iterator<Item = &'a str> + Clone,
+    added: impl Iterator<Item = &'a str>,
+    way_out: &str,
+) -> Result<()> {
+    for name in added {
+        if let Some(src) = source.clone().find(|s| s.eq_ignore_ascii_case(name)) {
             crate::rivet_bail!(
                 crate::error::codes::CONFIG_META_COLUMN_COLLISION,
-                "source column '{0}' collides with the '{1}' column rivet adds for \
-                 meta_columns — rename it in a `query:` (select it under another alias) \
-                 or turn that meta column off",
-                src.name(),
-                added.name()
+                "source column '{src}' collides with the '{name}' column rivet adds — {way_out}"
             );
         }
     }
-    Ok(Arc::new(Schema::new(fields)))
+    Ok(())
 }
 
 /// Add rivet's columns to a RecordBatch, in [`enrich_schema`]'s order; `exported_at_us` is one UTC microsecond timestamp for all rows.
@@ -158,7 +186,7 @@ pub(crate) fn row_hash_columns(schema: &SchemaRef, spec: &RowHash) -> Result<Vec
 }
 
 /// [`row_hash_columns`] over a bare name list, for the CDC seam, where "all columns" means the data columns without `__op`/`__pos`/`__seq`.
-pub fn row_hash_columns_of(available: &[String], spec: &RowHash) -> Result<Vec<String>> {
+pub(crate) fn row_hash_columns_of(available: &[String], spec: &RowHash) -> Result<Vec<String>> {
     let Some(declared) = spec.declared() else {
         return Ok(available.to_vec());
     };
@@ -775,6 +803,39 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("nope") && err.contains("id, name"), "{err}");
+    }
+
+    /// A result that describes no column passes the `row_hash` list, one that describes others is refused.
+    #[test]
+    fn a_row_hash_list_passes_over_a_result_without_columns() {
+        let meta = MetaColumns {
+            row_hash: RowHash::Columns(vec!["id".into()]),
+            ..Default::default()
+        };
+        let empty = enrich_schema(&Arc::new(Schema::empty()), &meta).unwrap();
+        assert_eq!(empty.fields().len(), 1);
+        let other = Schema::new(vec![Field::new("v", DataType::Int64, true)]);
+        let err = enrich_schema(&Arc::new(other), &meta).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_ROW_HASH_INVALID", 1);
+    }
+
+    /// A stream hashes the listed columns, nothing when it is off, and refuses a source column named `_rivet_row_hash` in any letter case.
+    #[test]
+    fn stream_hash_columns_answers_the_list_and_refuses_the_reserved_name() {
+        let names = |n: &[&str]| n.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let id = RowHash::Columns(names(&["id"]));
+        assert_eq!(
+            stream_hash_columns(&names(&["id", "v"]), &id).unwrap(),
+            ["id"]
+        );
+        let taken = names(&["id", "_RIVET_Row_Hash"]);
+        assert!(
+            stream_hash_columns(&taken, &RowHash::All(false))
+                .unwrap()
+                .is_empty()
+        );
+        let err = stream_hash_columns(&taken, &id).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_META_COLUMN_COLLISION", 1);
     }
 
     #[test]

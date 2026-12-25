@@ -131,12 +131,7 @@ impl CloudBackend for AzureBackend {
     const SCHEME: &'static str = "az";
 
     fn build_operator(config: &DestinationConfig) -> Result<Operator> {
-        let container = config.bucket.as_deref().ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::CONFIG_DESTINATION_SETTING_MISSING,
-                "Azure destination requires 'bucket' (container name)",
-            )
-        })?;
+        let container = config.required_bucket("destination")?;
 
         let mut builder = Azblob::default().container(container);
 

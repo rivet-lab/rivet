@@ -3133,6 +3133,40 @@ seeds:
       oracle:
         na: "there is no capture instance; the prerequisites are asked by oracle::cdc::prerequisites"
 
+  - name: probes-run-without-the-limits
+    class: "the statement that reads an export's column types runs without `tuning.statement_timeout_s` and `tuning.lock_timeout_s`, so a run waits for a lock, or runs a heavy query, for as long as the server lets it"
+    history: "2026-12-25 - #1866: a run waited out a 7 s lock at a 2 s limit, and MySQL ran an aggregate for three minutes at 1 s; v0.34.0 and main alike"
+    scope: source
+    switch: probes-run-without-the-limits
+    engines:
+      postgres:
+        cells: [time_limits_hold_for_every_statement_postgres]
+      mysql:
+        cells: [time_limits_hold_for_every_statement_mysql]
+      mssql:
+        cells: [time_limits_hold_for_every_statement_mssql]
+      oracle:
+        na: "a query is described without running it, and a read waits for no lock"
+      mongo:
+        na: "a collection is read without a statement that describes it"
+
+  - name: mssql-silent-query-outlives-its-limit
+    class: "the statement timeout is compared only when the server sends something, so a query that sends no row is never stopped"
+    history: "2026-12-25 - #1866: a query with no rows for over three minutes ran on at a 1 s limit; v0.34.0 and main alike"
+    scope: source
+    engines:
+      mssql:
+        switch: mssql-silent-query-outlives-its-limit
+        cells: [time_limits_hold_for_every_statement_mssql]
+      postgres:
+        na: "the server stops the statement itself"
+      mysql:
+        na: "the server stops the statement itself"
+      oracle:
+        na: "the driver's call timeout covers the wait for the first row"
+      mongo:
+        na: "a collection is read whole or by _id range; there is no `query:` to keep silent"
+
   - name: mssql-doctor-reads-an-unreadable-instance-as-unscanned
     class: doctor takes a capture instance the login may not read for one whose capture job has not scanned it, waits 10 s and blames the job
     history: "2026-12-01 - found by the independent verifier on #1303: sys.fn_cdc_get_min_lsn is NULL for a login outside the gating role or without SELECT on a captured column, and doctor told it `the capture job has not scanned the instance` after a 10 s wait; it now reads the login's rights in the same ask, names the permission and the remedy, and does not wait"
@@ -8293,6 +8327,23 @@ seeds:
       oracle:
         cells: ["lib:a_hostile_catalog_name_is_scaffolded_as_the_relation_it_names"]
 
+  - name: init-decimal-as-declared
+    class: "`rivet init` copies a declared `numeric(p,s)` into `columns:` when no decimal of that shape exists (scale past the precision, precision past 76), and the run refuses the config init wrote"
+    history: "2026-12-25 - #1883: NUMBER(5,7) scaffolded as `decimal(5,7)`, exit 1 RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID; v0.34.0 and main alike"
+    scope: source
+    switch: init-decimal-as-declared
+    engines:
+      postgres:
+        cells: [init_pg_writes_decimals_its_run_accepts]
+      oracle:
+        cells: [init_oracle_writes_decimals_its_run_accepts]
+      mysql:
+        na: "the server refuses a DECIMAL whose scale is negative or larger than its precision"
+      mssql:
+        na: "the server refuses a DECIMAL whose scale is negative or larger than its precision"
+      mongo:
+        na: "a collection declares no numeric type, so init writes no decimal for it"
+
   - name: init-column-key-unquoted
     class: "`rivet init` writes a catalog column name as a bare YAML map key in the decimal override: a name such as `#tag` is read as a comment (the override is dropped), `x ` collapses onto `x` and `&a x` loses its anchor, so a numeric column is exported under no override or under its twin's"
     history: "found 2026-11-10 by a hunt for sites of audit finding H5-F1 (PyYAML: `c:` with `#tag: d` and `x: e` loads as only `x`); RED on main 2026-11-10 (`a_decimal_override_key_is_exactly_the_column_it_names`: no columns override for `#tag`)"
@@ -8984,6 +9035,289 @@ seeds:
       mongo:
         na: "MongoDB parallel is the separate `_id`-range reader (mongo_parallel), not the SQL keyset range sampler"
 
+  - name: check-skips-declared-columns
+    class: "`check` and `doctor` say good over a `quality` or `row_hash` rule on a column the export does not deliver, and `run` refuses"
+    history: "2026-12-25 - the search for one decision written twice, run with the binary of main 00fad88: exit 0 in check and doctor, exit 1 in run on all five engines"
+    scope: source
+    switch: check-skips-declared-columns
+    engines:
+      postgres:
+        cells:
+          - a_rule_on_a_missing_column_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_rule_on_a_missing_column_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_rule_on_a_missing_column_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_rule_on_a_missing_column_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_rule_on_a_missing_column_is_refused_by_every_command_mongo
+
+  - name: check-skips-the-time-window
+    class: "`check` and `doctor` say good over a `time_column` the table does not have, and `run` refuses"
+    history: "2026-12-25 - the search for one decision written twice, run with the binary of main 00fad88: PostgreSQL, MySQL, SQL Server, Oracle"
+    scope: source
+    switch: check-skips-the-time-window
+    engines:
+      postgres:
+        cells:
+          - a_read_the_table_cannot_carry_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_read_the_table_cannot_carry_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_read_the_table_cannot_carry_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_read_the_table_cannot_carry_is_refused_by_every_command_oracle
+      mongo:
+        na: "a document store has no chunk column and no time window"
+
+  - name: check-skips-the-chunk-windows
+    class: "`check` and `doctor` say good over a chunk key `run` cannot cut into windows: a NULL key, a date rule on an integer, a sparse key"
+    history: "2026-12-25 - the search for one decision written twice, run with the binary of main 00fad88: PostgreSQL, MySQL, SQL Server, Oracle; a sparse key is refused on three, MySQL runs it"
+    scope: source
+    switch: check-skips-the-chunk-windows
+    engines:
+      postgres:
+        cells:
+          - a_read_the_table_cannot_carry_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_read_the_table_cannot_carry_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_read_the_table_cannot_carry_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_read_the_table_cannot_carry_is_refused_by_every_command_oracle
+      mongo:
+        na: "a document store has no chunk column and no time window"
+
+  - name: check-skips-the-stream-columns
+    class: "`check` and `doctor` say good over a change stream whose files cannot hold the columns rivet adds"
+    history: "2026-12-25 - the search for one decision written twice, run with the binary of main 00fad88: a missing `row_hash` column and a source column `__op`"
+    scope: source
+    switch: check-skips-the-stream-columns
+    engines:
+      postgres:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mongo
+
+  - name: stream-writes-the-row-hash-twice
+    class: "a change stream over a table with a column `_rivet_row_hash` writes two columns of that name into one file at exit 0"
+    history: "2026-12-25 - the search for one decision written twice, run with the binary of main 00fad88: PostgreSQL and MySQL"
+    scope: source
+    switch: stream-writes-the-row-hash-twice
+    engines:
+      postgres:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_oracle
+      mongo:
+        na: "a MongoDB stream delivers `_id` and `document` only: no source field becomes a column"
+
+  - name: row-hash-refuses-an-empty-table
+    class: "`row_hash` with a column list refuses an EMPTY table, whose reader describes no column"
+    history: "2026-12-25 - the search for one decision written twice, run with the binary of main 00fad88: PostgreSQL and MySQL"
+    scope: source
+    switch: row-hash-refuses-an-empty-table
+    engines:
+      postgres:
+        cells:
+          - rules_over_an_empty_table_pass_every_command_postgres
+      mysql:
+        cells:
+          - rules_over_an_empty_table_pass_every_command_mysql
+      mssql:
+        na: "the reader describes the columns of a result with no rows"
+      oracle:
+        na: "the reader describes the columns of a result with no rows"
+      mongo:
+        na: "the reader describes its two columns without a document"
+
+  - name: logminer-folds-a-column-name
+    class: "an Oracle change stream names a column to LogMiner unquoted, so a lower-case name is folded and an underscored one is a syntax error"
+    history: "2026-12-25 - ORA-00911 on a table with a column `_rivet_row_hash`, and RIVET_SOURCE_CDC_UNDECODABLE on a column `id`, main 00fad88"
+    scope: source
+    switch: logminer-folds-a-column-name
+    engines:
+      postgres:
+        na: "no LogMiner: the reader takes the column by its position or its catalog name"
+      mysql:
+        na: "no LogMiner: the reader takes the column by its position or its catalog name"
+      mssql:
+        na: "no LogMiner: the reader takes the column by its position or its catalog name"
+      oracle:
+        cells:
+          - a_stream_over_an_underscored_column_is_delivered_oracle
+      mongo:
+        na: "no LogMiner: the reader takes the column by its position or its catalog name"
+
+  - name: check-skips-the-incremental-read
+    class: "`check` and `doctor` say good over a `settle.column` the table does not have, and `run` refuses"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-incremental-read
+    engines:
+      postgres:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_oracle
+      mongo:
+        na: "a document store has no cursor and no settle window"
+
+  - name: check-skips-the-cursor-case
+    class: "`check` and `doctor` say good over a `cursor_column` spelled in another case, which the server finds and `run` refuses"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-cursor-case
+    engines:
+      postgres:
+        na: "the server itself does not find a name in another case, so the described statement refuses first"
+      mysql:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_mssql
+      oracle:
+        na: "the server itself does not find a name in another case, so the described statement refuses first"
+      mongo:
+        na: "a document store has no cursor"
+
+  - name: check-probe-hides-the-refusal
+    class: "a probe of `check` fails first and hides the code `run` gives the same config"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-probe-hides-the-refusal
+    engines:
+      postgres:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_mysql_url_without_a_database_is_refused_by_every_command_and_by_check_strict
+      mssql:
+        na: "the server finds a name in another case, so no probe of `check` fails on it"
+      oracle:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_oracle
+      mongo:
+        na: "a document store has no cursor"
+
+  - name: check-skips-the-stream-key
+    class: "`check` and `doctor` say good over a change stream whose `load.pk` names a missing column, and `run` refuses"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-stream-key
+    engines:
+      postgres:
+        cells:
+          - a_stream_keyed_by_a_missing_column_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_stream_keyed_by_a_missing_column_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mongo
+
+  - name: check-skips-the-read-refusal
+    class: "`check` and `doctor` say good over a read the engine itself refuses: a MongoDB `query:`, an Oracle cursor finer than a microsecond"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-read-refusal
+    engines:
+      postgres:
+        na: "no refusal of its own over the form of a read or the type of a cursor"
+      mysql:
+        na: "no refusal of its own over the form of a read or the type of a cursor"
+      mssql:
+        na: "no refusal of its own over the form of a read or the type of a cursor"
+      oracle:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_query_over_a_mongo_collection_is_refused_by_every_command
+
+  - name: config-admits-a-bucketless-store
+    class: "a cloud destination without `bucket` is a valid config, so `plan` exits 0, `doctor` names a failed probe, and only `check`, `run` and `apply` name the missing setting"
+    history: "2026-12-25 - the comparison of `run` with the commands before it, main a7423a2"
+    scope: destination
+    switch: config-admits-a-bucketless-store
+    engines:
+      local:
+        na: "a local directory is written by `path`; it has no bucket setting to leave out"
+      s3:
+        cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
+      gcs:
+        cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
+      azure:
+        cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
+      stdout:
+        na: "stdout is a stream of bytes; it has no bucket setting to leave out"
+      lib:
+        cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
+
+  - name: mysql-check-describes-a-derived-table
+    class: "`check` describes a query as a derived table where the run sends the query itself, so a literal column is typed otherwise than the run delivers it"
+    history: "2026-12-25 - known red since 2026-11-24: `SELECT NULL AS g` passed `check` and the run refused it; `SELECT 1` was reported INT and delivered BIGINT"
+    scope: source
+    switch: mysql-check-describes-a-derived-table
+    engines:
+      postgres:
+        na: "a literal has one type in the statement and in a derived table"
+      mysql:
+        cells:
+          - a_mysql_null_literal_column_is_refused_by_check_like_the_run
+          - source_statement_mappings_mysql
+      mssql:
+        na: "the server describes the statement itself"
+      oracle:
+        na: "the describe call names the statement itself"
+      mongo:
+        na: "a document store has no literal column"
+
   - name: check-run-refusal-split
     class: "check, plan and doctor pass a batch export that run then refuses by code: a column the export's format cannot write (csv of a nested list; parquet of a negative-scale decimal) and a column no Arrow type carries and no `columns:` entry declares, because those two refusals were raised only where run opens its writer or converts a row"
     history: "issues #912 and #918; RED on main 2026-11-19 by the no_silent_null matrix CHECK_RUN_SPLIT verdict (batch full tier: mssql 10 pairs, mysql 19, oracle 19, postgres 24)"
@@ -8993,7 +9327,8 @@ seeds:
       postgres:
         na: "2026-11-24: a PostgreSQL type with no Arrow mapping is delivered as the server's text and an array is always a flat list, so no Postgres column reaches the format refusal or the unmapped refusal (measured: the declared-type cell stays green under the seed); reopens if a Postgres type or a declared override gains an Arrow type csv/parquet cannot write, or if an undeclared unmapped type stops being server text"
       mysql:
-        na: "2026-11-24: the only MySQL column that reaches the unmapped refusal is a NULL literal (SELECT NULL AS g, wire type NULL), which check reads as binary and run refuses RIVET_TYPE_UNSAFE_MAPPING, so its cell is red without the seed (open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run) and cannot grade it; closes when check reads the NULL wire type as run does"
+        cells:
+          - a_mysql_null_literal_column_is_refused_by_check_like_the_run
       mssql:
         na: "2026-11-25: xml is now delivered as text and ColumnType::Null (a typeless NULL, never a table column) is the only SQL Server wire type left without an Arrow mapping, so no SQL Server column reaches the unmapped refusal or the format refusal; reopens if a SQL Server wire type loses its Arrow mapping"
       oracle:
@@ -10897,19 +11232,19 @@ seeds:
         na: "a cursor's getMore returns documents as they are read - the server holds no batch in a sort area"
   - name: continued-key-read-says-nothing-of-late-rows
     class: "a read continued past the last key of the run before skips a row that appears later under a lower key, and neither `check` nor `run` says so"
-    history: "2026-12-25 - MongoDB `resume: true` delivered 42 of 43 documents at exit 0 with no warning, on main and on every release since the option was added"
+    history: "2026-12-25 - MongoDB `resume: true` delivered 42 of 43 documents at exit 0 with no warning, on main and on every release since the option was added; `keyset_incremental` and `mode: incremental` on an id column 42 of 43 rows on PostgreSQL, MySQL, SQL Server and Oracle"
     scope: source
     switch: continued-key-read-says-nothing-of-late-rows
     engines:
       mongo:
         cells:
           - a_resume_export_warns_of_documents_written_late
-          - "lib:a_continued_mongo_key_warns_of_late_documents"
+          - "lib:a_continued_key_warns_of_late_rows"
       postgres:
-        na: "rivet gives no such warning for a SQL key yet: there is nothing to remove"
+        cells: [a_run_past_its_cursor_warns_of_late_rows_postgres, "lib:a_continued_key_warns_of_late_rows"]
       mysql:
-        na: "rivet gives no such warning for a SQL key yet: there is nothing to remove"
+        cells: [a_run_past_its_cursor_warns_of_late_rows_mysql, "lib:a_continued_key_warns_of_late_rows"]
       mssql:
-        na: "rivet gives no such warning for a SQL key yet: there is nothing to remove"
+        cells: [a_run_past_its_cursor_warns_of_late_rows_mssql, "lib:a_continued_key_warns_of_late_rows"]
       oracle:
-        na: "rivet gives no such warning for a SQL key yet: there is nothing to remove"
+        cells: [a_run_past_its_cursor_warns_of_late_rows_oracle, "lib:a_continued_key_warns_of_late_rows"]
