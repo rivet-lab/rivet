@@ -1808,9 +1808,12 @@ mod tests {
             let strays: Vec<&str> = healthy
                 .failures
                 .iter()
-                .map(|f| match f {
-                    Failure::UntrackedObject { key, .. } => key.as_str(),
-                    other => other.error_code(),
+                .map(|f| {
+                    if let Failure::UntrackedObject { key, .. } = f {
+                        key.as_str()
+                    } else {
+                        f.error_code()
+                    }
                 })
                 .collect();
             let undeclared = ["part-000001.parquet"];
