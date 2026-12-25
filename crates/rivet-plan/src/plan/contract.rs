@@ -226,6 +226,7 @@ impl ResolvedRunPlan {
         crate::state::ProgressKey {
             export_name: self.export_name.clone(),
             source: self.source.state_key(),
+            superseded_source: self.source.superseded_state_key(),
             stream: self.stream(),
             schema: self.source.search_path(),
             population: crate::state::population_of(

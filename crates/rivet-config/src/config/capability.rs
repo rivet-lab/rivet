@@ -104,6 +104,10 @@ const ORACLE_KEYSET_KEY_REMEDY: &str = "Key the keyset on an integer, text, uuid
 /// The key types a keyset key refusal lists where the cursor reads the common ones.
 const KEYSET_KEY_TYPES: &str = "integer / float / string / timestamp / date / uuid";
 
+/// How MongoDB delivers a document written under an `_id` a run has already passed.
+const MONGO_LATE_KEY_REMEDY: &str = "Use `mode: cdc` (it needs a replica set) when no document may \
+     be missed, or remove `resume` to read the whole collection every run";
+
 /// What keyset paging on an engine asks of a key, and the words its refusal uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeysetRules {
@@ -125,6 +129,8 @@ pub struct KeysetRules {
     pub uuid_override_refusal: Option<&'static str>,
     /// Whether chunked mode pages by a unique key when the table has no single-integer primary key.
     pub pages_unique_key_without_int_pk: bool,
+    /// How to read a row that appears below the stored key after a run, as the warning of a continued read says it; `None` where no warning is given.
+    pub late_key_remedy: Option<&'static str>,
     /// The key types the cursor reads, as the refusal lists them.
     pub types: &'static str,
     /// The remedy the key refusal ends with.
@@ -496,6 +502,7 @@ impl EngineCapabilities for SourceType {
                 json_keys: true,
                 uuid_override_refusal: None,
                 pages_unique_key_without_int_pk: false,
+                late_key_remedy: None,
                 types: KEYSET_KEY_TYPES,
                 remedy: KEYSET_KEY_REMEDY,
             },
@@ -514,6 +521,7 @@ impl EngineCapabilities for SourceType {
                      (or a case-sensitive collation) and skip or repeat rows",
                 ),
                 pages_unique_key_without_int_pk: true,
+                late_key_remedy: None,
                 types: KEYSET_KEY_TYPES,
                 remedy: KEYSET_KEY_REMEDY,
             },
@@ -527,6 +535,7 @@ impl EngineCapabilities for SourceType {
                 json_keys: false,
                 uuid_override_refusal: None,
                 pages_unique_key_without_int_pk: false,
+                late_key_remedy: None,
                 types: KEYSET_KEY_TYPES,
                 remedy: MSSQL_KEYSET_KEY_REMEDY,
             },
@@ -547,6 +556,7 @@ impl EngineCapabilities for SourceType {
                 json_keys: false,
                 uuid_override_refusal: None,
                 pages_unique_key_without_int_pk: false,
+                late_key_remedy: None,
                 types: "on Oracle: integer NUMBER / VARCHAR2 / NVARCHAR2 / CHAR / NCHAR / DATE / \
                         TIMESTAMP(0..6) without time zone — not BINARY_FLOAT/BINARY_DOUBLE, a zoned \
                         TIMESTAMP or TIMESTAMP(7..9)",
@@ -562,6 +572,7 @@ impl EngineCapabilities for SourceType {
                 json_keys: false,
                 uuid_override_refusal: None,
                 pages_unique_key_without_int_pk: false,
+                late_key_remedy: Some(MONGO_LATE_KEY_REMEDY),
                 types: KEYSET_KEY_TYPES,
                 remedy: KEYSET_KEY_REMEDY,
             },

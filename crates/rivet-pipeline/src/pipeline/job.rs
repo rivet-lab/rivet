@@ -267,14 +267,46 @@ fn warn_then_check_settle(
     plan: &ResolvedRunPlan,
     mappings: Option<&[crate::types::TypeMapping]>,
 ) -> Result<()> {
-    if let Some(w) = unsettled_timestamp_cursor_warning(plan, mappings) {
+    if let Some(w) = unsettled_cursor_warning(plan, mappings) {
         log::warn!("{w}");
     }
     settle_columns_are_temporal(plan, mappings)
 }
 
+/// The warning for a run that continues past a stored value and can so pass a row that appears late, or None.
+pub(super) fn unsettled_cursor_warning(
+    plan: &ResolvedRunPlan,
+    mappings: Option<&[crate::types::TypeMapping]>,
+) -> Option<String> {
+    late_key_warning(plan).or_else(|| unsettled_timestamp_warning(plan, mappings))
+}
+
+/// The warning for a keyset read that continues past the last key of the run before, on an engine that has a remedy for it.
+fn late_key_warning(plan: &ResolvedRunPlan) -> Option<String> {
+    use crate::config::capability::EngineCapabilities as _;
+    let crate::plan::ExtractionStrategy::Keyset(kp) = &plan.strategy else {
+        return None;
+    };
+    let remedy = plan.source.source_type.keyset_rules().late_key_remedy?;
+    let continues = seeded!(
+        "continued-key-read-says-nothing-of-late-rows",
+        false,
+        kp.incremental
+    );
+    continues.then(|| {
+        format!(
+            "export '{}': each run reads only `{key}` above the last one read before — a document \
+             that appears after a run with a lower `{key}` is never exported, and the run still \
+             exits 0 (ids made in one second by two processes, a transaction that commits late). \
+             {remedy}",
+            plan.export_name,
+            key = kp.key_column,
+        )
+    })
+}
+
 /// The warning for an incremental cursor whose every column is date/time and has no `settle` window, or None.
-pub(super) fn unsettled_timestamp_cursor_warning(
+fn unsettled_timestamp_warning(
     plan: &ResolvedRunPlan,
     mappings: Option<&[crate::types::TypeMapping]>,
 ) -> Option<String> {
@@ -4057,7 +4089,7 @@ mod tests {
                 mode,
                 settle,
             });
-            unsettled_timestamp_cursor_warning(&plan, Some(&mappings))
+            unsettled_cursor_warning(&plan, Some(&mappings))
         };
         let expected = "export 'orders': incremental cursor `updated_at` is a timestamp without time zone column and `settle` is not set — a row committed late, or re-stamped with a value equal to or older than the stored cursor, is never exported (the filter is `cursor > last`). Add `settle: { after: <longer than your longest write transaction> }` to this export to hold rows back until they are older than that by the source clock";
         assert_eq!(
@@ -4075,9 +4107,31 @@ mod tests {
         assert!(with("id", Some("created_at"), Coalesce, None).is_none());
         assert!(with("updated_at", Some("id"), Coalesce, None).is_none());
         assert!(with("id", Some("created_at"), SingleColumn, None).is_none());
-        assert!(
-            unsettled_timestamp_cursor_warning(&chunked_plan_with_quality(None), None).is_none()
-        );
+        assert!(unsettled_cursor_warning(&chunked_plan_with_quality(None), None).is_none());
+    }
+
+    /// A MongoDB read continued past the last `_id` warns with its remedy; a whole re-read and a SQL key do not.
+    #[test]
+    fn a_continued_mongo_key_warns_of_late_documents() {
+        use crate::config::SourceType;
+        use crate::plan::KeysetPlan;
+        let warned = |engine, incremental| {
+            let mut plan = chunked_plan_with_quality(None);
+            plan.source.source_type = engine;
+            plan.strategy = ExtractionStrategy::Keyset(KeysetPlan {
+                key_column: "_id".into(),
+                chunk_size: 10,
+                checkpoint: true,
+                incremental,
+                parallel: 1,
+                key_rest: Vec::new(),
+            });
+            unsettled_cursor_warning(&plan, None)
+        };
+        let expected = "export 'orders': each run reads only `_id` above the last one read before — a document that appears after a run with a lower `_id` is never exported, and the run still exits 0 (ids made in one second by two processes, a transaction that commits late). Use `mode: cdc` (it needs a replica set) when no document may be missed, or remove `resume` to read the whole collection every run";
+        assert_eq!(warned(SourceType::Mongo, true).as_deref(), Some(expected));
+        assert!(warned(SourceType::Mongo, false).is_none());
+        assert!(warned(SourceType::Postgres, true).is_none());
     }
 
     #[test]
