@@ -111,11 +111,12 @@ fn introspect(conn: &mut MssqlSource, schema: &str, table: &str) -> Result<init:
         &ColumnOverrides::default(),
     );
     let unreadable = init::probe_keyset_refusals(SourceType::Mssql, &mut columns, probe, || {
-        super::finer_than_microsecond_columns(conn, schema, table)
+        super::finer_than_microsecond_columns(conn, &super::bracketed([schema, table]))
     })?;
 
     let info = TableInfo {
         cdc_capture_instance,
+        hidden: false,
         cdc_unmineable: None,
         density: None,
         schema: schema.to_string(),
@@ -259,6 +260,7 @@ mod tests {
             columns: Vec::new(),
             density: None,
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
         }
     }

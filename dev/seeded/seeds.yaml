@@ -1,6 +1,57 @@
 
 seeds:
 
+  - name: bare-table-name-read-in-a-fixed-schema
+    class: "the planner reads the catalog of `public.<table>` / `dbo.<table>` for a `table:` written without a schema, while the login's own SELECT reads another schema's table: a chunk key that is no key there is accepted and rows are lost at exit 0"
+    history: "2026-12-25 - the search for one decision written twice: `chunk_by_key` delivered 2,942 of 3,000 rows, exit 0, PostgreSQL and SQL Server, on main 86522bb52 and on 0.34.0"
+    scope: source
+    switch: bare-table-name-read-in-a-fixed-schema
+    engines:
+      postgres:
+        cells: [a_bare_table_name_is_planned_as_the_login_reads_it_postgres]
+      mssql:
+        cells: [a_bare_table_name_is_planned_as_the_login_reads_it_mssql, "lib:every_catalog_read_leaves_the_schema_of_a_bare_name_to_the_server"]
+      mysql:
+        na: "a bare name has one meaning, the database the URL opened, and both the catalog probe and the SELECT read it there"
+      oracle:
+        na: "the catalog probes already ask CURRENT_SCHEMA, as the SELECT does; a_bare_table_name_is_planned_as_the_login_reads_it_oracle holds it"
+      mongo:
+        na: "no schemas: a collection is named in the one database the URL opened"
+
+  - name: init-writes-a-hidden-public-table-bare
+    class: "`rivet init --table public.<t>` writes `table: <t>`, which `run` reads as another schema's table when the login's search_path finds that one first: another table is exported, exit 0"
+    history: "2026-12-25 - the class check of `bare-table-name-read-in-a-fixed-schema`: `run` of the scaffold delivered 7 rows of `app.pair` for the 10 of `public.pair`, on main 710923fc0"
+    scope: source
+    switch: init-writes-a-hidden-public-table-bare
+    engines:
+      postgres:
+        cells: [init_writes_a_config_that_reads_the_table_it_was_asked_for, "lib:a_public_table_hidden_from_its_bare_name_is_written_with_its_schema"]
+      mysql:
+        na: "init writes no schema: the URL names the one database the table is in"
+      mssql:
+        na: "init always writes the schema of a SQL Server table"
+      oracle:
+        na: "init always writes the owner of an Oracle table"
+      mongo:
+        na: "no schemas: a collection is named in the one database the URL opened"
+
+  - name: mysql-no-database-read-as-text
+    class: "a MySQL URL that names no database makes SELECT DATABASE() NULL, read as text: `check` and `run` of a chunked export panic, exit 101, a schema-qualified `table:` included"
+    history: "2026-12-25 - the search for one decision written twice, on main 86522bb52 and on 0.34.0"
+    scope: source
+    switch: mysql-no-database-read-as-text
+    engines:
+      mysql:
+        cells: [a_bare_table_name_is_planned_as_the_login_reads_it_mysql, "lib:the_current_database_is_read_whether_or_not_the_url_names_one"]
+      postgres:
+        na: "a connection always has a database, and no probe asks for its name"
+      mssql:
+        na: "a login always has a default database, and no planner probe asks for its name"
+      oracle:
+        na: "a session always has a CURRENT_SCHEMA"
+      mongo:
+        na: "no SQL catalog; a URL without a database is refused by code"
+
   - name: validate-source-readback-ignores-columns
     class: "`rivet validate --depth source` compares the delivered row count with the source's but not each column's non-NULL count, so a value the source holds that the files lack (a cell written NULL) is graded clean, exit 0"
     history: "issue #914: `validate` graded an override against rivet's own fingerprints, never an independent read of the destination values; RED on main 2026-11-30 (the delivered files held NULL where the source held a value and validate exited 0)"
@@ -922,6 +973,29 @@ seeds:
       lib:
         cells:
           - "lib:a_stale_low_estimate_does_not_downgrade_chunked_to_one_pass"
+  - name: memory-wait-without-end
+    class: "a wait for a condition that only the run's own work can bring, taken while none of that work runs: a plain parallel chunked run over `memory_threshold_mb` waited for ever before its first chunk"
+    history: "2026-12-25 - found by the search for one decision written twice: the other three chunked runners pause and go on, this one waited (PostgreSQL, MySQL, SQL Server and Oracle on main; PostgreSQL on 0.34.0)"
+    scope: source
+    switch: memory-wait-without-end
+    engines:
+      postgres:
+        cells:
+          - a_parallel_chunked_run_over_its_memory_threshold_ends_postgres
+      mysql:
+        cells:
+          - a_parallel_chunked_run_over_its_memory_threshold_ends_mysql
+      mssql:
+        cells:
+          - a_parallel_chunked_run_over_its_memory_threshold_ends_mssql
+      oracle:
+        cells:
+          - a_parallel_chunked_run_over_its_memory_threshold_ends_oracle
+      mongo:
+        na: "a Mongo export has no `mode: chunked`"
+      lib:
+        cells:
+          - "lib:parallel_waits_for_memory_only_while_another_chunk_may_free_some"
   - name: marker-without-manifest-read-as-legacy
     class: "a verifier that reads the absence of its evidence as an older format: `rivet validate` took a prefix with no manifest for a pre-manifest export and exited 0, although `_SUCCESS`, which is written only after the manifest, was there"
     history: "2026-10-09 - sabotage matrix, part 1 (#486) - manifest.json removed from a complete export: `validate` printed `status: legacy_run`, exit 0, on PostgreSQL, MySQL, SQL Server and MongoDB"
@@ -2995,6 +3069,27 @@ seeds:
         na: "the drained frontier already moves the checkpoint to the open-time bound; mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap grades it"
       oracle:
         na: "save_frontier already moves the checkpoint to the position pinned at the open on every drained run"
+
+  - name: stdout-drain-leaves-the-checkpoint-behind
+    class: "one of two outputs of the same stream misses a fix of the other: `rivet cdc` to stdout read the log to its end and left the checkpoint at the last change it printed, so a quiet source was refused as a log gap once the server dropped the older log"
+    history: "2026-12-25, found by the search for one decision written twice: #1777 moved the checkpoint in the file output only; MySQL, MongoDB and SQL Server on main"
+    scope: source
+    switch: stdout-drain-leaves-the-checkpoint-behind
+    engines:
+      postgres:
+        na: "the slot itself keeps the log, and a drain with no row releases it through release_empty_frontier"
+      mysql:
+        cells:
+          - retained_changes_removed_after_a_changes_run_are_refused_by_code_mysql
+      mongo:
+        cells: [retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo]
+      mssql:
+        cells: [mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap]
+      oracle:
+        na: "the stream itself saves the position pinned at the open on every drained run (save_frontier), whatever the output"
+      lib:
+        cells:
+          - "lib:the_ndjson_driver_checkpoints_the_drained_end"
 
   - name: mysql-cdc-quiet-checkpoint-in-a-renumbered-binlog
     class: a checkpoint at the end of a log with no commit records nothing that tells its binlog from a later file of the same name, so after a RESET MASTER the resume skips the start of the new file
@@ -9361,7 +9456,7 @@ seeds:
     switch: pg-numeric-text-drops-display-scale
     engines:
       postgres:
-        cells: [a_bare_numeric_under_a_text_override_keeps_its_display_scale_postgres, a_typed_numeric_under_a_text_override_is_the_servers_text_postgres, pg_cdc_a_numeric_declared_text_is_one_string_in_the_snapshot_and_the_stream, "lib:display_scale_pads_trailing_zeros_like_the_servers_text", "lib:plain_at_display_scale_keeps_every_scale_like_decimal_plain"]
+        cells: [a_bare_numeric_under_a_text_override_keeps_its_display_scale_postgres, a_typed_numeric_under_a_text_override_is_the_servers_text_postgres, pg_cdc_a_declared_numeric_is_one_value_in_the_snapshot_and_the_stream, "lib:display_scale_pads_trailing_zeros_like_the_servers_text", "lib:plain_at_display_scale_keeps_every_scale_like_decimal_plain"]
       mysql:
         na: "MySQL DECIMAL is read as server text or as a scaled decimal, never rebuilt from a wire header whose display scale a normalizer could drop (grid no_silent_null[mysql] DECIMAL -> text delivers the server's digits)"
       mssql:
@@ -9768,6 +9863,26 @@ seeds:
         na: "a BSON uuid rides the verbatim document blob, not a typed column"
       oracle:
         na: "Oracle has no UUID type; a RAW(16) column is binary and is not declared text by this path"
+  - name: decimal-over-an-untyped-numeric-refused
+    class: "a PostgreSQL `numeric` whose precision no catalog tells (a column declared without one, or a cast, an expression, a join or a CTE of a `query:`) declared `decimal(p,s)` under `columns:` is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH, so it cannot be delivered as a decimal and the config `rivet init` writes does not run"
+    history: "2026-12-25 issue 1840: 0.33.0 delivered the decimal; the override table of 0.34.0 lists text kinds only for an unmapped source, and an untyped numeric is unmapped"
+    scope: source
+    switch: decimal-over-an-untyped-numeric-refused
+    engines:
+      postgres:
+        cells:
+          - an_untyped_numeric_declared_decimal_is_the_source_value_or_a_coded_stop
+          - the_config_init_writes_for_a_numeric_without_precision_runs
+          - pg_cdc_a_declared_numeric_is_one_value_in_the_snapshot_and_the_stream
+          - "lib:an_untyped_numeric_reads_as_a_declared_decimal_only"
+      mysql:
+        na: "a MySQL DECIMAL always carries its precision and scale on the wire"
+      mssql:
+        na: "a SQL Server decimal always carries its precision and scale on the wire"
+      mongo:
+        na: "a document source takes no per-column decimal override"
+      oracle:
+        na: "the Oracle table (oracle_reads) reads a decimal override over a NUMBER of any precision"
   - name: text-over-a-typed-column-refused
     class: "a PostgreSQL boolean, smallint, integer or bigint, or a SQL Server bigint, int, smallint, tinyint, decimal, numeric, money or smallmoney column declared `text` under `columns:` is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH on a batch export and a CDC baseline leg, where the same declaration runs stream-only, so the baseline and the stream cannot be given one spelling of the column"
     history: "2026-11-30 issue 1275 finding F2: the override table admitted text over those columns for no engine leg but the stream-only path, so a typed column declared text had no remedy on a batch export or a baseline"

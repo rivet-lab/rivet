@@ -87,17 +87,12 @@ fn methods(matrix: Matrix) -> Vec<serde_json::Value> {
         return Vec::new();
     }
     let row = |&m: &SourceMethod| {
-        let (open, graded): (Vec<SourceType>, Vec<SourceType>) = SourceType::ALL
-            .iter()
-            .partition(|&&e| source_method::gap(m, e).is_some());
         let cell = |e: SourceType| {
             let live = serde_json::json!({ "file": source_method::FILE, "body": source_method::BODY, "variant": format!("{e:?}"), "kind": format!("SourceMethod::{m:?}") });
             serde_json::json!({ "column": e.label(), "test": source_method::test(m, e), "wrapper": null, "live": live })
         };
-        let gap = |e: SourceType| serde_json::json!({ "column": e.label(), "why": source_method::gap(m, e) });
-        let cells: Vec<_> = graded.into_iter().map(cell).collect();
-        let gaps: Vec<_> = open.into_iter().map(gap).collect();
-        serde_json::json!({ "id": m.row_id(), "what": m.what(), "axis": Axis::Source.kind(), "cells": cells, "gaps": gaps })
+        let cells: Vec<_> = SourceType::ALL.iter().copied().map(cell).collect();
+        serde_json::json!({ "id": m.row_id(), "what": m.what(), "axis": Axis::Source.kind(), "cells": cells })
     };
     SourceMethod::ALL.iter().map(row).collect()
 }

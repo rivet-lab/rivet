@@ -926,6 +926,13 @@ fn source_query_scalar_within_mysql() {
     a_source_answers(SourceType::Mysql, SourceMethod::QueryScalarWithin)
 }
 
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_query_scalar_within_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::QueryScalarWithin)
+}
+
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose stand"]

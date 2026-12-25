@@ -160,8 +160,7 @@ pub fn write_run_report(config_path: &str, summary: &RunSummary, kind: &str) -> 
 fn failed_with_durable_parts(summary: &RunSummary) -> bool {
     summary.status == "failed"
         && summary.files_committed > 0
-        && !summary.failed_by_reconcile
-        && !summary.delivered_unmarked
+        && summary.failed_after_delivery.is_none()
 }
 
 /// The command that resumes a failed run with durable parts from this entry point (`export`/`apply`/`cdc`), if any.
@@ -470,6 +469,7 @@ pub(super) fn shell_quote(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::journal::PlanSnapshot;
+    use crate::pipeline::summary::FailedAfterDelivery;
 
     fn fresh_summary(status: &str, files_committed: usize) -> RunSummary {
         fresh_summary_with(status, files_committed, true)
@@ -588,11 +588,10 @@ mod tests {
     fn a_run_that_read_every_row_is_never_told_to_resume() {
         let mut s = fresh_summary_with("failed", 2, true);
         assert!(resume_command(&s, "x.yaml", "export").is_some());
-        s.failed_by_reconcile = true;
+        s.failed_after_delivery = Some(FailedAfterDelivery::Reconcile);
         let report = RunReport::from_summary(&s, "x.yaml", "export");
         assert_eq!((report.resumable, report.resume_command), (false, None));
-        s.failed_by_reconcile = false;
-        s.delivered_unmarked = true;
+        s.failed_after_delivery = Some(FailedAfterDelivery::Marker);
         assert_eq!(resume_command(&s, "x.yaml", "export"), None);
     }
 

@@ -92,7 +92,7 @@ fn table() -> Vec<Case> {
         case(
             "numeric (no catalog hint)",
             of(&Type::NUMERIC),
-            "unsupported(numeric) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(numeric) | Utf8 | text:server_text | logical_string | reads decimal(18,2),decimal(50,2),string,json,unsupported(x)",
         ),
         case(
             "date",

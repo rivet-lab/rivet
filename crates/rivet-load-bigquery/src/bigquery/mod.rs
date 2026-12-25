@@ -1024,6 +1024,17 @@ impl crate::load::target::Warehouse for BigQuery {
             .sql(rivet_core::facade::change_order::Dialect::BigQuery)
     }
 
+    fn parse_text(&self, text: &str, ty: &TargetType) -> Option<String> {
+        match ty {
+            TargetType::BigQuery(BqType::Json | BqType::Array(_)) => None,
+            TargetType::BigQuery(t) => Some(format!("SAFE_CAST({text} AS {t})")),
+            TargetType::Snowflake(_)
+            | TargetType::ClickHouse(_)
+            | TargetType::DuckDb(_)
+            | TargetType::Unmapped => None,
+        }
+    }
+
     fn sorts_null_first_descending(&self) -> bool {
         false
     }

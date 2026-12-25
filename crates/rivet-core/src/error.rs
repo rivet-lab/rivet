@@ -1285,7 +1285,7 @@ pub(crate) mod codes {
         /// A resume, reconcile or repair met a stored run opened with other byte-shaping settings than the config now holds.
         pub const STATE_RUN_SHAPE_CHANGED: Code = refusal(
             "RIVET_STATE_RUN_SHAPE_CHANGED",
-            "restore the settings the interrupted run was opened with and run once to finish it; or `rivet state reset-chunks -c <config> --export <name>` (`rivet state reset` for a keyset run) abandons it and the next run starts over under the new settings",
+            "restore the settings the interrupted run was opened with and run once to finish it; or, and always when its source table was created again, `rivet state reset-chunks -c <config> --export <name>` (`rivet state reset` for a keyset run) abandons it and the next run starts over under the new settings",
         );
         /// The chunk windows stored for an unfinished run are not one unbroken sequence of keys.
         pub const STATE_CHUNK_WINDOWS_BROKEN: Code = refusal(
@@ -1361,7 +1361,7 @@ pub(crate) mod codes {
         );
         pub const LOAD_TARGET_NOT_RIVETS: Code = refusal(
             "RIVET_LOAD_TARGET_NOT_RIVETS",
-            "the warehouse object exists and this state DB has no record of a successful rivet load: drop or rename it, or load into another table",
+            "the warehouse object exists and this state DB has no record of a successful rivet load: drop it, or rename it when it is a table, or load into another table",
         );
         /// A table, column or key name the loader splices into SQL is not a plain identifier.
         pub const LOAD_IDENTIFIER_UNSAFE: Code = usage(
@@ -2030,7 +2030,7 @@ pub(crate) mod codes {
         /// A `rivet load` export with no column types recorded in the state DB.
         pub const LOAD_SPEC_MISSING: Code = refusal(
             "RIVET_LOAD_SPEC_MISSING",
-            "run `rivet run` for the export the message names so its column types are recorded, then load again",
+            "run `rivet run` for the export the message names so its column types are recorded, then load again; when the run stops, do what its message says first",
         );
         /// A JSON-RPC request the MCP server does not understand: an unknown method or tool, or missing params.
         pub const MCP_REQUEST_INVALID: Code = usage(

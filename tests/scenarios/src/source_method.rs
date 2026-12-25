@@ -92,13 +92,6 @@ macro_rules! define_source_method {
 
 source_methods!(define_source_method);
 
-/// Why the cell of `method` on `engine` has no test, or `None` where it has one.
-pub fn gap(method: SourceMethod, engine: SourceType) -> Option<&'static str> {
-    (method == SourceMethod::QueryScalarWithin && engine == SourceType::Mssql).then_some(
-        "2026-12-13: query_scalar_within on SQL Server does not cancel a read past its budget, the cancel fails with Never got a DONE token acknowledging the Attention signal and the stop is RIVET_SOURCE_QUERY_FAILED, not RIVET_SOURCE_STATEMENT_TIMEOUT; closes when the cancel is fixed and a cell asserts the timeout code",
-    )
-}
-
 /// The generated test of the cell of `method` on `engine`.
 pub fn test(method: SourceMethod, engine: SourceType) -> String {
     format!("{}_{}", method.row_id(), engine.label())

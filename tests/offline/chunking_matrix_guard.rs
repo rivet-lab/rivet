@@ -212,8 +212,8 @@ const MATRICES: &[(&str, usize)] = &[
     ("docs/cli-surface-matrix.yaml", 0),
     // Generated from `CommonKind::ALL` and the scenario registry; columns are the CSV promises.
     ("docs/csv-fidelity-matrix.yaml", 0),
-    // Generated from `SourceMethod::ALL`. 1 gap (2026-12-13): SQL Server query_scalar_within, closes with its cancel fix.
-    ("docs/source-conformance-matrix.yaml", 1),
+    // Generated from `SourceMethod::ALL`.
+    ("docs/source-conformance-matrix.yaml", 0),
     // Runner-coverage — every PER-EXPORT feature applied on EVERY runner (single /
     // chunked / keyset / mongo_parallel), not just single. Round-8 proved the class:
     // keyset + parallel-Mongo silently dropped the on_schema_drift gate (exit 0 on

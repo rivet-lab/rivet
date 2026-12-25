@@ -1399,7 +1399,7 @@ fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
         &fq,
         &changes_fq,
         &["id"],
-        "id",
+        &crate::load::cdc::CursorKey::of("id", &specs),
     );
     let view = adopted
         .as_ref()
@@ -1654,7 +1654,7 @@ fn an_append_over_held_rows_ranks_them_below_it_first() {
     });
     let loader = on(&stand);
     loader.append_changelog("t", &[], &[], &[], Some(7)).ok();
-    let held = "UPDATE `p.d.t__changes` SET __seq = -9223372036854775800 WHERE __seq IS NULL";
+    let held = "UPDATE `p.d.t__changes` SET __seq = -9223372036854775800 + COALESCE(__seq, 0) WHERE __seq IS NULL OR __seq > 0";
     assert_eq!(statements(&stand)[0], held);
     let refused = loader.append_changelog("denied", &[], &[], &[], Some(7));
     assert!(refused.is_err());
@@ -2229,7 +2229,7 @@ fn a_staged_copy_is_counted_before_any_expiry_applies() {
 fn the_current_view_is_sent_as_the_shared_builder_spells_it() {
     let stand = world(&[], |_| Job::Scalar(0));
     let loader = on(&stand);
-    let order = crate::load::cdc::CompactOrder::Cursor("ts".into());
+    let order = crate::load::cdc::CompactOrder::Cursor(crate::load::cdc::CursorKey::of("ts", &[]));
     loader
         .create_current_view("orders", &["id"], &order)
         .unwrap();
@@ -2238,7 +2238,7 @@ fn the_current_view_is_sent_as_the_shared_builder_spells_it() {
         &loader.fqtn("orders"),
         &loader.fqtn("orders__changes"),
         &["id"],
-        "ts",
+        &crate::load::cdc::CursorKey::of("ts", &[]),
     );
     assert_eq!(statements(&stand), [want]);
 }
