@@ -120,12 +120,7 @@ impl CloudBackend for S3Backend {
     ];
 
     fn build_operator(config: &DestinationConfig) -> Result<Operator> {
-        let bucket = config.bucket.as_deref().ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::CONFIG_DESTINATION_SETTING_MISSING,
-                "S3 destination requires 'bucket'",
-            )
-        })?;
+        let bucket = config.required_bucket("destination")?;
 
         let mut builder = S3::default().bucket(bucket);
 

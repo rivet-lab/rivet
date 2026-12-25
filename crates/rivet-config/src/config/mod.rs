@@ -1131,7 +1131,18 @@ impl Config {
             }
         }
 
-        DestinationCredential::choose(&export.destination, &format!("export '{}'", export.name))?;
+        let subject = format!("export '{}'", export.name);
+        if seeded!(
+            "config-admits-a-bucketless-store",
+            false,
+            matches!(
+                export.destination.destination_type,
+                DestinationType::S3 | DestinationType::Gcs | DestinationType::Azure
+            )
+        ) {
+            export.destination.required_bucket(&subject)?;
+        }
+        DestinationCredential::choose(&export.destination, &subject)?;
 
         Ok(())
     }
