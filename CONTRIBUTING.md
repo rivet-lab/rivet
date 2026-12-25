@@ -23,6 +23,17 @@ disagreement between them is a finding. An absent credential is a SKIP the cell
 names (`bq_target()` returns `None`), never an empty result that reads as
 agreement.
 
+## Fast optimised build
+
+```bash
+cargo build --profile local --bin rivet   # target/local/rivet
+```
+
+`local` is `release` without link-time optimisation and with incremental builds. After an edit in one
+engine crate it rebuilds in seconds, where `cargo build --release` takes minutes. The binary spends
+more CPU than a release build, so never use it for a performance measurement, the release gate or a
+published artifact.
+
 ## Before submitting changes
 
 ```bash
