@@ -570,6 +570,11 @@ fn classify_mongo_error(err: &mongodb::error::Error) -> Option<RetryClass> {
         ErrorKind::Io(_) | ErrorKind::DnsResolve { .. } => Some(TRANSIENT_RECONNECT),
         ErrorKind::ServerSelection { .. } => Some(TRANSIENT_RECONNECT),
         ErrorKind::ConnectionPoolCleared { .. } => Some(TRANSIENT_RECONNECT),
+        ErrorKind::InvalidResponse { .. } => seeded!(
+            "connection-cut-mid-row-not-retried",
+            None,
+            Some(TRANSIENT_RECONNECT)
+        ),
         ErrorKind::Command(ce) if RETRYABLE_READ_CODES.contains(&ce.code) => {
             Some(TRANSIENT_RECONNECT)
         }
@@ -1501,6 +1506,22 @@ mod tests {
                 TRANSIENT_RECONNECT
             );
         }
+    }
+
+    /// The error the driver builds from a reply cut inside its document is retried on a fresh connection; a document that does not decode is not.
+    #[test]
+    fn a_mongo_reply_cut_inside_its_document_is_retried_and_an_undecodable_one_is_not() {
+        use mongodb::bson::{RawDocument, doc, from_document};
+        let whole = mongodb::bson::to_vec(&doc! { "ok": 1.0 }).unwrap();
+        let cut = RawDocument::from_bytes(&whole[..whole.len() - 2]).unwrap_err();
+        let cut = mongodb::error::Error::from(cut);
+        assert_eq!(
+            classify_error(&anyhow::Error::new(cut)),
+            TRANSIENT_RECONNECT
+        );
+        let undecodable = from_document::<Vec<i32>>(doc! { "a": 1 }).unwrap_err();
+        let undecodable = mongodb::error::Error::from(undecodable);
+        assert_eq!(classify_error(&anyhow::Error::new(undecodable)), PERMANENT);
     }
 
     /// Each typed marker alone is permanent, so no operand of the marker chain can be dropped.

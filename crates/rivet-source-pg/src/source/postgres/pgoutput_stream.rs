@@ -66,6 +66,7 @@ pub(crate) struct PgoutputReader {
     /// The log end was already released since the last yielded transaction; it moves on its own, so it is released once.
     released: bool,
     skipped: SkippedPublication,
+    retyped: super::retyped::Retyped,
 }
 
 /// Set by the server's warning that it left rows out because the publication did not exist when they were written (PostgreSQL 18).
@@ -198,6 +199,7 @@ pub(crate) fn wire_of(
                 assembler: assembler().of_slot(at.slot),
                 released: false,
                 skipped,
+                retyped: super::retyped::Retyped::default(),
             })))
         }
         other @ SlotPlugin::Other(_) => crate::rivet_bail!(
@@ -267,7 +269,7 @@ impl PgChangeStream {
         } else {
             None
         };
-        let batch = self.peek_pgoutput(reader)?;
+        let mut batch = self.peek_pgoutput(reader)?;
         self.refuse_grants_moved()?;
         if self.bound.is_none() {
             let at = SlotRef {
@@ -279,6 +281,14 @@ impl PgChangeStream {
             publication::refuse_a_table_that_left(&mut self.client, at, &reader.published)?;
         }
         let full = i32::try_from(batch.len()).map_or(true, |n| n >= self.batch_limit);
+        let assembler = &reader.assembler;
+        reader.retyped.bring_up(
+            &mut self.client,
+            &mut batch,
+            &|s, t| routes(&self.configured_tables, &self.bare_schema, s, t),
+            &|s, t, c| assembler.hides(s, t, c),
+            self.bound.is_none(),
+        )?;
         let types = &mut reader.assembler.types;
         types.learn(&mut self.client, relation_types(&batch))?;
         let cells = types.cells_for_the_server(&batch);
@@ -1017,10 +1027,188 @@ mod tests {
         assert_eq!(*last.last().unwrap(), day("infinity"));
     }
 
-    /// Live: an unbounded run says the type each cell was written under, a bounded one does not, and a retype between two writes changes it.
+    /// `(type at the write, type at the run, literals)`: values the type now holds, and the server's cast of each is what a run delivers.
+    const RETYPED: &[(&str, &str, &[&str])] = &[
+        ("int4", "int8", &["7"]),
+        ("int4", "text", &["7"]),
+        ("numeric(10,2)", "numeric(12,4)", &["1.50", "NaN"]),
+        ("numeric(12,4)", "numeric(10,2)", &["1.2355", "NaN"]),
+        ("numeric", "numeric(4,-1)", &["125"]),
+        ("numeric", "text", &["1.500"]),
+        ("float8", "numeric(10,3)", &["0.1"]),
+        ("bool", "text", &["t"]),
+        ("date", "text", &["2024-02-29", "infinity"]),
+        ("date", "timestamptz", &["2024-02-29"]),
+        ("time", "text", &["03:04:05.5"]),
+        ("time(6)", "time(2)", &["03:04:05.123456", "03:04:05"]),
+        ("timetz", "timetz(1)", &["03:04:05.123456+03"]),
+        ("timestamp", "timestamp(3)", &["2024-01-02 03:04:05.123456"]),
+        (
+            "timestamptz",
+            "timestamptz(0)",
+            &["2024-01-02 03:04:05.6+03"],
+        ),
+        ("timestamptz", "text", &["2024-01-02 03:04:05.6+03"]),
+        ("interval", "text", &["1 year 2 days 03:04:05"]),
+        ("interval", "interval(0)", &["03:04:05.6"]),
+        ("uuid", "text", &["11111111-2222-3333-4444-555555555555"]),
+        ("bytea", "text", &["\\x6162"]),
+        ("jsonb", "text", &["{\"b\": 1.50}"]),
+        ("inet", "text", &["10.0.0.1"]),
+        ("int4[]", "text[]", &["{1,NULL}"]),
+        ("text[]", "varchar(3)[]", &["{abc,NULL}"]),
+        ("text", "int4", &["007"]),
+        ("text", "date", &["2024-02-29"]),
+        ("text", "jsonb", &["{\"b\":1,\"a\":2}"]),
+        ("text", "varchar(3)", &["abc", "\u{e9}\u{e9}\u{e9}"]),
+        ("varchar(9)", "char(4)", &["ab"]),
+        ("char(4)", "text", &["ab"]),
+        ("bit(4)", "varbit", &["0101"]),
+        ("varbit", "varbit(4)", &["0101"]),
+        ("varbit", "bit(4)", &["0101"]),
+        ("int4", "bit(8)", &["5"]),
+        ("text", "pgo_mood", &["sad"]),
+        ("pgo_mood", "text", &["very happy"]),
+        ("int4", "pgo_int", &["7"]),
+    ];
+
+    /// `(type at the write, type at the run, literal)`: values an ALTER with no USING of its own stops on.
+    const HELD_NO_LONGER: &[(&str, &str, &str)] = &[
+        ("text", "varchar(3)", "abcd"),
+        ("varchar(9)", "varchar(3)", "abcd"),
+        ("text", "char(3)", "abcd"),
+        ("text[]", "varchar(3)[]", "{abcd}"),
+        ("varbit", "varbit(3)", "0101"),
+        ("bit(4)", "bit(3)", "0101"),
+        ("text", "int4", "seven"),
+        ("text", "pgo_mood", "glad"),
+        ("int8", "int4", "9223372036854775807"),
+        ("numeric", "numeric(3,1)", "1234"),
+    ];
+
+    /// The one cell `v` of an image.
+    fn v_of(names: Option<&Arc<[String]>>, image: Option<&Vec<RivetValue>>) -> Option<RivetValue> {
+        let at = names?.iter().position(|n| n == "v")?;
+        image?.get(at).cloned()
+    }
+
+    /// Live: a change written before an ALTER COLUMN holds the value the server's cast makes of it, in both images, both readers, any peek size and either mode; one written after it by that cast is the measure.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-    fn live_an_unbounded_run_names_the_type_each_cell_was_written_under() {
+    fn live_a_value_written_before_a_retype_is_the_one_the_server_casts_it_to() {
+        let mut ddl = USER_TYPES.to_string();
+        let mut names = Vec::new();
+        for (i, (from, _, _)) in RETYPED.iter().enumerate() {
+            ddl.push_str(&format!(
+                "CREATE TABLE t{i} (id int PRIMARY KEY, v {from}); ALTER TABLE t{i} REPLICA IDENTITY FULL;"
+            ));
+            names.push(format!("public.t{i}"));
+        }
+        let mut p = Pair::new("retyped", &ddl, &names.join(", "));
+        for (i, (from, to, values)) in RETYPED.iter().enumerate() {
+            for (id, v) in values.iter().enumerate() {
+                let lit = v.replace('\'', "''");
+                p.client
+                    .batch_execute(&format!(
+                        "INSERT INTO t{i} VALUES ({id}, '{lit}'::{from}); UPDATE t{i} SET v = v WHERE id = {id};"
+                    ))
+                    .unwrap_or_else(|e| panic!("{from} {v}: {e:?}"));
+            }
+            p.client
+                .batch_execute(&format!(
+                    "ALTER TABLE t{i} ALTER v TYPE {to} USING v::{to}; UPDATE t{i} SET v = v;"
+                ))
+                .unwrap_or_else(|e| panic!("{from} to {to}: {e:?}"));
+        }
+        let tables: Vec<&str> = names.iter().map(String::as_str).collect();
+        for side in ["old", "new"] {
+            let slot = format!("{}_{side}", p.db);
+            let mut reads: Vec<Vec<ChangeEvent>> =
+                [DrainMode::Continuous, DrainMode::BoundedAtOpen]
+                    .into_iter()
+                    .map(|mode| {
+                        let mut stream = open_at(&p.url, &slot, &tables, 10_000, mode).unwrap();
+                        std::iter::from_fn(|| stream.next_change())
+                            .map(Result::unwrap)
+                            .collect()
+                    })
+                    .collect();
+            reads.push(p.drain(side, &tables, 3));
+            for (n, read) in reads.iter().enumerate() {
+                let mut of: HashMap<String, Vec<String>> = HashMap::new();
+                for ev in read {
+                    assert_eq!((&ev.poison, &ev.before_poison), (&None, &None), "{ev:?}");
+                    let id = &ev.after.as_ref().unwrap()[0];
+                    let cells = of.entry(format!("{} {id:?}", ev.table)).or_default();
+                    let both = [
+                        v_of(ev.image_names.as_ref(), ev.after.as_ref()),
+                        v_of(ev.before_names.as_ref(), ev.before.as_ref()),
+                    ];
+                    cells.extend(both.iter().flatten().map(|c| format!("{c:?}")));
+                }
+                let rows: usize = RETYPED.iter().map(|(_, _, v)| v.len()).sum();
+                assert_eq!(of.len(), rows, "{side} read {n}");
+                for (row, cells) in of {
+                    assert!(
+                        cells.len() == 5 && cells.iter().all(|c| Some(c) == cells.last()),
+                        "{side} read {n}: {row}: {cells:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Live: a value the column's type now does not hold is refused in the image that has it, in both readers, and the change after it is read.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_value_the_type_now_does_not_hold_is_refused_in_both_readers() {
+        let mut ddl = USER_TYPES.to_string();
+        let mut names = Vec::new();
+        for (i, (from, _, _)) in HELD_NO_LONGER.iter().enumerate() {
+            ddl.push_str(&format!(
+                "CREATE TABLE t{i} (id int PRIMARY KEY, v {from}); ALTER TABLE t{i} REPLICA IDENTITY FULL;"
+            ));
+            names.push(format!("public.t{i}"));
+        }
+        let mut p = Pair::new("held_no_longer", &ddl, &names.join(", "));
+        for (i, (from, to, v)) in HELD_NO_LONGER.iter().enumerate() {
+            p.client
+                .batch_execute(&format!(
+                    "INSERT INTO t{i} VALUES (1, '{v}'::{from}); UPDATE t{i} SET v = NULL; \
+                     ALTER TABLE t{i} ALTER v TYPE {to} USING v::{to}; INSERT INTO t{i} VALUES (2, NULL);"
+                ))
+                .unwrap_or_else(|e| panic!("{from} to {to}: {e:?}"));
+        }
+        let tables: Vec<&str> = names.iter().map(String::as_str).collect();
+        for side in ["old", "new"] {
+            let read = p.drain(side, &tables, 10_000);
+            assert_eq!(read.len(), HELD_NO_LONGER.len() * 3, "{side}");
+            for (three, case) in read.chunks(3).zip(HELD_NO_LONGER) {
+                let [insert, update, next] = three else {
+                    panic!("{case:?}")
+                };
+                let why = insert
+                    .poison
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{side} {case:?}"));
+                assert!(
+                    why.contains("alter the column back")
+                        && why.contains("`v`") | why.contains("v ("),
+                    "{side} {case:?}: {why}"
+                );
+                assert!(
+                    update.poison.is_none() && update.before_poison.is_some(),
+                    "{side} {case:?}: {update:?}"
+                );
+                assert!(next.poison.is_none() && next.before_poison.is_none());
+            }
+        }
+    }
+
+    /// Live: an unbounded run says the type each cell has, a bounded one does not; a cell written before a retype has the type it was cast to.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_an_unbounded_run_names_the_type_each_cell_has() {
         let ddl = "CREATE TABLE k (id int PRIMARY KEY, v int, w text); ALTER TABLE k REPLICA IDENTITY DEFAULT;";
         let mut p = Pair::new("types_said", ddl, "public.k");
         p.client
@@ -1048,7 +1236,7 @@ mod tests {
                 .collect();
             let numeric = format!("1700:{}", (9 << 16) + 2 + 4);
             let want = [
-                vec!["23:-1", "23:-1", "25:-1"],
+                vec!["23:-1", &numeric, "25:-1"],
                 vec!["23:-1", &numeric, "25:-1"],
                 vec!["23:-1"],
             ]

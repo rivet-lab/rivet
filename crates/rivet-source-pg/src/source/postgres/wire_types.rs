@@ -116,7 +116,7 @@ const USER_TYPES_SQL: &str = "\
 
 /// A cell's own bytes, bound under the type it was sent as.
 #[derive(Debug)]
-struct RawCell<'a>(&'a [u8]);
+pub(crate) struct RawCell<'a>(pub(crate) &'a [u8]);
 
 impl ToSql for RawCell<'_> {
     fn to_sql(
@@ -408,7 +408,7 @@ impl WireTypes {
 }
 
 /// `oid` as a parameter type; a user type needs only its OID on the wire.
-fn bound_type(oid: u32) -> Type {
+pub(crate) fn bound_type(oid: u32) -> Type {
     Type::from_oid(oid)
         .unwrap_or_else(|| Type::new(String::new(), oid, Kind::Simple, String::new()))
 }

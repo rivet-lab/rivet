@@ -44,6 +44,7 @@ pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
         reprints: |native| native.eq_ignore_ascii_case("uuid"),
         text: server_text,
         text_is_utf8: false,
+        retyped: |_, _, _| None,
     };
 
 /// The 16 bytes of a uuid as the server prints them, every other cell untouched.
@@ -191,6 +192,8 @@ pub(crate) struct PgChangeStream {
     pub(super) barrier_nonce: Option<String>,
     /// The export's checkpoint file, kept at the slot's position before every advance rivet makes.
     checkpoint: Option<std::path::PathBuf>,
+    /// The cells of the batch in hand under the types their columns have now.
+    retyped: super::retyped_text::RetypedText,
     /// `columns_from: grants`: the columns each captured table may deliver, as the run resolved them.
     readable: Option<std::sync::Arc<HashMap<String, ReadableColumns>>>,
 }
@@ -904,6 +907,7 @@ impl PgChangeStream {
             bare_schema,
             barrier_nonce,
             checkpoint: checkpoint.map(std::path::Path::to_path_buf),
+            retyped: super::retyped_text::RetypedText::default(),
             readable,
         })
     }
@@ -923,6 +927,7 @@ impl PgChangeStream {
         self.written_names = None;
         self.asked_names.clear();
         self.domains.proven.clear();
+        self.retyped.next_batch();
         self.forget_user_types();
         let rows = read_pinned_text(&mut self.client, |c| {
             c.query(
@@ -1013,7 +1018,7 @@ impl PgChangeStream {
                 self.pending_truncate_refusal = Some(why);
                 self.exhausted = true;
                 break;
-            } else if let Some(ev) = self.parse(&lsn, &data)? {
+            } else if let Some(ev) = self.parse(&lsn, &data, rows.as_slice())? {
                 if is_a_foreign_twin(
                     &self.configured_tables,
                     &self.bare_schema,
@@ -1051,19 +1056,25 @@ impl PgChangeStream {
     }
 
     /// One wire row as a change, cut to the columns the run may deliver.
-    fn parse(&mut self, lsn: &str, data: &str) -> Result<Option<ChangeEvent>> {
-        let Some(line) = td_line::tokenize(data) else {
+    fn parse(
+        &mut self,
+        lsn: &str,
+        data: &str,
+        ahead: &[postgres::Row],
+    ) -> Result<Option<ChangeEvent>> {
+        let Some(mut line) = td_line::tokenize(data) else {
             return Ok(None);
         };
         self.learn_types(&line)?;
         self.learn_current_columns(&line)?;
         self.prove_names(&line)?;
+        let refused = self.bring_up(&mut line, ahead)?;
         let projected = self
             .readable
             .as_deref()
             .filter(|_| seeded!("column-grants-pg-stream-unprojected", false, true));
         let Some(resolved) = projected else {
-            return decode_line(lsn, line, &self.domains, None);
+            return Ok(refused.on(decode_line(lsn, line, &self.domains, None)?));
         };
         let keep = |schema: &str, table: &str| {
             super::column_grants::readable_of(
@@ -1074,7 +1085,51 @@ impl PgChangeStream {
                 table,
             )
         };
-        decode_line(lsn, line, &self.domains, Some(&keep))
+        Ok(refused.on(decode_line(lsn, line, &self.domains, Some(&keep))?))
+    }
+
+    /// Bring the cells of `line` under the types their columns have now, asking the server at once for those of the batch still `ahead`.
+    fn bring_up(
+        &mut self,
+        line: &mut td_line::Line<'_>,
+        ahead: &[postgres::Row],
+    ) -> Result<super::retyped_text::Refused> {
+        let (schema, table) = split_qualified_ident(line.relations);
+        if !routes(&self.configured_tables, &self.bare_schema, &schema, &table)
+            || seeded!("cdc-retyped-cell-lands-as-written", true, false)
+        {
+            return Ok(super::retyped_text::Refused::default());
+        }
+        let hidden = self
+            .readable
+            .as_deref()
+            .and_then(|resolved| {
+                super::column_grants::readable_of(
+                    resolved,
+                    &self.configured_tables,
+                    &self.bare_schema,
+                    &schema,
+                    &table,
+                )
+            })
+            .map(<[String]>::to_vec);
+        let domains = &self.domains;
+        let written = |s: &str, t: &str, c: &td_line::RawColumn| written_label(domains, s, t, c);
+        let asked = self.retyped.ask(
+            &mut self.client,
+            line,
+            ahead,
+            hidden.as_deref(),
+            &written,
+            self.bound.is_none(),
+        )?;
+        if !asked {
+            return Ok(super::retyped_text::Refused::default());
+        }
+        let refused = self.retyped.apply(line, &written);
+        self.learn_types(line)?;
+        self.learn_current_columns(line)?;
+        Ok(refused)
     }
 
     /// Read the captured columns' types again, then a label they left unmet by name, once, when a captured table's change shows a label the session has not met.
@@ -1189,7 +1244,16 @@ impl PgChangeStream {
         }
         replay(&mut self.spooled, |rec| {
             let (lsn, data) = decode_wire_row(rec)?;
-            parse_test_decoding(&lsn, &data, &self.domains)?.ok_or_else(|| {
+            let written =
+                |s: &str, t: &str, c: &td_line::RawColumn| written_label(&self.domains, s, t, c);
+            let change = match td_line::tokenize(&data) {
+                Some(mut line) => {
+                    let refused = self.retyped.apply(&mut line, &written);
+                    refused.on(decode_line(&lsn, line, &self.domains, None)?)
+                }
+                None => None,
+            };
+            change.ok_or_else(|| {
                 crate::error::coded(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                     "pg cdc spill: a spilled row decodes to no change, though only \
@@ -2707,6 +2771,21 @@ fn as_declared_text(
             c
         })
         .collect()
+}
+
+/// The name of the type a cell was written under: a domain's base, or `None` for a user type whose name is in doubt or that has none.
+fn written_label(
+    domains: &Domains,
+    schema: &str,
+    table: &str,
+    c: &td_line::RawColumn,
+) -> Option<String> {
+    if !domains.reads_current(&c.typ) || domains.is_server_text_array(&c.typ) {
+        return Some(c.typ.clone());
+    }
+    let now = domains.current(schema, table).and_then(|m| m.get(&c.name));
+    (!domains.unresolved.contains(&c.typ) && !name_in_doubt(domains, c, now))
+        .then(|| domain_base(domains, &c.typ).to_string())
 }
 
 /// Whether a cell stands under a type name that may have been taken since the write and is not proven.
@@ -5352,6 +5431,7 @@ mod tests {
             barrier_nonce: None,
             checkpoint: None,
             readable: None,
+            retyped: super::super::retyped_text::RetypedText::default(),
         }
     }
 

@@ -36,6 +36,7 @@ pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
         reprints: is_stamp_type,
         text: batch_text,
         text_is_utf8: false,
+        retyped: |_, _, _| None,
     };
 
 /// Whether the native type is a date or a timestamp.

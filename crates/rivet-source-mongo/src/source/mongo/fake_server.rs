@@ -23,6 +23,7 @@ pub(super) struct Shelf {
     pub view: bool,
     pub finds: usize,
     pub on_find: Option<OnFind>,
+    pub cut_find: bool,
 }
 
 /// A server on a loopback port, answering from a [`Shelf`].
@@ -147,8 +148,16 @@ fn serve(mut client: TcpStream, shelf: Arc<Mutex<Shelf>>) {
             continue;
         };
         let db = command.get_str("$db").unwrap_or("db").to_string();
-        let body = answer(&mut shelf.lock().unwrap(), &db, &command);
-        if client.write_all(&reply_message(request_id, &body)).is_err() {
+        let (body, cut) = {
+            let mut shelf = shelf.lock().unwrap();
+            let body = answer(&mut shelf, &db, &command);
+            (body, command.contains_key("find") && shelf.cut_find)
+        };
+        let mut reply = reply_message(request_id, &body);
+        if cut {
+            reply.truncate(reply.len() - 8);
+        }
+        if client.write_all(&reply).is_err() || cut {
             break;
         }
     }
