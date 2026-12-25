@@ -1,6 +1,7 @@
 //! Shared SQL builder for incremental extraction (ADR-0007 / Epic D).
 
 use crate::config::IncrementalCursorMode;
+use crate::source::CursorEdge;
 use crate::source::cursor_plan::IncrementalCursorPlan;
 use crate::sql::dialect::SqlEngine;
 use crate::sql::{alias, bind_marker, derived, page_limit, quote_ident};
@@ -97,6 +98,62 @@ pub(crate) fn build_incremental_query(
     BuiltQuery { sql, cursor_param }
 }
 
+/// The one row of `base_query` at `edge` of the cursor column.
+fn build_edge_query(
+    base_query: &str,
+    plan: &IncrementalCursorPlan,
+    cursor_value: Option<&str>,
+    edge: CursorEdge,
+    engine: SqlEngine,
+) -> BuiltQuery {
+    let rivet = alias(engine, "_rivet");
+    let prefix = format!("{rivet}.");
+    let cursor = cursor_expr(plan, &prefix, engine);
+    let bare = cursor_expr(plan, "", engine);
+    let of = KeyOf {
+        base: base_query,
+        expr: &bare,
+    };
+    let mut preds = vec![format!("{cursor} IS NOT NULL")];
+    let mut cursor_param = None;
+    let order = match edge {
+        CursorEdge::AtOrPastCursor => {
+            if let Some(val) = cursor_value {
+                let (rhs, param) = cursor_rhs(engine, val, of);
+                preds.push(format!("{cursor} >= {rhs}"));
+                cursor_param = param;
+            }
+            ""
+        }
+        CursorEdge::Newest => {
+            if let Some(settle) = &plan.settle {
+                let (column, after) = (settle.column.as_deref(), settle.after_secs);
+                preds.extend(settle_predicates(
+                    plan, column, after, &prefix, base_query, None, engine,
+                ));
+            }
+            " DESC"
+        }
+    };
+    let synthetic = match plan.mode {
+        IncrementalCursorMode::SingleColumn => String::new(),
+        IncrementalCursorMode::Coalesce => format!(
+            ", {cursor} AS {}",
+            quote_ident(engine, IncrementalCursorPlan::RIVET_COALESCE_CURSOR_COL)
+        ),
+    };
+    BuiltQuery {
+        sql: format!(
+            "SELECT {rivet}.*{synthetic} FROM ({base_query}) {from_rivet} WHERE {preds} \
+             ORDER BY {cursor}{order} {page}",
+            from_rivet = derived(engine, "_rivet"),
+            preds = preds.join(" AND "),
+            page = page_limit(engine, 1),
+        ),
+        cursor_param,
+    }
+}
+
 fn coalesce_fallback(plan: &IncrementalCursorPlan) -> &str {
     #[expect(clippy::expect_used)]
     plan.fallback_column
@@ -167,6 +224,10 @@ pub fn build_export_query(
     request: &crate::source::ExportRequest<'_>,
     engine: SqlEngine,
 ) -> anyhow::Result<BuiltQuery> {
+    if let (Some(edge), Some(plan)) = (request.edge, request.incremental) {
+        let cursor = request.cursor.and_then(|c| c.last_cursor_value.as_deref());
+        return Ok(build_edge_query(request.query, plan, cursor, edge, engine));
+    }
     Ok(match (request.page_limit, request.incremental) {
         (Some(limit), Some(plan)) if !request.key_rest.is_empty() => {
             let key: Vec<&str> = std::iter::once(plan.primary_column.as_str())
@@ -654,6 +715,7 @@ mod tests {
             upper_bound,
             key_rest: &[],
             key_range: false,
+            edge: None,
         };
         let page = build_export_query(&request(Some(100), None), SqlEngine::Postgres).unwrap();
         assert_eq!(

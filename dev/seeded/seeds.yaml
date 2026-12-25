@@ -3695,6 +3695,25 @@ seeds:
         cells: [a_collection_created_again_with_other_ids_after_a_refused_resume_is_read_whole_mongo]
       oracle:
         na: "a SQL table dropped and created again is read as the new table by its name and no stored progress records an incarnation for it (reported as its own defect); the collection incarnation bound to progress is MongoDB's"
+  - name: refilled-source-called-up-to-date
+    class: an incremental export whose source table was emptied, refilled below the stored cursor or cut at its newest rows delivers nothing for ever, exit 0
+    history: "missed-scenario walk K22, 2026-12-23: a table truncated and refilled with 6 rows below cursor 10 delivered 0 rows at exit 0 on five engines"
+    scope: source
+    switch: refilled-source-called-up-to-date
+    engines:
+      postgres:
+        cells: [a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_postgres, "lib:a_source_with_no_row_at_or_past_the_cursor_is_refused"]
+      mysql:
+        cells: [a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mysql, "lib:a_source_with_no_row_at_or_past_the_cursor_is_refused"]
+      mssql:
+        cells: [a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mssql, "lib:a_source_with_no_row_at_or_past_the_cursor_is_refused"]
+      mongo:
+        cells: [a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mongo, "lib:a_source_with_no_row_at_or_past_the_cursor_is_refused"]
+      oracle:
+        cells: [a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_oracle, "lib:a_source_with_no_row_at_or_past_the_cursor_is_refused"]
+      lib:
+        cells: ["lib:a_source_with_no_row_at_or_past_the_cursor_is_refused"]
+
   - name: progress-not-bound-to-the-schema-read
     class: "the cursor or the unfinished run of a SQL export is not bound to the schema its bare table names are found in, so after only the login of the source URL changes the run reads another table of the same name from the old position and ends exit 0"
     history: "2026-12-23 - found by the mode-transition matrix work: on PostgreSQL (`$user`), SQL Server (default schema) and Oracle (the user's schema) a run under another login delivered 3 of 13 rows with exit 0, through 0.34.0; the schemas the server names for the query's tables are now part of the stored population and of the run shape; this seed binds nothing"
@@ -3953,6 +3972,38 @@ seeds:
         cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_mongo", "lib:the_parts_of_a_dead_snapshot_run_are_removed_and_nothing_else"]
       oracle:
         cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_oracle", "lib:the_parts_of_a_dead_snapshot_run_are_removed_and_nothing_else"]
+  - name: dead-cursor-or-chunk-parts-kept
+    class: "an incremental, range-chunked or keyset run that died after publishing a part leaves it in the destination, and the next run delivers the same rows beside it"
+    history: "2026-12-24 - #1447 (matrix cell no_debris_after_stop, rows:duplicate, a known red since 2026-12-08); fixed by removing the unpublished parts of a dead run in every mode that reads their rows again"
+    scope: source
+    switch: dead-cursor-or-chunk-parts-kept
+    engines:
+      postgres:
+        cells: ["a_incremental_run_killed_at_each_point_recovers_postgres", "a_range_run_killed_at_each_point_recovers_postgres", "a_keyset_run_killed_at_each_point_recovers_postgres", "a_stopped_export_leaves_no_debris_and_an_equal_rerun_postgres", "lib:every_re_reading_strategy_removes_the_parts_of_a_dead_run_but_not_of_the_run_it_continues"]
+      mysql:
+        cells: ["a_incremental_run_killed_at_each_point_recovers_mysql", "a_range_run_killed_at_each_point_recovers_mysql", "a_keyset_run_killed_at_each_point_recovers_mysql", "a_stopped_export_leaves_no_debris_and_an_equal_rerun_mysql", "lib:every_re_reading_strategy_removes_the_parts_of_a_dead_run_but_not_of_the_run_it_continues"]
+      mssql:
+        cells: ["a_incremental_run_killed_at_each_point_recovers_mssql", "a_range_run_killed_at_each_point_recovers_mssql", "a_keyset_run_killed_at_each_point_recovers_mssql", "a_stopped_export_leaves_no_debris_and_an_equal_rerun_mssql", "lib:every_re_reading_strategy_removes_the_parts_of_a_dead_run_but_not_of_the_run_it_continues"]
+      oracle:
+        cells: ["a_incremental_run_killed_at_each_point_recovers_oracle", "a_range_run_killed_at_each_point_recovers_oracle", "a_keyset_run_killed_at_each_point_recovers_oracle", "a_stopped_export_leaves_no_debris_and_an_equal_rerun_oracle", "lib:every_re_reading_strategy_removes_the_parts_of_a_dead_run_but_not_of_the_run_it_continues"]
+      mongo:
+        cells: ["lib:every_re_reading_strategy_removes_the_parts_of_a_dead_run_but_not_of_the_run_it_continues"]
+  - name: resume-keeps-a-part-of-an-unfinished-chunk
+    class: "a resumed checkpoint run reads an unfinished chunk again and leaves the part the crashed run wrote for it in the prefix, so a reader that globs the prefix counts the chunk twice"
+    history: "2026-12-24 - #1477 (a run killed after a chunk's file was written, then --resume: 121 rows in the prefix for 101)"
+    scope: source
+    switch: resume-keeps-a-part-of-an-unfinished-chunk
+    engines:
+      postgres:
+        cells: ["a_range_checkpoint_run_killed_at_each_point_recovers_postgres", "a_range_checkpoint_parallel_run_killed_at_each_point_recovers_postgres", "lib:a_resume_sets_aside_the_parts_of_a_chunk_it_reads_again"]
+      mysql:
+        cells: ["a_range_checkpoint_run_killed_at_each_point_recovers_mysql", "a_range_checkpoint_parallel_run_killed_at_each_point_recovers_mysql", "lib:a_resume_sets_aside_the_parts_of_a_chunk_it_reads_again"]
+      mssql:
+        cells: ["a_range_checkpoint_run_killed_at_each_point_recovers_mssql", "a_range_checkpoint_parallel_run_killed_at_each_point_recovers_mssql", "lib:a_resume_sets_aside_the_parts_of_a_chunk_it_reads_again"]
+      oracle:
+        cells: ["a_range_checkpoint_run_killed_at_each_point_recovers_oracle", "a_range_checkpoint_parallel_run_killed_at_each_point_recovers_oracle", "lib:a_resume_sets_aside_the_parts_of_a_chunk_it_reads_again"]
+      mongo:
+        na: "a MongoDB export is `mode: full` or `cdc` only, so it has no range-chunk checkpoint"
   - name: dead-run-evidence-ignored
     class: "a part named by a published manifest is removed because the run that wrote it is still recorded as running (its status row could not be closed after it finished), so a complete snapshot loses data to the next run"
     history: "2026-12-08 - found by review of #1441 (a state database dropped at finalize left the row running while the manifest and _SUCCESS were published, and the next run removed the committed part); fixed by removing a part only when no manifest the destination holds names it or its run"
@@ -5938,6 +5989,26 @@ seeds:
         na: "the mechanism is MySQL binlog handling (statement text, row image or checkpoint of the binlog); Oracle reads LogMiner rows by column name and has no such stream"
       mongo:
         na: "a MySQL mechanic (the grant reader, the binlog statement and row image): MongoDB reads a role-granted view, graded by live_cdc_column_grants_mongo.rs"
+
+  - name: cdc-replaced-table-read-on
+    class: "a CDC stream reads on after another table took a captured name (renamed onto it, or created after the old one was dropped): the log has no row change for the swap, so the old table's rows stay live and the rows the new one held are never delivered, exit 0"
+    history: "#1356; 2026-12-24 - reproduced on main 746411b: wrong rows with exit 0 on PostgreSQL and Oracle (rename, drop and create), MySQL and MongoDB (rename), through 0.34.0; MySQL and MongoDB now refuse the rename in their log, PostgreSQL and Oracle compare the catalog's number of the table with the last run's; this seed reads on"
+    scope: source
+    engines:
+      postgres:
+        switch: cdc-replaced-table-read-on
+        cells: [a_replaced_cdc_table_is_refused_by_code_postgres, a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept]
+      mysql:
+        switch: mysql-cdc-table-replaced-read-on
+        cells: [a_replaced_cdc_table_is_refused_by_code_mysql, a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream]
+      mssql:
+        na: "the capture instance follows the old table object, so the run is refused with RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH before it reads; graded by a_replaced_cdc_table_is_refused_by_code_mssql"
+      oracle:
+        switch: cdc-replaced-table-read-on
+        cells: [a_replaced_cdc_table_is_refused_by_code_oracle]
+      mongo:
+        switch: mongo-cdc-rename-onto-a-capture-read-on
+        cells: [a_replaced_cdc_table_is_refused_by_code_mongo]
 
   - name: cdc-sql-mode-not-read
     class: "the statement reader lexes a binlog statement in the default sql_mode whatever the QUERY event was logged under: under NO_BACKSLASH_ESCAPES a literal ending in a backslash, and under ANSI_QUOTES a double-quoted name ending in one, hide a following RENAME COLUMN or a name, so the rename is delivered with exit 0 and the column's later changes are lost"
