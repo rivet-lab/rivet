@@ -306,19 +306,34 @@ pub(crate) fn write_sink_parts(
     (written, Ok(()))
 }
 
-/// Build a chunk output filename that is **collision-proof**.
+/// The mark of the run that wrote a chunk part: the first 8 hex digits of its name's nonce.
+pub(crate) fn run_mark(run_id: &str) -> u64 {
+    xxhash_rust::xxh3::xxh3_64(run_id.as_bytes()) >> 32
+}
+
+/// Whether `file_name` is a chunk part [`chunk_part_filename`] named for the run marked `mark` of `export_name`.
+pub(crate) fn chunk_part_of_run(file_name: &str, export_name: &str, mark: u64) -> bool {
+    let Some(index) = chunk_index_of(file_name) else {
+        return false;
+    };
+    file_name.starts_with(&format!("{export_name}_"))
+        && file_name.contains(&format!("_chunk{index}_{mark:08x}"))
+}
+
+/// Build a chunk output filename that is **collision-proof** and says which run wrote it.
 pub(crate) fn chunk_part_filename(
+    mark: u64,
     export_name: &str,
     chunk_index: impl std::fmt::Display,
     ext: &str,
 ) -> String {
     use rand::RngExt;
     format!(
-        "{}_{}_chunk{}_{:016x}.{}",
+        "{}_{}_chunk{}_{mark:08x}{:08x}.{}",
         export_name,
         chrono::Utc::now().format("%Y%m%d_%H%M%S"),
         chunk_index,
-        rand::rng().random::<u64>(),
+        rand::rng().random::<u32>(),
         ext,
     )
 }
@@ -443,14 +458,14 @@ pub(crate) mod tests {
     /// An export whose NAME contains `_chunk<digits>_` must not fool the index parser.
     #[test]
     fn the_chunk_index_comes_from_the_writers_suffix_not_the_export_name() {
-        let name = chunk_part_filename("orders_chunk1_daily", 7, "parquet");
+        let name = chunk_part_filename(0, "orders_chunk1_daily", 7, "parquet");
         assert_eq!(
             chunk_index_of(&name),
             Some("7"),
             "the writer wrote chunk 7; the export NAME's `_chunk1_` must not win: {name}"
         );
 
-        let plain = chunk_part_filename("orders", 12, "parquet");
+        let plain = chunk_part_filename(0, "orders", 12, "parquet");
         assert_eq!(chunk_index_of(&plain), Some("12"), "{plain}");
 
         for i in 0..2 {
@@ -494,7 +509,7 @@ pub(crate) mod tests {
         }
 
         for export in ["user_profiles", "orders_p", "metrics_p95"] {
-            let name = chunk_part_filename(export, 7, "parquet");
+            let name = chunk_part_filename(0, export, 7, "parquet");
             assert_eq!(chunk_index_of(&name), Some("7"), "{name}");
             let rotated = crate::pipeline::commit::part_indexed_name(&name, 1, 2);
             assert_eq!(chunk_index_of(&rotated), Some("7"), "{rotated}");
@@ -503,8 +518,8 @@ pub(crate) mod tests {
 
     #[test]
     fn chunk_part_filename_is_collision_proof_for_same_chunk() {
-        let a = chunk_part_filename("orders", 0usize, "parquet");
-        let b = chunk_part_filename("orders", 0usize, "parquet");
+        let a = chunk_part_filename(0, "orders", 0usize, "parquet");
+        let b = chunk_part_filename(0, "orders", 0usize, "parquet");
         assert_ne!(a, b, "same (export, chunk) must yield distinct filenames");
         for n in [&a, &b] {
             assert!(n.starts_with("orders_"), "keeps export prefix: {n}");

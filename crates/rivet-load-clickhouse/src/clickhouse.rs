@@ -3180,7 +3180,7 @@ J10BsZgn5wxFlM4=
             );
             let specs = [spec("id", RivetType::Int64)];
             loader.materialize("t", &specs, &[], None).unwrap();
-            let appended = loader.append_changelog("t", &specs, &[], &[]);
+            let appended = loader.append_changelog("t", &specs, &[], &[], None);
             let adopted = loader.adopt_as_changelog("t");
             let sent: Vec<String> = stand.seen().into_iter().map(|r| r.text).collect();
             let case = format!("{database} {existing}: {sent:#?}");
@@ -3242,7 +3242,7 @@ J10BsZgn5wxFlM4=
                 crate::config::DestinationConfig::default(),
             );
             let specs = [spec("id", RivetType::Int64)];
-            let got = loader.append_changelog("t", &specs, &[], &["id".to_string()]);
+            let got = loader.append_changelog("t", &specs, &[], &["id".to_string()], None);
             let sent: Vec<String> = stand.seen().into_iter().map(|r| r.text).collect();
             let case = format!("{held} sorted by {sorted:?}: {sent:#?}");
             assert_eq!(got.is_err(), refused, "{case}");

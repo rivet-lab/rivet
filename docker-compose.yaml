@@ -213,6 +213,7 @@ x-stand:
       role: warehouse
       warehouse: clickhouse
       dsn: "http://{addr}"
+      gate: clickhouse-replica
       stacks: [lean, full]
       live: {ClickHouseReplica: 8123}
     mongo:

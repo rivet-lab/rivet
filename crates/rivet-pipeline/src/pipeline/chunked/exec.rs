@@ -104,9 +104,8 @@ pub(crate) fn run_chunked_sequential(
             plan,
             cp,
             ChunkSpec::new(
-                chunk_index,
-                *start,
-                *end,
+                &summary.run_id,
+                (chunk_index, *start, *end),
                 Some(super::arm_chunk_write_fault),
             ),
             ChunkDest::Fresh,
@@ -204,6 +203,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
             let start = *start;
             let end = *end;
             let shared_destination = std::sync::Arc::clone(&shared_destination);
+            let spec = ChunkSpec::new(&summary.run_id, (chunk_index, start, end), None);
 
             fan.spawn(s, format!("chunk {chunk_index}"), move || {
                 let _permit = crate::pipeline::governor::TaskPermit::adopt(semaphore);
@@ -216,12 +216,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
                     &mut *thread_src,
                     &plan_for_worker,
                     cp,
-                    ChunkSpec {
-                        index: chunk_index,
-                        start,
-                        end,
-                        before_write: None,
-                    },
+                    spec,
                     (&pb_thread, &streamed_rows),
                 )?;
                 idle_sources.give(thread_src);

@@ -1252,29 +1252,9 @@ pub struct KnownRed {
 /// The accepted REDs of this matrix; a RED no entry covers fails the matrix, and so does an entry no RED meets in a whole run.
 pub const KNOWN_RED: &[KnownRed] = &[
     KnownRed {
-        keys: "pg/incremental/*",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
-    },
-    KnownRed {
-        keys: "pg/keyset/*",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
-    },
-    KnownRed {
         keys: "pg/*",
         finding: "run_end:success_rows_exceed_clean_exits",
         reason: "2026-11-10: PR-RUN-END NODEBRIS-SUCCESS-ROWS (HS-C4, EP-3), the state holds more success run_status rows than invocations that exited 0; closes when only an exit-0 run is recorded success.",
-    },
-    KnownRed {
-        keys: "mysql/incremental/*",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
-    },
-    KnownRed {
-        keys: "mysql/keyset/*",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
     },
     KnownRed {
         keys: "mysql/*",
@@ -1282,29 +1262,9 @@ pub const KNOWN_RED: &[KnownRed] = &[
         reason: "2026-11-10: PR-RUN-END NODEBRIS-SUCCESS-ROWS (HS-C4, EP-3), the state holds more success run_status rows than invocations that exited 0; closes when only an exit-0 run is recorded success.",
     },
     KnownRed {
-        keys: "mssql/incremental/*",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
-    },
-    KnownRed {
-        keys: "mssql/keyset/*",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
-    },
-    KnownRed {
         keys: "mssql/*",
         finding: "run_end:success_rows_exceed_clean_exits",
         reason: "2026-11-10: PR-RUN-END NODEBRIS-SUCCESS-ROWS (HS-C4, EP-3), the state holds more success run_status rows than invocations that exited 0; closes when only an exit-0 run is recorded success.",
-    },
-    KnownRed {
-        keys: "oracle/incremental/*",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
-    },
-    KnownRed {
-        keys: "oracle/keyset/*",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
     },
     KnownRed {
         keys: "oracle/*",

@@ -2118,7 +2118,8 @@ pub(crate) fn renamed_tables(
     mode: SqlMode,
 ) -> Option<Vec<Option<(String, String)>>> {
     let tokens = alter_tokens(sql, mode)?;
-    if alter_word(&tokens, 0, "rename") && alter_word(&tokens, 1, "table") {
+    let of_tables = alter_word(&tokens, 1, "table") || alter_word(&tokens, 1, "tables");
+    if alter_word(&tokens, 0, "rename") && of_tables {
         let (mut out, mut at) = (Vec::new(), 2);
         loop {
             let Some((from, next)) = alter_table_name(&tokens, at, event_db) else {
@@ -2200,12 +2201,54 @@ fn refused_table_rename(
     })
 }
 
+/// The longest table name MySQL holds; the schema-change tools cut a copy's name to it.
+const LONGEST_NAME: usize = 64;
+
+/// Whether `copy` is the name gh-ost (`_<table>_gho`) or pt-online-schema-change (`_<table>_new`, with more leading underscores when the name is taken) gives the copy it swaps in for `table`.
+fn is_schema_change_copy(copy: &str, table: &str) -> bool {
+    let cut = copy.chars().count() == LONGEST_NAME;
+    let copies = |stem: &str| stem == table || (cut && !stem.is_empty() && table.starts_with(stem));
+    let gh_ost = copy
+        .strip_prefix('_')
+        .and_then(|c| c.strip_suffix("_gho"))
+        .is_some_and(copies);
+    gh_ost
+        || copy.strip_suffix("_new").is_some_and(|stem| {
+            let led = stem.len() - stem.trim_start_matches('_').len();
+            (1..=led.min(10)).any(|n| stem.get(n..).is_some_and(copies))
+        })
+}
+
+/// The captured table a rename takes the name from or gives another table's rows to, unless the same statement swaps in the copy a schema-change tool made of it.
+fn replaced_table(
+    renames: &[Option<(String, String)>],
+    fold: Option<NameFold>,
+    ours: impl Fn(Option<&(String, String)>) -> Option<Option<(String, String)>>,
+) -> Option<Option<(String, String)>> {
+    let spelled = |name: &str| fold.map_or_else(|| name.to_string(), |f| f.of(name));
+    let swaps_in_a_copy = |table: &(String, String)| {
+        renames.chunks(2).any(|pair| {
+            let [Some(from), Some(to)] = pair else {
+                return false;
+            };
+            (spelled(&to.0), spelled(&to.1)) == (spelled(&table.0), spelled(&table.1))
+                && spelled(&from.0) == spelled(&to.0)
+                && is_schema_change_copy(&spelled(&from.1), &spelled(&to.1))
+        })
+    };
+    renames.iter().find_map(|name| {
+        let named = ours(name.as_ref())?;
+        (!name.as_ref().is_some_and(swaps_in_a_copy)).then_some(named)
+    })
+}
+
 /// What a Query event is refused for, in the order the reader tries the reasons.
 #[derive(Debug, PartialEq)]
 pub(crate) enum QueryRefusal {
     Truncate((String, String)),
     ColumnRename((String, String)),
     TableRename(Option<(String, String)>),
+    TableReplaced(Option<(String, String)>),
     Drop(Option<(String, String)>),
     DropDatabase(Option<String>),
     PartitionRows(Option<(String, String)>),
@@ -2223,6 +2266,7 @@ impl QueryRefusal {
                 undecodable(column_rename_refusal_message(&sc, &tb))
             }
             QueryRefusal::TableRename(t) => undecodable(table_rename_refusal_message(t.as_ref())),
+            QueryRefusal::TableReplaced(t) => truncated(table_replaced_refusal_message(t.as_ref())),
             QueryRefusal::Drop(t) => truncated(drop_refusal_message(t.as_ref())),
             QueryRefusal::DropDatabase(db) => {
                 truncated(drop_database_refusal_message(db.as_deref()))
@@ -2386,6 +2430,12 @@ pub(crate) fn query_refusal(
     if let Some(t) = refused_table_rename(mention.is_some(), sql, event_db, mode, configured) {
         return Some(QueryRefusal::TableRename(t));
     }
+    if let Some(t) = renamed_tables(sql, event_db, mode)
+        .filter(|_| seeded!("mysql-cdc-table-replaced-read-on", false, by_text))
+        .and_then(|renames| replaced_table(&renames, fold, ours))
+    {
+        return Some(QueryRefusal::TableReplaced(t));
+    }
     if let Some(t) = drop_table_targets(sql, event_db, mode)
         .filter(|_| by_text)
         .and_then(|ts| ts.into_iter().find_map(|t| ours(t.as_ref())))
@@ -2428,6 +2478,22 @@ pub(crate) fn table_rename_refusal_message(target: Option<&(String, String)>) ->
          after it would be read through one table's columns and delivered as another's. \
          Nothing past the rename was delivered. GRANT SELECT on the columns of the table that \
          holds the name now, then: {}",
+        crate::source::cdc::checkpoint_identity::RECOVER
+    )
+}
+
+/// Refuse a captured table renamed away, or another table renamed onto its name.
+pub(crate) fn table_replaced_refusal_message(target: Option<&(String, String)>) -> String {
+    let what = match target {
+        Some((schema, table)) if !schema.is_empty() => format!("captured table `{schema}.{table}`"),
+        Some((_, table)) => format!("captured table `{table}`"),
+        None => "a table this reader could not identify".to_string(),
+    };
+    format!(
+        "mysql cdc: {what} was renamed away, or another table was renamed onto its name, and the \
+         log carries no row change for that. Reading on would leave the rows it held live in the \
+         destination and miss the rows the table now under the name brought. The swap of \
+         gh-ost (`_<table>_gho`) and pt-online-schema-change (`_<table>_new`) is read on. {}",
         crate::source::cdc::checkpoint_identity::RECOVER
     )
 }
@@ -3835,6 +3901,139 @@ mod tests {
             Some(vec![at("shop", "orders"), None])
         );
         assert_eq!(t("RENAME TABLE"), Some(vec![None]));
+        assert_eq!(
+            t("RENAME TABLES orders TO orders_old"),
+            Some(vec![at("shop", "orders"), at("shop", "orders_old")])
+        );
+    }
+
+    #[test]
+    fn a_captured_table_renamed_away_or_renamed_onto_is_refused() {
+        for (sql, table) in [
+            ("RENAME TABLE shop.kinds TO shop.kinds_old", at("kinds")),
+            ("RENAME TABLE shop.other TO shop.kinds", at("kinds")),
+            (
+                "RENAME TABLE shop.kinds TO shop.kinds_old, shop.other TO shop.kinds",
+                at("kinds"),
+            ),
+            ("ALTER TABLE shop.kinds RENAME TO shop.z", at("kinds")),
+            ("ALTER TABLE shop.other RENAME shop.ship", at("ship")),
+            ("RENAME TABLE shop.kinds TO shop._kinds_del", at("kinds")),
+            ("RENAME TABLE shop._ship_gho TO shop.kinds", at("kinds")),
+            ("RENAME TABLE z._kinds_gho TO shop.kinds", at("kinds")),
+            (
+                "RENAME TABLE shop.kinds TO shop._kinds_del, shop._kinds_gho TO shop.kinds, shop.ship TO shop.z",
+                at("ship"),
+            ),
+            ("RENAME TABLE shop.kinds z", at("kinds")),
+        ] {
+            assert_eq!(
+                refusal(false, false, sql.as_bytes()),
+                Some(QueryRefusal::TableReplaced(table)),
+                "{sql}"
+            );
+        }
+        for sql in [
+            "RENAME TABLE shop.other TO shop.z",
+            "RENAME TABLE z.kinds TO z.ship",
+            "RENAME TABLE shop.KINDS TO shop.z",
+            "ALTER TABLE shop.kinds RENAME COLUMN a TO b",
+            "ALTER TABLE shop.kinds RENAME INDEX a TO b",
+        ] {
+            assert_eq!(refusal(false, false, sql.as_bytes()), None, "{sql}");
+        }
+        assert_eq!(
+            refusal(false, true, b"RENAME TABLE shop.other TO shop.KINDS"),
+            Some(QueryRefusal::TableReplaced(at("kinds")))
+        );
+    }
+
+    #[test]
+    fn the_cut_over_of_a_schema_change_tool_is_read_on() {
+        for (fold, sql) in [
+            (
+                false,
+                "rename /* gh-ost */ table `shop`.`kinds` to `shop`.`_kinds_del`, `shop`.`_kinds_gho` to `shop`.`kinds`",
+            ),
+            (
+                false,
+                "RENAME TABLE `shop`.`kinds` TO `shop`.`_kinds_old`, `shop`.`_kinds_new` TO `shop`.`kinds`",
+            ),
+            (
+                false,
+                "RENAME TABLE shop.kinds TO shop.__kinds_old, shop.__kinds_new TO shop.kinds",
+            ),
+            (
+                true,
+                "RENAME TABLE Shop.Kinds TO shop._Kinds_del, shop._Kinds_gho TO shop.KINDS",
+            ),
+        ] {
+            assert_eq!(refusal(false, fold, sql.as_bytes()), None, "{sql}");
+        }
+        assert_eq!(
+            refusal(
+                true,
+                false,
+                b"RENAME TABLE shop.kinds TO shop._kinds_del, shop._kinds_gho TO shop.kinds"
+            ),
+            Some(QueryRefusal::TableRename(at("kinds"))),
+            "privileges stay with the name, so the policy refuses any rename"
+        );
+    }
+
+    #[test]
+    fn a_copy_is_told_by_the_name_the_tool_gives_it_for_this_table() {
+        let long = "t".repeat(64);
+        let cut_gho = format!("_{}_gho", "t".repeat(59));
+        let cut_new = format!("_{}_new", "t".repeat(59));
+        for (copy, table) in [
+            ("_orders_gho", "orders"),
+            ("_orders_new", "orders"),
+            ("__________orders_new", "orders"),
+            ("__a_new", "_a"),
+            ("__a_gho", "_a"),
+            (cut_gho.as_str(), long.as_str()),
+            (cut_new.as_str(), long.as_str()),
+        ] {
+            assert!(is_schema_change_copy(copy, table), "{copy} of {table}");
+        }
+        for (copy, table) in [
+            ("orders_gho", "orders"),
+            ("_xorders_new", "orders"),
+            ("orders_new", "orders"),
+            ("__orders_gho", "orders"),
+            ("___________orders_new", "orders"),
+            ("_order_gho", "orders"),
+            ("_order_new", "orders"),
+            ("_orders", "orders"),
+            ("_orders_old", "orders"),
+            ("_new", ""),
+            ("_gho", "orders"),
+            (cut_gho.as_str(), "orders"),
+        ] {
+            assert!(!is_schema_change_copy(copy, table), "{copy} of {table}");
+        }
+    }
+
+    #[test]
+    fn a_replaced_table_is_refused_as_truncated_and_names_the_cut_overs_read_on() {
+        let e = QueryRefusal::TableReplaced(at("kinds")).into_error();
+        assert_eq!(
+            crate::error::code_of(&e).map(|c| c.id),
+            Some(crate::error::codes::SOURCE_CDC_TRUNCATED.id)
+        );
+        let said = e.to_string();
+        assert!(
+            said.contains("captured table `shop.kinds` was renamed away"),
+            "{said}"
+        );
+        assert!(
+            said.contains("_<table>_gho") && said.contains("_<table>_new"),
+            "{said}"
+        );
+        let bare = table_replaced_refusal_message(Some(&(String::new(), "kinds".to_string())));
+        assert!(bare.contains("captured table `kinds`"), "{bare}");
+        assert!(table_replaced_refusal_message(None).contains("a table this reader could not"));
     }
 
     #[test]
@@ -5207,7 +5406,7 @@ mod tests {
             );
             assert_eq!(
                 refusal(false, fold, b"RENAME TABLE shop.kinds TO shop.z"),
-                None
+                Some(QueryRefusal::TableReplaced(at("kinds")))
             );
         }
     }

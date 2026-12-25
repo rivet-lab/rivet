@@ -895,6 +895,10 @@ impl Catalog for MysqlSource {
         )?)
     }
 
+    fn table_numbers(&mut self, _captured: &[String]) -> Result<Vec<Option<String>>> {
+        Ok(Vec::new())
+    }
+
     fn schemas_of(
         &mut self,
         _relations: &[Vec<crate::sql::NamePart>],
