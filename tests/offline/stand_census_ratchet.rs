@@ -70,7 +70,8 @@ const DSN_LITERAL_PIN: usize = 424; // ratchet-pin: stand-dsn-literals (review 2
 // 1541 -> 992 (2026-12-23): the generated sabotage cells carry the generated reason, the stand, not the service.
 // 992 -> 974 (2026-12-23): the generated cross-config cells carry the generated reason, the stand, not the service.
 // 973 -> 969 (2026-12-25): the source conformance cells are generated, one body for the bounded scalar read.
-const IGNORE_REASON_PIN: usize = 969; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
+// 969 -> 968 (2026-12-25): the MySQL NULL-literal cell is an ordinary live cell now that `check` refuses like the run.
+const IGNORE_REASON_PIN: usize = 968; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
 
 // 0 -> 297 (2026-12-11): the census at da28da9c (ADR-0043 H0); H5 generates the groups from the needs.
 // 297 -> 3 (2026-12-23): the groups are generated from the declarations; two time budgets and one cell that runs alone are left.

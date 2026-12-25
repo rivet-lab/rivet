@@ -945,6 +945,14 @@ impl Catalog for OracleSource {
         )
     }
 
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<crate::types::TypeMapping>> {
+        self.type_mappings(query, column_overrides)
+    }
+
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         let (owner, name) = crate::sql::oracle_catalog_preds(table);
         let sql = format!(
