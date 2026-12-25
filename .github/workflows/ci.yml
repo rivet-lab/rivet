@@ -378,19 +378,96 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 -m dev.pytools.nextest_groups --check
 
+  check-run-build:
+    name: Build the check-equals-run archive
+    runs-on: ubuntu-latest
+    needs: queue-tested
+    if: ${{ !cancelled() && needs.queue-tested.outputs.run == '' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          save-if: false
+      - uses: ./.github/actions/free-disk
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest@0.9.138
+      - name: Build rivet and the live suite, once
+        run: cargo nextest archive --test live_suite --archive-file "$RUNNER_TEMP/check-run.tar.zst"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: check-run-archive
+          path: ${{ runner.temp }}/check-run.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  # ADR-0040 I3: `check`, `doctor` and `plan` answer what `run` will do, on the engine's own small stand.
+  check-run:
+    name: Tests (check equals run, ${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    needs: check-run-build
+    if: ${{ !cancelled() && needs.check-run-build.result == 'success' }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [postgres, mysql, mssql, oracle, mongo]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/free-disk
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest@0.9.138,uv
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: check-run-archive
+          path: ${{ runner.temp }}
+      - name: Start the engine's own small stand and the object stores
+        run: |
+          mkdir -p tests/.live-tmp
+          uv run --frozen python -m dev.release_oracle.stand_stacks up "smoke-${{ matrix.engine }}"
+          uv run --frozen python -m dev.release_oracle.stand_stacks up object-stores
+          sudo chmod -R 0777 tests/.live-tmp
+      - name: Every pre-run command answers what the run will do
+        env:
+          PM_CHECK_EQUALS_RUN_ENGINE: ${{ matrix.engine }}
+        run: |
+          cargo nextest run --archive-file "$RUNNER_TEMP/check-run.tar.zst" \
+            --extract-to "$GITHUB_WORKSPACE" --extract-overwrite --run-ignored only --no-fail-fast \
+            -E 'binary(live_suite) and test(=property_check_equals_run::the_live_matrix_agrees)'
+      - name: Memory and service logs
+        if: failure()
+        run: |
+          free -m
+          docker compose --profile '*' logs --no-color --tail 100
+      - name: Stop services
+        if: always()
+        run: docker compose down -v
+
   tests-verdict:
     name: Tests
-    needs: [test, test-gates, queue-tested]
+    needs: [test, test-gates, check-run, queue-tested]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      - name: Every shard and the semantic gates succeeded, here or in the queue run of the same tree
+      - name: Every shard, the semantic gates and the check-equals-run matrix succeeded, here or in the queue run of the same tree
         env:
           QUEUE_RUN: ${{ needs.queue-tested.outputs.run }}
           SHARDS: ${{ needs.test.result }}
           GATES: ${{ needs.test-gates.result }}
+          CHECK_RUN: ${{ needs.check-run.result }}
         run: |
-          [ -n "$QUEUE_RUN" ] || { [ "$SHARDS" = success ] && [ "$GATES" = success ]; }
+          [ -n "$QUEUE_RUN" ] || { [ "$SHARDS" = success ] && [ "$GATES" = success ] && [ "$CHECK_RUN" = success ]; }
 
   # release-compat REMOVED from PR CI (2026-08-04).
   #

@@ -101,6 +101,7 @@ fn accepts(key: &str, cell: &str) -> bool {
 enum Inj {
     Offline(fn(SourceType) -> Probe),
     OfflineSql(fn(SourceType) -> Probe),
+    OfflineOn(SourceType, fn(SourceType) -> Probe),
     Stand,
     Internal,
 }
@@ -129,18 +130,33 @@ const INJECTORS: &[(&str, Inj)] = &[
         "RIVET_CONFIG_CHUNK_COUNT_INVALID",
         Inj::OfflineSql(chunk_count),
     ),
-    ("RIVET_CONFIG_CHUNK_BY_DAYS_INVALID", Inj::Stand),
+    (
+        "RIVET_CONFIG_CHUNK_BY_DAYS_INVALID",
+        Inj::OfflineSql(chunk_by_days),
+    ),
     ("RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER", Inj::Stand),
     (
         "RIVET_CONFIG_DUPLICATE_EXPORT",
         Inj::Offline(duplicate_export),
     ),
-    ("RIVET_CONFIG_CDC_RESOURCE_CONFLICT", Inj::Stand),
-    ("RIVET_CONFIG_CDC_ROLLOVER_INVALID", Inj::Stand),
-    ("RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED", Inj::Stand),
-    ("RIVET_CONFIG_CSV_LOAD_UNSUPPORTED", Inj::Stand),
+    (
+        "RIVET_CONFIG_CDC_RESOURCE_CONFLICT",
+        Inj::Offline(cdc_shared_checkpoint),
+    ),
+    (
+        "RIVET_CONFIG_CDC_ROLLOVER_INVALID",
+        Inj::Offline(cdc_rollover),
+    ),
+    (
+        "RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED",
+        Inj::OfflineOn(SourceType::Oracle, cdc_continuous),
+    ),
+    ("RIVET_CONFIG_CSV_LOAD_UNSUPPORTED", Inj::Offline(csv_load)),
     ("RIVET_CONFIG_LOAD_PARTITION_UNSUPPORTED", Inj::Stand),
-    ("RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED", Inj::Stand),
+    (
+        "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED",
+        Inj::OfflineOn(SourceType::Mongo, mongo_chunked),
+    ),
     (
         "RIVET_CONFIG_SOURCE_URL_SCHEME_MISMATCH",
         Inj::Offline(scheme_mismatch),
@@ -593,6 +609,56 @@ fn no_selector(e: SourceType) -> Probe {
         &export("a", ""),
         &["exactly one of 'query', 'query_file', 'table', or 'tables'"],
     )
+}
+
+fn chunk_by_days(e: SourceType) -> Probe {
+    let x = format!("{QUERY}    mode: chunked\n    chunk_column: d\n    chunk_by_days: 0\n");
+    on(
+        e,
+        "",
+        &export("a", &x),
+        &["chunk_by_days must be at least 1"],
+    )
+}
+
+fn cdc_export(name: &str, checkpoint: &str, cdc: &str) -> String {
+    export(
+        name,
+        &format!(
+            "    mode: cdc\n    table: {name}\n    cdc:\n      checkpoint: ./{checkpoint}\n{cdc}"
+        ),
+    )
+}
+
+fn cdc_shared_checkpoint(e: SourceType) -> Probe {
+    let two = ["a", "b"].map(|n| cdc_export(n, "same.ckpt", ""));
+    on(e, "", &two.concat(), &["exports 'a' and 'b'"])
+}
+
+fn cdc_rollover(e: SourceType) -> Probe {
+    let x = cdc_export("a", "a.ckpt", "      rollover_memory_mb: 0\n");
+    on(e, "", &x, &["cdc.rollover_memory_mb must be >= 1"])
+}
+
+fn cdc_continuous(e: SourceType) -> Probe {
+    let x = cdc_export("a", "a.ckpt", "      until_current: false\n");
+    on(e, "", &x, &["always a bounded drain"])
+}
+
+fn mongo_chunked(e: SourceType) -> Probe {
+    let x = export(
+        "a",
+        "    table: t\n    mode: chunked\n    chunk_column: id\n",
+    );
+    on(e, "", &x, &["chunked"])
+}
+
+fn csv_load(e: SourceType) -> Probe {
+    let mut p = one_export(e);
+    p.yaml = p.yaml.replace("format: parquet", "format: csv");
+    p.yaml += &format!("{CH_LOAD}  url: https://clickhouse.internal:8443\n");
+    p.witness = vec!["`format: csv` cannot feed a `load:` block".into()];
+    p
 }
 
 fn mode_setting(e: SourceType) -> Probe {
@@ -2110,7 +2176,7 @@ fn cause_job<'a>(
 ) -> Job<'a> {
     Box::new(move || {
         let mut cells = vec![];
-        let (Inj::Offline(f) | Inj::OfflineSql(f)) = inj else {
+        let (Inj::Offline(f) | Inj::OfflineSql(f) | Inj::OfflineOn(_, f)) = inj else {
             unreachable!("a cause job holds an offline injector")
         };
         if matches!(inj, Inj::OfflineSql(_)) && !sql_engine(e) {
@@ -2119,6 +2185,9 @@ fn cause_job<'a>(
                 format!("cause/{id}/{}", engine_name(e)),
                 Verdict::NotGraded(ev),
             ));
+            return Slice { cells, cause: None };
+        }
+        if matches!(inj, Inj::OfflineOn(only, _) if only != e) {
             return Slice { cells, cause: None };
         }
         let p = f(e);
@@ -2145,7 +2214,7 @@ fn standing_cell(id: &str, inj: Inj, doc: &Doc, rows: &BTreeSet<&str>) -> (Strin
                 doc.kind
             )
         }
-        Inj::Offline(_) | Inj::OfflineSql(_) | Inj::Internal => format!(
+        Inj::Offline(_) | Inj::OfflineSql(_) | Inj::OfflineOn(..) | Inj::Internal => format!(
             "kind {}: an invariant with no operator cause; no test hook raises it (RIVET_TEST_PANIC_AT simulates a crash, not this stop), grading needs a product hook",
             doc.kind
         ),
@@ -2179,7 +2248,7 @@ fn cells() -> Vec<(String, Verdict)> {
     for (id, inj) in INJECTORS {
         let Some(doc) = docs.get(*id) else { continue };
         match inj {
-            Inj::Offline(_) | Inj::OfflineSql(_) => {
+            Inj::Offline(_) | Inj::OfflineSql(_) | Inj::OfflineOn(..) => {
                 for e in ENGINES {
                     jobs.push(cause_job(id, *inj, e, doc, &commands));
                 }

@@ -136,21 +136,21 @@ x-stand:
       dsn: "http://{addr}"
       port: 9000
       gate: minio
-      stacks: [core, lean, full, mongo]
+      stacks: [core, lean, full, mongo, object-stores]
       live: {Minio: 9000}
     fake-gcs:
       role: store
       destination: gcs
       dsn: "http://{addr}"
       gate: fake-gcs
-      stacks: [core, lean, full, mongo, smoke-postgres, smoke-mysql, smoke-mssql, smoke-oracle, smoke-mongo]
+      stacks: [core, lean, full, mongo, smoke-postgres, smoke-mysql, smoke-mssql, smoke-oracle, smoke-mongo, object-stores]
       live: {FakeGcs: 4443}
     azurite:
       role: store
       destination: azure
       dsn: "http://{addr}"
       gate: azurite
-      stacks: [core, lean, full, mongo]
+      stacks: [core, lean, full, mongo, object-stores]
       live: {Azurite: 10000}
     pgbouncer:
       role: pooler

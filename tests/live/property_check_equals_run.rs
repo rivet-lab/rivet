@@ -29,134 +29,170 @@ const R_UNCODED: &str = "2026-11-10: run or a pre-run command refuses without a 
 const R_URL: &str = "2026-11-10: check passes a mongodb URL without a database that run refuses as invalid; closes when check parses the source URL through run's parser";
 const R_STRICT_TYPE: &str = "2026-11-10: check --strict refuses an unsafe type mapping run delivers; closes when run and check --strict read one type-safety verdict";
 
-/// RED signatures accepted on main: `<pair> pre[..]` or `<pair> pre[..] run[..]` and a dated reason with what closes it; the list only shrinks.
-const ACCEPTED_RED: &[(&str, &str)] = &[
-    ("check-run pre[exit=1 code=-] run[exit=1 code=-]", R_UNCODED),
+/// RED cells accepted on main: `<mode>/<shape>` (a prefix), `<pair> pre[..] run[..]` and a dated reason with what closes it; the list only shrinks.
+const ACCEPTED_RED: &[(&str, &str, &str)] = &[
     (
+        "full/path-ExportConfig-query_file-cwd-only",
+        "check-run pre[exit=1 code=-] run[exit=1 code=-]",
+        R_UNCODED,
+    ),
+    (
+        "full/path-ExportConfig-query_file-cwd-only",
         "doctor-run pre[exit=1 code=-] run[exit=1 code=-]",
         R_UNCODED,
     ),
     (
+        "any/config-missing",
         "state-loads-run pre[exit=0 code=-] run[exit=1 code=RIVET_CONFIG_FILE_UNREADABLE]",
         R_LOADS,
     ),
     (
+        "incremental/cursor-missing",
         "check-run pre[exit=1 code=RIVET_CLI_CHECK_REPORTED_ERRORS] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
         R_CODES,
     ),
     (
+        "full/grant-gap",
         "check-run pre[exit=1 code=RIVET_SOURCE_QUERY_FAILED] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
         R_CODES,
     ),
     (
+        "cdc/unknown-table",
         "check-run pre[exit=1 code=RIVET_SOURCE_TABLE_NOT_FOUND] run[exit=1 code=RIVET_SOURCE_CDC_PREREQUISITE]",
         R_CODES,
     ),
     (
+        "incremental/cursor-missing",
         "check-strict-run pre[exit=1 code=RIVET_CLI_CHECK_REPORTED_ERRORS] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
         R_CODES,
     ),
     (
+        "full/unknown-target",
         "check-strict-run pre[exit=1 code=RIVET_CONFIG_TARGET_UNKNOWN] run[exit=0 code=-]",
         R_STRICT,
     ),
     (
+        "full/grant-gap",
         "check-strict-run pre[exit=1 code=RIVET_SOURCE_QUERY_FAILED] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
         R_CODES,
     ),
     (
+        "cdc/unknown-table",
         "check-strict-run pre[exit=1 code=RIVET_SOURCE_TABLE_NOT_FOUND] run[exit=1 code=RIVET_SOURCE_CDC_PREREQUISITE]",
         R_CODES,
     ),
     (
+        "full/unknown-table",
         "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_COLLECTION_NOT_FOUND]",
         R_DOCTOR,
     ),
     (
+        "full/grant-gap",
         "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
         R_DOCTOR,
     ),
     (
+        "incremental/cursor-missing",
         "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
         R_DOCTOR,
     ),
     (
+        "full/secret-missing",
         "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_GCP_SECRET_UNREADABLE]",
         R_WRAP,
     ),
     (
+        "full/secret-malformed",
         "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_SOURCE_CONNECTION_INVALID]",
         R_WRAP,
     ),
     (
+        "cdc/unknown-table",
         "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_SOURCE_CDC_PREREQUISITE]",
         R_WRAP,
     ),
     (
+        "incremental/cursor-missing",
         "plan-apply pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
         R_PLAN,
     ),
     (
+        "full/secret-missing",
         "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_CONFIG_GCP_SECRET_UNREADABLE]",
         R_WRAP,
     ),
     (
+        "full/secret-malformed",
         "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_CONFIG_SOURCE_CONNECTION_INVALID]",
         R_WRAP,
     ),
     (
+        "full/unknown-table",
         "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_SOURCE_COLLECTION_NOT_FOUND]",
         R_WRAP,
     ),
     (
+        "full/grant-gap",
         "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
         R_WRAP,
     ),
     (
+        "incremental/cursor-missing",
         "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
         R_WRAP,
     ),
     (
+        "cdc/unknown-table",
         "check-run pre[exit=0 code=-] run[exit=1 code=RIVET_CONFIG_SOURCE_URL_INVALID]",
         R_URL,
     ),
     (
+        "cdc/prior-checkpoint-lost",
         "check-run pre[exit=0 code=-] run[exit=5 code=RIVET_SOURCE_CDC_CHECKPOINT_INVALID]",
         R_PRIOR,
     ),
     (
+        "cdc/prior-checkpoint-lost",
         "check-strict-run pre[exit=0 code=-] run[exit=5 code=RIVET_SOURCE_CDC_CHECKPOINT_INVALID]",
         R_PRIOR,
     ),
     (
+        "full/path-ExportConfig-query_file-cwd-only",
         "check-strict-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=-]",
         R_UNCODED,
     ),
     (
+        "cdc/unknown-table",
         "check-strict-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_SOURCE_URL_INVALID]",
         R_WRAP,
     ),
     (
+        "full/override-time_spent-",
         "check-strict-run pre[exit=1 code=RIVET_TYPE_UNSAFE_MAPPING] run[exit=0 code=-]",
         R_STRICT_TYPE,
     ),
     (
+        "cdc/prior-checkpoint-lost",
         "doctor-run pre[exit=0 code=-] run[exit=5 code=RIVET_SOURCE_CDC_CHECKPOINT_INVALID]",
         R_PRIOR,
     ),
     (
+        "cdc/unknown-table",
         "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_SOURCE_URL_INVALID]",
         R_WRAP,
     ),
     (
+        "full/path-TlsConfig-ca_file-beside",
         "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_TLS_CA_INVALID]",
         R_WRAP,
     ),
     (
+        "full/path-ExportConfig-query_file-cwd-only",
         "plan-apply pre[exit=1 code=-] run[exit=1 code=-]",
         R_UNCODED,
     ),
     (
+        "full/path-TlsConfig-ca_file-beside",
         "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_CONFIG_TLS_CA_INVALID]",
         R_WRAP,
     ),
@@ -927,6 +963,12 @@ fn summary(rows: &[String]) -> (usize, usize, usize, String) {
     (p, r, g, line)
 }
 
+/// The `<mode>/<shape>` of a verdict line's cell.
+fn cell_shape(line: &str) -> String {
+    let key = line.split(' ').nth(1).unwrap_or("");
+    key.split('/').skip(1).take(2).collect::<Vec<_>>().join("/")
+}
+
 /// The ledger signature of a verdict line: its pair and the two verdicts.
 fn signature(line: &str) -> String {
     let mut f = line.splitn(4, ' ');
@@ -940,15 +982,19 @@ fn signature(line: &str) -> String {
     format!("{pair} {}", &ev[..at])
 }
 
-fn red_signatures(rows: &[String]) -> BTreeSet<String> {
+/// The cell shape and signature of every RED line.
+fn red_signatures(rows: &[String]) -> BTreeSet<(String, String)> {
     rows.iter()
         .filter(|r| r.split(' ').nth(2) == Some("RED"))
-        .map(|r| signature(r))
+        .map(|r| (cell_shape(r), signature(r)))
         .collect()
 }
 
-fn accepted(sig: &str) -> bool {
-    ACCEPTED_RED.iter().any(|(a, _)| sig.starts_with(a))
+/// Whether the ledger holds this signature for this cell shape.
+fn accepted(shape: &str, sig: &str) -> bool {
+    ACCEPTED_RED
+        .iter()
+        .any(|(s, a, _)| shape.starts_with(s) && sig.starts_with(a))
 }
 
 /// The engines whose rig cells were not run because their fixture could not be made.
@@ -964,7 +1010,7 @@ fn blind_engines(rows: &[String]) -> BTreeSet<String> {
 }
 
 /// The ledger entries no RED cell shows, or the engines that were not run when that cannot be told.
-fn stale_entries(rows: &[String]) -> Result<Vec<&'static str>, BTreeSet<String>> {
+fn stale_entries(rows: &[String]) -> Result<Vec<(&'static str, &'static str)>, BTreeSet<String>> {
     let blind = blind_engines(rows);
     if !blind.is_empty() {
         return Err(blind);
@@ -972,8 +1018,11 @@ fn stale_entries(rows: &[String]) -> Result<Vec<&'static str>, BTreeSet<String>>
     let red = red_signatures(rows);
     Ok(ACCEPTED_RED
         .iter()
-        .filter(|(a, _)| !red.iter().any(|s| s.starts_with(a)))
-        .map(|(a, _)| *a)
+        .filter(|(s, a, _)| {
+            !red.iter()
+                .any(|(shape, sig)| shape.starts_with(s) && sig.starts_with(a))
+        })
+        .map(|(s, a, _)| (*s, *a))
         .collect())
 }
 
@@ -997,13 +1046,16 @@ fn assert_ledger(rows: &[String], whole: bool) {
             .join("\n")
     );
     let red = red_signatures(rows);
-    let fresh: Vec<_> = red.iter().filter(|s| !accepted(s)).collect();
+    let fresh: Vec<_> = red
+        .iter()
+        .filter(|(shape, sig)| !accepted(shape, sig))
+        .collect();
     assert!(
         fresh.is_empty(),
         "RED signatures outside the accepted ledger:\n{}",
         fresh
             .iter()
-            .map(|s| s.as_str())
+            .map(|(shape, sig)| format!("{shape} {sig}"))
             .collect::<Vec<_>>()
             .join("\n")
     );
@@ -1280,7 +1332,14 @@ fn assert_ledger_stops_on_a_refused_clean_control() {
 }
 
 #[test]
-fn a_ledger_entry_names_a_signature_not_a_cell() {
+fn an_accepted_red_covers_its_own_shape_only() {
+    let sig = "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]";
+    assert!(accepted("incremental/cursor-missing", sig));
+    assert!(!accepted("time_window/time-column-missing", sig));
+}
+
+#[test]
+fn a_signature_is_the_pair_and_its_two_verdicts() {
     let line = "check-equals-run postgres/full/clean/-/doctor-run RED pre[exit=1 code=RIVET_A] run[exit=1 code=RIVET_B] the refusals carry different codes";
     assert_eq!(
         signature(line),
@@ -1296,7 +1355,7 @@ fn a_ledger_entry_is_stale_only_where_its_cells_ran() {
     let skipped = format!(
         "check_equals_run mongo/full/unknown-table/- NOT_GRADED {NO_FIXTURE} live test requires Mongo reachable on 127.0.0.1:27017"
     );
-    let every_entry: Vec<&str> = ACCEPTED_RED.iter().map(|(a, _)| *a).collect();
+    let every_entry: Vec<(&str, &str)> = ACCEPTED_RED.iter().map(|(s, a, _)| (*s, *a)).collect();
     assert_eq!(
         stale_entries(&[ran.clone(), not_provoked, unpaired]),
         Ok(every_entry),
@@ -2098,6 +2157,245 @@ fn run_override_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: Sourc
     }
 }
 
+/// One setting that `run` refuses over a table or a config the pre-run commands can see, and the code it must name.
+struct SettingCase {
+    key: &'static str,
+    mode: ExportMode,
+    /// Column definitions beside `id` and `v`.
+    extra_column: Option<&'static str>,
+    ids: Ids,
+    lines: &'static [&'static str],
+    code: &'static str,
+    dest: fn(Rig) -> Rig,
+}
+
+/// The ids a setting case's table holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ids {
+    Dense,
+    Sparse,
+    OneNull,
+}
+
+const SETTING_CASES: &[SettingCase] = &[
+    SettingCase {
+        key: "chunk-key-sparse",
+        mode: ExportMode::Chunked,
+        extra_column: None,
+        ids: Ids::Sparse,
+        lines: &["chunk_column: id", "chunk_size: 100"],
+        code: "RIVET_PLAN_CHUNK_KEY_SPARSE",
+        dest: |r| r,
+    },
+    SettingCase {
+        key: "chunk-key-null",
+        mode: ExportMode::Chunked,
+        extra_column: None,
+        ids: Ids::OneNull,
+        lines: &["chunk_column: id", "chunk_size: 500"],
+        code: "RIVET_PLAN_CHUNK_KEY_NULL",
+        dest: |r| r,
+    },
+    SettingCase {
+        key: "chunk-days-on-integer",
+        mode: ExportMode::Chunked,
+        extra_column: None,
+        ids: Ids::Dense,
+        lines: &["chunk_column: id", "chunk_by_days: 100"],
+        code: "RIVET_SOURCE_PROBE_UNREADABLE",
+        dest: |r| r,
+    },
+    SettingCase {
+        key: "time-column-missing",
+        mode: ExportMode::TimeWindow,
+        extra_column: None,
+        ids: Ids::Dense,
+        lines: &["time_column: nope", "days_window: 7"],
+        code: "RIVET_SOURCE_QUERY_FAILED",
+        dest: |r| r,
+    },
+    SettingCase {
+        key: "quality-unique-missing",
+        mode: ExportMode::Full,
+        extra_column: None,
+        ids: Ids::Dense,
+        lines: &["quality: { unique_columns: [nope], unique_max_entries: 9 }"],
+        code: "RIVET_CONFIG_QUALITY_COLUMN_UNKNOWN",
+        dest: |r| r,
+    },
+    SettingCase {
+        key: "quality-null-ratio-missing",
+        mode: ExportMode::Full,
+        extra_column: None,
+        ids: Ids::Dense,
+        lines: &["quality: { null_ratio_max: { nope: 0.5 } }"],
+        code: "RIVET_CONFIG_QUALITY_COLUMN_UNKNOWN",
+        dest: |r| r,
+    },
+    SettingCase {
+        key: "row-hash-missing",
+        mode: ExportMode::Full,
+        extra_column: None,
+        ids: Ids::Dense,
+        lines: &["meta_columns: { row_hash: [nope] }"],
+        code: "RIVET_CONFIG_ROW_HASH_INVALID",
+        dest: |r| r,
+    },
+    SettingCase {
+        key: "row-hash-clash",
+        mode: ExportMode::Full,
+        extra_column: Some("_rivet_row_hash"),
+        ids: Ids::Dense,
+        lines: &["meta_columns: { row_hash: true }"],
+        code: "RIVET_CONFIG_META_COLUMN_COLLISION",
+        dest: |r| r,
+    },
+    SettingCase {
+        key: "exported-at-clash",
+        mode: ExportMode::Full,
+        extra_column: Some("_rivet_exported_at"),
+        ids: Ids::Dense,
+        lines: &["meta_columns: { exported_at: true }"],
+        code: "RIVET_CONFIG_META_COLUMN_COLLISION",
+        dest: |r| r,
+    },
+    SettingCase {
+        key: "settle-not-temporal",
+        mode: ExportMode::Incremental,
+        extra_column: None,
+        ids: Ids::Dense,
+        lines: &["cursor_column: id", "settle: { after: 1h }"],
+        code: "RIVET_CONFIG_SETTLE_COLUMN_NOT_TEMPORAL",
+        dest: |r| r,
+    },
+    SettingCase {
+        key: "settle-missing",
+        mode: ExportMode::Incremental,
+        extra_column: None,
+        ids: Ids::Dense,
+        lines: &["cursor_column: id", "settle: { after: 1h, column: nope }"],
+        code: "RIVET_SOURCE_QUERY_FAILED",
+        dest: |r| r,
+    },
+    SettingCase {
+        key: "override-type-unknown",
+        mode: ExportMode::Full,
+        extra_column: None,
+        ids: Ids::Dense,
+        lines: &["columns: { v: int9 }"],
+        code: "RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID",
+        dest: |r| r,
+    },
+    SettingCase {
+        key: "stdout-chunked",
+        mode: ExportMode::Chunked,
+        extra_column: None,
+        ids: Ids::Dense,
+        lines: &["chunk_column: id", "chunk_size: 500"],
+        code: "RIVET_PLAN_REJECTED",
+        dest: Rig::dest_stdout,
+    },
+];
+
+/// Why `case` cannot exist on `e`; `None` where it is a cell.
+fn setting_case_absent(e: SourceType, case: &SettingCase) -> Option<&'static str> {
+    let document = sql_of(e).is_none();
+    if document && case.mode != ExportMode::Full {
+        return Some("a collection has no chunk, cursor or time column setting");
+    }
+    if document && case.extra_column.is_some() {
+        return Some("a collection is delivered as _id and document, so no field can clash");
+    }
+    if document && case.code == "RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID" {
+        return Some("a collection has no typed column to override");
+    }
+    (e == SourceType::Mysql && case.ids == Ids::Sparse)
+        .then_some("run delivers a sparse key: MySQL gives no scan-free row estimate")
+}
+
+/// The table a setting case reads, filled and with fresh statistics.
+fn setting_table(e: SourceType, case: &SettingCase) -> Result<Fixture, String> {
+    let Some(eng) = sql_of(e) else {
+        return fixture(e, ExportMode::Full);
+    };
+    caught(|| {
+        eng.alive();
+        let extra = case
+            .extra_column
+            .map(|c| format!(", {} VARCHAR(20)", eng.col(c)))
+            .unwrap_or_default();
+        let key = if case.ids == Ids::OneNull {
+            ""
+        } else {
+            " PRIMARY KEY"
+        };
+        let columns = format!("id {}{key}, v {}{extra}", eng.int64(), eng.int32());
+        let (table, guard) = eng.create("pm_check_equals_run_set", &columns);
+        eng.insert_rows(&table, "id, v", 1..=2000, |i| match case.ids {
+            Ids::Dense => format!("({i}, 1)"),
+            Ids::Sparse => format!("({}, 1)", i * 20),
+            Ids::OneNull if i == 7 => "(NULL, 1)".to_string(),
+            Ids::OneNull => format!("({i}, 1)"),
+        });
+        eng.refresh_row_estimate(&table);
+        Fixture {
+            table,
+            mongo_url: None,
+            _guard: guard,
+        }
+    })
+}
+
+/// `run` over a setting case must end by the case's own code; another verdict means the cell grades another stop.
+fn provoked(o: Outcome, ev: String, code: &str) -> (Outcome, String) {
+    let ran = ev.split(" run[").nth(1).and_then(|r| r.split(']').next());
+    if o == Outcome::NotGraded || !ran.is_some_and(|r| r.ends_with(&format!("code={code}"))) {
+        return (
+            Outcome::Red,
+            format!("{ev}; the case provokes {code} in run"),
+        );
+    }
+    (o, ev)
+}
+
+/// One cell per setting case: a table that makes `run` refuse, graded on every pre-run command.
+fn run_setting_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceType) {
+    for case in SETTING_CASES {
+        let key = format!("{}/{}/{}/-", engine_key(e), mode_key(case.mode), case.key);
+        if let Some(why) = setting_case_absent(e, case) {
+            emit(rows, &key, Outcome::NotGraded, why);
+            continue;
+        }
+        let fx = match setting_table(e, case) {
+            Ok(f) => f,
+            Err(why) => {
+                emit(
+                    rows,
+                    &key,
+                    Outcome::NotGraded,
+                    &format!("{NO_FIXTURE} {why}"),
+                );
+                continue;
+            }
+        };
+        let out = tempfile::tempdir().expect("out dir");
+        let rig = base_rig(e, &fx.table, fx.mongo_url.as_deref())
+            .dest_path(out.path().to_path_buf())
+            .source_url_env(URL_ENV)
+            .no_oracle(NO_ORACLE);
+        let rig = (case.dest)(rig);
+        let rig = match sql_of(e) {
+            Some(eng) => eng.staged(rig, mode_key(case.mode), case.lines),
+            None => rig.restage(mode_key(case.mode), case.lines),
+        };
+        let h = rig_harness(&rig, &[], false);
+        for (pair, o, ev) in grade_cell(&h, Expect::Refuse, codes) {
+            let (o, ev) = provoked(o, ev, case.code);
+            emit(rows, &format!("{key}/{pair}"), o, &ev);
+        }
+    }
+}
+
 /// How a prior run's stored state is provoked before a cell is graded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Recipe {
@@ -2613,6 +2911,7 @@ fn the_live_matrix_agrees() {
     for e in selected_engines() {
         between_steps();
         run_prior_cells(&mut rows, &codes, e);
+        run_setting_cells(&mut rows, &codes, e);
         run_type_cells(&mut rows, &codes, e);
         run_override_cells(&mut rows, &codes, e);
     }
