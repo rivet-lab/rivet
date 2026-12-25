@@ -2488,6 +2488,28 @@ mod tests {
         }
     }
 
+    /// A first run has no position, and a held position is returned whatever ran before.
+    #[test]
+    fn a_position_is_asked_for_only_where_a_run_before_left_evidence() {
+        let d = tempfile::tempdir().unwrap();
+        let ckpt = d.path().join("c.ckpt");
+        let asked = |snapshot: bool| {
+            let checkpoint = ckpt.exists();
+            let prior = PriorRun {
+                checkpoint,
+                snapshot,
+            };
+            resumes_from(SourceType::Mysql, &ckpt, prior)
+        };
+        assert!(asked(false).unwrap().is_none());
+        assert!(asked(true).is_err());
+        let held = Position::new(serde_json::json!({"file": "b.1", "pos": 4}));
+        held.save(&ckpt).unwrap();
+        for snapshot in [false, true] {
+            assert_eq!(asked(snapshot).unwrap().as_ref(), Some(&held));
+        }
+    }
+
     fn framer_ev(id: i64) -> super::ChangeEvent {
         super::ChangeEvent {
             op: super::ChangeOp::Insert,

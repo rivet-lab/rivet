@@ -1755,6 +1755,30 @@ mod tests {
         assert_eq!(numeric_to_decimal_string(5, 2), "0.05");
     }
 
+    /// A resume position that is not whole bytes of hex is refused before any connection is made.
+    #[test]
+    fn a_malformed_resume_lsn_is_refused_before_a_connection() {
+        let resumed = |lsn: &str| {
+            let resume = Resume {
+                from_lsn: Some(lsn.to_string()),
+                identity: None,
+            };
+            let url = "sqlserver://u:p@127.0.0.1:1/db";
+            let cfg = MssqlCdcConfig::of(url, "dbo_t", resume, None).unwrap();
+            connect_to_resume(&cfg, None).err().unwrap()
+        };
+        for lsn in ["", "0A1", "0A1G", "0x0A"] {
+            crate::error::assert_coded(&resumed(lsn), "RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
+        }
+        let dialled = resumed("0a1B");
+        assert_ne!(
+            crate::error::code_of(&dialled).map(|c| c.id),
+            Some("RIVET_SOURCE_CDC_CHECKPOINT_INVALID"),
+            "{dialled:#}"
+        );
+        assert_eq!(after("0a1B"), "sys.fn_cdc_increment_lsn(0x0a1B)");
+    }
+
     #[test]
     fn only_the_retention_throw_number_is_a_log_gap() {
         assert!(is_retention_gap(Some(51000)));

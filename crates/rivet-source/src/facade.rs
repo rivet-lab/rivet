@@ -42,9 +42,8 @@ pub mod source {
             open_partial_image_refusal, partial_image_refusal, refuse_a_partial_image,
             refuse_by_override_table, resolve_cdc_columns, resolve_checkpoint, resumes_from,
             retype_for_stream, run, schema_read_error, source_type_from_url, spill_dir_for,
-            spill_dir_unless_off,
-            stream_override_refusal, table_absent, table_unreadable, undeclared_key_column,
-            validate_table_ident, with_setup_hint,
+            spill_dir_unless_off, stream_override_refusal, table_absent, table_unreadable,
+            undeclared_key_column, validate_table_ident, with_setup_hint,
         };
         pub mod checkpoint_identity {
             pub use crate::source::cdc::checkpoint_identity::{
