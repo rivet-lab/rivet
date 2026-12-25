@@ -345,11 +345,7 @@ impl TwoHolders {
         let pg_table = PgTable::adopt_on(postgres_cdc_url(), name.clone());
         let slot = unique_name(&format!("{label}_slot"));
         let slot_guard = Slot::new(slot.clone());
-        pg.execute(
-            "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-            &[&slot],
-        )
-        .unwrap();
+        anchor_slot(&mut pg, &slot, &[&name]);
         let mut my = cdc_conn();
         my.query_drop(format!(
             "CREATE TABLE {name} (id BIGINT PRIMARY KEY, v BIGINT)"

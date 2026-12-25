@@ -13,7 +13,7 @@ use crate::source::cdc::{
     ensure_checkpoint_anchor, resolve_checkpoint, with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, ColumnGrants, EngineInterface, KeyRange, RecordedKeyTypes,
+    CdcAnchor, ColumnGrants, EngineInterface, KeyRange, RecordedKeyTypes, SlotMove,
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
@@ -142,8 +142,21 @@ impl EngineInterface for MongoEngine {
         Ok(false)
     }
 
+    fn cdc_slot_follows_names(
+        &self,
+        _url: &str,
+        _slot: &str,
+        _tls: Option<&TlsConfig>,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
     fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
         Ok(())
+    }
+
+    fn move_cdc_slot(&self, _at: &CdcAnchor<'_>) -> Result<SlotMove> {
+        Ok(SlotMove::NoSlot)
     }
 
     fn cdc_keyed_tables(&self, config: &Config, export: &ExportConfig) -> Vec<String> {

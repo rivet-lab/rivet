@@ -292,7 +292,7 @@ Rivet normalises four different source mechanisms behind one `ChangeStream`:
 | engine | mechanism | model |
 | -------- | ----------- | ------- |
 | **MySQL** | binlog (ROW) streamed as a replica | push — the client reads the log directly |
-| **PostgreSQL** | logical replication slot (`test_decoding`) | poll the slot via `pg_logical_slot_peek_changes()` |
+| **PostgreSQL** | logical replication slot (`pgoutput`; `test_decoding` on 12 and 13) | poll the slot via `pg_logical_slot_peek_binary_changes()` or `pg_logical_slot_peek_changes()` |
 | **SQL Server** | `cdc.*` change tables the capture Agent extracts | poll the change function by LSN window |
 | **MongoDB** | whole-database change stream (`db.watch()` over the oplog) | tailable stream; the resume token checkpoints the position (JSON-blob image — see [mongodb.md](mongodb.md)) |
 | **Oracle** (preview) | LogMiner over the redo logs, mined from `CDB$ROOT` | poll: each run mines `[checkpoint, SCN at open]` with `COMMITTED_DATA_ONLY` ([ADR-0037](../adr/0037-oracle-cdc-logminer.md)) |
@@ -533,7 +533,7 @@ Limits:
 ### PostgreSQL — the logical slot
 
 Rivet's PostgreSQL reader consumes a logical slot through the **normal SQL
-connection** (`pg_logical_slot_peek_changes()`), not the streaming-replication
+connection** (`pg_logical_slot_peek_binary_changes()`), not the streaming-replication
 protocol. That changes what you must grant:
 
 ```sql
@@ -543,6 +543,11 @@ ALTER ROLE rivet_cdc WITH LOGIN REPLICATION PASSWORD '***';
 
 -- ONLY for `--output`: schema resolution (SELECT ... LIMIT 0).
 GRANT SELECT ON app.orders TO rivet_cdc;
+
+-- PostgreSQL 14 and newer: the publication the slot is read through. Run by an account
+-- with CREATE on the database that owns the tables, before the first rivet run. rivet
+-- runs it itself when its own account may. ONLY keeps inheritance children out.
+CREATE PUBLICATION rivet_slot FOR TABLE ONLY app.orders;
 ```
 
 Server configuration (`postgresql.conf`, needs a **restart**):
@@ -563,20 +568,50 @@ Notes:
   prevents WAL recycling and **fills the disk** — the number-one PostgreSQL CDC
   foot-gun. Drop unused slots with
   `SELECT pg_drop_replication_slot('rivet_slot');`.
-- rivet reads `test_decoding` only; it is always built in and needs no extension. A
-  `cdc.slot` that already exists with another output plugin (`pgoutput`, `wal2json`)
-  is refused when the stream opens, before any read, with
+- **The slot's plugin.** On PostgreSQL 14 and newer a slot rivet creates uses `pgoutput`, which
+  sends typed binary values and only the captured tables. On 12 and 13 it uses `test_decoding`,
+  and so does a stream PostgreSQL cannot publish: one that captures a materialized view, or one
+  that names no table and so captures the whole database. Neither plugin needs an extension. A slot
+  that exists keeps its plugin: a `test_decoding` slot is read as before on every version, a
+  `pgoutput` slot on 14 and newer (refused on 12 and 13).
+  [`rivet state move-slot`](cli.md#rivet-state-move-slot) moves an old slot to `pgoutput` at the
+  position it holds, with no re-baseline. A slot with any other plugin
+  (`wal2json`) is refused when the stream opens, before any read, with
   `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1) naming the slot and its plugin. Drop the
   slot (`SELECT pg_drop_replication_slot('<slot>')`) and re-baseline the stream, or
-  point `cdc.slot` at a new name. The only slot rivet creates is a `test_decoding` one.
-- **`cdc.publication`** (PostgreSQL only; default: the slot name) names the
-  publication of a `pgoutput` stream. It is validated when the config loads and the
-  stream does not read it yet, because the stream reads `test_decoding`. A name of 0
-  or over 63 bytes (or one holding a NUL) is refused with
-  `RIVET_CONFIG_CDC_SHAPE_INVALID`; the key on a MySQL, SQL Server, MongoDB or Oracle
-  source is refused with the same code; two exports that resolve to one publication
-  (an explicit name, or a name equal to another export's default, its slot) are refused
-  with `RIVET_CONFIG_CDC_RESOURCE_CONFLICT`, like a shared slot.
+  point `cdc.slot` at a new name.
+- **`cdc.publication`** (PostgreSQL only; default: the slot name) names the publication a
+  `pgoutput` slot is read through; a `test_decoding` slot does not use it.
+  - **Who creates it.** rivet, before the slot, when its account has `CREATE` on the database and
+    owns the tables. Otherwise the run stops with `RIVET_SOURCE_CDC_PREREQUISITE` and prints the
+    `CREATE PUBLICATION` statement for an account that may run it. rivet drops a publication of
+    its own when it drops the slot it created for a failed first run. When you retire a stream,
+    drop both the slot and the publication.
+  - **One you create** may hold more tables than the export captures, or be `FOR ALL TABLES`. It
+    must send every captured table with all its columns and rows, and publish insert, update,
+    delete and truncate. A captured partition must be a member itself: one that is there only
+    through its parent leaves the publication on `DETACH PARTITION`, and rows written before it
+    is attached again are sent to nobody. Otherwise the run is refused with
+    `RIVET_SOURCE_CDC_PREREQUISITE`, naming the statement to run. rivet never alters a
+    publication it did not create.
+  - **A table with no replica identity.** PostgreSQL refuses the application's `UPDATE` and
+    `DELETE` on such a table once it is published. rivet does not publish it, and asks for
+    `ALTER TABLE <t> REPLICA IDENTITY FULL` (or a primary key) first.
+  - **A table added to `tables:` later** joins rivet's own publication on the next run. In a
+    publication you made, add it yourself first.
+  - **Open transactions.** Rows of a transaction that was open while a table joined the
+    publication are sent to nobody, so the run waits up to 300 seconds for such transactions to
+    end, then stops with `RIVET_SOURCE_CDC_PREREQUISITE`.
+  - **Changes the publication does not cover.** Changes written before it existed cannot be sent,
+    and rivet stops with `RIVET_SOURCE_CDC_LOG_GAP` when the slot still holds some, whether the
+    server fails the read (14 to 17) or only warns and skips them (18). A captured table that
+    left rivet's own publication (dropped and created again, or removed by hand) stops the run
+    with the same code: drop the slot and re-baseline.
+  - **Names.** A name of 0 or over 63 bytes (or one holding a NUL) is refused with
+    `RIVET_CONFIG_CDC_SHAPE_INVALID`; the key on a MySQL, SQL Server, MongoDB or Oracle
+    source is refused with the same code; two exports that resolve to one publication
+    (an explicit name, or a name equal to another export's default, its slot) are refused
+    with `RIVET_CONFIG_CDC_RESOURCE_CONFLICT`, like a shared slot.
 - **`bit` / `bit varying` columns and arrays of types without an Arrow mapping are delivered as the
   server's text, as batch delivers them.** `test_decoding` prints a bit string as the literal
   `B'110'`; rivet unwraps it to `110`, the text batch writes. An array of a type batch delivers as
@@ -763,7 +798,7 @@ can serve that log is an engine + replica-config question, not a rivet limitatio
 | engine | from a replica? | what the replica needs | verified |
 | --- | --- | --- | --- |
 | **MySQL** | ✅ yes | `log_bin = ON` **and `log_replica_updates = ON`** (`log_slave_updates` pre-8.0.26) so the replica re-logs replicated changes into its *own* binlog — this is **off by default**: a replica applies changes but does not re-log them without it. Plus the `REPLICATION SLAVE` / `REPLICATION CLIENT` grant and a `server_id` distinct from both the primary and the replica. rivet **refuses** a replica with `log_replica_updates = OFF` at start, because its binlog holds none of the replicated changes. | live test + release gate: capture from a re-logging replica, refusal on one that does not |
-| **PostgreSQL** | ✅ 16+, **continuous mode only** | Logical decoding on a standby is a PostgreSQL 16 feature. Run with `cdc.until_current: false`: the default bounded run **refuses** on a standby, because the position it bounds by (`pg_current_wal_lsn()`) does not exist during recovery. The refusal (`RIVET_SOURCE_CDC_PREREQUISITE`) comes before a slot or a baseline is written, and `rivet init` against a standby writes `until_current: false`. The first run creates the slot on the standby and waits until the primary logs a running-transactions snapshot (routine on a busy primary; `SELECT pg_log_standby_snapshot()` on the primary forces one). Set `hot_standby_feedback = on` on the standby so the primary keeps the rows the slot still needs. Below 16 a standby cannot host a logical slot — point rivet at the primary. | live test + release gate: continuous capture from a 16 standby, refusal of the bounded mode |
+| **PostgreSQL** | ✅ 16+, **continuous mode only** | Logical decoding on a standby is a PostgreSQL 16 feature. Run with `cdc.until_current: false`: the default bounded run **refuses** on a standby, because the position it bounds by (`pg_current_wal_lsn()`) does not exist during recovery. The refusal (`RIVET_SOURCE_CDC_PREREQUISITE`) comes before a slot or a baseline is written, and `rivet init` against a standby writes `until_current: false`. The first run creates the slot on the standby and waits until the primary logs a running-transactions snapshot (routine on a busy primary; `SELECT pg_log_standby_snapshot()` on the primary forces one). A standby is read-only, so create the [publication](#postgresql--the-logical-slot) on the primary first. Set `hot_standby_feedback = on` on the standby so the primary keeps the rows the slot still needs. Below 16 a standby cannot host a logical slot — point rivet at the primary. | live test + release gate: continuous capture from a 16 standby, refusal of the bounded mode |
 | **SQL Server** | ✅ yes (readable secondary) | CDC is enabled and captured on the **primary** (the capture job runs there); the `cdc.*` change tables replicate to an Always On secondary with `SECONDARY_ROLE (ALLOW_CONNECTIONS = ALL)`, and rivet reads them there with plain `SELECT`s. | live test + release gate: a read-scale availability group (`CLUSTER_TYPE = NONE`), capture read from the secondary |
 | **MongoDB** | ✅ yes (secondary) | Point `source.url` at a secondary with `readPreference=secondary` (and `directConnection=true` for one member); the change stream reads that member's oplog. | live test + release gate: a two-member replica set, capture from the secondary |
 
@@ -1216,14 +1251,18 @@ and the message ends with the [re-baseline](cdc-failure-modes.md#the-shape-of-ev
 |---|---|---|
 | MySQL | the `RENAME TABLE`, `ALTER TABLE ... RENAME` or `DROP TABLE` in the binlog | the cut-over of gh-ost (`_t_gho`) and pt-online-schema-change (`_t_new`, with up to ten leading underscores): one `RENAME TABLE` that takes `t` away and gives its name to the copy in the same database |
 | MongoDB | the `rename` or `drop` event in the change stream | nothing |
-| PostgreSQL | the table's `oid` differs from the one the last run recorded in the state DB | the table after `rivet state accept` |
+| PostgreSQL | the table's `oid` differs from the one the last run recorded in the state DB | the table after `rivet state accept`, on a `test_decoding` slot; nothing on a `pgoutput` slot |
 | Oracle | the table's `OBJECT_ID` differs from the one the last run recorded in the state DB | nothing: LogMiner names an old change by the table's name of today, so the changes of the two tables cannot be told apart |
 | SQL Server | the capture instance follows the old table (`RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH`, or `RIVET_SOURCE_CDC_PREREQUISITE` when it was dropped with the table, both exit 1) | nothing |
 
 `TRUNCATE`, `VACUUM FULL`, `CLUSTER`, a type change, `ALTER TABLE ... MOVE` and index changes keep the
 table's number, so none of them is taken for another table.
 
-On PostgreSQL a schema-change tool that swaps in a copy with the same rows is refused once.
+On PostgreSQL a `pgoutput` slot, which is what a new stream gets, sends only the changes of the tables
+published for it, and a table swapped in is not one of them. So `rivet state accept` is refused there,
+and the re-baseline starts by dropping the slot; the message prints the statement.
+
+On a `test_decoding` slot a schema-change tool that swaps in a copy with the same rows is refused once.
 `rivet state accept -c <config> --export <name>` keeps the stream, and the next run delivers the changes made
 to the copy after the swap. Do not use it when the new table holds other rows: they would never be
 delivered. The re-baseline there starts by moving the slot past the old table's changes, and the message

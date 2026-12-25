@@ -39,7 +39,7 @@ pub mod config {
             require_url_has_host,
         };
         pub mod postgres {
-            pub use crate::config::dial::postgres::connect_client;
+            pub use crate::config::dial::postgres::{connect_client, connect_client_noticing};
         }
     }
     pub mod load {

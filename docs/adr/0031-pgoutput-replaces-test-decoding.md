@@ -86,7 +86,40 @@ then cut over, the same ordering the recovery hints were corrected to in round 1
 Nothing else in the tree depends on this: at the time of writing there is no
 released CDC and no persistent slot on any stand.
 
+## Amendment (2026-12-24)
+
+* **Two readers, by the slot's plugin.** The owner keeps the text parser for PostgreSQL 12 and
+  13, whose `pgoutput` has neither the `binary` nor the `messages` option. This replaces "one
+  reader" above and the text mode ADR-0038 CP12 planned for those versions.
+* **A slot can change its plugin without a re-baseline.** `pg_copy_logical_replication_slot(src,
+  dst, false, 'pgoutput')` copies the position under another plugin; measured on 13, 14, 16 and
+  18, both slots then send the same changes. It is safe only when the publication is older than
+  every unread change, transactions open across its creation included: every transaction that
+  made the publication or a member of it must be older than the slot's `catalog_xmin`.
+  `rivet state move-slot` does this on the operator's request, never a run. A slot has no rename,
+  so the copy goes through a holding slot, and a killed move is finished by the next one.
+* **A publication does not reach back.** `pgoutput` looks it up as of the change's place in the
+  log. Older changes fail the read up to PostgreSQL 17 and are skipped with a warning (55000) on
+  18, so the reader watches the session's notices and refuses.
+* **A publication can break the application.** `UPDATE` and `DELETE` on a published table with no
+  replica identity fail, so rivet must not publish such a table by itself.
+* **rivet creates the publication when it may.** This replaces "refusing is the safer default"
+  above: an account with the rights would run the printed statement anyway. Without them the run
+  stops and prints it. rivet records its slot and tables in the publication's comment, so it
+  alters and drops only its own, and tells a table that left from one captured later.
+* **A transaction open while a table joins is sent to nobody**, so the open waits for the writers
+  that are older than the publication's last change.
+* **Some streams cannot be published**: a materialized view, and a stream that names no table.
+  Their new slots stay `test_decoding`.
+* **Values only the server can print** (`inet`, ranges, composites and the like) are sent back to
+  it, a thousand distinct values to a statement, and arrive as its own output text.
+
 ## Implementation status
+
+Items 1, 2 and 5 below are done: a new slot on PostgreSQL 14 and newer is a `pgoutput` slot, and
+the live suite runs over it. An existing `test_decoding` slot keeps its plugin until `rivet state move-slot`. Item 3 is
+withdrawn, since both readers stay.
+
 
 Done, and each piece pure and offline-graded against REAL wire bytes:
 
@@ -124,7 +157,7 @@ Remaining, all of it glue around those three:
    with its own expiry note;
 4. simplify routing once server-side filtering is in force — MEASURE which classes
    it actually removes rather than assuming all of them;
-5. the live PG CDC suite: the rig still creates `test_decoding` slots.
+5. the live PG CDC suite over `pgoutput` slots.
 
 ### Two fixture thresholds this cost, recorded so they are not rediscovered
 

@@ -1,564 +1,653 @@
-//! The publication a `pgoutput` stream reads: created when absent, verified when present, never altered silently.
-
-use std::collections::BTreeMap;
+//! The publication a `pgoutput` slot is read through: created and extended by rivet when it may, otherwise named in a refusal.
 
 use postgres::Client;
+use postgres::error::SqlState;
 
 use crate::error::Result;
-use crate::source::postgres::cdc::search_path_relation;
+use crate::source::postgres::cdc::{OldImage, PgChangeStream, no_old_key_cause};
+use crate::source::postgres::pgoutput_stream::SlotRef;
 
-/// The columns a publication carries per configured table; a table absent from the list carries all of its columns.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct ColumnList(BTreeMap<String, Vec<String>>);
-
-impl ColumnList {
-    /// A list from `(configured table name, columns)` pairs.
-    pub(crate) fn from_pairs<I, S>(pairs: I) -> Self
-    where
-        I: IntoIterator<Item = (S, Vec<String>)>,
-        S: Into<String>,
-    {
-        Self(pairs.into_iter().map(|(t, c)| (t.into(), c)).collect())
-    }
-
-    /// The columns configured for `table`, if any.
-    pub(crate) fn get(&self, table: &str) -> Option<&[String]> {
-        self.0.get(table).map(Vec::as_slice)
-    }
-}
-
-/// One table of a publication as the catalog spells it, with its column list when it has one.
+/// One captured table as the catalog spells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PubTable {
-    pub schema: String,
-    pub table: String,
-    pub columns: Option<Vec<String>>,
+    pub(crate) schema: String,
+    pub(crate) table: String,
 }
 
-/// What `pg_publication` and `pg_publication_rel` hold for one publication.
+impl PubTable {
+    /// The `schema.table` a reader sees.
+    fn plain(&self) -> String {
+        format!("{}.{}", self.schema, self.table)
+    }
+
+    /// The quoted `"schema"."table"`.
+    fn quoted(&self) -> String {
+        use crate::sql::dialect::SqlEngine::Postgres;
+        use crate::sql::quote_ident;
+        format!(
+            "{}.{}",
+            quote_ident(Postgres, &self.schema),
+            quote_ident(Postgres, &self.table)
+        )
+    }
+}
+
+/// How a publication carries one table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Carried {
+    pub(crate) table: PubTable,
+    /// Only some columns are sent.
+    pub(crate) some_columns: bool,
+    /// Only the rows a filter admits are sent.
+    pub(crate) some_rows: bool,
+    /// Only the partitioned table above it is a member, so a detach takes it out.
+    pub(crate) by_parent: bool,
+}
+
+/// What the catalog holds for one publication.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ObservedPublication {
-    pub(crate) all_tables: bool,
-    pub(crate) schema_members: u32,
-    pub(crate) publishes_all_operations: bool,
-    pub tables: Vec<PubTable>,
+    pub(crate) every_operation: bool,
+    pub(crate) carried: Vec<Carried>,
+    /// What rivet recorded on it, when rivet created it.
+    pub(crate) ours: Option<Mark>,
 }
 
-/// Whether an existing publication is the one the stream needs, and if not, what differs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PublicationVerdict {
-    Match,
-    Drift(Vec<String>),
+/// What a stream over `desired` finds wrong with a publication.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Shortfall {
+    /// The tables it does not carry.
+    pub(crate) lacks: Vec<PubTable>,
+    /// The tables it carries only while they stay partitions of a member.
+    pub(crate) by_parent: Vec<PubTable>,
+    /// Every other reason a change would not arrive whole.
+    pub(crate) narrows: Vec<String>,
 }
 
-/// The first PostgreSQL major version whose publications carry column lists.
-const COLUMN_LISTS_FROM: i32 = 150_000;
+/// Name every way `observed` would keep a change of a `desired` table from arriving whole; more tables than asked are fine.
+pub(crate) fn shortfall(desired: &[PubTable], observed: &ObservedPublication) -> Shortfall {
+    let mut out = Shortfall::default();
+    if !observed.every_operation {
+        out.narrows
+            .push("it does not publish insert, update, delete and truncate".to_string());
+    }
+    for want in desired {
+        let Some(have) = observed.carried.iter().find(|c| c.table == *want) else {
+            out.lacks.push(want.clone());
+            continue;
+        };
+        if have.by_parent {
+            out.by_parent.push(want.clone());
+        }
+        if have.some_columns {
+            out.narrows
+                .push(format!("it sends only some columns of {}", want.plain()));
+        }
+        if have.some_rows {
+            out.narrows
+                .push(format!("it sends only some rows of {}", want.plain()));
+        }
+    }
+    out
+}
 
-/// The quoted `"schema"."table" ("a","b")` member list of a publication.
-fn table_clause(tables: &[PubTable]) -> String {
-    use crate::sql::dialect::SqlEngine::Postgres;
-    use crate::sql::quote_ident;
-    tables
+/// The `ONLY "schema"."table"` member list; `ONLY` keeps inheritance children, which no export names, out.
+fn members(tables: &[PubTable]) -> String {
+    let each: Vec<String> = tables
         .iter()
-        .map(|t| {
-            let mut s = format!(
-                "{}.{}",
-                quote_ident(Postgres, &t.schema),
-                quote_ident(Postgres, &t.table)
-            );
-            if let Some(cols) = &t.columns {
-                let list: Vec<String> = cols.iter().map(|c| quote_ident(Postgres, c)).collect();
-                s.push_str(&format!(" ({})", list.join(", ")));
-            }
-            s
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+        .map(|t| format!("ONLY {}", t.quoted()))
+        .collect();
+    each.join(", ")
 }
 
-/// The `CREATE PUBLICATION` statement for `tables`.
+/// The publication's name, quoted.
+fn quoted_name(name: &str) -> String {
+    crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Postgres, name)
+}
+
+/// The statement that creates the publication over `tables`.
 pub(crate) fn create_statement(name: &str, tables: &[PubTable]) -> String {
     format!(
         "CREATE PUBLICATION {} FOR TABLE {}",
-        crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Postgres, name),
-        table_clause(tables)
+        quoted_name(name),
+        members(tables)
     )
 }
 
-/// The statements that bring a drifted publication to `tables`.
-pub(crate) fn repair_statements(name: &str, tables: &[PubTable]) -> Vec<String> {
-    let q = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Postgres, name);
-    vec![
-        format!("ALTER PUBLICATION {q} SET TABLE {}", table_clause(tables)),
-        format!("ALTER PUBLICATION {q} SET (publish = 'insert, update, delete, truncate')"),
-    ]
+/// The statement that adds `tables` to the publication.
+fn add_statement(name: &str, tables: &[PubTable]) -> String {
+    format!(
+        "ALTER PUBLICATION {} ADD TABLE {}",
+        quoted_name(name),
+        members(tables)
+    )
 }
 
-fn sorted(cols: &[String]) -> Vec<&str> {
-    let mut v: Vec<&str> = cols.iter().map(String::as_str).collect();
-    v.sort_unstable();
-    v
+/// What rivet records in the comment of a publication it created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Mark {
+    /// The slot it was created for.
+    pub(crate) slot: String,
+    /// Every table rivet has put in it, as `schema.table`.
+    pub(crate) tables: Vec<String>,
 }
 
-/// Compare what the server holds with what the stream needs; every difference is named.
-pub(crate) fn publication_verdict(
-    desired: &[PubTable],
-    observed: &ObservedPublication,
-) -> PublicationVerdict {
-    let mut why = Vec::new();
-    if observed.all_tables {
-        why.push("it is FOR ALL TABLES".to_string());
+/// What the comment of a publication rivet created starts with; the slot and the tables of its [`Mark`] follow as JSON.
+const OURS: &str = "Created by rivet: ";
+
+impl Mark {
+    /// The mark a publication's comment holds, when the comment is rivet's.
+    fn read(comment: Option<&str>) -> Option<Self> {
+        let (slot, tables) = serde_json::from_str(comment?.strip_prefix(OURS)?).ok()?;
+        Some(Self { slot, tables })
     }
-    if observed.schema_members > 0 {
-        why.push("it has FOR TABLES IN SCHEMA members".to_string());
-    }
-    if !observed.publishes_all_operations {
-        why.push("it does not publish insert, update, delete and truncate".to_string());
-    }
-    for want in desired {
-        match observed
-            .tables
-            .iter()
-            .find(|o| o.schema == want.schema && o.table == want.table)
-        {
-            None => why.push(format!("it lacks table {}.{}", want.schema, want.table)),
-            Some(have) => {
-                let same = match (&want.columns, &have.columns) {
-                    (None, None) => true,
-                    (Some(w), Some(h)) => sorted(w) == sorted(h),
-                    _ => false,
-                };
-                if !same {
-                    why.push(format!(
-                        "table {}.{} carries {} where the stream needs {}",
-                        want.schema,
-                        want.table,
-                        describe(&have.columns),
-                        describe(&want.columns)
-                    ));
-                }
+
+    /// This mark with `tables` added.
+    fn with(mut self, tables: &[PubTable]) -> Self {
+        for t in tables.iter().map(PubTable::plain) {
+            if !self.tables.contains(&t) {
+                self.tables.push(t);
             }
         }
+        self
     }
-    for have in &observed.tables {
-        if !desired
-            .iter()
-            .any(|w| w.schema == have.schema && w.table == have.table)
-        {
-            why.push(format!(
-                "it holds table {}.{} that no export of this slot reads",
-                have.schema, have.table
-            ));
-        }
-    }
-    if why.is_empty() {
-        PublicationVerdict::Match
-    } else {
-        PublicationVerdict::Drift(why)
+
+    /// The statement that writes this mark on publication `name`.
+    fn statement(&self, name: &str) -> String {
+        let text = format!("{OURS}{}", serde_json::json!([self.slot, self.tables]));
+        format!(
+            "COMMENT ON PUBLICATION {} IS E'{}'",
+            quoted_name(name),
+            text.replace('\\', "\\\\").replace('\'', "''")
+        )
     }
 }
 
-fn describe(cols: &Option<Vec<String>>) -> String {
-    match cols {
-        None => "all columns".to_string(),
-        Some(c) => format!("columns ({})", c.join(", ")),
-    }
-}
-
-/// The refusal text for a publication that differs from the stream's need, with the exact repair.
-pub(crate) fn drift_refusal(name: &str, why: &[String], tables: &[PubTable]) -> String {
-    format!(
-        "pg cdc: publication '{name}' exists but differs from what this stream reads: {}. \
-         rivet does not alter a publication it did not just create. Apply `{}` (and `{}` when it does not publish every operation), then re-run.",
-        why.join("; "),
-        repair_statements(name, tables)[0],
-        repair_statements(name, tables)[1],
-    )
-}
-
-/// The server's major version as `server_version_num`.
-fn server_version_num(client: &mut Client) -> Result<i32> {
+/// The server's version as `server_version_num`.
+pub(crate) fn server_version_num(client: &mut Client) -> Result<i32> {
     let v: String = client
         .query_one("SELECT current_setting('server_version_num')", &[])?
         .get(0);
     Ok(v.parse().unwrap_or(0))
 }
 
+/// The first PostgreSQL version whose publications carry column lists and row filters.
+const NARROWED_FROM: i32 = 150_000;
+
 /// Read one publication from the catalog; `None` when it does not exist.
-fn observe(client: &mut Client, name: &str, version: i32) -> Result<Option<ObservedPublication>> {
+fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication>> {
     let Some(head) = client.query_opt(
-        "SELECT puballtables, pubinsert AND pubupdate AND pubdelete AND pubtruncate \
+        "SELECT pubinsert AND pubupdate AND pubdelete AND pubtruncate, \
+                obj_description(oid, 'pg_publication') \
            FROM pg_publication WHERE pubname = $1",
         &[&name],
     )?
     else {
         return Ok(None);
     };
-    let (columns_sql, schemas_sql) = if version >= COLUMN_LISTS_FROM {
-        (
-            "CASE WHEN r.prattrs IS NULL THEN NULL ELSE ARRAY(SELECT a.attname::pg_catalog.text FROM pg_attribute a \
-              WHERE a.attrelid = c.oid AND a.attnum = ANY(r.prattrs::pg_catalog.int2[]) ORDER BY a.attnum) END",
-            "(SELECT count(*) FROM pg_publication_namespace pubns JOIN pg_publication p ON p.oid = pubns.pnpubid WHERE p.pubname = $1)::pg_catalog.int4",
-        )
+    let narrowed = if server_version_num(client)? >= NARROWED_FROM {
+        "EXISTS (SELECT 1 FROM pg_publication_rel r JOIN pg_publication p ON p.oid = r.prpubid \
+                  WHERE p.pubname = t.pubname AND r.prattrs IS NOT NULL \
+                    AND (r.prrelid = c.oid OR r.prrelid IN (SELECT relid FROM pg_partition_ancestors(c.oid)))), \
+         t.rowfilter IS NOT NULL"
     } else {
-        ("NULL::pg_catalog.text[]", "0::pg_catalog.int4")
+        "false, false"
+    };
+    let by_schema = if server_version_num(client)? >= NARROWED_FROM {
+        "AND NOT EXISTS (SELECT 1 FROM pg_publication_namespace s WHERE s.pnpubid = p.oid AND s.pnnspid = n.oid)"
+    } else {
+        ""
     };
     let rows = client.query(
         &format!(
-            "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, {columns_sql} \
-               FROM pg_publication_rel r \
-               JOIN pg_publication p ON p.oid = r.prpubid \
-               JOIN pg_class c ON c.oid = r.prrelid \
-               JOIN pg_namespace n ON n.oid = c.relnamespace \
-              WHERE p.pubname = $1 ORDER BY 1, 2"
+            "SELECT t.schemaname::pg_catalog.text, t.tablename::pg_catalog.text, {narrowed}, \
+                    EXISTS (SELECT 1 FROM pg_publication p WHERE p.pubname = t.pubname AND NOT p.puballtables \
+                              AND NOT EXISTS (SELECT 1 FROM pg_publication_rel m WHERE m.prpubid = p.oid AND m.prrelid = c.oid) \
+                              {by_schema}) \
+               FROM pg_publication_tables t \
+               JOIN pg_namespace n ON n.nspname = t.schemaname \
+               JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = t.tablename \
+              WHERE t.pubname = $1"
         ),
         &[&name],
     )?;
-    let schema_members: i32 = client
-        .query_one(&format!("SELECT {schemas_sql}"), &[&name])?
-        .get(0);
     Ok(Some(ObservedPublication {
-        all_tables: head.get(0),
-        schema_members: u32::try_from(schema_members).unwrap_or(0),
-        publishes_all_operations: head.get(1),
-        tables: rows
+        every_operation: head.get(0),
+        ours: Mark::read(head.get(1)),
+        carried: rows
             .iter()
-            .map(|r| PubTable {
-                schema: r.get(0),
-                table: r.get(1),
-                columns: r.get(2),
+            .map(|r| Carried {
+                table: PubTable {
+                    schema: r.get(0),
+                    table: r.get(1),
+                },
+                some_columns: r.get(2),
+                some_rows: r.get(3),
+                by_parent: r.get(4),
             })
             .collect(),
     }))
 }
 
-/// Resolve configured table names to the catalog's spelling, attaching the column list each has.
-fn resolve_tables(
-    client: &mut Client,
-    tables: &[String],
-    columns: Option<&ColumnList>,
-) -> Result<Vec<PubTable>> {
+/// Resolve configured table names to the catalog's spelling.
+fn resolve_tables(client: &mut Client, tables: &[String]) -> Result<Vec<PubTable>> {
     let mut out: Vec<PubTable> = Vec::new();
     for cfg in tables {
-        let Some((schema, table)) = search_path_relation(client, cfg)? else {
+        let Some((schema, table)) = PgChangeStream::elect_relation(client, cfg, false)? else {
             crate::rivet_bail!(
                 crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
-                "pg cdc: configured table '{cfg}' does not resolve to a base table, so the publication cannot name it. \
+                "pg cdc: configured table '{cfg}' names no table of this database, so the publication cannot name it. \
                  Set `table:` to `schema.table` as the catalog spells it."
             );
         };
-        let cols = columns.and_then(|c| c.get(cfg)).map(<[String]>::to_vec);
-        if let Some(c) = &cols
-            && c.is_empty()
-        {
-            crate::rivet_bail!(
-                crate::error::codes::SOURCE_CDC_PREREQUISITE,
-                "pg cdc: the column list for '{cfg}' is empty, and a publication cannot carry a table with no columns. \
-                 Grant SELECT on at least one column of '{cfg}', or leave the table out of the export."
-            );
-        }
-        if !out.iter().any(|t| t.schema == schema && t.table == table) {
-            out.push(PubTable {
-                schema,
-                table,
-                columns: cols,
-            });
+        let table = PubTable { schema, table };
+        if !out.contains(&table) {
+            out.push(table);
         }
     }
     Ok(out)
 }
 
-/// Create the publication `name` over `tables` when absent; verify it when present. The one place a column list enters.
-pub(crate) fn ensure_publication(
+/// The captured tables as quoted SQL names.
+pub(crate) fn quoted_tables(client: &mut Client, tables: &[String]) -> Result<Vec<String>> {
+    let resolved = resolve_tables(client, tables)?;
+    Ok(resolved.iter().map(PubTable::quoted).collect())
+}
+
+/// Whether every table of `tables` can be in a publication; a materialized view cannot.
+pub(crate) fn publishable(client: &mut Client, tables: &[String]) -> Result<bool> {
+    let quoted = quoted_tables(client, tables)?;
+    Ok(client
+        .query_one(
+            "SELECT NOT EXISTS (SELECT 1 FROM unnest($1::pg_catalog.text[]) AS t(name) \
+               JOIN pg_class c ON c.oid = to_regclass(t.name) WHERE c.relkind = 'm')",
+            &[&quoted],
+        )?
+        .get(0))
+}
+
+/// Refuse to publish a table with no replica identity: PostgreSQL would then fail the application's UPDATE and DELETE on it.
+fn refuse_keyless(client: &mut Client, tables: &[PubTable]) -> Result<()> {
+    let quoted: Vec<String> = tables.iter().map(PubTable::quoted).collect();
+    let mut why = Vec::new();
+    for (table, image) in PgChangeStream::old_images_on(client, &quoted) {
+        if let OldImage::NoKey(cause) = image {
+            let (cause, remedy) = no_old_key_cause(&table, cause);
+            why.push(format!("table {table} {cause}. {remedy}"));
+        }
+    }
+    if why.is_empty() {
+        return Ok(());
+    }
+    crate::rivet_bail!(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        "pg cdc: a new slot is read through a publication, and PostgreSQL refuses an application's \
+         UPDATE and DELETE on a published table with no replica identity, so rivet does not publish one: {}. \
+         Then re-run; nothing was created.",
+        why.join("; ")
+    )
+}
+
+/// What stopped the server from publishing, when `code` is something its operator can change.
+fn why_not_published(code: &SqlState) -> Option<&'static str> {
+    if *code == SqlState::INSUFFICIENT_PRIVILEGE {
+        Some(
+            "this account may not publish the captured tables (that takes CREATE on the database and ownership of each table)",
+        )
+    } else if *code == SqlState::READ_ONLY_SQL_TRANSACTION {
+        Some("this server is read-only, so the publication has to be created on the primary")
+    } else {
+        None
+    }
+}
+
+/// Run `statement` and write `mark` on the publication, in one transaction; a refusal for want of rights names the statement.
+fn publish(client: &mut Client, name: &str, statement: &str, mark: &Mark) -> Result<()> {
+    let Err(e) = client.batch_execute(&format!("{statement}; {}", mark.statement(name))) else {
+        return Ok(());
+    };
+    let Some(why) = e.code().and_then(why_not_published) else {
+        return Err(e.into());
+    };
+    crate::rivet_bail!(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        "pg cdc: the stream is read through publication '{name}', and {why}: {}. \
+         Have an account that may run `{statement}`, then re-run.",
+        e.as_db_error()
+            .map_or_else(|| e.to_string(), |d| d.message().to_string())
+    )
+}
+
+/// Make the publication of a slot about to be created carry `tables`; `true` when this call created it.
+pub(crate) fn publish_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Result<bool> {
+    let name = at.publication;
+    let desired = resolve_tables(client, at.tables)?;
+    let Some(observed) = observe(client, name)? else {
+        refuse_keyless(client, &desired)?;
+        let mark = Mark {
+            slot: at.slot.to_string(),
+            tables: Vec::new(),
+        };
+        let mark = mark.with(&desired);
+        publish(client, name, &create_statement(name, &desired), &mark)?;
+        return Ok(true);
+    };
+    let short = shortfall(&desired, &observed);
+    if let Some(mark) = observed.ours
+        && short.narrows.is_empty()
+        && !short.lacks.is_empty()
+    {
+        refuse_keyless(client, &short.lacks)?;
+        let mark = mark.with(&short.lacks);
+        publish(client, name, &add_statement(name, &short.lacks), &mark)?;
+        return Ok(false);
+    }
+    refuse_shortfall(name, &short)?;
+    Ok(false)
+}
+
+/// Check that the publication of an existing slot carries `tables`, adding a table new to a publication of rivet's own.
+pub(crate) fn publish_for_a_slot_in_use(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
+    let name = at.publication;
+    let desired = resolve_tables(client, at.tables)?;
+    let observed = observe(client, name)?.ok_or_else(|| absent(name, &desired))?;
+    let short = shortfall(&desired, &observed);
+    if let Some(mark) = observed.ours
+        && short.narrows.is_empty()
+        && !short.lacks.is_empty()
+    {
+        let added: Vec<String> = short.lacks.iter().map(PubTable::plain).collect();
+        if let Some(gone) = added.iter().find(|t| mark.tables.contains(t)) {
+            return Err(left_the_publication(at, gone));
+        }
+        refuse_keyless(client, &short.lacks)?;
+        let mark = mark.with(&short.lacks);
+        publish(client, name, &add_statement(name, &short.lacks), &mark)?;
+        log::warn!(target: "rivet::source::postgres::cdc",
+            "pg cdc: added {} to publication '{name}'; changes written to it before now are not in this stream",
+            added.join(", ")
+        );
+    } else {
+        refuse_shortfall(name, &short)?;
+    }
+    wait_for_older_writers(client, name, WRITER_WAIT)
+}
+
+/// Refuse when one of the `quoted` captured tables is no longer in the publication, asked between the reads of an unbounded stream.
+pub(crate) fn refuse_a_table_that_left(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    quoted: &[String],
+) -> Result<()> {
+    let left = client.query_opt(
+        "SELECT t.name FROM unnest($2::pg_catalog.text[]) AS t(name) \
+          WHERE NOT EXISTS (SELECT 1 FROM pg_publication_tables pt \
+                              JOIN pg_namespace n ON n.nspname = pt.schemaname \
+                              JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = pt.tablename \
+                             WHERE pt.pubname = $1 AND c.oid = to_regclass(t.name)) \
+          LIMIT 1",
+        &[&at.publication, &quoted],
+    )?;
+    match left {
+        Some(row) => Err(left_the_publication(at, row.get(0))),
+        None => Ok(()),
+    }
+}
+
+/// The refusal for a `pgoutput` slot whose publication does not exist.
+fn absent(name: &str, desired: &[PubTable]) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        format!(
+            "pg cdc: publication '{name}' does not exist, and a 'pgoutput' slot is read through one. \
+             Set `cdc.publication` to the publication the slot was made for. A publication created now \
+             (`{}`) covers only later changes, so it needs a new slot too.",
+            create_statement(name, desired)
+        ),
+    )
+}
+
+/// The refusal for a captured table that was published and is not any more: its changes since then are not in the stream.
+fn left_the_publication(at: SlotRef<'_>, table: &str) -> anyhow::Error {
+    crate::source::cdc::checkpoint_identity::log_gap(format!(
+        "pg cdc: table {table} was in publication '{}' and has left it (a table dropped and \
+         created again leaves its publications, as does `ALTER PUBLICATION ... DROP TABLE`), so its \
+         changes since then are not in this stream; nothing was acknowledged. First drop the slot \
+         (`SELECT pg_drop_replication_slot('{}')`), then: {}",
+        at.publication,
+        at.slot,
+        crate::source::cdc::checkpoint_identity::RECOVER
+    ))
+}
+
+/// Refuse a publication that would not send every change of the captured tables whole, naming what to change.
+fn refuse_shortfall(name: &str, short: &Shortfall) -> Result<()> {
+    let mut why = short.narrows.clone();
+    let mut fix = Vec::new();
+    if !short.lacks.is_empty() {
+        let names: Vec<String> = short.lacks.iter().map(PubTable::plain).collect();
+        why.push(format!("it lacks {}", names.join(", ")));
+        fix.push(format!("`{}`", add_statement(name, &short.lacks)));
+    }
+    if !short.by_parent.is_empty() {
+        let names: Vec<String> = short.by_parent.iter().map(PubTable::plain).collect();
+        why.push(format!(
+            "it carries {} only through the partitioned table above it, so rows written while a partition is detached would be sent to nobody",
+            names.join(", ")
+        ));
+        fix.push(format!("`{}`", add_statement(name, &short.by_parent)));
+    }
+    if why.is_empty() {
+        return Ok(());
+    }
+    if !short.narrows.is_empty() {
+        fix.push(format!(
+            "`ALTER PUBLICATION {} SET (publish = 'insert, update, delete, truncate')` and a member without a column list or row filter",
+            quoted_name(name)
+        ));
+    }
+    crate::rivet_bail!(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        "pg cdc: publication '{name}' does not send every change of the captured tables: {}. \
+         rivet does not alter a publication it did not create. It needs {}. Changes written before \
+         that are not in this stream: if it has captured those tables already, re-baseline them.",
+        why.join("; "),
+        fix.join(", and ")
+    )
+}
+
+/// How long the open waits for transactions older than the publication's last change.
+pub(crate) const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The query for the transactions (`x`) that made the publication named `$1` and each of its members.
+pub(crate) fn changed_by(client: &mut Client) -> Result<String> {
+    let member = |table: &str, of: &str| {
+        format!(
+            " UNION ALL SELECT m.xmin FROM {table} m JOIN pg_publication p ON p.oid = m.{of} WHERE p.pubname = $1"
+        )
+    };
+    let mut sql = "SELECT p.xmin AS x FROM pg_publication p WHERE p.pubname = $1".to_string();
+    sql.push_str(&member("pg_publication_rel", "prpubid"));
+    if server_version_num(client)? >= 150_000 {
+        sql.push_str(&member("pg_publication_namespace", "pnpubid"));
+    }
+    Ok(sql)
+}
+
+/// Wait until every transaction that was open when the publication last changed has ended: its rows are sent to nobody and a baseline read now would miss them.
+pub(crate) fn wait_for_older_writers(
     client: &mut Client,
     name: &str,
-    tables: &[String],
-    columns: Option<&ColumnList>,
+    at_most: std::time::Duration,
 ) -> Result<()> {
-    let version = server_version_num(client)?;
-    if columns.is_some() && version < COLUMN_LISTS_FROM {
-        crate::rivet_bail!(
-            crate::error::codes::SOURCE_CDC_PREREQUISITE,
-            "pg cdc: column lists in a publication need PostgreSQL 15 or newer, and this server is {version}. \
-             Upgrade the server, or remove `columns_from: grants` from the export."
-        );
-    }
-    let desired = resolve_tables(client, tables, columns)?;
-    if desired.is_empty() {
-        crate::rivet_bail!(
-            crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
-            "pg cdc: publication '{name}' has no table to carry. Set `table:` on the export."
-        );
-    }
-    if observe(client, name, version)?.is_none() {
-        match client.batch_execute(&create_statement(name, &desired)) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.code() == Some(&postgres::error::SqlState::DUPLICATE_OBJECT) => {}
-            Err(e) => return Err(e.into()),
+    let sql = format!(
+        "SELECT coalesce(bool_and(age(m.x) > age(pg_snapshot_xmin(pg_current_snapshot())::pg_catalog.xid)), true) \
+           FROM ({}) m",
+        changed_by(client)?
+    );
+    let since = std::time::Instant::now();
+    let mut said = false;
+    loop {
+        let settled: bool = client.query_one(&sql, &[&name])?.get(0);
+        if settled {
+            return Ok(());
         }
-    }
-    let observed = observe(client, name, version)?.ok_or_else(|| {
-        crate::error::coded(
-            crate::error::codes::SOURCE_CDC_PREREQUISITE,
-            format!(
-                "pg cdc: publication '{name}' disappeared while it was being verified. Re-run; if it keeps vanishing, another session is dropping it."
-            ),
-        )
-    })?;
-    match publication_verdict(&desired, &observed) {
-        PublicationVerdict::Match => Ok(()),
-        PublicationVerdict::Drift(why) => {
+        if since.elapsed() > at_most {
             crate::rivet_bail!(
                 crate::error::codes::SOURCE_CDC_PREREQUISITE,
-                "{}",
-                drift_refusal(name, &why, &desired)
-            )
+                "pg cdc: a transaction that was open when publication '{name}' last changed is still open, \
+                 and the rows it wrote to a table added then would reach neither the stream nor a baseline. \
+                 End it (`SELECT pid, xact_start, query FROM pg_stat_activity WHERE backend_xid IS NOT NULL ORDER BY xact_start`), \
+                 then re-run."
+            );
+        }
+        if !said {
+            log::warn!(target: "rivet::source::postgres::cdc",
+                "pg cdc: publication '{name}' changed while transactions were open; waiting for them to end"
+            );
+            said = true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// Drop the publications rivet created for `slot`.
+pub(crate) fn drop_ours(client: &mut Client, slot: &str) -> Result<()> {
+    let rows = client.query(
+        "SELECT pubname::pg_catalog.text, obj_description(oid, 'pg_publication') FROM pg_publication",
+        &[],
+    )?;
+    for row in rows {
+        if Mark::read(row.get(1)).is_some_and(|m| m.slot == slot) {
+            client.batch_execute(&format!("DROP PUBLICATION {}", quoted_name(row.get(0))))?;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn t(schema: &str, table: &str, cols: Option<&[&str]>) -> PubTable {
+    fn t(schema: &str, table: &str) -> PubTable {
         PubTable {
             schema: schema.into(),
             table: table.into(),
-            columns: cols.map(|c| c.iter().map(|s| s.to_string()).collect()),
         }
     }
 
     fn seen(tables: Vec<PubTable>) -> ObservedPublication {
         ObservedPublication {
-            all_tables: false,
-            schema_members: 0,
-            publishes_all_operations: true,
-            tables,
+            every_operation: true,
+            ours: None,
+            carried: tables
+                .into_iter()
+                .map(|table| Carried {
+                    table,
+                    some_columns: false,
+                    some_rows: false,
+                    by_parent: false,
+                })
+                .collect(),
         }
     }
 
-    /// The same table set and the same columns in another order match.
+    /// Members in any order, and members nobody captures, leave nothing short.
     #[test]
-    fn the_same_members_match_whatever_their_order() {
-        let want = [t("public", "a", Some(&["x", "y"])), t("public", "b", None)];
-        let have = seen(vec![
-            t("public", "b", None),
-            t("public", "a", Some(&["y", "x"])),
-        ]);
-        assert_eq!(publication_verdict(&want, &have), PublicationVerdict::Match);
+    fn a_wider_publication_in_any_order_is_enough() {
+        let want = [t("public", "a"), t("public", "b")];
+        let have = seen(vec![t("public", "z"), t("public", "b"), t("public", "a")]);
+        assert_eq!(shortfall(&want, &have), Shortfall::default());
     }
 
-    /// A column list that differs in membership is drift, and one that differs only in order is not.
+    /// Each way a change would not arrive whole is named: a missing table, an operation, a column list, a row filter.
     #[test]
-    fn a_column_list_differing_in_membership_is_drift() {
-        let want = [t("public", "a", Some(&["x", "y"]))];
-        let have = seen(vec![t("public", "a", Some(&["x", "z"]))]);
-        assert!(matches!(
-            publication_verdict(&want, &have),
-            PublicationVerdict::Drift(_)
-        ));
-        let fewer = seen(vec![t("public", "a", Some(&["x"]))]);
-        assert!(matches!(
-            publication_verdict(&want, &fewer),
-            PublicationVerdict::Drift(_)
-        ));
-    }
-
-    /// Each kind of difference is named: a missing table, an extra one, a column list, a flag, FOR ALL TABLES, schema members.
-    #[test]
-    fn every_kind_of_drift_is_named() {
-        let want = [t("public", "a", Some(&["x"]))];
-        let mut have = seen(vec![t("public", "a", None), t("public", "z", None)]);
-        have.all_tables = true;
-        have.schema_members = 1;
-        have.publishes_all_operations = false;
-        let PublicationVerdict::Drift(why) = publication_verdict(&want, &have) else {
-            panic!("a drifted publication must not match");
-        };
-        let all = why.join("|");
-        for needle in [
-            "FOR ALL TABLES",
-            "FOR TABLES IN SCHEMA",
-            "does not publish insert, update, delete and truncate",
-            "table public.a carries all columns where the stream needs columns (x)",
-            "holds table public.z",
-        ] {
-            assert!(all.contains(needle), "{needle} missing from {all}");
-        }
-        let lacking = publication_verdict(&want, &seen(vec![]));
+    fn every_way_a_change_would_not_arrive_whole_is_named() {
+        let want = [t("public", "a"), t("public", "b"), t("other", "a")];
+        let mut have = seen(vec![t("public", "a"), t("public", "b")]);
+        have.every_operation = false;
+        have.carried[0].some_columns = true;
+        have.carried[1].some_rows = true;
+        have.carried[1].by_parent = true;
+        let short = shortfall(&want, &have);
+        assert_eq!(short.lacks, vec![t("other", "a")]);
+        assert_eq!(short.by_parent, vec![t("public", "b")]);
         assert_eq!(
-            lacking,
-            PublicationVerdict::Drift(vec!["it lacks table public.a".into()])
+            short.narrows,
+            vec![
+                "it does not publish insert, update, delete and truncate",
+                "it sends only some columns of public.a",
+                "it sends only some rows of public.b",
+            ]
         );
     }
 
-    /// The statements quote every identifier and carry the column list.
+    /// The statements quote every identifier and leave inheritance children out.
     #[test]
-    fn the_statements_quote_names_and_carry_the_column_list() {
-        let tables = [
-            t("my\"s", "Ord", Some(&["id", "Na\"me"])),
-            t("public", "b", None),
-        ];
+    fn the_statements_quote_names_and_leave_children_out() {
+        let tables = [t("my\"s", "Ord"), t("public", "b")];
         assert_eq!(
             create_statement("p\"1", &tables),
-            "CREATE PUBLICATION \"p\"\"1\" FOR TABLE \"my\"\"s\".\"Ord\" (\"id\", \"Na\"\"me\"), \"public\".\"b\""
+            "CREATE PUBLICATION \"p\"\"1\" FOR TABLE ONLY \"my\"\"s\".\"Ord\", ONLY \"public\".\"b\""
         );
         assert_eq!(
-            repair_statements("p", &tables)[0],
-            "ALTER PUBLICATION \"p\" SET TABLE \"my\"\"s\".\"Ord\" (\"id\", \"Na\"\"me\"), \"public\".\"b\""
+            add_statement("p", &tables[1..]),
+            "ALTER PUBLICATION \"p\" ADD TABLE ONLY \"public\".\"b\""
         );
     }
 
-    /// The refusal names its cause and both repair statements.
+    /// A mark reads back as written, names each table once, and another tool's comment is no mark.
     #[test]
-    fn the_drift_refusal_names_the_cause_and_the_repair() {
-        let tables = [t("public", "a", None)];
-        let text = drift_refusal("pub1", &["it lacks table public.a".into()], &tables);
-        assert!(text.contains("publication 'pub1' exists but differs"));
-        assert!(text.contains("it lacks table public.a"));
-        assert!(text.contains("ALTER PUBLICATION \"pub1\" SET TABLE \"public\".\"a\""));
-        assert!(text.contains(
-            "ALTER PUBLICATION \"pub1\" SET (publish = 'insert, update, delete, truncate')"
-        ));
-    }
-
-    /// A column list answers by the configured name, and a table without one carries all columns.
-    #[test]
-    fn a_column_list_is_looked_up_by_configured_name() {
-        let l = ColumnList::from_pairs([("public.a", vec!["x".to_string()])]);
-        assert_eq!(l.get("public.a"), Some(&["x".to_string()][..]));
-        assert_eq!(l.get("public.b"), None);
-    }
-
-    const PG16: &str = "postgresql://rivet:rivet@127.0.0.1:5434/rivet";
-    const PG18: &str = "postgresql://rivet:rivet@127.0.0.1:5618/rivet";
-
-    fn repair_in(err: &anyhow::Error, which: &str) -> String {
-        let text = format!("{err:#}");
-        let at = text
-            .find(which)
-            .unwrap_or_else(|| panic!("{which} in {text}"));
-        let rest = &text[at..];
-        let start = rest.find('`').expect("opening tick") + 1;
-        let end = start + rest[start..].find('`').expect("closing tick");
-        rest[start..end].to_string()
-    }
-
-    /// Live: a publication is created when absent, accepted when equal, refused with a working repair when it drifted.
-    #[test]
-    #[ignore = "live: requires docker compose postgres-cdc (:5434); pg18-cdc (:5618) is graded when it answers"]
-    fn live_a_publication_is_created_verified_and_a_drift_is_repaired_by_the_message() {
-        for url in [PG16, PG18] {
-            let mut c = match Client::connect(url, postgres::NoTls) {
-                Ok(c) => c,
-                Err(e) if url == PG18 => {
-                    crate::skip_log::skip_live(&format!(
-                        "the optional dev/stand pg18-cdc (:5618) is not up: {e}"
-                    ));
-                    continue;
-                }
-                Err(e) => panic!("the postgres-cdc stand (:5434) does not answer: {e}"),
-            };
-            let tag = format!(
-                "{}_{}",
-                std::process::id(),
-                url.rsplit(':').next().unwrap().len()
-            );
-            let (a, b, p) = (
-                format!("pgo_pub_a_{tag}"),
-                format!("pgo_pub_b_{tag}"),
-                format!("pgo_pub_{tag}"),
-            );
-            c.batch_execute(&format!(
-                "DROP PUBLICATION IF EXISTS {p}; DROP TABLE IF EXISTS {a}, {b}; \
-                 CREATE TABLE {a} (id int PRIMARY KEY, secret text); CREATE TABLE {b} (id int PRIMARY KEY)"
-            ))
-            .unwrap();
-            let tables = vec![a.clone()];
-            ensure_publication(&mut c, &p, &tables, None).expect("created");
-            ensure_publication(&mut c, &p, &tables, None).expect("verified");
-            let held: i64 = c
-                .query_one("SELECT count(*) FROM pg_publication_tables WHERE pubname = $1 AND tablename = $2", &[&p, &a])
-                .unwrap()
-                .get(0);
-            assert_eq!(held, 1, "{url}");
-
-            c.batch_execute(&format!("ALTER PUBLICATION {p} ADD TABLE {b}"))
-                .unwrap();
-            let err =
-                ensure_publication(&mut c, &p, &tables, None).expect_err("an extra table is drift");
-            assert_eq!(
-                crate::error::code_of(&err).map(|c| c.id),
-                Some("RIVET_SOURCE_CDC_PREREQUISITE")
-            );
-            assert!(
-                format!("{err:#}").contains(&format!("holds table public.{b}")),
-                "{err:#}"
-            );
-            c.batch_execute(&repair_in(&err, "Apply `"))
-                .expect("the named repair runs");
-            ensure_publication(&mut c, &p, &tables, None).expect("repaired");
-
-            c.batch_execute(&format!("ALTER PUBLICATION {p} SET (publish = 'insert')"))
-                .unwrap();
-            let err = ensure_publication(&mut c, &p, &tables, None)
-                .expect_err("a missing operation is drift");
-            assert!(
-                format!("{err:#}").contains("does not publish insert, update, delete and truncate")
-            );
-            c.batch_execute(&repair_in(&err, "(and `"))
-                .expect("the flag repair runs");
-            ensure_publication(&mut c, &p, &tables, None).expect("repaired flags");
-
-            let missing = ensure_publication(&mut c, &p, &["pgo_no_such_table".to_string()], None)
-                .expect_err("an unresolved table");
-            assert_eq!(
-                crate::error::code_of(&missing).map(|c| c.id),
-                Some("RIVET_SOURCE_CDC_TABLE_UNRESOLVED")
-            );
-
-            let version: i32 = c
-                .query_one("SELECT current_setting('server_version_num')::int", &[])
-                .unwrap()
-                .get(0);
-            let cols = ColumnList::from_pairs([(a.clone(), vec!["id".to_string()])]);
-            let q = format!("{p}_cols");
-            c.batch_execute(&format!("DROP PUBLICATION IF EXISTS {q}"))
-                .unwrap();
-            if version >= COLUMN_LISTS_FROM {
-                ensure_publication(&mut c, &q, &tables, Some(&cols))
-                    .expect("created with a column list");
-                ensure_publication(&mut c, &q, &tables, Some(&cols))
-                    .expect("verified with a column list");
-                let listed: Vec<String> = c
-                    .query_one(
-                        "SELECT attnames::text[] FROM pg_publication_tables WHERE pubname = $1",
-                        &[&q],
-                    )
-                    .unwrap()
-                    .get(0);
-                assert_eq!(
-                    listed,
-                    vec!["id".to_string()],
-                    "{url}: the server holds the list, secret is not published"
-                );
-                let err = ensure_publication(&mut c, &q, &tables, None)
-                    .expect_err("a narrower list than needed");
-                assert!(
-                    format!("{err:#}")
-                        .contains("carries columns (id) where the stream needs all columns"),
-                    "{err:#}"
-                );
-                c.batch_execute(&repair_in(&err, "Apply `"))
-                    .expect("repair");
-                ensure_publication(&mut c, &q, &tables, None).expect("repaired");
-            } else {
-                let err = ensure_publication(&mut c, &q, &tables, Some(&cols))
-                    .expect_err("PG14 has no column lists");
-                assert!(format!("{err:#}").contains("need PostgreSQL 15"), "{err:#}");
-            }
-            c.batch_execute(&format!("DROP PUBLICATION IF EXISTS {p}; DROP PUBLICATION IF EXISTS {q}; DROP TABLE {a}, {b}")).unwrap();
+    fn a_mark_reads_back_and_a_foreign_comment_is_none() {
+        let mark = Mark {
+            slot: "s".into(),
+            tables: vec!["public.a".into()],
+        };
+        let mark = mark.with(&[t("public", "a"), t("public", "b")]);
+        assert_eq!(mark.tables, vec!["public.a", "public.b"]);
+        let text = format!("{OURS}{}", serde_json::json!([mark.slot, mark.tables]));
+        assert_eq!(Mark::read(Some(&text)), Some(mark));
+        for other in [None, Some("nightly sync"), Some(OURS)] {
+            assert_eq!(Mark::read(other), None);
         }
+    }
+
+    /// A refusal names the cause, what the publication needs, and that earlier changes are not in the stream.
+    #[test]
+    fn a_shortfall_refusal_names_the_cause_and_the_statement() {
+        let short = Shortfall {
+            lacks: vec![t("public", "a")],
+            by_parent: vec![t("public", "p1")],
+            narrows: Vec::new(),
+        };
+        let err = refuse_shortfall("p", &short).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        let text = format!("{err:#}");
+        for part in [
+            "it lacks public.a",
+            "`ALTER PUBLICATION \"p\" ADD TABLE ONLY \"public\".\"a\"`",
+            "it carries public.p1 only through the partitioned table above it",
+            "`ALTER PUBLICATION \"p\" ADD TABLE ONLY \"public\".\"p1\"`",
+            "re-baseline",
+        ] {
+            assert!(text.contains(part), "{part} missing from {text}");
+        }
+        assert!(!text.contains("SET (publish"), "nothing narrows it: {text}");
+        let narrowed = Shortfall {
+            narrows: vec!["it does not publish every operation".to_string()],
+            ..Shortfall::default()
+        };
+        let text = format!("{:#}", refuse_shortfall("p", &narrowed).unwrap_err());
+        assert!(text.contains("SET (publish"), "{text}");
+        assert!(refuse_shortfall("p", &Shortfall::default()).is_ok());
+    }
+
+    /// Only a missing right and a read-only server are said to the operator as such.
+    #[test]
+    fn a_failed_publication_is_explained_only_when_the_operator_can_help() {
+        let told = |code: SqlState| why_not_published(&code);
+        assert!(told(SqlState::INSUFFICIENT_PRIVILEGE).is_some_and(|w| w.contains("ownership")));
+        assert!(told(SqlState::READ_ONLY_SQL_TRANSACTION).is_some_and(|w| w.contains("primary")));
+        assert_eq!(told(SqlState::SYNTAX_ERROR), None);
     }
 }
