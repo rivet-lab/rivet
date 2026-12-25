@@ -568,7 +568,7 @@ fn push_meta_columns(
         meta_specs.push((crate::enrich::COL_ROW_HASH, crate::types::RivetType::Int64));
     }
     if !meta_specs.is_empty() {
-        let target = named_target(&load)?;
+        let target = named_target(load)?;
         for (name, rivet_type) in &meta_specs {
             specs.push(target.resolve_column(crate::types::target::TargetInput {
                 column_name: name,

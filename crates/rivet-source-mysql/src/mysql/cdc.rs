@@ -1055,8 +1055,8 @@ impl MysqlChangeStream {
             return Ok(None);
         }
         crate::test_hook::maybe_fail_at("mysql_gtid_subset_query")?;
-        Ok(c.exec_first("SELECT GTID_SUBSET(?, ?)", (subset, superset))
-            .or_code(&codes::SOURCE_QUERY_FAILED)?)
+        c.exec_first("SELECT GTID_SUBSET(?, ?)", (subset, superset))
+            .or_code(&codes::SOURCE_QUERY_FAILED)
     }
 
     /// The binlog event the server holds at the recorded commit's start in `file`, or the server's 1220 refusal to read one there.

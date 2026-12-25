@@ -332,7 +332,7 @@ impl super::Destination for LocalDestination {
 
     fn read(&self, key: &str) -> Result<Vec<u8>> {
         let path = self.safe_join(key)?;
-        Ok(std::fs::read(path).or_code(&codes::DEST_REQUEST_FAILED)?)
+        std::fs::read(path).or_code(&codes::DEST_REQUEST_FAILED)
     }
 
     fn head(&self, key: &str) -> Result<Option<super::ObjectMeta>> {
@@ -350,10 +350,8 @@ impl super::Destination for LocalDestination {
     }
 
     fn remove(&self, key: &str) -> Result<()> {
-        Ok(
-            absent_is_removed(std::fs::remove_file(self.safe_join(key)?))
-                .or_code(&codes::DEST_REQUEST_FAILED)?,
-        )
+        absent_is_removed(std::fs::remove_file(self.safe_join(key)?))
+            .or_code(&codes::DEST_REQUEST_FAILED)
     }
 
     fn r#move(&self, from: &str, to: &str) -> Result<()> {
@@ -362,8 +360,8 @@ impl super::Destination for LocalDestination {
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent).or_code(&codes::DEST_REQUEST_FAILED)?;
         }
-        Ok(rename_or_copy(&src, &dst, |a, b| std::fs::rename(a, b))
-            .or_code(&codes::DEST_REQUEST_FAILED)?)
+        rename_or_copy(&src, &dst, |a, b| std::fs::rename(a, b))
+            .or_code(&codes::DEST_REQUEST_FAILED)
     }
 }
 

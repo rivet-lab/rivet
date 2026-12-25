@@ -554,12 +554,12 @@ impl StateStore {
             return Ok(None);
         };
         let size = || -> Result<i64> {
-            Ok(c.query_row(
+            c.query_row(
                 "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
                 [],
                 |r| r.get(0),
             )
-            .or_code(&codes::STATE_BACKEND_FAILED)?)
+            .or_code(&codes::STATE_BACKEND_FAILED)
         };
         let before = size()?;
         c.execute_batch("VACUUM;")

@@ -436,7 +436,7 @@ pub(crate) fn render_markdown(r: &RunReport) -> String {
 /// Render run journals as a pretty-printed JSON array for `rivet journal --json`.
 #[allow(dead_code)]
 pub(super) fn journals_to_json(journals: &[RunJournal]) -> Result<String> {
-    Ok(serde_json::to_string_pretty(journals).or_code(&codes::INTERNAL_RUN_INVARIANT)?)
+    serde_json::to_string_pretty(journals).or_code(&codes::INTERNAL_RUN_INVARIANT)
 }
 
 fn verdict_badge(status: &str) -> &'static str {

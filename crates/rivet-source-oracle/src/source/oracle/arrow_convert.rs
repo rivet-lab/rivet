@@ -864,7 +864,7 @@ pub(super) fn rows_to_batch(
             )
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(RecordBatch::try_new(Arc::clone(schema), columns).or_code(&codes::INTERNAL_TYPE_BUILDER)?)
+    RecordBatch::try_new(Arc::clone(schema), columns).or_code(&codes::INTERNAL_TYPE_BUILDER)
 }
 
 #[cfg(test)]

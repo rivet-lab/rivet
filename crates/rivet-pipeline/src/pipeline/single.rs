@@ -636,13 +636,12 @@ mod tests {
     #[test]
     fn decide_retry_a_quality_stop_named_like_a_timeout_bails_original() {
         let err: anyhow::Error = crate::error::coded(
-            crate::error::codes::RUN_RETRY_WOULD_DUPLICATE,
+            crate::error::codes::RUN_QUALITY_FAILED,
             crate::quality::failure_message(
                 "session_timeouts",
                 &["column 'timeout_ms': 3 duplicate values"],
             ),
-        )
-        .into();
+        );
         let d = decide_export_retry(0, 3, 0, "session_timeouts", &err);
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
     }

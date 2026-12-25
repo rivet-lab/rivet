@@ -124,8 +124,7 @@ impl ReconcileReport {
     }
 
     pub fn to_json_pretty(&self) -> crate::error::Result<String> {
-        Ok(serde_json::to_string_pretty(self)
-            .or_code(&crate::error::codes::INTERNAL_RUN_INVARIANT)?)
+        serde_json::to_string_pretty(self).or_code(&crate::error::codes::INTERNAL_RUN_INVARIANT)
     }
 }
 

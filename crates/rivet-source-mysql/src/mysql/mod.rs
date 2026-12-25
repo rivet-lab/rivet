@@ -1001,13 +1001,12 @@ impl Catalog for MysqlSource {
         };
         let (schema, bare) =
             crate::source::cdc::enrich_schema_and_table(table, default_db.as_deref());
-        Ok(conn
-            .exec(
-                "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS \
+        conn.exec(
+            "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS \
              WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-                (&schema, &bare),
-            )
-            .or_code(&codes::SOURCE_QUERY_FAILED)?)
+            (&schema, &bare),
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)
     }
 
     fn captured_relations(
@@ -1148,10 +1147,10 @@ impl super::Source for MysqlSource {
                 .get_conn()
                 .or_code(&codes::SOURCE_CONNECT_FAILED)?;
             let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, None)?;
-            Ok(guard.conn().query(
+            guard.conn().query(
                 "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('version', 'max_execution_time', \
                  'sql_mode', 'time_zone', 'wait_timeout', 'max_connections')",
-            ).or_code(&codes::SOURCE_QUERY_FAILED)?)
+            ).or_code(&codes::SOURCE_QUERY_FAILED)
         })()
         .unwrap_or_default();
         let var = |name: &str| {

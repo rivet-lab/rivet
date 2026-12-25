@@ -159,7 +159,7 @@ impl PlanArtifact {
 
     /// Serialize to pretty-printed JSON.
     pub fn to_json_pretty(&self) -> Result<String> {
-        Ok(serde_json::to_string_pretty(self).or_code(&codes::INTERNAL_RUN_INVARIANT)?)
+        serde_json::to_string_pretty(self).or_code(&codes::INTERNAL_RUN_INVARIANT)
     }
 
     /// Deserialize from a JSON string.

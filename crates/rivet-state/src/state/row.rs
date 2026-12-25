@@ -206,8 +206,8 @@ impl StateStore {
         match &self.conn {
             StateConn::Sqlite(c) => {
                 let _turn = self.write_turn();
-                Ok(c.execute(sql, rusqlite::params_from_iter(params.iter()))
-                    .or_code(&codes::STATE_BACKEND_FAILED)?)
+                c.execute(sql, rusqlite::params_from_iter(params.iter()))
+                    .or_code(&codes::STATE_BACKEND_FAILED)
             }
             StateConn::Postgres(client) => {
                 let mut c = client.borrow_mut();
@@ -266,13 +266,11 @@ impl StateStore {
     /// Run a parameterless statement on the active backend.
     fn batch(&self, sql: &str) -> Result<()> {
         match &self.conn {
-            StateConn::Sqlite(c) => {
-                Ok(c.execute_batch(sql).or_code(&codes::STATE_BACKEND_FAILED)?)
-            }
-            StateConn::Postgres(client) => Ok(client
+            StateConn::Sqlite(c) => c.execute_batch(sql).or_code(&codes::STATE_BACKEND_FAILED),
+            StateConn::Postgres(client) => client
                 .borrow_mut()
                 .batch_execute(sql)
-                .or_code(&codes::STATE_BACKEND_FAILED)?),
+                .or_code(&codes::STATE_BACKEND_FAILED),
         }
     }
 }

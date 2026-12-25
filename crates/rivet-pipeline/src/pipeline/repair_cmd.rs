@@ -804,11 +804,11 @@ pub mod test_support {
             Ok((name, sums))
         }
         pub fn manifest(&self) -> Result<RunManifest> {
-            Ok(serde_json::from_slice(
+            serde_json::from_slice(
                 &std::fs::read(self.exp().join(MANIFEST_FILENAME))
                     .map_err(anyhow::Error::uncoded)?,
             )
-            .or_code(&crate::error::codes::INTERNAL_RUN_INVARIANT)?)
+            .or_code(&crate::error::codes::INTERNAL_RUN_INVARIANT)
         }
         pub fn status_of(&self, path: &str) -> Result<PartStatus> {
             self.manifest()?

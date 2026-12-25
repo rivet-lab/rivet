@@ -214,9 +214,9 @@ fn write_csv_value(writer: &mut dyn Write, array: &dyn Array, idx: usize) -> Res
     match array.data_type() {
         DataType::List(_) => write_list_cell(writer, array.as_list::<i32>(), idx),
         DataType::Utf8 => write_text_field(writer, array.as_string::<i32>().value(idx).as_bytes()),
-        DataType::Binary if array.as_binary::<i32>().value(idx).is_empty() => Ok(writer
+        DataType::Binary if array.as_binary::<i32>().value(idx).is_empty() => writer
             .write_all(empty_value())
-            .or_code(&codes::RUN_PART_NOT_WRITTEN)?),
+            .or_code(&codes::RUN_PART_NOT_WRITTEN),
         _ => write_scalar_text(writer, array, idx),
     }
 }
@@ -224,14 +224,12 @@ fn write_csv_value(writer: &mut dyn Write, array: &dyn Array, idx: usize) -> Res
 /// A text field: an empty value as the quoted empty field, a value with a delimiter, quote or line break quoted with doubled quotes.
 fn write_text_field(writer: &mut dyn Write, val: &[u8]) -> Result<()> {
     if val.is_empty() {
-        return Ok(writer
+        return writer
             .write_all(empty_value())
-            .or_code(&codes::RUN_PART_NOT_WRITTEN)?);
+            .or_code(&codes::RUN_PART_NOT_WRITTEN);
     }
     if !val.iter().any(|b| matches!(b, b',' | b'"' | b'\n' | b'\r')) {
-        return Ok(writer
-            .write_all(val)
-            .or_code(&codes::RUN_PART_NOT_WRITTEN)?);
+        return writer.write_all(val).or_code(&codes::RUN_PART_NOT_WRITTEN);
     }
     writer
         .write_all(b"\"")
@@ -246,9 +244,9 @@ fn write_text_field(writer: &mut dyn Write, val: &[u8]) -> Result<()> {
             .write_all(part)
             .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     }
-    Ok(writer
+    writer
         .write_all(b"\"")
-        .or_code(&codes::RUN_PART_NOT_WRITTEN)?)
+        .or_code(&codes::RUN_PART_NOT_WRITTEN)
 }
 
 /// A list cell: the elements as one JSON array text in a single field.

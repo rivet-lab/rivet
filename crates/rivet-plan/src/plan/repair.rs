@@ -83,7 +83,7 @@ impl RepairPlan {
     }
 
     pub fn to_json_pretty(&self) -> crate::error::Result<String> {
-        Ok(serde_json::to_string_pretty(self).or_code(&codes::INTERNAL_RUN_INVARIANT)?)
+        serde_json::to_string_pretty(self).or_code(&codes::INTERNAL_RUN_INVARIANT)
     }
 }
 
@@ -150,7 +150,7 @@ impl RepairReport {
     }
 
     pub fn to_json_pretty(&self) -> crate::error::Result<String> {
-        Ok(serde_json::to_string_pretty(self).or_code(&codes::INTERNAL_RUN_INVARIANT)?)
+        serde_json::to_string_pretty(self).or_code(&codes::INTERNAL_RUN_INVARIANT)
     }
 }
 

@@ -19,6 +19,8 @@ mod notify;
 mod pipeline;
 
 pub(crate) use rivet_config::facade::{config, enrich, journal, quality, tuning};
+#[cfg(feature = "seeded")]
+pub(crate) use rivet_core::facade::seeded;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::{

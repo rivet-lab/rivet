@@ -405,12 +405,12 @@ pub fn decode_resume_token(
         let bytes = super::hex_to_bytes(hex)?;
         let doc =
             Document::from_reader(&bytes[..]).or_code(&codes::SOURCE_CDC_CHECKPOINT_INVALID)?;
-        return Ok(mongodb::bson::from_bson(mongodb::bson::Bson::Document(doc))
-            .or_code(&codes::SOURCE_CDC_CHECKPOINT_INVALID)?);
+        return mongodb::bson::from_bson(mongodb::bson::Bson::Document(doc))
+            .or_code(&codes::SOURCE_CDC_CHECKPOINT_INVALID);
     }
     if let Some(data) = v.get("_data").and_then(|x| x.as_str()) {
-        return Ok(serde_json::from_value(serde_json::json!({ "_data": data }))
-            .or_code(&codes::SOURCE_CDC_CHECKPOINT_INVALID)?);
+        return serde_json::from_value(serde_json::json!({ "_data": data }))
+            .or_code(&codes::SOURCE_CDC_CHECKPOINT_INVALID);
     }
     Err(crate::source::cdc::checkpoint_identity::checkpoint_invalid(
         format!(
@@ -817,7 +817,7 @@ fn diagnose_stream_error(e: mongodb::error::Error) -> anyhow::Error {
     if names_standalone(&text) {
         return seeded!(
             "mongo-standalone-uncoded",
-            anyhow::Error::from(e),
+            anyhow::Error::uncoded(e),
             anyhow::Error::new(crate::error::CodedError::new(
                 crate::error::codes::SOURCE_CDC_PREREQUISITE,
                 STANDALONE_MESSAGE,
