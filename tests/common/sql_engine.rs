@@ -951,10 +951,15 @@ impl Reader {
 
     /// Give this login another password, as the engine's administrator, and return the source URL that carries it.
     pub fn rotate_password(&mut self) -> &str {
+        self.lengthen_password("2")
+    }
+
+    /// [`Self::rotate_password`] to the old password with `more` after it, written raw into the URL.
+    pub fn lengthen_password(&mut self, more: &str) -> &str {
         let n = &self.name;
         let (head, tail) = self.url.split_once('@').expect("a URL with userinfo");
         let (user, old) = head.rsplit_once(':').expect("a URL with a password");
-        let new = format!("{old}2");
+        let new = format!("{old}{more}");
         let url = format!("{user}:{new}@{tail}");
         match self.engine {
             SqlEngine::Pg => self

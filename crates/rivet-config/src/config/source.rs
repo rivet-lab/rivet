@@ -8,7 +8,7 @@ use super::capability::{EngineCapabilities as _, url_form};
 use super::resolve::resolve_env_vars;
 use crate::secret::Secret;
 use crate::tuning::{TuningConfig, TuningProfile};
-use crate::url_text::USERINFO;
+use crate::url_text::{CredentialsEnd, USERINFO, credentials_end};
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
@@ -411,10 +411,27 @@ impl SourceConfig {
 
     /// [`Self::state_key`], or why this config names no source.
     pub fn try_state_key(&self) -> crate::error::Result<String> {
-        Ok(source_state_key(
-            self.source_type,
-            self.resolve_url()?.expose(),
-        ))
+        Ok(self.state_keys()?.0)
+    }
+
+    /// The key releases up to 0.34.0 stored this source's progress under, from this URL or from its credentials unencoded, where it is not [`Self::state_key`].
+    pub fn superseded_state_key(&self) -> Option<String> {
+        let (now, was) = self.state_keys().ok()?;
+        (was != now).then_some(was)
+    }
+
+    /// The key of this source and the one releases up to 0.34.0 cut from the same URL, or from it before its credentials were percent-encoded.
+    fn state_keys(&self) -> crate::error::Result<(String, String)> {
+        let resolved = self.resolve_url()?;
+        let url = resolved.expose();
+        let now = source_state_key(self.source_type, url);
+        let mut was = masked_state_key(self.source_type, url);
+        if was == now
+            && let Some(typed) = crate::url_text::with_typed_credentials(url)
+        {
+            was = masked_state_key(self.source_type, &typed);
+        }
+        Ok((now, was))
     }
 
     /// The `search_path` this source's URL sets, which decides the schema an unqualified name is read from.
@@ -544,6 +561,7 @@ impl SourceConfig {
         }
 
         self.require_url_scheme_matches_type(&resolved)?;
+        require_one_reading(&resolved)?;
 
         Ok(Secret::new(resolved))
     }
@@ -551,14 +569,45 @@ impl SourceConfig {
 
 pub use crate::engine::SourceType;
 
+/// Refuse a URL whose raw separators let it be read as two different servers.
+fn require_one_reading(url: &str) -> crate::error::Result<()> {
+    if credentials_end(url, crate::redact::has_keyword_password) == CredentialsEnd::Disputed {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_SOURCE_URL_INVALID,
+            "source: the url can be read as two different servers, because a raw `@`, `/`, `?` or \
+             `;` stands where a password may hold it — nothing was read or written.\n  \
+             Hint: write it as scheme://user:password@host:port/database and percent-encode \
+             these characters in the user, the password and the database (`@` as %40, `/` as %2F, \
+             `?` as %3F, `#` as %23, `;` as %3B); a `;key=value` property list is not \
+             supported. Or use the structured fields (host, user, password_env, database), \
+             which need no encoding."
+        );
+    }
+    Ok(())
+}
+
 /// `engine://host:port/database` of `url`, credentials, query and fragment dropped.
 pub fn source_state_key(source_type: SourceType, url: &str) -> String {
-    let url = &seeded!(
+    if let CredentialsEnd::Server(rest) = credentials_end(url, crate::redact::has_keyword_password)
+        && seeded!("source-key-password-cut-by-its-text", false, true)
+    {
+        return key_of_server(source_type, rest);
+    }
+    masked_state_key(source_type, url)
+}
+
+/// The key cut from `url` after its keyword passwords are masked, which is how every URL was read up to 0.34.0.
+fn masked_state_key(source_type: SourceType, url: &str) -> String {
+    let masked = seeded!(
         "source-key-keyword-password-at",
         url.to_string(),
         crate::redact::redact_keyword_passwords(url)
     );
-    let rest = crate::url_text::server_and_path(url);
+    key_of_server(source_type, crate::url_text::server_and_path(&masked))
+}
+
+/// The state key of `rest`, the text of a URL from its server on.
+fn key_of_server(source_type: SourceType, rest: &str) -> String {
     let at_host = rest.split(['?', '#']).next().unwrap_or(rest);
     let key = format!(
         "{}://{}",
@@ -567,6 +616,11 @@ pub fn source_state_key(source_type: SourceType, url: &str) -> String {
     )
     .to_lowercase();
     canonical_source_key(&key)
+}
+
+/// Whether a release up to 0.34.0 cut `key` inside a password that holds a `;pwd=`, so that it names no server.
+pub fn key_cut_in_a_password(key: &str) -> bool {
+    key.contains("://") && key.ends_with("=***")
 }
 
 /// A source key in the one spelling it is stored under.

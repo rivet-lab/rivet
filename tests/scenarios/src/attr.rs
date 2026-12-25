@@ -5921,6 +5921,18 @@ define_scenarios! {
             stem: "a_wave_retry_reruns_the_export_whose_last_run_never_connected",
         }),
     };
+    ContractResumeAfterARunOnAnotherHostFailed => {
+        matrix: OperatorContract,
+        id: "resume_after_a_run_on_another_host_failed",
+        what: "`--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5) and `apply --resume` skips it when the export's newest failed run read another host: the failed run belongs to that source, not to this one",
+        codes: &[codes::DEST_ALREADY_COMPLETE],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_resume_after_a_run_on_another_host_failed_is_refused_as_complete",
+            stem: "a_resume_after_a_run_on_another_host_failed_is_refused_as_complete",
+        }),
+    };
     ContractResumeForceRemedy => {
         matrix: OperatorContract,
         also: &[Matrix::Sabotage],
@@ -6963,6 +6975,18 @@ define_scenarios! {
             file: "tests/live/live_mode_transition.rs",
             body: "incremental_source_credentials_changed",
             stem: "incremental_source_credentials_changed",
+        }),
+    };
+    TransitionPasswordHoldingAProperty => {
+        matrix: ModeTransition,
+        id: "password_holding_a_property_two_servers",
+        what: "two servers read with one password that holds `;pwd=`, one export name, one state database: the second is a source of its own and its destination holds the table whole",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "a_password_holding_a_property_keeps_two_servers_apart",
+            stem: "a_password_holding_a_property_keeps_two_servers_apart",
         }),
     };
     TransitionIncrementalSourceUrlMovedBetweenSlots => {
