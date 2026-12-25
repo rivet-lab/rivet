@@ -14,6 +14,8 @@ mod from_parse;
 pub(crate) mod pgoutput;
 pub(crate) mod pgoutput_stream;
 pub(crate) mod publication;
+pub(crate) mod retyped;
+pub(crate) mod retyped_text;
 pub(crate) mod slot_move;
 pub(crate) mod slot_retention;
 pub(crate) mod td_line;
@@ -34,6 +36,7 @@ use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBat
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
+use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
 use crate::tuning::SourceTuning;
 use crate::types::{ColumnOverrides, TypeMapping};
@@ -45,14 +48,14 @@ use arrow_convert::{
 use from_parse::try_parse_pg_simple_from_regclass_literal;
 
 /// The catalog read of the primary key of `table` as one `chr(31)`-joined cell, in key order.
-pub(crate) fn primary_key_sql(table: &str) -> String {
+pub(crate) fn primary_key_sql(table: TableName<'_>) -> String {
     format!(
         "SELECT string_agg(a.attname::pg_catalog.text, chr(31) ORDER BY k.ord) \
          FROM pg_index i \
          CROSS JOIN LATERAL unnest(i.indkey::pg_catalog.int2[]) WITH ORDINALITY AS k(attnum, ord) \
          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum \
          WHERE i.indrelid = to_regclass('{}') AND i.indisprimary",
-        table.replace('\'', "''")
+        table.as_written().replace('\'', "''")
     )
 }
 
@@ -451,7 +454,10 @@ fn single_int_pk_of(pk_rows: &[(String, String)], qualified: &str) -> Option<Str
 }
 
 /// The one integer primary-key column of `table`, which an unset `chunk_column` resolves to.
-pub(crate) fn single_int_pk_on(client: &mut Client, table: &str) -> Result<Option<String>> {
+pub(crate) fn single_int_pk_on(
+    client: &mut Client,
+    table: TableName<'_>,
+) -> Result<Option<String>> {
     let pk_sql = format!(
         "SELECT a.attname::pg_catalog.text, t.typname::pg_catalog.text \
          FROM pg_index i \
@@ -465,15 +471,18 @@ pub(crate) fn single_int_pk_on(client: &mut Client, table: &str) -> Result<Optio
         pk_sql.replace("::pg_catalog.", "::"),
         pk_sql
     );
-    let pk_rows = client.query(&pk_sql, &[&table])?;
+    let pk_rows = client.query(&pk_sql, &[&table.as_written()])?;
     let pk_pairs: Vec<(String, String)> = pk_rows.iter().map(|r| (r.get(0), r.get(1))).collect();
-    Ok(single_int_pk_of(&pk_pairs, table))
+    Ok(single_int_pk_of(&pk_pairs, table.as_written()))
 }
 
-fn introspect_pg_on(client: &mut Client, table: &str) -> Result<crate::source::TableIntrospection> {
+fn introspect_pg_on(
+    client: &mut Client,
+    table: TableName<'_>,
+) -> Result<crate::source::TableIntrospection> {
     let table = &seeded!(
         "bare-table-name-read-in-a-fixed-schema",
-        match table.contains('.') {
+        match table.as_written().contains('.') {
             true => table.to_string(),
             false => format!("public.{table}"),
         },
@@ -495,7 +504,7 @@ fn introspect_pg_on(client: &mut Client, table: &str) -> Result<crate::source::T
     };
     let avg_row_bytes = avg_row_bytes(row_estimate, rel_size_bytes);
 
-    let single_int_pk = single_int_pk_on(client, table)?;
+    let single_int_pk = single_int_pk_on(client, TableName::written(table))?;
 
     let keyset_rows = client.query(
         &format!(
@@ -686,13 +695,13 @@ impl Catalog for PostgresSource {
         type_mappings_on(&mut self.client, query, column_overrides)
     }
 
-    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
+    fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         let joined = super::Source::query_scalar(self, &primary_key_sql(table))?;
         Ok(crate::source::split_key_list(joined))
     }
 
-    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
-        column_grants::readable_columns(&mut self.client, table)
+    fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
+        column_grants::readable_columns(&mut self.client, table.as_written())
             .map(|(_, _, r)| r)
             .map(Some)
     }
@@ -701,7 +710,7 @@ impl Catalog for PostgresSource {
         column_nullable_on(&mut self.client, query, column)
     }
 
-    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
@@ -709,7 +718,7 @@ impl Catalog for PostgresSource {
         Ok(Vec::new())
     }
 
-    fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
+    fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
     }
 
@@ -742,7 +751,7 @@ impl Catalog for PostgresSource {
 impl super::Source for PostgresSource {
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
-    fn refuse_unstreamable(&mut self, _table: &str) -> Result<()> {
+    fn refuse_unstreamable(&mut self, _table: TableName<'_>) -> Result<()> {
         Ok(())
     }
 
@@ -756,7 +765,7 @@ impl super::Source for PostgresSource {
 
     fn introspect_for_chunking(
         &mut self,
-        qualified_table: &str,
+        qualified_table: TableName<'_>,
     ) -> Result<crate::source::TableIntrospection> {
         introspect_pg_on(&mut self.client, qualified_table)
     }
@@ -1008,13 +1017,13 @@ fn catalog_numeric_to_decimal_params(precision: i32, scale: i32) -> Option<(u8, 
     Some((precision_u, scale_i))
 }
 
-/// The server ceiling of Postgres: the cursor held under `work_mem × 0.7`, a PG row read as 1.2 × its Arrow row (floored at 64 B).
+/// The server ceiling of Postgres: a FETCH held under `work_mem × 0.9`, a PG row read as 1.2 × its Arrow row and counted twice, since the server rounds each held row up to a power of two.
 #[expect(clippy::as_conversions)]
 fn pg_server_limit(work_mem: i64) -> ServerLimit {
     ServerLimit {
-        bytes: ((work_mem as f64) * 0.7) as usize,
-        width_percent: 120,
-        min_row_bytes: 64,
+        bytes: ((work_mem as f64) * 0.9) as usize,
+        width_percent: seeded!("pg-fetch-sized-without-rounding", 120, 240),
+        min_row_bytes: 144,
     }
 }
 
@@ -1053,7 +1062,9 @@ mod tests {
                 rows: vec![vec![Some(b"id".to_vec()), Some(ty.as_bytes().to_vec())]],
             }]));
             let mut client = super::connect_client(&url, None).expect("connect to the stub");
-            let key = super::single_int_pk_on(&mut client, "orders").expect("the key is read");
+            let key =
+                super::single_int_pk_on(&mut client, crate::sql::TableName::written("orders"))
+                    .expect("the key is read");
             assert_eq!(key.as_deref(), want);
             drop(client);
             assert_eq!(statements.recv().expect("the statements").len(), 1);
@@ -1129,7 +1140,7 @@ mod tests {
     /// The primary-key read names the catalog, the key order and the table it resolves, quoting a quote in the name.
     #[test]
     fn the_primary_key_read_resolves_the_table_by_its_quoted_name_in_key_order() {
-        let sql = super::primary_key_sql("public.o'rders");
+        let sql = super::primary_key_sql(crate::sql::TableName::written("public.o'rders"));
         assert!(
             sql.contains("string_agg(a.attname::pg_catalog.text, chr(31) ORDER BY k.ord)"),
             "{sql}"
@@ -1209,9 +1220,9 @@ mod tests {
 
     #[test]
     fn the_fetch_cap_keeps_the_cursor_under_work_mem() {
-        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, None), Some(2446));
-        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, Some(2)), Some(2097));
-        assert_eq!(pg_cap(10, 10, 4 << 20, None), Some(45_875));
+        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, None), Some(1572));
+        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, Some(1)), Some(1048));
+        assert_eq!(pg_cap(10, 10, 4 << 20, None), Some(26_214));
         assert_eq!(pg_cap(1_000_000, 1_000, 1024, None), Some(100));
         assert_eq!(pg_cap(1_000_000_000, 10, 4 << 20, Some(1)), Some(100));
     }

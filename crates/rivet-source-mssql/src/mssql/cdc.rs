@@ -12,6 +12,7 @@ use tokio_util::compat::Compat;
 use super::arrow_convert::{
     cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text, utf8_is_rendered,
 };
+use super::capture_lag::{STEP, STEPS, Types, types_sql};
 use super::partition_switch::{
     RecordedDdl, first_switch, history_sql, is_denied, refusal, unread_warning,
 };
@@ -31,6 +32,7 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
         unit: "poll batch",
         label: "mssql-batch",
         repeats: "",
+        head: (usize::MAX, usize::MAX),
     };
 
 /// The query for the table's columns the capture instance carries by name vs all it must carry, as `name:got/all`; `all` is the table's column count, or the readable count under `columns_from: grants`.
@@ -615,6 +617,10 @@ pub(crate) struct MssqlChangeStream {
     exhausted: bool,
     /// The login may not read `cdc.ddl_history`; the operator was told once.
     switches_unread: bool,
+    /// The captured columns' types when the last poll was read.
+    types_seen: Option<Types>,
+    /// The login may not read `cdc.captured_columns`; the operator was told once.
+    types_unread: bool,
     /// Open-time max-LSN ceiling (bare hex) for a bounded run.
     bound: Option<String>,
     /// The grants the run resolved before its anchor.
@@ -845,6 +851,8 @@ impl MssqlChangeStream {
             batch_limit: peek.rows_capped() as i64,
             exhausted: false,
             switches_unread: false,
+            types_seen: None,
+            types_unread: false,
             bound,
             readable: None,
             declared_text: crate::source::cdc::DeclaredText::default(),
@@ -943,6 +951,67 @@ impl MssqlChangeStream {
         }
     }
 
+    /// The rows of one poll, read again until the change table holds them under the columns' types now.
+    fn read_settled(&mut self, sql: &str) -> Result<Vec<tiberius::Row>> {
+        if self.types_seen.is_none() {
+            self.types_seen = self.captured_types()?;
+        }
+        for _ in 0..STEPS {
+            let rows = self.read_poll(sql)?;
+            if rows.is_empty() || self.types_unread {
+                return Ok(rows);
+            }
+            let now = self.captured_types()?;
+            let behind = now.as_ref().is_some_and(|t| !t.behind.is_empty());
+            let settled = !behind && now == self.types_seen;
+            self.types_seen = now;
+            if settled || seeded!("cdc-retyped-cell-lands-as-written", true, false) {
+                return Ok(rows);
+            }
+            if behind {
+                std::thread::sleep(STEP);
+            }
+        }
+        let behind = self.types_seen.take().map_or(Vec::new(), |t| t.behind);
+        Err(super::capture_lag::refusal(
+            &self.schema,
+            &self.table,
+            &behind,
+        ))
+    }
+
+    /// The types of the captured columns now, `None` once the login may not read them: the server denies the change table's side and leaves the table's out.
+    fn captured_types(&mut self) -> Result<Option<Types>> {
+        if self.types_unread {
+            return Ok(None);
+        }
+        let sql = types_sql(&self.capture_instance);
+        let Self { rt, client, .. } = self;
+        let read = rt.block_on(async { client.simple_query(sql).await?.into_first_result().await });
+        match read {
+            Ok(rows) if !rows.is_empty() => {
+                return Ok(Some(Types::of(rows.iter().filter_map(|r| {
+                    let text = |i: usize| r.get::<&str, _>(i).map(str::to_string);
+                    Some((text(0)?, text(1)?, text(2)?))
+                }))));
+            }
+            Err(e) if !is_denied(e.code()) => {
+                return Err(anyhow::Error::new(e).context(crate::source::cdc::MSSQL_CDC_HINT));
+            }
+            Ok(_) | Err(_) => {}
+        }
+        self.types_unread = true;
+        log::warn!(target: "rivet::source::mssql::cdc", "{}", super::capture_lag::unread_warning(&self.schema, &self.table));
+        Ok(None)
+    }
+
+    /// The rows of one poll as the change table holds them.
+    fn read_poll(&mut self, sql: &str) -> Result<Vec<tiberius::Row>> {
+        let Self { rt, client, .. } = self;
+        rt.block_on(async { client.simple_query(sql).await?.into_first_result().await })
+            .map_err(poll_failure)
+    }
+
     /// Poll ONE **bounded batch** of the change table into `pending`.
     fn fill(&mut self) -> Result<()> {
         self.refuse_grants_moved()?;
@@ -957,11 +1026,7 @@ impl MssqlChangeStream {
             batch: self.batch_limit,
             bound: self.bound.as_deref(),
         });
-        let rows = {
-            let Self { rt, client, .. } = self;
-            rt.block_on(async { client.simple_query(sql).await?.into_first_result().await })
-                .map_err(poll_failure)?
-        };
+        let rows = self.read_settled(&sql)?;
         self.refuse_a_partition_switch()?;
         let declared_text = self.declared_text.columns(&self.table);
         let mut max_lsn: Option<String> = None;
@@ -1752,6 +1817,30 @@ mod tests {
         assert_eq!(numeric_to_decimal_string(5, 3), "0.005");
         assert_eq!(numeric_to_decimal_string(0, 2), "0.00");
         assert_eq!(numeric_to_decimal_string(5, 2), "0.05");
+    }
+
+    /// A resume position that is not whole bytes of hex is refused before any connection is made.
+    #[test]
+    fn a_malformed_resume_lsn_is_refused_before_a_connection() {
+        let resumed = |lsn: &str| {
+            let resume = Resume {
+                from_lsn: Some(lsn.to_string()),
+                identity: None,
+            };
+            let url = "sqlserver://u:p@127.0.0.1:1/db";
+            let cfg = MssqlCdcConfig::of(url, "dbo_t", resume, None).unwrap();
+            connect_to_resume(&cfg, None).err().unwrap()
+        };
+        for lsn in ["", "0A1", "0A1G", "0x0A"] {
+            crate::error::assert_coded(&resumed(lsn), "RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
+        }
+        let dialled = resumed("0a1B");
+        assert_ne!(
+            crate::error::code_of(&dialled).map(|c| c.id),
+            Some("RIVET_SOURCE_CDC_CHECKPOINT_INVALID"),
+            "{dialled:#}"
+        );
+        assert_eq!(after("0a1B"), "sys.fn_cdc_increment_lsn(0x0a1B)");
     }
 
     #[test]
