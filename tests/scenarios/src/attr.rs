@@ -115,6 +115,10 @@ define_matrix! {
         slug: "warehouse-load",
         header: "# Warehouse-load matrix: a warehouse reads a column off rivet's Parquet file as the type rivet says it reads, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `ExportTarget::ALL`. A `type_*` row with `reads:` is a kind of `CommonKind::ALL` and has a cell per warehouse whose `TargetOutcome` for it is not `Refused`\n# (tests/scenarios/src/kind.rs). One test per warehouse loads a PostgreSQL column of every such kind and compares the type the warehouse read with\n# `rivet check --target`; it goes red when a kind has no column. The BigQuery and Snowflake tests skip without an account.\n# Every other row runs once: it names one test and claims only what it asserts, so a new warehouse does not force a test for it.\n# This grades the plain load of each warehouse, not `rivet load`, which declares the schema (docs/type-capability-matrix.yaml).\n\n"
     };
+    SourceConformance => {
+        slug: "source-conformance",
+        header: "# Source conformance matrix: every method of the `Source` and `Catalog` traits, called directly on a live source, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `SourceMethod::ALL` of tests/scenarios/src/source_method.rs).\n#\n# Columns = `SourceType::ALL`. A row is a method; `Source::catalog` lends the `Catalog` whose methods have rows of their own. The live cells call through a source that implements both\n# traits from the same list and records each call (tests/live/live_source_conformance.rs): a method added to a trait, which has no default body, does not compile there before it has\n# a row, and a cell that never calls its method is red. What an engine answers in its own way is an arm of the shared body.\n\n"
+    };
 }
 
 /// What a row varies over, read off its body: nothing, or the columns of a product enum.
@@ -246,7 +250,8 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         | Matrix::Sabotage
         | Matrix::CrossConfig
         | Matrix::TypeFidelity
-        | Matrix::CdcTypeFidelity => ("SourceType", Axis::Source.columns()),
+        | Matrix::CdcTypeFidelity
+        | Matrix::SourceConformance => ("SourceType", Axis::Source.columns()),
     }
 }
 
@@ -2462,6 +2467,18 @@ define_scenarios! {
             stem: "keyset_parallel_fanout",
         }),
     };
+    ChunkingPauseAfterTheRead => {
+        matrix: Chunking,
+        id: "pause_after_the_read",
+        what: "`tuning.throttle_ms` with `chunk_by_key` or `chunk_column`: the pause falls between chunks, so a chunk whose pauses add up past the source's limit on an open read still delivers every row.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_keyset_parallel.rs",
+            body: "a_chunk_rests_after_its_read_not_inside_it",
+            stem: "pause_after_the_read",
+        }),
+    };
     ChunkingKeysetParallelSamplerBoundedEveryDialect => {
         matrix: Chunking,
         id: "keyset_parallel_sampler_bounded__every_dialect",
@@ -3992,11 +4009,21 @@ define_scenarios! {
     CdcMysqlGrantsStatementNamingACapturedTableIsRefused => {
         matrix: Cdc,
         id: "cdc_mysql_grants_statement_naming_a_captured_table_is_refused",
-        what: "MySQL binlog statements: under `columns_from: grants` an `ADD INDEX` statement naming a captured table stops the stream before it, naming the table and the remedy, and the printed remedy gets past it.",
+        what: "MySQL binlog statements: under `columns_from: grants` a statement that retypes a column of a captured table, or adds one with a default, stops the stream before it, naming the table and the remedy, and the printed remedy gets past it.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_column_grants.rs",
-            test: "an_add_index_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql",
+            test: "a_column_retyped_or_added_with_a_default_is_refused_naming_the_table_and_the_remedy_mysql",
+        }),
+    };
+    CdcMysqlGrantsStatementThatChangesNoColumnIsReadPast => {
+        matrix: Cdc,
+        id: "cdc_mysql_grants_statement_that_changes_no_column_is_read_past",
+        what: "MySQL binlog statements: under `columns_from: grants` a statement naming a captured table that changes no column and no stored value (an index added, renamed or dropped, OPTIMIZE TABLE, a table comment, a nullable column added without a default) is read past, and the changes before and after it are delivered; a column change beside or after such a statement still stops the stream.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants.rs",
+            test: "only_a_statement_that_changes_no_column_and_no_row_is_read_past_under_the_policy_mysql",
         }),
     };
     CdcMysqlGrantsTruncateSpelledInAnotherCaseOrFoldedCharacterIsRefused => {
