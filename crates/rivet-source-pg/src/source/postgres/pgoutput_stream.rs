@@ -1,5 +1,7 @@
 //! Reading a `pgoutput` slot: the binary peek, its publication, and the batch it yields.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -149,7 +151,7 @@ pub(crate) fn create_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotPl
     if made.is_err() && created {
         drop_publications(client, at.slot);
     }
-    made?;
+    made.or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(plugin)
 }
 
@@ -258,7 +260,10 @@ impl PgChangeStream {
     /// Peek one bounded batch of a `pgoutput` slot into `pending` without consuming it.
     pub(crate) fn fill_pgoutput(&mut self, reader: &mut PgoutputReader) -> Result<()> {
         let horizon: Option<String> = if self.bound.is_none() {
-            self.client.query_one(HORIZON_SQL, &[])?.get(0)
+            self.client
+                .query_one(HORIZON_SQL, &[])
+                .or_code(&codes::SOURCE_QUERY_FAILED)?
+                .get(0)
         } else {
             None
         };
@@ -307,7 +312,7 @@ impl PgChangeStream {
             if e.code() == Some(&SqlState::UNDEFINED_OBJECT) {
                 publication_gap(&self.slot, &reader.publication)
             } else {
-                e.into()
+                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
             }
         })?;
         if reader.skipped.take() {

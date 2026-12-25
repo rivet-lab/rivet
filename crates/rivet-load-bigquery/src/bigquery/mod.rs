@@ -922,10 +922,13 @@ fn compact_summary(row: &[Option<String>]) -> Result<(u64, usize)> {
             .cloned()
             .flatten()
             .and_then(|s| s.parse().ok())
-            .with_context(|| {
-                format!(
-                    "compaction ran (buffer dropped) but its summary row had no readable \
+            .ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                    format!(
+                        "compaction ran (buffer dropped) but its summary row had no readable \
                      {what}: {row:?}"
+                    ),
                 )
             })
     };

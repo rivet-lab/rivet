@@ -12,7 +12,7 @@ name = "rivet_source"
 path = "src/lib.rs"
 
 [dependencies]
-anyhow = "1"
+anyhow = { workspace = true }
 arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
 arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
 bigdecimal = "0.4"

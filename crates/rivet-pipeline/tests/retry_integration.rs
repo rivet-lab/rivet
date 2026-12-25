@@ -1,10 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use anyhow::Context;
 use rivet_pipeline::facade::pipeline::for_tests::classify_error;
 
 fn classify(msg: &str) -> rivet_pipeline::facade::pipeline::for_tests::RetryClass {
-    classify_error(&None::<()>.context(msg.to_string()).unwrap_err())
+    classify_error(&anyhow::Error::msg(msg.to_string()))
 }
 
 // ─── classify_error coverage for all patterns ────────────────

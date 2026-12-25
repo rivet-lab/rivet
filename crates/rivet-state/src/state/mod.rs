@@ -1,3 +1,5 @@
+use crate::error::codes;
+use anyhow::OrCode as _;
 use rusqlite::Connection;
 
 use crate::error::Result;
@@ -537,7 +539,7 @@ impl StateStore {
     /// In-memory SQLite store for unit tests.
     #[allow(dead_code)]
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory()?;
+        let conn = Connection::open_in_memory().or_code(&codes::STATE_BACKEND_FAILED)?;
         migrate(&conn)?;
         Ok(Self {
             conn: StateConn::Sqlite(conn),
@@ -556,11 +558,14 @@ impl StateStore {
                 "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
                 [],
                 |r| r.get(0),
-            )?)
+            )
+            .or_code(&codes::STATE_BACKEND_FAILED)?)
         };
         let before = size()?;
-        c.execute_batch("VACUUM;")?;
-        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        c.execute_batch("VACUUM;")
+            .or_code(&codes::STATE_BACKEND_FAILED)?;
+        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .or_code(&codes::STATE_BACKEND_FAILED)?;
         Ok(Some((before, size()?)))
     }
 

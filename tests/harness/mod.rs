@@ -21,7 +21,7 @@
 
 #![allow(dead_code)] // stages fill in cell-by-cell; the scaffold lands first.
 
-use anyhow::{Context, Result, bail};
+use harness_anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
@@ -1821,7 +1821,7 @@ fn single_line(text: &str, what: &str) -> Result<String> {
     let line = lines
         .next()
         .with_context(|| format!("{what}: no data row"))?;
-    anyhow::ensure!(lines.next().is_none(), "{what}: more than one data row");
+    harness_anyhow::ensure!(lines.next().is_none(), "{what}: more than one data row");
     Ok(line.to_string())
 }
 
@@ -1832,7 +1832,7 @@ fn parse_int_row(what: &str, line: &str, sep: char, n: usize) -> Result<Vec<i64>
         .map(|x| x.trim().parse::<i64>())
         .collect::<Result<Vec<_>, _>>()
         .with_context(|| format!("parse {what} integers from `{line}`"))?;
-    anyhow::ensure!(
+    harness_anyhow::ensure!(
         vals.len() == n,
         "{what}: {} values, expected {n}",
         vals.len()
@@ -1859,7 +1859,7 @@ fn null_counts(
     let mut out = Vec::with_capacity(cols.len());
     for chunk in cols.chunks(NULL_PROFILE_COLUMNS_PER_QUERY) {
         let got = run(&null_count_select(chunk, &col, table), chunk.len())?;
-        anyhow::ensure!(
+        harness_anyhow::ensure!(
             got.len() == chunk.len(),
             "null-profile: {} counts for {} columns",
             got.len(),
@@ -2014,7 +2014,7 @@ fn sf_read(conn: &str, sql: &str) -> Result<Vec<Vec<serde_json::Value>>> {
         &var("RIVET_SF_WAREHOUSE")?,
         sql,
     )
-    .map_err(anyhow::Error::msg)
+    .map_err(harness_anyhow::Error::msg)
 }
 
 /// The one row of `sql` as `n` integers.
@@ -2023,7 +2023,7 @@ fn sf_ints(conn: &str, sql: &str, n: usize) -> Result<Vec<i64>> {
     let [row] = rows.as_slice() else {
         bail!("snowflake: {} rows, expected 1", rows.len());
     };
-    anyhow::ensure!(
+    harness_anyhow::ensure!(
         row.len() == n,
         "snowflake: {} values, expected {n}",
         row.len()

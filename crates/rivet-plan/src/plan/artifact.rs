@@ -1,5 +1,7 @@
 //! Plan artifact — the serializable result of `rivet plan`.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -157,12 +159,12 @@ impl PlanArtifact {
 
     /// Serialize to pretty-printed JSON.
     pub fn to_json_pretty(&self) -> Result<String> {
-        Ok(serde_json::to_string_pretty(self)?)
+        Ok(serde_json::to_string_pretty(self).or_code(&codes::INTERNAL_RUN_INVARIANT)?)
     }
 
     /// Deserialize from a JSON string.
     pub fn from_json(s: &str) -> Result<Self> {
-        Ok(serde_json::from_str(s)?)
+        serde_json::from_str(s).or_code(&codes::PLAN_ARTIFACT_INVALID)
     }
 
     /// Load from a JSON file on disk.

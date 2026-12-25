@@ -1,3 +1,4 @@
+use anyhow::OrCode as _;
 use std::sync::Arc;
 
 use futures_util::FutureExt;
@@ -171,7 +172,10 @@ impl CloudBackend for S3Backend {
             | DestinationCredential::AzureSas { .. } => {}
         }
 
-        through_rivet_http(Operator::new(builder)?, None)
+        through_rivet_http(
+            Operator::new(builder).or_code(&crate::error::codes::DEST_REQUEST_FAILED)?,
+            None,
+        )
     }
 }
 

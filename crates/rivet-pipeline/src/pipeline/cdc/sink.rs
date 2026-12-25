@@ -1,5 +1,7 @@
 //! CDC file sink — canonical change stream → typed Arrow `RecordBatch` → a temp part → the existing **commit seam** (`write_part_file` → `Destination`), then a `RunManifest` + `_SUCCESS` at clean end.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1117,11 +1119,12 @@ fn flush(
                 .cloned()
                 .collect::<Vec<_>>(),
         ));
-        let bare = RecordBatch::try_new(base, arrays.clone())?;
+        let bare =
+            RecordBatch::try_new(base, arrays.clone()).or_code(&codes::INTERNAL_TYPE_BUILDER)?;
         arrays.push(crate::enrich::row_hash_array(&bare, &covered)?);
-        RecordBatch::try_new(schema.clone(), arrays)?
+        RecordBatch::try_new(schema.clone(), arrays).or_code(&codes::INTERNAL_TYPE_BUILDER)?
     } else {
-        RecordBatch::try_new(schema.clone(), arrays)?
+        RecordBatch::try_new(schema.clone(), arrays).or_code(&codes::INTERNAL_TYPE_BUILDER)?
     };
     crate::source::refuse_decimal_overflow(&batch)?;
     crate::source::refuse_non_json(&batch, |c| overridden.contains(c))?;
@@ -1159,9 +1162,10 @@ fn upload_slices(
     for (k, (rows, note)) in slices.into_iter().enumerate() {
         let one = || -> Result<(PartRecord, Vec<(String, u64)>)> {
             let data = batch.slice(rows.start, rows.len());
-            let tmp = NamedTempFile::new()?;
+            let tmp = NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
             let fmt = crate::format::create_format(format, part_compression(format), None, None);
-            let writer: Box<dyn std::io::Write + Send> = Box::new(tmp.reopen()?);
+            let writer: Box<dyn std::io::Write + Send> =
+                Box::new(tmp.reopen().or_code(&codes::RUN_PART_NOT_WRITTEN)?);
             let mut w = fmt.create_writer(schema, writer)?;
             w.write_batch(&data)?;
             if let Some(note) = &note {

@@ -619,13 +619,11 @@ pub(crate) fn plan_logs(
         }
     }
     let log_gap = |why: String| {
-        if seeded!("oracle-cdc-log-gap-uncoded", true, false) {
-            #[expect(clippy::disallowed_methods, reason = "the seeded uncoded log gap")]
-            let uncoded = anyhow::Error::msg(why);
-            uncoded
-        } else {
+        seeded!(
+            "oracle-cdc-log-gap-uncoded",
+            crate::seeded::uncoded(why),
             crate::source::cdc::checkpoint_identity::log_gap(why)
-        }
+        )
     };
     if threads.is_empty() {
         return Err(log_gap(format!(
@@ -721,6 +719,15 @@ impl std::fmt::Display for LogSetFault {
 
 impl std::error::Error for LogSetFault {}
 
+impl crate::error::Coded for LogSetFault {
+    fn code(&self) -> crate::error::Code {
+        match self {
+            Self::Hole(..) => crate::error::codes::SOURCE_CDC_LOG_GAP,
+            Self::Reused { .. } => crate::error::codes::SOURCE_CDC_LOG_SET_CHANGED,
+        }
+    }
+}
+
 /// Whether `e` may be cured by re-listing the logs.
 pub(crate) fn re_plannable(e: &anyhow::Error) -> bool {
     e.is::<LogSetFault>() || names_a_log_set_change(&format!("{e:#}"))
@@ -760,10 +767,13 @@ pub(crate) fn log_set_changed_error(e: anyhow::Error) -> anyhow::Error {
     if !names_a_log_set_change(&format!("{e:#}")) {
         return e;
     }
-    e.context(format!(
-        "oracle cdc: the redo log changed under LogMiner {REMINE_ATTEMPTS} times while mining \
-         (a log switch reused or archived a file it had registered); nothing past the last \
-         acknowledged change was checkpointed, so rerunning resumes without loss"
+    e.context(crate::error::CodedError::new(
+        crate::error::codes::SOURCE_CDC_LOG_SET_CHANGED,
+        format!(
+            "oracle cdc: the redo log changed under LogMiner {REMINE_ATTEMPTS} times while mining \
+             (a log switch reused or archived a file it had registered); nothing past the last \
+             acknowledged change was checkpointed, so rerunning resumes without loss"
+        ),
     ))
 }
 

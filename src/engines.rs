@@ -594,13 +594,13 @@ mod denial_breadth_tests {
         let err = client.query("SELECT 1", &[]).expect_err("refused");
         drop(client);
         drop(queries);
-        anyhow::Error::new(err)
+        anyhow::Error::uncoded(err)
     }
 
     /// Under `columns_from: grants` the typed denial of every server is coded, whatever the source engine: a state backend on PostgreSQL can raise one beside a MySQL source.
     #[test]
     fn the_denial_judges_are_every_engine_so_a_denial_from_any_server_is_coded() {
-        let mysql = anyhow::Error::new(::mysql::Error::MySqlError(::mysql::MySqlError {
+        let mysql = anyhow::Error::uncoded(::mysql::Error::MySqlError(::mysql::MySqlError {
             state: "42000".into(),
             message: "SELECT command denied".into(),
             code: 1143,

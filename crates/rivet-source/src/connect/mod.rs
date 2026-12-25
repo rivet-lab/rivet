@@ -56,7 +56,7 @@ mod connect_error_tests {
     #[test]
     fn an_http_host_that_cannot_resolve_is_a_reconnect_retry() {
         let url = "http://rivet-no-such-host.invalid:8123";
-        let raw = anyhow::Error::new(failed_get(url));
+        let raw = anyhow::Error::uncoded(failed_get(url));
         assert_eq!(
             classify_error(&raw),
             PERMANENT,
@@ -109,7 +109,7 @@ mod connect_error_tests {
                 PERMANENT,
             ),
         ] {
-            let raw = classify_error(&anyhow::Error::new(failed_get(&url)));
+            let raw = classify_error(&anyhow::Error::uncoded(failed_get(&url)));
             let seen = classify_error(&describe_http_error(
                 &url,
                 Surface::ClickhouseLoad,
@@ -214,7 +214,7 @@ mod connect_error_tests {
         let listener = crate::test_stub::bind();
         let url = format!("http://{}", listener.local_addr().expect("its address"));
         let within = std::time::Duration::from_millis(300);
-        let raw = classify_error(&anyhow::Error::new(failed_get_within(&url, within)));
+        let raw = classify_error(&anyhow::Error::uncoded(failed_get_within(&url, within)));
         let slow = failed_get_within(&url, within);
         let seen = describe_http_error(&url, Surface::ClickhouseLoad, slow);
         assert!(
@@ -347,10 +347,6 @@ mod connect_error_tests {
         );
         assert!(refused.downcast_ref::<super::UnreachableTarget>().is_some());
         let text = "error connecting to server: Connection refused (os error 61)";
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test builds an uncoded error around a typed payload"
-        )]
         let uncoded = anyhow::Error::msg(text);
         let before = crate::error::retry::classify_error(&uncoded);
         assert_eq!(crate::error::retry::classify_error(&refused), before);
@@ -456,7 +452,7 @@ mod connect_error_tests {
     fn a_server_reply_at_connect_quoting_a_resolver_phrase_is_not_an_unreachable_host() {
         let url = "mysql://u:p@db.invalid:3306/d";
         let reply = || {
-            anyhow::Error::new(mysql::Error::MySqlError(mysql::error::MySqlError {
+            anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::error::MySqlError {
                 state: "28000".to_string(),
                 message: "Access denied for user 'no such host'@'10.0.0.1'".to_string(),
                 code: 1045,

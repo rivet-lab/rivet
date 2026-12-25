@@ -1,6 +1,8 @@
 //! The SQLite-vs-Postgres dispatch seam for the state layer.
 
 use crate::error::Result;
+use crate::error::codes;
+use anyhow::OrCode as _;
 
 use super::{StateConn, StateStore, pg_sql};
 
@@ -170,16 +172,20 @@ impl StateStore {
     ) -> Result<Vec<T>> {
         match &self.conn {
             StateConn::Sqlite(c) => {
-                let mut stmt = c.prepare(sql)?;
-                let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
-                    Ok(map(row))
-                })?;
+                let mut stmt = c.prepare(sql).or_code(&codes::STATE_BACKEND_FAILED)?;
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                        Ok(map(row))
+                    })
+                    .or_code(&codes::STATE_BACKEND_FAILED)?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(Into::into)
+                    .or_code(&codes::STATE_BACKEND_FAILED)
             }
             StateConn::Postgres(client) => {
                 let mut c = client.borrow_mut();
-                let rows = c.query(&pg_sql(sql), &pg_params(params))?;
+                let rows = c
+                    .query(&pg_sql(sql), &pg_params(params))
+                    .or_code(&codes::STATE_BACKEND_FAILED)?;
                 Ok(rows.iter().map(|row| map(row)).collect())
             }
         }
@@ -200,12 +206,14 @@ impl StateStore {
         match &self.conn {
             StateConn::Sqlite(c) => {
                 let _turn = self.write_turn();
-                Ok(c.execute(sql, rusqlite::params_from_iter(params.iter()))?)
+                Ok(c.execute(sql, rusqlite::params_from_iter(params.iter()))
+                    .or_code(&codes::STATE_BACKEND_FAILED)?)
             }
             StateConn::Postgres(client) => {
                 let mut c = client.borrow_mut();
                 #[expect(clippy::as_conversions)]
-                Ok(c.execute(&pg_sql(sql), &pg_params(params))? as usize)
+                Ok(c.execute(&pg_sql(sql), &pg_params(params))
+                    .or_code(&codes::STATE_BACKEND_FAILED)? as usize)
             }
         }
     }
@@ -258,8 +266,13 @@ impl StateStore {
     /// Run a parameterless statement on the active backend.
     fn batch(&self, sql: &str) -> Result<()> {
         match &self.conn {
-            StateConn::Sqlite(c) => Ok(c.execute_batch(sql)?),
-            StateConn::Postgres(client) => Ok(client.borrow_mut().batch_execute(sql)?),
+            StateConn::Sqlite(c) => {
+                Ok(c.execute_batch(sql).or_code(&codes::STATE_BACKEND_FAILED)?)
+            }
+            StateConn::Postgres(client) => Ok(client
+                .borrow_mut()
+                .batch_execute(sql)
+                .or_code(&codes::STATE_BACKEND_FAILED)?),
         }
     }
 }

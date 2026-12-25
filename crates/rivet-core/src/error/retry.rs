@@ -643,7 +643,7 @@ mod tests {
         use opendal::ErrorKind;
         let of = |kind| {
             let e = opendal::Error::new(kind, "status: 403 not found");
-            store_verdict(&anyhow::Error::new(e).context("probe"))
+            store_verdict(&anyhow::Error::uncoded(e).context("probe"))
         };
         assert_eq!(of(ErrorKind::PermissionDenied), Some(StoreVerdict::Denied));
         assert_eq!(of(ErrorKind::NotFound), Some(StoreVerdict::NotFound));
@@ -699,7 +699,7 @@ mod tests {
     fn an_io_error_kind_decides_before_its_text() {
         use std::io::{Error, ErrorKind};
         let class = |kind, text: &str| {
-            classify_error(&anyhow::Error::new(Error::new(kind, text.to_string())))
+            classify_error(&anyhow::Error::uncoded(Error::new(kind, text.to_string())))
         };
         for kind in [
             ErrorKind::ConnectionReset,
@@ -977,7 +977,7 @@ mod tests {
             message: "Query interrupted: timed out".to_string(),
             code: 3024,
         });
-        let c = classify_error(&anyhow::Error::new(err));
+        let c = classify_error(&anyhow::Error::uncoded(err));
         assert_eq!(
             c, PERMANENT,
             "MySQL ER_QUERY_TIMEOUT (3024) is a deterministic duration timeout — must be permanent regardless of message wording"
@@ -1140,10 +1140,10 @@ mod tests {
 
     #[test]
     fn a_typed_drift_stop_is_never_retried_even_if_its_text_says_dns() {
-        let err: anyhow::Error = crate::error::SchemaDriftError::new(
+        let err: anyhow::Error = crate::error::coded(
+            crate::error::codes::RUN_SCHEMA_DRIFT,
             "schema drift detected for export 'dns_records': column added",
-        )
-        .into();
+        );
         assert!(!classify_error(&err).is_transient());
     }
 
@@ -1297,11 +1297,12 @@ mod tests {
                 "SELECT command denied to user 'u'@'h' for column 'deadlock_flag' in table 't'",
             ),
         ] {
-            let inner = anyhow::Error::new(mysql::Error::MySqlError(mysql::error::MySqlError {
-                state: "42S22".to_string(),
-                message: message.to_string(),
-                code,
-            }));
+            let inner =
+                anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::error::MySqlError {
+                    state: "42S22".to_string(),
+                    message: message.to_string(),
+                    code,
+                }));
             let out = crate::error::recoded(
                 &inner,
                 crate::error::codes::SOURCE_QUERY_FAILED,
@@ -1324,11 +1325,12 @@ mod tests {
             (1213, "Deadlock found when trying to get lock", 2),
             (1053, "Server shutdown in progress", 2),
         ] {
-            let inner = anyhow::Error::new(mysql::Error::MySqlError(mysql::error::MySqlError {
-                state: "HY000".to_string(),
-                message: message.to_string(),
-                code,
-            }));
+            let inner =
+                anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::error::MySqlError {
+                    state: "HY000".to_string(),
+                    message: message.to_string(),
+                    code,
+                }));
             let out = crate::error::recoded(
                 &inner,
                 crate::error::codes::SOURCE_QUERY_FAILED,
@@ -1448,20 +1450,20 @@ mod tests {
             )
             .with_context("response", "headers: {\"keep-alive\": \"timeout=5\"}")
         };
-        let raw = anyhow::Error::new(azurite_404()).context("upload");
+        let raw = anyhow::Error::uncoded(azurite_404()).context("upload");
         assert!(format!("{raw:#}").contains("timeout"), "{raw:#}");
         assert_eq!(classify_error(&raw), PERMANENT, "{raw:#}");
-        let streamed = anyhow::Error::new(std::io::Error::new(
+        let streamed = anyhow::Error::uncoded(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             azurite_404(),
         ));
         assert_eq!(classify_error(&streamed), PERMANENT, "{streamed:#}");
-        let denied = anyhow::Error::new(opendal::Error::new(
+        let denied = anyhow::Error::uncoded(opendal::Error::new(
             opendal::ErrorKind::PermissionDenied,
             "request timeout policy",
         ));
         assert_eq!(classify_error(&denied), PERMANENT);
-        let blip = anyhow::Error::new(
+        let blip = anyhow::Error::uncoded(
             opendal::Error::new(opendal::ErrorKind::Unexpected, "send http request")
                 .set_temporary(),
         );
@@ -1477,7 +1479,7 @@ mod tests {
     fn mysql_codec_errors_keep_their_class_except_a_connection_lost_mid_packet() {
         use mysql_common::proto::codec::error::PacketCodecError;
         use std::io::{Error as E, ErrorKind as K};
-        let full = |e: mysql::Error| classify_error(&anyhow::Error::new(e));
+        let full = |e: mysql::Error| classify_error(&anyhow::Error::uncoded(e));
         let codec = mysql::Error::CodecError;
         let cut = E::other("bytes remaining on stream");
         assert_eq!(full(codec(PacketCodecError::Io(cut))), TRANSIENT_RECONNECT);
@@ -1506,8 +1508,8 @@ mod tests {
     fn each_typed_permanent_marker_alone_is_permanent_through_the_marker_seam() {
         use crate::error::{JobWaitTimeout, StatementDurationTimeout, TlsHandshakeFailed, codes};
         let markers = [
-            anyhow::Error::new(StatementDurationTimeout::postgres(10)),
-            anyhow::Error::new(JobWaitTimeout::bigquery("job_1", 900)),
+            anyhow::Error::uncoded(StatementDurationTimeout::postgres(10)),
+            anyhow::Error::uncoded(JobWaitTimeout::bigquery("job_1", 900)),
             test_anyhow!("handshake").context(TlsHandshakeFailed::new(
                 "tls failed".to_string(),
                 codes::SOURCE_CONNECT_FAILED,

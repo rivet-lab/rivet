@@ -9,20 +9,10 @@
 #[cfg(any(test, feature = "testkit"))]
 pub fn test_error(args: std::fmt::Arguments<'_>) -> anyhow::Error {
     if let Some(message) = args.as_str() {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "a unit test builds an uncoded error"
-        )]
-        let uncoded = anyhow::Error::msg(message);
-        return uncoded;
+        return anyhow::Error::msg(message);
     }
     let text = std::fmt::format(args);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a unit test builds an uncoded error"
-    )]
-    let uncoded = anyhow::Error::msg(text);
-    uncoded
+    anyhow::Error::msg(text)
 }
 
 /// An uncoded error, as `anyhow!` builds it from a format string.
@@ -156,50 +146,6 @@ impl ExitClass {
     }
 }
 
-/// Typed marker for a data-integrity failure (exit `3`) that wraps the bail message verbatim: [`classify_exit`] reads the type, not the wording, as for `StatementDurationTimeout`.
-#[derive(Debug)]
-pub struct DataIntegrityError(String);
-
-impl DataIntegrityError {
-    /// Wrap an existing human-facing message as a data-integrity failure.
-    /// The message text is preserved verbatim for `Display`.
-    pub fn new(message: impl Into<String>) -> Self {
-        Self(message.into())
-    }
-}
-
-impl std::fmt::Display for DataIntegrityError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for DataIntegrityError {}
-
-/// Typed marker for a **schema-drift** failure (exit `4`).
-///
-/// Same contract as [`DataIntegrityError`]: classification rides on the type via
-/// downcast, `Display` reproduces the original message verbatim. Constructed
-/// where `on_schema_drift: fail` aborts the run.
-#[derive(Debug)]
-pub struct SchemaDriftError(String);
-
-impl SchemaDriftError {
-    /// Wrap an existing human-facing message as a schema-drift failure.
-    /// The message text is preserved verbatim for `Display`.
-    pub fn new(message: impl Into<String>) -> Self {
-        Self(message.into())
-    }
-}
-
-impl std::fmt::Display for SchemaDriftError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for SchemaDriftError {}
-
 /// Typed marker carrying an **already-decided** process exit code.
 ///
 /// A parallel-export child runs in its own process, classifies its own failure,
@@ -217,6 +163,12 @@ impl std::fmt::Display for PreclassifiedExit {
 }
 
 impl std::error::Error for PreclassifiedExit {}
+
+impl Coded for PreclassifiedExit {
+    fn code(&self) -> Code {
+        codes::RUN_UNITS_FAILED
+    }
+}
 
 /// A statement-duration timeout rivet raised itself (the MSSQL source enforces `tuning.statement_timeout_s` client-side): [`retry::classify_error`] reads the type, so it stays permanent whatever the wording.
 #[derive(Debug)]
@@ -290,6 +242,12 @@ impl std::fmt::Display for StatementDurationTimeout {
 
 impl std::error::Error for StatementDurationTimeout {}
 
+impl Coded for StatementDurationTimeout {
+    fn code(&self) -> Code {
+        codes::SOURCE_STATEMENT_TIMEOUT
+    }
+}
+
 /// A connect that failed in the TLS handshake: a configuration fault no retry fixes (the classifier keys on the TYPE), coded by the surface that dialled.
 #[derive(Debug)]
 pub struct TlsHandshakeFailed {
@@ -303,15 +261,18 @@ impl std::fmt::Display for TlsHandshakeFailed {
     }
 }
 
+impl std::error::Error for TlsHandshakeFailed {}
+
+impl Coded for TlsHandshakeFailed {
+    fn code(&self) -> Code {
+        self.code
+    }
+}
+
 impl TlsHandshakeFailed {
     /// The marker over the verdict and its remedy, carrying the code of the surface that dialled.
     pub(crate) fn new(text: String, code: Code) -> Self {
         Self { text, code }
-    }
-
-    /// The code the dialling surface reports this failure under.
-    pub(crate) fn code(&self) -> Code {
-        self.code
     }
 }
 
@@ -334,15 +295,18 @@ pub struct UnreachableTarget {
     code: Code,
 }
 
+impl std::error::Error for UnreachableTarget {}
+
+impl Coded for UnreachableTarget {
+    fn code(&self) -> Code {
+        self.code
+    }
+}
+
 impl UnreachableTarget {
     /// The marker over the words that name the endpoint, why it was not reached, and the code of the surface that dialled.
     pub(crate) fn new(text: String, kind: UnreachableKind, code: Code) -> Self {
         Self { text, kind, code }
-    }
-
-    /// The code the dialling surface reports this failure under.
-    pub(crate) fn code(&self) -> Code {
-        self.code
     }
 
     /// Why the endpoint was not reached.
@@ -435,6 +399,12 @@ impl std::fmt::Display for JobWaitTimeout {
 
 impl std::error::Error for JobWaitTimeout {}
 
+impl Coded for JobWaitTimeout {
+    fn code(&self) -> Code {
+        codes::LOAD_WAREHOUSE_WAIT_EXPIRED
+    }
+}
+
 /// Self-consistency failures detected by [`RunManifest::validate_self_consistency`].
 ///
 /// These represent writer bugs, not destination drift; M5 destination-state
@@ -469,6 +439,12 @@ impl std::fmt::Display for ManifestInconsistency {
     }
 }
 
+impl Coded for ManifestInconsistency {
+    fn code(&self) -> Code {
+        codes::LOAD_MANIFEST_INCONSISTENT
+    }
+}
+
 impl std::error::Error for ManifestInconsistency {}
 
 /// A load that stopped before touching the warehouse. The ledger records such a stop as
@@ -488,6 +464,12 @@ impl std::error::Error for Refused {
     }
 }
 
+impl Coded for Refused {
+    fn code(&self) -> Code {
+        code_of(&self.0).unwrap_or(codes::LOAD_RUN_NOT_LOADABLE)
+    }
+}
+
 impl Refused {
     /// The error that stopped the load: its code and exit class are the stop's own.
     pub(crate) fn cause(&self) -> &anyhow::Error {
@@ -495,65 +477,13 @@ impl Refused {
     }
 }
 
-/// What decides the exit of an [`ErrorKind::Environment`] code: the code, or the typed verdict of the cause it carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Retry {
-    /// A fact the code names (a missing object, an unset secret): exit 1 whatever the message holds.
-    Never,
-    /// The code's own remedy is to run again: exit 2 whatever the message holds.
-    Always,
-    /// The cause the stop wraps: exit 2 when its typed verdict is transient, else 1.
-    ByCause,
-}
-
-/// What KIND of failure a coded error is — the dimension an operator (and the release gate)
-/// branches on: fix the input, fix the environment, decide, stop and investigate, report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ErrorKind {
-    /// Invalid config or command line: the same input fails the same way.
-    Usage,
-    /// The world outside rivet: network, credentials, permissions, a missing object. Its [`Retry`] says what decides the exit.
-    Environment(Retry),
-    /// rivet stopped on purpose so as not to lose, duplicate or overwrite data.
-    Refusal,
-    /// A live rivet process holds the lease or lock this command needs: the same command succeeds once it ends.
-    Busy,
-    /// The warehouse answered with a failure it documents as retryable: the same command succeeds later.
-    Transient,
-    /// A verification found the data wrong.
-    Integrity,
-    /// An invariant did not hold: a bug.
-    Internal,
-}
-
-impl ErrorKind {
-    /// The lowercase name the docs and JSON use.
-    pub fn name(self) -> &'static str {
-        match self {
-            ErrorKind::Usage => "usage",
-            ErrorKind::Environment(_) => "environment",
-            ErrorKind::Refusal => "refusal",
-            ErrorKind::Busy => "busy",
-            ErrorKind::Transient => "transient",
-            ErrorKind::Integrity => "integrity",
-            ErrorKind::Internal => "internal",
-        }
-    }
-}
-
-/// One registered error code: its stable id, kind, and the one thing an operator does about it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Code {
-    pub id: &'static str,
-    pub kind: ErrorKind,
-    pub action: &'static str,
-}
+pub use anyhow::{Code, Coded, ErrorKind, Retry};
 
 /// Typed marker carrying a **stable error code** (`RIVET_CONFIG_*` /
 /// `RIVET_SOURCE_*`), for config / source failures that an operator's tooling
 /// greps by code rather than by wording.
 ///
-/// Same contract as [`DataIntegrityError`]: the code rides on the type via
+/// The code rides on the type via
 /// downcast (so a reworded message never moves the code), and `Display`
 /// reproduces the wrapped message verbatim — the console line is unchanged except
 /// for the `[CODE]` prefix `main` adds. [`error_code`] reads `code` for the JSON
@@ -634,14 +564,23 @@ impl std::fmt::Display for CodedError {
 
 impl std::error::Error for CodedError {}
 
+impl Coded for CodedError {
+    fn code(&self) -> Code {
+        self.code
+    }
+}
+
 /// An error value carrying `code`, for `map_err` / `ok_or_else` / `Err(..)` sites.
 pub fn coded(code: Code, message: impl Into<String>) -> anyhow::Error {
     anyhow::Error::new(CodedError::new(code, message))
 }
 
+/// The surface code of a library error whose caller puts the real code over it: its own verdict decides the retry.
+pub const CARRIED: &Code = &codes::RUN_UNITS_FAILED;
+
 /// [`coded`] over the `io::Error` it reports, kept in the chain so its kind classifies the retry.
 pub fn coded_io(code: Code, message: impl Into<String>, source: std::io::Error) -> anyhow::Error {
-    anyhow::Error::new(source).context(CodedError::new(code, message))
+    anyhow::Error::surfaced(CARRIED, source).context(CodedError::new(code, message))
 }
 
 /// [`coded`] over `cause`, whose typed verdict and absent object the stop keeps.
@@ -660,12 +599,12 @@ pub fn coded_driver<E: std::error::Error + Send + Sync + 'static>(
     cause: E,
 ) -> anyhow::Error {
     let message = format!("{what}: {cause}");
-    coded_over(code, message, &anyhow::Error::new(cause))
+    coded_over(code, message, &anyhow::Error::surfaced(CARRIED, cause))
 }
 
 /// `err` under `code` with its words unchanged and its retry verdict kept; an error that already carries a code passes through.
 pub fn coded_flat(code: Code, err: anyhow::Error) -> anyhow::Error {
-    if error_code(&err).is_some() {
+    if named_code(&err).is_some() {
         return err;
     }
     let message = format!("{err:#}");
@@ -682,25 +621,28 @@ pub fn rule_of<R: std::any::Any + Copy>(err: &anyhow::Error) -> Option<R> {
     coded_error(stop_cause(err))?.rule()
 }
 
-/// The stable `RIVET_*` error code for a failure, if one was tagged via
-/// [`CodedError`] anywhere in the anyhow context chain. `main` surfaces it as the
-/// JSON `code` field and a `[CODE]` prefix on the text error line.
+/// The stable `RIVET_*` code of a failure: the one an error in its chain names, else the one of the surface the library error was met at.
 pub fn error_code(err: &anyhow::Error) -> Option<&'static str> {
+    registered_code(err).map(|c| c.id)
+}
+
+/// [`error_code`] with its kind and action.
+pub fn registered_code(err: &anyhow::Error) -> Option<Code> {
+    named_code(err).or_else(|| stop_cause(err).surface())
+}
+
+/// The code an error in the chain names itself, without the surface code of a library error: whether a caller still has to name one.
+pub fn named_code(err: &anyhow::Error) -> Option<Code> {
     let err = stop_cause(err);
     if let Some(c) = coded_error(err) {
-        return Some(c.code());
-    }
-    // The existing source-side statement-timeout marker also gets a stable code,
-    // so the long-query failure an operator's `statement_timeout` tooling watches
-    // for is greppable without re-tagging its construction site.
-    if err.downcast_ref::<StatementDurationTimeout>().is_some() {
-        return Some(codes::SOURCE_STATEMENT_TIMEOUT.id);
+        return Some(c.code);
     }
     if let Some(tls) = err.downcast_ref::<TlsHandshakeFailed>() {
-        return Some(tls.code().id);
+        return Some(tls.code());
     }
     err.downcast_ref::<UnreachableTarget>()
-        .map(|target| target.code().id)
+        .map(UnreachableTarget::code)
+        .or_else(|| err.named())
 }
 
 /// Why the connect seam marked the failed connect in `err` as never having reached the server, if it did.
@@ -709,7 +651,7 @@ pub fn unreachable_marker_kind(err: &anyhow::Error) -> Option<UnreachableKind> {
         .map(UnreachableTarget::kind)
 }
 
-/// The registered [`Code`] a failure carries through [`CodedError`], if any.
+/// The registered [`Code`] a failure carries through [`CodedError`], if any; a surface code is not one.
 pub fn code_of(err: &anyhow::Error) -> Option<Code> {
     coded_error(stop_cause(err)).map(|c| c.code)
 }
@@ -725,7 +667,7 @@ fn coded_error(err: &anyhow::Error) -> Option<&CodedError> {
     })
 }
 
-/// The process exit code of `err` by [`ExitClass`]: a [`PreclassifiedExit`] verbatim, else its stop class ([`SchemaDriftError`] `4`, [`DataIntegrityError`] or [`ManifestInconsistency`] `3`, a [`CodedError`] by kind), else `2` when [`retry::classify_error`] calls it transient, else `1`.
+/// The process exit code of `err` by [`ExitClass`]: a [`PreclassifiedExit`] verbatim, else its stop class (a code by its kind), else `2` when [`retry::classify_error`] calls it transient, else `1`.
 pub fn classify_exit(err: &anyhow::Error) -> i32 {
     let err = stop_cause(err);
     // Each check downcasts through anyhow's context chain.
@@ -734,7 +676,7 @@ pub fn classify_exit(err: &anyhow::Error) -> i32 {
     if let Some(p) = err.downcast_ref::<PreclassifiedExit>() {
         return p.0;
     }
-    if let Some(c) = stop_class(err) {
+    if let Some(c) = stop_class(err).or_else(|| surface_class(err)) {
         return c.code();
     }
     if retry::classify_error(err).is_transient() {
@@ -760,16 +702,26 @@ pub(crate) fn kept_verdict(err: &anyhow::Error) -> Option<retry::RetryClass> {
 
 /// The class a typed stop marker in the chain fixes regardless of wording; `None` leaves a wrapper that kept no cause to the transient check.
 pub(crate) fn stop_class(err: &anyhow::Error) -> Option<ExitClass> {
-    if err.downcast_ref::<SchemaDriftError>().is_some() {
-        return Some(ExitClass::SchemaDrift);
+    if let Some(coded) = coded_error(err) {
+        return kind_class(coded.code, coded.cause());
     }
-    if err.downcast_ref::<DataIntegrityError>().is_some()
-        || err.downcast_ref::<ManifestInconsistency>().is_some()
-    {
-        return Some(ExitClass::DataIntegrity);
+    if err.is::<TlsHandshakeFailed>() || err.is::<UnreachableTarget>() {
+        return None;
     }
-    let coded = coded_error(err)?;
-    match coded.kind() {
+    kind_class(err.named()?, None)
+}
+
+/// The class the surface code of a library error fixes when nothing in the chain names a code: it decides the exit, never the retry inside a run.
+fn surface_class(err: &anyhow::Error) -> Option<ExitClass> {
+    match named_code(err) {
+        Some(_) => None,
+        None => kind_class(err.surface()?, None),
+    }
+}
+
+/// The exit class `code` fixes over a cause whose typed verdict is `cause`; `None` leaves it to the transient check.
+fn kind_class(code: Code, cause: Option<retry::RetryClass>) -> Option<ExitClass> {
+    match code.kind {
         ErrorKind::Refusal => Some(ExitClass::Refusal),
         ErrorKind::Busy if seeded!("busy-stop-not-retryable", true, false) => {
             Some(ExitClass::Refusal)
@@ -777,7 +729,7 @@ pub(crate) fn stop_class(err: &anyhow::Error) -> Option<ExitClass> {
         ErrorKind::Transient
             if seeded!(
                 "transient-warehouse-code-exits-by-text",
-                coded.code() == codes::LOAD_WAREHOUSE_UNAVAILABLE.id,
+                code == codes::LOAD_WAREHOUSE_UNAVAILABLE,
                 false
             ) =>
         {
@@ -786,10 +738,11 @@ pub(crate) fn stop_class(err: &anyhow::Error) -> Option<ExitClass> {
         ErrorKind::Busy | ErrorKind::Transient => Some(ExitClass::Retryable),
         ErrorKind::Internal => Some(ExitClass::Internal),
         ErrorKind::Integrity => Some(ExitClass::DataIntegrity),
+        ErrorKind::Drift => Some(ExitClass::SchemaDrift),
         ErrorKind::Environment(_) if seeded!("stop-class", true, false) => None,
         ErrorKind::Usage | ErrorKind::Environment(Retry::Never) => Some(ExitClass::Generic),
         ErrorKind::Environment(Retry::Always) => Some(ExitClass::Retryable),
-        ErrorKind::Environment(Retry::ByCause) => coded.cause().map(|c| {
+        ErrorKind::Environment(Retry::ByCause) => cause.map(|c| {
             if c.is_transient() {
                 ExitClass::Retryable
             } else {
@@ -820,7 +773,7 @@ pub fn worst_typed_failure_idx(failures: &[anyhow::Error]) -> Option<usize> {
     (0..failures.len())
         .filter(|&i| {
             let e = &failures[i];
-            error_code(e).is_some()
+            named_code(e).is_some()
                 || stop_class(e).is_some()
                 || e.downcast_ref::<PreclassifiedExit>().is_some()
         })
@@ -884,6 +837,13 @@ pub(crate) mod codes {
         Code {
             id,
             kind: ErrorKind::Integrity,
+            action,
+        }
+    }
+    const fn drift(id: &'static str, action: &'static str) -> Code {
+        Code {
+            id,
+            kind: ErrorKind::Drift,
             action,
         }
     }
@@ -1016,6 +976,11 @@ pub(crate) mod codes {
             "RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE",
             "drop `endpoint:` to use the provider default, or point it at a loopback emulator with `allow_anonymous: true`",
         );
+        /// The source is a remote host and the config declares no `source.tls:` block.
+        pub const CONFIG_SOURCE_TLS_REQUIRED: Code = usage(
+            "RIVET_CONFIG_SOURCE_TLS_REQUIRED",
+            "add `source.tls: { mode: verify-full }` (with `ca_file:` for a private CA), or `source.tls: { mode: disable }` on a network path that is already trusted",
+        );
         /// An outbound `http://` URL on a remote host that would carry a credential or rows in cleartext.
         pub const CONFIG_REMOTE_PLAINTEXT: Code = usage(
             "RIVET_CONFIG_REMOTE_PLAINTEXT",
@@ -1081,6 +1046,12 @@ pub(crate) mod codes {
             "RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT",
             "re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
         );
+        /// The CDC checkpoint file could not be read or written.
+        pub const SOURCE_CDC_CHECKPOINT_NOT_STORED: Code = environment(
+            "RIVET_SOURCE_CDC_CHECKPOINT_NOT_STORED",
+            Retry::ByCause,
+            "make the checkpoint file the message names and its directory readable and writable, free disk space, then run again: the stream goes on from the position last stored",
+        );
         /// A CDC checkpoint is the one another stream (another config's export, or a `rivet cdc` command) still reads.
         pub const SOURCE_CDC_CHECKPOINT_SHARED: Code = refusal(
             "RIVET_SOURCE_CDC_CHECKPOINT_SHARED",
@@ -1093,6 +1064,12 @@ pub(crate) mod codes {
         pub const SOURCE_CDC_LOG_GAP: Code = refusal(
             "RIVET_SOURCE_CDC_LOG_GAP",
             "restore the missing log, or re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
+        );
+        /// The redo log changed under every attempt to mine it (Oracle).
+        pub const SOURCE_CDC_LOG_SET_CHANGED: Code = environment(
+            "RIVET_SOURCE_CDC_LOG_SET_CHANGED",
+            Retry::Always,
+            "run the export again: nothing past the last delivered change was checkpointed; if it repeats, give the database larger online redo logs so a switch does not overtake the read",
         );
         /// A captured table was TRUNCATEd: its removed rows have no change events to retract them downstream.
         pub const SOURCE_CDC_TRUNCATED: Code = refusal(
@@ -1171,6 +1148,12 @@ pub(crate) mod codes {
             "RIVET_STATE_NOT_WRITABLE",
             Retry::ByCause,
             "make the state database writable (the SQLite file and its directory, a read-only filesystem, a read-only role) and run again; the export did not start",
+        );
+        /// A row of the state database holds a value this binary cannot read.
+        pub const STATE_RECORD_UNREADABLE: Code = environment(
+            "RIVET_STATE_RECORD_UNREADABLE",
+            Retry::Never,
+            "restore the state database from its backup: the row the message names was changed by hand or damaged",
         );
         /// A run delivered its rows and manifest, and its incremental cursor write failed.
         pub const STATE_CURSOR_NOT_STORED: Code = environment(
@@ -1549,6 +1532,12 @@ pub(crate) mod codes {
             Retry::ByCause,
             "read the warehouse's reason in the message and fix what it names, then re-run",
         );
+        /// rivet stopped waiting for a warehouse job that may still be running.
+        pub const LOAD_WAREHOUSE_WAIT_EXPIRED: Code = environment(
+            "RIVET_LOAD_WAREHOUSE_WAIT_EXPIRED",
+            Retry::Never,
+            "check the job the message names in the warehouse before running again: it may still be running, and an append would land twice",
+        );
         /// The warehouse kept answering with a transient failure, or a job failed with a reason it documents as retryable.
         pub const LOAD_WAREHOUSE_UNAVAILABLE: Code = transient(
             "RIVET_LOAD_WAREHOUSE_UNAVAILABLE",
@@ -1746,6 +1735,12 @@ pub(crate) mod codes {
             "RIVET_DEST_MANIFEST_MISSING",
             "finish the export (a complete run writes `manifest.json` at the prefix) before `rivet repair`",
         );
+        /// The destination answered a read, a write or a listing with a failure.
+        pub const DEST_REQUEST_FAILED: Code = environment(
+            "RIVET_DEST_REQUEST_FAILED",
+            Retry::ByCause,
+            "check the destination the message names: its bucket or directory, the credential's rights on it, the free space and the network path",
+        );
         /// A write to the destination prefix failed (a part, the manifest or `_SUCCESS`), so no manifest names the parts already there.
         pub const DEST_MANIFEST_NOT_WRITTEN: Code = environment(
             "RIVET_DEST_MANIFEST_NOT_WRITTEN",
@@ -1802,6 +1797,32 @@ pub(crate) mod codes {
             "RIVET_RUN_UNITS_FAILED",
             Retry::ByCause,
             "fix the first cause the message names and run again; a checkpointed run resumes from where it stopped",
+        );
+        /// The run could not write or read back a part in its temporary directory.
+        pub const RUN_PART_NOT_WRITTEN: Code = environment(
+            "RIVET_RUN_PART_NOT_WRITTEN",
+            Retry::ByCause,
+            "free space in the temporary directory (`TMPDIR`) and check its write permission, then run again; no part of the failed write reached the destination",
+        );
+        /// The rows a run or `rivet reconcile` counted disagree with the source.
+        pub const RUN_RECONCILE_MISMATCH: Code = integrity(
+            "RIVET_RUN_RECONCILE_MISMATCH",
+            "compare the counts the output names before loading the run: rows changed in the source while the export read it, or rows are missing",
+        );
+        /// A `quality:` check with severity `fail` did not pass.
+        pub const RUN_QUALITY_FAILED: Code = integrity(
+            "RIVET_RUN_QUALITY_FAILED",
+            "check the rows the message names at the source, or change the export's `quality:` rule if it is wrong; `rivet load` does not read the run",
+        );
+        /// A transient failure after part of the export was written: a retry inside the run would deliver rows twice.
+        pub const RUN_RETRY_WOULD_DUPLICATE: Code = integrity(
+            "RIVET_RUN_RETRY_WOULD_DUPLICATE",
+            "run `rivet reconcile` to see what was delivered, then run the export again into a clean prefix, or use a mode with a checkpoint",
+        );
+        /// The source's columns changed and the export sets `on_schema_drift: fail`.
+        pub const RUN_SCHEMA_DRIFT: Code = drift(
+            "RIVET_RUN_SCHEMA_DRIFT",
+            "review the columns the message counts, then set `on_schema_drift: warn` to accept them, or put the source table back",
         );
         /// `run --reconcile` could not obtain the source count to compare.
         pub const RUN_RECONCILE_UNVERIFIED: Code = environment(
@@ -2132,6 +2153,7 @@ fn kind_exit(kind: ErrorKind) -> &'static str {
         ErrorKind::Refusal => "5",
         ErrorKind::Busy | ErrorKind::Transient => "2",
         ErrorKind::Integrity => "3",
+        ErrorKind::Drift => "4",
         ErrorKind::Internal => "6",
     }
 }
@@ -2328,14 +2350,14 @@ mod tests {
 
     #[test]
     fn schema_drift_marker_classifies_to_4() {
-        let err: anyhow::Error = SchemaDriftError::new("schema changed").into();
+        let err: anyhow::Error = coded(codes::RUN_SCHEMA_DRIFT, "schema changed");
         assert_eq!(classify_exit(&err), 4);
         assert_eq!(ExitClass::SchemaDrift.code(), 4);
     }
 
     #[test]
     fn data_integrity_marker_classifies_to_3() {
-        let err: anyhow::Error = DataIntegrityError::new("reconcile mismatch").into();
+        let err: anyhow::Error = coded(codes::RUN_RECONCILE_MISMATCH, "reconcile mismatch");
         assert_eq!(classify_exit(&err), 3);
         assert_eq!(ExitClass::DataIntegrity.code(), 3);
     }
@@ -2359,11 +2381,11 @@ mod tests {
     fn typed_markers_survive_anyhow_context_wrapping() {
         // The downcast walks the chain, so a context-wrapped marker still
         // classifies by type (the `apply` path wraps with context on the way up).
-        let drift: anyhow::Error = SchemaDriftError::new("drift").into();
+        let drift: anyhow::Error = coded(codes::RUN_SCHEMA_DRIFT, "drift");
         let wrapped = drift.context("export 'orders' failed");
         assert_eq!(classify_exit(&wrapped), 4);
 
-        let dup: anyhow::Error = DataIntegrityError::new("dup").into();
+        let dup: anyhow::Error = coded(codes::RUN_RETRY_WOULD_DUPLICATE, "dup");
         let wrapped = dup.context("export 'orders' failed");
         assert_eq!(classify_exit(&wrapped), 3);
     }
@@ -2373,9 +2395,10 @@ mod tests {
         // `pipeline::run`'s multi-failure path returns the representative typed
         // failure wrapped in a context string listing the others. The marker
         // must still downcast through that context so the exit class is right.
-        let dup: anyhow::Error =
-            DataIntegrityError::new("export 'orders': cannot safely retry (would duplicate rows)")
-                .into();
+        let dup: anyhow::Error = coded(
+            codes::RUN_RETRY_WOULD_DUPLICATE,
+            "export 'orders': cannot safely retry (would duplicate rows)",
+        );
         let aggregated = dup.context("2 export(s) failed; representative error follows (also: export 'events': connection reset)");
         assert_eq!(
             classify_exit(&aggregated),
@@ -2402,8 +2425,8 @@ mod tests {
         // The marker must reproduce the wrapped message byte-for-byte so the
         // operator-facing error line is unchanged from before the type existed.
         let msg = "export 'orders': 1 quality check(s) failed";
-        assert_eq!(format!("{}", DataIntegrityError::new(msg)), msg);
-        assert_eq!(format!("{}", SchemaDriftError::new(msg)), msg);
+        assert_eq!(coded(codes::RUN_QUALITY_FAILED, msg).to_string(), msg);
+        assert_eq!(coded(codes::RUN_SCHEMA_DRIFT, msg).to_string(), msg);
     }
 
     /// The families a code may name (`RIVET_<FAMILY>_<NAME>`).
@@ -2490,6 +2513,7 @@ mod tests {
                 | ErrorKind::Busy
                 | ErrorKind::Transient
                 | ErrorKind::Integrity
+                | ErrorKind::Drift
                 | ErrorKind::Internal => continue,
             };
             walked += 1;
@@ -2537,7 +2561,7 @@ mod tests {
     #[test]
     fn recoded_keeps_the_typed_verdict_of_the_error_it_wraps() {
         let server = |code: u16| {
-            anyhow::Error::new(mysql::Error::MySqlError(mysql::error::MySqlError {
+            anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::error::MySqlError {
                 state: "HY000".to_string(),
                 message: "x".to_string(),
                 code,
@@ -2558,7 +2582,7 @@ mod tests {
     /// The verdict a wrapper kept decides before any word of its own message, through a context layer and a second wrapper.
     #[test]
     fn a_kept_verdict_decides_through_context_layers_and_rewrapping() {
-        let inner = anyhow::Error::new(mysql::Error::MySqlError(mysql::error::MySqlError {
+        let inner = anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::error::MySqlError {
             state: "HY000".to_string(),
             message: "Server shutdown in progress".to_string(),
             code: 1053,
@@ -2590,7 +2614,7 @@ mod tests {
 #[cfg(test)]
 mod representative_failure_tests {
     use super::representative_failure_idx;
-    use crate::error::{DataIntegrityError, ExitClass, SchemaDriftError, classify_exit};
+    use crate::error::{ExitClass, classify_exit, coded, codes};
 
     #[test]
     fn empty_batch_has_no_representative() {
@@ -2603,9 +2627,9 @@ mod representative_failure_tests {
         // min/max selector would pick the generic error instead.
         let failures = vec![
             test_anyhow!("generic boom"),
-            SchemaDriftError::new("shape changed").into(),
+            coded(codes::RUN_SCHEMA_DRIFT, "shape changed"),
             test_anyhow!("another generic"),
-            DataIntegrityError::new("reconcile mismatch").into(),
+            coded(codes::RUN_RECONCILE_MISMATCH, "reconcile mismatch"),
         ];
         let idx = representative_failure_idx(&failures).unwrap();
         assert_eq!(
@@ -2620,7 +2644,7 @@ mod representative_failure_tests {
         // No data-integrity present → schema-drift (exit 4) is the scariest.
         let failures = vec![
             test_anyhow!("generic"),
-            SchemaDriftError::new("drift").into(),
+            coded(codes::RUN_SCHEMA_DRIFT, "drift"),
         ];
         let idx = representative_failure_idx(&failures).unwrap();
         assert_eq!(classify_exit(&failures[idx]), ExitClass::SchemaDrift.code());
@@ -2664,7 +2688,7 @@ mod representative_failure_tests {
         assert_eq!(worst_typed_failure_idx(&[transient(), transient()]), None);
         let typed: [fn() -> anyhow::Error; 3] = [
             || crate::error::coded(crate::error::codes::RUN_UNITS_FAILED, "permanent"),
-            || SchemaDriftError::new("drift").into(),
+            || coded(codes::RUN_SCHEMA_DRIFT, "drift"),
             || PreclassifiedExit(5).into(),
         ];
         for t in typed {
@@ -2676,7 +2700,7 @@ mod representative_failure_tests {
             worst_typed_failure_idx(&[refused(), refused(), transient()]),
             Some(1)
         );
-        let integrity: anyhow::Error = DataIntegrityError::new("mismatch").into();
+        let integrity: anyhow::Error = coded(codes::RUN_RECONCILE_MISMATCH, "mismatch");
         assert_eq!(
             worst_typed_failure_idx(&[integrity, refused(), transient()]),
             Some(0)
@@ -2732,7 +2756,7 @@ mod stop_marker_tests {
 
     #[test]
     fn a_refused_stop_shows_its_cause_and_keeps_the_cause_chain() {
-        let cause = anyhow::Error::new(std::io::Error::other("disk gone")).context("staging");
+        let cause = anyhow::Error::uncoded(std::io::Error::other("disk gone")).context("staging");
         let stop = Refused(cause);
         assert_eq!(stop.to_string(), "staging");
         assert_eq!(
@@ -2772,7 +2796,7 @@ mod stop_marker_tests {
         if temporary {
             e = e.set_temporary();
         }
-        anyhow::Error::from(e)
+        anyhow::Error::uncoded(e)
     }
 
     #[test]

@@ -8,7 +8,7 @@ use super::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
 use super::retry::{RetryClass, classify_error};
 use super::unit_driver::runner_of;
 use crate::config::capability::EngineCapabilities as _;
-use crate::error::{DataIntegrityError, Result};
+use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::plan::ResolvedRunPlan;
 use crate::source::{self, Source};
@@ -182,15 +182,15 @@ fn decide_export_retry(
         return ExportRetry::BailOriginal;
     }
     if files_committed > 0 {
-        return ExportRetry::BailDuplicateGuard(
-            DataIntegrityError::new(format!(
+        return ExportRetry::BailDuplicateGuard(crate::error::coded(
+            crate::error::codes::RUN_RETRY_WOULD_DUPLICATE,
+            format!(
                 "export '{}': transient error after {} file(s) written to destination \
                  — cannot safely retry (would duplicate rows). \
                  Run `rivet reconcile` to verify state. Original error: {:#}",
                 export_name, files_committed, err
-            ))
-            .into(),
-        );
+            ),
+        ));
     }
     ExportRetry::Retry
 }
@@ -630,19 +630,18 @@ mod tests {
                 panic!("expected BailDuplicateGuard, got {other:?}")
             }
         };
-        assert!(
-            synth.downcast_ref::<DataIntegrityError>().is_some(),
-            "duplicate-guard bail must carry the DataIntegrityError marker"
-        );
-        assert_eq!(crate::error::classify_exit(&synth), 3);
+        crate::error::assert_coded(&synth, "RIVET_RUN_RETRY_WOULD_DUPLICATE", 3);
     }
 
     #[test]
     fn decide_retry_a_quality_stop_named_like_a_timeout_bails_original() {
-        let err: anyhow::Error = DataIntegrityError::new(crate::quality::failure_message(
-            "session_timeouts",
-            &["column 'timeout_ms': 3 duplicate values"],
-        ))
+        let err: anyhow::Error = crate::error::coded(
+            crate::error::codes::RUN_RETRY_WOULD_DUPLICATE,
+            crate::quality::failure_message(
+                "session_timeouts",
+                &["column 'timeout_ms': 3 duplicate values"],
+            ),
+        )
         .into();
         let d = decide_export_retry(0, 3, 0, "session_timeouts", &err);
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");

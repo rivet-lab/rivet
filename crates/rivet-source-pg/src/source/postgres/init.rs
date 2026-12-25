@@ -1,3 +1,5 @@
+use crate::error::codes;
+use anyhow::OrCode as _;
 use postgres::Client;
 
 use crate::config::{SourceType, TlsConfig};
@@ -21,12 +23,14 @@ fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Client> {
 
 /// Tables and views in a PostgreSQL schema (`information_schema`).
 fn list_tables(client: &mut Client, schema: &str) -> Result<Vec<String>> {
-    let rows = client.query(
-        "SELECT table_name FROM information_schema.tables
+    let rows = client
+        .query(
+            "SELECT table_name FROM information_schema.tables
          WHERE table_schema = $1 AND table_type IN ('BASE TABLE', 'VIEW')
          ORDER BY table_name",
-        &[&schema],
-    )?;
+            &[&schema],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(rows.into_iter().map(|r| r.get::<_, String>(0)).collect())
 }
 
@@ -51,7 +55,8 @@ fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::In
                  SELECT oid FROM pg_namespace WHERE nspname = $2
              )",
             &[&table, &schema],
-        )?
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
         .and_then(|row| row.get::<_, Option<i64>>(0))
         .unwrap_or(0)
         .max(0);
@@ -68,30 +73,36 @@ fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::In
         .and_then(|row| row.get::<_, Option<i64>>(0))
         .filter(|v| *v > 0);
 
-    let pk_rows = client.query(
-        "SELECT a.attname
+    let pk_rows = client
+        .query(
+            "SELECT a.attname
          FROM pg_index i
          JOIN pg_attribute a ON a.attrelid = i.indrelid
              AND a.attnum = ANY(i.indkey)
          WHERE i.indrelid = to_regclass(quote_ident($1) || '.' || quote_ident($2))
            AND i.indrelid IS NOT NULL
            AND i.indisprimary",
-        &[&schema, &table],
-    )?;
+            &[&schema, &table],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     let pk_cols: std::collections::HashSet<String> =
         pk_rows.iter().map(|r| r.get::<_, String>(0)).collect();
 
-    let indexed_rows = client.query(LEADING_BTREE_KEY_SQL, &[&schema, &table])?;
+    let indexed_rows = client
+        .query(LEADING_BTREE_KEY_SQL, &[&schema, &table])
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     let indexed_cols: std::collections::HashSet<String> =
         indexed_rows.iter().map(|r| r.get::<_, String>(0)).collect();
 
-    let col_rows = client.query(
-        "SELECT column_name, data_type, is_nullable, numeric_precision, numeric_scale
+    let col_rows = client
+        .query(
+            "SELECT column_name, data_type, is_nullable, numeric_precision, numeric_scale
          FROM information_schema.columns
          WHERE table_schema = $1 AND table_name = $2
          ORDER BY ordinal_position",
-        &[&schema, &table],
-    )?;
+            &[&schema, &table],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
 
     if col_rows.is_empty() {
         return Err(init::table_not_found(&format!("{schema}.{table}")));

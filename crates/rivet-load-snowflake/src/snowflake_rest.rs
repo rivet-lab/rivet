@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::secret::Secret;
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, OrCode as _, Result};
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs8::{DecodePrivateKey, EncodePublicKey};
 use serde_json::{Map, Number, Value, json};
@@ -203,10 +203,12 @@ fn shared_http() -> Result<reqwest::blocking::Client> {
     if let Some(http) = HTTP.get() {
         return Ok(http.clone());
     }
-    let built = crate::http::blocking_client(Vec::new())?
+    let built = crate::http::blocking_client(Vec::new())
+        .or_code(&codes::INTERNAL_LOAD_INVARIANT)?
         .timeout(HTTP_TIMEOUT)
         .user_agent(concat!("rivet/", env!("CARGO_PKG_VERSION")))
         .build()
+        .or_code(&codes::INTERNAL_LOAD_INVARIANT)
         .context("building the Snowflake HTTP client")?;
     Ok(HTTP.get_or_init(|| built).clone())
 }
@@ -390,8 +392,8 @@ impl SnowflakeApi {
                     }
                 }
                 Err(e) => {
-                    last =
-                        anyhow::Error::new(e).context(format!("Snowflake {what} request failed"));
+                    last = anyhow::Error::surfaced(&codes::LOAD_WAREHOUSE_UNAVAILABLE, e)
+                        .context(format!("Snowflake {what} request failed"));
                 }
             }
             attempt += 1;

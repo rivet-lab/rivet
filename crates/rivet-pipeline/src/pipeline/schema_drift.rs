@@ -1,7 +1,7 @@
 //! Schema-drift detection + baseline persistence.
 
 use crate::config::SchemaDriftPolicy;
-use crate::error::{Result, SchemaDriftError};
+use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::plan::ResolvedRunPlan;
 use crate::state::{
@@ -292,15 +292,17 @@ fn hold_or_refuse(
             drift_lines(&change)
                 .iter()
                 .for_each(|line| log::error!("{line}"));
-            return Err(SchemaDriftError::new(format!(
-                "schema drift detected for export '{export_name}': \
+            return Err(crate::error::coded(
+                crate::error::codes::RUN_SCHEMA_DRIFT,
+                format!(
+                    "schema drift detected for export '{export_name}': \
                  {} column(s) added, {} removed, {} retyped — \
                  set `on_schema_drift: warn` to accept, or fix the schema mismatch",
-                change.added.len(),
-                change.removed.len(),
-                change.type_changed.len()
-            ))
-            .into());
+                    change.added.len(),
+                    change.removed.len(),
+                    change.type_changed.len()
+                ),
+            ));
         }
     }
     Ok(())
@@ -811,7 +813,7 @@ mod tests {
         let mut s = summary();
         let err = check_from_type_mappings(&mut src, &st, &plan, &mut s)
             .expect_err("a column retyped since the baseline aborts under fail");
-        assert!(err.downcast_ref::<SchemaDriftError>().is_some(), "{err:#}");
+        crate::error::assert_coded(&err, "RIVET_RUN_SCHEMA_DRIFT", 4);
         assert_eq!(src.catalog.seen_queries, vec![plan.base_query.clone()]);
 
         let same = vec![mapping("id", "bigint", crate::types::RivetType::Int64)];

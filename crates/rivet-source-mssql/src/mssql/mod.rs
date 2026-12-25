@@ -9,6 +9,8 @@ mod init;
 mod interface;
 mod partition_switch;
 mod preflight;
+use crate::error::codes;
+use anyhow::OrCode as _;
 pub use interface::MssqlEngine;
 mod proxy;
 
@@ -1086,9 +1088,11 @@ impl MssqlSource {
                     "SELECT CONVERT(varchar(24), sys.fn_cdc_get_max_lsn(), 1)",
                     &[],
                 )
-                .await?
+                .await
+                .or_code(&codes::SOURCE_QUERY_FAILED)?
                 .into_row()
-                .await?
+                .await
+                .or_code(&codes::SOURCE_QUERY_FAILED)?
                 .and_then(|r| r.get::<&str, _>(0).map(|s| s.to_string()));
 
             let instance = match capture_instance {
@@ -1201,7 +1205,14 @@ async fn instance_state(client: &mut MssqlClient, ci: &str) -> Result<InstanceSt
     );
     let mut state = InstanceState::Missing;
     for ask in 0..MIN_LSN_ASKS {
-        let Some(row) = client.query(sql.as_str(), &[&ci]).await?.into_row().await? else {
+        let Some(row) = client
+            .query(sql.as_str(), &[&ci])
+            .await
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .into_row()
+            .await
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
+        else {
             break;
         };
         state = instance_state_of_row(

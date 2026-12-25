@@ -35,6 +35,12 @@ macro_rules! seeded {
     };
 }
 
+/// The seeded defect of a stop raised without a code.
+#[cfg(feature = "seeded")]
+pub fn uncoded(text: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::msg(text.into())
+}
+
 /// The seeded defect: the unscaled value as an f64 would carry it, refused past 2^53 as the driver's f64 money was.
 #[cfg(feature = "seeded")]
 pub fn money_through_f64(value: i128, scale: u8) -> anyhow::Result<i128> {

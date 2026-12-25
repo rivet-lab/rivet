@@ -1,5 +1,7 @@
 //! **Layer: Execution** — MongoDB source engine (document store).
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::sync::Arc;
 
 use arrow::array::{ArrayRef, StringBuilder};
@@ -74,7 +76,9 @@ impl MongoSession {
         )?;
         let (client, db) = rt
             .block_on(async {
-                let mut opts = ClientOptions::parse(url).await?;
+                let mut opts = ClientOptions::parse(url)
+                    .await
+                    .or_code(&codes::SOURCE_QUERY_FAILED)?;
                 default_server_selection_timeout(&mut opts);
                 if let Some(cfg) = tls {
                     opts.tls = Some(tls_to_mongo(cfg));
@@ -86,8 +90,12 @@ impl MongoSession {
                             .to_string(),
                     )
                 })?;
-                let client = Client::with_options(opts)?;
-                client.database(&db).run_command(doc! { "ping": 1 }).await?;
+                let client = Client::with_options(opts).or_code(&codes::SOURCE_QUERY_FAILED)?;
+                client
+                    .database(&db)
+                    .run_command(doc! { "ping": 1 })
+                    .await
+                    .or_code(&codes::SOURCE_QUERY_FAILED)?;
                 Ok::<_, anyhow::Error>((client, db))
             })
             .map_err(|e| crate::source::describe_connect_error(url, e))?;
@@ -136,12 +144,14 @@ fn list_collection_uuids(session: &MongoSession, collection: &str) -> Result<Opt
     match listed {
         Ok(uuids) => Ok(Some(uuids)),
         Err(e) if seeded!("mongo-listing-failure-fails-open", true, not_allowed(&e)) => Ok(None),
-        Err(e) => Err(anyhow::Error::new(e).context(format!(
-            "listing MongoDB collection `{}.{collection}` failed — the run stops rather than \
+        Err(e) => Err(
+            anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e).context(format!(
+                "listing MongoDB collection `{}.{collection}` failed — the run stops rather than \
              read a collection it cannot confirm is the one it started on; run again once the \
              server answers",
-            session.db()
-        ))),
+                session.db()
+            )),
+        ),
     }
 }
 
@@ -274,19 +284,11 @@ impl MongoSource {
                 self.started_as.get(collection).map(Vec::as_slice)
             ),
         );
-        let refusal = if seeded!("collection-refusal-uncoded-on-run", true, false) {
-            refusal.map_err(|e| {
-                let text = e.to_string();
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "the seeded uncoded collection refusal"
-                )]
-                let uncoded = anyhow::Error::msg(text);
-                uncoded
-            })
-        } else {
+        let refusal = seeded!(
+            "collection-refusal-uncoded-on-run",
+            refusal.map_err(|e| crate::seeded::uncoded(e.to_string())),
             refusal
-        };
+        );
         refusal?;
         if let Some(uuid) = listed.as_deref().and_then(<[_]>::first) {
             self.started_as
@@ -407,9 +409,14 @@ impl MongoSource {
                     doc! { "$sort": { "_id": 1 } },
                     doc! { "$project": { "_id": 1 } },
                 ])
-                .await?;
+                .await
+                .or_code(&codes::SOURCE_QUERY_FAILED)?;
             let mut ids = Vec::new();
-            while let Some(d) = cursor.try_next().await? {
+            while let Some(d) = cursor
+                .try_next()
+                .await
+                .or_code(&codes::SOURCE_QUERY_FAILED)?
+            {
                 if let Some(id) = d.get("_id") {
                     ids.push(id.clone());
                 }
@@ -620,7 +627,7 @@ fn document_to_json(doc: &Document, canonical: bool) -> Result<String> {
     } else {
         bson.into_relaxed_extjson()
     };
-    Ok(serde_json::to_string(&value)?)
+    serde_json::to_string(&value).or_code(&codes::INTERNAL_SOURCE_INVARIANT)
 }
 
 /// Finish the accumulated builders into a `RecordBatch` and hand it to the sink.
@@ -631,7 +638,8 @@ fn flush(
     sink: &mut dyn BatchSink,
 ) -> Result<()> {
     let columns: Vec<ArrayRef> = vec![Arc::new(ids.finish()), Arc::new(docs.finish())];
-    let batch = RecordBatch::try_new(schema.clone(), columns)?;
+    let batch =
+        RecordBatch::try_new(schema.clone(), columns).or_code(&codes::INTERNAL_TYPE_BUILDER)?;
     sink.on_batch(&batch)?;
     Ok(())
 }
@@ -838,14 +846,18 @@ impl Source for MongoSource {
             if no_cursor_timeout {
                 find = find.no_cursor_timeout(true);
             }
-            let mut cursor = find.await?;
+            let mut cursor = find.await.or_code(&codes::SOURCE_QUERY_FAILED)?;
             let mut ids = StringBuilder::new();
             let mut docs = StringBuilder::new();
             let mut in_batch = 0usize;
             let mut batch_bytes = 0usize;
             let mut total = 0usize;
             let mut max_id: Option<Bson> = None;
-            while let Some(d) = cursor.try_next().await? {
+            while let Some(d) = cursor
+                .try_next()
+                .await
+                .or_code(&codes::SOURCE_QUERY_FAILED)?
+            {
                 let id = id_to_string(d.get("_id"));
                 let json = document_to_json(&d, canonical)?;
                 batch_bytes += id.len() + json.len();
@@ -896,7 +908,8 @@ impl Source for MongoSource {
             .collection::<Document>(coll_name);
         let n = self
             .session
-            .block_on(async move { coll.count_documents(doc! {}).await })?;
+            .block_on(async move { coll.count_documents(doc! {}).await })
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         Ok(Some(n.to_string()))
     }
 

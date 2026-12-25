@@ -1,5 +1,7 @@
 //! **Layer: Coordinator** (config → destination → verification → render)
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::path::Path;
 
 use chrono::NaiveDate;
@@ -185,11 +187,13 @@ pub fn run_validate_command(
         })
         .count();
     if verified_wrong > 0 {
-        return Err(crate::error::DataIntegrityError::new(format!(
-            "rivet validate: {} export(s) failed verification",
-            hard_failures.len() + verified_wrong + could_not_verify_verdicts
-        ))
-        .into());
+        return Err(crate::error::coded(
+            crate::error::codes::VALIDATE_FAILED,
+            format!(
+                "rivet validate: {} export(s) failed verification",
+                hard_failures.len() + verified_wrong + could_not_verify_verdicts
+            ),
+        ));
     }
     let could_not_verify = hard_failures.len() + could_not_verify_verdicts;
     if could_not_verify > 0 {
@@ -676,10 +680,11 @@ fn render_json(
         "warnings": warnings,
         "errors": hard_failures,
     });
-    let serialized = serde_json::to_string_pretty(&payload)?;
+    let serialized =
+        serde_json::to_string_pretty(&payload).or_code(&codes::INTERNAL_RUN_INVARIANT)?;
     match out_path {
         Some(p) => {
-            std::fs::write(Path::new(&p), &serialized)?;
+            std::fs::write(Path::new(&p), &serialized).or_code(&codes::CLI_OUTPUT_UNWRITABLE)?;
             log::info!("rivet validate: wrote JSON report to {}", p);
         }
         None => {
@@ -701,7 +706,7 @@ pub mod test_support {
 
     pub fn success_manifest(parts: Vec<ManifestPart>) -> Result<RunManifest> {
         let row_count: i64 = parts.iter().map(|p| p.rows).sum();
-        let part_count = u32::try_from(parts.len())?;
+        let part_count = u32::try_from(parts.len()).map_err(anyhow::Error::uncoded)?;
         Ok(RunManifest {
             split_window: None,
             checksum_render: None,
@@ -738,7 +743,7 @@ pub mod test_support {
 
     /// Land `manifest.json` + `_SUCCESS` at `prefix` via the public writer surface.
     pub fn stage_dataset(prefix: &Path, m: &RunManifest) -> Result<()> {
-        std::fs::create_dir_all(prefix)?;
+        std::fs::create_dir_all(prefix).or_code(&crate::error::codes::RUN_PART_NOT_WRITTEN)?;
         let dest = crate::destination::create_destination(&crate::config::DestinationConfig {
             destination_type: crate::config::DestinationType::Local,
             path: Some(prefix.to_string_lossy().into_owned()),
@@ -973,8 +978,7 @@ mod tests {
             "got: {err:#}"
         );
         assert!(
-            err.downcast_ref::<crate::error::DataIntegrityError>()
-                .is_none(),
+            crate::error::code_of(&err) != Some(crate::error::codes::VALIDATE_FAILED),
             "a read error must not be classed as data-integrity (exit 3): {err:#}"
         );
 
@@ -1574,8 +1578,7 @@ mod tests {
             .expect_err("an export that was not read back is never exit 0");
             let text = std::fs::read_to_string(&report).unwrap();
             assert!(
-                err.downcast_ref::<crate::error::DataIntegrityError>()
-                    .is_none(),
+                crate::error::code_of(&err) != Some(crate::error::codes::VALIDATE_FAILED),
                 "{shape}: not verified wrong: {err:#}\n{text}"
             );
             assert_eq!(

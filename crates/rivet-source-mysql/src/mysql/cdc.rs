@@ -1,6 +1,8 @@
 //! MySQL CDC adapter — binlog ROW stream → canonical [`cdc::ChangeEvent`].
 #![allow(dead_code)]
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
@@ -489,7 +491,8 @@ impl MysqlChangeStream {
     fn refuse_nameless_binlog(conn: &mut mysql::Conn) -> Result<()> {
         use mysql::prelude::Queryable;
         let m =
-            Self::row_metadata_or_legacy(conn.query_first("SELECT @@global.binlog_row_metadata"))?;
+            Self::row_metadata_or_legacy(conn.query_first("SELECT @@global.binlog_row_metadata"))
+                .or_code(&codes::SOURCE_QUERY_FAILED)?;
         if let Some(why) = Self::row_metadata_refusal(m.as_deref()) {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "{why}");
         }
@@ -1025,13 +1028,19 @@ impl MysqlChangeStream {
     fn server_identity(c: &mut mysql::Conn) -> Result<(String, String)> {
         use mysql::prelude::Queryable;
         crate::test_hook::maybe_fail_at("mysql_identity_query")?;
-        let uuid: String = c.query_first("SELECT @@server_uuid")?.ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::SOURCE_CDC_PREREQUISITE,
-                "mysql: server reported no @@server_uuid".to_string(),
-            )
-        })?;
-        let gtid: String = c.query_first("SELECT @@gtid_executed")?.unwrap_or_default();
+        let uuid: String = c
+            .query_first("SELECT @@server_uuid")
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::SOURCE_CDC_PREREQUISITE,
+                    "mysql: server reported no @@server_uuid".to_string(),
+                )
+            })?;
+        let gtid: String = c
+            .query_first("SELECT @@gtid_executed")
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .unwrap_or_default();
         Ok((uuid, gtid))
     }
 
@@ -1046,7 +1055,8 @@ impl MysqlChangeStream {
             return Ok(None);
         }
         crate::test_hook::maybe_fail_at("mysql_gtid_subset_query")?;
-        Ok(c.exec_first("SELECT GTID_SUBSET(?, ?)", (subset, superset))?)
+        Ok(c.exec_first("SELECT GTID_SUBSET(?, ?)", (subset, superset))
+            .or_code(&codes::SOURCE_QUERY_FAILED)?)
     }
 
     /// The binlog event the server holds at the recorded commit's start in `file`, or the server's 1220 refusal to read one there.
@@ -1070,9 +1080,11 @@ impl MysqlChangeStream {
                 info: String::from_utf8_lossy(&info).into_owned(),
             }))),
             Err(mysql::Error::MySqlError(e)) if e.code == 1220 => Ok(Err(e.message)),
-            Err(e) => Err(anyhow::Error::new(e).context(format!(
-                "mysql cdc: reading the checkpoint's commit event at `{file}:{at}`"
-            ))),
+            Err(e) => Err(
+                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e).context(format!(
+                    "mysql cdc: reading the checkpoint's commit event at `{file}:{at}`"
+                )),
+            ),
         }
     }
 
@@ -1081,7 +1093,8 @@ impl MysqlChangeStream {
             Ok(Some(row)) => row,
             Ok(None) => return Err(binlog_disabled("binlog status empty")),
             Err(_) => c
-                .query_first("SHOW MASTER STATUS")?
+                .query_first("SHOW MASTER STATUS")
+                .or_code(&codes::SOURCE_QUERY_FAILED)?
                 .ok_or_else(|| binlog_disabled("SHOW MASTER STATUS empty"))?,
         };
         #[expect(clippy::expect_used)]
@@ -1315,7 +1328,7 @@ impl MysqlChangeStream {
         let log_pos = ev.header().log_pos() as u64;
         #[expect(clippy::as_conversions)]
         let event_start = log_pos.saturating_sub(ev.header().event_size() as u64);
-        let data = ev.read_data()?;
+        let data = ev.read_data().or_code(&codes::SOURCE_CDC_UNDECODABLE)?;
         if grants_re_read_due(
             self.grants_pending.is_some(),
             &data,
@@ -1428,7 +1441,7 @@ impl MysqlChangeStream {
                 };
                 let position = self.position_at(log_pos);
                 for row in re.rows(&tme) {
-                    let (before, after) = row?;
+                    let (before, after) = row.or_code(&codes::SOURCE_CDC_UNDECODABLE)?;
                     let mut images = [before.map(render_row), after.map(render_row)];
                     let named = (schema.as_str(), table.as_str());
                     if captured {
@@ -2628,7 +2641,7 @@ fn binlog_read_error(e: mysql::Error, file: &str) -> anyhow::Error {
                 file, &m.message,
             ))
         }
-        _ => e.into(),
+        _ => anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
     }
 }
 
@@ -6390,7 +6403,7 @@ mod error_code_tests {
             &ckpt,
             "binlog.000001",
             4,
-            &Err(anyhow::Error::from(std::io::Error::other("boom"))),
+            &Err(anyhow::Error::uncoded(std::io::Error::other("boom"))),
         )
         .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
@@ -6712,7 +6725,7 @@ mod engine_interface_tests {
     #[test]
     fn only_a_projecting_run_reads_a_denied_schema_read_as_moved_grants() {
         let denied = || {
-            anyhow::Error::from(mysql::Error::MySqlError(mysql::MySqlError {
+            anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::MySqlError {
                 state: "42000".into(),
                 message: "SELECT command denied".into(),
                 code: 1143,
@@ -6723,7 +6736,7 @@ mod engine_interface_tests {
         assert!(!grants_moved_mid_resolve(
             &[&MysqlEngine],
             true,
-            &anyhow::Error::from(std::io::Error::other("other"))
+            &anyhow::Error::uncoded(std::io::Error::other("other"))
         ));
 
         let moved = schema_read_error(&[&MysqlEngine], true, "d.t", denied());
@@ -6734,7 +6747,7 @@ mod engine_interface_tests {
         assert!(format!("{moved:#}").contains("lost SELECT on a column of `d.t`"));
         for (projecting, err) in [
             (false, denied()),
-            (true, anyhow::Error::from(std::io::Error::other("other"))),
+            (true, anyhow::Error::uncoded(std::io::Error::other("other"))),
         ] {
             let said = format!("{err:#}");
             let kept = schema_read_error(&[&MysqlEngine], projecting, "d.t", err);

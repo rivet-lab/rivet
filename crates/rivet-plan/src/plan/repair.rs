@@ -1,6 +1,8 @@
 //! Targeted repair types (Epic H).
 #![allow(dead_code)]
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use serde::{Deserialize, Serialize};
 
 use super::reconcile::{PartitionStatus, ReconcileReport};
@@ -81,7 +83,7 @@ impl RepairPlan {
     }
 
     pub fn to_json_pretty(&self) -> crate::error::Result<String> {
-        Ok(serde_json::to_string_pretty(self)?)
+        Ok(serde_json::to_string_pretty(self).or_code(&codes::INTERNAL_RUN_INVARIANT)?)
     }
 }
 
@@ -148,7 +150,7 @@ impl RepairReport {
     }
 
     pub fn to_json_pretty(&self) -> crate::error::Result<String> {
-        Ok(serde_json::to_string_pretty(self)?)
+        Ok(serde_json::to_string_pretty(self).or_code(&codes::INTERNAL_RUN_INVARIANT)?)
     }
 }
 

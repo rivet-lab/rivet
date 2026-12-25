@@ -1,3 +1,5 @@
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::path::{Component, Path, PathBuf};
 
 use crate::config::DestinationConfig;
@@ -101,13 +103,14 @@ fn stage(src: &Path, target: &Path, file_name: &str) -> Result<(PathBuf, std::fs
         let mut out = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp)?;
+            .open(&tmp)
+            .or_code(&codes::DEST_REQUEST_FAILED)?;
         let copied = (|| -> Result<bool> {
-            if !lock_live(&out)? {
+            if !lock_live(&out).or_code(&codes::DEST_REQUEST_FAILED)? {
                 return Ok(false);
             }
-            let mut input = std::fs::File::open(src)?;
-            std::io::copy(&mut input, &mut out)?;
+            let mut input = std::fs::File::open(src).or_code(&codes::DEST_REQUEST_FAILED)?;
+            std::io::copy(&mut input, &mut out).or_code(&codes::DEST_REQUEST_FAILED)?;
             Ok(true)
         })();
         match copied {
@@ -248,7 +251,7 @@ impl super::Destination for LocalDestination {
     fn write(&self, local_path: &Path, remote_key: &str) -> Result<super::WriteOutcome> {
         let target = self.safe_join(remote_key)?;
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent).or_code(&codes::DEST_REQUEST_FAILED)?;
             sweep_once(parent);
         }
         let file_name = target
@@ -267,7 +270,7 @@ impl super::Destination for LocalDestination {
         unlock(&staged);
         if let Err(e) = renamed {
             remove_staging(&tmp);
-            return Err(e.into());
+            return Err(anyhow::Error::surfaced(&codes::DEST_REQUEST_FAILED, e));
         }
         log::info!(target: "rivet::destination::local", "wrote {}", target.display());
         Ok(super::WriteOutcome::opaque())
@@ -291,7 +294,7 @@ impl super::Destination for LocalDestination {
         let mut out = Vec::new();
         let mut stack = vec![root];
         while let Some(dir) = stack.pop() {
-            let meta = std::fs::metadata(&dir)?;
+            let meta = std::fs::metadata(&dir).or_code(&codes::DEST_REQUEST_FAILED)?;
             if meta.is_file() {
                 let rel = dir
                     .strip_prefix(base)
@@ -304,14 +307,14 @@ impl super::Destination for LocalDestination {
                 });
                 continue;
             }
-            for entry in std::fs::read_dir(&dir)? {
-                let entry = entry?;
+            for entry in std::fs::read_dir(&dir).or_code(&codes::DEST_REQUEST_FAILED)? {
+                let entry = entry.or_code(&codes::DEST_REQUEST_FAILED)?;
                 let path = entry.path();
-                let ftype = entry.file_type()?;
+                let ftype = entry.file_type().or_code(&codes::DEST_REQUEST_FAILED)?;
                 if ftype.is_dir() {
                     stack.push(path);
                 } else if ftype.is_file() {
-                    let m = entry.metadata()?;
+                    let m = entry.metadata().or_code(&codes::DEST_REQUEST_FAILED)?;
                     let rel = path
                         .strip_prefix(base)
                         .map(|p| p.to_string_lossy().into_owned())
@@ -329,7 +332,7 @@ impl super::Destination for LocalDestination {
 
     fn read(&self, key: &str) -> Result<Vec<u8>> {
         let path = self.safe_join(key)?;
-        Ok(std::fs::read(path)?)
+        Ok(std::fs::read(path).or_code(&codes::DEST_REQUEST_FAILED)?)
     }
 
     fn head(&self, key: &str) -> Result<Option<super::ObjectMeta>> {
@@ -342,23 +345,25 @@ impl super::Destination for LocalDestination {
             })),
             Ok(_) => Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(anyhow::Error::surfaced(&codes::DEST_REQUEST_FAILED, e)),
         }
     }
 
     fn remove(&self, key: &str) -> Result<()> {
-        Ok(absent_is_removed(std::fs::remove_file(
-            self.safe_join(key)?,
-        ))?)
+        Ok(
+            absent_is_removed(std::fs::remove_file(self.safe_join(key)?))
+                .or_code(&codes::DEST_REQUEST_FAILED)?,
+        )
     }
 
     fn r#move(&self, from: &str, to: &str) -> Result<()> {
         let src = self.safe_join(from)?;
         let dst = self.safe_join(to)?;
         if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent).or_code(&codes::DEST_REQUEST_FAILED)?;
         }
-        Ok(rename_or_copy(&src, &dst, |a, b| std::fs::rename(a, b))?)
+        Ok(rename_or_copy(&src, &dst, |a, b| std::fs::rename(a, b))
+            .or_code(&codes::DEST_REQUEST_FAILED)?)
     }
 }
 

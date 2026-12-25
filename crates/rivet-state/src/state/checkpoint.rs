@@ -1,3 +1,5 @@
+use crate::error::codes;
+use anyhow::OrCode as _;
 use rusqlite::TransactionBehavior;
 
 use crate::error::Result;
@@ -291,8 +293,9 @@ impl StateStore {
         now: &str,
         run_id: &str,
     ) -> Result<Option<(i64, String, String)>> {
-        let mut stmt = tx.prepare(
-            "UPDATE chunk_task
+        let mut stmt = tx
+            .prepare(
+                "UPDATE chunk_task
              SET status = 'running', attempts = attempts + 1, updated_at = ?1
              WHERE rowid = (
                SELECT ct.rowid FROM chunk_task ct
@@ -307,10 +310,17 @@ impl StateStore {
                LIMIT 1
              )
              RETURNING chunk_index, start_key, end_key",
-        )?;
-        let mut rows = stmt.query(rusqlite::params![now, run_id])?;
-        let out = match rows.next()? {
-            Some(row) => Some((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .or_code(&codes::STATE_BACKEND_FAILED)?;
+        let mut rows = stmt
+            .query(rusqlite::params![now, run_id])
+            .or_code(&codes::STATE_BACKEND_FAILED)?;
+        let out = match rows.next().or_code(&codes::STATE_BACKEND_FAILED)? {
+            Some(row) => Some((
+                row.get(0).or_code(&codes::STATE_BACKEND_FAILED)?,
+                row.get(1).or_code(&codes::STATE_BACKEND_FAILED)?,
+                row.get(2).or_code(&codes::STATE_BACKEND_FAILED)?,
+            )),
             None => None,
         };
         Ok(out)
@@ -326,10 +336,10 @@ impl StateStore {
                     None,
                     Some(self.write_turn())
                 );
-                let tx =
-                    rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+                let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+                    .or_code(&codes::STATE_BACKEND_FAILED)?;
                 let res = Self::claim_next_chunk_in_sqlite_tx(&tx, &now, run_id)?;
-                tx.commit()?;
+                tx.commit().or_code(&codes::STATE_BACKEND_FAILED)?;
                 Ok(res)
             }
             StateConn::Postgres(client) => {

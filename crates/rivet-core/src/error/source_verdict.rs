@@ -171,22 +171,14 @@ mod tests {
             UnreachableKind::Unresolvable,
             codes::SOURCE_CONNECT_FAILED,
         );
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test builds an uncoded error around a typed payload"
-        )]
-        let marked = anyhow::Error::msg(marker);
+        let marked = anyhow::Error::new(marker);
         assert_eq!(categorize_source_error(&marked), "connectivity error");
         let marker = UnreachableTarget::new(
             "name did not resolve".to_string(),
             UnreachableKind::NoAnswer,
             codes::SOURCE_CONNECT_FAILED,
         );
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test builds an uncoded error around a typed payload"
-        )]
-        let no_answer = anyhow::Error::msg(marker);
+        let no_answer = anyhow::Error::new(marker);
         assert_eq!(categorize_source_error(&no_answer), "error");
         for words in ["could not connect", "refused by peer", "read timed out"] {
             assert_eq!(

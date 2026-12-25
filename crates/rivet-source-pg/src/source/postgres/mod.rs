@@ -9,6 +9,8 @@ mod engine_types;
 mod init;
 mod interface;
 mod preflight;
+use crate::error::codes;
+use anyhow::OrCode as _;
 pub use interface::PostgresEngine;
 mod from_parse;
 pub(crate) mod pgoutput;
@@ -154,7 +156,7 @@ impl PostgresSource {
             {
                 super::StatementDurationTimeout::postgres(statement_timeout_s).into()
             } else {
-                anyhow::Error::new(e)
+                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
             }
         })?;
         if rows.is_empty() {
@@ -263,7 +265,9 @@ fn declare_server_text(
     fetches: &mut Vec<(usize, postgres::Statement)>,
     n: usize,
 ) -> Result<Option<postgres::Statement>> {
-    let declared = fetch_statement(client, fetches, n)?.clone();
+    let declared = fetch_statement(client, fetches, n)
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
+        .clone();
     let columns = pg_text_columns(
         declared.columns().iter().map(|c| (c.name(), c.type_())),
         column_overrides,
@@ -272,9 +276,11 @@ fn declare_server_text(
     let Some(text_sql) = pg_server_text_query(built_sql, &columns) else {
         return Ok(None);
     };
-    client.batch_execute(&format!(
-        "{SERVER_TEXT_SESSION} CLOSE _rivet; DECLARE _rivet NO SCROLL CURSOR FOR {text_sql}"
-    ))?;
+    client
+        .batch_execute(&format!(
+            "{SERVER_TEXT_SESSION} CLOSE _rivet; DECLARE _rivet NO SCROLL CURSOR FOR {text_sql}"
+        ))
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     fetches.clear();
     Ok(Some(declared))
 }
@@ -355,7 +361,7 @@ pub fn type_mappings_on(
     column_overrides: &ColumnOverrides,
 ) -> Result<Vec<TypeMapping>> {
     let wrapped = format!("SELECT * FROM ({}) AS _rivet_type_probe LIMIT 0", query);
-    let stmt = prepare_fresh(client, &wrapped)?;
+    let stmt = prepare_fresh(client, &wrapped).or_code(&codes::SOURCE_QUERY_FAILED)?;
     let hints = pg_numeric_catalog_hints_opt(client, query);
     stmt.columns()
         .iter()
@@ -383,20 +389,22 @@ fn nullable_through_views(
     depth: usize,
 ) -> Result<Option<bool>> {
     let wrapped = format!("SELECT * FROM ({}) AS _rivet_type_probe LIMIT 0", query);
-    let stmt = prepare_fresh(client, &wrapped)?;
+    let stmt = prepare_fresh(client, &wrapped).or_code(&codes::SOURCE_QUERY_FAILED)?;
     let Some(col) = stmt.columns().iter().find(|c| c.name() == column) else {
         return Ok(None);
     };
     let (Some(table), Some(attnum)) = (col.table_oid(), col.column_id()) else {
         return Ok(None);
     };
-    let Some(row) = client.query_opt(
-        "SELECT a.attnotnull, c.relkind::pg_catalog.text, a.attname::pg_catalog.text, \
+    let Some(row) = client
+        .query_opt(
+            "SELECT a.attnotnull, c.relkind::pg_catalog.text, a.attname::pg_catalog.text, \
          CASE WHEN c.relkind = 'v' THEN pg_get_viewdef(c.oid) END \
          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
          WHERE a.attrelid = $1 AND a.attnum = $2",
-        &[&table, &attnum],
-    )?
+            &[&table, &attnum],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
     else {
         return Ok(None);
     };
@@ -465,7 +473,9 @@ pub(crate) fn single_int_pk_on(client: &mut Client, table: &str) -> Result<Optio
         pk_sql.replace("::pg_catalog.", "::"),
         pk_sql
     );
-    let pk_rows = client.query(&pk_sql, &[&table])?;
+    let pk_rows = client
+        .query(&pk_sql, &[&table])
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     let pk_pairs: Vec<(String, String)> = pk_rows.iter().map(|r| (r.get(0), r.get(1))).collect();
     Ok(single_int_pk_of(&pk_pairs, table))
 }
@@ -479,13 +489,16 @@ fn introspect_pg_on(client: &mut Client, table: &str) -> Result<crate::source::T
         },
         table.to_string()
     );
-    let (row_estimate, rel_size_bytes) = match client.query_opt(
-        &format!(
-            "SELECT c.reltuples::pg_catalog.int8, pg_relation_size(c.oid)::pg_catalog.int8 \
+    let (row_estimate, rel_size_bytes) = match client
+        .query_opt(
+            &format!(
+                "SELECT c.reltuples::pg_catalog.int8, pg_relation_size(c.oid)::pg_catalog.int8 \
              FROM pg_class c WHERE c.oid = {NAMED_RELATION}"
-        ),
-        &[&table],
-    )? {
+            ),
+            &[&table],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
+    {
         Some(row) => {
             let rt: i64 = row.try_get(0).unwrap_or(0);
             let sz: i64 = row.try_get(1).unwrap_or(0);
@@ -497,17 +510,19 @@ fn introspect_pg_on(client: &mut Client, table: &str) -> Result<crate::source::T
 
     let single_int_pk = single_int_pk_on(client, table)?;
 
-    let keyset_rows = client.query(
-        &format!(
-            "SELECT a.attname::pg_catalog.text, i.indisprimary \
+    let keyset_rows = client
+        .query(
+            &format!(
+                "SELECT a.attname::pg_catalog.text, i.indisprimary \
              FROM pg_index i \
              JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] \
              WHERE i.indrelid = {NAMED_RELATION} \
                AND i.indisunique AND i.indnkeyatts = 1 AND a.attnotnull \
                AND i.indpred IS NULL AND i.indisvalid"
-        ),
-        &[&table],
-    )?;
+            ),
+            &[&table],
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     let keyset_columns: Vec<(String, bool)> = keyset_rows
         .iter()
         .map(|row| (row.get(0), row.get(1)))
@@ -524,7 +539,8 @@ fn introspect_pg_on(client: &mut Client, table: &str) -> Result<crate::source::T
                    AND t.typname IN ('int2', 'int4', 'int8')"
             ),
             &[&table],
-        )?
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
         .iter()
         .map(|r| r.get(0))
         .collect();
@@ -548,24 +564,31 @@ fn pg_run_export(
     sink: &mut dyn super::BatchSink,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> Result<(usize, bool)> {
-    let mut guard = PgTxnGuard::begin(client)?;
+    let mut guard = PgTxnGuard::begin(client).or_code(&codes::SOURCE_QUERY_FAILED)?;
     if tuning.statement_timeout_s > 0 {
-        guard.client_mut().batch_execute(&format!(
-            "SET LOCAL statement_timeout = '{}s'",
-            tuning.statement_timeout_s
-        ))?;
+        guard
+            .client_mut()
+            .batch_execute(&format!(
+                "SET LOCAL statement_timeout = '{}s'",
+                tuning.statement_timeout_s
+            ))
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
     }
     if tuning.lock_timeout_s > 0 {
-        guard.client_mut().batch_execute(&format!(
-            "SET LOCAL lock_timeout = '{}s'",
-            tuning.lock_timeout_s
-        ))?;
+        guard
+            .client_mut()
+            .batch_execute(&format!(
+                "SET LOCAL lock_timeout = '{}s'",
+                tuning.lock_timeout_s
+            ))
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
     }
     let work_mem_bytes = pg_fetch_work_mem_bytes(guard.client_mut());
 
     guard
         .client_mut()
-        .batch_execute(&format!("DECLARE _rivet NO SCROLL CURSOR FOR {built_sql}"))?;
+        .batch_execute(&format!("DECLARE _rivet NO SCROLL CURSOR FOR {built_sql}"))
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
 
     let configured_batch_size = tuning.batch_size;
     let mut ctl = AdaptiveBatchController::new(tuning, configured_batch_size);
@@ -592,8 +615,12 @@ fn pg_run_export(
     )?;
     loop {
         let requested = ctl.target();
-        let fetch = fetch_statement(guard.client_mut(), &mut fetches, requested)?;
-        let rows = guard.client_mut().query(fetch, &[])?;
+        let fetch = fetch_statement(guard.client_mut(), &mut fetches, requested)
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        let rows = guard
+            .client_mut()
+            .query(fetch, &[])
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         if !first_fetch_done {
             first_fetch_done = true;
             crate::test_hook::maybe_pause_at("pg_after_snapshot_open");
@@ -672,8 +699,11 @@ fn pg_run_export(
     }
 
     drop(fetches);
-    guard.client_mut().batch_execute("CLOSE _rivet")?;
-    guard.commit()?;
+    guard
+        .client_mut()
+        .batch_execute("CLOSE _rivet")
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    guard.commit().or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok((total_rows, schema.is_some()))
 }
 
@@ -950,7 +980,7 @@ fn pg_fetch_numeric_catalog_hints(
              WHERE table_schema = $1 AND table_name = $2 \
              ORDER BY ordinal_position",
         &[&schema, &table],
-    )?;
+    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
 
     let columns: Vec<(String, String, Option<i32>, Option<i32>)> = rows
         .iter()

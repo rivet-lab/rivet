@@ -117,7 +117,7 @@ pub(crate) fn admit_columns(
                 export.table.as_deref(),
                 export.query.as_deref(),
             );
-            return match crate::error::error_code(&e) {
+            return match crate::error::named_code(&e) {
                 Some(_) => Err(e),
                 None => Ok(()),
             };

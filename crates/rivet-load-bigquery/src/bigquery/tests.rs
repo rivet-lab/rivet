@@ -1052,7 +1052,7 @@ fn bigquery_live_a_full_load_keeps_the_tables_labels_and_descriptions() {
         );
         let props = || {
             let meta = loader.api()?.table_metadata(&dataset, &table)?;
-            anyhow::Ok(meta.as_ref().map(parse_table_props))
+            Ok::<_, anyhow::Error>(meta.as_ref().map(parse_table_props))
         };
         let before = props();
         let loaded = crate::load::run_load(
@@ -1100,7 +1100,7 @@ fn bigquery_live_a_full_load_keeps_the_row_access_policies() {
     let seen = || {
         let api = loader.api()?;
         let rows = api.table_num_rows(&dataset, &table)?;
-        anyhow::Ok((rows, api.row_access_policies(&dataset, &table)?))
+        Ok::<_, anyhow::Error>((rows, api.row_access_policies(&dataset, &table)?))
     };
     let load = || {
         crate::load::run_load(

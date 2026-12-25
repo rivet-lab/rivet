@@ -312,7 +312,10 @@ fn delete_file(path: &std::path::Path) -> String {
 /// Remove `path`; an absent file is released already.
 fn remove_file(path: &std::path::Path) -> Result<()> {
     match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(anyhow::Error::surfaced(
+            &crate::error::codes::SOURCE_CDC_ANCHOR_NOT_RELEASED,
+            e,
+        )),
         _ => Ok(()),
     }
 }

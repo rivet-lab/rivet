@@ -1,5 +1,6 @@
 //! **Layer: Observability**
 
+use anyhow::OrCode as _;
 use serde::{Deserialize, Serialize};
 
 use crate::destination::{Destination, ObjectMeta};
@@ -663,6 +664,13 @@ fn check_record_of_run(manifest: &RunManifest, out: &mut ManifestVerification) {
     }
 }
 
+/// The name a manifest writes `status` by.
+fn status_name(status: crate::manifest::ManifestStatus) -> Result<String> {
+    let value =
+        serde_json::to_value(status).or_code(&crate::error::codes::INTERNAL_RUN_INVARIANT)?;
+    Ok(value.as_str().unwrap_or_default().to_string())
+}
+
 /// Run the manifest-aware verification at `manifest_dir` (the destination- relative directory containing `manifest.json` and `_SUCCESS`).
 fn verify_unredacted(
     dest: &dyn Destination,
@@ -733,10 +741,8 @@ fn verify_unredacted(
 
     check_record_of_run(&manifest, &mut out);
     if manifest.status != crate::manifest::ManifestStatus::Success {
-        let status = serde_json::to_value(manifest.status)?;
-        out.failures.push(Failure::RunNotSuccessful {
-            status: status.as_str().unwrap_or_default().to_string(),
-        });
+        let status = status_name(manifest.status)?;
+        out.failures.push(Failure::RunNotSuccessful { status });
     }
 
     let reconciliation = if depth.runs_part_reconcile() {

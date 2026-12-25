@@ -1,5 +1,6 @@
 //! Subcommand dispatch: route parsed [`Cli`] commands into pipeline / init / preflight entry points.
 
+use anyhow::OrCode as _;
 use clap::CommandFactory;
 
 use super::args::{
@@ -1079,7 +1080,11 @@ fn show_runs(config: &str, running_only: bool, last: usize, json: bool) -> Resul
                 })
             })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&arr)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&arr)
+                .or_code(&crate::error::codes::INTERNAL_RUN_INVARIANT)?
+        );
         return Ok(());
     }
     if rows.is_empty() {

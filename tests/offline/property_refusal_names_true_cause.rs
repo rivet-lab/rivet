@@ -407,6 +407,20 @@ const INJECTORS: &[(&str, Inj)] = &[
     ("RIVET_STATE_MIGRATION_LOCKED", Inj::Stand),
     ("RIVET_INTERNAL_DEST_INVARIANT", Inj::Internal),
     ("RIVET_INTERNAL_STATE_INVARIANT", Inj::Internal),
+    (
+        "RIVET_CONFIG_SOURCE_TLS_REQUIRED",
+        Inj::Offline(remote_without_tls),
+    ),
+    ("RIVET_SOURCE_CDC_CHECKPOINT_NOT_STORED", Inj::Stand),
+    ("RIVET_SOURCE_CDC_LOG_SET_CHANGED", Inj::Stand),
+    ("RIVET_STATE_RECORD_UNREADABLE", Inj::Stand),
+    ("RIVET_LOAD_WAREHOUSE_WAIT_EXPIRED", Inj::Stand),
+    ("RIVET_DEST_REQUEST_FAILED", Inj::Stand),
+    ("RIVET_RUN_PART_NOT_WRITTEN", Inj::Stand),
+    ("RIVET_RUN_RECONCILE_MISMATCH", Inj::Stand),
+    ("RIVET_RUN_QUALITY_FAILED", Inj::Stand),
+    ("RIVET_RUN_RETRY_WOULD_DUPLICATE", Inj::Stand),
+    ("RIVET_RUN_SCHEMA_DRIFT", Inj::Stand),
 ];
 
 const fn same(a: &str, b: &str) -> bool {
@@ -688,6 +702,14 @@ fn remote_plaintext_clickhouse(e: SourceType) -> Probe {
         "cleartext http://".into(),
         "`clickhouse.internal:8123`".into(),
     ];
+    p
+}
+
+fn remote_without_tls(e: SourceType) -> Probe {
+    let mut p = on(e, "", &export("a", QUERY), &["TLS required"]);
+    p.yaml = p.yaml.replace("127.0.0.1", "db.internal");
+    p.argv = cmd(&["run", "-c", "CFG"]);
+    p.absent = vec!["authentication", "connection refused"];
     p
 }
 

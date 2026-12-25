@@ -12,7 +12,7 @@ name = "rivet_load_bigquery"
 path = "src/lib.rs"
 
 [dependencies]
-anyhow = "1"
+anyhow = { workspace = true }
 chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }

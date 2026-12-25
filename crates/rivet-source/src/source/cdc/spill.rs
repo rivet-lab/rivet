@@ -1,5 +1,7 @@
 //! Spilling a buffered transaction to disk — the frame, shared by both encodings.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::PathBuf;
 
@@ -146,7 +148,7 @@ fn flush_refusal(err: std::io::Error) -> anyhow::Error {
 impl SpillFile {
     /// Create one in `dir`, named for the caller so a leaked file says who left it.
     pub(crate) fn create(dir: &std::path::Path, label: &str) -> Result<Self> {
-        std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(dir).or_code(&codes::SOURCE_CDC_SPILL_UNWRITABLE)?;
         {
             static SWEPT: std::sync::Mutex<Option<std::collections::BTreeSet<PathBuf>>> =
                 std::sync::Mutex::new(None);
@@ -167,7 +169,8 @@ impl SpillFile {
             .read(true)
             .write(true)
             .create_new(true)
-            .open(&path)?;
+            .open(&path)
+            .or_code(&codes::SOURCE_CDC_SPILL_UNWRITABLE)?;
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd as _;
@@ -206,8 +209,10 @@ impl SpillFile {
                 "cdc spill: pushed after the log was sealed".to_string(),
             )
         })?;
-        w.write_all(&len.to_be_bytes())?;
-        w.write_all(record)?;
+        w.write_all(&len.to_be_bytes())
+            .or_code(&codes::SOURCE_CDC_SPILL_UNWRITABLE)?;
+        w.write_all(record)
+            .or_code(&codes::SOURCE_CDC_SPILL_UNWRITABLE)?;
         self.records += 1;
         self.bytes += 4 + u64::from(len);
         Ok(())
@@ -231,8 +236,8 @@ impl SpillFile {
             );
         };
         let mut file = w.into_inner().map_err(|e| flush_refusal(e.into_error()))?;
-        file.flush()?;
-        file.rewind()?;
+        file.flush().or_code(&codes::SOURCE_CDC_SPILL_UNWRITABLE)?;
+        file.rewind().or_code(&codes::SOURCE_CDC_SPILL_UNWRITABLE)?;
         Ok(SpillReader {
             path: self.path.take(),
             reader: BufReader::new(file),

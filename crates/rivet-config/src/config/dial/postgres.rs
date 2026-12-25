@@ -1,5 +1,7 @@
 //! The PostgreSQL client dial, shared by the source engines and the state store.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use postgres::{Client, NoTls};
 
 use super::tls::build_native_tls;
@@ -56,9 +58,12 @@ fn connect_with(
             let make_tls = postgres_native_tls::MakeTlsConnector::new(connector);
             let mut config = pg_config_ssl_forced(url)?;
             set(&mut config);
-            config
-                .connect(make_tls)
-                .map_err(|e| super::describe_connect_error(url, e.into()))
+            config.connect(make_tls).map_err(|e| {
+                super::describe_connect_error(
+                    url,
+                    anyhow::Error::surfaced(&codes::SOURCE_CONNECT_FAILED, e),
+                )
+            })
         }
         _ => url
             .parse::<postgres::Config>()
@@ -66,14 +71,21 @@ fn connect_with(
                 set(&mut config);
                 config.connect(NoTls)
             })
-            .map_err(|e| super::describe_connect_error(url, e.into())),
+            .map_err(|e| {
+                super::describe_connect_error(
+                    url,
+                    anyhow::Error::surfaced(&codes::SOURCE_CONNECT_FAILED, e),
+                )
+            }),
     }?;
     if seeded!("session-set-on-a-pooled-connection", true, false) {
         let mut client = client;
-        client.batch_execute(
-            "SET TimeZone = 'UTC'; SET DateStyle = 'ISO, MDY'; \
+        client
+            .batch_execute(
+                "SET TimeZone = 'UTC'; SET DateStyle = 'ISO, MDY'; \
              SET IntervalStyle = 'postgres'; SET bytea_output = 'hex'",
-        )?;
+            )
+            .or_code(&codes::SOURCE_CONNECT_FAILED)?;
         return Ok(client);
     }
     Ok(client)

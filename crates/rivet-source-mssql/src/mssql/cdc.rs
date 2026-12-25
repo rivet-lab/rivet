@@ -1,6 +1,8 @@
 //! SQL Server CDC adapter — `cdc.*` change-table poll → canonical [`cdc::ChangeEvent`].
 #![allow(dead_code)]
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::collections::VecDeque;
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
@@ -334,9 +336,11 @@ async fn db_identity(client: &mut Client<Compat<TcpStream>>) -> Result<Option<Db
              FROM sys.database_recovery_status WHERE database_id = DB_ID()",
             &[],
         )
-        .await?
+        .await
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
         .into_row()
-        .await?;
+        .await
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(row.and_then(|r| {
         Some(DbIdentity {
             family: r.get::<&str, _>(0)?.to_string(),
@@ -719,9 +723,11 @@ impl MssqlChangeStream {
                             "SELECT CONVERT(varchar(24), sys.fn_cdc_get_max_lsn(), 1)",
                             &[],
                         )
-                        .await?
+                        .await
+                        .or_code(&codes::SOURCE_QUERY_FAILED)?
                         .into_row()
-                        .await?
+                        .await
+                        .or_code(&codes::SOURCE_QUERY_FAILED)?
                         .and_then(|r| r.get::<&str, _>(0).map(|s| s.to_string())),
                 )
             })?;
@@ -850,7 +856,10 @@ impl MssqlChangeStream {
                 log::warn!(target: "rivet::source::mssql::cdc", "{}", unread_warning(&self.schema, &self.table));
                 return Ok(());
             }
-            Err(e) => return Err(anyhow::Error::new(e).context(crate::source::cdc::MSSQL_CDC_HINT)),
+            Err(e) => {
+                return Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
+                    .context(crate::source::cdc::MSSQL_CDC_HINT));
+            }
         };
         let history = history.iter().filter_map(|r| {
             Some(RecordedDdl {
@@ -889,7 +898,8 @@ impl MssqlChangeStream {
                         )
                         .into()
                     } else {
-                        anyhow::Error::new(e).context(crate::source::cdc::MSSQL_CDC_HINT)
+                        anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
+                            .context(crate::source::cdc::MSSQL_CDC_HINT)
                     }
                 })?
         };
@@ -1291,9 +1301,11 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
                      @max), 1)",
                 &[&capture_instance],
             )
-            .await?
+            .await
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
             .into_row()
-            .await?
+            .await
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
             .and_then(|r| r.get::<&str, _>(0).map(bare_lsn));
         Ok::<_, anyhow::Error>((identity, anchor))
     })?;

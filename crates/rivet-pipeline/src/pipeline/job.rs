@@ -793,13 +793,15 @@ fn reconcile_run_gate(
     could_not_verify: Option<&str>,
 ) -> crate::error::Result<()> {
     if summary.reconciled == Some(false) {
-        return Err(crate::error::DataIntegrityError::new(format!(
-            "reconcile MISMATCH for '{}': the exported dataset disagrees with the source \
+        return Err(crate::error::coded(
+            crate::error::codes::RUN_RECONCILE_MISMATCH,
+            format!(
+                "reconcile MISMATCH for '{}': the exported dataset disagrees with the source \
              count {} — see the reconcile log above",
-            summary.export_name,
-            summary.source_count.unwrap_or(-1),
-        ))
-        .into());
+                summary.export_name,
+                summary.source_count.unwrap_or(-1),
+            ),
+        ));
     }
     if let Some(reason) = could_not_verify {
         crate::rivet_bail!(
@@ -1462,7 +1464,7 @@ fn claim_export_run<'s>(
     Option<ResolvedRunPlan>,
 )> {
     let lease =
-        chunked::claim_run(state, plan).map_err(|e| match crate::error::error_code(&e) {
+        chunked::claim_run(state, plan).map_err(|e| match crate::error::named_code(&e) {
             Some(_) => e,
             None => state_not_writable(&plan.export_name, &e),
         })?;
@@ -3166,8 +3168,7 @@ mod tests {
         };
         let err = reconcile_run_gate(&s, None).unwrap_err();
         assert!(
-            err.downcast_ref::<crate::error::DataIntegrityError>()
-                .is_some(),
+            crate::error::code_of(&err) == Some(crate::error::codes::RUN_RECONCILE_MISMATCH),
             "a reconcile mismatch must carry the data-integrity marker"
         );
         assert_eq!(
@@ -3184,8 +3185,7 @@ mod tests {
         let err = reconcile_run_gate(&s, Some("could not connect to the source"))
             .expect_err("a could-not-verify reconcile must gate non-zero");
         assert!(
-            err.downcast_ref::<crate::error::DataIntegrityError>()
-                .is_none(),
+            crate::error::code_of(&err) != Some(crate::error::codes::RUN_RECONCILE_MISMATCH),
             "could-not-verify must NOT be data-integrity (exit 3)"
         );
         assert_eq!(
@@ -3510,8 +3510,8 @@ mod tests {
 
     #[test]
     fn resolve_final_result_surfaces_reconcile_mismatch_when_export_succeeded() {
-        use crate::error::DataIntegrityError;
-        let gate: crate::error::Result<()> = Err(DataIntegrityError::new("mismatch").into());
+        use crate::error::{coded, codes};
+        let gate: crate::error::Result<()> = Err(coded(codes::RUN_RECONCILE_MISMATCH, "mismatch"));
         let out = resolve_final_result(
             false,
             Ok(()),
@@ -3524,7 +3524,7 @@ mod tests {
         );
         assert_eq!(crate::error::classify_exit(&out.unwrap_err()), 3);
 
-        let qfail: crate::error::Result<()> = Err(DataIntegrityError::new("quality").into());
+        let qfail: crate::error::Result<()> = Err(coded(codes::RUN_QUALITY_FAILED, "quality"));
         let gate: crate::error::Result<()> = Err(test_anyhow!("a gate"));
         let out = resolve_final_result(
             true,

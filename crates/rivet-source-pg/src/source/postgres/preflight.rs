@@ -181,7 +181,7 @@ fn estimate_rows_pg(
 
 /// A missing relation as the shared `RIVET_SOURCE_TABLE_NOT_FOUND`.
 fn schema_fail_pg(e: postgres::Error, export: &ExportConfig) -> Option<anyhow::Error> {
-    let cause = anyhow::Error::new(e);
+    let cause = anyhow::Error::surfaced(&crate::error::codes::SOURCE_QUERY_FAILED, e);
     if crate::source::names_a_missing_relation(&cause) {
         return Some(crate::source::code_a_missing_relation(
             cause,

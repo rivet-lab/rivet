@@ -1450,12 +1450,12 @@ mod tests {
     /// MySQL's own "table doesn't exist" when `missing`, else an error that names no relation.
     fn failure(missing: bool) -> anyhow::Error {
         match missing {
-            true => anyhow::Error::new(::mysql::Error::MySqlError(::mysql::MySqlError {
+            true => anyhow::Error::uncoded(::mysql::Error::MySqlError(::mysql::MySqlError {
                 state: "42S02".to_string(),
                 message: "Table 'rivet.t' doesn't exist".to_string(),
                 code: 1146,
             })),
-            false => anyhow::Error::new(std::io::Error::other("the read failed")),
+            false => anyhow::Error::uncoded(std::io::Error::other("the read failed")),
         }
     }
 
@@ -1470,7 +1470,7 @@ mod tests {
     /// Only an explicit range-sliced `chunk_column:` plans past a failed introspection, and never past a missing table.
     #[test]
     fn only_a_range_sliced_chunk_column_plans_past_a_failed_probe() {
-        let failed = anyhow::Error::new(std::io::Error::other("the probe failed"));
+        let failed = anyhow::Error::uncoded(std::io::Error::other("the probe failed"));
         let mut sliced = minimal_export();
         sliced.chunk_column = Some("id".into());
         assert!(plans_on_the_column(&sliced, &failed));

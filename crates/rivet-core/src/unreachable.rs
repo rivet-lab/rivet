@@ -49,11 +49,11 @@ impl Surface {
     }
 
     /// The code of a connect that never reached the server.
-    fn unreachable_code(self) -> Code {
+    fn unreachable_code(self) -> &'static Code {
         match self {
-            Surface::Source => codes::SOURCE_CONNECT_FAILED,
-            Surface::ClickhouseLoad | Surface::BigQueryApi => codes::LOAD_WAREHOUSE_UNAVAILABLE,
-            Surface::SecretManager => codes::CONFIG_GCP_SECRET_UNREADABLE,
+            Surface::Source => &codes::SOURCE_CONNECT_FAILED,
+            Surface::ClickhouseLoad | Surface::BigQueryApi => &codes::LOAD_WAREHOUSE_UNAVAILABLE,
+            Surface::SecretManager => &codes::CONFIG_GCP_SECRET_UNREADABLE,
         }
     }
 
@@ -104,9 +104,13 @@ pub fn tls_handshake_failed(
 /// A failed HTTP send to `url`: a connect that never reached the server reads through the connect seam, any other failure passes through as the client gave it.
 pub fn describe_http_error(url: &str, surface: Surface, err: reqwest::Error) -> anyhow::Error {
     if seeded!("http-connect-verdict-dropped", false, true) && err.is_connect() {
-        return describe_unreachable(url, surface, anyhow::Error::new(err.without_url()));
+        return describe_unreachable(
+            url,
+            surface,
+            anyhow::Error::surfaced(surface.unreachable_code(), err.without_url()),
+        );
     }
-    anyhow::Error::new(err)
+    anyhow::Error::surfaced(surface.unreachable_code(), err)
 }
 
 /// The error with its unreachable-host hint and the code of the surface that dialled, before any connect code of a caller is put on it.
@@ -152,15 +156,10 @@ pub fn describe_unreachable(url: &str, surface: Surface, err: anyhow::Error) -> 
     let code = seeded!(
         "surface-code-read-from-marker-type",
         codes::SOURCE_CONNECT_FAILED,
-        surface.unreachable_code()
+        *surface.unreachable_code()
     );
     let marker = UnreachableTarget::new(format!("{hint} (driver: {err:#})"), kind, code);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the unreachable-target marker carries its own Code"
-    )]
-    let uncoded = anyhow::Error::msg(marker);
-    uncoded
+    anyhow::Error::new(marker)
 }
 
 /// The `(host, port)` of a connection URL; the port is empty when the URL has none.

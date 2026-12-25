@@ -3,7 +3,7 @@
 use super::target::Targets;
 use crate::config::capability::EngineCapabilities as _;
 use crate::types::target::{TargetColumnSpec, TargetType};
-use anyhow::{Context, Result};
+use anyhow::{Context, OrCode as _, Result};
 
 use crate::config::load::HOURLY_LIFETIME_DAYS;
 use crate::config::load::MAX_TABLE_PARTITIONS;
@@ -426,25 +426,32 @@ pub fn table_load_prefix(base_uri: &str, table: &str) -> Result<String> {
     ))
 }
 
+/// The export target the `load:` block names.
+fn named_target(
+    load: &crate::config::load::LoadSection,
+) -> Result<crate::types::target::ExportTarget> {
+    let name = load.target.name();
+    crate::types::target::ExportTarget::parse(name).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_LOAD_INVARIANT,
+            format!("unknown load target `{name}`"),
+        )
+    })
+}
+
+/// What a config without a `load:` block is told.
+const NO_LOAD_BLOCK: &str = "config has no top-level `load:` block — add `load: { target, ... }` \
+                             to load into a warehouse";
+
 /// The config's top-level `load:` block, or `RIVET_LOAD_BLOCK_MISSING` (exit 1) when it has none.
 fn load_block(cfg: &crate::config::Config) -> Result<crate::config::load::LoadSection> {
     match cfg.load.clone() {
         Some(load) => Ok(load),
-        None if seeded!("load-block-missing-uncoded", true, false) => {
-            let text = "config has no top-level `load:` block — add `load: { target, ... }` to \
-                        load into a warehouse";
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the seeded uncoded missing load block"
-            )]
-            let uncoded = anyhow::Error::msg(text);
-            Err(uncoded)
-        }
-        None => crate::rivet_bail!(
-            crate::error::codes::LOAD_BLOCK_MISSING,
-            "config has no top-level `load:` block — add `load: {{ target, ... }}` to load into a \
-             warehouse"
-        ),
+        None => Err(seeded!(
+            "load-block-missing-uncoded",
+            crate::seeded::uncoded(NO_LOAD_BLOCK),
+            crate::error::coded(crate::error::codes::LOAD_BLOCK_MISSING, NO_LOAD_BLOCK)
+        )),
     }
 }
 
@@ -464,8 +471,7 @@ pub fn plan_loads(
 
     let load = load_block(&cfg)?;
 
-    let target = crate::types::target::ExportTarget::parse(load.target.name())
-        .with_context(|| format!("unknown load target `{}`", load.target.name()))?;
+    let target = named_target(&load)?;
     let state = crate::state::StateStore::open(config_path)
         .context("opening the state DB, which holds the column types `rivet run` recorded")?;
     let keep = |e: &crate::config::ExportConfig, unit: Option<&str>| {
@@ -562,8 +568,7 @@ fn push_meta_columns(
         meta_specs.push((crate::enrich::COL_ROW_HASH, crate::types::RivetType::Int64));
     }
     if !meta_specs.is_empty() {
-        let target = crate::types::target::ExportTarget::parse(load.target.name())
-            .with_context(|| format!("unknown load target `{}`", load.target.name()))?;
+        let target = named_target(&load)?;
         for (name, rivet_type) in &meta_specs {
             specs.push(target.resolve_column(crate::types::target::TargetInput {
                 column_name: name,
@@ -592,10 +597,13 @@ pub fn build_plans_keyed(
             .exports
             .iter()
             .find(|e| e.name == report.export)
-            .with_context(|| {
-                format!(
-                    "rivet check reported export `{}` not found in config",
-                    report.export
+            .ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                    format!(
+                        "rivet check reported export `{}` not found in config",
+                        report.export
+                    ),
                 )
             })?;
         let source_table = source_table_of(export, report.table.as_deref());
@@ -614,11 +622,14 @@ pub fn build_plans_keyed(
                 load.target.name()
             );
         }
-        let bucket = dest.bucket.as_deref().with_context(|| {
-            format!(
-                "export `{}` has no destination `bucket` — set the bucket (or Azure container) \
+        let bucket = dest.bucket.as_deref().ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::CONFIG_DESTINATION_SETTING_MISSING,
+                format!(
+                    "export `{}` has no destination `bucket` — set the bucket (or Azure container) \
                  the load reads from",
-                export.name
+                    export.name
+                ),
             )
         })?;
         let base_prefix = resolve_load_prefix(dest, &export.name, bucket)?;
@@ -915,7 +926,12 @@ pub fn retype_plan(
         .exports
         .iter()
         .find(|e| e.name == plan.export_name)
-        .with_context(|| format!("export `{}` not found in config", plan.export_name))?;
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                format!("export `{}` not found in config", plan.export_name),
+            )
+        })?;
     let load = load_block(cfg)?;
     let mappings = spec.columns.iter().map(|c| c.to_mapping()).collect();
     let report = crate::type_report::report_from_mappings(
@@ -939,7 +955,12 @@ pub fn retype_plan(
         &plan.targets,
     )?
     .pop()
-    .context("one report yields one plan")
+    .ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_LOAD_INVARIANT,
+            "one report yields one plan",
+        )
+    })
 }
 
 /// [`build_plans_keyed`] with no recorded keys.
@@ -1265,6 +1286,7 @@ pub fn reject_duplicate_target_tables(plans: &[(&str, LoadMode)]) -> Result<()> 
 /// The engine of the config's source, whose change log the load reads.
 pub(crate) fn source_engine(config_path: &str) -> Result<crate::config::SourceType> {
     let yaml = std::fs::read_to_string(config_path)
+        .or_code(&crate::error::codes::CONFIG_FILE_UNREADABLE)
         .with_context(|| format!("reading config {config_path}"))?;
     let cfg = crate::config::Config::from_yaml(&yaml).context("parsing rivet config")?;
     Ok(cfg.source.source_type)

@@ -1,7 +1,9 @@
 //! Form B at the destination: the exported parts re-read against the value checksums their manifests recorded.
 
 use crate::error::Result;
+use crate::error::codes;
 use crate::source::value_checksum::{Fold, reread_column_checksums};
+use anyhow::OrCode as _;
 
 /// Form B: re-read the exported Parquet parts and recompute the per-column checksum ("side C") BY NAME.
 pub(crate) fn validate_recorded_checksums(
@@ -122,7 +124,8 @@ pub(crate) fn validate_manifest_checksums(
     use crate::manifest::{MANIFEST_FILENAME, RunManifest, join_key};
 
     let manifest_key = join_key(prefix, MANIFEST_FILENAME);
-    let manifest: RunManifest = serde_json::from_slice(&dest.read(&manifest_key)?)?;
+    let manifest: RunManifest = serde_json::from_slice(&dest.read(&manifest_key)?)
+        .or_code(&codes::DEST_CONTROL_ARTIFACT_INVALID)?;
 
     for unit in split_unit_manifests(dest, prefix, manifest)? {
         if let Some(fault) = validate_one_manifest_checksums(dest, prefix, &unit)? {
@@ -187,9 +190,9 @@ pub(crate) fn materialize_committed_parts(
             continue;
         }
         let body = dest.read(&join_key(prefix, &part.path))?;
-        let mut tmp = tempfile::NamedTempFile::new()?;
-        tmp.write_all(&body)?;
-        tmp.flush()?;
+        let mut tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+        tmp.write_all(&body).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+        tmp.flush().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         tmps.push(tmp);
     }
     Ok(tmps)
