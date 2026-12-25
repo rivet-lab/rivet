@@ -1903,7 +1903,7 @@ mod tests {
         let landed = loader.append_changelog("t", &specs, &uris, &[], Some(7));
         assert_eq!(landed.unwrap(), 4);
         let sent = over.sent();
-        let held = "UPDATE DB.SC.t__changes SET __seq = -9223372036854775800 WHERE __seq IS NULL;";
+        let held = "UPDATE DB.SC.t__changes SET __seq = -9223372036854775800 + COALESCE(__seq, 0) WHERE __seq IS NULL OR __seq > 0;";
         assert!(sent[0].contains(held), "{}", sent[0]);
         assert!(sent[1].contains("BEFORE_"), "{}", sent[1]);
         let lost = Stand::scripted(&[("BEFORE_", 0, &answer(r#"{"BEFORE_":14,"AFTER_":10}"#), "")]);

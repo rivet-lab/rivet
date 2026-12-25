@@ -1654,7 +1654,7 @@ fn an_append_over_held_rows_ranks_them_below_it_first() {
     });
     let loader = on(&stand);
     loader.append_changelog("t", &[], &[], &[], Some(7)).ok();
-    let held = "UPDATE `p.d.t__changes` SET __seq = -9223372036854775800 WHERE __seq IS NULL";
+    let held = "UPDATE `p.d.t__changes` SET __seq = -9223372036854775800 + COALESCE(__seq, 0) WHERE __seq IS NULL OR __seq > 0";
     assert_eq!(statements(&stand)[0], held);
     let refused = loader.append_changelog("denied", &[], &[], &[], Some(7));
     assert!(refused.is_err());
