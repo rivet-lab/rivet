@@ -276,8 +276,8 @@ config shape — see [mongodb.md](mongodb.md)):
   whole stream.
 
 The per-table vs one-stream split is connection/resource **topology**, not
-throughput or memory: drain RSS is O(part `rollover`) per stream on all three
-engines, independent of table count. Each run produces the standard
+throughput or memory: PostgreSQL and SQL Server read up to a part `rollover` of
+changes per batch and MySQL a small portion, whatever the table count. Each run produces the standard
 per-export summary block and an `export_metrics` row (rows / files / bytes /
 duration / status), so CDC shows up in `rivet metrics` and the run aggregate
 exactly like a batch export. **TLS:** unlike the CLI (which is loopback-only),
@@ -1120,9 +1120,10 @@ and the position still moves only after its COMMIT. While the MySQL adapter wait
 for that COMMIT it keeps the first portion in memory and the rest in a file under
 `.rivet-spill` beside the checkpoint (`<config dir>/.rivet/spill` without one);
 the file is readable by its owner only and is deleted when the transaction has
-been read back. Measured peaks: PEAKS. `RIVET_CDC_SPILL_DIR` names another
-directory for that file, and `RIVET_CDC_SPILL_DIR=0` keeps the transaction in
-memory. When the directory cannot be used, rivet warns and keeps the transaction
+been read back. Measured peaks with rows of about 550 bytes: 88 MB for a
+transaction of 600,000 rows and 94 MB for 1,200,000. `RIVET_CDC_SPILL_DIR` names
+another directory for that file, and `RIVET_CDC_SPILL_DIR=0` keeps the
+transaction in memory. When the directory cannot be used, rivet warns and keeps the transaction
 in memory too.
 
 **On the other engines memory is O(largest transaction).** Their adapters buffer a
