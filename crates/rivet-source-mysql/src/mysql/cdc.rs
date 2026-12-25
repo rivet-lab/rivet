@@ -44,6 +44,7 @@ pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
         reprints: is_date_type,
         text: batch_text,
         text_is_utf8: true,
+        retyped: crate::source::cdc::mysql_retype::retyped,
     };
 
 /// Whether the native type is a DATE or a DATETIME, which a text column takes without a cell fix.
@@ -95,6 +96,7 @@ type CachedTableMap = (
 fn cached_table_map(
     tme: TableMapEvent<'static>,
     charsets: &HashMap<u16, std::sync::Arc<Charset>>,
+    utc: bool,
 ) -> CachedTableMap {
     let names = super::table_map_labels::column_names(&tme);
     let labels = names
@@ -102,7 +104,7 @@ fn cached_table_map(
         .and_then(|n| super::table_map_labels::of(&tme, n, charsets));
     let types = names
         .as_deref()
-        .map(|n| super::table_map_labels::types(&tme, n.len()));
+        .map(|n| super::table_map_labels::types(&tme, n.len(), utc));
     (std::sync::Arc::new(tme), names, labels, types)
 }
 
@@ -238,6 +240,8 @@ pub(crate) struct MysqlChangeStream {
     foreign_text: HashMap<u64, ColumnCharsets>,
     /// What the text and binary columns of a captured table are now, by the id of the table map.
     held_now: HashMap<u64, HashMap<String, HeldNow>>,
+    /// The server's time zone is UTC.
+    utc: bool,
     /// `(file, position)` of the first privilege statement not yet answered by a re-read.
     grants_pending: Option<(String, u64)>,
     /// Whether the binlog is between a `BEGIN` and the commit that closes it: no privilege statement can sit inside.
@@ -756,7 +760,10 @@ impl MysqlChangeStream {
     /// Keeps `tme` for the rows that follow under its id, with the character sets they read by.
     fn keep_table_map(&mut self, tme: TableMapEvent<'static>) -> Result<()> {
         self.note_foreign_text(&tme)?;
-        let map = (tme.table_id(), cached_table_map(tme, &self.charsets));
+        let map = (
+            tme.table_id(),
+            cached_table_map(tme, &self.charsets, self.utc),
+        );
         self.tables.extend([map]);
         Ok(())
     }
@@ -952,6 +959,7 @@ impl MysqlChangeStream {
             .unwrap_or_default();
         let bare_db = Self::bare_name_databases(&mut conn, &own_db, &configured_tables);
         let fold_names = Self::folds_names_on(&mut conn)?;
+        let utc = Self::keeps_utc(&mut conn)?;
         let captured_databases = captured_databases(&configured_tables, &bare_db, &own_db);
         conn.query_drop(format!(
             "SET SESSION net_write_timeout = {DUMP_WRITE_TIMEOUT_SECS}"
@@ -998,11 +1006,22 @@ impl MysqlChangeStream {
             charsets: HashMap::new(),
             foreign_text: HashMap::new(),
             held_now: HashMap::new(),
+            utc,
             grants_pending: None,
             in_transaction: false,
             fold_names,
             captured_databases,
         })
+    }
+
+    /// Whether the server's time zone is UTC, so a TIMESTAMP turned into another type reads as rivet reads it.
+    fn keeps_utc(conn: &mut mysql::Conn) -> Result<bool> {
+        let zones: Option<(String, String)> =
+            conn.query_first("SELECT @@global.time_zone, @@global.system_time_zone")?;
+        Ok(zones.is_some_and(|(zone, system)| {
+            let of = if zone == "SYSTEM" { system } else { zone };
+            ["UTC", "Etc/UTC", "+00:00"].contains(&of.as_str())
+        }))
     }
 
     /// Whether the server folds identifier case: `lower_case_table_names` other than 0.
@@ -1948,7 +1967,7 @@ fn mode_of(status_vars: &[u8]) -> SqlMode {
 }
 
 /// The pieces of `sql` that are not blanks, without the semicolons that end it.
-fn significant(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
+pub(super) fn significant(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
     let mut toks: Vec<_> = tokens(sql, mode)
         .into_iter()
         .filter(|t| !matches!(t, Tok::Blank(_)))
@@ -1960,12 +1979,15 @@ fn significant(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
 }
 
 /// Whether the piece at `at` is the unquoted word `w`, in any case.
-fn word_is(toks: &[Tok<'_>], at: usize, w: &str) -> bool {
+pub(super) fn word_is(toks: &[Tok<'_>], at: usize, w: &str) -> bool {
     matches!(toks.get(at), Some(Tok::Word(t)) if t.eq_ignore_ascii_case(w))
 }
 
 /// The table name read at `at` as `(schema when given, table, index past it)`; `None` when no name stands there.
-fn table_name_at(toks: &[Tok<'_>], at: usize) -> Option<(Option<String>, String, usize)> {
+pub(super) fn table_name_at(
+    toks: &[Tok<'_>],
+    at: usize,
+) -> Option<(Option<String>, String, usize)> {
     #[expect(clippy::wildcard_enum_match_arm)]
     let part = |i: usize| match toks.get(i)? {
         Tok::Word(w) => Some((*w).to_string()),
@@ -2464,7 +2486,9 @@ pub(crate) fn query_refusal(
     {
         return Some(QueryRefusal::StatementWrite(t));
     }
-    mention.map(|table| QueryRefusal::Mention(table.to_string()))
+    mention
+        .filter(|_| !super::harmless_ddl::is_harmless(text.raw, mode))
+        .map(|table| QueryRefusal::Mention(table.to_string()))
 }
 
 /// Refuse a captured table renamed under `columns_from: grants`: privileges stay with the name the table had.
@@ -2891,9 +2915,10 @@ pub(crate) fn statement_mentions<'a>(
 pub(crate) fn statement_mention_refusal_message(table: &str) -> String {
     format!(
         "mysql cdc: a statement in the log being read names the captured table `{table}`, \
-         under `columns_from: grants`. Its text is not read to tell a rename of the table or of \
-         a column (privileges stay with the name and do not follow a rename), a drop or a \
-         change of the columns, from a statement that leaves them as they are, so the rows \
+         under `columns_from: grants`. It is not one of the statements read as leaving every \
+         column as it was (an index added or dropped, a table comment, a nullable column added \
+         without a default), and it may rename, drop, retype or hide a column (privileges stay \
+         with the name and do not follow a rename), so the rows \
          logged before it and after it could be read through different columns. Nothing past \
          the statement was delivered. GRANT SELECT on the columns the export needs if they \
          are missing, then: {}",
@@ -5863,8 +5888,12 @@ mod tests {
             Some(QueryRefusal::StatementWrite(at("kinds")))
         );
         assert_eq!(
-            refusal(true, false, b"ALTER TABLE shop.kinds ADD INDEX i (a)"),
+            refusal(true, false, b"ALTER TABLE shop.kinds MODIFY a BIGINT"),
             Some(QueryRefusal::Mention("shop.kinds".to_string()))
+        );
+        assert_eq!(
+            refusal(true, false, b"ALTER TABLE shop.kinds ADD INDEX i (a)"),
+            None
         );
         for other in [
             &b"TRUNCATE TABLE shop.other"[..],

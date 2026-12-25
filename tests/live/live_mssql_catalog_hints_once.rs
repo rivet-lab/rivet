@@ -74,15 +74,16 @@ impl StatementLog {
             session: host_unique_name("hints_xe"),
             bare: table.trim_start_matches("dbo.").to_string(),
         };
-        let (session, named) = (&log.session, log.named());
+        let session = &log.session;
+        let (statement, batch) = (log.names("statement"), log.names("batch_text"));
         mssql_exec_on(
             PORT,
             &format!(
                 "CREATE EVENT SESSION {session} ON SERVER \
                  ADD EVENT sqlserver.rpc_completed (SET collect_statement = 1 \
-                   WHERE ([sqlserver].[like_i_sql_unicode_string]([statement], N'{named}'))), \
+                   WHERE ({statement})), \
                  ADD EVENT sqlserver.sql_batch_completed \
-                   (WHERE ([sqlserver].[like_i_sql_unicode_string]([batch_text], N'{named}'))) \
+                   (WHERE ({batch})) \
                  ADD TARGET package0.ring_buffer (SET max_memory = 4096) \
                  WITH (MAX_DISPATCH_LATENCY = 1 SECONDS, MEMORY_PARTITION_MODE = NONE, \
                        EVENT_RETENTION_MODE = NO_EVENT_LOSS, STARTUP_STATE = OFF);\n\
@@ -92,9 +93,16 @@ impl StatementLog {
         log
     }
 
-    /// The LIKE pattern of a request that names this table, whether its quotes are doubled or not.
-    fn named(&self) -> String {
-        format!("%{}''%", self.bare)
+    /// The event predicate of a request whose `field` holds this table's name before a quote, bracketed or not.
+    fn names(&self, field: &str) -> String {
+        ["", "]"]
+            .map(|close| {
+                format!(
+                    "[sqlserver].[like_i_sql_unicode_string]([{field}], N'%{}{close}''%')",
+                    self.bare
+                )
+            })
+            .join(" OR ")
     }
 
     /// The ring buffer's row of this session: the `FROM` clause every read of it shares.

@@ -13,6 +13,7 @@ pub use interface::MysqlEngine;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod fake_server;
 mod folded_name;
+mod harmless_ddl;
 mod proxy;
 mod statement;
 #[cfg(test)]
