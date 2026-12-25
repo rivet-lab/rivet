@@ -241,16 +241,26 @@ pub(super) fn run_cdc_export(
     (outcome, summary)
 }
 
+/// The export's `cdc.checkpoint` and the stream it belongs to under the config at `config_path`, `None` without one.
+fn checkpoint_of(
+    config_path: &str,
+    export: &ExportConfig,
+) -> Option<(
+    std::path::PathBuf,
+    crate::source::cdc::checkpoint_identity::CheckpointOwner,
+)> {
+    let raw = export.cdc.as_ref()?.checkpoint.as_deref()?;
+    let ckpt = crate::source::cdc::resolve_checkpoint(raw, dir_of(config_path));
+    let config = std::path::Path::new(config_path);
+    let me = crate::source::cdc::checkpoint_identity::CheckpointOwner::export(config, &export.name);
+    Some((ckpt, me))
+}
+
 /// Claim the export's `cdc.checkpoint` for the config at `config_path` (none: nothing to claim).
 pub(super) fn claim_checkpoint(config_path: &str, export: &ExportConfig) -> Result<()> {
-    let Some(raw) = export.cdc.as_ref().and_then(|c| c.checkpoint.as_deref()) else {
-        return Ok(());
-    };
-    let config = std::path::Path::new(config_path);
-    let dir = config.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let ckpt = crate::source::cdc::resolve_checkpoint(raw, dir);
-    let me = crate::source::cdc::checkpoint_identity::CheckpointOwner::export(config, &export.name);
-    crate::source::cdc::checkpoint_identity::claim_checkpoint(&ckpt, &me)
+    checkpoint_of(config_path, export).map_or(Ok(()), |(ckpt, me)| {
+        crate::source::cdc::checkpoint_identity::claim_checkpoint(&ckpt, &me)
+    })
 }
 
 /// The checkpoint path and state keys of a file-anchored stream, or `None`.
@@ -504,37 +514,217 @@ pub(crate) fn refuse_unmet_prerequisites(
     )
 }
 
-/// The baseline legs `run` would execute, read from the destination's `_SUCCESS` marker alone, with no state opened.
+/// What each captured table's baseline left behind: its leg's target, the state row and the `_SUCCESS` marker.
+#[derive(Default)]
+struct Baselines {
+    targets: Vec<SnapshotTarget>,
+    recorded: Vec<bool>,
+    marked: Vec<bool>,
+}
+
+impl Baselines {
+    /// The baselines of `export` as `state` and the destination record them; none for a stream that captures changes only.
+    fn read(
+        engines: crate::source::engine_interface::Engines,
+        config: &Config,
+        export: &ExportConfig,
+        state: Option<&StateStore>,
+    ) -> Result<Self> {
+        let cdc = export.cdc.clone().unwrap_or_default();
+        if cdc.captures_changes_only() {
+            return Ok(Self::default());
+        }
+        let (tables, multi) = cdc_tables(export)?;
+        let targets = snapshot_targets(engines, config, export, &tables, multi)?;
+        Self::of(targets, export, state)
+    }
+
+    /// What `state` and each destination of `targets` record.
+    fn of(
+        targets: Vec<SnapshotTarget>,
+        export: &ExportConfig,
+        state: Option<&StateStore>,
+    ) -> Result<Self> {
+        let (mut recorded, mut marked) = (Vec::new(), Vec::new());
+        for target in &targets {
+            let dest = crate::destination::create_destination(&target.dcfg)?;
+            marked.push(dest.head("_SUCCESS")?.is_some());
+            let row = |state: &StateStore| {
+                state.snapshot_done(&export.name, &target.label, &target.dcfg.state_key())
+            };
+            recorded.push(seeded!(
+                "bucket-cleanup-retakes-the-baseline",
+                false,
+                state.map(row).transpose()?.unwrap_or(false)
+            ));
+        }
+        Ok(Self {
+            targets,
+            recorded,
+            marked,
+        })
+    }
+
+    /// Whether each table's baseline is recorded or marked, in the order of the tables.
+    fn done(&self) -> Vec<bool> {
+        let both = self.recorded.iter().zip(&self.marked);
+        both.map(|(recorded, marked)| *recorded || *marked)
+            .collect()
+    }
+
+    /// Write the marker of every baseline that is recorded without one.
+    fn mark_the_unmarked(&self, state: &StateStore, export: &ExportConfig) -> Result<()> {
+        let flags = self.recorded.iter().zip(&self.marked);
+        for (target, (recorded, marked)) in self.targets.iter().zip(flags) {
+            if *recorded && !*marked {
+                mark_an_unmarked_baseline(state, export, target)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuse a table that comes back to the stream over a baseline taken before it left; writes nothing.
+    fn refuse_a_rejoined_table(
+        &self,
+        config: &Config,
+        export: &ExportConfig,
+        state: &StateStore,
+    ) -> Result<()> {
+        let tables: Vec<String> = self.targets.iter().map(|t| t.label.clone()).collect();
+        let capture =
+            crate::state::ProgressKey::cdc(&export.name, &config.source.state_key(), &tables);
+        let captured = seeded!(
+            "baseline-mark-outlives-capture",
+            tables.clone(),
+            state
+                .captured_tables(&capture, &export.destination.state_key())?
+                .unwrap_or_else(|| tables.clone())
+        );
+        let Some(i) = rejoins_over_a_baseline(&captured, &tables, &self.done()) else {
+            return Ok(());
+        };
+        let t = &tables[i];
+        let snap = super::finalize::destination_uri_for_manifest(&self.targets[i].dcfg);
+        let snap = snap.trim_end_matches('/');
+        let dir = snap.strip_suffix("/snapshot").unwrap_or(snap);
+        crate::rivet_bail!(
+            crate::error::codes::STATE_CDC_TABLE_REJOINED,
+            "export '{}': table `{t}` is not among the tables this stream captured on its last \
+             run ({}), but a baseline is already recorded complete where its own would go (the \
+             state DB's `cdc_snapshot` row or `{snap}/_SUCCESS`) — its baseline would be \
+             skipped, and no change made to `{t}` while it was out of the capture was read; \
+             nothing was read or written.\n  \
+             Hint: re-baseline `{t}`: move every file out of `{dir}` (the snapshot/_SUCCESS \
+             marker goes with them); delete the `cdc_snapshot` row of export '{}', table `{t}` \
+             from the state DB; and if a warehouse load consumes this stream, truncate that \
+             table's `__changes` table before the next load. The next run reads `{t}` in full \
+             and captures it from there.",
+            export.name,
+            captured.join(", "),
+            export.name,
+        );
+    }
+}
+
+/// The baseline legs a run of `export` over `state` would take, or the refusal of a table that rejoins over its baseline; writes nothing.
 pub fn pending_snapshot_legs(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
+    state: Option<&StateStore>,
 ) -> Result<Vec<ExportConfig>> {
-    let cdc = export.cdc.clone().unwrap_or_default();
-    if cdc.captures_changes_only() {
-        return Ok(Vec::new());
+    let grants = resolve_grants(engines, config, export)?;
+    let baselines = Baselines::read(engines, config, export, state)?;
+    if let Some(state) = state {
+        baselines.refuse_a_rejoined_table(config, export, state)?;
     }
-    let (tables, multi) = cdc_tables(export)?;
-    let targets = snapshot_targets(engines, config, export, &tables, multi)?;
     let recipes = crate::config::resolve_backfill(export, &config.exports)
         .map_err(|why| crate::error::coded(crate::error::codes::CONFIG_CDC_SHAPE_INVALID, why))?;
-    let grants = resolve_grants(engines, config, export)?;
-    let mut legs = Vec::new();
-    for target in &targets {
-        let dest = crate::destination::create_destination(&target.dcfg)?;
-        if dest.head("_SUCCESS")?.is_some() {
-            continue;
-        }
-        legs.push(snapshot_leg(
+    let pending = baselines.targets.iter().zip(baselines.done());
+    pending
+        .filter(|(_, done)| !done)
+        .map(|(target, _)| snapshot_leg(config, export, target, &recipes, grants.as_ref(), None))
+        .collect()
+}
+
+/// What a run of the CDC export `export` refuses before its first write, asked in the order the run asks it, else the baseline legs it would take; writes nothing.
+pub(super) fn admit_stream(
+    engines: crate::source::engine_interface::Engines,
+    config: &Config,
+    export: &ExportConfig,
+    state: Option<&StateStore>,
+    config_path: &str,
+    src: Option<&mut (dyn crate::source::Source + 'static)>,
+) -> Result<Vec<ExportConfig>> {
+    if let Some((ckpt, me)) = checkpoint_of(config_path, export) {
+        crate::source::cdc::checkpoint_identity::refuse_a_shared_checkpoint(&ckpt, &me)?;
+    }
+    let legs = pending_snapshot_legs(engines, config, export, state)?;
+    let prerequisites = || {
+        seeded!(
+            "doctor-green-where-the-run-refuses",
+            Ok(()),
+            refuse_unmet_prerequisites(engines, config, export)
+        )
+    };
+    let baseline_first = writes_before_the_drain(&legs);
+    if baseline_first {
+        prerequisites()?;
+    }
+    refuse_a_lost_position(engines, config, export, config_path, legs.len())?;
+    if let Some(state) = state {
+        refuse_lost_file_anchor(config, export, state, config_path)?;
+        super::cdc_tables::refuse_replaced_tables(
+            engines,
             config,
             export,
-            target,
-            &recipes,
-            grants.as_ref(),
-            None,
-        )?);
+            state,
+            config_path,
+            src,
+            &legs,
+        )?;
+    }
+    if baseline_first {
+        refuse_mixed_id_types(engines, config, export, dir_of(config_path))?;
+    } else {
+        prerequisites()?;
     }
     Ok(legs)
+}
+
+/// Refuse a stream that cannot go on from the position its last run left, `pending` of its baselines not taken yet; writes nothing.
+fn refuse_a_lost_position(
+    engines: crate::source::engine_interface::Engines,
+    config: &Config,
+    export: &ExportConfig,
+    config_path: &str,
+    pending: usize,
+) -> Result<()> {
+    let cdc = export.cdc.clone().unwrap_or_default();
+    let (tables, _) = cdc_tables(export)?;
+    let url = config.source.resolve_url()?;
+    let checkpoint = checkpoint_of(config_path, export).map(|(ckpt, _)| ckpt);
+    let resumes = match checkpoint.as_deref() {
+        Some(p) => crate::source::cdc::Position::load(p)?.is_some(),
+        None => false,
+    };
+    let slot = cdc.slot.as_deref();
+    (engines.of)(config.source.source_type).refuse_a_lost_cdc_position(
+        &crate::source::engine_interface::CdcAnchor {
+            url: url.expose(),
+            slot: slot.unwrap_or(crate::config::DEFAULT_PG_SLOT),
+            publication: cdc.publication.as_deref(),
+            tables: &tables,
+            capture_instance: cdc.capture_instance.as_deref(),
+            checkpoint: checkpoint.as_deref(),
+            tls: config.source.tls.as_ref(),
+            prior: crate::source::cdc::PriorRun {
+                checkpoint: resumes,
+                snapshot: !cdc.captures_changes_only() && pending < tables.len(),
+            },
+            export_args: Some(&export_args(config_path, &export.name)),
+        },
+    )
 }
 
 /// Write the run copy and `_SUCCESS` that the runs of a recorded baseline left missing.
@@ -555,26 +745,8 @@ fn mark_an_unmarked_baseline(
     })
 }
 
-/// Whether the baseline of `target` is recorded or `marked`; one recorded without its marker gets it written.
-fn baseline_taken(
-    state: &StateStore,
-    export: &ExportConfig,
-    target: &SnapshotTarget,
-    marked: bool,
-) -> Result<bool> {
-    let recorded = seeded!(
-        "bucket-cleanup-retakes-the-baseline",
-        false,
-        state.snapshot_done(&export.name, &target.label, &target.dcfg.state_key())?
-    );
-    if recorded && !marked {
-        mark_an_unmarked_baseline(state, export, target)?;
-    }
-    Ok(recorded || marked)
-}
-
 /// The directory of the config at `config_path`.
-fn dir_of(config_path: &str) -> &std::path::Path {
+pub(super) fn dir_of(config_path: &str) -> &std::path::Path {
     std::path::Path::new(config_path)
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
@@ -608,46 +780,14 @@ pub fn initial_snapshot_pending(
         .clone()
         .unwrap_or_else(|| crate::config::DEFAULT_PG_SLOT.to_string());
 
-    let (tables, multi) = cdc_tables(export)?;
+    let (tables, _) = cdc_tables(export)?;
     let engine = config.source.source_type;
-    let targets = snapshot_targets(engines, config, export, &tables, multi)?;
-    let mut done_flags = Vec::with_capacity(tables.len());
-    for target in &targets {
-        let dest = crate::destination::create_destination(&target.dcfg)?;
-        let marked = dest.head("_SUCCESS")?.is_some();
-        done_flags.push(baseline_taken(state, export, target, marked)?);
-    }
+    let baselines = Baselines::read(engines, config, export, Some(state))?;
+    baselines.mark_the_unmarked(state, export)?;
+    baselines.refuse_a_rejoined_table(config, export, state)?;
+    let (targets, done_flags) = (&baselines.targets, baselines.done());
     let capture = crate::state::ProgressKey::cdc(&export.name, &config.source.state_key(), &tables);
     let capture_dest = export.destination.state_key();
-    let captured = seeded!(
-        "baseline-mark-outlives-capture",
-        tables.clone(),
-        state
-            .captured_tables(&capture, &capture_dest)?
-            .unwrap_or_else(|| tables.clone())
-    );
-    if let Some(i) = rejoins_over_a_baseline(&captured, &tables, &done_flags) {
-        let t = &tables[i];
-        let snap = super::finalize::destination_uri_for_manifest(&targets[i].dcfg);
-        let snap = snap.trim_end_matches('/');
-        let dir = snap.strip_suffix("/snapshot").unwrap_or(snap);
-        crate::rivet_bail!(
-            crate::error::codes::STATE_CDC_TABLE_REJOINED,
-            "export '{}': table `{t}` is not among the tables this stream captured on its last \
-             run ({}), but a baseline is already recorded complete where its own would go (the \
-             state DB's `cdc_snapshot` row or `{snap}/_SUCCESS`) — its baseline would be \
-             skipped, and no change made to `{t}` while it was out of the capture was read; \
-             nothing was read or written.\n  \
-             Hint: re-baseline `{t}`: move every file out of `{dir}` (the snapshot/_SUCCESS \
-             marker goes with them); delete the `cdc_snapshot` row of export '{}', table `{t}` \
-             from the state DB; and if a warehouse load consumes this stream, truncate that \
-             table's `__changes` table before the next load. The next run reads `{t}` in full \
-             and captures it from there.",
-            export.name,
-            captured.join(", "),
-            export.name,
-        );
-    }
 
     let ckpt_path = cdc
         .checkpoint
@@ -761,8 +901,8 @@ fn synth_snapshot_export(
 }
 
 /// Whether this run writes (a pending snapshot leg) before the drain opens.
-fn writes_before_the_drain(pending_idx: &[usize]) -> bool {
-    !pending_idx.is_empty()
+fn writes_before_the_drain<T>(pending: &[T]) -> bool {
+    !pending.is_empty()
 }
 
 /// The pure `initial: snapshot` decision.
@@ -1084,6 +1224,22 @@ fn record_metric(state: &StateStore, config: &Config, export: &ExportConfig, sum
 #[cfg(test)]
 mod tests {
 
+    /// Whether the baseline of `orders` landing at `dcfg` is taken, its missing marker written first as a run writes it.
+    fn taken(
+        state: &crate::state::StateStore,
+        export: &ExportConfig,
+        dcfg: &crate::config::DestinationConfig,
+    ) -> bool {
+        let target = super::SnapshotTarget {
+            label: "orders".into(),
+            read: "orders".into(),
+            dcfg: dcfg.clone(),
+        };
+        let baselines = super::Baselines::of(vec![target], export, Some(state)).unwrap();
+        baselines.mark_the_unmarked(state, export).unwrap();
+        baselines.done() == [true]
+    }
+
     /// A baseline's missing `_SUCCESS` is written under the prefix its own run resolved, days later and across midnight too.
     #[test]
     fn an_unmarked_baseline_is_marked_under_the_prefix_of_its_run() {
@@ -1091,12 +1247,7 @@ mod tests {
         let root = dir.path().display();
         let (_, _, mut export) = anchored(dir.path(), "mysql", "./out");
         export.destination.path = Some(format!("{root}/{{table}}/{{export}}/{{date}}"));
-        let target = super::SnapshotTarget {
-            label: "orders".into(),
-            read: "orders".into(),
-            dcfg: export.destination.clone(),
-        };
-        let key = target.dcfg.state_key();
+        let key = export.destination.state_key();
         for started in ["2026-03-05T09:00:00+00:00", "2026-03-06T00:00:01+00:00"] {
             let state = crate::state::StateStore::open_in_memory().unwrap();
             let prefix = dir.path().join(&export.name).join(&export.name);
@@ -1120,7 +1271,7 @@ mod tests {
             let m = crate::pipeline::finalize::tests::split_unit_success("r1", "leg");
             let bytes = serde_json::to_vec(&m).unwrap();
             std::fs::write(prefix.join("manifest.json"), bytes).unwrap();
-            assert!(super::baseline_taken(&state, &export, &target, false).unwrap());
+            assert!(taken(&state, &export, &export.destination));
             std::fs::remove_file(prefix.join("_SUCCESS")).expect(started);
             assert_eq!(
                 state
@@ -1140,14 +1291,9 @@ mod tests {
         let (_, _, export) = anchored(dir.path(), "mysql", "./out");
         let mut dcfg = export.destination.clone();
         dcfg.path = Some(dir.path().join("snap").display().to_string());
-        let target = super::SnapshotTarget {
-            label: "orders".into(),
-            read: "orders".into(),
-            dcfg,
-        };
         let state = crate::state::StateStore::open_in_memory().unwrap();
-        assert!(!super::baseline_taken(&state, &export, &target, false).unwrap());
-        let uri = crate::pipeline::finalize::destination_uri_for_manifest(&target.dcfg);
+        assert!(!taken(&state, &export, &dcfg));
+        let uri = crate::pipeline::finalize::destination_uri_for_manifest(&dcfg);
         state
             .begin_run("r1", "leg", &uri, "2026-03-05T09:00:00+00:00")
             .unwrap();
@@ -1160,14 +1306,14 @@ mod tests {
         };
         state.record_metric_full(&row).unwrap();
         state
-            .mark_snapshot_done(&export.name, "orders", &target.dcfg.state_key(), "r1")
+            .mark_snapshot_done(&export.name, "orders", &dcfg.state_key(), "r1")
             .unwrap();
         let snap = dir.path().join("snap");
         std::fs::create_dir_all(&snap).unwrap();
         let m = crate::pipeline::finalize::tests::split_unit_success("r1", "leg");
         std::fs::write(snap.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
         std::fs::write(snap.join("_SUCCESS"), "held").unwrap();
-        assert!(super::baseline_taken(&state, &export, &target, true).unwrap());
+        assert!(taken(&state, &export, &dcfg));
         assert_eq!(std::fs::read(snap.join("_SUCCESS")).unwrap(), b"held");
     }
 
@@ -1863,7 +2009,7 @@ mod tests {
 
     #[test]
     fn only_a_pending_snapshot_leg_writes_before_the_drain() {
-        assert!(!writes_before_the_drain(&[]));
+        assert!(!writes_before_the_drain::<usize>(&[]));
         assert!(writes_before_the_drain(&[0]));
         assert!(writes_before_the_drain(&[1, 2]));
     }

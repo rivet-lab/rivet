@@ -135,6 +135,92 @@ fn ddl_removes_a_capture(
     }
 }
 
+/// The refusal of an invalidated change stream.
+fn invalidated() -> anyhow::Error {
+    crate::source::cdc::checkpoint_identity::truncated(
+        "mongodb cdc: the change stream was INVALIDATED (the watched \
+         database was dropped, or a captured collection dropped/renamed). \
+         The resume token is no longer usable — re-create the capture from \
+         a fresh checkpoint after confirming the source state.",
+    )
+}
+
+/// Refuse the DDL event `cse` when it removes or replaces a captured collection.
+fn refuse_a_ddl_event(
+    cse: &ChangeStreamEvent<Document>,
+    db: &str,
+    configured: &[String],
+) -> Result<()> {
+    let coll = cse.ns.as_ref().and_then(|n| n.coll.as_deref());
+    let to = cse.to.as_ref();
+    let to = to.and_then(|n| Some((n.db.as_str(), n.coll.as_deref()?)));
+    match ddl_refusal(&cse.operation_type, coll, to, db, configured) {
+        Some(why) => Err(crate::source::cdc::checkpoint_identity::truncated(why)),
+        None => Ok(()),
+    }
+}
+
+/// How long a check looks for a removed collection between the checkpoint and now.
+const REMOVAL_LOOK: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Refuse a resume token the oplog lost, or one a captured collection was dropped or renamed after; reads only those events.
+pub(crate) fn refuse_a_removed_capture(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    from: &Position,
+    configured: &[String],
+) -> Result<()> {
+    let session = MongoSession::connect(url, tls)?;
+    let db = session.db().to_string();
+    let now = session
+        .block_on(server_identity(session.client(), &db))?
+        .get_timestamp("operationTime")
+        .ok();
+    let removals = doc! { "$match": { "operationType": {
+        "$in": ["drop", "rename", "dropDatabase", "invalidate"]
+    } } };
+    let mut stream = session.block_on(async {
+        session
+            .client()
+            .database(&db)
+            .watch()
+            .pipeline([removals])
+            .max_await_time(std::time::Duration::from_millis(500))
+            .resume_after(decode_resume_token(&from.0)?)
+            .await
+            .map_err(diagnose_stream_error)
+    })?;
+    let since = std::time::Instant::now();
+    loop {
+        match session
+            .block_on(stream.next_if_any())
+            .map_err(diagnose_stream_error)?
+        {
+            Some(cse) if past_time_bound(true, cse.cluster_time, now) => return Ok(()),
+            Some(cse) if classify_op(&cse.operation_type) == OpClass::Invalidate => {
+                return Err(invalidated());
+            }
+            Some(cse) => refuse_a_ddl_event(&cse, &db, configured)?,
+            None => {
+                let token = stream.resume_token();
+                let reached = token.and_then(|t| serde_json::to_value(&t).ok());
+                let reached = reached.as_ref().and_then(token_data);
+                if reached.is_none_or(|data| token_reached_bound(&data, now)) {
+                    return Ok(());
+                }
+                if since.elapsed() > REMOVAL_LOOK {
+                    log::warn!(target: "rivet::source::mongo::cdc",
+                        "mongodb cdc: the changes since the checkpoint were not all looked through within {}s, \
+                         so a captured collection dropped after it may be unnoticed here; the run refuses it",
+                        REMOVAL_LOOK.as_secs()
+                    );
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
 /// The refusal of a DDL event that removes a captured collection or renames another one onto it.
 fn ddl_refusal(
     op: &OperationType,
@@ -990,24 +1076,12 @@ impl ChangeStream for MongoChangeStream {
                     }));
                 }
                 OpClass::Skip => {
-                    let coll = cse.ns.as_ref().and_then(|n| n.coll.as_deref());
-                    let to = cse.to.as_ref();
-                    let to = to.and_then(|n| Some((n.db.as_str(), n.coll.as_deref()?)));
-                    if let Some(why) =
-                        ddl_refusal(&cse.operation_type, coll, to, db_name, configured_tables)
-                    {
-                        return Some(Err(crate::source::cdc::checkpoint_identity::truncated(why)));
+                    if let Err(e) = refuse_a_ddl_event(&cse, db_name, configured_tables) {
+                        return Some(Err(e));
                     }
                     continue;
                 }
-                OpClass::Invalidate => {
-                    return Some(Err(crate::source::cdc::checkpoint_identity::truncated(
-                        "mongodb cdc: the change stream was INVALIDATED (the watched \
-                         database was dropped, or a captured collection dropped/renamed). \
-                         The resume token is no longer usable — re-create the capture from \
-                         a fresh checkpoint after confirming the source state.",
-                    )));
-                }
+                OpClass::Invalidate => return Some(Err(invalidated())),
             }
         }
     }

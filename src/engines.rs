@@ -170,6 +170,10 @@ pub mod without_oracle {
             })
         }
 
+        fn refuse_a_lost_cdc_position(&self, _at: &CdcAnchor<'_>) -> Result<()> {
+            Err(oracle_feature_missing())
+        }
+
         fn cdc_cell_rules(&self) -> &'static CellRules {
             &CellRules::AS_READ
         }

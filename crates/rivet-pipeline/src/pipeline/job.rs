@@ -1467,11 +1467,7 @@ fn claim_export_run<'s>(
             None => state_not_writable(&plan.export_name, &e),
         })?;
     let progress = state.claim(plan.progress_key())?;
-    if let Some(config) = tail.config {
-        super::renamed::refuse_renamed_export(config, state, progress.key())?;
-    }
-    let loaded = tail.config.is_some_and(|c| c.load.is_some());
-    super::lost_state::refuse_lost_state(Some(state), plan, loaded)?;
+    super::stored_progress::admit(state, tail.config, plan, progress.key())?;
     let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;
     let marked = super::finalize::mark_unmarked_runs(state, plan, tail.family);
     super::finalize::may_replace_the_manifest(&plan.export_name, &marked)?;
@@ -1977,7 +1973,7 @@ fn hold_tables(
     meta: &mut Option<Box<dyn crate::source::Source>>,
     pending: &[ExportConfig],
 ) -> Result<super::cdc_tables::CapturedNumbers> {
-    let tables = super::cdc_tables::refuse_replaced_tables(
+    let tables = super::cdc_tables::hold_captured_tables(
         opts.engines,
         config,
         export,
@@ -5143,6 +5139,10 @@ mod harm_bracket_tests {
 
         fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> crate::error::Result<()> {
             NOTHING.ensure_cdc_anchor(anchor)
+        }
+
+        fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> crate::error::Result<()> {
+            NOTHING.refuse_a_lost_cdc_position(at)
         }
 
         fn cdc_cell_rules(&self) -> &'static crate::source::cdc::value::CellRules {

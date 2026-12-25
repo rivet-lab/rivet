@@ -32,12 +32,11 @@ fn the_plan_coder_names_a_missing_relation_and_keeps_any_other_error() {
 /// A source that cannot connect stops a `columns_from: grants` plan, refuses an export whose `columns:` it could not admit, and lets an export with no override go on.
 #[test]
 fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
-    let dir = Path::new(".");
     let grants = one_export_config("mysql", ", columns_from: grants").unwrap();
     let err = plan_run(
         crate::engines::ENGINES,
         &grants,
-        dir,
+        "rivet.yaml",
         None,
         None,
         PlanFlags::default(),
@@ -50,7 +49,7 @@ fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
     let planned = plan_run(
         crate::engines::ENGINES,
         &plain,
-        dir,
+        "rivet.yaml",
         None,
         None,
         PlanFlags::default(),
@@ -65,7 +64,7 @@ fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
     let mut planned = plan_run(
         crate::engines::ENGINES,
         &over,
-        dir,
+        "rivet.yaml",
         None,
         None,
         PlanFlags::default(),
@@ -135,6 +134,7 @@ fn the_stream_verdict_reaches_every_cdc_export_and_no_batch_export() {
         crate::engines::ENGINES,
         &config,
         &config.exports[0],
+        None,
     )
     .unwrap()
     .into_iter()
@@ -185,7 +185,7 @@ fn a_stream_only_cdc_export_is_asked_the_runs_prerequisites() {
         plan_run(
             crate::engines::ENGINES,
             config,
-            Path::new("."),
+            "rivet.yaml",
             None,
             None,
             PlanFlags::default(),

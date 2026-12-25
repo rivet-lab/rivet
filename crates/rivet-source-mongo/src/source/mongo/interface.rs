@@ -10,7 +10,7 @@ use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, MONGO_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, resolve_checkpoint, with_setup_hint,
+    ensure_checkpoint_anchor, resolve_checkpoint, resumes_from, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, ColumnGrants, EngineInterface, KeyRange, RecordedKeyTypes, SlotMove,
@@ -81,6 +81,18 @@ impl EngineInterface for MongoEngine {
         ensure_checkpoint_anchor(SourceType::Mongo, anchor.checkpoint, anchor.prior, |ckpt| {
             super::cdc::pin_checkpoint_at_current(anchor.url, anchor.tls, ckpt)
         })
+    }
+
+    fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
+        let Some(ckpt) = at.checkpoint else {
+            return Ok(());
+        };
+        match resumes_from(SourceType::Mongo, ckpt, at.prior)? {
+            Some(position) => {
+                super::cdc::refuse_a_removed_capture(at.url, at.tls, &position, at.tables)
+            }
+            None => Ok(()),
+        }
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {

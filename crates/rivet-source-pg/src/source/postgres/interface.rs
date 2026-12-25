@@ -101,6 +101,21 @@ impl EngineInterface for PostgresEngine {
         Ok(())
     }
 
+    fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
+        super::cdc::refuse_a_lost_position(
+            at.url,
+            at.tls,
+            super::pgoutput_stream::SlotRef {
+                slot: at.slot,
+                publication: at.publication.unwrap_or(at.slot),
+                tables: at.tables,
+                export_args: at.export_args,
+            },
+            at.prior,
+            at.checkpoint,
+        )
+    }
+
     fn cdc_cell_rules(&self) -> &'static CellRules {
         &super::cdc::CELL_RULES
     }

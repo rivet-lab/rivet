@@ -10,7 +10,7 @@ use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, ORACLE_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, with_setup_hint,
+    ensure_checkpoint_anchor, resumes_from, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, SlotMove,
@@ -81,6 +81,12 @@ impl EngineInterface for OracleEngine {
             anchor.prior,
             |ckpt| super::cdc::pin_checkpoint_at_current(anchor.url, anchor.tls, ckpt),
         )
+    }
+
+    fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
+        at.checkpoint.map_or(Ok(()), |ckpt| {
+            resumes_from(SourceType::Oracle, ckpt, at.prior).map(drop)
+        })
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {

@@ -169,7 +169,7 @@ pub fn plan_and_admit(
     )
     .and_then(|p| {
         let src = src.as_deref_mut().ok().map(|s| s as &mut dyn Source);
-        refuse_stored_progress(state, config, &p.plan, src).map(|()| p)
+        super::stored_progress::refuse_what_run_refuses(state, config, &p.plan, src).map(|()| p)
     })
     .and_then(|p| refuse_recorded_unit(engines, state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
@@ -190,36 +190,6 @@ pub fn plan_and_admit(
             ),
         )),
     })
-}
-
-/// The refusal `run` meets claiming the progress stored for `plan`'s export, read from the state beside the config and written nowhere.
-fn refuse_stored_progress(
-    state: Option<&StateStore>,
-    config: &Config,
-    plan: &ResolvedRunPlan,
-    src: Option<&mut dyn Source>,
-) -> Result<()> {
-    if !seeded!("check-skips-stored-progress", false, true) {
-        return Ok(());
-    }
-    super::lost_state::refuse_lost_state(state, plan, config.load.is_some())?;
-    let Some(state) = state else {
-        return Ok(());
-    };
-    let Some(src) = src else {
-        return refused_by_state(state, config, plan);
-    };
-    let bound = super::incarnation::bound_to_schemas(plan, src)?;
-    let plan = bound.as_ref().unwrap_or(plan);
-    refused_by_state(state, config, plan)?;
-    super::refilled::refuse_progress_past_the_source(state, plan, src)
-}
-
-/// The refusal the stored progress alone gives a run of `plan`.
-fn refused_by_state(state: &StateStore, config: &Config, plan: &ResolvedRunPlan) -> Result<()> {
-    let key = plan.progress_key();
-    super::renamed::refuse_renamed_export(config, state, &key)?;
-    state.refuse_what_a_run_refuses(key, plan.strategy.needs_cursor_state())
 }
 
 /// The recorded-unit refusal `run` meets, read from the state beside the config.
@@ -244,12 +214,13 @@ fn refuse_recorded_unit(
 pub fn plan_run(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
-    config_dir: &Path,
+    config_path: &str,
     export_name: Option<&str>,
     params: Option<&HashMap<String, String>>,
     flags: PlanFlags,
     cdc_baseline: bool,
 ) -> Result<Vec<(String, Result<PlannedExport>)>> {
+    let config_dir = super::cdc_job::dir_of(config_path);
     let exports = select_exports(engines, config, export_name, config_dir, params)?;
     let state = seeded!(
         "setup-green-over-dead-state-postgres",
@@ -286,19 +257,20 @@ pub fn plan_run(
         if !cdc_baseline || seeded!("check-skips-cdc-baseline-leg", true, false) {
             continue;
         }
-        if !seeded!("doctor-green-where-the-run-refuses", true, false)
-            && let Err(e) = super::cdc_job::refuse_unmet_prerequisites(engines, config, export)
-        {
-            planned.push((export.name.clone(), Err(e)));
-            continue;
-        }
-        if let Err(e) =
+        let shared = src.as_deref_mut().ok();
+        let admitted = super::cdc_job::admit_stream(
+            engines,
+            config,
+            export,
+            state.as_ref(),
+            config_path,
+            shared,
+        )
+        .and_then(|legs| {
             refuse_recorded_unit(engines, state.as_ref(), config, export, config_dir, params)
-        {
-            planned.push((export.name.clone(), Err(e)));
-            continue;
-        }
-        match super::cdc_job::pending_snapshot_legs(engines, config, export) {
+                .map(|()| legs)
+        });
+        match admitted {
             Ok(legs) => {
                 for leg in legs {
                     let one = plan_and_admit(
@@ -611,7 +583,7 @@ mod tests {
         let mut planned = plan_run(
             engines,
             config,
-            dir,
+            dir.join("rivet.yaml").to_str().unwrap(),
             None,
             None,
             PlanFlags::default(),

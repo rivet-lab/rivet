@@ -151,6 +151,22 @@ impl CapturedNumbers {
 }
 
 /// Refuse a run whose captured name stands for another table than on the last run, else record the tables this run reads.
+pub(super) fn hold_captured_tables(
+    engines: Engines,
+    config: &Config,
+    export: &ExportConfig,
+    state: &StateStore,
+    config_path: &str,
+    meta: Option<&mut (dyn Source + 'static)>,
+    pending: &[ExportConfig],
+) -> Result<CapturedNumbers> {
+    let numbers =
+        refuse_replaced_tables(engines, config, export, state, config_path, meta, pending)?;
+    numbers.record(state)?;
+    Ok(numbers)
+}
+
+/// Refuse a run whose captured name stands for another table than on the last run, else the tables it would read; writes nothing.
 pub(super) fn refuse_replaced_tables(
     engines: Engines,
     config: &Config,
@@ -171,7 +187,6 @@ pub(super) fn refuse_replaced_tables(
         let way = WayOut::of(engines, config, export)?;
         return Err(refusal(config, export, config_path, &moved, &way));
     }
-    numbers.record(state)?;
     Ok(numbers)
 }
 
@@ -271,7 +286,7 @@ mod tests {
         let mut source = ScriptedSource::over(ScriptedCatalog::default().numbers(&numbers));
         let export = &config.exports[0];
         let meta: &mut (dyn Source + 'static) = &mut source;
-        refuse_replaced_tables(
+        hold_captured_tables(
             TEST_ENGINES,
             config,
             export,

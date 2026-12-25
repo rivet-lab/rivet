@@ -234,7 +234,7 @@ fn pending_config(
 fn the_legs_check_admits_are_the_pending_baselines_and_nothing_else() {
     let dir = tempfile::tempdir().unwrap();
     let (config, export) = pending_config(dir.path(), "      initial: snapshot\n");
-    let legs = pending_snapshot_legs(crate::engines::ENGINES, &config, &export).unwrap();
+    let legs = pending_snapshot_legs(crate::engines::ENGINES, &config, &export, None).unwrap();
     assert_eq!(legs.len(), 1);
     assert_eq!(legs[0].name, "o__snapshot_orders");
     assert_eq!(legs[0].mode, crate::config::ExportMode::Full);
@@ -242,13 +242,13 @@ fn the_legs_check_admits_are_the_pending_baselines_and_nothing_else() {
     std::fs::create_dir_all(&snapshot).unwrap();
     std::fs::write(snapshot.join("_SUCCESS"), b"{}").unwrap();
     assert!(
-        pending_snapshot_legs(crate::engines::ENGINES, &config, &export)
+        pending_snapshot_legs(crate::engines::ENGINES, &config, &export, None)
             .unwrap()
             .is_empty()
     );
     let (config, export) = pending_config(dir.path(), "      slot: s\n");
     assert!(
-        pending_snapshot_legs(crate::engines::ENGINES, &config, &export)
+        pending_snapshot_legs(crate::engines::ENGINES, &config, &export, None)
             .unwrap()
             .is_empty()
     );

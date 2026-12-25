@@ -62,12 +62,15 @@ fn load_report(json: bool, summary_output: Option<String>) -> load::result::Repo
 /// What `run` would plan for each batch export and the stream of each CDC export of `config`, as the verdicts `doctor` reports.
 fn doctor_run_plan(
     config: &crate::config::Config,
-    dir: &std::path::Path,
+    config_path: &str,
 ) -> Result<Vec<(String, Result<()>)>> {
+    let dir = std::path::Path::new(config_path)
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
     let mut verdicts: Vec<(String, Result<()>)> = crate::pipeline::planning::plan_run(
         ENGINES,
         config,
-        dir,
+        config_path,
         None,
         None,
         crate::pipeline::planning::PlanFlags::default(),
@@ -591,13 +594,10 @@ fn batch_plans(
     strict: bool,
 ) -> Result<Vec<BatchPlan>> {
     let config = Config::load_with_params(config_path, params)?;
-    let config_dir = std::path::Path::new(config_path)
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
     crate::pipeline::planning::plan_run(
         ENGINES,
         &config,
-        config_dir,
+        config_path,
         export_name,
         params,
         check_plan_flags(strict),
@@ -1603,7 +1603,7 @@ mod subcommand_error_tests {
         let none = crate::pipeline::planning::plan_run(
             crate::engines::ENGINES,
             &config,
-            dir.path(),
+            &pending,
             None,
             None,
             super::check_plan_flags(false),
@@ -1867,7 +1867,7 @@ mod doctor_run_plan_tests {
              \x20   destination: {{ type: local, path: {out:?} }}\n"
         ))
         .unwrap();
-        let verdicts = super::doctor_run_plan(&config, dir.path()).unwrap();
+        let verdicts = super::doctor_run_plan(&config, "rivet.yaml").unwrap();
         let seen: Vec<_> = verdicts
             .iter()
             .map(|(n, v)| (n.as_str(), v.is_ok()))

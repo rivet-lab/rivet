@@ -793,19 +793,11 @@ impl PgChangeStream {
                 bare_schema.insert(cfg.clone(), sch);
             }
         }
-        let existing = slot_plugin_on(&mut client, slot)?;
-        let created = existing.is_none();
-        super::slot_move::check_for_an_interrupted_move(&mut client, at, existing.is_some())?;
-        let plugin = match slot_action(slot, existing.is_some(), prior) {
-            SlotAction::Reuse => {
-                refuse_a_foreign_slot_plugin(slot, existing.clone())?;
-                refuse_a_slot_another_reader_advanced(&mut client, slot, checkpoint)?;
-                existing.unwrap_or(SlotPlugin::TestDecoding)
-            }
-            SlotAction::Refuse(why) => {
-                return Err(crate::source::cdc::checkpoint_identity::log_gap(why));
-            }
-            SlotAction::Create => {
+        let resumed = resumed_slot(&mut client, at, prior, checkpoint)?;
+        let created = resumed.is_none();
+        let plugin = match resumed {
+            Some(plugin) => plugin,
+            None => {
                 log::warn!(target: "rivet::source::postgres::cdc", "{}", slot_created_warning(slot));
                 super::pgoutput_stream::create_slot(&mut client, at)?
             }
@@ -1244,6 +1236,43 @@ fn confirmed_first(position: &Position) -> Position {
         obj.insert(CONFIRMED_FIRST.to_string(), json!(true));
     }
     Position::new(json)
+}
+
+/// The plugin of the slot a stream goes on with, `None` when its first run creates one; refused when the slot is lost, foreign or read by another; creates nothing.
+fn resumed_slot(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    prior: PriorRun,
+    checkpoint: Option<&std::path::Path>,
+) -> Result<Option<SlotPlugin>> {
+    let existing = slot_plugin_on(client, at.slot)?;
+    super::slot_move::check_for_an_interrupted_move(client, at, existing.is_some())?;
+    match slot_action(at.slot, existing.is_some(), prior) {
+        SlotAction::Reuse => {
+            refuse_a_foreign_slot_plugin(at.slot, existing.clone())?;
+            refuse_a_slot_another_reader_advanced(client, at.slot, checkpoint)?;
+            Ok(existing)
+        }
+        SlotAction::Refuse(why) => Err(crate::source::cdc::checkpoint_identity::log_gap(why)),
+        SlotAction::Create => Ok(None),
+    }
+}
+
+/// Refuse a slot or a publication the stream cannot go on with; creates and publishes nothing.
+pub(crate) fn refuse_a_lost_position(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    at: SlotRef<'_>,
+    prior: PriorRun,
+    checkpoint: Option<&std::path::Path>,
+) -> Result<()> {
+    let mut client = super::connect_client(url, tls)?;
+    match resumed_slot(&mut client, at, prior, checkpoint)? {
+        Some(SlotPlugin::Pgoutput) if !at.tables.is_empty() => {
+            super::publication::to_publish(&mut client, at).map(drop)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Refuse a slot another reader advanced past the last position rivet confirmed for this export.

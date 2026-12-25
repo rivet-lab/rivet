@@ -182,18 +182,11 @@ pub(crate) fn refuse_partial_row_image(
     tls: Option<&TlsConfig>,
     columns_from_grants: bool,
 ) -> Result<()> {
-    require_tls_or_loopback(url, tls)?;
-    let p = crate::mssql::parse_mssql_url(url)?;
-    let cfg = MssqlCdcConfig {
-        host: p.host,
-        port: p.port,
-        database: p.database,
-        user: p.user,
-        password: p.password,
-        capture_instance: capture_instance.to_string(),
+    let fresh = Resume {
         from_lsn: None,
-        checkpoint_identity: None,
+        identity: None,
     };
+    let cfg = MssqlCdcConfig::of(url, capture_instance, fresh, tls)?;
     let rt = crate::source::driver_runtime(
         "mssql cdc",
         tokio::runtime::Builder::new_current_thread()
@@ -228,6 +221,39 @@ fn is_retention_gap(server_code: Option<u32>) -> bool {
     server_code == Some(RETENTION_GAP_ERROR)
 }
 
+/// The expression of the first position after the hex LSN `lsn`.
+fn after(lsn: &str) -> String {
+    format!("sys.fn_cdc_increment_lsn(0x{lsn})")
+}
+
+/// The T-SQL that declares the position a poll reads from and the lowest one the capture instance holds.
+fn poll_floor(ci: &str, from_expr: &str) -> String {
+    format!(
+        "DECLARE @from binary(10) = {from_expr}; \
+         DECLARE @min binary(10) = (SELECT start_lsn FROM cdc.change_tables \
+             WHERE capture_instance = '{ci}');"
+    )
+}
+
+/// The T-SQL that stops a poll from below the lowest position the capture instance holds.
+fn refuse_below_floor() -> String {
+    let recover = crate::source::cdc::checkpoint_identity::RECOVER.replace('\'', "''");
+    format!(
+        "IF @from IS NOT NULL AND @min IS NOT NULL AND @from < @min \
+            THROW {RETENTION_GAP_ERROR}, 'rivet cdc: the resume position is older than the SQL Server \
+CDC change-table retention (the cleanup job removed it). Resuming would silently skip changes. {recover}', 1;"
+    )
+}
+
+/// A failed poll: a position below retention by its own code, anything else with the setup hint.
+fn poll_failure(e: tiberius::error::Error) -> anyhow::Error {
+    if is_retention_gap(e.code()) {
+        crate::error::CodedError::new(crate::error::codes::SOURCE_CDC_LOG_GAP, e.to_string()).into()
+    } else {
+        anyhow::Error::new(e).context(crate::source::cdc::MSSQL_CDC_HINT)
+    }
+}
+
 fn fill_sql(p: Poll<'_>) -> String {
     let Poll {
         ci,
@@ -239,20 +265,16 @@ fn fill_sql(p: Poll<'_>) -> String {
         Some(hex) => format!("0x{hex}"),
         None => "sys.fn_cdc_get_max_lsn()".to_string(),
     };
-    let recover = crate::source::cdc::checkpoint_identity::RECOVER.replace('\'', "''");
+    let floor = poll_floor(ci, from_expr);
+    let refuse = refuse_below_floor();
     let lift = seeded!(
         "position-below-log-start-moved-up",
         "IF @from IS NOT NULL AND @min IS NOT NULL AND @from < @min SET @from = @min; ",
         ""
     );
     format!(
-        "DECLARE @from binary(10) = {from_expr}; \
-         DECLARE @min binary(10) = (SELECT start_lsn FROM cdc.change_tables \
-             WHERE capture_instance = '{ci}'); \
-         DECLARE @max binary(10) = {max_expr}; \
-         {lift}IF @from IS NOT NULL AND @min IS NOT NULL AND @from < @min \
-            THROW {RETENTION_GAP_ERROR}, 'rivet cdc: the resume position is older than the SQL Server \
-CDC change-table retention (the cleanup job removed it). Resuming would silently skip changes. {recover}', 1; \
+        "{floor} DECLARE @max binary(10) = {max_expr}; \
+         {lift}{refuse} \
          DECLARE @to binary(10) = NULL; \
          IF @from IS NOT NULL AND @max IS NOT NULL AND @from <= @max \
             SELECT @to = MAX(s) FROM (SELECT TOP ({batch}) __$start_lsn AS s \
@@ -613,6 +635,92 @@ fn reads_as_text(
     declared || renders_as_text(ct)
 }
 
+impl MssqlCdcConfig {
+    /// The parameters of a stream of `capture_instance` from `resume`, on the server of `url`.
+    fn of(
+        url: &str,
+        capture_instance: &str,
+        resume: Resume,
+        tls: Option<&TlsConfig>,
+    ) -> Result<Self> {
+        require_tls_or_loopback(url, tls)?;
+        let p = crate::mssql::parse_mssql_url(url)?;
+        Ok(Self {
+            host: p.host,
+            port: p.port,
+            database: p.database,
+            user: p.user,
+            password: p.password,
+            capture_instance: capture_instance.to_string(),
+            from_lsn: resume.from_lsn,
+            checkpoint_identity: resume.identity,
+        })
+    }
+}
+
+/// Connect for a stream from the position of `cfg`, refusing a malformed one and one of another database's log; with the connected database's identity.
+fn connect_to_resume(
+    cfg: &MssqlCdcConfig,
+    tls: Option<&TlsConfig>,
+) -> Result<(
+    tokio::runtime::Runtime,
+    Client<Compat<TcpStream>>,
+    Option<DbIdentity>,
+)> {
+    if !cfg
+        .capture_instance
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        crate::rivet_bail!(
+            crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+            "invalid CDC capture instance name: {:?}",
+            cfg.capture_instance
+        );
+    }
+    if let Some(lsn) = &cfg.from_lsn
+        && (lsn.is_empty() || lsn.len() % 2 != 0 || !lsn.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(crate::source::cdc::checkpoint_identity::checkpoint_invalid(
+            format!("mssql cdc: malformed resume LSN {lsn:?}"),
+        ));
+    }
+    let rt = crate::source::driver_runtime(
+        "mssql cdc",
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build(),
+    )?;
+    let mut client = rt.block_on(connect(cfg, tls))?;
+    let identity = rt.block_on(db_identity(&mut client))?;
+    if cfg.from_lsn.is_some() {
+        identity_verdict(cfg.checkpoint_identity.as_ref(), identity.as_ref()).enforce()?;
+    }
+    Ok((rt, client, identity))
+}
+
+/// Refuse a checkpoint whose position the capture instance no longer holds, asked as the first poll asks it.
+pub(crate) fn refuse_a_lost_position(
+    url: &str,
+    capture_instance: &str,
+    resume: Resume,
+    tls: Option<&TlsConfig>,
+) -> Result<()> {
+    let Some(lsn) = resume.from_lsn.clone() else {
+        return Ok(());
+    };
+    let cfg = MssqlCdcConfig::of(url, capture_instance, resume, tls)?;
+    let (rt, mut client, _) = connect_to_resume(&cfg, tls)?;
+    let ask = format!(
+        "{} {}",
+        poll_floor(capture_instance, &after(&lsn)),
+        refuse_below_floor()
+    );
+    rt.block_on(async { client.simple_query(ask).await?.into_results().await })
+        .map(drop)
+        .map_err(poll_failure)
+}
+
 impl MssqlChangeStream {
     /// Connect and bind to a capture instance.
     pub(crate) fn open(
@@ -622,35 +730,7 @@ impl MssqlChangeStream {
         mode: DrainMode,
         configured_tables: &[String],
     ) -> Result<Self> {
-        if !cfg
-            .capture_instance
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
-            crate::rivet_bail!(
-                crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
-                "invalid CDC capture instance name: {:?}",
-                cfg.capture_instance
-            );
-        }
-        if let Some(lsn) = &cfg.from_lsn
-            && (lsn.is_empty() || lsn.len() % 2 != 0 || !lsn.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            return Err(crate::source::cdc::checkpoint_identity::checkpoint_invalid(
-                format!("mssql cdc: malformed resume LSN {lsn:?}"),
-            ));
-        }
-        let rt = crate::source::driver_runtime(
-            "mssql cdc",
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build(),
-        )?;
-        let mut client = rt.block_on(connect(cfg, tls))?;
-        let identity = rt.block_on(db_identity(&mut client))?;
-        if cfg.from_lsn.is_some() {
-            identity_verdict(cfg.checkpoint_identity.as_ref(), identity.as_ref()).enforce()?;
-        }
+        let (rt, mut client, identity) = connect_to_resume(cfg, tls)?;
         let from_lsn = cfg.from_lsn.clone();
 
         let row = rt.block_on(async {
@@ -776,19 +856,8 @@ impl MssqlChangeStream {
             std::sync::Arc<std::collections::HashMap<String, crate::source::cdc::ReadableColumns>>,
         >,
     ) -> Result<Self> {
-        require_tls_or_loopback(url, tls)?;
-        let p = crate::mssql::parse_mssql_url(url)?;
         Self::open(
-            &MssqlCdcConfig {
-                host: p.host,
-                port: p.port,
-                database: p.database,
-                user: p.user,
-                password: p.password,
-                capture_instance: capture_instance.to_string(),
-                from_lsn: resume.from_lsn,
-                checkpoint_identity: resume.identity,
-            },
+            &MssqlCdcConfig::of(url, capture_instance, resume, tls)?,
             tls,
             peek,
             mode,
@@ -869,7 +938,7 @@ impl MssqlChangeStream {
         self.refuse_grants_moved()?;
         let ci = self.capture_instance.clone();
         let from_expr = match &self.from_lsn {
-            Some(hex) => format!("sys.fn_cdc_increment_lsn(0x{hex})"),
+            Some(hex) => after(hex),
             None => format!("sys.fn_cdc_get_min_lsn('{ci}')"),
         };
         let sql = fill_sql(Poll {
@@ -881,17 +950,7 @@ impl MssqlChangeStream {
         let rows = {
             let Self { rt, client, .. } = self;
             rt.block_on(async { client.simple_query(sql).await?.into_first_result().await })
-                .map_err(|e| {
-                    if is_retention_gap(e.code()) {
-                        crate::error::CodedError::new(
-                            crate::error::codes::SOURCE_CDC_LOG_GAP,
-                            e.to_string(),
-                        )
-                        .into()
-                    } else {
-                        anyhow::Error::new(e).context(crate::source::cdc::MSSQL_CDC_HINT)
-                    }
-                })?
+                .map_err(poll_failure)?
         };
         self.refuse_a_partition_switch()?;
         let declared_text = self.declared_text.columns(&self.table);

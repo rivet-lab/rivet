@@ -785,10 +785,16 @@ pub fn ensure_checkpoint_anchor(
             ),
         )
     })?;
-    if Position::load(ckpt)?.is_some() {
-        return Ok(());
+    match resumes_from(engine, ckpt, prior)? {
+        Some(_) => Ok(()),
+        None => pin(ckpt),
     }
-    if prior.any() {
+}
+
+/// The position `ckpt` holds, `None` on a first run; refused when the file is gone while a run before left evidence.
+pub fn resumes_from(engine: SourceType, ckpt: &Path, prior: PriorRun) -> Result<Option<Position>> {
+    let position = Position::load(ckpt)?;
+    if position.is_none() && prior.any() {
         return Err(checkpoint_identity::checkpoint_invalid(format!(
             "{} cdc: checkpoint '{}' is missing but prior-run evidence exists — \
              restore the checkpoint file, or: {}",
@@ -797,7 +803,7 @@ pub fn ensure_checkpoint_anchor(
             checkpoint_identity::RECOVER
         )));
     }
-    pin(ckpt)
+    Ok(position)
 }
 
 /// Add an engine's setup hint only to errors rivet did not raise itself.
