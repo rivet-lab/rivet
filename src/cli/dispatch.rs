@@ -518,7 +518,13 @@ fn dispatch_check(
     );
     let type_clean = match checked {
         Ok(clean) => clean,
-        Err(probe) => return Err(stop_of(probe, plans)),
+        Err(probe) => {
+            let (stop, beside) = stop_of(probe, plans);
+            if let Some(found) = beside {
+                log::warn!("check: {found}");
+            }
+            return Err(stop);
+        }
     };
     let cfg = Config::load_with_params(&config, p.as_ref())?;
     let declared = crate::config::declared_exports(&cfg, export.as_deref())?;
@@ -687,21 +693,19 @@ fn plan_report(plans: Vec<BatchPlan>, json_output: bool) -> (Vec<String>, Option
     (lines, refused)
 }
 
-/// What `check` ends with when its `probe` failed: the first coded refusal `run` would raise over `plans`, with the probe's own words logged beside it, else the probe.
-fn stop_of(probe: anyhow::Error, plans: Vec<BatchPlan>) -> anyhow::Error {
+/// What `check` ends with when its `probe` failed: the first coded refusal `run` would raise over `plans`, with the probe's own words where the refusal does not hold them, else the probe.
+fn stop_of(probe: anyhow::Error, plans: Vec<BatchPlan>) -> (anyhow::Error, Option<String>) {
     let refused = plans
         .into_iter()
         .find_map(|(_, plan)| plan.err())
         .filter(|refusal| crate::error::error_code(refusal).is_some())
         .filter(|_| seeded!("check-probe-hides-the-refusal", false, true));
     let Some(refusal) = refused else {
-        return probe;
+        return (probe, None);
     };
     let (found, stop) = (format!("{probe:#}"), format!("{refusal:#}"));
-    if !stop.contains(&found) {
-        log::warn!("check: {found}");
-    }
-    refusal
+    let beside = (!stop.contains(&found)).then_some(found);
+    (refusal, beside)
 }
 
 /// Print each plan's diagnostics (text mode) and refuse with the first refusal `run` would raise, under `--json` too.
@@ -1676,22 +1680,24 @@ mod subcommand_error_tests {
         );
     }
 
-    /// A failed probe gives way to a coded refusal of `run` alone.
+    /// A failed probe gives way to a coded refusal of `run` alone, and its words stand beside one that does not repeat them.
     #[test]
     fn a_failed_probe_gives_way_to_a_coded_refusal_only() {
-        use crate::error::codes;
-        let probe = || crate::error::coded(codes::CLI_PREFLIGHT_FAILED, "the probe");
+        use crate::error::{coded, codes};
         let stop = |refusal: Option<anyhow::Error>| {
+            let probe = coded(codes::CLI_PREFLIGHT_FAILED, "the probe");
             let plans = refusal.map(|e| ("orders".to_string(), Err(e)));
-            crate::error::error_code(&super::stop_of(probe(), plans.into_iter().collect()))
+            let (stop, beside) = super::stop_of(probe, plans.into_iter().collect());
+            (crate::error::error_code(&stop), beside.is_some())
         };
-        let own = Some(codes::CLI_PREFLIGHT_FAILED.id);
+        let own = (Some(codes::CLI_PREFLIGHT_FAILED.id), false);
         assert_eq!(stop(None), own);
         assert_eq!(stop(Some(std::io::Error::other("no code").into())), own);
-        assert_eq!(
-            stop(Some(crate::error::coded(codes::CONFIG_YAML_INVALID, "no"))),
-            Some(codes::CONFIG_YAML_INVALID.id)
-        );
+        let run = Some(codes::CONFIG_YAML_INVALID.id);
+        let refusal = |words| Some(coded(codes::CONFIG_YAML_INVALID, words));
+        assert_eq!(stop(refusal("no")), (run, true));
+        let repeated = format!("{:#}", coded(codes::CLI_PREFLIGHT_FAILED, "the probe"));
+        assert_eq!(stop(refusal(&repeated)), (run, false));
     }
 
     /// A text-mode `check` closes with the next-run hint only when it ends clean, and offers `--validate` only when no export would refuse it.

@@ -158,12 +158,10 @@ fn refuse_unreadable_statement(
             .refuse_read(&plan.base_query, plan.strategy.incremental_plan())?;
     }
     let names: Vec<&str> = columns.iter().map(String::as_str).collect();
-    match plan.strategy.cursor_extract_column() {
-        Some(cursor) if seeded!("check-skips-the-cursor-case", false, true) => {
-            crate::types::refuse_cursor_case_miss(cursor, &names)
-        }
-        _ => Ok(()),
-    }
+    let cursor = plan.strategy.cursor_extract_column();
+    cursor
+        .filter(|_| seeded!("check-skips-the-cursor-case", false, true))
+        .map_or(Ok(()), |c| crate::types::refuse_cursor_case_miss(c, &names))
 }
 
 /// The statement of a `time_window` or incremental `plan` in a form the source describes without reading, `None` for a read over the base query itself.
