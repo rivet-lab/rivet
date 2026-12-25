@@ -6716,7 +6716,7 @@ mod quiet_end_tests {
             ("binlog.000007".into(), 157),
             DrainMode::BoundedAtOpen,
             ("uuid".into(), String::new()),
-            vec!["t".into()],
+            vec!["db.t".into()],
         )
         .unwrap();
         let met = Some(("binlog.000007".to_string(), 200));
@@ -6726,7 +6726,7 @@ mod quiet_end_tests {
             columns: vec!["id".into()],
             select: String::new(),
         };
-        stream.readable = Some([("t".to_string(), readable)].into());
+        stream.readable = Some([("db.t".to_string(), readable)].into());
         assert!(stream.refuse_changed_grants().is_ok(), "no change met");
         stream.grants_pending = met;
         assert!(stream.refuse_changed_grants().is_err(), "a change met");
