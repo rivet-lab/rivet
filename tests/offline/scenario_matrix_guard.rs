@@ -14,6 +14,7 @@ use rivet_scenarios::attr::{
     codes_without_a_row, matrix_columns,
 };
 use rivet_scenarios::csv::CsvPromise;
+use rivet_scenarios::fuzz::{FuzzTarget, UNFUZZED};
 use rivet_scenarios::leftover::column_runner;
 use rivet_scenarios::partition::{self, PartitionBy};
 use rivet_scenarios::runner::{Graded, RUNNER_ROWS, Reach, Runner, RunnerMatrix, RunnerRow, Seam};
@@ -76,9 +77,28 @@ fn registry() -> serde_json::Value {
     serde_json::json!({ "matrices": matrices, "artifacts": artifacts(), "runners": runners() })
 }
 
-/// Every derived row of `matrix`: the common kinds, the partition forms or the source methods it lists.
+/// Every derived row of `matrix`: the common kinds, the partition forms, the source methods or the fuzz targets it lists.
 fn derived(matrix: Matrix) -> Vec<serde_json::Value> {
-    [kinds(matrix), partitions(matrix), methods(matrix)].concat()
+    [
+        kinds(matrix),
+        partitions(matrix),
+        methods(matrix),
+        fuzzed(matrix),
+    ]
+    .concat()
+}
+
+/// The rows of the fuzz matrix, a target each and then a gap per parser with none; none for another matrix.
+fn fuzzed(matrix: Matrix) -> Vec<serde_json::Value> {
+    if matrix != Matrix::Fuzz {
+        return Vec::new();
+    }
+    let targets = FuzzTarget::ALL.iter().map(|t| {
+        let cell = serde_json::json!({ "column": null, "test": t.name(), "wrapper": null, "live": null });
+        serde_json::json!({ "id": t.row_id(), "what": t.what(), "axis": Axis::Once.kind(), "cells": [cell] })
+    });
+    let open = UNFUZZED.iter().map(|u| serde_json::json!({ "id": u.id, "what": u.what, "axis": Axis::Once.kind(), "gap": u.why, "cells": [] }));
+    targets.chain(open).collect()
 }
 
 /// The method rows of the source-conformance matrix, each with a generated live cell per engine; none for another matrix.
