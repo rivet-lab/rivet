@@ -10,7 +10,7 @@ use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, MSSQL_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, spill_dir_for, with_setup_hint,
+    ensure_checkpoint_anchor, resumes_from, spill_dir_for, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, SlotMove,
@@ -66,13 +66,15 @@ impl EngineInterface for MssqlEngine {
         &self,
         url: &str,
         tls: Option<&TlsConfig>,
-        _tables: &[String],
+        tables: &[String],
         _drain: DrainMode,
         capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
         match capture_instance {
-            Some(ci) => super::cdc::refuse_partial_row_image(url, ci, tls, columns_from_grants),
+            Some(ci) => {
+                super::cdc::refuse_unmet_prerequisites(url, ci, tables, tls, columns_from_grants)
+            }
             None => Ok(()),
         }
     }
@@ -86,6 +88,20 @@ impl EngineInterface for MssqlEngine {
                 anchor.tls,
             )
         })
+    }
+
+    fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
+        let (Some(ckpt), Some(ci)) = (at.checkpoint, at.capture_instance) else {
+            return Ok(());
+        };
+        let position = resumes_from(SourceType::Mssql, ckpt, at.prior)?;
+        let resume =
+            super::cdc::resume_from_checkpoint(position.as_ref(), &ckpt.display().to_string())?;
+        super::cdc::refuse_a_lost_position(at.url, ci, resume, at.tls)
+    }
+
+    fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
+        Ok(())
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {

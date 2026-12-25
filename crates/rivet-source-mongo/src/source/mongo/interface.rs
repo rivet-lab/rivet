@@ -10,7 +10,7 @@ use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, MONGO_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, resolve_checkpoint, with_setup_hint,
+    ensure_checkpoint_anchor, resolve_checkpoint, resumes_from, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, ColumnGrants, EngineInterface, KeyRange, RecordedKeyTypes, SlotMove,
@@ -70,6 +70,7 @@ impl EngineInterface for MongoEngine {
         _capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
+        super::cdc::refuse_a_standalone(url, tls)?;
         if columns_from_grants {
             super::column_grants::resolve_for_tables(url, tls, tables).map(|_| ())
         } else {
@@ -80,6 +81,19 @@ impl EngineInterface for MongoEngine {
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         ensure_checkpoint_anchor(SourceType::Mongo, anchor.checkpoint, anchor.prior, |ckpt| {
             super::cdc::pin_checkpoint_at_current(anchor.url, anchor.tls, ckpt)
+        })
+    }
+
+    fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
+        at.checkpoint.map_or(Ok(()), |ckpt| {
+            resumes_from(SourceType::Mongo, ckpt, at.prior).map(drop)
+        })
+    }
+
+    fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
+        let position = at.checkpoint.map(Position::load).transpose()?.flatten();
+        position.map_or(Ok(()), |position| {
+            super::cdc::refuse_a_removed_capture(at.url, at.tls, &position, at.tables)
         })
     }
 

@@ -799,7 +799,7 @@ exclude_re = [
     # a run-status row in the state DB, the anchor + backfill + drain against a
     # real source, manifests in a real destination, the summary card. Every
     # decision it makes is a named predicate or a pure builder next door
-    # (`cdc_metric_row`, `cdc_summary`, `initial_snapshot_pending`, …), and its
+    # (`cdc_metric_row`, `cdc_summary`, `AdmittedStream::of`, …), and its
     # stub is caught by every live CDC test (the run captures nothing and the
     # independent readback reads zero rows). Entered the in-diff scope for the
     # peak-RSS bracket (graded live: the backfill cycle test reads

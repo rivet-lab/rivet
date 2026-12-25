@@ -3,6 +3,7 @@
 mod aggregate;
 mod apply_cmd;
 pub(crate) mod cdc;
+pub(crate) mod cdc_admission;
 pub(crate) mod cdc_job;
 pub(crate) mod cdc_release;
 mod cdc_tables;
@@ -57,6 +58,7 @@ mod single;
 mod sink;
 mod slot_cmd;
 pub(crate) mod split;
+mod stored_progress;
 mod summary;
 mod unit_driver;
 pub use rivet_core::facade::runner::{BatchRunner, UnitPhase};
