@@ -1,6 +1,7 @@
 //! What the override table asks of one source engine (ADR-0042): each engine answers in its own crate.
 
 use super::RivetType;
+use super::kind::CommonKind;
 use super::override_table::Kind;
 use crate::engine::SourceType;
 
@@ -8,6 +9,9 @@ use crate::engine::SourceType;
 pub trait EngineTypes: Sync {
     /// The engine's name as a refusal prints it.
     fn engine_name(&self) -> &dyn std::fmt::Debug;
+
+    /// The common kinds some column of this engine is read as, in declaration order.
+    fn common_kinds(&self) -> Vec<CommonKind>;
 
     /// Whether the batch converter turns a column of kind `src`, declared `native`, into kind `tgt`.
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool;
@@ -51,6 +55,10 @@ pub struct UnreadTypes(pub SourceType);
 impl EngineTypes for UnreadTypes {
     fn engine_name(&self) -> &dyn std::fmt::Debug {
         &self.0
+    }
+
+    fn common_kinds(&self) -> Vec<CommonKind> {
+        Vec::new()
     }
 
     fn reads(&self, _native: &str, _src: Kind, _tgt: Kind) -> bool {

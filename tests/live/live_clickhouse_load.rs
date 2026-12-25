@@ -485,8 +485,7 @@ fn a_first_load_that_dies_after_appending_is_refused_until_the_leftovers_are_dro
         "the refusal says why and names the remedy:\n{said}"
     );
 
-    ch(&format!("DROP VIEW IF EXISTS {view}"));
-    ch(&format!("DROP TABLE IF EXISTS {view}__changes"));
+    clickhouse_drop(&format!("{view}, {view}__changes"));
     load(&rig);
     clickhouse_rows_match_source(&view, source_rows(&tbl), "");
 }
@@ -576,6 +575,62 @@ fn a_load_without_the_source_variable_types_its_table_from_the_runs_spec() {
         pg_rows(&mut c, &tbl),
         "the load landed the source's rows"
     );
+}
+
+/// `rivet run ... 2>&1 | head` and `rivet load ... 2>&1 | head`: with nobody reading either output, every export is delivered and every table loaded, exit 0.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_and_a_load_nobody_reads_deliver_every_table() {
+    let (clickhouse, gcs, pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
+    ensure_gcs_bucket(BUCKET);
+    let (one, _one, mut c) = pg_batch_seeded("rivet_ch_unread_a", 5);
+    let (two, _two, _) = pg_batch_seeded("rivet_ch_unread_b", 7);
+    let db = Db::new("rivet_chtest");
+    let dir = tempfile::tempdir().expect("config dir");
+    let cfg = dir.path().join("rivet.yaml");
+    let prefix = unique_name("chunread");
+    let export = |tbl: &str| {
+        format!(
+            "  - {{ name: {tbl}, table: {tbl}, mode: full, format: parquet, destination: {{ type: gcs, \
+             bucket: {BUCKET}, prefix: \"{prefix}/{tbl}/\", endpoint: \"{}\", allow_anonymous: true }} }}\n",
+            gcs.url()
+        )
+    };
+    std::fs::write(
+        &cfg,
+        format!(
+            "source: {{ type: postgres, url: \"{}\" }}\nload: {{ target: clickhouse, url: \"{}\", \
+             database: {}, user: {CLICKHOUSE_USER}, password_env: {PASSWORD_ENV}, pk: [id] }}\nexports:\n{}{}",
+            pg.url(),
+            clickhouse.url(),
+            db.0,
+            export(&one),
+            export(&two)
+        ),
+    )
+    .unwrap();
+    let cfg = cfg.to_str().unwrap();
+    for args in [
+        &["run", "--parallel-exports", "-c", cfg][..],
+        &["load", "-c", cfg],
+    ] {
+        let status = rivet_command(args, &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())])
+            .stdout(child_process::unread())
+            .stderr(child_process::unread())
+            .status()
+            .expect("run rivet");
+        assert_eq!(status.code(), Some(0), "rivet {args:?}");
+    }
+    for tbl in [&one, &two] {
+        assert_eq!(
+            clickhouse_rows(&format!(
+                "SELECT id, v FROM {}.{tbl} ORDER BY id FORMAT TSV",
+                db.0
+            )),
+            pg_rows(&mut c, tbl),
+            "{tbl} holds the source's rows"
+        );
+    }
 }
 
 /// A whole-table load replaces the table: the second load serves the source as it
@@ -1244,9 +1299,10 @@ fn a_materialized_view_on_the_change_log_does_not_break_the_count() {
     let view = format!("{}.{tbl}", db.0);
     rig.run_ok();
     load(&rig);
-    ch(&format!(
-        "CREATE TABLE {view}_audit (id Int64) ENGINE = MergeTree ORDER BY id"
-    ));
+    clickhouse_create_table(
+        &format!("{view}_audit"),
+        "(id Int64) ENGINE = MergeTree ORDER BY id",
+    );
     ch(&format!(
         "CREATE MATERIALIZED VIEW {view}_audit_mv TO {view}_audit AS SELECT id FROM {view}__changes"
     ));
@@ -1714,11 +1770,12 @@ fn a_full_load_replaces_a_fixed_string_uuid_table_with_the_native_column() {
     let rig = batch_into_clickhouse(Rig::pg_batch(&tbl).mode("full"), &db);
     rig.run_ok();
     load(&rig);
-    ch(&format!("DROP TABLE {}.{tbl}", db.0));
-    ch(&format!(
-        "CREATE TABLE {}.{tbl} (id Int64, u Nullable(FixedString(16))) ENGINE = MergeTree ORDER BY tuple()",
-        db.0
-    ));
+    let table = format!("{}.{tbl}", db.0);
+    clickhouse_drop(&table);
+    clickhouse_create_table(
+        &table,
+        "(id Int64, u Nullable(FixedString(16))) ENGINE = MergeTree ORDER BY tuple()",
+    );
     rig.run_ok();
     load(&rig);
     assert_eq!(catalog_type(&db.0, &tbl, "u"), "Nullable(UUID)");
@@ -3331,10 +3388,10 @@ fn a_range_refusal_claims_nothing_so_a_table_made_after_it_stays_foreign() {
         "a refusal before the first statement leaves no table, the swap table included"
     );
 
-    ch(&format!(
-        "CREATE TABLE {}.{tbl} (id Int64, note String) ENGINE = MergeTree ORDER BY id",
-        db.0
-    ));
+    clickhouse_create_table(
+        &format!("{}.{tbl}", db.0),
+        "(id Int64, note String) ENGINE = MergeTree ORDER BY id",
+    );
     ch(&format!(
         "INSERT INTO {}.{tbl} VALUES (99, 'foreign')",
         db.0
@@ -3632,7 +3689,7 @@ fn rolled_back_to(as_old: fn(&Rig) -> Option<Rig>, must_migrate: bool) {
         "the newer release's ledger minus the restored one names the table it created"
     );
     for t in created {
-        ch(&format!("DROP TABLE {t}"));
+        clickhouse_drop(t);
     }
     old.run_ok();
     old.load_ok(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
@@ -4168,6 +4225,39 @@ fn a_column_added_while_a_mysql_cdc_run_is_open_loads_into_clickhouse_with_every
         )),
         "1\t\\N\n2\t\\N\n3\t\\N\n4\tfour\n5\tfive",
         "every value of the added column is in the view"
+    );
+}
+
+/// A column retyped to text while a CDC run is open lands in parts of two types; one ClickHouse load serves every value as written.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_mysql_cdc_run_is_open_loads_into_clickhouse_as_written() {
+    let (_clickhouse, _gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
+    ensure_gcs_bucket(BUCKET);
+    let db = Db::new("rivet_chtest");
+    let mut scn = CdcScenario::mysql_with("hot_type_ch", "id BIGINT PRIMARY KEY, v INT", |r, _| {
+        into_clickhouse(r, &db)
+            .cdc("rollover: 1")
+            .cdc("max_events: 1000000")
+    });
+    let table = scn.table.clone();
+    let exec = |q: &str| conn().query_drop(q).expect(q);
+    let (out, said) = crate::live_cdc_schema_drift::run_while_a_column_is_retyped(
+        &mut scn,
+        &exec,
+        &format!("ALTER TABLE {table} MODIFY COLUMN v VARCHAR(16)"),
+    );
+    assert!(out.status.success(), "the open run ends clean:\n{said}");
+    scn.rig
+        .replace_cdc_line("until_current", "until_current: true");
+    load(&scn.rig);
+    assert_eq!(
+        ch(&format!(
+            "SELECT id, v FROM {}.{table} ORDER BY id FORMAT TSV",
+            db.0
+        )),
+        "1\t10\n2\t20\n3\t30\n4\t007\n5\tfive",
+        "every value as it was written"
     );
 }
 

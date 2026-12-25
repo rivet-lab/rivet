@@ -18,9 +18,10 @@ pub mod load {
     };
     pub mod cdc {
         pub use crate::load::cdc::{
-            CompactOrder, DELETE_FLAG_COLUMN, absent_as_deleted_sql, dedup_view_sql, flag_spec,
-            inc_dedup_view_sql, is_meta_column, is_reserved_column, key_equality, merge_inputs,
-            meta_column_specs, meta_spec, replace_compact_sql, winners_sql,
+            CompactOrder, DELETE_FLAG_COLUMN, SEQ_COLUMN, absent_as_deleted_sql, dedup_view_sql,
+            flag_spec, inc_dedup_view_sql, is_meta_column, is_reserved_column, key_equality,
+            merge_inputs, meta_column_specs, meta_spec, rank_held_below_sql, replace_compact_sql,
+            winners_sql,
         };
     }
     pub mod compact {
@@ -37,20 +38,24 @@ pub mod load {
     pub mod orchestrate {
         pub use crate::load::orchestrate::{
             IncrementalReport, LedgerSignal, LegLedger, LoadArgs, LoadCtx, LoadInputs, LoadJob,
-            RebaselineAction, SplitRuns, active_run_note, address_of, aggregate_load_failures,
-            buffer_uris, build_missing_base, cdc_done_line, cdc_ok_line, cdc_work, cleanable_runs,
-            closing_record_applies, conflicting_source_ident, consumable_run_ids,
-            empty_prefix_note, execute_load, failures_of, full_done_line, full_leg,
-            generate_run_id, hand_off_state, holds_whole_table_pass, is_baseline_leg, journals_of,
-            load_incremental_job, load_one_cdc_base, needs_source_engine, no_outcome_error,
-            no_success_note, nothing_to_load, open_state, ownership_after_leg, prepare_load,
-            rebaseline_action, rebaseline_refusal, rebaseline_shape, rebaseline_stop, rebuild_note,
-            reconnect, refuse_unloadable_checkpoint_keys, remaining_run_ids, require_pk,
-            resolve_run_id, run_loads, snapshot_over_full_table, snapshot_over_full_table_refusal,
+            LogPass, RebaselineAction, SplitRuns, active_run_note, address_of,
+            aggregate_load_failures, append_passes, buffer_uris, build_missing_base, cdc_done_line,
+            cdc_ok_line, cdc_work, cleanable_runs, closing_record_applies,
+            conflicting_source_ident, consumable_run_ids, empty_prefix_note, execute_load,
+            failures_of, full_done_line, full_leg, generate_run_id, hand_off_state,
+            holds_whole_table_pass, is_baseline_leg, journals_of, load_incremental_job,
+            load_one_cdc_base, needs_source_engine, no_outcome_error, no_success_note,
+            nothing_to_load, open_state, ownership_after_leg, prepare_load, rebaseline_action,
+            rebaseline_refusal, rebaseline_shape, rebaseline_stop, rebuild_note, reconnect,
+            refuse_unloadable_checkpoint_keys, remaining_run_ids, require_pk, resolve_run_id,
+            run_loads, runs_by_pass, snapshot_over_full_table, snapshot_over_full_table_refusal,
             snapshot_over_full_table_stop, source_conflict_refusal, spec_manifest_column_drift,
             split_runs, take_table_lease, up_to_date_label, up_to_date_line,
             whole_pass_into_buffer_note, whole_table_run_joins_the_log, whole_table_run_note,
         };
+    }
+    pub mod missing_tables {
+        pub use crate::load::missing_tables::refuse_missing_table;
     }
     pub mod part_lists {
         pub use crate::load::part_lists::{first_null_list, list_columns, null_list_remedy};

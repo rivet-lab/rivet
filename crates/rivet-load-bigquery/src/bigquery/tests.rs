@@ -1281,6 +1281,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
             expected_delta: None,
             cleanup: None,
             ownership: crate::load::Ownership::Own,
+            outranks_held: false,
         },
         crate::config::SourceType::Mysql,
         false,
@@ -1296,6 +1297,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
             expected_delta: None,
             cleanup: None,
             ownership: crate::load::Ownership::Own,
+            outranks_held: false,
         },
         crate::config::SourceType::Mysql,
         false,
@@ -1379,10 +1381,17 @@ fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
     let before = loader.object_kind(&table);
     let specs = [typed("id", BqType::Int64), typed("v", BqType::String)];
     let adopted = crate::load::adopt_full_load_table(
-        &loader,
-        &table,
-        &specs,
-        crate::load::Ownership::Own,
+        &crate::load::Append {
+            loader: &loader,
+            table: &table,
+            specs: &specs,
+            uris: &[],
+            pk: &[],
+            expected_delta: None,
+            cleanup: None,
+            ownership: crate::load::Ownership::Own,
+            outranks_held: false,
+        },
         false,
     );
     let view_sql = crate::load::cdc::inc_dedup_view_sql(
@@ -1629,7 +1638,32 @@ fn a_change_log_has_prior_changes_only_when_its_probe_counts_one() {
         loader.changes_has_prior_changes("denied").unwrap_err()
     );
     assert!(denied.contains("Access Denied"), "{denied}");
-    assert!(statements(&stand)[0].contains("WHERE __op IS NOT NULL LIMIT 1"));
+    assert!(
+        statements(&stand)[0].contains("FROM `p.d.some__changes` LIMIT 1"),
+        "a row of a baseline counts too: {:?}",
+        statements(&stand)
+    );
+}
+
+/// The rows a log holds are ranked below the ones about to be appended, first of all; a refusal of that stops the append.
+#[test]
+fn an_append_over_held_rows_ranks_them_below_it_first() {
+    let stand = world(&[], |sql| match sql.contains("denied") {
+        true => Job::Fails("Access Denied"),
+        false => Job::Scalar(0),
+    });
+    let loader = on(&stand);
+    loader.append_changelog("t", &[], &[], &[], Some(7)).ok();
+    let held = "UPDATE `p.d.t__changes` SET __seq = -9223372036854775800 WHERE __seq IS NULL";
+    assert_eq!(statements(&stand)[0], held);
+    let refused = loader.append_changelog("denied", &[], &[], &[], Some(7));
+    assert!(refused.is_err());
+    let updates = statements(&stand);
+    assert!(updates.last().unwrap().contains("SET __seq"), "{updates:?}");
+    let plain = world(&[], |_| Job::Scalar(0));
+    on(&plain).append_changelog("t", &[], &[], &[], None).ok();
+    let sent = statements(&plain);
+    assert!(!sent.iter().any(|s| s.contains("SET __seq")), "{sent:?}");
 }
 
 /// A table's rows are its metadata count, with no job; a view's are counted by a query.
@@ -1808,9 +1842,9 @@ fn a_rebuild_whose_copy_lost_rows_swaps_nothing() {
 fn a_bad_clustering_list_is_refused_and_the_partition_expression_is_the_plans() {
     let mut loader = BigQueryLoader::new("p", "d");
     assert_eq!(loader.partition_expr(), None);
-    loader.check_cluster_by().unwrap();
+    loader.check_adoption("t", &[], &[], &[]).unwrap();
     loader.clustering = Clustering::Written(vec!["a; DROP".into()]);
-    assert!(loader.check_cluster_by().is_err());
+    assert!(loader.check_adoption("t", &[], &[], &[]).is_err());
     let part = TablePartition {
         key: crate::load::plan::PartitionKey::Time {
             column: Some("ts".into()),
@@ -1848,6 +1882,15 @@ fn the_partition_quota_reason_survives_the_rest_transport_and_is_augmented() {
         "the job id must reach the operator: {chain}"
     );
     assert!(chain.contains("Too many partitions"), "{chain}");
+}
+
+/// A table whose name holds the limit does not turn another partition failure into the quota advice.
+#[test]
+fn a_table_named_after_the_partition_limit_is_not_the_quota() {
+    let said =
+        "Cannot query over table 'p.d.events_4000' without a filter over the partition column";
+    let err = augment_partition_limit(test_anyhow!("{said}"));
+    assert_eq!(err.to_string(), said);
 }
 
 /// A full load counts its staging table before any statement names the target: a wrong count drops the staging table and leaves the target, a right one replaces it by a clone.

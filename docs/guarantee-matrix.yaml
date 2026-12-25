@@ -52,7 +52,7 @@ guarantees:
   - id: at_least_once_at_the_destination
     stated:
       - file: docs/semantics.md
-        sentence: "The trade-off is **at-least-once at the destination**: a crash between write and cursor advancement produces a duplicate file."
+        sentence: "The trade-off is **at-least-once at the destination**: a crash after a run's manifest is published and before the cursor advances delivers its rows again in the next run"
     held_by:
       all: { guarantee: AtLeastOnceAtTheDestination }
 
@@ -66,7 +66,7 @@ guarantees:
   - id: cursor_and_manifest_stay_behind_a_crash_after_the_write
     stated:
       - file: docs/semantics.md
-        sentence: "| After `dest.write`, before manifest | file present | no entry | not advanced | re-extract → duplicate file at destination |"
+        sentence: "| After `dest.write`, before manifest | file present | no entry | not advanced | remove the dead run's file, re-extract |"
     held_by:
       all: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
 
@@ -142,6 +142,44 @@ guarantees:
       another_format: { test: an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       another_store: { test: an_incremental_export_moved_to_another_store_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       a_dated_destination: { test: a_dated_destination_is_one_place_and_a_resolved_one_fills_it, asserts: "assert!(same_place(dated, \"s3://b/2026-10-08/orders/\"));" }
+
+  - id: a_cursor_past_every_row_of_its_source_is_not_called_up_to_date
+    stated:
+      - file: docs/reference/config.md
+        sentence: "the export is refused (`RIVET_STATE_CURSOR_PAST_SOURCE`, exit 5): the table was emptied"
+    held_by:
+      postgres: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
+      mysql: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
+      mssql: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
+      mongo: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
+      oracle: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
+      a_filtered_query: { test: a_row_a_filter_hides_is_not_a_missing_one, asserts: "assert_eq!(said(&filtered, source(&[], Some(&[10]))), None);" }
+
+  - id: a_renamed_export_does_not_read_its_table_again
+    stated:
+      - file: docs/reference/config.md
+        sentence: "is refused (`RIVET_STATE_EXPORT_RENAMED`, exit 5): the export was renamed"
+    held_by:
+      postgres: { test: a_renamed_export_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
+      mysql: { test: a_renamed_export_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
+      mssql: { test: a_renamed_export_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
+      mongo: { test: a_renamed_export_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
+      oracle: { test: a_renamed_export_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
+      plan_and_apply: { test: a_renamed_export_is_refused_and_walked_out_postgres, asserts: "a refused plan writes no artifact" }
+      partitions: { test: apply_forms_partition_like_run_postgres, asserts: "said.contains(\"RIVET_STATE_EXPORT_RENAMED\")" }
+      a_loaded_query_export: { test: a_rename_that_renames_the_warehouse_table_is_not_accepted, asserts: "assert_eq!(accepted.is_ok(), moves" }
+
+  - id: an_export_whose_state_was_lost_does_not_read_its_table_again
+    stated:
+      - file: docs/reference/config.md
+        sentence: "the run is refused (`RIVET_STATE_PROGRESS_LOST`, exit 5): the state was lost or is another one"
+    held_by:
+      postgres: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
+      mysql: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
+      mssql: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
+      mongo: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
+      oracle: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
+      a_loaded_export: { test: accept_refuses_another_cursor_column_a_loaded_export_and_a_partition, asserts: "assert_eq!(code(&plan, \"id\", true), \"RIVET_STATE_PROGRESS_LOST\");" }
 
   - id: a_cursor_is_not_continued_under_another_source_key_of_the_same_destination
     stated:

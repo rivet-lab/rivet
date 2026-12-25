@@ -209,6 +209,13 @@ x-stand:
       gate: tz
       stacks: [lean, full]
       live: {ClickHouseTz: 8123}
+    clickhouse-replica:
+      role: warehouse
+      warehouse: clickhouse
+      dsn: "http://{addr}"
+      gate: clickhouse-replica
+      stacks: [lean, full]
+      live: {ClickHouseReplica: 8123}
     mongo:
       role: batch
       seed: {files: [seeds/mongo.js, seeds/wide_rows/mongo.js], read_back: rows}
@@ -1260,6 +1267,7 @@ services:
       CLICKHOUSE_USER: rivet
       CLICKHOUSE_PASSWORD: rivet
       CLICKHOUSE_DB: rivet
+      RIVET_REPLICA: clickhouse
     ports:
       # MinIO already publishes 9000 (S3) and 9001 (console), so the ClickHouse
       # native protocol is exposed on 9002 to avoid collisions. Tests use the
@@ -1275,6 +1283,11 @@ services:
       # The named collection the load's server-side pull reads MinIO through.
       - ./dev/clickhouse/named_collections.xml:/etc/clickhouse-server/config.d/named_collections.xml:ro
       - ./dev/clickhouse/rivet_user.xml:/etc/clickhouse-server/users.d/rivet_user.xml:ro
+      # A plain table drops an insert equal to an earlier one, as ClickHouse Cloud and replicated tables do by default.
+      - ./dev/clickhouse/deduplicate.xml:/etc/clickhouse-server/config.d/deduplicate.xml:ro
+      # A Keeper inside this server, and its place in it as the first of two replicas (`clickhouse-replica` is the second).
+      - ./dev/clickhouse/keeper.xml:/etc/clickhouse-server/config.d/keeper.xml:ro
+      - ./dev/clickhouse/replica.xml:/etc/clickhouse-server/config.d/replica.xml:ro
       - ./dev/clickhouse/https.xml:/etc/clickhouse-server/config.d/https.xml:ro
       - ./dev/clickhouse/tls:/etc/clickhouse-server/tls:ro
     healthcheck:
@@ -1302,6 +1315,33 @@ services:
       - "127.0.0.1:${RIVET_CLICKHOUSE_TZ_PORT:-8125}:8123"
     volumes:
       - ./dev/clickhouse/rivet_user.xml:/etc/clickhouse-server/users.d/rivet_user.xml:ro
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider",
+             "http://127.0.0.1:8123/ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 15s
+
+  # The second replica of `clickhouse`: what a table there does not copy, this server does not hold.
+  clickhouse-replica:
+    restart: unless-stopped
+    image: *img-clickhouse
+    profiles: ["replica"]
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    environment:
+      CLICKHOUSE_USER: rivet
+      CLICKHOUSE_PASSWORD: rivet
+      CLICKHOUSE_DB: rivet
+      RIVET_REPLICA: clickhouse-replica
+    ports:
+      - "127.0.0.1:${RIVET_CLICKHOUSE_REPLICA_PORT:-8126}:8123"
+    volumes:
+      - ./dev/clickhouse/rivet_user.xml:/etc/clickhouse-server/users.d/rivet_user.xml:ro
+      - ./dev/clickhouse/replica.xml:/etc/clickhouse-server/config.d/replica.xml:ro
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--tries=1", "--spider",
              "http://127.0.0.1:8123/ping"]

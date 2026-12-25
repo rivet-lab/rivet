@@ -32,6 +32,7 @@ pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
         fix: |_| None,
         reprints: is_stamp_type,
         text: batch_text,
+        text_is_utf8: false,
     };
 
 /// Whether the native type is a date or a timestamp.
@@ -1639,6 +1640,7 @@ impl OracleChangeStream {
                 before_names: None,
                 before_poison: None,
                 image_labels: None,
+                image_types: None,
             },
         })
     }

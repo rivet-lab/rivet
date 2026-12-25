@@ -316,18 +316,19 @@ pub fn mssql_query_bigints(sql: &str, cols: usize) -> Vec<i64> {
     })
 }
 
+/// The drop of `name` that does nothing where the table is gone.
+fn drop_table_sql(name: &str) -> String {
+    format!("IF OBJECT_ID('{name}','U') IS NOT NULL DROP TABLE {name}")
+}
+
 /// Idempotent table drop for RAII cleanup guards (shared `mssql`).
 pub fn mssql_drop_table(name: &str) {
-    mssql_exec(&format!(
-        "IF OBJECT_ID('{name}','U') IS NOT NULL DROP TABLE {name}"
-    ));
+    mssql_exec(&drop_table_sql(name));
 }
 
 /// Idempotent table drop against `mssql-cdc` (`:1434`).
 pub fn mssql_cdc_drop_table(name: &str) {
-    mssql_cdc_exec(&format!(
-        "IF OBJECT_ID('{name}','U') IS NOT NULL DROP TABLE {name}"
-    ));
+    mssql_cdc_exec(&drop_table_sql(name));
 }
 
 /// A seeded SQL Server table that drops itself on `Drop` (RAII) — the SQL
@@ -363,11 +364,7 @@ impl Drop for MssqlTable {
         // while the test may already be UNWINDING from a failed assertion, and
         // a panicking executor there aborts the process — replacing a readable
         // assertion message with a SIGABRT. Cleanup is not the verdict.
-        let name = &self.name;
-        soft_exec_at(
-            self.port,
-            &format!("IF OBJECT_ID('{name}','U') IS NOT NULL DROP TABLE {name}"),
-        );
+        soft_exec_at(self.port, &drop_table_sql(&self.name));
     }
 }
 
@@ -404,10 +401,7 @@ pub fn mssql_governor_flush_waits_by_db() -> String {
 
 fn seed_mssql_numeric_table_at(port: u16, row_count: i64) -> MssqlTable {
     let name = unique_name("rivet_qa_tbl");
-    exec_at(
-        port,
-        &format!("IF OBJECT_ID('{name}','U') IS NOT NULL DROP TABLE {name}"),
-    );
+    exec_at(port, &drop_table_sql(&name));
     exec_at(
         port,
         &format!(

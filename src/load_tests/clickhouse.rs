@@ -17,23 +17,23 @@ fn build_loader_wires_the_cdc_flag_from_the_plan_mode() {
     };
     let cdc = crate::targets::build_loader(&plan, "run", &Default::default());
     let err = cdc
-        .adopt_as_changelog("t")
+        .check_adoption("t", &[], &[], &[])
         .expect_err("a CDC log cannot adopt a table");
     assert!(err.is::<crate::load::Refused>(), "{err:#}");
     assert!(
         format!("{err:#}").contains(
-            "also set `cdc.initial: snapshot` (or a `cdc.backfill:`) and `rivet run` again \
-                 before the load — the stream is already anchored"
+            "also set `cdc.initial: snapshot` (or a `cdc.backfill:`) before that run — the \
+             stream is already anchored"
         ),
         "{err:#}"
     );
     plan.mode = crate::load::plan::LoadMode::Incremental;
     let inc = crate::targets::build_loader(&plan, "run", &Default::default());
     let err = inc
-        .adopt_as_changelog("t")
+        .check_adoption("t", &[], &[], &[])
         .expect_err("nothing listens on :1");
     assert!(
         !err.is::<crate::load::Refused>(),
-        "an incremental log adopts by RENAME, over HTTP: {err:#}"
+        "an incremental log asks the server, over HTTP: {err:#}"
     );
 }

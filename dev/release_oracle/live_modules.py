@@ -181,6 +181,12 @@ def _live_test_rows() -> tuple[tuple[str, str, bool], ...]:
     return tuple((m, name, devbox_only(reason, needs.get((m, name.split("::")[0]), ()))) for m, reason, name in scan_tests(live_sources(), hooks, state_backends()))
 
 
+def state_bodies() -> set[str]:
+    """The bare names of the live test bodies graded once per state backend."""
+    labels = {label for label, _ in state_backends()}
+    return {body for body, _, label in (name.rpartition("::") for _, name, _ in live_test_table()) if label in labels and "::" not in body and body}
+
+
 def unplanned_modules(sources: dict[str, str], table: list[tuple[str, str, bool]]) -> list[str]:
     """The modules that hold an `#[ignore` of any shape and no row in `table`: the planner drops a module with no names, so the gate would never run it."""
     planned = {m for m, _, _ in table}

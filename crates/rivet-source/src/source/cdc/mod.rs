@@ -252,8 +252,10 @@ pub struct ChangeEvent {
     pub before_names: Option<std::sync::Arc<[String]>>,
     /// A deferred refusal of an undecodable old-image cell, raised only where the old image is written.
     pub before_poison: Option<String>,
-    /// Labels of the ENUM and SET columns whose catalog spelling cannot be trusted, read from the binlog table map (MySQL only).
+    /// Labels of the ENUM and SET columns as they stood at the write, read from the binlog table map (MySQL only).
     pub image_labels: Option<std::sync::Arc<[value::WireLabels]>>,
+    /// The type each cell of `image_names` was written under, as the log names it; `None` where the stream does not say.
+    pub image_types: Option<std::sync::Arc<[String]>>,
 }
 
 /// Stamps each change with its intra-transaction ordinal ([`ChangeEvent::seq`]).
@@ -354,16 +356,13 @@ impl ChangeEvent {
                     + vs.iter().map(RivetValue::estimated_bytes).sum::<usize>()
             })
         };
-        let names = self.image_names.as_ref().map_or(0, |a| {
-            let own: usize =
-                a.len() * std::mem::size_of::<String>() + a.iter().map(String::len).sum::<usize>();
-            own / std::sync::Arc::strong_count(a).max(1)
-        });
-        let before_names = self.before_names.as_ref().map_or(0, |a| {
-            let own: usize =
-                a.len() * std::mem::size_of::<String>() + a.iter().map(String::len).sum::<usize>();
-            own / std::sync::Arc::strong_count(a).max(1)
-        });
+        let strings = |of: &Option<std::sync::Arc<[String]>>| {
+            of.as_ref().map_or(0, |a| {
+                let own: usize = a.len() * std::mem::size_of::<String>()
+                    + a.iter().map(String::len).sum::<usize>();
+                own / std::sync::Arc::strong_count(a).max(1)
+            })
+        };
         let labels = self.image_labels.as_ref().map_or(0, |a| {
             let own: usize = a
                 .iter()
@@ -385,8 +384,9 @@ impl ChangeEvent {
             + text(&self.poison)
             + text(&self.before_poison)
             + text(&self.row_id)
-            + names
-            + before_names
+            + strings(&self.image_names)
+            + strings(&self.before_names)
+            + strings(&self.image_types)
             + labels
             + img(&self.before)
             + img(&self.after)
@@ -968,6 +968,13 @@ impl<'s> CdcSchemaResolver<'s> {
             .type_mappings(&select, &crate::types::ColumnOverrides::new())
         {
             Ok(m) => m,
+            Err(e) if names_an_absent_table(&e) => {
+                return Err(table_absent(
+                    self.engine.source_type().label(),
+                    table,
+                    "as the account of this connection sees it",
+                ));
+            }
             Err(e) => {
                 let e = schema_read_error(self.denials, readable.is_some(), table, e);
                 return Err(match readable {
@@ -1260,6 +1267,24 @@ pub fn table_unreadable(tag: &str, table: &str, said: &str) -> anyhow::Error {
     )
 }
 
+/// Whether a schema read failed because the table, or the MySQL database it is in, is gone.
+fn names_an_absent_table(err: &anyhow::Error) -> bool {
+    crate::source::names_a_missing_relation(err) || format!("{err:#}").contains("ERROR 1049 (")
+}
+
+/// The refusal of a configured table no relation answers to; `read_as` says how the server resolves a bare name.
+pub fn table_absent(tag: &str, table: &str, read_as: &str) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        format!(
+            "{tag} cdc: table `{table}` does not exist on this server ({read_as}), so no change to \
+             it can be captured. Create the table, or fix `table:` in the export, then re-run. If \
+             the table was captured before and has been dropped, take it out of the config: the \
+             rows it had stay in the destination until you delete them there."
+        ),
+    )
+}
+
 /// Resolve a configured `cdc.checkpoint:` path.
 pub fn resolve_checkpoint(raw: &str, config_dir: &std::path::Path) -> PathBuf {
     let p = std::path::Path::new(raw);
@@ -1471,6 +1496,43 @@ mod mod_decisions {
         assert_eq!(native_type_for(&[], "id"), None);
     }
 
+    /// A schema read of a table that is gone, or of a dropped MySQL database, is refused by code; any other failure stays as it came.
+    #[test]
+    fn a_schema_read_of_an_absent_table_is_a_coded_refusal() {
+        let read = |said: &'static str| {
+            let mut src = ScriptedSource::over(ScriptedCatalog::default().mapping_fails(said));
+            CdcSchemaResolver::lent(
+                &crate::source::engine_interface::ReadsNothing(crate::types::UnreadTypes(
+                    SourceType::Mysql,
+                )),
+                &[],
+                &mut src,
+            )
+            .resolve("d.t", &crate::types::ColumnOverrides::new(), None)
+            .unwrap_err()
+        };
+        for gone in [
+            "ERROR 1146 (42S02): Table 'd.t' doesn't exist",
+            "ERROR 1049 (42000): Unknown database 'd'",
+        ] {
+            let e = read(gone);
+            assert_eq!(
+                crate::error::error_code(&e),
+                Some("RIVET_SOURCE_CDC_PREREQUISITE")
+            );
+            assert_eq!(
+                e.to_string(),
+                "mysql cdc: table `d.t` does not exist on this server (as the account of this \
+                 connection sees it), so no change to it can be captured. Create the table, or fix \
+                 `table:` in the export, then re-run. If the table was captured before and has \
+                 been dropped, take it out of the config: the rows it had stay in the destination \
+                 until you delete them there."
+            );
+        }
+        let other = read("ERROR 1054 (42S22): Unknown column 'x'");
+        assert_eq!(crate::error::error_code(&other), None);
+    }
+
     fn rereads(now: anyhow::Result<Option<Vec<&'static str>>>) -> ScriptedSource {
         let catalog = match now {
             Ok(Some(columns)) => ScriptedCatalog::default().readable("d.t", readable(&columns)),
@@ -1680,6 +1742,7 @@ mod mod_decisions {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let mut seq = TxnSeq::default();
 
@@ -1722,6 +1785,7 @@ mod mod_decisions {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let empty = mk(None, None).estimated_bytes();
         assert_eq!(
@@ -2168,6 +2232,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let mut stream = Fake(
             [
@@ -2342,6 +2407,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         }
     }
 
@@ -2464,6 +2530,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         }
     }
 
@@ -2823,6 +2890,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let base = bare.estimated_bytes();
         let names = super::ChangeEvent {
@@ -2840,6 +2908,20 @@ mod tests {
             "an Arc held twice charges each holder half"
         );
         drop(shared);
+        for (image_names, image_types) in [
+            (Some(vec!["identifier".to_string()].into()), None),
+            (None, Some(vec!["identifier".to_string()].into())),
+        ] {
+            let one = super::ChangeEvent {
+                image_names,
+                image_types,
+                ..bare.clone()
+            };
+            assert_eq!(
+                one.estimated_bytes(),
+                base + std::mem::size_of::<String>() + "identifier".len()
+            );
+        }
         let ids = super::ChangeEvent {
             row_id: Some("AAAVrg".into()),
             before_poison: Some("bad".into()),
@@ -2866,6 +2948,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let base = bare.estimated_bytes();
         let labels: std::sync::Arc<[super::value::WireLabels]> = vec![
@@ -2887,6 +2970,7 @@ mod tests {
             + "bcd".len();
         let ev = super::ChangeEvent {
             image_labels: Some(labels.clone()),
+            image_types: None,
             ..bare
         };
         drop(labels);
@@ -2918,6 +3002,7 @@ mod tests {
             before_names: Some(vec!["id".to_string()].into()),
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         assert_eq!(
             super::ndjson_line(&ev),
@@ -2931,6 +3016,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
             before: Some(vec![RivetValue::Bytes(b"a".to_vec()), RivetValue::Int(1)]),
             ..ev
         };
@@ -3022,6 +3108,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let payload = ev.payload_bytes();
         assert_eq!(

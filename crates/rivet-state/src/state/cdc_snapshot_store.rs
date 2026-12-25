@@ -49,6 +49,23 @@ impl StateStore {
             > 0)
     }
 
+    /// The run that recorded `(export_name, table_name)`'s baseline under `prefix`.
+    pub fn snapshot_run_id(
+        &self,
+        export_name: &str,
+        table_name: &str,
+        prefix: &str,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .query_opt(
+                "SELECT run_id FROM cdc_snapshot
+                 WHERE export_name = ?1 AND table_name = ?2 AND prefix = ?3",
+                &[export_name.into(), table_name.into(), prefix.into()],
+                |r| r.opt_text(0),
+            )?
+            .flatten())
+    }
+
     /// The tables the CDC stream of `key` captured into `destination` on its last run.
     pub fn captured_tables(
         &self,
@@ -68,6 +85,47 @@ impl StateStore {
         })
     }
 
+    /// The catalog's number of each table the CDC stream of `key` read into `destination`; empty when none is recorded.
+    pub fn captured_numbers(
+        &self,
+        key: &ProgressKey,
+        destination: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>> {
+        let row = self.query_opt(
+            "SELECT population FROM export_state \
+             WHERE export_name = ?1 AND prefix = ?2 AND destination = ?3",
+            &[
+                key.export_name.as_str().into(),
+                key.source.as_str().into(),
+                destination.into(),
+            ],
+            |r| r.opt_text(0),
+        )?;
+        let numbers = row.flatten().and_then(|t| serde_json::from_str(&t).ok());
+        Ok(numbers.unwrap_or_default())
+    }
+
+    /// Record `numbers` as the tables the stream of `key` reads into `destination`; a stream whose capture is not recorded keeps none.
+    pub fn record_captured_numbers(
+        &self,
+        key: &ProgressKey,
+        destination: &str,
+        numbers: &std::collections::BTreeMap<String, String>,
+    ) -> Result<()> {
+        self.execute(
+            "UPDATE export_state SET population = ?4 \
+             WHERE export_name = ?1 AND prefix = ?2 AND destination = ?3 AND stream = ?5",
+            &[
+                key.export_name.as_str().into(),
+                key.source.as_str().into(),
+                destination.into(),
+                serde_json::to_string(numbers)?.into(),
+                key.stream.as_str().into(),
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Whether the state DB holds any delivery of the CDC export `export_name`.
     pub fn cdc_delivery_recorded(&self, export_name: &str) -> Result<bool> {
         Ok(self
@@ -84,7 +142,7 @@ impl StateStore {
     /// Forget the tables recorded for `key` into `destination`, leaving any other progress on the row, and a row a batch run wrote.
     pub fn forget_captured_tables(&self, key: &ProgressKey, destination: &str) -> Result<()> {
         self.execute(
-            "UPDATE export_state SET stream = NULL, destination = NULL \
+            "UPDATE export_state SET stream = NULL, destination = NULL, population = NULL \
              WHERE export_name = ?1 AND prefix = ?2 AND destination = ?3 AND stream = ?4",
             &[
                 key.export_name.as_str().into(),
@@ -246,6 +304,29 @@ mod tests {
             other.captured_tables(&key, "b/out").unwrap(),
             Some(names(&["a"]))
         );
+    }
+
+    /// The numbers of the captured tables stay with the stream that recorded its capture, for its own tables and destination, and go when the capture is forgotten.
+    #[test]
+    fn a_stream_remembers_the_numbers_of_its_tables_until_the_capture_is_forgotten() {
+        let s = StateStore::open_in_memory().unwrap();
+        let key = |tables: &[&str]| ProgressKey::cdc("e", "pg://h/db", &names(tables));
+        let one = std::collections::BTreeMap::from([("a".to_string(), "16401".to_string())]);
+        let none = std::collections::BTreeMap::new();
+        let read = |out: &str| s.captured_numbers(&key(&["a"]), out).unwrap();
+        s.record_captured_numbers(&key(&["a"]), "b/out", &one)
+            .unwrap();
+        assert_eq!(read("b/out"), none, "no capture is recorded yet");
+        s.record_captured_tables(&key(&["a"]), "b/out").unwrap();
+        s.record_captured_numbers(&key(&["a", "z"]), "b/out", &one)
+            .unwrap();
+        assert_eq!(read("b/out"), none, "another table set is another stream");
+        s.record_captured_numbers(&key(&["a"]), "b/out", &one)
+            .unwrap();
+        assert_eq!((read("b/out"), read("b/other")), (one, none.clone()));
+        s.forget_captured_tables(&key(&["a"]), "b/out").unwrap();
+        s.record_captured_tables(&key(&["a"]), "b/out").unwrap();
+        assert_eq!(read("b/out"), none);
     }
 
     /// A finished baseline or a durable part of the export is a delivery; a captured set alone is not.
