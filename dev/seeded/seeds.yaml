@@ -3739,9 +3739,9 @@ seeds:
       postgres:
         cells: [a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_postgres]
       mysql:
-        cells: [a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_mysql]
+        cells: [a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_mysql, mysql_cdc_a_dropped_captured_table_is_refused_by_code]
       mssql:
-        cells: [a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_mssql]
+        cells: [a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_mssql, mssql_cdc_a_dropped_captured_table_is_refused_by_code]
       mongo:
         na: "a missing collection is MongoDB's own RIVET_SOURCE_COLLECTION_NOT_FOUND (collection-refusal-uncoded-on-run); no SQL verdict exists to recognise"
       oracle:
