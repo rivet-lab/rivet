@@ -57,6 +57,7 @@ enum CloudDest {
     Azure {
         container: String,
         prefix: String,
+        endpoint: String,
     },
     GcsLive {
         bucket: String,
@@ -526,10 +527,16 @@ impl Rig {
 
     /// The azurite sibling: the well-known dev account via
     /// `RIVET_TEST_AZURITE_KEY` (pass it in the run env), same layout.
-    pub fn dest_azure(mut self, container: &str, prefix: &str) -> Self {
+    pub fn dest_azure(self, container: &str, prefix: &str) -> Self {
+        self.dest_azure_at(container, prefix, crate::common::env::AZURITE_ENDPOINT)
+    }
+
+    /// The [`Rig::dest_azure`] destination reached at `endpoint`.
+    pub fn dest_azure_at(mut self, container: &str, prefix: &str, endpoint: &str) -> Self {
         self.cloud_dest = Some(CloudDest::Azure {
             container: container.to_string(),
             prefix: prefix.to_string(),
+            endpoint: endpoint.to_string(),
         });
         self
     }
@@ -1192,18 +1199,25 @@ impl CdcScenario {
                 .batch_execute(&format!("INSERT INTO {table} (id, v) VALUES {values}"))
                 .unwrap();
         }
-        client
-            .execute(
-                "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-                &[&slot],
-            )
-            .unwrap();
+        super::pg::anchor_slot(&mut client, &slot, &[&table]);
         Self {
             rig: shape(Rig::pg_cdc(&table, &slot), &table),
             table,
             exec: ScnExec::Pg(Box::new(client)),
             _guards: vec![Box::new(tguard), Box::new(sguard)],
         }
+    }
+
+    /// The PostgreSQL scenario with its slot made again as a `test_decoding` one, which rivet reads with its text parser.
+    pub fn on_text_slot(mut self) -> Self {
+        let argv = self.rig.cdc_cli_argv(false);
+        let at = argv.iter().position(|a| a == "--slot").expect("--slot");
+        let ScnExec::Pg(client) = &mut self.exec else {
+            panic!("only a PostgreSQL scenario has a slot")
+        };
+        drop(super::pg::Slot::new(argv[at + 1].clone()));
+        super::pg::text_slot(client, &argv[at + 1]);
+        self
     }
 
     /// MongoDB (replica set :27018): a fresh database, one uniquely named collection, unpinned and
@@ -1366,7 +1380,9 @@ impl CdcScenario {
                 ));
             }
             ScnExec::MySql(_) | ScnExec::Pg(_) => {
-                self.sql(&format!("CREATE TABLE {next} (LIKE {table})"));
+                let pg = matches!(self.exec, ScnExec::Pg(_));
+                let keys = if pg { " INCLUDING INDEXES" } else { "" };
+                self.sql(&format!("CREATE TABLE {next} (LIKE {table}{keys})"));
                 self.swap_in(&next, &old, id, recreated);
             }
             #[cfg(feature = "oracle")]

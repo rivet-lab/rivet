@@ -409,7 +409,7 @@ struct SnapshotTarget {
 }
 
 /// The tables a CDC export captures and whether the config names more than one.
-fn cdc_tables(export: &ExportConfig) -> Result<(Vec<String>, bool)> {
+pub(super) fn cdc_tables(export: &ExportConfig) -> Result<(Vec<String>, bool)> {
     match (&export.tables, &export.table) {
         (Some(ts), _) => Ok((ts.clone(), true)),
         (None, Some(t)) => Ok((vec![t.clone()], false)),
@@ -661,6 +661,8 @@ pub fn initial_snapshot_pending(
     (engines.of)(engine).ensure_cdc_anchor(&crate::source::engine_interface::CdcAnchor {
         url: url.expose(),
         slot: &slot,
+        publication: cdc.publication.as_deref(),
+        tables: &tables,
         capture_instance: cdc.capture_instance.as_deref(),
         checkpoint: ckpt_path.as_deref(),
         tls,
@@ -802,6 +804,7 @@ fn cdc_opts(
     CdcOpts {
         server_id: cdc.server_id.unwrap_or(defaults.server_id),
         slot: cdc.slot.clone().unwrap_or(defaults.slot),
+        publication: cdc.publication.clone(),
         capture_instance: cdc.capture_instance.clone(),
         canonical_json: config
             .source

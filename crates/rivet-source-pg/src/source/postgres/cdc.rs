@@ -14,6 +14,10 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, PriorRun, ReadableColumns,
 };
+use crate::source::postgres::pgoutput::Assembler;
+use crate::source::postgres::pgoutput_stream::{
+    SlotRef, Wire, connect_watched, foreign_twin_test, keep_columns, wire_of,
+};
 use crate::source::postgres::td_line::{
     self, split_qualified_ident, split_top_level_commas, utf8_len,
 };
@@ -144,7 +148,9 @@ impl<const N: usize> From<[(String, String); N]> for Domains {
 
 /// Polls a logical slot and yields canonical changes.
 pub(crate) struct PgChangeStream {
-    client: Client,
+    pub(super) client: Client,
+    /// How the slot's changes are read, by its output plugin; taken while a batch is filled.
+    wire: Option<Wire>,
     /// The domains and server-text arrays the captured columns use, so a domain-typed cell decodes as its base type.
     domains: Domains,
     /// The type labels the captured columns have shown, so a label met for the first time is asked of the catalog once.
@@ -155,32 +161,32 @@ pub(crate) struct PgChangeStream {
     asked_names: std::collections::HashSet<String>,
     /// The type oids the session has decided, so a later read adds only types it has not.
     decided_oids: std::collections::HashSet<u32>,
-    slot: String,
-    pending: VecDeque<ChangeEvent>,
+    pub(super) slot: String,
+    pub(super) pending: VecDeque<ChangeEvent>,
     /// Directory for an oversized transaction's spill, or `None` when the run has nowhere it knows is sized for it.
     spill_dir: Option<std::path::PathBuf>,
     /// A committed transaction whose tail is on disk, still being handed out.
-    spooled: Option<SpooledTail>,
+    pub(super) spooled: Option<SpooledTail>,
     /// Wire budget per `peek` — the memory bound of the drain (O(batch), not O(total backlog)).
-    batch_limit: i32,
+    pub(super) batch_limit: i32,
     /// Largest COMMIT LSN already yielded THIS run.
-    frontier: u64,
-    /// A peek that yields no NEW transaction, or returns fewer than a full batch, has drained everything readable *from the current slot position*.
-    exhausted: bool,
+    pub(super) frontier: u64,
+    /// The last peek drained everything readable *from the current slot position*; moving the slot opens the drain again.
+    pub(super) exhausted: bool,
     /// A TRUNCATE of a captured table, seen but NOT yet raised.
-    pending_truncate_refusal: Option<String>,
+    pub(super) pending_truncate_refusal: Option<String>,
     /// Open-time COMMIT-LSN ceiling for a bounded run.
-    bound: Option<u64>,
+    pub(super) bound: Option<u64>,
     /// COMMIT LSN of the last DATA-bearing transaction yielded and not yet covered by an ack.
-    owed_through: Option<u64>,
+    pub(super) owed_through: Option<u64>,
     /// Rendered LSN of the last frontier advance — the zero-yield release target.
-    frontier_text: Option<String>,
+    pub(super) frontier_text: Option<String>,
     /// The `table:` values this run captures — what a TRUNCATE is checked against before it is allowed to fail the run.
-    configured_tables: Vec<String>,
+    pub(super) configured_tables: Vec<String>,
     /// The schema each bare configured name resolves to through the search_path, read at open.
-    bare_schema: HashMap<String, String>,
+    pub(super) bare_schema: HashMap<String, String>,
     /// The nonce of the BARRIER this bounded run emitted at open, if it could.
-    barrier_nonce: Option<String>,
+    pub(super) barrier_nonce: Option<String>,
     /// The export's checkpoint file, kept at the slot's position before every advance rivet makes.
     checkpoint: Option<std::path::PathBuf>,
     /// `columns_from: grants`: the columns each captured table may deliver, as the run resolved them.
@@ -280,18 +286,18 @@ pub(crate) fn slot_plugin_from_rows(rows: &[Vec<Option<String>>]) -> Option<Slot
         .map(|r| SlotPlugin::from_name(r.first().cloned().flatten().unwrap_or_default().as_str()))
 }
 
-/// The refusal for an existing slot whose plugin the `test_decoding` stream cannot read.
+/// The refusal for an existing slot whose plugin rivet cannot read.
 pub(crate) fn slot_plugin_refusal(slot: &str, plugin: &SlotPlugin) -> String {
     format!(
-        "pg cdc: slot '{slot}' uses the '{}' output plugin, but this stream reads 'test_decoding' slots only. \
+        "pg cdc: slot '{slot}' uses the '{}' output plugin, but rivet reads 'pgoutput' and 'test_decoding' slots only. \
          Drop the slot (`SELECT pg_drop_replication_slot('{slot}')`) and re-baseline the stream, or point `cdc.slot` at a different name.",
         plugin.name()
     )
 }
 
-/// An existing slot is reused only when its plugin is `test_decoding`; any other plugin is refused by code.
+/// An existing slot is reused only when its plugin is `test_decoding` or `pgoutput`; any other plugin is refused by code.
 pub(crate) fn refuse_a_foreign_slot_plugin(slot: &str, existing: Option<SlotPlugin>) -> Result<()> {
-    match existing.filter(|p| *p != SlotPlugin::TestDecoding) {
+    match existing.filter(|p| matches!(p, SlotPlugin::Other(_))) {
         Some(plugin) => crate::rivet_bail!(
             crate::error::codes::SOURCE_CDC_PREREQUISITE,
             "{}",
@@ -316,7 +322,9 @@ pub fn drop_slot(url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()> {
         |e| log::debug!(target: "rivet::source::postgres::cdc", "pg cdc: slot '{slot}' not dropped yet: {e}"),
         || std::thread::sleep(std::time::Duration::from_millis(200)),
     )
-    .map_err(Into::into)
+    .map_err(anyhow::Error::from)?;
+    super::pgoutput_stream::drop_publications(&mut client, slot);
+    Ok(())
 }
 
 /// How many times a failed slot drop is retried before its error is returned.
@@ -730,15 +738,18 @@ impl PgChangeStream {
         mut self,
         declared: crate::source::cdc::DeclaredText,
     ) -> Self {
+        if let Some(Wire::Pgoutput(reader)) = &mut self.wire {
+            reader.declare_text(declared.clone());
+        }
         self.domains.declared_text = declared;
         self
     }
 
     /// Connect and ensure a `test_decoding` logical slot named `slot` exists (idempotent.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn open(
+    pub(crate) fn open<'a>(
         conn_str: &str,
-        slot: &str,
+        at: impl Into<SlotRef<'a>>,
         prior: PriorRun,
         tls: Option<&TlsConfig>,
         peek: crate::source::cdc::PeekBound,
@@ -748,7 +759,17 @@ impl PgChangeStream {
         checkpoint: Option<&std::path::Path>,
         readable: Option<std::sync::Arc<HashMap<String, ReadableColumns>>>,
     ) -> Result<Self> {
-        let mut client = super::connect_client(conn_str, tls)?;
+        let at: SlotRef<'a> = at.into();
+        let at = SlotRef {
+            tables: if at.tables.is_empty() {
+                configured_tables
+            } else {
+                at.tables
+            },
+            ..at
+        };
+        let slot = at.slot;
+        let (mut client, skipped) = connect_watched(conn_str, tls)?;
         if let Some(resolved) = &readable {
             refuse_grants_moved_since_resolved(&mut client, configured_tables, resolved)?;
         }
@@ -774,22 +795,24 @@ impl PgChangeStream {
             }
         }
         let existing = slot_plugin_on(&mut client, slot)?;
-        match slot_action(slot, existing.is_some(), prior) {
+        let created = existing.is_none();
+        if created {
+            super::slot_move::refuse_an_interrupted_move(&mut client, slot)?;
+        }
+        let plugin = match slot_action(slot, existing.is_some(), prior) {
             SlotAction::Reuse => {
-                refuse_a_foreign_slot_plugin(slot, existing)?;
-                refuse_a_slot_another_reader_advanced(&mut client, slot, checkpoint)?
+                refuse_a_foreign_slot_plugin(slot, existing.clone())?;
+                refuse_a_slot_another_reader_advanced(&mut client, slot, checkpoint)?;
+                existing.unwrap_or(SlotPlugin::TestDecoding)
             }
             SlotAction::Refuse(why) => {
                 return Err(crate::source::cdc::checkpoint_identity::log_gap(why));
             }
             SlotAction::Create => {
                 log::warn!(target: "rivet::source::postgres::cdc", "{}", slot_created_warning(slot));
-                client.execute(
-                    "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-                    &[&slot],
-                )?;
+                super::pgoutput_stream::create_slot(&mut client, at)?
             }
-        }
+        };
         if seeded!("cdc-anchor-written-before-the-refusal", true, false) {
             Self::refuse_unmet_prerequisites_on(
                 &mut client,
@@ -799,6 +822,14 @@ impl PgChangeStream {
                 Probe::of(readable.as_deref()),
             )?;
         }
+        let spill = spill_dir.map(std::path::Path::to_path_buf);
+        let assembler = || {
+            Assembler::new(spill).draining(mode).keeping(
+                keep_columns(readable.as_ref(), configured_tables, &bare_schema),
+                foreign_twin_test(configured_tables, &bare_schema),
+            )
+        };
+        let wire = wire_of(&mut client, at, plugin, created, assembler, skipped)?;
         let bound = if mode.is_bounded() {
             use anyhow::Context as _;
             let lsn: String = client
@@ -842,6 +873,7 @@ impl PgChangeStream {
         } = load_domains(&mut client, configured_tables, &bare_schema)?;
         Ok(Self {
             client,
+            wire: Some(wire),
             domains: domains.on_slot(slot, mode),
             known_labels,
             written_names: None,
@@ -870,6 +902,13 @@ impl PgChangeStream {
     fn fill(&mut self) -> Result<()> {
         if let Some(why) = self.pending_truncate_refusal.take() {
             return Err(crate::source::cdc::checkpoint_identity::truncated(why));
+        }
+        if let Some(Wire::Pgoutput(mut reader)) =
+            self.wire.take_if(|w| matches!(w, Wire::Pgoutput(_)))
+        {
+            let filled = self.fill_pgoutput(&mut reader);
+            self.wire = Some(Wire::Pgoutput(reader));
+            return filled;
         }
         self.written_names = None;
         self.asked_names.clear();
@@ -1114,7 +1153,7 @@ impl PgChangeStream {
     }
 
     /// Refuse a batch read while the readable columns of a captured table differ from the ones the run resolved.
-    fn refuse_grants_moved(&mut self) -> Result<()> {
+    pub(super) fn refuse_grants_moved(&mut self) -> Result<()> {
         if seeded!("column-grants-pg-batch-grants-not-reread", true, false) {
             return Ok(());
         }
@@ -1130,7 +1169,7 @@ impl PgChangeStream {
 
     /// One row of a spilled tail: decode it, stamp it, and drop the reader once the last row is out.
     fn next_spooled(&mut self) -> Result<Option<ChangeEvent>> {
-        if self.readable.is_some() {
+        if self.readable.is_some() || matches!(self.wire, Some(Wire::Pgoutput(_))) {
             return replay(&mut self.spooled, crate::source::cdc::spill::decode_event);
         }
         replay(&mut self.spooled, |rec| {
@@ -1347,7 +1386,7 @@ pub(crate) fn server_refusal(wal_level: &str, bounded: bool, in_recovery: bool) 
 
 /// Where one decoded transaction goes, given its COMMIT LSN.
 #[derive(Debug, PartialEq)]
-enum TxDisposition {
+pub(crate) enum TxDisposition {
     /// New and in-bound — yield it and advance the frontier.
     Yield,
     /// At/below the frontier: an un-acked re-read from a prior peek — drop.
@@ -1357,7 +1396,7 @@ enum TxDisposition {
 }
 
 /// Bound check FIRST: a commit past the ceiling must stop the run even on the very first peek (frontier still 0).
-fn tx_disposition(commit_lsn: u64, frontier: u64, bound: Option<u64>) -> TxDisposition {
+pub(crate) fn tx_disposition(commit_lsn: u64, frontier: u64, bound: Option<u64>) -> TxDisposition {
     if bound.is_some_and(|b| commit_lsn > b) {
         TxDisposition::PastBound
     } else if commit_lsn > frontier {
@@ -1368,7 +1407,7 @@ fn tx_disposition(commit_lsn: u64, frontier: u64, bound: Option<u64>) -> TxDispo
 }
 
 /// What is owed downstream once a transaction is yielded.
-fn owed_after_yield(
+pub(crate) fn owed_after_yield(
     owed_through: Option<u64>,
     commit_lsn: u64,
     buffered_rows: usize,
@@ -1421,7 +1460,7 @@ pub(crate) fn is_barrier_line(line: &str, nonce: &str) -> bool {
 }
 
 /// The later of the release target held and a message's position: a re-peek reads a message again, and the target must stay past the commits read after it.
-fn later_lsn(held: Option<String>, message: String) -> String {
+pub(super) fn later_lsn(held: Option<String>, message: String) -> String {
     match held {
         Some(held)
             if seeded!(
@@ -1437,7 +1476,7 @@ fn later_lsn(held: Option<String>, message: String) -> String {
 }
 
 /// Whether a WAL position lies past a bounded drain's open-time ceiling; an unbounded drain has none.
-fn past_the_bound(lsn: &str, bound: Option<u64>) -> bool {
+pub(crate) fn past_the_bound(lsn: &str, bound: Option<u64>) -> bool {
     tx_disposition(parse_lsn(lsn).unwrap_or(0), 0, bound) == TxDisposition::PastBound
 }
 
@@ -1450,7 +1489,7 @@ pub(crate) fn is_standalone_message(line: &str) -> bool {
 pub(crate) use crate::source::postgres::pgoutput::BARRIER_PREFIX;
 
 /// Parse a `pg_lsn` rendering `X/Y` (two hex halves of a 64-bit position) into a comparable `u64`.
-fn parse_lsn(lsn: &str) -> Option<u64> {
+pub(crate) fn parse_lsn(lsn: &str) -> Option<u64> {
     let (hi, lo) = lsn.split_once('/')?;
     let hi = u32::from_str_radix(hi.trim(), 16).ok()?;
     let lo = u32::from_str_radix(lo.trim(), 16).ok()?;
@@ -1657,30 +1696,6 @@ fn search_path_schema(client: &mut Client, cfg: &str) -> Result<Option<String>> 
         )
         .with_context(|| format!("pg cdc: resolving `{cfg}` through the search_path"))?
         .map(|r| r.get(0)))
-}
-
-/// The catalog's `(schema, table)` for a configured name through `to_regclass`, for a base or partitioned table; `None` when it resolves nowhere.
-pub(crate) fn search_path_relation<C: CatalogRows>(
-    client: &mut C,
-    cfg: &str,
-) -> Result<Option<(String, String)>> {
-    use anyhow::Context as _;
-    let rows = client
-        .text_rows(
-            "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE c.oid = to_regclass($1) AND c.relkind IN ('r','p') AND c.relpersistence = 'p'",
-            cfg,
-        )
-        .with_context(|| format!("pg cdc: resolving `{cfg}` through the catalog"))?;
-    Ok(relation_from_rows(&rows))
-}
-
-/// The `(schema, table)` the first catalog row names; a row short of either cell resolves nowhere.
-pub(crate) fn relation_from_rows(rows: &[Vec<Option<String>>]) -> Option<(String, String)> {
-    match rows.first().map(Vec::as_slice) {
-        Some([Some(schema), Some(table), ..]) => Some((schema.clone(), table.clone())),
-        None | Some([] | [_] | [None, ..] | [Some(_), None, ..]) => None,
-    }
 }
 
 /// The `oid` of the relation routing elects for `cfg`; a TRUNCATE or a rewrite of the table keeps it.
@@ -1966,9 +1981,9 @@ pub(crate) fn old_image(
     }
 }
 
-/// The run-start warning for a captured table whose changes carry no old image, with its remedy.
-pub(crate) fn no_old_key_warning(table: &str, why: NoOldKey) -> String {
-    let (cause, remedy) = match why {
+/// Why `table`'s changes carry no old image, and the statement that gives them one.
+pub(crate) fn no_old_key_cause(table: &str, why: NoOldKey) -> (String, String) {
+    match why {
         NoOldKey::IdentityNothing => (
             "has REPLICA IDENTITY NOTHING".to_string(),
             format!(
@@ -2000,7 +2015,12 @@ pub(crate) fn no_old_key_warning(table: &str, why: NoOldKey) -> String {
             "has no primary key and REPLICA IDENTITY DEFAULT".to_string(),
             format!("Run `ALTER TABLE {table} REPLICA IDENTITY FULL;`, or give it a primary key"),
         ),
-    };
+    }
+}
+
+/// The run-start warning for a captured table whose changes carry no old image, with its remedy.
+pub(crate) fn no_old_key_warning(table: &str, why: NoOldKey) -> String {
+    let (cause, remedy) = no_old_key_cause(table, why);
     format!(
         "table {table} {cause}, so an UPDATE carries no old values and a DELETE carries no \
          columns at all: a DELETE retracts nothing downstream, and an UPDATE that changes the key \
@@ -5039,7 +5059,7 @@ mod tests {
             let t = line.trim_start();
             let after_vis = t
                 .strip_prefix("pub ")
-                .or_else(|| t.strip_prefix("pub "))
+                .or_else(|| t.strip_prefix("pub(crate) "))
                 .unwrap_or(t);
             if let Some(name) = after_vis.strip_prefix("fn ") {
                 current = name
@@ -5285,6 +5305,7 @@ mod tests {
     fn stream_on(client: Client) -> PgChangeStream {
         PgChangeStream {
             client,
+            wire: Some(Wire::TestDecoding),
             domains: Domains::new(),
             known_labels: std::collections::HashSet::new(),
             written_names: None,
@@ -5839,24 +5860,24 @@ mod tests {
     /// The refusal for a foreign plugin names the slot, the plugin and the way out.
     #[test]
     fn the_foreign_plugin_refusal_names_the_slot_the_plugin_and_the_remedy() {
-        let text = slot_plugin_refusal("s1", &SlotPlugin::Pgoutput);
+        let text = slot_plugin_refusal("s1", &SlotPlugin::Other("wal2json".into()));
         assert_eq!(
             text,
-            "pg cdc: slot 's1' uses the 'pgoutput' output plugin, but this stream reads 'test_decoding' slots only. \
+            "pg cdc: slot 's1' uses the 'wal2json' output plugin, but rivet reads 'pgoutput' and 'test_decoding' slots only. \
              Drop the slot (`SELECT pg_drop_replication_slot('s1')`) and re-baseline the stream, or point `cdc.slot` at a different name."
         );
     }
 
-    /// A reused slot passes only for no slot or `test_decoding`; any other plugin is refused by code with the slot's name.
+    /// A reused slot passes only for no slot, `test_decoding` or `pgoutput`; any other plugin is refused by code with the slot's name.
     #[test]
-    fn a_reused_slot_is_refused_unless_it_is_test_decoding_or_absent() {
+    fn a_reused_slot_is_refused_unless_rivet_reads_its_plugin_or_it_is_absent() {
         assert!(refuse_a_foreign_slot_plugin("s1", None).is_ok());
         assert!(refuse_a_foreign_slot_plugin("s1", Some(SlotPlugin::TestDecoding)).is_ok());
-        for plugin in [SlotPlugin::Pgoutput, SlotPlugin::Other("wal2json".into())] {
-            let err = refuse_a_foreign_slot_plugin("s1", Some(plugin.clone())).unwrap_err();
-            crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
-            assert!(format!("{err:#}").contains(&slot_plugin_refusal("s1", &plugin)));
-        }
+        assert!(refuse_a_foreign_slot_plugin("s1", Some(SlotPlugin::Pgoutput)).is_ok());
+        let plugin = SlotPlugin::Other("wal2json".into());
+        let err = refuse_a_foreign_slot_plugin("s1", Some(plugin.clone())).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        assert!(format!("{err:#}").contains(&slot_plugin_refusal("s1", &plugin)));
     }
 
     struct FakeCatalog {
@@ -5931,61 +5952,27 @@ mod tests {
         assert!(format!("{err:#}").contains("catalog down"));
     }
 
-    /// The first catalog row names the relation as `(schema, table)`; no row, a short row or a NULL cell resolves nowhere.
-    #[test]
-    fn a_relation_is_read_from_the_first_catalog_row() {
-        assert_eq!(relation_from_rows(&[]), None);
-        assert_eq!(
-            relation_from_rows(&[row(&[Some("app"), Some("orders")])]),
-            Some(("app".to_string(), "orders".to_string()))
-        );
-        assert_eq!(
-            relation_from_rows(&[row(&[Some("app"), Some("orders"), Some("extra")])]),
-            Some(("app".to_string(), "orders".to_string()))
-        );
-        assert_eq!(
-            relation_from_rows(&[
-                row(&[Some("tenant_b"), Some("orders")]),
-                row(&[Some("public"), Some("orders")]),
-                row(&[Some("archive"), Some("orders")]),
-            ]),
-            Some(("tenant_b".to_string(), "orders".to_string()))
-        );
-        assert_eq!(relation_from_rows(&[row(&[Some("app")])]), None);
-        assert_eq!(relation_from_rows(&[row(&[])]), None);
-        assert_eq!(relation_from_rows(&[row(&[None, Some("orders")])]), None);
-        assert_eq!(relation_from_rows(&[row(&[Some("app"), None])]), None);
+    /// Create a `test_decoding` slot in the database at `conn`, so the open reads it with the text parser.
+    fn text_slot(conn: &str, slot: &str) {
+        Client::connect(conn, NoTls)
+            .unwrap()
+            .execute(
+                "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
+                &[&slot],
+            )
+            .unwrap();
     }
 
-    /// `search_path_relation` resolves the configured name through the catalog, returns the row's spelling, and names the name on a catalog error.
-    #[test]
-    fn the_search_path_lookup_queries_the_name_and_maps_its_row() {
-        let mut c = fake(vec![row(&[Some("tenant_b"), Some("Orders")])]);
-        assert_eq!(
-            search_path_relation(&mut c, "orders").unwrap(),
-            Some(("tenant_b".to_string(), "Orders".to_string()))
-        );
-        assert_eq!(c.seen.len(), 1);
-        assert!(c.seen[0].0.contains("to_regclass($1)"));
-        assert_eq!(c.seen[0].1, "orders");
-        assert_eq!(
-            search_path_relation(&mut fake(vec![]), "orders").unwrap(),
-            None
-        );
-        let mut down = fake(vec![]);
-        down.fail = true;
-        let err = search_path_relation(&mut down, "orders").unwrap_err();
-        let text = format!("{err:#}");
-        assert!(text.contains("pg cdc: resolving `orders` through the catalog"));
-        assert!(text.contains("catalog down"));
-    }
-
-    /// Live: an existing `pgoutput` slot is refused by name before any read; a `test_decoding` slot is reused.
+    /// Live: a `pgoutput` slot whose publication does not exist is refused before any read; a `test_decoding` slot is reused.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-    fn live_open_refuses_a_pgoutput_slot_and_reuses_a_test_decoding_one() {
+    fn live_open_refuses_a_pgoutput_slot_without_its_publication_and_reuses_a_test_decoding_one() {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
         let slot = crate::object_name::unique_name("rivet_plugin");
+        let table = format!("public.{slot}_t");
+        admin
+            .batch_execute(&format!("CREATE TABLE {table} (id int PRIMARY KEY)"))
+            .unwrap();
         let drop = |c: &mut Client| {
             c.execute(
                 "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = $1",
@@ -6012,23 +5999,28 @@ mod tests {
                 None,
                 crate::source::cdc::PeekBound::Sized(10),
                 DrainMode::Continuous,
-                &[],
+                std::slice::from_ref(&table),
                 None,
                 None,
                 None,
             )
         };
-        let err = open().err().expect("a pgoutput slot is refused");
+        let err = open()
+            .err()
+            .expect("a pgoutput slot is read through a publication");
         let text = format!("{err:#}");
         assert_eq!(
             crate::error::code_of(&err).map(|c| c.id),
             Some("RIVET_SOURCE_CDC_PREREQUISITE"),
             "{text}"
         );
-        assert!(
-            text.contains(&slot_plugin_refusal(&slot, &SlotPlugin::Pgoutput)),
-            "{text}"
-        );
+        let version = super::super::publication::server_version_num(&mut admin).unwrap();
+        let named = if version < 140_000 {
+            "needs PostgreSQL 14 or newer".to_string()
+        } else {
+            format!("publication '{slot}' does not exist")
+        };
+        assert!(text.contains(&named), "{text}");
         drop(&mut admin);
         assert_eq!(slot_plugin_on(&mut admin, &slot).unwrap(), None);
         admin
@@ -6039,6 +6031,7 @@ mod tests {
             .unwrap();
         assert!(open().is_ok(), "a test_decoding slot is reused as before");
         drop(&mut admin);
+        admin.batch_execute(&format!("DROP TABLE {table}")).unwrap();
     }
 
     /// Live: `text_rows` on a real client returns the server's rows, text cells and NULLs; the slot and relation lookups read them.
@@ -6092,10 +6085,6 @@ mod tests {
         assert_eq!(
             slot_plugin_on(&mut c, &slot).unwrap(),
             Some(SlotPlugin::TestDecoding)
-        );
-        assert_eq!(
-            search_path_relation(&mut c, &format!("{schema}.\"{table}\"")).unwrap(),
-            Some((schema.clone(), table.clone()))
         );
         cleanup(&mut c);
         assert_eq!(slot_plugin_on(&mut c, &slot).unwrap(), None);
@@ -6165,6 +6154,7 @@ mod tests {
             }
             last
         };
+        text_slot(&conn, &slot);
         let before = type_catalog_tuples(&mut monitor);
         let open = PgChangeStream::open(
             &conn,
@@ -6303,6 +6293,7 @@ mod tests {
              CREATE TABLE public.pgd_vf_other (id INT PRIMARY KEY, ip inet[])",
         )
         .unwrap();
+        text_slot(&conn, &slot);
         let mut stream = PgChangeStream::open(
             &conn,
             &slot,
@@ -6476,6 +6467,7 @@ mod tests {
             ))
             .unwrap();
         drop(setup);
+        text_slot(&conn, &slot);
         let opened = PgChangeStream::open(
             &conn,
             &slot,
@@ -6541,6 +6533,7 @@ mod tests {
              CREATE TABLE public.pgd_arr (id INT PRIMARY KEY, ip inet[], n int[], m pgd_mood[], d pgd_nets, t text[], mac macaddr[], p point[], ad pgd_dom[], \"Mx\" \"PgdMix\"[], \"Dm\" \"PgdMix\")",
         )
         .unwrap();
+        text_slot(&conn, &slot);
         let mut stream = PgChangeStream::open(
             &conn,
             &slot,
@@ -6628,6 +6621,7 @@ mod tests {
         let conn = format!("{}/{db}", CONN.rsplit_once('/').unwrap().0);
         let mut c = Client::connect(&conn, NoTls).unwrap();
         c.batch_execute(setup).unwrap();
+        text_slot(&conn, &slot);
         let mut stream = PgChangeStream::open(
             &conn,
             &slot,
@@ -6896,6 +6890,7 @@ mod tests {
         let conn = format!("{}/{db}", CONN.rsplit_once('/').unwrap().0);
         let mut c = Client::connect(&conn, NoTls).unwrap();
         c.batch_execute(setup).unwrap();
+        text_slot(&conn, &slot);
         let open = || {
             PgChangeStream::open(
                 &conn,
@@ -7640,7 +7635,7 @@ mod tests {
                 return now;
             }
             last = now;
-            std::thread::sleep(std::time::Duration::from_millis(400));
+            std::thread::sleep(std::time::Duration::from_millis(700));
         }
         last
     }
@@ -7674,7 +7669,7 @@ mod tests {
         let mut c = Client::connect(&conn, NoTls).unwrap();
         c.batch_execute("CREATE DOMAIN d AS date; CREATE TABLE t (id int PRIMARY KEY, b d)")
             .unwrap();
-        drop(open(DrainMode::Continuous));
+        text_slot(&conn, &db);
         settle_the_horizon(&mut c, &db);
         for batch in 0..4 {
             c.batch_execute(&format!(
@@ -7742,59 +7737,65 @@ mod tests {
     /// The transactions an autovacuum visit may add to a database's count.
     const STRAY_TRANSACTIONS: i64 = 3;
 
-    /// Live: a value written while an unbounded drain runs, under a name another type took meanwhile, is read by the type that wrote it.
+    /// Live: in both readers, a value written while an unbounded drain runs, under a name another type took meanwhile, is read by the type that wrote it.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn live_a_type_that_changes_while_an_unbounded_drain_runs_is_read_as_it_is_now() {
-        let mut admin = Client::connect(CONN, NoTls).unwrap();
-        let db = crate::object_name::unique_name("rivet_pgd_follow");
-        admin
-            .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+        for text in [true, false] {
+            let mut admin = Client::connect(CONN, NoTls).unwrap();
+            let db = crate::object_name::unique_name("rivet_pgd_follow");
+            admin
+                .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+                .unwrap();
+            admin
+                .batch_execute(&format!("CREATE DATABASE {db}"))
+                .unwrap();
+            let conn = format!("{}/{db}", CONN.rsplit_once('/').unwrap().0);
+            let mut c = Client::connect(&conn, NoTls).unwrap();
+            c.batch_execute("CREATE DOMAIN d AS int; CREATE TABLE t (id int PRIMARY KEY, b d)")
+                .unwrap();
+            if text {
+                text_slot(&conn, &db);
+            }
+            let mut stream = PgChangeStream::open(
+                &conn,
+                &db,
+                PriorRun::default(),
+                None,
+                crate::source::cdc::PeekBound::Sized(1),
+                DrainMode::Continuous,
+                &["public.t".to_string()],
+                None,
+                None,
+                None,
+            )
             .unwrap();
-        admin
-            .batch_execute(&format!("CREATE DATABASE {db}"))
-            .unwrap();
-        let conn = format!("{}/{db}", CONN.rsplit_once('/').unwrap().0);
-        let mut c = Client::connect(&conn, NoTls).unwrap();
-        c.batch_execute("CREATE DOMAIN d AS int; CREATE TABLE t (id int PRIMARY KEY, b d)")
-            .unwrap();
-        let mut stream = PgChangeStream::open(
-            &conn,
-            &db,
-            PriorRun::default(),
-            None,
-            crate::source::cdc::PeekBound::Sized(1),
-            DrainMode::Continuous,
-            &["public.t".to_string()],
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        c.batch_execute("INSERT INTO t VALUES (1, 42)").unwrap();
-        let first = stream.next_change().unwrap().unwrap();
-        stream.ack(&first.position).unwrap();
-        c.batch_execute(
-            "ALTER TABLE t ALTER COLUMN b TYPE int; DROP DOMAIN d; CREATE DOMAIN d AS text; \
+            c.batch_execute("INSERT INTO t VALUES (1, 42)").unwrap();
+            let first = stream.next_change().unwrap().unwrap();
+            stream.ack(&first.position).unwrap();
+            c.batch_execute(
+                "ALTER TABLE t ALTER COLUMN b TYPE int; DROP DOMAIN d; CREATE DOMAIN d AS text; \
              ALTER TABLE t ALTER COLUMN b TYPE d; INSERT INTO t VALUES (2, '007')",
-        )
-        .unwrap();
-        let second = stream.next_change().unwrap().unwrap();
-        drop(stream);
-        drop(c);
-        admin
-            .execute("SELECT pg_drop_replication_slot($1)", &[&db])
-            .ok();
-        admin
-            .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+            )
             .unwrap();
-        assert_eq!(
-            [&first, &second].map(|e| (e.poison.clone(), last_cell(e))),
-            [
-                (None, RivetValue::Int(42)),
-                (None, RivetValue::Bytes(b"007".to_vec()))
-            ]
-        );
+            let second = stream.next_change().unwrap().unwrap();
+            drop(stream);
+            drop(c);
+            admin
+                .execute("SELECT pg_drop_replication_slot($1)", &[&db])
+                .ok();
+            admin
+                .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+                .unwrap();
+            assert_eq!(
+                [&first, &second].map(|e| (e.poison.clone(), last_cell(e))),
+                [
+                    (None, RivetValue::Int(42)),
+                    (None, RivetValue::Bytes(b"007".to_vec()))
+                ],
+                "text reader: {text}"
+            );
+        }
     }
 
     /// Live: a session that opens and then reads 300 rows carrying the label of a composite type renamed after the open and 300 carrying the label of one dropped after it commits a handful of transactions, counted once every backend of the database has exited and flushed its statistics.
@@ -7814,6 +7815,7 @@ mod tests {
         let mut setup = Client::connect(&conn, NoTls).unwrap();
         setup.batch_execute(COMP_TABLE).unwrap();
         drop(setup);
+        text_slot(&conn, &slot);
         let before = settled_transactions(&mut admin, &db);
         let mut stream = PgChangeStream::open(
             &conn,
@@ -7896,6 +7898,7 @@ mod tests {
              GRANT SELECT ON public.pgd_role_t TO {role}"
         ))
         .unwrap();
+        text_slot(&conn, &slot);
         let opened = PgChangeStream::open(
             &role_conn,
             &slot,

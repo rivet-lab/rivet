@@ -375,6 +375,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         opts: CdcOpts {
             server_id: a.server_id,
             slot: a.slot,
+            publication: None,
             capture_instance: a.capture_instance,
             engine: source_type,
             canonical_json: false,
@@ -998,6 +999,7 @@ fn dispatch_state(action: StateAction) -> Result<()> {
             let p = if p.is_empty() { None } else { Some(p) };
             pipeline::accept_state(ENGINES, &config, &export, p.as_ref())
         }
+        StateAction::MoveSlot { config, export } => pipeline::move_slot(ENGINES, &config, &export),
         StateAction::Files {
             config,
             export,

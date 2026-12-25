@@ -1461,10 +1461,11 @@ def slot_exists(ora, slot: str) -> bool:
 
 
 def slot_keys(ora, slot: str, table: str, key: list[str]) -> list[tuple[str, ...]]:
-    """The key texts of `table`'s rows the slot holds changes for, from the server's own `test_decoding` text, peeked (never consumed)."""
+    """The key texts of `table`'s rows the slot holds changes for, from the server's own `test_decoding` text, peeked through a temporary copy whatever the slot's plugin (never consumed)."""
     sql = f"SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = {_lit(table)}::pg_catalog.regclass"
     rel = ora.rows(f"SELECT * FROM postgres_query('pg', {_lit(sql)})")[0]
-    peek = f"SELECT data FROM pg_logical_slot_peek_changes({_lit(slot)}, NULL, NULL)"
+    copy = f"pg_copy_logical_replication_slot({_lit(slot)}, 'rivet_peek_' || md5(random()::text || clock_timestamp()::text), true, 'test_decoding')"
+    peek = f"SELECT p.data FROM {copy} c, LATERAL pg_logical_slot_peek_changes(c.slot_name, NULL, NULL) p"
     return test_decoding_keys([r[0] for r in peek_rows(ora, f"SELECT * FROM postgres_query('pg', {_lit(peek)})")], tuple(rel), key)
 
 

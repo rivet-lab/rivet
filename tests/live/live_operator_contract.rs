@@ -248,6 +248,81 @@ fn run_validate_flag_on(rig: Rig) {
     std::fs::remove_file(planted).expect("unplant");
 }
 
+const UNREAD_BUCKET: &str = "rivet-qa-unread-manifest";
+
+/// RESULTS 2: `run --validate` into S3, GCS and Azure that take the parts and refuse to read `manifest.json` back is not a pass; once they answer, the same command passes.
+fn run_validate_over_an_unread_manifest(table: &str, fresh: impl Fn() -> Rig) {
+    ensure_minio_bucket(UNREAD_BUCKET);
+    ensure_gcs_bucket(UNREAD_BUCKET);
+    ensure_azure_container(UNREAD_BUCKET);
+    type Dest = fn(Rig, &str, &str) -> Rig;
+    type Names = fn(&str, &str) -> Vec<String>;
+    let stores: [(&str, Dest, Names); 3] = [
+        (
+            MINIO_ENDPOINT,
+            |r, p, at| r.dest_s3(UNREAD_BUCKET, p, at),
+            minio_object_names,
+        ),
+        (
+            FAKE_GCS_ENDPOINT,
+            |r, p, at| r.dest_gcs(UNREAD_BUCKET, p, at),
+            fake_gcs_names,
+        ),
+        (
+            AZURITE_ENDPOINT,
+            |r, p, at| r.dest_azure_at(UNREAD_BUCKET, p, at),
+            azure_blob_names,
+        ),
+    ];
+    let keys = [
+        ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
+        ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
+        ("RIVET_TEST_AZURITE_KEY", AZURITE_KEY),
+    ];
+    for (endpoint, dest, names) in stores {
+        let front = StoreFront::start(endpoint);
+        let prefix = unique_name(table);
+        let rig = delivered_run_may_stay(dest(fresh(), &prefix, &front.respell(endpoint)));
+        let marked = || {
+            let all = names(UNREAD_BUCKET, &prefix);
+            assert!(all.iter().any(|n| n.ends_with(".parquet")), "{all:?}");
+            all.iter().any(|n| n.ends_with("_SUCCESS"))
+        };
+        let graded = |args: &[&str]| {
+            let out = rig.cli_env(args, &keys);
+            let said = text(&out);
+            (
+                out.status.code(),
+                said.contains("[RIVET_VALIDATE_UNVERIFIED]"),
+                said.split_whitespace()
+                    .skip_while(|w| *w != "validated:")
+                    .nth(1)
+                    .map(str::to_string),
+                marked(),
+            )
+        };
+        let verdict = |v: &str| Some(v.to_string());
+
+        assert_eq!(
+            graded(&["run", "--validate"]),
+            (Some(1), true, verdict("FAIL"), false),
+            "(exit, coded, card, _SUCCESS) while {endpoint} does not return the manifest"
+        );
+        assert!(front.refused() > 0, "fixture: the read was refused");
+        assert_eq!(
+            graded(&["validate"]).0,
+            Some(1),
+            "`rivet validate` gives the same prefix the same exit"
+        );
+        front.allow_reads();
+        assert_eq!(
+            graded(&["run", "--validate"]),
+            (Some(0), false, verdict("pass"), true),
+            "(exit, coded, card, _SUCCESS) once {endpoint} answers"
+        );
+    }
+}
+
 /// The refusal of a validation that `verify: content` can never pass.
 const UNMEETABLE: Refused<'static> = Refused::by_code("RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE", 1);
 
@@ -1857,6 +1932,27 @@ fn advance_the_slot(rig: &mut Rig) {
         .expect("advance the cell's own slot");
 }
 
+/// A PostgreSQL stream not run yet, on a `test_decoding` slot, or with no slot, so its first run makes the slot and the publication.
+fn pg_on_its_own_slot(tag: &str, text: bool) -> CdcScenario {
+    let s = CdcScenario::pg_with(tag, "id BIGINT PRIMARY KEY, v BIGINT", |r, _| r);
+    if text {
+        return s.on_text_slot();
+    }
+    drop(Slot::new(slot_of(&s.rig)));
+    s
+}
+
+/// On a `pgoutput` slot `rivet state accept` is refused as the run is; then the slot is dropped, as the refusal says.
+fn drop_the_slot_accept_cannot_keep(rig: &mut Rig) {
+    let kept = rig.cli(&["state", "accept", "--export", rig.export_name()]);
+    assert_refused(&kept, TRUNCATED);
+    let slot = slot_of(rig);
+    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect postgres-cdc")
+        .execute("SELECT pg_drop_replication_slot($1)", &[&slot])
+        .expect("drop the cell's own slot");
+}
+
 /// Drops a table on the postgres-cdc stand.
 struct PgCdcTable(String);
 
@@ -2825,6 +2921,23 @@ fn run_validate_fails_the_run_over_a_failed_validation(kind: SourceType) {
     }
 }
 
+/// The operator-contract row `run_validate_unread_manifest` on the source `kind`.
+fn run_validate_does_not_pass_over_a_manifest_the_store_withholds(kind: SourceType) {
+    let _stores = needs_source::<(Minio, FakeGcs, Azurite)>(kind);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, _guard) = id_v_table(engine, "oc_unread", ROWS);
+            run_validate_over_an_unread_manifest("oc_unread", || engine.rig(&table));
+        }
+        LiveSource::Mongo => {
+            let (url, _m, _guard) = mongo_db("oc_unread", ROWS);
+            run_validate_over_an_unread_manifest("oc_unread", || {
+                Rig::mongo_batch("t").source_url(&url)
+            });
+        }
+    }
+}
+
 /// The operator-contract row `run_reconcile_failure_is_a_failed_run` on the source `kind`.
 fn a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded(kind: SourceType) {
     WarehouseKind::ClickHouse.needs_source::<()>(kind);
@@ -3429,8 +3542,18 @@ fn a_replaced_cdc_table_is_refused_by_code(kind: SourceType) {
         let vanish = |s: &mut CdcScenario| s.replace_table(7, recreated);
         match LiveSource::of(kind) {
             LiveSource::Sql(SqlEngine::Pg) => {
-                let s = CdcScenario::pg("oc_repl", "id BIGINT PRIMARY KEY, v BIGINT");
-                rows_gone_unlogged_are_refused_by_code(s, vanish, advance_the_slot);
+                for text in [false, true] {
+                    let s = pg_on_its_own_slot("oc_repl", text);
+                    let first = if text {
+                        advance_the_slot
+                    } else {
+                        drop_the_slot_accept_cannot_keep
+                    };
+                    let said = rows_gone_unlogged_are_refused_by_code(s, vanish, first);
+                    assert_eq!(said.contains("rivet state accept"), text, "{said}");
+                    let new_slot = "First drop the slot: SELECT pg_drop_replication_slot(";
+                    assert_eq!(said.contains(new_slot), !text, "{said}");
+                }
             }
             LiveSource::Sql(SqlEngine::Mysql) => {
                 let s = CdcScenario::mysql("oc_repl", "id BIGINT PRIMARY KEY, v BIGINT");
@@ -4780,7 +4903,7 @@ const TAKEN_BY_A_BOOLEAN: LabelShift = LabelShift {
     later: "'2024-01-03'",
 };
 
-/// A domain with one change written under it before `shift`, refused on the next read: the scenario, its domains' guard and the slot.
+/// A domain with one change written under it before `shift`, refused on the next read by the text parser: the scenario, its domains' guard and the slot.
 fn a_stream_refused_under(shift: &LabelShift) -> (CdcScenario, PgDomains, String) {
     let dom = unique_name("oc_dom");
     let renamed = format!("{dom}_r");
@@ -4788,6 +4911,11 @@ fn a_stream_refused_under(shift: &LabelShift) -> (CdcScenario, PgDomains, String
     let mut s = CdcScenario::pg_with("oc_lbl", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.cdc("initial: snapshot")
     });
+    let slot = slot_of(&s.rig);
+    drop_the_slot(&slot);
+    s.sql(&format!(
+        "SELECT pg_create_logical_replication_slot('{slot}', 'test_decoding')"
+    ));
     let table = s.table.clone();
     s.sql(&format!(
         "CREATE DOMAIN {dom} AS {}; ALTER TABLE {table} ADD COLUMN b {dom}",
@@ -4801,7 +4929,6 @@ fn a_stream_refused_under(shift: &LabelShift) -> (CdcScenario, PgDomains, String
         (shift.ddl)(&dom, &renamed),
         shift.later
     ));
-    let slot = slot_of(&s.rig);
     (s, domains, slot)
 }
 
@@ -5630,7 +5757,9 @@ fn the_config_init_writes_runs_cdc_on_a_standby_postgres() {
     let _tbl = PgTable::adopt_on(PG_STANDBY_PRIMARY_URL, tbl.clone());
     std::thread::sleep(std::time::Duration::from_secs(2));
     let cfg = init_config(PG_STANDBY_URL, &tbl, "cdc");
-    let _slot = cfg.field("slot").map(|s| Slot::on(PG_STANDBY_URL, s));
+    let slot = cfg.field("slot").expect("init names a slot");
+    let _slot = Slot::on(PG_STANDBY_URL, slot.clone());
+    let _published = publish_for_the_standby(&slot, &tbl);
     generated_config_runs(&cfg);
 }
 
@@ -6770,12 +6899,13 @@ fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mongo() {
     resume_after_load_mongo();
 }
 
-/// A copy with the same rows, swapped in under the captured name, is refused until `rivet state accept` keeps the stream; then the changes made after the swap are delivered.
+/// On a `test_decoding` slot a copy with the same rows, swapped in under the captured name, is refused until `rivet state accept` keeps the stream; then the changes made after the swap are delivered.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept() {
     needs_stream::<()>(SourceType::Postgres);
-    let mut s = CdcScenario::pg("oc_copy", "id BIGINT PRIMARY KEY, v BIGINT");
+    let mut s = pg_on_its_own_slot("oc_copy", true);
+    s.rig.run_ok();
     s.insert(7);
     s.settle();
     s.rig.run_ok();
@@ -7166,6 +7296,42 @@ fn run_validate_fails_the_run_over_a_failed_validation_oracle() {
 fn run_validate_fails_the_run_over_a_failed_validation_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     run_validate_fails_the_run_over_a_failed_validation(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_validate_does_not_pass_over_a_manifest_the_store_withholds_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    run_validate_does_not_pass_over_a_manifest_the_store_withholds(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_validate_does_not_pass_over_a_manifest_the_store_withholds_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    run_validate_does_not_pass_over_a_manifest_the_store_withholds(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_validate_does_not_pass_over_a_manifest_the_store_withholds_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    run_validate_does_not_pass_over_a_manifest_the_store_withholds(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_validate_does_not_pass_over_a_manifest_the_store_withholds_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    run_validate_does_not_pass_over_a_manifest_the_store_withholds(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_validate_does_not_pass_over_a_manifest_the_store_withholds_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    run_validate_does_not_pass_over_a_manifest_the_store_withholds(SourceType::Mongo)
 }
 
 #[test]

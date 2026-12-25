@@ -125,8 +125,19 @@ pub trait EngineInterface: Sync {
     /// Whether the server-side resume slot `slot` exists; an engine that keeps no slot holds none.
     fn cdc_slot_exists(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<bool>;
 
+    /// Whether the stream of `slot` reads a change by the table's name, so a table swapped in under a captured name reads on; `false` where only a table published before is read.
+    fn cdc_slot_follows_names(
+        &self,
+        url: &str,
+        slot: &str,
+        tls: Option<&TlsConfig>,
+    ) -> Result<bool>;
+
     /// Drop the server-side resume slot `slot`; an engine that keeps no slot has nothing to drop.
     fn drop_cdc_slot(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()>;
+
+    /// Move the stream's server-side slot to the output plugin a new slot gets, at the position it holds.
+    fn move_cdc_slot(&self, at: &CdcAnchor<'_>) -> Result<SlotMove>;
 
     /// The captured tables of `export` whose change keys this engine guards against mixed key types.
     fn cdc_keyed_tables(&self, config: &Config, export: &ExportConfig) -> Vec<String>;
@@ -220,10 +231,24 @@ pub fn no_key_ranges(engine: SourceType) -> anyhow::Error {
 pub struct CdcAnchor<'a> {
     pub url: &'a str,
     pub slot: &'a str,
+    /// The PostgreSQL publication the slot is read through; `None` is the slot's name.
+    pub publication: Option<&'a str>,
+    /// The tables the stream captures.
+    pub tables: &'a [String],
     pub capture_instance: Option<&'a str>,
     pub checkpoint: Option<&'a Path>,
     pub tls: Option<&'a TlsConfig>,
     pub prior: PriorRun,
+}
+
+/// What [`EngineInterface::move_cdc_slot`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotMove {
+    /// The engine keeps no slot on its server.
+    NoSlot,
+    /// The slot already has the plugin a new slot gets.
+    Already,
+    Moved,
 }
 
 /// An engine that answers only its identity: every read refuses and no error is a denial, for shared tests that need an interface but read nothing.
@@ -335,7 +360,20 @@ impl EngineInterface for ReadsNothing {
         Err(test_anyhow!("the test engine reads nothing"))
     }
 
+    fn cdc_slot_follows_names(
+        &self,
+        _url: &str,
+        _slot: &str,
+        _tls: Option<&TlsConfig>,
+    ) -> Result<bool> {
+        Ok(true)
+    }
+
     fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn move_cdc_slot(&self, _at: &CdcAnchor<'_>) -> Result<SlotMove> {
         Err(test_anyhow!("the test engine reads nothing"))
     }
 

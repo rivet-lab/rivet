@@ -81,7 +81,7 @@ Put those three lines in cron or [Airflow](docs/recipes/airflow/) and the wareho
 
 ```bash
 brew install rivet-lab/tap/rivet                       # macOS / Linux
-cargo install rivet-cli                                # crates.io (the crate is rivet-cli; the binary is rivet), Rust 1.94+
+cargo install rivet-cli                                # crates.io (the crate is rivet-cli; the binary is rivet), Rust 1.95+
 docker run --rm ghcr.io/rivet-lab/rivet:latest --version
 ```
 

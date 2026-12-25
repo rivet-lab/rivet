@@ -13,7 +13,8 @@ use crate::source::cdc::{
     ensure_checkpoint_anchor, spill_dir_unless_off, with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, no_key_ranges,
+    CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, SlotMove,
+    no_key_ranges,
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
@@ -140,8 +141,21 @@ impl EngineInterface for MysqlEngine {
         Ok(false)
     }
 
+    fn cdc_slot_follows_names(
+        &self,
+        _url: &str,
+        _slot: &str,
+        _tls: Option<&TlsConfig>,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
     fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
         Ok(())
+    }
+
+    fn move_cdc_slot(&self, _at: &CdcAnchor<'_>) -> Result<SlotMove> {
+        Ok(SlotMove::NoSlot)
     }
 
     fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
