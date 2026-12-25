@@ -52,6 +52,8 @@ macro_rules! source_methods {
                     => fn finer_than_microsecond_columns(&mut self, table: TableName<'_>) -> Result<Vec<String>>;
                 FinerThanMicrosecondInQuery: "the catalog's finer_than_microsecond_in_query names the timestamp columns of a query's result finer than a microsecond (SQL Server datetime2(7), Oracle TIMESTAMP(9)) and none elsewhere"
                     => fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>>;
+                RefuseRead: "the catalog's refuse_read lets a read of a whole table pass, and refuses the one the engine cannot carry (Oracle: a cursor finer than a microsecond, with RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND; MongoDB: a query that names fields, with RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED; the other engines have none)"
+                    => fn refuse_read(&mut self, query: &str, cursor: Option<&IncrementalCursorPlan>) -> Result<()>;
                 NativeColumnTypes: "the catalog's native_column_types adds the full type where the wire metadata lacks it (MySQL `datetime(6)`), and nothing elsewhere"
                     => fn native_column_types(&mut self, table: TableName<'_>) -> Result<Vec<(String, String)>>;
                 CapturedRelations: "the catalog's captured_relations answers the relation a stream's table name stands for, and none for a name that finds nothing on PostgreSQL (Oracle: the name as its catalog spells it; the other engines: an empty list)"
