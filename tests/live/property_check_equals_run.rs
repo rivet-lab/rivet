@@ -4,6 +4,8 @@ use crate::common::need::{
     Azurite, FakeGcs, Minio, Mongo, between_steps, needs, needs_beside, source_entry, stream_entry,
 };
 use crate::common::*;
+use crate::live_cdc::cdc_trio;
+use crate::live_operator_contract::{another_config_reads_the_checkpoint, checkpoint_stream};
 use rivet::config::{ExportMode, SourceType};
 use rivet_core::facade::types::target::ExportTarget;
 use std::collections::BTreeSet;
@@ -1453,10 +1455,17 @@ fn base_rig(engine: SourceType, table: &str, mongo_url: Option<&str>) -> Rig {
 
 /// [`base_rig`] into `out` with the URL in [`URL_ENV`]; the matrix grades verdicts, not rows.
 fn ungraded_rig(e: SourceType, table: &str, mongo_url: Option<&str>, out: &Path) -> Rig {
-    base_rig(e, table, mongo_url)
-        .dest_path(out.to_path_buf())
-        .source_url_env(URL_ENV)
-        .no_oracle(NO_ORACLE)
+    ungraded(base_rig(e, table, mongo_url).dest_path(out.to_path_buf()))
+}
+
+/// `rig` with the URL in [`URL_ENV`] and no oracle on what it writes.
+fn ungraded(rig: Rig) -> Rig {
+    verdicts_only(rig).source_url_env(URL_ENV)
+}
+
+/// `rig` with no oracle on what it writes.
+fn verdicts_only(rig: Rig) -> Rig {
+    rig.no_oracle(NO_ORACLE)
 }
 
 fn cdc_rig(engine: SourceType, table: &str, slot: &str) -> Rig {
@@ -1768,7 +1777,7 @@ fn oracle_scenario(_: &str, _: impl FnOnce(Rig, &str) -> Rig) -> CdcScenario {
 fn cdc_scenario(e: SourceType) -> Result<CdcScenario, String> {
     const LABEL: &str = "pm_cer_cdc";
     const COLS: &str = "id INT PRIMARY KEY, v BIGINT";
-    let shape = |r: Rig, _: &str| r.source_url_env(URL_ENV).no_oracle(NO_ORACLE);
+    let shape = |r: Rig, _: &str| ungraded(r).cdc("initial: snapshot");
     caught(|| match e {
         SourceType::Postgres => CdcScenario::pg_with(LABEL, COLS, shape),
         SourceType::Mysql => CdcScenario::mysql_with(LABEL, COLS, shape),
@@ -1831,6 +1840,8 @@ fn run_cdc_scenario_cell(
         }
     };
     let env = cell_env(sc.rig.cdc_source_url(), &[]);
+    sc.insert(9);
+    sc.settle();
     let first = sc.rig.run_args_env(&[], &env_refs(&env));
     if !first.status.success() {
         let v = verdict_of(&first);
@@ -2438,6 +2449,9 @@ enum Recipe {
     CursorSwitched,
     DestinationMoved,
     CheckpointLost,
+    CheckpointShared,
+    TableRejoined,
+    TableReplaced,
 }
 
 /// The stored-state codes of the registry: what a prior run can leave for the next one to refuse.
@@ -2466,6 +2480,9 @@ fn recipe_of(code: &str) -> Option<Recipe> {
         "RIVET_SOURCE_CDC_CHECKPOINT_INVALID" | "RIVET_SOURCE_CDC_LOG_GAP" => {
             Some(Recipe::CheckpointLost)
         }
+        "RIVET_SOURCE_CDC_CHECKPOINT_SHARED" => Some(Recipe::CheckpointShared),
+        "RIVET_STATE_CDC_TABLE_REJOINED" => Some(Recipe::TableRejoined),
+        "RIVET_SOURCE_CDC_TRUNCATED" => Some(Recipe::TableReplaced),
         _ => None,
     }
 }
@@ -2475,6 +2492,9 @@ fn recipe_key(r: Recipe) -> &'static str {
         Recipe::CursorSwitched => "prior-cursor-switched",
         Recipe::DestinationMoved => "prior-destination-moved",
         Recipe::CheckpointLost => "prior-checkpoint-lost",
+        Recipe::CheckpointShared => "prior-checkpoint-shared",
+        Recipe::TableRejoined => "prior-table-rejoined",
+        Recipe::TableReplaced => "prior-table-replaced",
     }
 }
 
@@ -2534,11 +2554,81 @@ fn run_prior_batch_cell(
         Recipe::DestinationMoved => {
             incremental_yaml(e, &fx.table, &spell(e, "server_time"), &dir.join("out2"))
         }
-        Recipe::CheckpointLost => unreachable!("a CDC recipe"),
+        Recipe::CheckpointLost
+        | Recipe::CheckpointShared
+        | Recipe::TableRejoined
+        | Recipe::TableReplaced => unreachable!("a CDC recipe"),
     };
     let h = raw_harness(second, dir, Some(url));
     for (pair, o, ev) in grade_cell(&h, Expect::Refuse, codes) {
         emit(rows, &format!("{key}/{pair}"), o, &ev);
+    }
+}
+
+/// A CDC prior-state cell: a baselined stream, then the table or the checkpoint changed under it.
+fn run_prior_cdc_cell(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceType, r: Recipe) {
+    let key = format!("{}/cdc/{}/-", engine_key(e), recipe_key(r));
+    let one_table_only = e == SourceType::Mssql;
+    let mut graded = |rig: &Rig, code: &str| {
+        let mut h = cdc_harness(rig);
+        h.cdc = None;
+        for (pair, o, ev) in grade_cell(&h, Expect::Refuse, codes) {
+            let (o, ev) = provoked(o, ev, code);
+            emit(rows, &format!("{key}/{pair}"), o, &ev);
+        }
+    };
+    if r == Recipe::TableRejoined {
+        if one_table_only {
+            let why = "a SQL Server export captures one table, so none can leave it";
+            return emit(rows, &key, Outcome::NotGraded, why);
+        }
+        let made = caught(|| {
+            let mut trio = cdc_trio(e, "pm_cer_back");
+            let [a, b, c] = &trio.names;
+            let names = [a.as_str(), b, c];
+            trio.rig = with_a_table_put_back(verdicts_only(trio.rig), names, &mut *trio.exec);
+            trio
+        });
+        return match made {
+            Ok(trio) => graded(&trio.rig, "RIVET_STATE_CDC_TABLE_REJOINED"),
+            Err(why) => emit(
+                rows,
+                &key,
+                Outcome::NotGraded,
+                &format!("{NO_FIXTURE} {why}"),
+            ),
+        };
+    }
+    let made = caught(|| {
+        let mut sc = checkpoint_stream(e, "pm_cer_prior");
+        sc.rig = verdicts_only(sc.rig);
+        sc.insert(1);
+        sc.settle();
+        if r == Recipe::TableReplaced {
+            sc.rig.run_ok();
+            sc.replace_table(7, true);
+            return (sc, None);
+        }
+        let slot = another_config_reads_the_checkpoint(&sc.rig);
+        (sc, slot)
+    });
+    let code = match r {
+        Recipe::TableReplaced if one_table_only => "RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH",
+        Recipe::TableReplaced => "RIVET_SOURCE_CDC_TRUNCATED",
+        Recipe::CheckpointShared
+        | Recipe::CheckpointLost
+        | Recipe::TableRejoined
+        | Recipe::CursorSwitched
+        | Recipe::DestinationMoved => "RIVET_SOURCE_CDC_CHECKPOINT_SHARED",
+    };
+    match made {
+        Ok((sc, _slot)) => graded(&sc.rig, code),
+        Err(why) => emit(
+            rows,
+            &key,
+            Outcome::NotGraded,
+            &format!("{NO_FIXTURE} {why}"),
+        ),
     }
 }
 
@@ -2553,12 +2643,18 @@ fn run_prior_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceTy
         Recipe::CursorSwitched,
         Recipe::DestinationMoved,
         Recipe::CheckpointLost,
+        Recipe::CheckpointShared,
+        Recipe::TableRejoined,
+        Recipe::TableReplaced,
     ] {
         if !recipes.contains(recipe_key(r)) {
             continue;
         }
         match r {
             Recipe::CheckpointLost => run_cdc_scenario_cell(rows, codes, e, true),
+            Recipe::CheckpointShared | Recipe::TableRejoined | Recipe::TableReplaced => {
+                run_prior_cdc_cell(rows, codes, e, r)
+            }
             Recipe::CursorSwitched | Recipe::DestinationMoved => {
                 run_prior_batch_cell(rows, codes, e, r)
             }
@@ -2798,7 +2894,7 @@ fn run_dest_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>) {
                 2 => rig.also_export("pm_check_equals_run_b", "SELECT 1 AS id"),
                 _ => rig,
             };
-            let rig = rig.source_url_env(URL_ENV).no_oracle(NO_ORACLE);
+            let rig = ungraded(rig);
             let h = rig_harness(&rig, &env, true);
             for (pair, o, ev) in grade_cell(&h, Expect::Either, codes) {
                 emit(rows, &format!("{key}/{pair}"), o, &ev);

@@ -1822,7 +1822,7 @@ fn corrupt_checkpoint_is_refused_by_code(s: CdcScenario, delete_alone: Then) {
 }
 
 /// The CDC stream of the source `kind` a checkpoint row walks, `initial: snapshot` from its first run.
-fn checkpoint_stream(kind: SourceType, tag: &str) -> CdcScenario {
+pub(crate) fn checkpoint_stream(kind: SourceType, tag: &str) -> CdcScenario {
     const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => CdcScenario::pg_with(tag, COLS, |r, _| {
@@ -1843,17 +1843,13 @@ fn checkpoint_stream(kind: SourceType, tag: &str) -> CdcScenario {
     }
 }
 
-/// RIVET_SOURCE_CDC_CHECKPOINT_SHARED on the source `kind`: a second config of the stream (its own export, destination and slot, one checkpoint) read the checkpoint first; this export is refused on every attempt, its own checkpoint or the other config deleted delivers, the shared file deleted does not.
-fn a_checkpoint_another_config_reads_is_refused_and_walked_out(kind: SourceType) {
-    needs_stream::<()>(kind);
-    let mut s = checkpoint_stream(kind, "oc_ckshare");
-    s.insert(1);
-    s.settle();
-    let config = s.rig.config_path();
+/// Run `other.yaml`, written beside the config of `rig`: the same stream and checkpoint under an export, a destination and (PostgreSQL) a slot of its own.
+pub(crate) fn another_config_reads_the_checkpoint(rig: &Rig) -> Option<Slot> {
+    let config = rig.config_path();
     let dir = config.parent().expect("the rig's directory").to_path_buf();
     let mine = std::fs::read_to_string(&config).expect("the rendered config");
-    let name = s.rig.export_name().to_string();
-    let out = s.rig.out_dir().display().to_string();
+    let name = rig.export_name().to_string();
+    let out = rig.out_dir().display().to_string();
     let mut other = mine
         .replace(
             &format!("- name: {name}\n"),
@@ -1863,7 +1859,7 @@ fn a_checkpoint_another_config_reads_is_refused_and_walked_out(kind: SourceType)
             &format!("path: \"{out}\""),
             &format!("path: \"{out}_other\""),
         );
-    let _slot = mine.split("slot: ").nth(1).map(|rest| {
+    let slot = mine.split("slot: ").nth(1).map(|rest| {
         let slot = rest
             .split([',', '}', '\n', ' '])
             .next()
@@ -1878,13 +1874,25 @@ fn a_checkpoint_another_config_reads_is_refused_and_walked_out(kind: SourceType)
         "{other}"
     );
     std::fs::write(dir.join("other.yaml"), &other).unwrap();
-    let other_cfg = dir.join("other.yaml");
     let first = run_rivet_in_dir(&dir, &["run", "--config", "other.yaml"], &[]);
     assert!(
         first.status.success(),
         "the other config reads first:\n{}",
         String::from_utf8_lossy(&first.stderr)
     );
+    slot
+}
+
+/// RIVET_SOURCE_CDC_CHECKPOINT_SHARED on the source `kind`: a second config of the stream (its own export, destination and slot, one checkpoint) read the checkpoint first; this export is refused on every attempt, its own checkpoint or the other config deleted delivers, the shared file deleted does not.
+fn a_checkpoint_another_config_reads_is_refused_and_walked_out(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut s = checkpoint_stream(kind, "oc_ckshare");
+    s.insert(1);
+    s.settle();
+    let config = s.rig.config_path();
+    let dir = config.parent().expect("the rig's directory").to_path_buf();
+    let _slot = another_config_reads_the_checkpoint(&s.rig);
+    let other_cfg = dir.join("other.yaml");
     s.insert(2);
     s.settle();
     let own = dir.join("own.ckpt");

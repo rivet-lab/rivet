@@ -1848,18 +1848,18 @@ fn mysql_trio(label: &str) -> ([String; 3], [Table; 3], mysql::PooledConn) {
 }
 
 /// How a churn reaches one table of a [`Trio`].
-type Churner = Box<dyn FnMut(&str, Churn)>;
+pub(crate) type Churner = Box<dyn FnMut(&str, Churn)>;
 
 /// Three captured tables of the source `kind`, the rig that streams the first, how a churn reaches each, and what it holds: the tables' guards.
-struct Trio {
-    rig: Rig,
-    names: [String; 3],
-    exec: Churner,
+pub(crate) struct Trio {
+    pub(crate) rig: Rig,
+    pub(crate) names: [String; 3],
+    pub(crate) exec: Churner,
     _held: Box<dyn std::any::Any>,
 }
 
 /// [`Trio`] of the source `kind` under `tag`; SQL Server builds no three-table capture.
-fn cdc_trio(kind: SourceType, tag: &str) -> Trio {
+pub(crate) fn cdc_trio(kind: SourceType, tag: &str) -> Trio {
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             let (names, guards, mut c) = pg_trio(tag);
