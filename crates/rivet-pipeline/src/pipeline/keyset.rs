@@ -1205,11 +1205,13 @@ pub(crate) fn run_keyset_parallel(
                 let mut local_checks: Vec<super::commit::UnitChecksums> = Vec::new();
                 loop {
                     let _permit = crate::pipeline::governor::TaskPermit::acquire(sem_r);
-                    crate::test_hook::maybe_error_at_index("keyset_parallel_worker", nth)?;
+                    #[expect(clippy::as_conversions)]
+                    crate::test_hook::maybe_error_at_index("keyset_parallel_worker", ridx as i64)?;
                     if pages > 0 {
+                        #[expect(clippy::as_conversions)]
                         crate::test_hook::maybe_error_at_index(
                             "keyset_parallel_worker_midrange",
-                            nth,
+                            ridx as i64,
                         )?;
                     }
                     let base = format!(
