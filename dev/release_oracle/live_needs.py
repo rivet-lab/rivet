@@ -116,6 +116,11 @@ class Fn:
         """The `Need` variants the body names."""
         return frozenset(NEED_USE.findall(self.body))
 
+    @functools.cached_property
+    def arms(self) -> list[tuple[int, int, frozenset[tuple[str, str]]]]:
+        """The match arms of the body, read once."""
+        return arms(self.body)
+
 
 def functions(file: str, text: str) -> list[Fn]:
     """Every `fn` of `text` that has a body, with the `impl` type around it; a declaration without a body is skipped."""
@@ -212,7 +217,7 @@ class Graph:
         """(callee, guards) for every call in `fn`, a guard being the `Enum::Variant` pairs of an enclosing match arm."""
         if fn in self._edges:
             return self._edges[fn]
-        spans = arms(fn.body)
+        spans = fn.arms
         out = []
         for m in CALL.finditer(fn.body):
             name = m["name"]
@@ -262,7 +267,7 @@ class Graph:
 
     def converted(self, fn: Fn, mentioned: frozenset[tuple[str, str]]) -> frozenset[tuple[str, str]]:
         """The variants `fn` yields from `mentioned` when it is a conversion: a body that calls nothing and whose every arm is `Enum::Variant => Enum::Variant`."""
-        spans = arms(fn.body)
+        spans = fn.arms
         if not spans or self.edges(fn):
             return frozenset()
         out: set[tuple[str, str]] = set()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import dataclasses
+import functools
 import io
 import json
 import os
@@ -515,17 +516,26 @@ def label(path: Path) -> str:
     return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
 
 
-def read_file(path: Path, engine: str, seeded: Seeded) -> Seeded:
-    """One seed file run over `seeded` statically: a `.js` file by its `load` calls, any other by its SQL statements."""
-    text = path.read_text(encoding="utf-8")
-    return js_rows(text, label(path), seeded) if path.suffix == ".js" else sql_rows(text, label(path), engine == "mysql", seeded)
+@functools.cache
+def _run_seed(engine: str, sizes: str, sources: tuple[tuple[str, str], ...]) -> Seeded:
+    """The state the seed `sources` (label, text) leave on `engine`, derived once per content; `sizes` is the `RIVET_SEED_SIZES` it was derived under."""
+    seeded = Seeded(default=default_schema(engine))
+    for name, text in sources:
+        if name.endswith(".js"):
+            js_rows(text, name, seeded)
+        else:
+            sql_rows(text, name, engine == "mysql", seeded)
+    return seeded
+
+
+def run_seed(files: list[str], engine: str) -> Seeded:
+    """The state the seed files leave when run statically in load order, a `.js` file by its `fill` calls and any other by its SQL statements; shared between callers, so it is only read."""
+    return _run_seed(engine, os.environ.get(SIZES_ENV, ""), tuple((label(p), p.read_text(encoding="utf-8")) for p in seed_paths(files)))
 
 
 def expected_rows(files: list[str], engine: str) -> dict[str, tuple[str, int]]:
     """Table key -> (query name, rows) every table the seed files insert into must hold, derived from the files alone."""
-    seeded = Seeded(default=default_schema(engine))
-    for path in seed_paths(files):
-        read_file(path, engine, seeded)
+    seeded = run_seed(files, engine)
     out = {k: (t.name, t.rows) for k, t in seeded.tables.items()}
     if not out:
         raise SeedFault(f"{', '.join(files)}: the seed fills no table, so there is nothing to read back")
@@ -545,13 +555,11 @@ def roles(files: list[str], engine: str) -> list[Role]:
     """The role of each seed file in load order; a file that neither creates nor fills a table is a SeedFault."""
     out = []
     for f in files:
-        seeded = Seeded(default=default_schema(engine))
-        for path in seed_paths([f]):
-            read_file(path, engine, seeded)
+        seeded = run_seed([f], engine)
         fills = {k: t.name for k, t in seeded.tables.items()}
         if not seeded.created and not fills:
             raise SeedFault(f"{f}: the seed file creates and fills no table")
-        out.append(Role(f, seeded.created, fills))
+        out.append(Role(f, set(seeded.created), fills))
     return out
 
 
@@ -660,9 +668,7 @@ Sql = Callable[[str, str, str], Any]
 
 def text_cells(files: list[str], engine: str) -> list[TextCell]:
     """The first non-ASCII text cell each seed file writes and still holds at the end of the seed, in load order."""
-    seeded = Seeded(default=default_schema(engine))
-    for path in seed_paths(files):
-        read_file(path, engine, seeded)
+    seeded = run_seed(files, engine)
     first: dict[str, TextCell] = {}
     for c in seeded.text_cells():
         first.setdefault(c.file, c)
@@ -978,6 +984,25 @@ def self_test_js() -> None:
     assert len(short) == 1 and "events" in short[0], f"RED: a server missing one document passes the read-back: {short}"
     loads = {r.file: (r.creates, set(r.fills)) for r in roles(files, "mongo")}
     assert loads["seeds/wide_rows/mongo.js"] == ({"wide_rows"}, {"wide_rows"}) and "users" in loads["seeds/mongo.js"][0], f"the roles of the Mongo seed files are {loads}"
+
+
+def self_test_fresh() -> None:
+    """The derivation follows a seed file that changed and a size override that changed since the last call on the same path."""
+    from unittest import mock
+
+    with tempfile.TemporaryDirectory() as tmp:
+        seed = Path(tmp) / "a.js"
+        text = 'var SIZES = {a: 3};\nfunction fill(n, c, m, b) { db.getCollection(n).bulkWrite([]); }\nfill("a", SIZES.a, f, 1);\n'
+
+        def rows(sizes: str) -> int:
+            """The rows the seed fills under this override."""
+            with mock.patch.dict(os.environ, {SIZES_ENV: sizes}):
+                return expected_rows([str(seed)], "mongo")["a"][1]
+
+        seed.write_text(text, encoding="utf-8")
+        assert (rows(""), rows('{"a": 10}')) == (3, 10), "RED: a changed size override reads the counts of the last one"
+        seed.write_text(text.replace("a: 3", "a: 4"), encoding="utf-8")
+        assert rows("") == 4, "RED: a changed seed file reads the counts of its last content"
 
 
 def self_test_loaders() -> None:
@@ -1387,6 +1412,7 @@ def self_test() -> None:
     self_test_grade()
     self_test_once()
     self_test_js()
+    self_test_fresh()
     print("stand_seed self-test ok")
 
 

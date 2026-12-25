@@ -388,7 +388,7 @@ MySQL spatial columns (`GEOMETRY`, `POINT`, `LINESTRING`, `POLYGON`, `MULTIPOINT
 | `chunk_size_memory_mb` | integer | no | — | Target memory budget per chunk in MB; `chunk_size` is derived from a per-engine row-size estimate, clamped to `[10000, 5000000]` rows. Works on **PostgreSQL, MySQL and SQL Server** (PG: `pg_relation_size / reltuples`; MySQL: `information_schema` `AVG_ROW_LENGTH` with InnoDB overflow correction; SQL Server: no estimate, falls back to 512 B/row with a warning). Requires the `table:` shortcut, mutually exclusive with an explicit non-default `chunk_size:`. |
 | `chunk_count` | integer | no | — | Divide the column range into exactly this many equal chunks. `chunk_size` is computed dynamically from `min`/`max`. Must be from 1 to 9223372036854775807 (`RIVET_CONFIG_CHUNK_COUNT_INVALID` for 0, `RIVET_CONFIG_VALUE_OUT_OF_RANGE` above). Mutually exclusive with `chunk_by_days`. |
 | `chunk_by_days` | integer | no | — | Enable date chunking: window size in days. Mutually exclusive with `chunk_count`. |
-| `parallel` | integer | no | `1` | Concurrent chunk workers |
+| `parallel` | integer | no | `1` | Concurrent workers of the export, at most 512; each holds its own source connection |
 | `chunk_dense` | boolean | no | `false` | **Removed.** `true` is refused at config load (it skipped or duplicated rows under concurrent writes); use `chunk_by_key` or `chunk_column`. |
 | `chunk_checkpoint` | boolean | no | `false` | Persist per-chunk progress for resume |
 | `chunk_max_attempts` | integer | no | — | Max retry attempts per chunk |
