@@ -5674,6 +5674,78 @@ mod tests {
         }
     }
 
+    /// The fill of `c`, whose earlier rows hold `old`.
+    fn c_was_old() -> Fills {
+        let held = vec![("c".to_string(), RivetValue::Bytes(b"old".to_vec()))];
+        Fills::of(&grown_columns(), held, &FIXED, &Default::default()).unwrap()
+    }
+
+    /// An image logged before a filled column was there gets the value, and so does its before-image; one with the column keeps its own, NULL too; the manifest states the value.
+    #[test]
+    fn an_image_older_than_a_filled_column_holds_the_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = local_dest(&dir);
+        let grown = grown_columns();
+        let mut update = insert(2);
+        update.op = ChangeOp::Update;
+        update.before = Some(vec![RivetValue::Int(1)]);
+        let mut delete = insert(5);
+        delete.op = ChangeOp::Delete;
+        delete.before = delete.after.take();
+        let mut null = insert_with_c(4, true);
+        null.after = Some(vec![RivetValue::Int(4), RivetValue::Null]);
+        let events = vec![insert(1), update, insert_with_c(3, true), null, delete];
+        let mut stream = FakeStream {
+            events: events.into(),
+            acked: Vec::new(),
+        };
+        let mut config = cfg(dest.as_ref(), &grown, FormatType::Csv, 100);
+        config.outputs[0].fills = c_was_old();
+        let (manifests, r) = run_to_files(&mut stream, config);
+        r.unwrap();
+        let stated = manifests[0].filled_columns.as_ref().unwrap();
+        assert_eq!(stated.len(), 1);
+        assert_eq!(
+            (stated[0].column.as_str(), &stated[0].value),
+            ("c", &crate::types::FillValue::Text("old".into()))
+        );
+        let part = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "csv"))
+            .unwrap();
+        let text = std::fs::read_to_string(part).unwrap();
+        let cells: Vec<&str> = text
+            .lines()
+            .skip(1)
+            .map(|l| l.rsplit(',').next().unwrap())
+            .collect();
+        assert_eq!(cells, ["old", "old", "x", "", ""], "{text}");
+    }
+
+    /// A column that appears while a run is open brings its fill: a later image without it gets the value.
+    #[test]
+    fn a_column_settled_while_a_run_is_open_fills_the_images_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dest, cols) = (local_dest(&dir), int_col());
+        let mut stream = FakeStream {
+            events: vec![insert(1), insert_with_c(2, true), insert(3)].into(),
+            acked: Vec::new(),
+        };
+        let mut config = cfg(dest.as_ref(), &cols, FormatType::Csv, 100);
+        config.reschema = Some(Box::new(|_: &str| Ok((grown_columns(), c_was_old()))));
+        let (manifests, r) = run_to_files(&mut stream, config);
+        r.unwrap();
+        assert!(manifests[0].filled_columns.is_some());
+        let held: String = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "csv"))
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        assert_eq!(held.matches(",old").count(), 1, "{held}");
+    }
+
     /// An insert of `id` carrying the column `c`, which the run's schema lacks.
     fn insert_with_c(id: i64, committed: bool) -> ChangeEvent {
         let mut e = insert(id);

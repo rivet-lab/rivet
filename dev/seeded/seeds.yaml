@@ -127,15 +127,49 @@ seeds:
     switch: cdc-added-column-filled-unseen
     engines:
       postgres:
-        cells: [an_added_column_the_server_fills_stops_the_stream_postgres, "lib:only_a_new_column_the_source_fills_is_refused"]
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_postgres, "lib:a_new_column_is_filled_by_the_value_the_source_tells_and_refused_without_one"]
       mysql:
-        cells: [an_added_column_the_server_fills_stops_the_stream_mysql]
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_mysql]
       oracle:
-        cells: [an_added_column_the_server_fills_stops_the_stream_oracle]
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_oracle]
       mssql:
-        na: "a capture instance never carries a column added after it was created, so the run is refused as RIVET_SOURCE_CDC_PREREQUISITE before a change is read (an_added_column_the_server_fills_stops_the_stream_mssql)"
+        na: "a capture instance never carries a column added after it was created, so the run is refused as RIVET_SOURCE_CDC_PREREQUISITE before a change is read (an_added_column_the_server_fills_reaches_the_earlier_rows_mssql)"
       mongo:
-        na: "MongoDB has no column default, and an update that fills a field is logged for each document (an_added_column_the_server_fills_stops_the_stream_mongo)"
+        na: "MongoDB has no column default, and an update that fills a field is logged for each document (an_added_column_the_server_fills_reaches_the_earlier_rows_mongo)"
+
+  - name: cdc-image-before-an-added-column-left-null
+    class: "a row image logged before a column was added with a default, and read after it, is written with NULL in the column while the source shows the default in that row"
+    history: "found 2026-12-25 on the stand while the value of an added default was brought to the earlier rows"
+    scope: source
+    switch: cdc-image-before-an-added-column-left-null
+    engines:
+      postgres:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_postgres, "lib:an_image_older_than_a_filled_column_holds_the_value"]
+      mysql:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_mysql]
+      oracle:
+        na: "LogMiner decodes only the table's current shape, so a change made before the ALTER and read after it is refused as RIVET_SOURCE_CDC_UNDECODABLE"
+      mssql:
+        na: "a capture instance never carries a column added after it was created, so the run is refused as RIVET_SOURCE_CDC_PREREQUISITE before a change is read (an_added_column_the_server_fills_reaches_the_earlier_rows_mssql)"
+      mongo:
+        na: "MongoDB has no column default, and an update that fills a field is logged for each document (an_added_column_the_server_fills_reaches_the_earlier_rows_mongo)"
+
+  - name: clickhouse-part-without-a-filled-column-left-null
+    class: "a part written before a column was added with a default lands in a ClickHouse table that has the column with NULL there instead of the default"
+    history: "found 2026-12-25 on the stand while the value of an added default was brought to the earlier rows"
+    scope: source
+    switch: clickhouse-part-without-a-filled-column-left-null
+    engines:
+      postgres:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_postgres, "lib:a_known_fill_is_the_columns_default_and_lands_only_where_it_belongs"]
+      mysql:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_mysql]
+      oracle:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_oracle]
+      mssql:
+        na: "a capture instance never carries a column added after it was created, so the run is refused as RIVET_SOURCE_CDC_PREREQUISITE before a change is read (an_added_column_the_server_fills_reaches_the_earlier_rows_mssql)"
+      mongo:
+        na: "MongoDB has no column default, and an update that fills a field is logged for each document (an_added_column_the_server_fills_reaches_the_earlier_rows_mongo)"
 
   - name: cdc-retype-under-an-open-run-unseen
     class: "a column retyped while a CDC run is open keeps the type the run opened with: text written after the change is read as the old integer ('007' lands as 7), exit 0"

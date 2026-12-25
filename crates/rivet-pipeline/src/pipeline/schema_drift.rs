@@ -601,6 +601,31 @@ mod tests {
         assert!(format!("{err:#}").contains("1 column(s) added"), "{err:#}");
     }
 
+    /// The value a column's earlier rows hold is stored with it, though the columns are the ones held; nothing is stored again once it is there.
+    #[test]
+    fn a_value_found_for_a_known_column_is_stored_with_it() {
+        let st = StateStore::open_in_memory().unwrap();
+        let id = [mapping("id", "int", crate::types::RivetType::Int32)];
+        st.store_schema("k", &delivered_columns(&id)).unwrap();
+        let mut filled = delivered_columns(&id);
+        filled[0].fill = Some(serde_json::json!({"Int": 7}));
+        for stores in [true, false] {
+            let mut pending = PendingBaselines::default();
+            check_from_cdc_mappings(
+                &st,
+                "k",
+                &id,
+                &filled,
+                SchemaDriftPolicy::Fail,
+                &mut pending,
+            )
+            .unwrap();
+            assert_eq!(!pending.is_empty(), stores);
+            pending.commit(&st);
+            assert_eq!(st.get_stored_schema("k").unwrap().unwrap(), filled);
+        }
+    }
+
     /// Under `fail`, a 0.30.0 baseline takes the server-text column silently; a genuinely new column still fails.
     #[test]
     fn cdc_gate_migrates_an_old_baseline_silently_and_still_fails_a_new_column() {

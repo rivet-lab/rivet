@@ -416,7 +416,7 @@ fn append_of_inputs<'a>(
 }
 
 /// The plan's columns with the values `runs` say their earlier rows hold, or the refusal of a warehouse that cannot show them.
-fn filled_specs(
+pub fn filled_specs(
     plan: &load::plan::LoadPlan,
     runs: &[(String, crate::manifest::RunManifest)],
 ) -> Result<Vec<crate::types::target::TargetColumnSpec>> {

@@ -92,8 +92,9 @@ impl Settled {
                 "cdc: export '{export}': table `{table}` has column(s) {} this stream has not read before, and \
                  the server fills them by itself (a default, NOT NULL, an identity or a generated \
                  value). It logs no change for the rows that were there before, and rivet cannot \
-                 prove one value they all hold (or its login may not read it), so they would stay NULL in the destination while \
-                 the source holds a value. Nothing past the last delivered change was acknowledged. \
+                 prove one value they all hold (or its login may not read it: that takes PROCESS on MySQL and \
+                 SELECT on sys.ecol$ on Oracle), so they would stay NULL in the destination while the \
+                 source holds a value. Nothing past the last delivered change was acknowledged. \
                  If NULL in those rows is right (the column was added empty and filled by UPDATE, or \
                  the old rows do not matter), run `rivet state accept -c <config> --export {export}` \
                  and the stream goes on. Otherwise: {}",
@@ -203,7 +204,7 @@ struct Ahead {
     settled: Settled,
 }
 
-/// Ask `each` about every captured table of `export` whose baseline is not in `pending`, as the source has it now.
+/// Ask `each` about every captured table of `export` whose baseline is not in `pending`, as the source has it now; about none when no run read one before.
 fn look_ahead(
     engines: Engines,
     config: &Config,
@@ -213,6 +214,16 @@ fn look_ahead(
     mut each: impl FnMut(Ahead) -> Result<()>,
 ) -> Result<()> {
     let (tables, multi) = cdc_tables(export)?;
+    let mut read_before = false;
+    for table in &tables {
+        let leg = crate::manifest::snapshot_leg_name(&export.name, table);
+        let key = cdc_drift_key(&export.name, table, multi);
+        read_before |= state.get_stored_schema(&key)?.is_some();
+        read_before |= state.get_stored_schema(&leg)?.is_some();
+    }
+    if !read_before {
+        return Ok(());
+    }
     let targets = snapshot_targets(engines, config, export, &tables, multi)?;
     let grants = resolve_grants(engines, config, export)?;
     let declared = crate::config::effective_columns(export, &config.exports);
@@ -428,24 +439,13 @@ mod tests {
         let last = ["id", "z", "b"].map(mapping);
         let among = ["id", "b", "z"].map(mapping);
         let text = ColumnOverrides::from([("b".to_string(), RivetType::String)]);
-        let to = |target: &str| format!("load: {{target: {target}, dataset: d}}\n");
+        let clickhouse = "load: {target: clickhouse, url: 'http://127.0.0.1:8123', database: d, user: u, password_env: P}\n";
+        let bigquery = "load: {target: bigquery, project: p, dataset: d}\n";
         let nan = [("b", Some(RivetValue::Float(f64::NAN)))];
         let refused = |(settled, _): (Settled, usize)| settled.refuse_unlogged("e", "t").is_err();
         assert!(!refused(settled(&state, &last, &seven, "", &none)));
-        assert!(!refused(settled(
-            &state,
-            &last,
-            &seven,
-            &to("clickhouse"),
-            &none
-        )));
-        assert!(refused(settled(
-            &state,
-            &last,
-            &seven,
-            &to("bigquery"),
-            &none
-        )));
+        assert!(!refused(settled(&state, &last, &seven, clickhouse, &none)));
+        assert!(refused(settled(&state, &last, &seven, bigquery, &none)));
         assert!(refused(settled(&state, &among, &seven, "", &none)));
         assert!(refused(settled(&state, &last, &seven, "", &text)));
         assert!(refused(settled(&state, &last, &nan, "", &none)));
