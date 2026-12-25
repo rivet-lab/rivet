@@ -1,0 +1,12 @@
+id: no-error-number-in-text
+valid:
+  - 'fn f(e: &E) -> bool { server_said(e, &[904]) }'
+  - 'fn f(m: &str) -> bool { m.contains("unexpected end of file") }'
+  - 'fn f() -> String { "ORA-00904".to_string() }'
+  - 'mod tests { fn f(m: &str) -> bool { m.contains("ORA-00904") } }'
+invalid:
+  - 'fn f(m: &str) -> bool { m.contains("ORA-00942") }'
+  - 'fn f(m: &str) -> bool { m.contains("ORA-12") || g() }'
+  - 'fn f(e: &E) -> bool { format!("{e:#}").contains("ERROR 1049 (") }'
+  - 'fn f(m: &str) -> bool { m.contains("(code: 208,") }'
+  - 'fn f(m: &str) -> Option<usize> { m.find("SQLSTATE 42P01") }'
