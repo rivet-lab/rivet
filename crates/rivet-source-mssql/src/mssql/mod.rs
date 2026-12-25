@@ -1,6 +1,7 @@
 //! **Layer: Execution** — MSSQL / SQL Server source engine.
 
 mod arrow_convert;
+mod capture_lag;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
 mod doctor;
@@ -32,6 +33,7 @@ use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
+use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
 use crate::types::{ColumnOverrides, TypeMapping};
 
@@ -43,7 +45,10 @@ const SERVER_COUNTERS_GRANTED: &str = "SELECT CAST(CASE WHEN HAS_PERMS_BY_NAME(N
 
 pub struct MssqlSource {
     rt: Runtime,
-    client: MssqlClient,
+    /// The open connection; `None` after a cancelled read, whose leftover answer would reach the next one.
+    client: Option<MssqlClient>,
+    /// What `client` was opened with, to open it again.
+    config: Config,
     /// Pooler/gateway classification, sampled once at connect time.
     proxy_kind: MssqlProxyKind,
     /// Whether the export issued `SET LOCK_TIMEOUT` on this connection, so the `Drop` teardown knows to reset it (Epic 18 B2.
@@ -114,6 +119,7 @@ impl Drop for MssqlSource {
             (true, true) => "SET LOCK_TIMEOUT -1; SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
         };
         let Self { rt, client, .. } = self;
+        let Some(client) = client else { return };
         let _ = rt.block_on(async {
             tokio::time::timeout(std::time::Duration::from_secs(2), async {
                 client.simple_query(reset).await?.into_results().await
@@ -275,11 +281,12 @@ impl MssqlSource {
                 .build(),
         )?;
 
-        let client = rt.block_on(dial(config, url))?;
+        let client = rt.block_on(dial(config.clone(), url))?;
 
         let mut src = Self {
             rt,
-            client,
+            client: Some(client),
+            config,
             proxy_kind: MssqlProxyKind::Direct,
             lock_timeout_applied: false,
             snapshot_applied: false,
@@ -288,10 +295,23 @@ impl MssqlSource {
             catalog_hints: HashMap::new(),
         };
         src.query_scalar("SELECT 1")?;
-        let kind = detect_mssql_proxy_kind(&src.rt, &mut src.client);
+        let (rt, client) = src.session()?;
+        let kind = detect_mssql_proxy_kind(rt, client);
         warn_proxy_kind(kind);
         src.proxy_kind = kind;
         Ok(src)
+    }
+
+    /// The runtime and the open connection, opened again when a cancelled read closed it.
+    pub(crate) fn session(&mut self) -> Result<(&Runtime, &mut MssqlClient)> {
+        let client = match self.client.take() {
+            Some(open) => open,
+            None => {
+                let at = format!("mssql://{}", self.config.get_addr());
+                self.rt.block_on(dial(self.config.clone(), &at))?
+            }
+        };
+        Ok((&self.rt, self.client.insert(client)))
     }
 
     /// Expose the proxy classification for diagnostics (preflight, integration tests).
@@ -302,7 +322,7 @@ impl MssqlSource {
 
     /// Decide whether this incremental read runs under `SNAPSHOT`; warn once when it cannot and the request reads rows to deliver.
     fn prepare_incremental_isolation(&mut self, delivers: bool) -> Result<bool> {
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session()?;
         let (db, snapshot_state, rcsi) = rt.block_on(async {
             let row = client
                 .query(
@@ -379,7 +399,8 @@ impl MssqlSource {
                 HashMap::new()
             }
         };
-        let fine_timestamps = match finer_than_microsecond_columns(self, &table) {
+        let fine_timestamps = match finer_than_microsecond_columns(self, TableName::written(&table))
+        {
             Ok(v) => v.into_iter().map(|(name, _)| name).collect(),
             Err(e) => {
                 complete = false;
@@ -390,7 +411,7 @@ impl MssqlSource {
                 std::collections::HashSet::new()
             }
         };
-        let fine_times = match self.query_scalar(&finer_time_sql(&table)) {
+        let fine_times = match self.query_scalar(&finer_time_sql(TableName::written(&table))) {
             Ok(v) => v
                 .map(|s| split_char31(&s))
                 .unwrap_or_default()
@@ -427,9 +448,9 @@ impl MssqlSource {
              JOIN sys.types t ON t.user_type_id = c.user_type_id \
              WHERE c.object_id = {} \
              AND t.name IN ('decimal', 'numeric')",
-            object_id(table)
+            object_id(TableName::written(table))
         );
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session()?;
         let rows = rt.block_on(async {
             client
                 .query(sql.as_str(), &[])
@@ -506,7 +527,8 @@ fn bracketed<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 /// The catalog number of `table` as the login's own `SELECT` resolves the name: a bare one in the login's default schema first, then in `dbo`.
-fn object_id(table: &str) -> String {
+fn object_id(table: TableName<'_>) -> String {
+    let table = table.as_written();
     let table = seeded!(
         "bare-table-name-read-in-a-fixed-schema",
         match table.contains('.') {
@@ -517,6 +539,9 @@ fn object_id(table: &str) -> String {
     );
     format!("OBJECT_ID(N'{table}')")
 }
+
+/// How long a cancelled read may take to stop on the server before its connection is closed.
+const CANCEL_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The first cell of `sql`'s first row on `client`.
 async fn scalar_on(client: &mut MssqlClient, sql: &str) -> Result<Option<String>> {
@@ -554,7 +579,7 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>]) -> Option<String> {
                  WHEN 'SN' THEN OBJECT_ID(s.base_object_name, N'U') END AS nvarchar(11)), N'') AS nvarchar(max)) \
                  FROM sys.objects o LEFT JOIN sys.synonyms s ON s.object_id = o.object_id \
                  WHERE o.object_id = {} AND o.type IN ('U', 'V', 'SN')), N'')",
-                object_id(&bracketed(name.iter().map(|p| p.name.as_str())))
+                object_id(TableName::written(&bracketed(name.iter().map(|p| p.name.as_str()))))
             )
         })
         .collect();
@@ -570,7 +595,7 @@ impl Catalog for MssqlSource {
         let catalog_hints = self.mssql_catalog_hints_opt(query);
         let wrapped = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0");
         let overrides = column_overrides.clone();
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session()?;
         rt.block_on(async {
             let mut stream = client.query(wrapped.as_str(), &[]).await.map_err(|e| {
                 crate::error::coded_driver(
@@ -596,7 +621,7 @@ impl Catalog for MssqlSource {
         })
     }
 
-    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
+    fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         let sql = format!(
             "SELECT STRING_AGG(c.name, CHAR(31)) WITHIN GROUP (ORDER BY ic.key_ordinal) \
              FROM sys.indexes i \
@@ -608,8 +633,8 @@ impl Catalog for MssqlSource {
         Ok(crate::source::split_key_list(self.query_scalar(&sql)?))
     }
 
-    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
-        column_grants::readable_relation(self, table)
+    fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
+        column_grants::readable_relation(self, table.as_written())
             .map(|(_, _, r)| r)
             .map(Some)
     }
@@ -618,7 +643,7 @@ impl Catalog for MssqlSource {
         self.described_nullable(query, column)
     }
 
-    fn finer_than_microsecond_columns(&mut self, table: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_columns(&mut self, table: TableName<'_>) -> Result<Vec<String>> {
         Ok(finer_than_microsecond_columns(self, table)?
             .into_iter()
             .map(|(column, _)| column)
@@ -633,7 +658,7 @@ impl Catalog for MssqlSource {
             .unwrap_or_default())
     }
 
-    fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
+    fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
     }
 
@@ -663,7 +688,7 @@ impl MssqlSource {
             "EXEC sp_describe_first_result_set @tsql = N'{}', @params = NULL, @browse_information_mode = 0",
             query.replace('\'', "''")
         );
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session()?;
         rt.block_on(async {
             let rows = client
                 .query(describe.as_str(), &[])
@@ -712,7 +737,7 @@ impl MssqlSource {
             };
             let catalog = format!(
                 "SELECT c.is_nullable FROM sys.columns c WHERE c.object_id = {} AND c.name = N'{}'",
-                object_id(&table),
+                object_id(TableName::written(&table)),
                 base.replace('\'', "''")
             );
             let row = client
@@ -749,7 +774,7 @@ impl Source for MssqlSource {
         )
     }
 
-    fn refuse_unstreamable(&mut self, _table: &str) -> Result<()> {
+    fn refuse_unstreamable(&mut self, _table: TableName<'_>) -> Result<()> {
         Ok(())
     }
 
@@ -761,7 +786,10 @@ impl Source for MssqlSource {
         self
     }
 
-    fn introspect_for_chunking(&mut self, qualified_table: &str) -> Result<TableIntrospection> {
+    fn introspect_for_chunking(
+        &mut self,
+        qualified_table: TableName<'_>,
+    ) -> Result<TableIntrospection> {
         introspect_mssql_on(self, qualified_table)
     }
 
@@ -784,7 +812,7 @@ impl Source for MssqlSource {
         let snapshot_read = request.incremental.is_some()
             && self.prepare_incremental_isolation(request.edge.is_none())?;
 
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session()?;
         rt.block_on(async {
             use futures_util::stream::TryStreamExt;
             use tiberius::QueryItem;
@@ -913,7 +941,7 @@ impl Source for MssqlSource {
     }
 
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session()?;
         rt.block_on(scalar_on(client, sql))
     }
 
@@ -926,21 +954,21 @@ impl Source for MssqlSource {
             return self.query_scalar(sql);
         }
         let budget = std::time::Duration::from_secs(statement_timeout_s);
-        let Self { rt, client, .. } = self;
-        rt.block_on(async {
+        let (rt, client) = self.session()?;
+        let read = rt.block_on(async {
             match tokio::time::timeout(budget, scalar_on(client, sql)).await {
-                Ok(read) => read,
+                Ok(read) => Some(read),
                 Err(_) => {
-                    client.cancel_query().await.map_err(|e| {
-                        crate::error::coded_driver(
-                            crate::error::codes::SOURCE_QUERY_FAILED,
-                            "mssql: cancelling the timed-out scalar query failed",
-                            e,
-                        )
-                    })?;
-                    Err(crate::source::StatementDurationTimeout::mssql(statement_timeout_s).into())
+                    let _ = tokio::time::timeout(CANCEL_WAIT, client.cancel_query()).await;
+                    None
                 }
             }
+        });
+        read.unwrap_or_else(|| {
+            self.client = None;
+            self.lock_timeout_applied = false;
+            self.snapshot_applied = false;
+            Err(crate::source::StatementDurationTimeout::mssql(statement_timeout_s).into())
         })
     }
 
@@ -952,7 +980,7 @@ impl Source for MssqlSource {
         if !self.server_counters_readable() {
             return None;
         }
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session().ok()?;
         let sql = "SELECT cntr_value FROM sys.dm_os_performance_counters \
                    WHERE counter_name LIKE 'Log Flush Waits%' AND instance_name = '_Total'";
         rt.block_on(async {
@@ -1003,7 +1031,7 @@ impl MssqlSource {
         if !self.server_counters_readable() {
             return None;
         }
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session().ok()?;
         let sql = "SELECT (SELECT SUM(waiting_tasks_count) FROM sys.dm_os_wait_stats \
                            WHERE wait_type LIKE 'LCK%'), \
                           (SELECT SUM(wait_time_ms) FROM sys.dm_os_wait_stats \
@@ -1061,7 +1089,7 @@ impl MssqlSource {
 
     /// Does the current login hold `VIEW SERVER STATE` — the permission [`harm_counters`] needs?
     pub(crate) fn has_view_server_state(&mut self) -> Option<bool> {
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session().ok()?;
         rt.block_on(async {
             let row = client
                 .query(
@@ -1079,7 +1107,7 @@ impl MssqlSource {
 
     /// One-shot CDC health probe for `rivet doctor` (see the `doctor` module).
     pub fn cdc_health(&mut self, capture_instance: Option<&str>) -> Result<MssqlCdcProbe> {
-        let Self { rt, client, .. } = self;
+        let (rt, client) = self.session()?;
         rt.block_on(async {
             let max: Option<String> = client
                 .query(
@@ -1323,7 +1351,7 @@ fn scalar_text(cell: &tiberius::ColumnData<'static>) -> Option<String> {
 }
 
 /// SQL for the CHAR(31)-joined single-column, NOT NULL UNIQUE keys of `table`, PK first.
-pub(crate) fn keyset_keys_sql(table: &str) -> String {
+pub(crate) fn keyset_keys_sql(table: TableName<'_>) -> String {
     format!(
         "SELECT STRING_AGG(CONVERT(nvarchar(max), col), CHAR(31)) WITHIN GROUP (ORDER BY is_pk DESC, col) FROM ( \
            SELECT col, MAX(is_pk) AS is_pk FROM ( \
@@ -1342,7 +1370,7 @@ pub(crate) fn keyset_keys_sql(table: &str) -> String {
 }
 
 /// SQL for the CHAR(31)-joined `datetime2` / `datetimeoffset` columns of `table` declared finer than a microsecond, through an alias type too.
-pub(crate) fn finer_than_microsecond_sql(table: &str) -> String {
+pub(crate) fn finer_than_microsecond_sql(table: TableName<'_>) -> String {
     let (types_join, type_name) = seeded!(
         "keyset-key-alias-type-by-name",
         (
@@ -1361,7 +1389,7 @@ pub(crate) fn finer_than_microsecond_sql(table: &str) -> String {
 }
 
 /// SQL for the CHAR(31)-joined `time` columns of `table` declared finer than a microsecond (the bare `time` is scale 7), through an alias type too.
-pub(crate) fn finer_time_sql(table: &str) -> String {
+pub(crate) fn finer_time_sql(table: TableName<'_>) -> String {
     format!(
         "SELECT STRING_AGG(CONVERT(nvarchar(max), c.name), CHAR(31)) FROM sys.columns c \
          WHERE c.object_id = {} \
@@ -1405,7 +1433,7 @@ pub(crate) fn describe_error_sql(query: &str) -> String {
 /// The `datetime2` / `datetimeoffset` columns of `table` declared finer than a microsecond, as the catalog fact the keyset seam reads.
 pub fn finer_than_microsecond_columns(
     src: &mut MssqlSource,
-    table: &str,
+    table: TableName<'_>,
 ) -> Result<Vec<(String, crate::source::keyset_key::Wider)>> {
     Ok(src
         .query_scalar(&finer_than_microsecond_sql(table))?
@@ -1426,7 +1454,7 @@ fn split_char31(joined: &str) -> Vec<String> {
 }
 
 /// SQL for the column of `table`'s primary key when that key is exactly one integer-family column.
-pub fn single_int_pk_sql(table: &str) -> String {
+pub fn single_int_pk_sql(table: TableName<'_>) -> String {
     format!(
         "SELECT MIN(c.name) FROM sys.indexes i \
          JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.key_ordinal > 0 \
@@ -1440,7 +1468,7 @@ pub fn single_int_pk_sql(table: &str) -> String {
 }
 
 /// SQL for the rows `sys.partitions` counts in `table`.
-fn row_count_sql(table: &str) -> String {
+fn row_count_sql(table: TableName<'_>) -> String {
     format!(
         "SELECT SUM(p.rows) FROM sys.partitions p WHERE p.object_id = {} AND p.index_id IN (0,1)",
         object_id(table)
@@ -1448,7 +1476,7 @@ fn row_count_sql(table: &str) -> String {
 }
 
 /// Probe `sys.*` for the stats chunked-mode planning needs (ADR-0015 seam).
-fn introspect_mssql_on(src: &mut MssqlSource, table: &str) -> Result<TableIntrospection> {
+fn introspect_mssql_on(src: &mut MssqlSource, table: TableName<'_>) -> Result<TableIntrospection> {
     let row_estimate = src
         .query_scalar(&row_count_sql(table))?
         .and_then(|s| s.parse::<i64>().ok())
@@ -2105,7 +2133,7 @@ mod key_probe_sql_tests {
     /// H24: a composite UNIQUE(a NOT NULL, b NULL) must not surface `a` as a keyset key, so the per-column filters live in HAVING where COUNT(*) still counts every key column.
     #[test]
     fn keyset_probe_counts_every_key_column_of_the_index() {
-        let sql = keyset_keys_sql("orders");
+        let sql = keyset_keys_sql(crate::sql::TableName::written("orders"));
         let w = where_clause(&sql);
         assert!(!w.contains("is_nullable"), "nullable filter in WHERE: {w}");
         assert!(!w.contains("kt.name"), "type filter in WHERE: {w}");
@@ -2126,20 +2154,23 @@ mod key_probe_sql_tests {
             row_count_sql,
         ] {
             for name in ["orders", "sales.orders"] {
-                let sql = read(name);
+                let sql = read(crate::sql::TableName::written(name));
                 assert!(
                     sql.contains(&format!("object_id = OBJECT_ID(N'{name}')")),
                     "{sql}"
                 );
             }
         }
-        assert_eq!(object_id("[o'x]"), "OBJECT_ID(N'[o''x]')");
+        assert_eq!(
+            object_id(crate::sql::TableName::written("[o'x]")),
+            "OBJECT_ID(N'[o''x]')"
+        );
     }
 
     /// A column declared through an alias type over datetime2(7) is found by the system type under it, not by the alias name.
     #[test]
     fn the_sub_microsecond_probe_reads_the_system_type_under_an_alias() {
-        let sql = finer_than_microsecond_sql("orders");
+        let sql = finer_than_microsecond_sql(crate::sql::TableName::written("orders"));
         assert!(
             sql.contains("TYPE_NAME(c.system_type_id) IN ('datetime2', 'datetimeoffset')"),
             "{sql}"
@@ -2150,7 +2181,7 @@ mod key_probe_sql_tests {
     /// H25: a composite PK is one index with COUNT(*) = 2.
     #[test]
     fn single_int_pk_probe_groups_per_index_not_per_column() {
-        let sql = single_int_pk_sql("orders");
+        let sql = single_int_pk_sql(crate::sql::TableName::written("orders"));
         assert!(
             sql.contains(
                 "GROUP BY i.object_id, i.index_id \

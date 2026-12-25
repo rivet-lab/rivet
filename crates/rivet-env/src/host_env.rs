@@ -70,7 +70,7 @@ env_vars! {
     CdcMaxTxRows => "RIVET_CDC_MAX_TX_ROWS";
     /// The most bytes one CDC transaction may hold in memory.
     CdcMaxTxBytes => "RIVET_CDC_MAX_TX_BYTES";
-    /// The directory an oversized CDC transaction spills to; unset, empty, `0`, `false`, `off` or `no` turns spilling off.
+    /// The directory a large CDC transaction spills to; `0`, `false`, `off` or `no` turns spilling off. Unset or empty: MySQL spills beside the checkpoint, the other engines do not spill.
     CdcSpillDir => "RIVET_CDC_SPILL_DIR";
     /// Seconds a PostgreSQL state lease outlives its last renewal (default 30).
     StateLeaseTtlS => "RIVET_STATE_LEASE_TTL_S";

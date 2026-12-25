@@ -364,6 +364,28 @@ mod without_oracle_tests {
         }
     }
 
+    /// A build without the `oracle` feature refuses to look for a lost position or a removed table of an Oracle stream.
+    #[test]
+    fn a_stored_position_of_an_oracle_source_names_the_missing_feature() {
+        let at = crate::source::engine_interface::CdcAnchor {
+            url: URL,
+            slot: "s",
+            publication: None,
+            tables: &[],
+            capture_instance: None,
+            checkpoint: None,
+            tls: None,
+            prior: crate::source::cdc::PriorRun::default(),
+            export_args: None,
+        };
+        let lost = OracleFeatureMissing.refuse_a_lost_cdc_position(&at);
+        let removed = OracleFeatureMissing.refuse_a_removed_cdc_table(&at);
+        for refusal in [lost, removed] {
+            let refusal = refusal.expect_err("a build without oracle refuses");
+            crate::error::assert_coded(&refusal, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);
+        }
+    }
+
     /// A build without the `oracle` feature answers type questions as Oracle and reads no override.
     #[test]
     fn the_types_of_an_oracle_source_without_the_feature_read_nothing() {
