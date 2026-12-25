@@ -2266,6 +2266,87 @@ mod tests {
         assert_eq!(plan.strategy.mode_label(), "incremental");
     }
 
+    /// The caller's probe connection takes the export's own time limits before it describes anything.
+    #[test]
+    fn a_plan_puts_the_exports_limits_on_the_probe() {
+        let mut export = minimal_export();
+        export.tuning = Some(crate::tuning::TuningConfig {
+            statement_timeout_s: Some(7),
+            lock_timeout_s: Some(3),
+            ..Default::default()
+        });
+        let mut probe = catalog_probe();
+        let plan = build_plan_on(
+            Some(&mut probe),
+            engines,
+            &minimal_config(),
+            &export,
+            Path::new("."),
+            false,
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+        let limits = crate::tuning::StatementLimits {
+            statement_timeout_s: 7,
+            lock_timeout_s: 3,
+        };
+        assert_eq!(probe.seen_limits, Some(limits));
+        assert_eq!(plan.tuning.limits(), limits);
+        assert_eq!(plan.tuning_profile_label, "balanced (default)");
+    }
+
+    /// The label names the export's profile, else the environment the default came from.
+    #[test]
+    fn a_profile_label_says_where_an_unnamed_profile_came_from() {
+        use crate::config::SourceEnvironment;
+        let label = |named: Option<TuningProfile>, environment: Option<SourceEnvironment>| {
+            let mut config = minimal_config();
+            config.source.environment = environment;
+            let merged = named.map(|profile| crate::tuning::TuningConfig {
+                profile: Some(profile),
+                ..Default::default()
+            });
+            let fallback = environment.map_or(TuningProfile::Balanced, |e| e.default_profile());
+            profile_label_of(&config, merged.as_ref(), fallback)
+        };
+        assert_eq!(label(Some(TuningProfile::Safe), None), "safe");
+        assert_eq!(label(None, None), "balanced (default)");
+        assert_eq!(
+            label(None, Some(SourceEnvironment::Local)),
+            "fast (default for environment: local)"
+        );
+        assert_eq!(
+            label(None, Some(SourceEnvironment::Replica)),
+            "balanced (default for environment: replica)"
+        );
+        assert_eq!(
+            label(None, Some(SourceEnvironment::Production)),
+            "balanced (default for environment: production)"
+        );
+    }
+
+    /// A failed introspection keeps its retry verdict under the plan's code, and one stopped at the statement limit stays that stop.
+    #[test]
+    fn a_failed_introspection_keeps_what_the_failure_was() {
+        use crate::error::retry::classify_error;
+        let reset = || anyhow::Error::new(std::io::Error::other("connection reset by peer"));
+        let coded = unreadable_introspection(reset(), &minimal_export());
+        assert_eq!(
+            crate::error::code_of(&coded).map(|c| c.id),
+            Some("RIVET_PLAN_SOURCE_UNREADABLE")
+        );
+        assert!(classify_error(&reset()).is_transient());
+        assert!(classify_error(&coded).is_transient());
+        let over = crate::error::StatementDurationTimeout::mssql(2).into();
+        let kept = unreadable_introspection(over, &minimal_export());
+        assert!(!format!("{kept:#}").contains("introspection probe failed"));
+        let gone = crate::error::coded(crate::error::codes::SOURCE_TABLE_NOT_FOUND, "gone");
+        let kept = unreadable_introspection(gone, &minimal_export());
+        assert!(!format!("{kept:#}").contains("introspection probe failed"));
+    }
+
     #[test]
     fn chunked_plan_resolves_all_fields() {
         let mut export = minimal_export();
