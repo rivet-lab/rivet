@@ -165,7 +165,7 @@ fn a_url_through_a_forwarder_leads_back_to_its_server() {
     assert_eq!(behind(&url), url);
 }
 
-/// A front of an object store that takes every write and, once `manifest.json` is written, answers a read of it with 403 until [`StoreFront::allow_reads`].
+/// A front of an object store that takes every write and, once an object named by `object` is written, answers a read of it with 403 until [`StoreFront::allow_reads`].
 pub struct StoreFront {
     addr: SocketAddr,
     denies: Arc<AtomicBool>,
@@ -173,8 +173,8 @@ pub struct StoreFront {
 }
 
 impl StoreFront {
-    /// Listen on a free loopback port in front of the store at `endpoint`.
-    pub fn start(endpoint: &str) -> Self {
+    /// Listen on a free loopback port in front of the store at `endpoint`, withholding the objects whose name holds `object`.
+    pub fn start(endpoint: &str, object: &'static str) -> Self {
         let (_, rest) = endpoint.split_once("://").expect("an endpoint URL");
         let upstream: SocketAddr = rest
             .split('/')
@@ -205,7 +205,7 @@ impl StoreFront {
                 );
                 let (denies, refused, written) = (denies.clone(), refused.clone(), written.clone());
                 std::thread::spawn(move || {
-                    pass_requests(client, server, &written, || {
+                    pass_requests(client, server, (object, &written), || {
                         let deny = denies.load(SeqCst);
                         refused.fetch_add(usize::from(deny), SeqCst);
                         deny
@@ -223,29 +223,34 @@ impl StoreFront {
         format!("{scheme}://{}{path}", self.addr)
     }
 
+    /// The store refuses the reads again.
+    pub fn withhold_reads(&self) {
+        self.denies.store(true, SeqCst);
+    }
+
     /// The store answers every read from now on.
     pub fn allow_reads(&self) {
         self.denies.store(false, SeqCst);
     }
 
-    /// How many reads of `manifest.json` were refused.
+    /// How many reads of a withheld object were refused.
     pub fn refused(&self) -> usize {
         self.refused.load(SeqCst)
     }
 }
 
-/// Copy the requests of `client` to `server`; a read of a written `manifest.json` that `deny` refuses is answered 403 instead.
+/// Copy the requests of `client` to `server`; a read of a written `object` that `deny` refuses is answered 403 instead.
 fn pass_requests(
     mut client: TcpStream,
     mut server: TcpStream,
-    written: &AtomicBool,
+    (object, written): (&str, &AtomicBool),
     deny: impl Fn() -> bool,
 ) {
     let mut buf = [0u8; 65536];
     while let Ok(n) = std::io::Read::read(&mut client, &mut buf) {
         let line = buf[..n].split(|b| *b == b'\r').next().unwrap_or_default();
         let line = String::from_utf8_lossy(line);
-        if line.contains("manifest.json") {
+        if line.contains(object) {
             if line.starts_with("PUT ") || line.starts_with("POST ") {
                 written.store(true, SeqCst);
             } else if (line.starts_with("GET ") || line.starts_with("HEAD "))

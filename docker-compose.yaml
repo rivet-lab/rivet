@@ -214,7 +214,7 @@ x-stand:
       warehouse: clickhouse
       dsn: "http://{addr}"
       gate: clickhouse-replica
-      stacks: [lean, full]
+      stacks: [lean, full, mongo]
       live: {ClickHouseReplica: 8123}
     mongo:
       role: batch

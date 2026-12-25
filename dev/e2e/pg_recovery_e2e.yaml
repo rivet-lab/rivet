@@ -20,7 +20,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./output
+      path: ./output/recovery_incremental
     columns:
       price: decimal(10,2)
 
