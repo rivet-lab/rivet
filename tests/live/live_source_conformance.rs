@@ -579,7 +579,7 @@ fn filled_text(filled: &Filled) -> String {
     }
 }
 
-/// Columns added over rows already there: each one the server fills without logging it is named with the value it filled in, a nullable one without a default never.
+/// Columns added over rows already there: each one the server fills without logging it is named, a nullable one without a default never; PostgreSQL tells the value too, MySQL and Oracle do not, since the logins here may not read it.
 fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
     let (adds, filled): (&[&str], &[&str]) = match engine {
         SqlEngine::Pg => (
@@ -604,7 +604,7 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
                 "ADD COLUMN gone INT DEFAULT 7",
                 "ALTER COLUMN gone DROP DEFAULT",
             ],
-            &["dflt=7", "req=0", "moment=held", "kept", "virt", "gone=7"],
+            &["dflt", "req", "moment", "kept", "virt", "gone"],
         ),
         SqlEngine::Mssql => (
             &["ADD plain INT NULL", "ADD dflt INT NOT NULL DEFAULT 7"],
@@ -617,7 +617,7 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
                 "ADD (dflt NUMBER(9) DEFAULT 7)",
                 "ADD (req NUMBER(9) DEFAULT 7 NOT NULL)",
             ],
-            &["dflt=7", "req=7"],
+            &["dflt", "req"],
         ),
     };
     for add in adds {

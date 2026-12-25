@@ -3451,13 +3451,13 @@ define_scenarios! {
         matrix: Cdc,
         also: &[Matrix::Sabotage, Matrix::FailLoud],
         id: "cdc_added_column_the_server_fills",
-        what: "a column added with a default: the rows not changed since hold a value the log never carried, so on PostgreSQL (both slot kinds), MySQL and Oracle `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, with a run open on the first change that carries it too, until the stream is re-baselined (every row has the value) or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, and MongoDB logs each document it fills.",
+        what: "a column added with a default: the rows not changed since hold a value the log never carried. On PostgreSQL (both slot kinds), MySQL and Oracle the run takes that value from the source's catalog, a run open at the time too (Oracle has none), and the ClickHouse table holds it in every earlier row, while a NULL written later stays NULL. Where each row has a value of its own (`random()`, a generated column) `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, until the stream is re-baselined or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, and MongoDB logs each document it fills.",
         codes: &[codes::SOURCE_CDC_COLUMN_NOT_LOGGED],
         needs: CDC,
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_cdc_schema_drift.rs",
-            body: "an_added_column_the_server_fills_stops_the_stream",
-            stem: "an_added_column_the_server_fills_stops_the_stream",
+            body: "an_added_column_the_server_fills_reaches_the_earlier_rows",
+            stem: "an_added_column_the_server_fills_reaches_the_earlier_rows",
         }),
     };
     CdcColumnAddedWhileARunIsOpenMssql => {

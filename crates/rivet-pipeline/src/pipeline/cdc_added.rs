@@ -1,10 +1,10 @@
 //! A column added to a captured table whose earlier rows hold values the log never carried.
 
+use crate::config::{Config, ExportConfig};
+use crate::error::Result;
 use crate::pipeline::cdc::CaptureMeta;
 use crate::pipeline::cdc_job::{cdc_drift_key, cdc_tables, resolve_grants, snapshot_targets};
 use crate::pipeline::schema_drift::{AbsentColumns, delivered_columns, migrate_baseline};
-use crate::config::{Config, ExportConfig};
-use crate::error::Result;
 use crate::source::catalog::Catalog;
 use crate::source::cdc::value::RivetValue;
 use crate::source::engine_interface::Engines;
@@ -221,7 +221,8 @@ fn look_ahead(
     let open = (engines.of)(config.source.source_type);
     let tls = config.source.tls.as_ref();
     let meta = CaptureMeta::Open(open);
-    let mut resolver = crate::pipeline::cdc::schema_resolver(engines, meta, open, url.expose(), tls)?;
+    let mut resolver =
+        crate::pipeline::cdc::schema_resolver(engines, meta, open, url.expose(), tls)?;
     let mut held = PendingBaselines::default();
     for (_, target) in (0..).zip(targets).filter(|(i, _)| !pending.contains(i)) {
         let readable = grants.as_ref().and_then(|g| g.get(&target.label));

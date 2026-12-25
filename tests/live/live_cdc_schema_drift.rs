@@ -5,6 +5,7 @@
 
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_clickhouse_load::{BUCKET, Db, ch, into_clickhouse, load, load_line};
 use mysql::prelude::Queryable as _;
 use rivet::config::SourceType;
 
@@ -1540,21 +1541,67 @@ fn accept_null_in_the_earlier_rows(rig: &mut Rig) {
     );
 }
 
-/// Row 1 to 4 get a value the log never carries, twice: every command stops, first until the operator keeps NULL there, then until the stream is re-baselined; `add` writes the statement that adds a column, with a default when told so.
+/// A column added with a default reaches the rows not changed since, those changed before it was added included (Oracle cannot mine a change made before the ALTER): `check` and `doctor` pass, and ClickHouse holds the rows `source` reads.
+fn a_default_reaches_the_earlier_rows(
+    mut scn: CdcScenario,
+    db: &Db,
+    exec: &dyn Fn(&str),
+    add: &dyn Fn(&str, bool) -> String,
+    source: &dyn Fn(&str) -> Vec<String>,
+) {
+    let t = scn.table.clone();
+    let (view, [id, c, d]) = match t == t.to_uppercase() {
+        true => (format!("RIVET_{t}"), ["ID", "C", "D"]),
+        false => (t.clone(), ["id", "c", "d"]),
+    };
+    let same = |scn: &CdcScenario| {
+        load(&scn.rig);
+        let held = ch(&format!(
+            "SELECT concat_ws(' ', toString({id}), ifNull(toString({c}), 'NULL'), ifNull(toString({d}), 'NULL')) \
+             FROM {}.{view} ORDER BY {id} FORMAT TSVRaw",
+            db.0
+        ));
+        assert_eq!(held.lines().collect::<Vec<_>>(), source(&t));
+    };
+    for id in 1..=3 {
+        scn.insert(id);
+    }
+    scn.rig.run_ok();
+    load(&scn.rig);
+    exec(&format!("ALTER TABLE {t} {}", add("c", false)));
+    scn.insert(4);
+    scn.rig.run_ok();
+    if view == t {
+        scn.update(1);
+    }
+    exec(&format!("ALTER TABLE {t} {}", add("d", true)));
+    scn.insert(5);
+    exec(&format!("UPDATE {t} SET d = NULL WHERE id = 2"));
+    for command in ["check", "doctor"] {
+        let out = scn.rig.cli(&[command]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{command}: {said}");
+    }
+    scn.rig.run_ok();
+    same(&scn);
+    scn.update(3);
+    exec(&format!("UPDATE {t} SET d = 9 WHERE id = 4"));
+    scn.rig.run_ok();
+    same(&scn);
+}
+
+/// A column with a value of its own in every earlier row stops every command, twice: first until the operator keeps NULL there, then until the stream is re-baselined; `add` writes the statement that adds it.
 fn stops_until_accepted_or_re_baselined(
     mut scn: CdcScenario,
     exec: &dyn Fn(&str),
-    add: &dyn Fn(&str, bool) -> String,
+    add: &dyn Fn(&str) -> String,
 ) {
     let t = scn.table.clone();
     for id in 1..=3 {
         scn.insert(id);
     }
     scn.rig.run_ok();
-    exec(&format!("ALTER TABLE {t} {}", add("c", false)));
-    scn.insert(4);
-    scn.rig.run_ok();
-    exec(&format!("ALTER TABLE {t} {}", add("d", true)));
+    exec(&format!("ALTER TABLE {t} {}", add("d")));
     scn.insert(5);
     for command in ["check", "doctor"] {
         scn.rig
@@ -1582,7 +1629,7 @@ fn stops_until_accepted_or_re_baselined(
         said.to_lowercase().contains("has column(s) d this stream"),
         "{said}"
     );
-    exec(&format!("ALTER TABLE {t} {}", add("e", true)));
+    exec(&format!("ALTER TABLE {t} {}", add("e")));
     scn.insert(6);
     let said = scn
         .rig
@@ -1597,61 +1644,78 @@ fn stops_until_accepted_or_re_baselined(
     scn.rig.run_ok();
 }
 
-/// A default added while a run is open stops that run at the first change that carries the column, and the next one at its start.
-fn an_open_run_stops_at_the_added_column(mut scn: CdcScenario, exec: &dyn Fn(&str)) {
+/// A default added while a run is open: that run goes on past it, and ClickHouse holds the value in the rows the run read before.
+fn an_open_run_takes_the_added_default(mut scn: CdcScenario, db: &Db, exec: &dyn Fn(&str)) {
     let add = format!(
         "ALTER TABLE {} ADD COLUMN c VARCHAR(16) DEFAULT 'none'",
         scn.table
     );
     let (out, said) = run_while_a_column_is_added(&mut scn, exec, &add);
-    assert_refused(&out, NOT_LOGGED);
-    assert!(said.contains("column(s) c "), "{said}");
+    assert!(out.status.success(), "{said}");
     scn.rig
         .replace_cdc_line("until_current", "until_current: true");
-    assert_refused(&scn.rig.run(), NOT_LOGGED);
+    scn.rig.run_ok();
+    load(&scn.rig);
+    let held = ch(&format!(
+        "SELECT concat_ws(' ', toString(id), ifNull(c, 'NULL')) FROM {}.{} ORDER BY id FORMAT TSVRaw",
+        db.0, scn.table
+    ));
+    assert_eq!(held, "1 none\n2 none\n3 none\n4 four\n5 five");
 }
 
 /// The CDC row `cdc_added_column_the_server_fills` on the source `kind`.
-fn an_added_column_the_server_fills_stops_the_stream(kind: SourceType) {
+fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
     const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
     let add = |name: &str, filled: bool| {
         let default = if filled { " DEFAULT 7" } else { "" };
         format!("ADD COLUMN {name} INT{default}")
     };
+    needs_stream::<(ClickHouse, FakeGcs)>(kind);
+    ensure_gcs_bucket(BUCKET);
+    let db = Db::new("rivet_added");
     let baselined = |r: Rig, _: &str| r.cdc("initial: snapshot").export_line(DRIFT_WARN);
-    let open = |r: Rig, _: &str| {
-        equal_arity_shape(r).a_failed_run_may_leave(
-            &[
-                Leftover::OrphanPart,
-                Leftover::FileLog,
-                Leftover::CdcFlush,
-                Leftover::CdcCheckpoint,
-            ],
-            "the stop comes at the first change that carries the column: the parts committed before it stay",
-        )
-    };
-    needs_stream::<()>(kind);
+    let loaded = |r: Rig, _: &str| into_clickhouse(r, &db);
+    let open = |r: Rig, _: &str| into_clickhouse(equal_arity_shape(r), &db);
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
-            let exec = |q: &str| {
-                postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
-                    .and_then(|mut c| c.batch_execute(q))
-                    .expect(q)
+            let connect = || postgres::Client::connect(postgres_cdc_url(), postgres::NoTls);
+            let exec = |q: &str| connect().and_then(|mut c| c.batch_execute(q)).expect(q);
+            let source = |t: &str| {
+                let q = format!(
+                    "SELECT concat_ws(' ', id, coalesce(c::text, 'NULL'), coalesce(d::text, 'NULL')) \
+                     FROM {t} ORDER BY id"
+                );
+                let rows = connect().and_then(|mut c| c.query(&q, &[])).expect(&q);
+                rows.iter().map(|r| r.get(0)).collect()
             };
             let over: [fn(CdcScenario) -> CdcScenario; 2] = [|s| s, CdcScenario::on_text_slot];
             for slot in over {
-                let scn = slot(CdcScenario::pg_with("add_dflt_pg", COLS, baselined));
-                stops_until_accepted_or_re_baselined(scn, &exec, &add);
+                let scn = slot(CdcScenario::pg_with("add_dflt_pg", COLS, loaded));
+                a_default_reaches_the_earlier_rows(scn, &db, &exec, &add, &source);
+                let scn = slot(CdcScenario::pg_with("add_rows_pg", COLS, baselined));
+                stops_until_accepted_or_re_baselined(scn, &exec, &|name| {
+                    format!("ADD COLUMN {name} DOUBLE PRECISION DEFAULT random()")
+                });
                 let scn = slot(CdcScenario::pg_with("hot_dflt_pg", COLS, open));
-                an_open_run_stops_at_the_added_column(scn, &exec);
+                an_open_run_takes_the_added_default(scn, &db, &exec);
             }
         }
         LiveSource::Sql(SqlEngine::Mysql) => {
             let exec = |q: &str| cdc_conn().query_drop(q).expect(q);
-            let scn = CdcScenario::mysql_with("add_dflt_my", COLS, baselined);
-            stops_until_accepted_or_re_baselined(scn, &exec, &add);
+            let source = |t: &str| {
+                let q = format!(
+                    "SELECT concat_ws(' ', id, ifnull(c, 'NULL'), ifnull(d, 'NULL')) FROM {t} ORDER BY id"
+                );
+                cdc_conn().query(&q).expect(&q)
+            };
+            let scn = CdcScenario::mysql_with("add_dflt_my", COLS, loaded);
+            a_default_reaches_the_earlier_rows(scn, &db, &exec, &add, &source);
+            let scn = CdcScenario::mysql_with("add_rows_my", COLS, baselined);
+            stops_until_accepted_or_re_baselined(scn, &exec, &|name| {
+                format!("ADD COLUMN {name} BIGINT AS (id * 2) STORED")
+            });
             let scn = CdcScenario::mysql_with("hot_dflt_my", COLS, open);
-            an_open_run_stops_at_the_added_column(scn, &exec);
+            an_open_run_takes_the_added_default(scn, &db, &exec);
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
             let mut scn = CdcScenario::mssql_with("add_dflt_ms", COLS, baselined);
@@ -1668,10 +1732,28 @@ fn an_added_column_the_server_fills_stops_the_stream(kind: SourceType) {
         }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
-            let scn = CdcScenario::oracle_with("add_dflt_or", baselined);
-            stops_until_accepted_or_re_baselined(scn, &|q| ora_exec(q), &|name, filled| {
+            let add = |name: &str, filled: bool| {
                 let default = if filled { " DEFAULT 7" } else { "" };
                 format!("ADD ({name} NUMBER(9){default})")
+            };
+            let source = |t: &str| {
+                let rows = ora_text_rows(&format!(
+                    "SELECT id || ' ' || NVL(TO_CHAR(c), 'NULL') || ' ' || NVL(TO_CHAR(d), 'NULL') \
+                       FROM {t} ORDER BY id"
+                ));
+                rows.into_iter().flatten().flatten().collect()
+            };
+            let line = load_line(CLICKHOUSE_HTTP_URL.get(), &db, "");
+            let loaded = |r: Rig, t: &str| {
+                let mut rig = loaded(r, t);
+                rig.set_top_line(&line.replace("pk: [id]", "pk: auto"));
+                rig
+            };
+            let scn = CdcScenario::oracle_with("add_dflt_or", loaded);
+            a_default_reaches_the_earlier_rows(scn, &db, &ora_exec, &add, &source);
+            let scn = CdcScenario::oracle_with("add_rows_or", baselined);
+            stops_until_accepted_or_re_baselined(scn, &ora_exec, &|name| {
+                format!("ADD ({name} RAW(16) DEFAULT SYS_GUID())")
             });
         }
         LiveSource::Mongo => {
@@ -1696,38 +1778,38 @@ fn an_added_column_the_server_fills_stops_the_stream(kind: SourceType) {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn an_added_column_the_server_fills_stops_the_stream_postgres() {
+fn an_added_column_the_server_fills_reaches_the_earlier_rows_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    an_added_column_the_server_fills_stops_the_stream(SourceType::Postgres)
+    an_added_column_the_server_fills_reaches_the_earlier_rows(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn an_added_column_the_server_fills_stops_the_stream_mysql() {
+fn an_added_column_the_server_fills_reaches_the_earlier_rows_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    an_added_column_the_server_fills_stops_the_stream(SourceType::Mysql)
+    an_added_column_the_server_fills_reaches_the_earlier_rows(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn an_added_column_the_server_fills_stops_the_stream_mssql() {
+fn an_added_column_the_server_fills_reaches_the_earlier_rows_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    an_added_column_the_server_fills_stops_the_stream(SourceType::Mssql)
+    an_added_column_the_server_fills_reaches_the_earlier_rows(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn an_added_column_the_server_fills_stops_the_stream_oracle() {
+fn an_added_column_the_server_fills_reaches_the_earlier_rows_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    an_added_column_the_server_fills_stops_the_stream(SourceType::Oracle)
+    an_added_column_the_server_fills_reaches_the_earlier_rows(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn an_added_column_the_server_fills_stops_the_stream_mongo() {
+fn an_added_column_the_server_fills_reaches_the_earlier_rows_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
-    an_added_column_the_server_fills_stops_the_stream(SourceType::Mongo)
+    an_added_column_the_server_fills_reaches_the_earlier_rows(SourceType::Mongo)
 }
 
 #[test]

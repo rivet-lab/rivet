@@ -163,7 +163,7 @@ scenarios:
     mongo: { test: source_native_column_types_mongo }
 
   - id: source_filled_without_a_change
-    what: "the catalog's filled_without_a_change names the added columns the server gives earlier rows a value of without logging it (PostgreSQL, MySQL and Oracle: a default, NOT NULL, an identity, a generated value), never a nullable one without a default; none where the capture stops at the column or logs it (SQL Server, MongoDB, MySQL under `columns_from: grants`)"
+    what: "the catalog's filled_without_a_change names the added columns the server gives earlier rows a value of without logging it, each with that value when the server tells one for all of them (PostgreSQL, MySQL and Oracle: a default, NOT NULL, an identity, a generated value), never a nullable one without a default; none where the capture stops at the column or logs it (SQL Server, MongoDB, MySQL under `columns_from: grants`)"
     postgres: { test: source_filled_without_a_change_postgres }
     mysql: { test: source_filled_without_a_change_mysql }
     mssql: { test: source_filled_without_a_change_mssql }

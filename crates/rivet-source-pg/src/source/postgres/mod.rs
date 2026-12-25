@@ -67,7 +67,7 @@ pub(crate) fn primary_key_sql(table: TableName<'_>) -> String {
 fn filled_without_a_change_sql(table: TableName<'_>) -> String {
     format!(
         "WITH RECURSIVE f AS ( \
-            SELECT a.attname::pg_catalog.text AS name, a.atttypid AS top, \
+            SELECT a.attname::pg_catalog.text AS name, a.attnum AS at, a.atttypid AS top, \
                    CASE WHEN a.atthasmissing \
                         THEN (a.attmissingval::pg_catalog.text::pg_catalog.text[])[1] END AS value \
               FROM pg_catalog.pg_class c \
@@ -77,14 +77,14 @@ fn filled_without_a_change_sql(table: TableName<'_>) -> String {
                AND (a.atthasmissing OR a.attidentity <> '' OR a.attgenerated <> '' \
                     OR ((a.atthasdef OR y.typdefault IS NOT NULL) \
                         AND pg_catalog.pg_relation_filenode(c.oid) IS DISTINCT FROM c.oid))), \
-         d(name, value, oid) AS ( \
-            SELECT name, value, top FROM f \
+         d(name, at, value, oid) AS ( \
+            SELECT name, at, value, top FROM f \
             UNION ALL \
-            SELECT d.name, d.value, t.typbasetype FROM d JOIN pg_catalog.pg_type t ON t.oid = d.oid \
+            SELECT d.name, d.at, d.value, t.typbasetype FROM d JOIN pg_catalog.pg_type t ON t.oid = d.oid \
              WHERE t.typtype = 'd') \
          SELECT pg_catalog.json_agg(pg_catalog.json_build_array(d.name, d.value, \
                     t.oid::pg_catalog.int8, pg_catalog.format_type(t.oid, NULL), \
-                    e.typtype::pg_catalog.text))::pg_catalog.text \
+                    e.typtype::pg_catalog.text) ORDER BY d.at)::pg_catalog.text \
            FROM d JOIN pg_catalog.pg_type t ON t.oid = d.oid \
            LEFT JOIN pg_catalog.pg_type e ON e.oid = t.typelem AND t.typcategory = 'A' \
           WHERE t.typtype <> 'd'",
@@ -772,7 +772,7 @@ impl Catalog for PostgresSource {
         _under_grants: bool,
     ) -> Result<Vec<crate::source::catalog::Filled>> {
         let sql = filled_without_a_change_sql(table);
-        let json: Option<String> = read_pinned_within(&mut self.client, 0, |client| {
+        let json: Option<String> = read_pinned_within(&mut self.client, self.limits, |client| {
             client.batch_execute(SERVER_TEXT_SESSION)?;
             let asked = prepare_fresh(client, &sql)?;
             client.query_one(&asked, &[])?.try_get(0)

@@ -25,13 +25,15 @@ impl FillValue {
         }
         #[expect(clippy::wildcard_enum_match_arm)]
         Ok(match column.data_type() {
-            DataType::Binary => Self::Hex(crate::types::hex_bytes(column.as_binary::<i32>().value(row))),
-            DataType::LargeBinary => {
-                Self::Hex(crate::types::hex_bytes(column.as_binary::<i64>().value(row)))
-            }
-            DataType::FixedSizeBinary(_) => {
-                Self::Hex(crate::types::hex_bytes(column.as_fixed_size_binary().value(row)))
-            }
+            DataType::Binary => Self::Hex(crate::types::hex_bytes(
+                column.as_binary::<i32>().value(row),
+            )),
+            DataType::LargeBinary => Self::Hex(crate::types::hex_bytes(
+                column.as_binary::<i64>().value(row),
+            )),
+            DataType::FixedSizeBinary(_) => Self::Hex(crate::types::hex_bytes(
+                column.as_fixed_size_binary().value(row),
+            )),
             DataType::List(_) => {
                 let items = column.as_list::<i32>().value(row);
                 let items = (0..items.len()).map(|i| Self::of(items.as_ref(), i));

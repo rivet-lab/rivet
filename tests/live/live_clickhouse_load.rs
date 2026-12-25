@@ -9,7 +9,7 @@ use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable;
 
-const BUCKET: &str = "rivet-qa-clickhouse-load";
+pub(crate) const BUCKET: &str = "rivet-qa-clickhouse-load";
 const PASSWORD_ENV: &str = "RIVET_TEST_CH_PASSWORD";
 
 fn conn() -> mysql::PooledConn {
@@ -48,7 +48,7 @@ fn pg_cdc_seeded(c: &mut postgres::Client, tbl: &str) -> PgTable {
 }
 
 /// One ClickHouse statement over HTTP; the response body, or a panic naming the SQL.
-fn ch(sql: &str) -> String {
+pub(crate) fn ch(sql: &str) -> String {
     ch_at(CLICKHOUSE_HTTP_URL.get(), sql)
 }
 
@@ -70,10 +70,10 @@ fn ch_at(url: &str, sql: &str) -> String {
 }
 
 /// A scratch ClickHouse database on the server at `.1`, dropped on drop.
-struct Db(String, String);
+pub(crate) struct Db(pub(crate) String, String);
 
 impl Db {
-    fn new(prefix: &str) -> Self {
+    pub(crate) fn new(prefix: &str) -> Self {
         Self::on(CLICKHOUSE_HTTP_URL.get(), prefix)
     }
 
@@ -127,7 +127,7 @@ fn pairs(tsv: &str) -> Vec<(i64, i64)> {
 }
 
 /// `rig` exporting to the fake-gcs bucket and loading into ClickHouse database `db`.
-fn into_clickhouse(rig: Rig, db: &Db) -> Rig {
+pub(crate) fn into_clickhouse(rig: Rig, db: &Db) -> Rig {
     into_clickhouse_at(rig, db, &unique_name("chload"))
 }
 
@@ -151,7 +151,7 @@ fn staged_at(rig: Rig, prefix: &str) -> Rig {
         .dest_gcs(BUCKET, prefix, FAKE_GCS_ENDPOINT)
 }
 
-fn load(rig: &Rig) {
+pub(crate) fn load(rig: &Rig) {
     rig.load_ok(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
 }
 
@@ -2511,7 +2511,7 @@ fn an_idle_incremental_run_after_the_first_pass_loads_cleanly() {
 }
 
 /// The `load:` line for ClickHouse database `db` at `url`, plus `extra` keys (`, k: v`).
-fn load_line(url: &str, db: &Db, extra: &str) -> String {
+pub(crate) fn load_line(url: &str, db: &Db, extra: &str) -> String {
     format!(
         "load: {{ target: clickhouse, url: \"{url}\", database: {}, user: {CLICKHOUSE_USER}, \
          password_env: {PASSWORD_ENV}, pk: [id]{extra} }}",
