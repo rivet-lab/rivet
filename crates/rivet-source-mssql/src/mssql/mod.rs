@@ -47,8 +47,6 @@ pub struct MssqlSource {
     client: Option<MssqlClient>,
     /// What `client` was opened with, to open it again.
     config: Config,
-    /// The source URL, named in a connect error.
-    url: String,
     /// Pooler/gateway classification, sampled once at connect time.
     proxy_kind: MssqlProxyKind,
     /// Whether the export issued `SET LOCK_TIMEOUT` on this connection, so the `Drop` teardown knows to reset it (Epic 18 B2.
@@ -287,7 +285,6 @@ impl MssqlSource {
             rt,
             client: Some(client),
             config,
-            url: url.to_string(),
             proxy_kind: MssqlProxyKind::Direct,
             lock_timeout_applied: false,
             snapshot_applied: false,
@@ -307,7 +304,10 @@ impl MssqlSource {
     pub(crate) fn session(&mut self) -> Result<(&Runtime, &mut MssqlClient)> {
         let client = match self.client.take() {
             Some(open) => open,
-            None => self.rt.block_on(dial(self.config.clone(), &self.url))?,
+            None => {
+                let at = format!("mssql://{}", self.config.get_addr());
+                self.rt.block_on(dial(self.config.clone(), &at))?
+            }
         };
         Ok((&self.rt, self.client.insert(client)))
     }
