@@ -31,6 +31,8 @@ mod duckdb_load;
 mod edge_bodies;
 #[path = "type_roundtrip/helpers.rs"]
 mod helpers;
+#[path = "type_roundtrip/kind_load.rs"]
+mod kind_load;
 #[path = "type_roundtrip/mysql_csv_roundtrip.rs"]
 mod mysql_csv_roundtrip;
 #[path = "type_roundtrip/mysql_decimal_auto_resolve.rs"]

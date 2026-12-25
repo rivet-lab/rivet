@@ -566,7 +566,7 @@ fn a_first_load_whose_lease_is_taken_during_the_write_leaves_the_table_unowned()
         let said = stderr(&again);
         assert!(
             said.contains("no record of a successful rivet load")
-                && said.contains("Drop or rename it"),
+                && said.contains("load into another table"),
             "cycle {cycle}: the refusal says why and names the remedy:\n{said}"
         );
         let held: i64 = bq.read_bq_count(&t).parse().expect("a count");

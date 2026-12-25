@@ -74,10 +74,6 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         238,
     ),
     (
-        "crates/rivet-pipeline/src/pipeline/cdc/sink.rs::run_to_files#1",
-        154,
-    ),
-    (
         "crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
         272,
     ),

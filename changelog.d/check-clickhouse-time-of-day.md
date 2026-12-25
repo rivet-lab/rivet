@@ -1,0 +1,1 @@
+- **`rivet check --target clickhouse` names the type a plain Parquet load really reads a time of day as.** Behaviour change (small, `check` output only). Before, the report said `Int64` whole seconds; ClickHouse 24.8 and 26.8 read the column as a `DateTime64` on 1970-01-01. The report and its note now say so. `rivet load` declares the column itself and is unchanged.
