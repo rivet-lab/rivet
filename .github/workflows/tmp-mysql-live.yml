@@ -34,4 +34,7 @@ jobs:
           for i in $(seq 60); do "$b/mysql" --no-defaults -uroot -h127.0.0.1 --protocol=tcp -e "ALTER USER root@localhost IDENTIFIED BY 'password'" && break; sleep 2; done
           export CERTS=$c BASE='mysql://root:password@127.0.0.1:3306/mysql?stmt_cache_size=16'
           for f in native rustls; do echo "RESULT ## $RUNNER_OS $f"; cargo run -q --features $f 2>&1 | grep -E 'connected|refused|^error|panicked' | sed 's/^/RESULT /'; done
+          if [ "$RUNNER_OS" = Windows ]; then MSYS_NO_PATHCONV=1 certutil -addstore Root "$c/ca.crt"
+          else sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$c/ca.crt"; fi
+          echo "RESULT ## $RUNNER_OS native, CA in the system store"; cargo run -q --features native 2>&1 | grep -E 'connected|refused|^error|panicked' | sed 's/^/RESULT /'
           tail -5 mysqld.log

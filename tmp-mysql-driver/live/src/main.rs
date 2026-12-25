@@ -3,6 +3,7 @@ fn main() {
     let dir = std::env::var("CERTS").unwrap(); let base = std::env::var("BASE").unwrap();
     let (ca, other) = (format!("{dir}/ca.crt"), format!("{dir}/other-ca.crt"));
     for (n, q) in [
+        ("no CA, default", "danger_accept_invalid_certs=false".into()),
         ("CA, default", format!("root_cert_path={ca}")),
         ("CA, built_in_roots=false", format!("root_cert_path={ca}&built_in_roots=false")),
         ("other CA, default", format!("root_cert_path={other}")),
