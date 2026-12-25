@@ -2756,14 +2756,46 @@ pub(crate) fn names_purged_binlog(code: u16, message: &str) -> bool {
             || message.contains("purged required binary logs"))
 }
 
-/// A binlog dump error as it is shown: a purged log is a `SOURCE_CDC_LOG_GAP` refusal, anything else the driver's own error.
+/// Whether a binlog dump error says the resume position lies past the end of the log the server has, as after a crash that lost its tail.
+fn names_position_past_the_log(code: u16, message: &str) -> bool {
+    code == 1236
+        && message.contains("to start replication from")
+        && (message.contains("position > file size") || message.contains("impossible position"))
+}
+
+/// Whether a binlog dump error says another replica registered with this reader's `server_id`, in the wording MySQL and MariaDB share.
+fn names_a_taken_server_id(code: u16, message: &str) -> bool {
+    code == 1236 && message.contains("with the same server_uuid/server_id")
+}
+
+/// A binlog dump error as it is shown: the server gives one number, ERROR 1236, to a purged log, a log cut short and a `server_id` in use, so its words tell them apart; anything else is the driver's own error.
 fn binlog_read_error(e: mysql::Error, file: &str) -> anyhow::Error {
+    use crate::source::cdc::checkpoint_identity::{RECOVER, log_gap};
     #[expect(clippy::wildcard_enum_match_arm)]
     match &e {
         mysql::Error::MySqlError(m) if names_purged_binlog(m.code, &m.message) => {
-            crate::source::cdc::checkpoint_identity::log_gap(purged_binlog_message(
-                file, &m.message,
+            log_gap(purged_binlog_message(file, &m.message))
+        }
+        mysql::Error::MySqlError(m) if names_position_past_the_log(m.code, &m.message) => {
+            log_gap(format!(
+                "mysql cdc: binlog `{file}` on the server ends before the position the checkpoint \
+                 resumes from (ERROR 1236: {}) — the server lost the end of its log, or was \
+                 restored or reset, so the changes around the checkpoint cannot be told. {RECOVER}",
+                m.message
             ))
+        }
+        mysql::Error::MySqlError(m) if names_a_taken_server_id(m.code, &m.message) => {
+            crate::error::coded(
+                codes::SOURCE_CDC_PREREQUISITE,
+                format!(
+                    "mysql cdc: the server ended this stream because another reader connected with \
+                     the same `server_id` (ERROR 1236: {}). Stop that reader, or give this one a \
+                     number no other replica or stream of the server uses: `cdc.server_id:` of the \
+                     export, `--server-id` of `rivet cdc`. Nothing is lost: the next run resumes \
+                     from the checkpoint",
+                    m.message
+                ),
+            )
         }
         _ => anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
     }
@@ -6424,9 +6456,9 @@ mod refusal_text_tests {
         assert!(unknown.ends_with(RECOVER), "{unknown}");
     }
 
-    /// ERROR 1236 is a log gap only under the two purge wordings.
+    /// ERROR 1236 is a log gap, a taken `server_id` or the driver's own error by what the server says with it.
     #[test]
-    fn a_purged_binlog_is_a_log_gap_and_another_1236_is_not() {
+    fn each_meaning_of_error_1236_has_its_own_code() {
         const BY_FILE: &str = "Could not find first log file name in binary log index file";
         const BY_GTID: &str = "Cannot replicate because the source purged required binary logs.";
         const SAME_ID: &str = "A replica with the same server_uuid/server_id as this replica \
@@ -6457,12 +6489,31 @@ mod refusal_text_tests {
                  has are no longer in the log. {RECOVER}"
             )
         );
-        let other = binlog_read_error(server(1236, SAME_ID), "binlog.000007");
-        assert_eq!(
-            crate::error::error_code(&other),
-            Some("RIVET_SOURCE_QUERY_FAILED")
-        );
-        assert!(other.to_string().contains(SAME_ID), "{other}");
+        let taken = binlog_read_error(server(1236, SAME_ID), "binlog.000007");
+        crate::error::assert_coded(&taken, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        assert!(taken.to_string().contains("`cdc.server_id:`"), "{taken}");
+        for past in [
+            "Client requested source to start replication from position > file size",
+            "Client requested master to start replication from impossible position",
+        ] {
+            let cut = binlog_read_error(server(1236, past), "binlog.000007");
+            crate::error::assert_coded(&cut, "RIVET_SOURCE_CDC_LOG_GAP", 5);
+            assert!(cut.to_string().contains("ends before"), "{cut}");
+        }
+        for (code, message) in [
+            (1236, "log event entry exceeded max_allowed_packet"),
+            (
+                1236,
+                "Client requested source to start replication from a file",
+            ),
+            (1236, "position > file size"),
+            (1045, SAME_ID),
+            (1045, "to start replication from position > file size"),
+        ] {
+            let other = binlog_read_error(server(code, message), "binlog.000007");
+            crate::error::assert_coded(&other, "RIVET_SOURCE_QUERY_FAILED", 1);
+            assert!(other.to_string().contains(message), "{other}");
+        }
     }
 
     /// A statement-logged change names the table, the setting to change, and the recovery steps.
