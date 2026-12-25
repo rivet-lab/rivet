@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::cdc_admission::{AdmittedStream, Stream};
+use super::cdc_admission::{AdmittedStream, Asker, Stream};
 use super::stored_progress::AdmittedProgress;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
@@ -2097,8 +2097,8 @@ pub fn run_export_job_inner(
             export,
             config_path,
         };
-        let validated = opts.validate || opts.reconcile;
-        let admitted = AdmittedStream::of(stream, Some(state), meta.as_deref_mut(), validated)
+        let asker = Asker::of_run(opts);
+        let admitted = AdmittedStream::of(stream, Some(state), meta.as_deref_mut(), asker)
             .and_then(|admitted| admitted.begin(state).map(|pending| (admitted, pending)));
         let (admitted, pending) = match admitted {
             Ok(admitted) => admitted,

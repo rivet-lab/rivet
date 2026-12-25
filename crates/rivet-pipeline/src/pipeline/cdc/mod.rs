@@ -28,6 +28,9 @@ pub struct CaptureOutput<'a> {
 /// Everything needed to capture a change stream to typed files, assembled once.
 pub(crate) type SchemaGate<'a> = dyn Fn(&str, &[crate::types::TypeMapping]) -> Result<()> + 'a;
 
+/// Names the refusal a run reports for an open that failed.
+pub(crate) type RefusedOpen<'a> = dyn Fn(anyhow::Error) -> anyhow::Error + 'a;
+
 pub struct CdcCapture<'a> {
     /// `exports[].name` — recorded into each manifest's `export_family` so the load's shared-prefix guard groups the drain with its snapshot leg by what was WRITTEN, not by re-deriving it from the table string.
     pub export_name: String,
@@ -44,10 +47,27 @@ pub struct CdcCapture<'a> {
     pub state: Option<&'a crate::state::StateStore>,
     /// Judges each table's resolved columns before any change is read; an error ends the run unacknowledged.
     pub schema_gate: Option<&'a SchemaGate<'a>>,
+    /// What the run says of an open refused with the given error; as it is when `None`.
+    pub refused_open: Option<&'a RefusedOpen<'a>>,
     /// Where schema resolution reads from.
     pub meta: CaptureMeta<'a>,
     /// The type policy each table's resolved columns pass before any change is read.
     pub policy: crate::types::policy::TypePolicy,
+}
+
+impl CdcCapture<'_> {
+    /// The change stream this capture reads, opened by `engine`; a refused open is named by `refused_open`.
+    fn opened(
+        &self,
+        engine: &dyn crate::source::engine_interface::EngineInterface,
+    ) -> Result<Box<dyn crate::source::cdc::ChangeStream>> {
+        create_change_stream(engine, &self.cdc_cfg, PeekBound::Sized(self.rollover)).map_err(|e| {
+            match self.refused_open {
+                Some(say) => say(e),
+                None => e,
+            }
+        })
+    }
 }
 
 /// The connection schema resolution reads on: the run's metadata connection lent for the run, or one opened to `source.type`.
@@ -107,8 +127,7 @@ pub fn run_capture(
     let checkpoint = cap.cdc_cfg.checkpoint.clone();
     let engine = cap.cdc_cfg.opts.engine;
     let open = (engines.of)(engine);
-    let mut stream = match create_change_stream(open, &cap.cdc_cfg, PeekBound::Sized(cap.rollover))
-    {
+    let mut stream = match cap.opened(open) {
         Ok(s) => s,
         Err(e) => return (Vec::new(), Err(e)),
     };
