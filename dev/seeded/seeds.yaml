@@ -7499,8 +7499,8 @@ seeds:
         na: "tls_to_mongo hands ca_file to the driver as its whole root store; mongo_system_store_is_not_a_second_anchor holds it, and no rivet line adds the system roots to seed"
 
   - name: connection-cut-mid-row-not-retried
-    class: "a source connection cut while a row is being read exits 1 with no retry: the driver reports the peer closing inside a packet as a codec error (MySQL) or a connection error whose source is an io error (PostgreSQL), and the retry classifier read neither as a lost connection"
-    history: "2026-11-06 - toxiproxy cut at +3 s and +6 s into a 2M-row MySQL export: exit 1, CodecError bytes remaining on stream, retries 0, rows 0; a cut at +1 s between queries retried; RED on main for MySQL and PostgreSQL with a 60 KB-row table"
+    class: "a source connection cut while a row is being read exits 1 with no retry: the driver reports the peer closing inside a packet as a codec error (MySQL), a connection error whose source is an io error (PostgreSQL) or an invalid reply (MongoDB, driver 3.10), and the retry classifier read none of them as a lost connection"
+    history: "2026-11-06 - toxiproxy cut at +3 s and +6 s into a 2M-row MySQL export: exit 1, CodecError bytes remaining on stream, retries 0, rows 0; a cut at +1 s between queries retried; RED on main for MySQL and PostgreSQL with a 60 KB-row table; 2026-12-25 - Nightly Live 51774038147: the MongoDB cell RED on 4.4 to 8.0 after the driver moved from 3.9.1 to 3.10.2"
     scope: source
     switch: connection-cut-mid-row-not-retried
     engines:
@@ -7515,7 +7515,9 @@ seeds:
       mssql:
         na: "the SQL Server source lifts a tiberius streaming error into text before the classifier sees it; the same cut is not reproduced live (docs/resilience-matrix.yaml source_connection_cut_mid_row_retried carries the gap)"
       mongo:
-        na: "a MongoDB cut is classified from the typed driver error (classify_mongo_error), a different arm from the one this seed removes"
+        cells:
+          - mongo_export_recovers_after_mid_stream_connection_cut_with_retries
+          - "lib:a_mongo_reply_cut_inside_its_document_is_retried_and_an_undecodable_one_is_not"
       oracle:
         na: "the Oracle source lifts oracledb errors into text read by is_oracle_lost_session, a different arm from the one this seed removes"
 
