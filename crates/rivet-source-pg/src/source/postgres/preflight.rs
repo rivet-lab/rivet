@@ -80,8 +80,8 @@ fn facts_pg(
     let base_table_owned = preflight_base_table(export, base_query);
     let base_table = base_table_owned.as_deref();
 
-    let auto_pk: Option<String> =
-        auto_pk_probe_target(export, base_table).and_then(|t| single_int_pk_pg(client, t));
+    let auto_pk: Option<String> = auto_pk_probe_target(export, base_table)
+        .and_then(|t| super::single_int_pk_on(client, t).ok()?);
 
     let range_col = preflight_range_col_resolved(export, auto_pk.as_deref());
 
@@ -257,53 +257,28 @@ fn column_has_btree_pg(
     qualified_table: &str,
     column: &str,
 ) -> Option<bool> {
-    let (schema, table) = match qualified_table.split_once('.') {
-        Some((s, t)) => (s, t),
-        None => ("public", qualified_table),
-    };
-    let sql = "SELECT 1 \
+    let named = super::NAMED_RELATION;
+    let sql = format!(
+        "SELECT 1 \
                FROM pg_index i \
-               JOIN pg_class c ON c.oid = i.indrelid \
-               JOIN pg_namespace n ON n.oid = c.relnamespace \
                JOIN pg_class ic ON ic.oid = i.indexrelid \
                JOIN pg_am am ON am.oid = ic.relam \
                JOIN pg_attribute a ON a.attrelid = i.indrelid \
                                   AND a.attnum  = i.indkey[0] \
-               WHERE n.nspname = $1::pg_catalog.text \
-                 AND c.relname = $2::pg_catalog.text \
-                 AND a.attname = $3::pg_catalog.text \
+               WHERE i.indrelid = {named} \
+                 AND a.attname = $2::pg_catalog.text \
                  AND am.amname = 'btree' \
                  AND i.indisvalid AND i.indisready \
-               LIMIT 1";
-    match client.query(sql, &[&schema, &table, &column]) {
+               LIMIT 1"
+    );
+    match client.query(&sql, &[&qualified_table, &column]) {
         Ok(rows) => Some(!rows.is_empty()),
         Err(e) => {
             log::debug!(
-                target: "rivet::preflight::postgres","preflight: btree index probe failed for {schema}.{table}.{column}: {e}");
+                target: "rivet::preflight::postgres","preflight: btree index probe failed for {qualified_table}.{column}: {e}");
             None
         }
     }
-}
-
-/// The single-integer primary key `build_plan` auto-resolves an unset chunked `chunk_column` to.
-fn single_int_pk_pg(client: &mut postgres::Client, qualified_table: &str) -> Option<String> {
-    let (schema, table) = match qualified_table.split_once('.') {
-        Some((s, t)) => (s, t),
-        None => ("public", qualified_table),
-    };
-    let sql = "SELECT a.attname::pg_catalog.text, t.typname::pg_catalog.text \
-               FROM pg_index i \
-               JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
-               JOIN pg_type t ON t.oid = a.atttypid \
-               WHERE i.indrelid = (($1::pg_catalog.text || '.' || $2::pg_catalog.text)::pg_catalog.regclass) \
-                 AND i.indisprimary";
-    let rows = client.query(sql, &[&schema, &table]).ok()?;
-    let [row] = rows.as_slice() else {
-        return None;
-    };
-    let col: String = row.get(0);
-    let pg_type: String = row.get(1);
-    matches!(pg_type.as_str(), "int2" | "int4" | "int8").then_some(col)
 }
 
 fn analyze_plan_pg(client: &mut postgres::Client, query: &str) -> (Option<String>, bool) {

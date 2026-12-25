@@ -712,12 +712,12 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
         )
         return f"mysql_query('my', {_lit(f'SELECT {cols} FROM `{schema or db}`.`{leaf}`')})", key, native
     if engine == "mssql":
-        sch = schema or "dbo"
         if query:
             q_native = _mssql_query_native(ora, query)
             if projected := _mssql_query_projection(query, q_native, _mssql_column_renders(q_native, renders, spec.get("overrides") or {})):
                 return f"mssql_scan('ms', {_lit(projected[0])})", [], projected[1]
             return f"mssql_scan('ms', {_lit(query)})", [], native
+        sch = schema or ora.rows(f"SELECT * FROM mssql_scan('ms', {_lit(f'SELECT OBJECT_SCHEMA_NAME(OBJECT_ID({_lit(leaf)})) AS s')})")[0][0] or "dbo"
         oid = f"OBJECT_ID({_lit(sch + '.' + leaf)})"
         if spec.get("capture_instance"):
             # A CDC export captures the relation its capture instance names, as rivet resolves it.

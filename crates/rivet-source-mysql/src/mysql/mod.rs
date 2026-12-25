@@ -273,17 +273,32 @@ pub(crate) fn column_nullable_on(
     }))
 }
 
+/// The database a bare table name is read in: the one the URL opened, `None` when it named none.
+pub(crate) fn current_database(conn: &mut mysql::PooledConn) -> mysql::Result<Option<String>> {
+    if seeded!("mysql-no-database-read-as-text", true, false) {
+        return conn.query_first("SELECT DATABASE()");
+    }
+    Ok(conn
+        .query_first::<Option<String>, _>("SELECT DATABASE()")?
+        .flatten())
+}
+
 /// Probe `information_schema` for stats chunked-mode planning needs.
 fn introspect_mysql_on(
     conn: &mut mysql::PooledConn,
     qualified_table: &str,
 ) -> Result<crate::source::TableIntrospection> {
-    let default_db: Option<String> = conn.query_first("SELECT DATABASE()")?;
-    let default_db = default_db.unwrap_or_default();
-
     let (schema, table) = match qualified_table.split_once('.') {
         Some((s, t)) => (s.to_string(), t.to_string()),
-        None => (default_db, qualified_table.to_string()),
+        None => match current_database(conn)? {
+            Some(database) => (database, qualified_table.to_string()),
+            None => crate::rivet_bail!(
+                crate::error::codes::CONFIG_SOURCE_URL_INVALID,
+                "mysql: the source URL names no database, so `{qualified_table}` could be in any of \
+                 them; write `table: <database>.{qualified_table}`, or name the database in \
+                 `source.url`"
+            ),
+        },
     };
 
     let row_stats: Option<(i64, i64, i64)> = conn.exec_first(
@@ -613,6 +628,42 @@ impl<'a> MysqlSessionGuard<'a> {
 }
 
 #[cfg(test)]
+mod current_database_tests {
+    use crate::source::Source as _;
+
+    /// A source whose `SELECT DATABASE()` answers `database`.
+    fn opened(database: Option<&'static str>) -> super::MysqlSource {
+        let url = super::fake_server::answering("DATABASE()", database);
+        super::MysqlSource::connect(&url).expect("connect to the fake server")
+    }
+
+    /// The database the URL opened is read as text, and none as none.
+    #[test]
+    fn the_current_database_is_read_whether_or_not_the_url_names_one() {
+        for database in [Some("shop"), None] {
+            let mut conn = opened(database).pool.get_conn().expect("a connection");
+            let read = super::current_database(&mut conn).expect("the answer is read");
+            assert_eq!(read.as_deref(), database);
+        }
+    }
+
+    /// Without a database a bare table name is refused by code, and the remedy names the table.
+    #[test]
+    fn a_bare_table_name_without_a_database_is_refused_by_code() {
+        let err = opened(None).introspect_for_chunking("orders").unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_CONFIG_SOURCE_URL_INVALID"),
+            "{err:#}"
+        );
+        assert!(
+            format!("{err:#}").contains("`table: <database>.orders`"),
+            "{err:#}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod slot_tests {
     use crate::source::Source as _;
 
@@ -882,7 +933,7 @@ impl Catalog for MysqlSource {
         let default_db: Option<String> = if table.contains('.') {
             None
         } else {
-            conn.query_first("SELECT DATABASE()")?
+            current_database(&mut conn)?
         };
         let (schema, bare) =
             crate::source::cdc::enrich_schema_and_table(table, default_db.as_deref());
