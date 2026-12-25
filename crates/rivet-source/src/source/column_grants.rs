@@ -212,7 +212,10 @@ pub fn readable_through_source(
 ) -> Result<HashMap<String, ReadableColumns>> {
     let mut by_table = HashMap::new();
     for t in tables {
-        if let Some(r) = src.catalog().readable_columns(t)? {
+        if let Some(r) = src
+            .catalog()
+            .readable_columns(crate::sql::TableName::written(t))?
+        {
             by_table.insert(t.clone(), r);
         }
     }

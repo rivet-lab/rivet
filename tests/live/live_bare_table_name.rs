@@ -2,6 +2,7 @@
 //!
 //! Oracles: the refusal codes of the real binary, and the ids and decimals re-read from the parts.
 
+use super::live_init_delta::rivet_ok_in;
 use super::live_mode_transition::delivered_ids;
 use crate::common::*;
 use arrow::datatypes::DataType;
@@ -98,6 +99,33 @@ fn a_url_without_a_database_reads_a_qualified_table(e: SqlEngine, table: &str) {
     for shape in [KEYSET, AUTO_KEY] {
         delivers(e, &read_as(e, &qualified, server, shape), 1..=10);
         refused(&read_as(e, table, server, shape), NO_DATABASE);
+    }
+}
+
+/// `rivet init` writes a config that reads the `public` table it was asked for, though the login finds one of its own schema first; PostgreSQL only, the other engines write no name that a second schema could take.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn init_writes_a_config_that_reads_the_table_it_was_asked_for() {
+    let e = SqlEngine::Pg;
+    e.alive();
+    let (table, _guard) = e.table("bare_init");
+    e.insert(&table, 1..=10, 180, Some(10));
+    let login = e.second_login(&table);
+    let _own = login
+        .table_in_its_own_schema(e.int64(), 1..=7)
+        .expect("PostgreSQL has a schema per login");
+    let envs = [("DATABASE_URL", login.url())];
+    let public = format!("public.{table}");
+    for asked in [["--table", &public], ["--include", &table]] {
+        for mode in ["full", "incremental", "chunked"] {
+            let dir = tempfile::tempdir().expect("config dir");
+            let rivet = |args: &[&str]| rivet_ok_in(dir.path(), args, &envs);
+            let init = ["init", "--source-env", "DATABASE_URL", "--mode", mode];
+            rivet(&[&init[..], &asked, &["-o", "rivet.yaml"]].concat());
+            rivet(&["run", "-c", "rivet.yaml"]);
+            let out = dir.path().join("output").join(&table);
+            assert_eq!(delivered_ids(e, &out), (1..=10).collect::<Vec<_>>());
+        }
     }
 }
 

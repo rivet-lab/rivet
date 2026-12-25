@@ -1219,7 +1219,10 @@ fn record_primary_keys(
     let mut failed: Vec<&str> = Vec::new();
     for s in snapshots {
         let relation = relation_for_key(kind, s.source_schema.as_deref(), &s.source_table);
-        match src.catalog().primary_key(&relation) {
+        match src
+            .catalog()
+            .primary_key(crate::sql::TableName::written(&relation))
+        {
             Ok(Some(pk)) => {
                 if let Err(e) = store.record_primary_key(&s.export_name, None, &source_key, &pk) {
                     log::debug!(
@@ -1323,7 +1326,11 @@ fn read_source_keys(
     let unread = record_source_keys(infos, mode_override, |info| {
         let schema = (!info.schema.is_empty()).then_some(info.schema.as_str());
         src.catalog()
-            .primary_key(&relation_for_key(kind, schema, &info.table))
+            .primary_key(crate::sql::TableName::written(&relation_for_key(
+                kind,
+                schema,
+                &info.table,
+            )))
     });
     if let Some(notice) = unread_keys_notice(&unread) {
         log::warn!("{notice}");
@@ -1524,6 +1531,7 @@ mod tests {
     fn every_skipped_table_is_named_from_the_decision() {
         let named = |n: &str| TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             table: n.into(),
             ..make_table(100, vec![col("id", "bigint", true)])
@@ -1616,6 +1624,7 @@ mod tests {
     fn a_schema_init_prints_the_cursor_notice_only_when_an_export_lacks_a_cursor() {
         let table = |n: &str, ty: &str| TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             table: n.into(),
             ..make_table(100, vec![col("c", ty, false)])
@@ -1647,12 +1656,14 @@ mod tests {
     fn a_schema_init_prints_the_decimal_note_only_when_it_wrote_the_default_decimal() {
         let plain = TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             table: "plain".into(),
             ..make_table(100, vec![col("id", "bigint", true)])
         };
         let ledger = TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             table: "ledger".into(),
             ..make_table(
@@ -1696,12 +1707,14 @@ mod tests {
     fn exports_needing_a_cursor_names_every_one_of_them() {
         let stamped = |n: &str| TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             table: n.into(),
             ..make_table(100, vec![col("updated_at", "timestamp", false)])
         };
         let unstamped = |n: &str| TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             table: n.into(),
             ..make_table(100, vec![col("email", "text", false)])
@@ -1955,6 +1968,7 @@ mod tests {
     fn make_table(rows: i64, cols: Vec<ColumnInfo>) -> TableInfo {
         TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "public".to_string(),
@@ -2607,6 +2621,7 @@ mod tests {
     fn generate_schema_config_emits_multiple_exports() {
         let a = TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "public".to_string(),
@@ -2617,6 +2632,7 @@ mod tests {
         };
         let b = TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "public".to_string(),

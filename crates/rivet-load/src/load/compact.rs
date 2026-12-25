@@ -144,8 +144,8 @@ pub fn compact_order_of(
         )),
         _ => plan
             .cursor_column
-            .clone()
-            .map(load::cdc::CompactOrder::Cursor)
+            .as_deref()
+            .map(|c| load::cdc::CompactOrder::Cursor(load::cdc::CursorKey::of(c, &plan.specs)))
             .with_context(|| {
                 format!(
                     "compacting `{}` needs the export's `cursor_column:` — the buffer's \

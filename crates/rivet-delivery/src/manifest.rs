@@ -237,6 +237,14 @@ pub struct ManifestPart {
     pub status: PartStatus,
 }
 
+impl ManifestPart {
+    /// The body fingerprint the run recorded, `None` when it recorded none a reader can compare.
+    pub fn recorded_fingerprint(&self) -> Option<&str> {
+        parse_success_marker(&self.content_fingerprint)
+            .filter(|fp| *fp != SCHEMA_FINGERPRINT_UNAVAILABLE)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PartStatus {

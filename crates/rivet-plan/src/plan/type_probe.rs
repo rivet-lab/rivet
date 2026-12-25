@@ -19,7 +19,10 @@ pub fn report_units(
             .iter()
             .map(|t| {
                 crate::source::cdc::validate_table_ident(t)?;
-                Ok((Some(t.clone()), format!("SELECT * FROM {t}")))
+                Ok((
+                    Some(t.clone()),
+                    crate::sql::TableName::written(t).select_all(),
+                ))
             })
             .collect(),
         None => Ok(vec![(None, export.resolve_query(config_dir, params)?)]),
@@ -72,7 +75,8 @@ pub fn finer_than_microsecond_of(
 ) -> Vec<String> {
     let (read, what) = match relation {
         Some(relation) => (
-            src.catalog().finer_than_microsecond_columns(relation),
+            src.catalog()
+                .finer_than_microsecond_columns(crate::sql::TableName::written(relation)),
             relation,
         ),
         None => (
@@ -218,7 +222,7 @@ pub fn resolved_units(
         let why = match resolved {
             Ok(Some(relation)) => {
                 for unit in units.iter_mut().filter(|u| u.table.is_none()) {
-                    unit.query = format!("SELECT * FROM {relation}");
+                    unit.query = crate::sql::TableName::written(&relation).select_all();
                     unit.relation = Some(relation.clone());
                 }
                 None
@@ -350,7 +354,11 @@ fn captured_unit(
     let overrides = unit_overrides(export, unit.table.as_deref(), column_overrides);
     let mappings = probe_mappings(src, stream, &unit.query, &overrides)?;
     let primary_key = match unit.relation.as_deref() {
-        Some(relation) => primary_key_of(src.catalog(), &export.name, relation),
+        Some(relation) => primary_key_of(
+            src.catalog(),
+            &export.name,
+            crate::sql::TableName::written(relation),
+        ),
         None => None,
     };
     let finer_than_microsecond =

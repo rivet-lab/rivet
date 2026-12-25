@@ -345,10 +345,7 @@ impl TargetLoader for SnowflakeLoader {
         let base = self.fqtn(table);
         let kinds = [
             (format!("{table}__changes"), "the buffer"),
-            (
-                format!("{table}__changes__merging"),
-                "the leftover of a merge",
-            ),
+            (merging_table(table), "the leftover of a merge"),
         ];
         let mut found = [false; 2];
         for ((name, what), is_table) in kinds.iter().zip(&mut found) {
@@ -683,7 +680,7 @@ impl SnowflakeLoader {
         use crate::load::cdc::{merge_inputs, replace_compact_sql};
         let base = self.fqtn(table);
         let changes_fqtn = self.fqtn(&format!("{table}__changes"));
-        let merging = format!("{table}__changes__merging");
+        let merging = merging_table(table);
         let merging_fqtn = self.fqtn(&merging);
         let (columns, keys, deleted_flag) = merge_inputs(specs, pk);
         let merge = replace_compact_sql(
@@ -860,6 +857,11 @@ fn needs_parse_json(spec: &TargetColumnSpec) -> bool {
     spec.target_type == TargetType::Snowflake(SfType::Variant)
 }
 
+/// The table a compaction of `table` moves its change log to while it merges.
+fn merging_table(table: &str) -> String {
+    format!("{table}__changes__merging")
+}
+
 /// A staging table name of `table` no earlier load used: `<table>__rivet_load_<16 hex>`.
 fn staging_table(table: &str) -> String {
     use rand::RngExt;
@@ -958,6 +960,17 @@ impl crate::load::target::Warehouse for Snowflake {
             .sql(rivet_core::facade::change_order::Dialect::Snowflake)
     }
 
+    fn parse_text(&self, text: &str, ty: &TargetType) -> Option<String> {
+        match ty {
+            TargetType::Snowflake(SfType::Variant | SfType::Array | SfType::Binary) => None,
+            TargetType::Snowflake(t) => Some(format!("TRY_CAST({text} AS {t})")),
+            TargetType::BigQuery(_)
+            | TargetType::ClickHouse(_)
+            | TargetType::DuckDb(_)
+            | TargetType::Unmapped => None,
+        }
+    }
+
     fn sorts_null_first_descending(&self) -> bool {
         true
     }
@@ -1018,6 +1031,15 @@ impl crate::load::target::Warehouse for Snowflake {
 
     fn asks_with_the_destination_credential(&self) -> bool {
         false
+    }
+
+    fn scratch_tables(&self, table: &str, mode: crate::load::plan::LoadMode) -> Vec<String> {
+        match mode {
+            crate::load::plan::LoadMode::Full => Vec::new(),
+            crate::load::plan::LoadMode::Incremental | crate::load::plan::LoadMode::Cdc => {
+                vec![merging_table(table)]
+            }
+        }
     }
 }
 
@@ -1541,14 +1563,15 @@ mod tests {
     fn the_current_view_is_sent_as_the_shared_builder_spells_it() {
         let stand = Stand::scripted(&[("VIEW", 0, "[]", "")]);
         let l = stand.loader();
-        let order = crate::load::cdc::CompactOrder::Cursor("ts".into());
+        let order =
+            crate::load::cdc::CompactOrder::Cursor(crate::load::cdc::CursorKey::of("ts", &[]));
         l.create_current_view("orders", &["id"], &order).unwrap();
         let want = crate::load::cdc::inc_dedup_view_sql(
             l.warehouse(),
             &l.fqtn("orders"),
             &l.fqtn("orders__changes"),
             &["id"],
-            "ts",
+            &crate::load::cdc::CursorKey::of("ts", &[]),
         );
         let sent = stand.sent();
         assert_eq!(sent.len(), 1, "{sent:?}");
@@ -1891,7 +1914,7 @@ mod tests {
         let landed = loader.append_changelog("t", &specs, &uris, &[], Some(7));
         assert_eq!(landed.unwrap(), 4);
         let sent = over.sent();
-        let held = "UPDATE DB.SC.t__changes SET __seq = -9223372036854775800 WHERE __seq IS NULL;";
+        let held = "UPDATE DB.SC.t__changes SET __seq = -9223372036854775800 + COALESCE(__seq, 0) WHERE __seq IS NULL OR __seq > 0;";
         assert!(sent[0].contains(held), "{}", sent[0]);
         assert!(sent[1].contains("BEFORE_"), "{}", sent[1]);
         let lost = Stand::scripted(&[("BEFORE_", 0, &answer(r#"{"BEFORE_":14,"AFTER_":10}"#), "")]);
@@ -2026,7 +2049,7 @@ mod tests {
             &fq,
             &changes_fq,
             &["id"],
-            "id",
+            &crate::load::cdc::CursorKey::of("id", &specs),
         );
         let view = adopted
             .as_ref()

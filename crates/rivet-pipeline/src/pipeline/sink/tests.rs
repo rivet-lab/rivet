@@ -1142,6 +1142,10 @@ impl crate::format::FormatWriter for FailingWriter {
     }
 
     fn note(&mut self, _key: &str, _value: &str) {}
+
+    fn release_past(&mut self, _bytes: usize) -> crate::error::Result<()> {
+        Ok(())
+    }
 }
 
 /// A writer that always reports enormous bytes_written, forcing `maybe_split` to trigger after every batch, while never actually failing.
@@ -1161,6 +1165,10 @@ impl crate::format::FormatWriter for SplitTriggerWriter {
     }
 
     fn note(&mut self, _key: &str, _value: &str) {}
+
+    fn release_past(&mut self, _bytes: usize) -> crate::error::Result<()> {
+        Ok(())
+    }
 }
 
 #[test]

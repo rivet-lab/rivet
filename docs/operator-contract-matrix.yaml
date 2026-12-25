@@ -79,6 +79,22 @@ scenarios:
     oracle: { test: validate_does_not_pass_over_a_run_copy_the_store_withholds_oracle }
     mongo: { test: validate_does_not_pass_over_a_run_copy_the_store_withholds_mongo }
 
+  - id: validate_changed_part
+    what: "`rivet validate` of a Parquet or CSV part with one bit changed, wherever in the file, exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH and never crashes, and passes once the file is put back"
+    postgres: { test: validate_does_not_pass_a_part_whose_bytes_changed_postgres }
+    mysql: { test: validate_does_not_pass_a_part_whose_bytes_changed_mysql }
+    mssql: { test: validate_does_not_pass_a_part_whose_bytes_changed_mssql }
+    oracle: { test: validate_does_not_pass_a_part_whose_bytes_changed_oracle }
+    mongo: { test: validate_does_not_pass_a_part_whose_bytes_changed_mongo }
+
+  - id: validate_changed_cdc_part
+    what: "`rivet validate` of a CDC export with one bit changed in the baseline's part or in a change part of an earlier run exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH, and passes once the file is put back"
+    postgres: { test: validate_does_not_pass_a_cdc_part_whose_bytes_changed_postgres }
+    mysql: { test: validate_does_not_pass_a_cdc_part_whose_bytes_changed_mysql }
+    mssql: { test: validate_does_not_pass_a_cdc_part_whose_bytes_changed_mssql }
+    oracle: { test: validate_does_not_pass_a_cdc_part_whose_bytes_changed_oracle }
+    mongo: { test: validate_does_not_pass_a_cdc_part_whose_bytes_changed_mongo }
+
   - id: missing_success_marker_is_a_delivery
     what: "an incremental (MongoDB: `resume`) run whose `_SUCCESS` cannot be written exits by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN and moves its cursor: the next run takes no row again and marks the prefix"
     code: [RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN]
@@ -169,6 +185,14 @@ scenarios:
     mysql: { test: run_validate_failure_holds_the_parallel_keyset_cursor_mysql }
     mssql: { test: run_validate_failure_holds_the_parallel_keyset_cursor_mssql }
     oracle: { test: run_validate_failure_holds_the_parallel_keyset_cursor_oracle }
+
+  - id: cursor_run_keeps_its_prefix
+    what: "issue 1350: a run that reads past its stored cursor (incremental, keyset_incremental, MongoDB resume) is not told to clear the prefix that holds the rows of its earlier runs"
+    postgres: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_postgres }
+    mysql: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mysql }
+    mssql: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mssql }
+    oracle: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_oracle }
+    mongo: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mongo }
 
   - id: read_only_state
     what: "RESULTS 3: a run over a state it cannot write is refused before it exports (RIVET_STATE_NOT_WRITABLE, exit 1), and runs once the state is writable"

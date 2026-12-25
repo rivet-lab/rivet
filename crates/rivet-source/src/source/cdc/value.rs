@@ -1027,6 +1027,8 @@ pub enum MysqlCellFix {
     TimeOfDay,
     /// A spatial column arrives as MySQL's internal bytes (SRID prefix, then WKB); delivered as the batch's `hex_wkb` text.
     HexWkb,
+    /// The cell was written before its column's type was altered: what MySQL made of it, then the fix the value takes.
+    Retyped(Box<super::mysql_retype::Retyped>),
 }
 
 /// The remedy of an SRID refusal in a stream, which has no query to select the WKB and the SRID in.
@@ -1043,7 +1045,7 @@ pub fn mysql_cell_fix(native: &str) -> Option<MysqlCellFix> {
     if n.starts_with("timestamp") {
         return Some(MysqlCellFix::TimestampEpoch);
     }
-    if n == "date" || n.starts_with("datetime") {
+    if n.starts_with("date") {
         return Some(MysqlCellFix::ZeroDate);
     }
     if n.starts_with("float") {
@@ -1089,7 +1091,7 @@ pub fn mysql_cell_fix(native: &str) -> Option<MysqlCellFix> {
 type Labels = Result<Vec<String>, String>;
 
 /// Labels from `enum('a','b','it''s')` as `append_unescaped` writes them, in declaration order.
-fn parse_enum_labels(native: &str) -> Labels {
+pub(super) fn parse_enum_labels(native: &str) -> Labels {
     let Some(start) = native.find('(') else {
         return Ok(Vec::new());
     };
@@ -1188,7 +1190,8 @@ impl MysqlCellFix {
             (
                 None,
                 Some(
-                    F::TimestampEpoch
+                    F::Retyped(_)
+                    | F::TimestampEpoch
                     | F::BitBool
                     | F::BitUint
                     | F::MediumIntSign
@@ -1245,12 +1248,20 @@ impl MysqlCellFix {
             | MysqlCellFix::EnumLabels(_)
             | MysqlCellFix::SetLabels(_)
             | MysqlCellFix::BinaryPad(_) => true,
+            MysqlCellFix::Retyped(r) => {
+                let then = r.then.clone().and_then(|t| t.for_column(dt, delivery));
+                let r = r.as_ref().clone().followed_by(then);
+                return Some(MysqlCellFix::Retyped(Box::new(r)));
+            }
         };
         applies.then_some(self)
     }
 
     /// Whether the fix wrote NULL over a held `input` date: the zero or partial date a MySQL column cannot hand on.
     pub fn nulled_a_date(&self, input: &RivetValue, out: &RivetValue) -> bool {
+        if let MysqlCellFix::Retyped(r) = self {
+            return r.then.as_ref().is_some_and(|t| t.nulled_a_date(input, out));
+        }
         seeded!(
             "mysql-zero-date-count-misses-a-class",
             matches!(self, MysqlCellFix::TimestampEpoch),
@@ -1338,6 +1349,13 @@ impl MysqlCellFix {
         use RivetValue as V;
         Ok(match (self, v) {
             (_, V::Null) => V::Null,
+            (MysqlCellFix::Retyped(r), _) => {
+                let now = r.bring(v)?;
+                match &r.then {
+                    Some(then) => then.apply(&now)?,
+                    None => now,
+                }
+            }
             (MysqlCellFix::TimestampEpochText, V::Bytes(b)) if epoch_text(b) == Some((0, 0)) => {
                 V::Bytes(ZERO_DATE.to_vec())
             }
@@ -1430,7 +1448,7 @@ impl MysqlCellFix {
 }
 
 /// `"secs[.frac]"` binlog TIMESTAMP text as (seconds, microseconds).
-fn epoch_text(b: &[u8]) -> Option<(i64, u32)> {
+pub(super) fn epoch_text(b: &[u8]) -> Option<(i64, u32)> {
     let s = std::str::from_utf8(b).ok()?;
     let (sec, frac) = s.split_once('.').unwrap_or((s, ""));
     let micros = if frac.is_empty() {
@@ -1517,6 +1535,8 @@ pub struct CellRules {
     pub text: fn(RivetValue) -> RivetValue,
     /// Whether a column declared text refuses bytes that are not UTF-8, as the engine's batch export does.
     pub text_is_utf8: bool,
+    /// What the engine made of a cell written under the first type when its column was altered to the second, the third being the fix it takes after; `None` when its value is the same under both.
+    pub retyped: fn(&str, &str, Option<MysqlCellFix>) -> Option<super::mysql_retype::Retyped>,
 }
 
 impl CellRules {
@@ -1534,7 +1554,15 @@ impl CellRules {
             .zip(ev.image_types.iter())
             .find_map(|(n, t)| t.get(n.iter().position(|n| n == column)?));
         match seeded!("mysql-cdc-cell-read-by-the-catalog-type", None, written) {
-            Some(t) => MysqlCellFix::by_written((self.fix)(t), now.as_ref()),
+            Some(t) => {
+                let then = MysqlCellFix::by_written((self.fix)(t), now.as_ref());
+                match (self.retyped)(t, native, then.clone())
+                    .filter(|_| seeded!("cdc-retyped-cell-lands-as-written", false, true))
+                {
+                    Some(r) => Some(MysqlCellFix::Retyped(Box::new(r))),
+                    None => then,
+                }
+            }
             None => now,
         }
     }
@@ -1547,6 +1575,20 @@ impl CellRules {
         dt: &DataType,
     ) -> Option<MysqlCellFix> {
         let fix = self.fix_at(ev, &m.column_name, &m.source_native_type)?;
+        let MysqlCellFix::Retyped(r) = fix else {
+            return self.for_mapping(fix, m, dt);
+        };
+        let then = r.then.clone().and_then(|fix| self.for_mapping(fix, m, dt));
+        Some(MysqlCellFix::Retyped(Box::new(r.followed_by(then))))
+    }
+
+    /// `fix` as the column `m` built as `dt` takes it.
+    fn for_mapping(
+        &self,
+        fix: MysqlCellFix,
+        m: &crate::types::TypeMapping,
+        dt: &DataType,
+    ) -> Option<MysqlCellFix> {
         let kind = std::mem::discriminant(&fix);
         let now = (self.fix)(&m.source_native_type);
         let retyped = now.is_none_or(|now| std::mem::discriminant(&now) != kind);
@@ -1565,6 +1607,7 @@ impl CellRules {
         reprints: |_| false,
         text: |v| v,
         text_is_utf8: false,
+        retyped: |_, _, _| None,
     };
 
     /// Whether a cell of a column of `dt` is refused when it is not UTF-8.
@@ -2046,6 +2089,7 @@ mod tests {
             reprints: |_| false,
             text: |v| v,
             text_is_utf8: false,
+            retyped: |_, _, _| None,
         };
         let ev = |types: Option<&[&str]>| super::super::ChangeEvent {
             image_names: Some(vec!["a".to_string(), "b".to_string()].into()),

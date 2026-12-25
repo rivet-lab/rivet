@@ -656,9 +656,11 @@ impl Stand for LiveStand {
         );
     }
 
-    /// A run with no hook must succeed.
+    /// A run with no hook must succeed, also while other files of its directory come and go.
     fn recover(&self) {
-        let rec = self.rig().run_args(&["--export", &self.export]);
+        let rec = beside_files_that_come_and_go(&self.rig().out_dir(), || {
+            self.rig().run_args(&["--export", &self.export])
+        });
         assert!(
             rec.status.success(),
             "recovery run must succeed; stderr:\n{}",

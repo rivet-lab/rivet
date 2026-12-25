@@ -176,7 +176,7 @@ fn sweep_dead_staging(dir: &Path) {
                 continue;
             }
         }
-        match std::fs::remove_file(&path) {
+        match absent_is_removed(std::fs::remove_file(&path)) {
             Ok(()) => {
                 log::info!(target: "rivet::destination::local", "removed the staging file {name} a stopped run left behind")
             }
@@ -244,6 +244,16 @@ fn absent_is_removed(r: std::io::Result<()>) -> std::io::Result<()> {
     }
 }
 
+/// `None` for an entry removed or renamed since its directory was read; every other error stays.
+fn unless_gone<T>(r: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match r {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            seeded!("vanished-entry-fails-the-local-listing", Err(e), Ok(None))
+        }
+        r => r.map(Some),
+    }
+}
+
 impl super::Destination for LocalDestination {
     fn write(&self, local_path: &Path, remote_key: &str) -> Result<super::WriteOutcome> {
         let target = self.safe_join(remote_key)?;
@@ -291,7 +301,9 @@ impl super::Destination for LocalDestination {
         let mut out = Vec::new();
         let mut stack = vec![root];
         while let Some(dir) = stack.pop() {
-            let meta = std::fs::metadata(&dir)?;
+            let Some(meta) = unless_gone(std::fs::metadata(&dir))? else {
+                continue;
+            };
             if meta.is_file() {
                 let rel = dir
                     .strip_prefix(base)
@@ -304,14 +316,17 @@ impl super::Destination for LocalDestination {
                 });
                 continue;
             }
-            for entry in std::fs::read_dir(&dir)? {
-                let entry = entry?;
+            for entry in unless_gone(std::fs::read_dir(&dir))?.into_iter().flatten() {
+                let Some(entry) = unless_gone(entry)? else {
+                    continue;
+                };
+                let Some(m) = unless_gone(entry.metadata())? else {
+                    continue;
+                };
                 let path = entry.path();
-                let ftype = entry.file_type()?;
-                if ftype.is_dir() {
+                if m.is_dir() {
                     stack.push(path);
-                } else if ftype.is_file() {
-                    let m = entry.metadata()?;
+                } else if m.is_file() {
                     let rel = path
                         .strip_prefix(base)
                         .map(|p| p.to_string_lossy().into_owned())
@@ -876,6 +891,72 @@ mod tests {
                 .map(|s| s.to_string())
                 .collect()
         );
+    }
+
+    /// Files and directories that come and go while the prefix is listed fail no listing and hide no file that stays.
+    #[test]
+    fn list_prefix_beside_removals_and_renames_lists_what_stays() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dest_at(dir.path());
+        let stays: Vec<String> = (0..50).map(|i| format!("part-{i}.parquet")).collect();
+        for name in &stays {
+            std::fs::write(dir.path().join(name), b"PAR1").unwrap();
+        }
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    for i in 0..50 {
+                        let staged = dir.path().join(format!("gone-{i}.tmp"));
+                        std::fs::write(&staged, b"x").unwrap();
+                        let landed = dir.path().join(format!("gone-{i}"));
+                        std::fs::rename(&staged, &landed).unwrap();
+                        std::fs::remove_file(&landed).unwrap();
+                        let sub = dir.path().join(format!("sub-{i}"));
+                        std::fs::create_dir(&sub).unwrap();
+                        std::fs::remove_dir(&sub).unwrap();
+                    }
+                }
+            });
+            let listed: Vec<_> = (0..500).map(|_| dest.list_prefix("")).collect();
+            done.store(true, Ordering::Relaxed);
+            for listing in listed {
+                let keys: Vec<String> = listing.unwrap().into_iter().map(|m| m.key).collect();
+                assert!(stays.iter().all(|name| keys.contains(name)), "{keys:?}");
+            }
+        });
+    }
+
+    /// Only an absent entry is passed over: a listing that is refused stays refused.
+    #[test]
+    fn only_a_missing_entry_is_gone() {
+        use std::io::{Error, ErrorKind};
+        let of = |kind: ErrorKind| unless_gone::<()>(Err(Error::from(kind)));
+        assert!(matches!(of(ErrorKind::NotFound), Ok(None)));
+        let refused = of(ErrorKind::PermissionDenied).unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+        assert!(matches!(unless_gone(Ok(7)), Ok(Some(7))));
+    }
+
+    /// Two runs that sweep one directory at once warn about no file the other one removed.
+    #[test]
+    fn two_sweeps_of_one_directory_warn_about_nothing() {
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+        install_warn_capture();
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..300 {
+            let name = staging_name(&format!("two-sweeps-{i}.parquet"));
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| sweep_dead_staging(dir.path()));
+            }
+        });
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        let warned = captured_warnings_mentioning("two-sweeps-");
+        assert!(warned.is_empty(), "{warned:?}");
     }
 
     #[test]

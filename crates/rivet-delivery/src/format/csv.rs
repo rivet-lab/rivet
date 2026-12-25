@@ -90,6 +90,10 @@ impl super::FormatWriter for CsvFormatWriter {
     }
 
     fn note(&mut self, _key: &str, _value: &str) {}
+
+    fn release_past(&mut self, _bytes: usize) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// The coded refusal for a column CSV cannot serialize.

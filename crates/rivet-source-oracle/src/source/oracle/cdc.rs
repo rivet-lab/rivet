@@ -26,6 +26,7 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
         unit: "commit SCN",
         label: "oracle-scn",
         repeats: "",
+        head: (usize::MAX, usize::MAX),
     };
 
 /// What an Oracle change stream does to a captured cell: a date or timestamp in a text column printed as the batch prints it.
@@ -35,6 +36,7 @@ pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
         reprints: is_stamp_type,
         text: batch_text,
         text_is_utf8: false,
+        retyped: |_, _, _| None,
     };
 
 /// Whether the native type is a date or a timestamp.
@@ -1009,7 +1011,8 @@ pub(crate) fn refuse_unmineable_by(
     configured: &str,
     mut read: impl FnMut(&str) -> Result<Vec<Vec<Option<String>>>>,
 ) -> Result<()> {
-    let (owner, table) = crate::sql::oracle_catalog_preds(configured);
+    let (owner, table) =
+        crate::sql::oracle_catalog_preds(crate::sql::TableName::written(configured));
     let rows = read(&catalog_columns_sql(&owner, &table))?;
     if rows.is_empty() {
         return Ok(());
@@ -1099,7 +1102,7 @@ pub fn refuse_uncapturable_tables(
     let conn = connect(url, tls)?;
     let major = major_of(scalar(&conn, MAJOR_VERSION_SQL)?);
     refuse_unmineable_tables(tables, major, |cfg| {
-        let (owner, table) = crate::sql::oracle_catalog_preds(cfg);
+        let (owner, table) = crate::sql::oracle_catalog_preds(crate::sql::TableName::written(cfg));
         rows(&conn, &catalog_columns_sql(&owner, &table))
     })
 }
@@ -1123,7 +1126,7 @@ fn resolve_tables(
     let major = major_of(scalar(conn, MAJOR_VERSION_SQL)?);
     let mut out = Vec::new();
     for cfg in configured {
-        let (owner, table) = crate::sql::oracle_catalog_preds(cfg);
+        let (owner, table) = crate::sql::oracle_catalog_preds(crate::sql::TableName::written(cfg));
         let cols = rows(conn, &catalog_columns_sql(&owner, &table))?;
         let (o, t, catalog) = catalog_of(cfg, &cols, major)?;
         let columns: Vec<(String, ColKind)> = under_grants(

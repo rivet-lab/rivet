@@ -483,6 +483,9 @@ fn verify_one_prefix(
                     Ok(pc) => {
                         if let Some(ev) = all_results.last_mut() {
                             ev.verification.passed = false;
+                            ev.verification
+                                .failures
+                                .extend(pc.altered.into_iter().map(Into::into));
                             for viol in &pc.violations {
                                 ev.verification.failures.push(
                                     crate::pipeline::validate_manifest::Failure::CdcPositionViolation {
@@ -514,14 +517,18 @@ fn verify_one_prefix(
                         use crate::pipeline::value_readback::ReadbackFault;
                         if let Some(ev) = all_results.last_mut() {
                             ev.verification.passed = false;
-                            ev.verification.failures.push(match fault {
+                            let failure = match fault {
+                                ReadbackFault::AlteredPart(p) => p.into(),
                                 ReadbackFault::ValueChecksum(d) => Failure::ValueChecksumMismatch {
                                     detail: format!("export '{}': {}", display_name, d),
                                 },
                                 ReadbackFault::PartRowCount(d) => Failure::PartRowCountMismatch {
                                     detail: format!("export '{}': {}", display_name, d),
                                 },
-                            });
+                            };
+                            if !ev.verification.failures.contains(&failure) {
+                                ev.verification.failures.push(failure);
+                            }
                         }
                     }
                     Err(e) => hard_failures.push(format!(

@@ -45,9 +45,18 @@ pub struct TableInfo {
     /// Why Oracle LogMiner cannot capture this table, read at init time; a CDC scaffold leaves it out.
     #[serde(skip, default)]
     pub cdc_unmineable: Option<String>,
+    /// Whether the bare name finds another relation for this PostgreSQL login, or none.
+    #[serde(skip, default)]
+    pub hidden: bool,
 }
 
 impl TableInfo {
+    /// Whether the bare name means this table: PostgreSQL's `public`, unless the login finds another relation there, or none.
+    pub fn found_by_its_bare_name(&self) -> bool {
+        self.schema == "public"
+            && !seeded!("init-writes-a-hidden-public-table-bare", false, self.hidden)
+    }
+
     /// The range-chunk key: the integer PK, else the first INDEXED integer column (an unindexed one makes every window a full scan).
     pub fn best_chunk_column(&self) -> Option<&str> {
         self.columns
@@ -308,6 +317,7 @@ mod tests {
             columns,
             density: None,
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
         }
     }
@@ -334,6 +344,7 @@ mod tests {
 
         let info = TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             schema: "s".into(),
             table: "t".into(),

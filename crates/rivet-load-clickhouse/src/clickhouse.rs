@@ -550,7 +550,7 @@ impl TargetLoader for ClickhouseLoader {
             self.role(PartRole::CdcBaseline),
         ))?;
         let target = self.quoted(table);
-        let swap = self.quoted(&format!("{table}__rivet_swap"));
+        let swap = self.quoted(&swap_table(table));
         let engine = table_engine("MergeTree", self.in_replicated_database()?);
         self.query(&create_table_sql(
             "CREATE OR REPLACE TABLE",
@@ -653,12 +653,12 @@ impl TargetLoader for ClickhouseLoader {
                 &TargetLoader::fqtn(self, table),
                 &TargetLoader::fqtn(self, &format!("{table}__changes")),
             ),
-            cdc::CompactOrder::Cursor(column) => cdc::inc_dedup_view_sql(
+            cdc::CompactOrder::Cursor(cursor) => cdc::inc_dedup_view_sql(
                 &crate::clickhouse::ClickHouse,
                 &TargetLoader::fqtn(self, table),
                 &TargetLoader::fqtn(self, &format!("{table}__changes")),
                 pk,
-                column,
+                cursor,
             ),
         };
         self.create_view(table, &sql)
@@ -818,6 +818,11 @@ fn pull_source(
             literal(&format!("{bucket}/{key}"))
         ),
     }
+}
+
+/// The table a whole-table load of `table` fills and counts before it takes `table`'s place.
+fn swap_table(table: &str) -> String {
+    format!("{table}__rivet_swap")
 }
 
 /// The statements that put a filled `swap` table in `target`'s place, each with whether it may be resent and the fault point after it.
@@ -1604,6 +1609,20 @@ impl Warehouse for ClickHouse {
         vec!["__ver".into()]
     }
 
+    fn parse_text(&self, text: &str, ty: &TargetType) -> Option<String> {
+        match ty {
+            TargetType::ClickHouse(ChType::Json | ChType::Array(_)) => None,
+            TargetType::ClickHouse(t) => Some(format!(
+                "accurateCastOrNull({text}, {})",
+                literal(&t.to_string())
+            )),
+            TargetType::BigQuery(_)
+            | TargetType::Snowflake(_)
+            | TargetType::DuckDb(_)
+            | TargetType::Unmapped => None,
+        }
+    }
+
     fn sorts_null_first_descending(&self) -> bool {
         false
     }
@@ -1668,6 +1687,10 @@ impl Warehouse for ClickHouse {
 
     fn asks_with_the_destination_credential(&self) -> bool {
         false
+    }
+
+    fn scratch_tables(&self, table: &str, _: crate::load::plan::LoadMode) -> Vec<String> {
+        vec![swap_table(table)]
     }
 }
 

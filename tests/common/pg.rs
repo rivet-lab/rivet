@@ -288,8 +288,14 @@ pub fn publish_for_the_standby(slot: &str, table: &str) -> Slot {
     panic!("fixture: the standby never held publication {slot}");
 }
 
-/// Create `slot` and its publication over `tables`, as a first run of rivet does.
+/// Create `slot` as a first run of rivet does on this server: `pgoutput` with a publication over `tables` from PostgreSQL 14 on, `test_decoding` below it.
 pub fn anchor_slot(client: &mut postgres::Client, slot: &str, tables: &[&str]) {
+    let row = client
+        .query_one("SELECT current_setting('server_version_num')::int4", &[])
+        .expect("ask the server's version");
+    if row.get::<_, i32>(0) < 140_000 {
+        return text_slot(client, slot);
+    }
     publish_tables(client, slot, tables);
     make_slot(client, slot, "pgoutput");
 }

@@ -19,6 +19,8 @@ pub(crate) enum Cell {
     Text(Vec<u8>),
     /// `b` — the type's BINARY output, decodable with `postgres_types::FromSql` against the OID `Relation` gave for this column.
     Binary(Vec<u8>),
+    /// The server has no value for the cell under the type the column has now, and why.
+    Refused(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -496,6 +498,7 @@ struct Image {
     unrecovered: Vec<String>,
     unrepresentable: Vec<String>,
     gone: Vec<String>,
+    retyped: Vec<String>,
 }
 
 struct RelationInfo {
@@ -588,6 +591,14 @@ impl Assembler {
     pub(crate) fn draining(mut self, mode: crate::source::cdc::DrainMode) -> Self {
         self.says_types = !mode.is_bounded();
         self
+    }
+
+    /// Whether the run may not deliver `column` of `schema.table`.
+    pub(crate) fn hides(&self, schema: &str, table: &str, column: &str) -> bool {
+        self.keep
+            .as_ref()
+            .and_then(|of| of(schema, table))
+            .is_some_and(|k| !k.iter().any(|c| c == column))
     }
 
     /// Drop what a batch left open: the next one is read from the slot again.
@@ -845,6 +856,10 @@ impl Assembler {
                     img.unrecovered.push(col.name.clone());
                     V::Null
                 }
+                Cell::Refused(why) => {
+                    img.retyped.push(format!("{} ({why})", col.name));
+                    V::Null
+                }
                 Cell::Binary(raw) => match self.types.read(col.type_oid, raw, *as_text) {
                     CellRead::Value(v) => v,
                     CellRead::Unrepresentable => {
@@ -888,6 +903,17 @@ impl Assembler {
     }
 }
 
+/// The refusal of values the server does not convert to the type their columns have now.
+pub(crate) fn retyped_refusal(schema: &str, table: &str, columns: &[String]) -> String {
+    format!(
+        "pg cdc: {schema}.{table}: column(s) [{}] were altered to another type after the change \
+         was written, and PostgreSQL does not convert the written value to it. {} {}",
+        columns.join(", "),
+        crate::source::cdc::checkpoint_identity::ALTER_BACK,
+        crate::source::cdc::checkpoint_identity::RECOVER
+    )
+}
+
 impl Image {
     /// Why a change carrying this image may not be written, or `None`.
     fn refusal(&self, slot: &str, schema: &str, table: &str) -> Option<String> {
@@ -907,6 +933,9 @@ impl Image {
                  the column from capture.",
                 self.unrepresentable.join(", ")
             ));
+        }
+        if !self.retyped.is_empty() {
+            return Some(retyped_refusal(schema, table, &self.retyped));
         }
         (!self.gone.is_empty()).then(|| {
             format!(
@@ -1264,7 +1293,7 @@ mod tests {
                 Cell::Null => V::Null,
                 Cell::Binary(raw) => value_from_binary(col.type_oid, raw)
                     .unwrap_or_else(|e| panic!("{}: {e}", col.name)),
-                other @ (Cell::ToastUnchanged | Cell::Text(_)) => {
+                other @ (Cell::ToastUnchanged | Cell::Text(_) | Cell::Refused(_)) => {
                     panic!("{}: expected a BINARY cell, got {other:?}", col.name)
                 }
             })

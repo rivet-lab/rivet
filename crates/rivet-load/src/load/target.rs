@@ -3,7 +3,7 @@
 use anyhow::Result;
 
 use crate::config::load::PartitionSpec;
-use crate::load::plan::PartitionKey;
+use crate::load::plan::{LoadMode, PartitionKey};
 use crate::types::target::{TargetType, TemporalKind, ValueRange};
 
 /// A warehouse target: its SQL dialect, its type and partition rules and what its load checks, as the shared driver asks them.
@@ -22,6 +22,9 @@ pub trait Warehouse: Send + Sync + std::fmt::Debug {
 
     /// The `ORDER BY` expressions of a change log's position from `engine`, most significant first.
     fn position_order(&self, engine: crate::config::SourceType) -> Vec<String>;
+
+    /// `text` read as a value of type `ty`, NULL when it is none; `None` for a type with no text form here.
+    fn parse_text(&self, text: &str, ty: &TargetType) -> Option<String>;
 
     /// Whether `ORDER BY … DESC` puts NULL first.
     fn sorts_null_first_descending(&self) -> bool;
@@ -66,6 +69,9 @@ pub trait Warehouse: Send + Sync + std::fmt::Debug {
 
     /// Whether `rivet check` asks this warehouse with the credential of the export's destination rather than the ambient one.
     fn asks_with_the_destination_credential(&self) -> bool;
+
+    /// The names a load of `table` creates beside it for its own work, so no export may target them.
+    fn scratch_tables(&self, table: &str, mode: LoadMode) -> Vec<String>;
 }
 
 /// The target choice the `rivet` bin assembles (ADR-0044 Rule 7): the warehouse, the loader and the check's question each `load:` target names.

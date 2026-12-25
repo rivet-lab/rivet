@@ -992,7 +992,7 @@ fn bigquery_live_a_miscounted_load_leaves_the_table_and_its_policy() {
         crate::load::Ownership::Own,
     );
     let after_miscount = (loader.row_count(&table), policies());
-    let staging = loader.object_kind(&format!("{table}{}", crate::load::plan::FULL_LOAD_STAGING));
+    let staging = loader.object_kind(&super::full_load_staging(&table));
     let _ = loader.run_sql(
         &format!("DROP TABLE IF EXISTS `{}`", loader.fqtn(&table)),
         "cleanup",
@@ -1124,12 +1124,9 @@ fn bigquery_live_a_full_load_keeps_the_row_access_policies() {
     let after = seen();
     let narrowed = run(format!("DROP ROW ACCESS POLICY all_rows ON `{fqtn}`"));
     let (shown, refused, kept) = (seen(), load(), seen());
-    let staging = loader.api().and_then(|api| {
-        api.table_metadata(
-            &dataset,
-            &format!("{table}{}", crate::load::plan::FULL_LOAD_STAGING),
-        )
-    });
+    let staging = loader
+        .api()
+        .and_then(|api| api.table_metadata(&dataset, &super::full_load_staging(&table)));
     let _ = run(format!("DROP TABLE IF EXISTS `{fqtn}`"));
     made.expect("the table and its policies");
     narrowed.expect("one policy left");
@@ -1399,7 +1396,7 @@ fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
         &fq,
         &changes_fq,
         &["id"],
-        "id",
+        &crate::load::cdc::CursorKey::of("id", &specs),
     );
     let view = adopted
         .as_ref()
@@ -1654,7 +1651,7 @@ fn an_append_over_held_rows_ranks_them_below_it_first() {
     });
     let loader = on(&stand);
     loader.append_changelog("t", &[], &[], &[], Some(7)).ok();
-    let held = "UPDATE `p.d.t__changes` SET __seq = -9223372036854775800 WHERE __seq IS NULL";
+    let held = "UPDATE `p.d.t__changes` SET __seq = -9223372036854775800 + COALESCE(__seq, 0) WHERE __seq IS NULL OR __seq > 0";
     assert_eq!(statements(&stand)[0], held);
     let refused = loader.append_changelog("denied", &[], &[], &[], Some(7));
     assert!(refused.is_err());
@@ -2229,7 +2226,7 @@ fn a_staged_copy_is_counted_before_any_expiry_applies() {
 fn the_current_view_is_sent_as_the_shared_builder_spells_it() {
     let stand = world(&[], |_| Job::Scalar(0));
     let loader = on(&stand);
-    let order = crate::load::cdc::CompactOrder::Cursor("ts".into());
+    let order = crate::load::cdc::CompactOrder::Cursor(crate::load::cdc::CursorKey::of("ts", &[]));
     loader
         .create_current_view("orders", &["id"], &order)
         .unwrap();
@@ -2238,7 +2235,7 @@ fn the_current_view_is_sent_as_the_shared_builder_spells_it() {
         &loader.fqtn("orders"),
         &loader.fqtn("orders__changes"),
         &["id"],
-        "ts",
+        &crate::load::cdc::CursorKey::of("ts", &[]),
     );
     assert_eq!(statements(&stand), [want]);
 }

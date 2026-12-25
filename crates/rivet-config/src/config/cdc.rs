@@ -124,9 +124,10 @@ pub struct CdcExportConfig {
     /// Defaults to 256 (MiB): the row count alone is a budget for one row width,
     /// and absence must not mean "no byte budget". The bytes are the buffered
     /// changes' RESIDENT cost (struct + commit position + values), not the part
-    /// file's size on disk. It bounds the buffer, not the process: a roll encodes
-    /// up to 16 tables' parts at once, each a columnar copy of its buffered rows,
-    /// so peak RSS sits above the budget (measured +31% on a 60-table stream).
+    /// file's size on disk. Rows leave the buffer for their table's open part in
+    /// portions of 5,000 rows or 16 MiB, so a few large tables stay well below the
+    /// budget and a stream of many small tables comes near it (measured 239 MB on
+    /// 60 tables).
     pub rollover_memory_mb: Option<usize>,
     /// MySQL replica server-id for the binlog connection (default 4271; must be
     /// distinct from the source's and any other replica).
