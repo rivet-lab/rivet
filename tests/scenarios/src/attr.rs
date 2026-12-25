@@ -5594,6 +5594,18 @@ define_scenarios! {
             stem: "validate_does_not_pass_a_part_whose_bytes_changed",
         }),
     };
+    ContractValidatePartWithoutAChecksum => {
+        matrix: OperatorContract,
+        id: "validate_part_without_a_checksum",
+        what: "`rivet validate` over a manifest that records no fingerprint for a part passes and warns by RIVET_VERIFY_CHECKSUM_NOT_RECORDED how many parts were not compared, in text and in JSON; a manifest that records them all gives no warning",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_names_the_parts_without_a_recorded_checksum",
+            stem: "validate_names_the_parts_without_a_recorded_checksum",
+        }),
+    };
     ContractValidateChangedCdcPart => {
         matrix: OperatorContract,
         id: "validate_changed_cdc_part",
@@ -5748,6 +5760,18 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "a_run_past_its_cursor_is_not_told_to_clear_its_prefix",
             stem: "a_run_past_its_cursor_is_not_told_to_clear_its_prefix",
+        }),
+    };
+    ContractCursorRunWarnsOfLateRows => {
+        matrix: OperatorContract,
+        id: "cursor_run_warns_of_late_rows",
+        what: "a run that continues past its stored cursor or key (incremental on an id, keyset_incremental, MongoDB resume) says, as `check` does, that a row which appears late under a lower value is never exported; a whole re-read does not",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_past_its_cursor_warns_of_late_rows",
+            stem: "a_run_past_its_cursor_warns_of_late_rows",
         }),
     };
     ContractReadOnlyState => {
@@ -5925,6 +5949,18 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "a_wave_retry_reruns_the_export_whose_last_run_never_connected",
             stem: "a_wave_retry_reruns_the_export_whose_last_run_never_connected",
+        }),
+    };
+    ContractResumeAfterARunOnAnotherHostFailed => {
+        matrix: OperatorContract,
+        id: "resume_after_a_run_on_another_host_failed",
+        what: "`--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5) and `apply --resume` skips it when the export's newest failed run read another host: the failed run belongs to that source, not to this one",
+        codes: &[codes::DEST_ALREADY_COMPLETE],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_resume_after_a_run_on_another_host_failed_is_refused_as_complete",
+            stem: "a_resume_after_a_run_on_another_host_failed_is_refused_as_complete",
         }),
     };
     ContractResumeForceRemedy => {
@@ -6581,7 +6617,7 @@ define_scenarios! {
         needs: &[],
         body: Body::External(External {
             file: "tests/live/live_operator_contract.rs",
-            test: "a_query_over_a_collection_is_refused_by_every_command_mongo",
+            test: "a_query_over_a_mongo_collection_is_refused_by_every_command",
         }),
     };
     ContractUrlWithoutADatabaseIsOneVerdict => {
@@ -6592,7 +6628,7 @@ define_scenarios! {
         needs: &[],
         body: Body::External(External {
             file: "tests/live/live_operator_contract.rs",
-            test: "a_url_without_a_database_is_refused_by_every_command_and_by_check_strict_mysql",
+            test: "a_mysql_url_without_a_database_is_refused_by_every_command_and_by_check_strict",
         }),
     };
     ContractStreamColumnsAreOneVerdict => {
@@ -6873,6 +6909,18 @@ define_scenarios! {
             test: "an_mssql_read_blocked_past_its_lock_timeout_exits_retryable",
         }),
     };
+    ContractTimeLimitsHoldForEveryStatement => {
+        matrix: OperatorContract,
+        id: "time_limits_hold_for_every_statement",
+        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read waits for no lock, and MongoDB has neither",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "every_statement_of_a_run_keeps_the_time_limits",
+            stem: "time_limits_hold_for_every_statement",
+        }),
+    };
     TransitionFullThenIncremental => {
         matrix: ModeTransition,
         id: "full_then_incremental",
@@ -7075,6 +7123,18 @@ define_scenarios! {
             file: "tests/live/live_mode_transition.rs",
             body: "incremental_source_credentials_changed",
             stem: "incremental_source_credentials_changed",
+        }),
+    };
+    TransitionPasswordHoldingAProperty => {
+        matrix: ModeTransition,
+        id: "password_holding_a_property_two_servers",
+        what: "two servers read with one password that holds `;pwd=`, one export name, one state database: the second is a source of its own and its destination holds the table whole",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "a_password_holding_a_property_keeps_two_servers_apart",
+            stem: "a_password_holding_a_property_keeps_two_servers_apart",
         }),
     };
     TransitionIncrementalSourceUrlMovedBetweenSlots => {

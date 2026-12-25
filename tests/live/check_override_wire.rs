@@ -2,6 +2,7 @@
 
 use crate::common::need::*;
 use crate::common::*;
+use mysql::prelude::Queryable;
 use rivet::config::SourceType;
 
 const CODE: &str = "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH";

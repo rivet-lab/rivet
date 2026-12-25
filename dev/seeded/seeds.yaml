@@ -1866,6 +1866,23 @@ seeds:
           - stand_pool_split_keyset_recovers_a_crash_oracle
           - "lib:list_prefix_beside_removals_and_renames_lists_what_stays"
 
+  - name: uncompared-parts-unsaid
+    class: "`rivet validate` says PASSED over a part whose manifest records no fingerprint and does not say that its bytes were compared with nothing"
+    history: "2026-12-25 - found beside row 19 of the bug walk: a manifest of an older version, or of a chunked run it resumed, records none for some parts"
+    scope: source
+    switch: uncompared-parts-unsaid
+    engines:
+      postgres:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_postgres]
+      mysql:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_mysql]
+      mssql:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_mssql]
+      oracle:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_oracle]
+      mongo:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_mongo]
+
   - name: altered-part-bytes-ignored
     class: "`rivet validate` does not compare a part it read back with the fingerprint its run recorded: a changed value, footer or CSV byte is PASSED, exit 0, or crashes the reader"
     history: "bug walk of 2026-12-25, row 19 - one byte changed in a 200-row Parquet part: 17 to 23 of 80 places passed validation on every engine and some ended in exit 101"
@@ -3115,6 +3132,40 @@ seeds:
         na: "a MongoDB change stream has no capture instance"
       oracle:
         na: "there is no capture instance; the prerequisites are asked by oracle::cdc::prerequisites"
+
+  - name: probes-run-without-the-limits
+    class: "the statement that reads an export's column types runs without `tuning.statement_timeout_s` and `tuning.lock_timeout_s`, so a run waits for a lock, or runs a heavy query, for as long as the server lets it"
+    history: "2026-12-25 - #1866: a run waited out a 7 s lock at a 2 s limit, and MySQL ran an aggregate for three minutes at 1 s; v0.34.0 and main alike"
+    scope: source
+    switch: probes-run-without-the-limits
+    engines:
+      postgres:
+        cells: [time_limits_hold_for_every_statement_postgres]
+      mysql:
+        cells: [time_limits_hold_for_every_statement_mysql]
+      mssql:
+        cells: [time_limits_hold_for_every_statement_mssql]
+      oracle:
+        na: "a query is described without running it, and a read waits for no lock"
+      mongo:
+        na: "a collection is read without a statement that describes it"
+
+  - name: mssql-silent-query-outlives-its-limit
+    class: "the statement timeout is compared only when the server sends something, so a query that sends no row is never stopped"
+    history: "2026-12-25 - #1866: a query with no rows for over three minutes ran on at a 1 s limit; v0.34.0 and main alike"
+    scope: source
+    engines:
+      mssql:
+        switch: mssql-silent-query-outlives-its-limit
+        cells: [time_limits_hold_for_every_statement_mssql]
+      postgres:
+        na: "the server stops the statement itself"
+      mysql:
+        na: "the server stops the statement itself"
+      oracle:
+        na: "the driver's call timeout covers the wait for the first row"
+      mongo:
+        na: "a collection is read whole or by _id range; there is no `query:` to keep silent"
 
   - name: mssql-doctor-reads-an-unreadable-instance-as-unscanned
     class: doctor takes a capture instance the login may not read for one whose capture job has not scanned it, waits 10 s and blames the job
@@ -8276,6 +8327,23 @@ seeds:
       oracle:
         cells: ["lib:a_hostile_catalog_name_is_scaffolded_as_the_relation_it_names"]
 
+  - name: init-decimal-as-declared
+    class: "`rivet init` copies a declared `numeric(p,s)` into `columns:` when no decimal of that shape exists (scale past the precision, precision past 76), and the run refuses the config init wrote"
+    history: "2026-12-25 - #1883: NUMBER(5,7) scaffolded as `decimal(5,7)`, exit 1 RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID; v0.34.0 and main alike"
+    scope: source
+    switch: init-decimal-as-declared
+    engines:
+      postgres:
+        cells: [init_pg_writes_decimals_its_run_accepts]
+      oracle:
+        cells: [init_oracle_writes_decimals_its_run_accepts]
+      mysql:
+        na: "the server refuses a DECIMAL whose scale is negative or larger than its precision"
+      mssql:
+        na: "the server refuses a DECIMAL whose scale is negative or larger than its precision"
+      mongo:
+        na: "a collection declares no numeric type, so init writes no decimal for it"
+
   - name: init-column-key-unquoted
     class: "`rivet init` writes a catalog column name as a bare YAML map key in the decimal override: a name such as `#tag` is read as a comment (the override is dropped), `x ` collapses onto `x` and `&a x` loses its anchor, so a numeric column is exported under no override or under its twin's"
     history: "found 2026-11-10 by a hunt for sites of audit finding H5-F1 (PyYAML: `c:` with `#tag: d` and `x: e` loads as only `x`); RED on main 2026-11-10 (`a_decimal_override_key_is_exactly_the_column_it_names`: no columns override for `#tag`)"
@@ -9162,7 +9230,7 @@ seeds:
           - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_postgres
       mysql:
         cells:
-          - a_url_without_a_database_is_refused_by_every_command_and_by_check_strict_mysql
+          - a_mysql_url_without_a_database_is_refused_by_every_command_and_by_check_strict
       mssql:
         na: "the server finds a name in another case, so no probe of `check` fails on it"
       oracle:
@@ -9210,7 +9278,7 @@ seeds:
           - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_oracle
       mongo:
         cells:
-          - a_query_over_a_collection_is_refused_by_every_command_mongo
+          - a_query_over_a_mongo_collection_is_refused_by_every_command
 
   - name: config-admits-a-bucketless-store
     class: "a cloud destination without `bucket` is a valid config, so `plan` exits 0, `doctor` names a failed probe, and only `check`, `run` and `apply` name the missing setting"
@@ -9219,7 +9287,7 @@ seeds:
     switch: config-admits-a-bucketless-store
     engines:
       local:
-        na: "a local directory has no bucket"
+        na: "a local directory is written by `path`; it has no bucket setting to leave out"
       s3:
         cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
       gcs:
@@ -9227,7 +9295,7 @@ seeds:
       azure:
         cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
       stdout:
-        na: "stdout has no bucket"
+        na: "stdout is a stream of bytes; it has no bucket setting to leave out"
       lib:
         cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
 
@@ -11068,6 +11136,82 @@ seeds:
       mongo:
         na: "no replication slot: the command answers that nothing changed"
 
+  - name: source-key-password-cut-by-its-text
+    class: "the state key is cut from a URL after its passwords are masked, and the mask of a password that holds `;pwd=` swallows the `@` and the server behind it: two servers or databases share one key, cursor and interrupted run, and the second loses the rows below the first one's cursor at exit 0"
+    history: "2026-12-25 - issue #1321; rows lost with the built binary of main c72aaf02 on PostgreSQL, MySQL and SQL Server, a false stop on Oracle; also in v0.34.0"
+    scope: source
+    switch: source-key-password-cut-by-its-text
+    engines:
+      postgres:
+        cells:
+          - a_password_holding_a_property_keeps_two_servers_apart_postgres
+          - "lib:a_password_holding_a_property_leaves_the_server_in_the_key"
+      mysql:
+        cells:
+          - a_password_holding_a_property_keeps_two_servers_apart_mysql
+          - "lib:a_password_holding_a_property_leaves_the_server_in_the_key"
+      mssql:
+        cells:
+          - a_password_holding_a_property_keeps_two_servers_apart_mssql
+          - "lib:a_password_holding_a_property_leaves_the_server_in_the_key"
+      oracle:
+        cells:
+          - a_password_holding_a_property_keeps_two_servers_apart_oracle
+          - "lib:a_password_holding_a_property_leaves_the_server_in_the_key"
+      mongo:
+        cells:
+          - "lib:a_password_holding_a_property_leaves_the_server_in_the_key"
+
+  - name: progress-under-the-superseded-key-unseen
+    class: "a corrected source key makes the progress an earlier release stored under the old key invisible: the next run, or the resume of an interrupted run, reads the whole table again beside the delivered parts at exit 0"
+    history: "2026-12-25 - found by walking the upgrade from v0.34.0 while fixing #1321: an interrupted keyset run resumed by the new binary left 60 rows for 40 keys on PostgreSQL, MySQL, SQL Server and Oracle"
+    scope: source
+    switch: progress-under-the-superseded-key-unseen
+    engines:
+      postgres:
+        cells:
+          - "lib:progress_under_the_superseded_key_is_refused_then_accepted"
+      mysql:
+        cells:
+          - "lib:progress_under_the_superseded_key_is_refused_then_accepted"
+      mssql:
+        cells:
+          - "lib:progress_under_the_superseded_key_is_refused_then_accepted"
+      oracle:
+        cells:
+          - "lib:progress_under_the_superseded_key_is_refused_then_accepted"
+      mongo:
+        cells:
+          - "lib:progress_under_the_superseded_key_is_refused_then_accepted"
+
+  - name: prefix-verdict-keyed-by-export
+    class: "the prefix verdict reads the run history of its export by name alone, so another source's unfinished or failed run under the same export name makes this source's complete prefix read as partial: `--resume` exports again beside the complete parts (exit 0) where it must refuse (exit 5, RIVET_DEST_ALREADY_COMPLETE)"
+    history: "2026-12-10 - pull request 1463, taken over 2026-12-25: with the built binary of main c72aaf02 the complete export held 20 rows for 10 keys on every engine"
+    scope: source
+    switch: prefix-verdict-keyed-by-export
+    engines:
+      postgres:
+        cells:
+          - a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_postgres
+          - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
+      mysql:
+        cells:
+          - a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mysql
+          - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
+      mssql:
+        cells:
+          - a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mssql
+          - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
+      oracle:
+        cells:
+          - a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_oracle
+          - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
+      mongo:
+        cells:
+          - a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo
+          - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
+
+
   - name: pg-fetch-sized-without-rounding
     class: "a FETCH is sized by the plain row width while the server rounds each held row up to a power of two, so every FETCH outgrows `work_mem` and the source writes the table to temp files"
     history: "2026-12-25 - #1861: a 60 MB table cost PostgreSQL 55 MB of temp files at the default work_mem, v0.34.0 and main alike"
@@ -11086,3 +11230,21 @@ seeds:
         na: "the reader fetches from an open query - the server holds no fetched rows"
       mongo:
         na: "a cursor's getMore returns documents as they are read - the server holds no batch in a sort area"
+  - name: continued-key-read-says-nothing-of-late-rows
+    class: "a read continued past the last key of the run before skips a row that appears later under a lower key, and neither `check` nor `run` says so"
+    history: "2026-12-25 - MongoDB `resume: true` delivered 42 of 43 documents at exit 0 with no warning, on main and on every release since the option was added; `keyset_incremental` and `mode: incremental` on an id column 42 of 43 rows on PostgreSQL, MySQL, SQL Server and Oracle"
+    scope: source
+    switch: continued-key-read-says-nothing-of-late-rows
+    engines:
+      mongo:
+        cells:
+          - a_resume_export_warns_of_documents_written_late
+          - "lib:a_continued_key_warns_of_late_rows"
+      postgres:
+        cells: [a_run_past_its_cursor_warns_of_late_rows_postgres, "lib:a_continued_key_warns_of_late_rows"]
+      mysql:
+        cells: [a_run_past_its_cursor_warns_of_late_rows_mysql, "lib:a_continued_key_warns_of_late_rows"]
+      mssql:
+        cells: [a_run_past_its_cursor_warns_of_late_rows_mssql, "lib:a_continued_key_warns_of_late_rows"]
+      oracle:
+        cells: [a_run_past_its_cursor_warns_of_late_rows_oracle, "lib:a_continued_key_warns_of_late_rows"]
