@@ -1285,7 +1285,7 @@ pub(crate) mod codes {
         /// A resume, reconcile or repair met a stored run opened with other byte-shaping settings than the config now holds.
         pub const STATE_RUN_SHAPE_CHANGED: Code = refusal(
             "RIVET_STATE_RUN_SHAPE_CHANGED",
-            "restore the settings the interrupted run was opened with and run once to finish it; or `rivet state reset-chunks -c <config> --export <name>` (`rivet state reset` for a keyset run) abandons it and the next run starts over under the new settings",
+            "restore the settings the interrupted run was opened with and run once to finish it; or, and always when its source table was created again, `rivet state reset-chunks -c <config> --export <name>` (`rivet state reset` for a keyset run) abandons it and the next run starts over under the new settings",
         );
         /// The chunk windows stored for an unfinished run are not one unbroken sequence of keys.
         pub const STATE_CHUNK_WINDOWS_BROKEN: Code = refusal(
