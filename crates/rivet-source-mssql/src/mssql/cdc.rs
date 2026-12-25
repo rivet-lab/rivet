@@ -56,8 +56,8 @@ pub(super) fn row_image_sql(capture_instance: &str, readable: Option<usize>) -> 
         )
     );
     format!(
-        "{} SELECT OBJECT_NAME(@source) + ':' + CAST({carried} AS varchar(12)) + '/' + \
-                CAST({all} AS varchar(12)) WHERE OBJECT_NAME(@source) IS NOT NULL",
+        "{} SELECT @table + ':' + CAST({carried} AS varchar(12)) + '/' + \
+                CAST({all} AS varchar(12)) WHERE @table IS NOT NULL",
         captured_names(&literal(capture_instance)),
     )
 }
@@ -65,7 +65,7 @@ pub(super) fn row_image_sql(capture_instance: &str, readable: Option<usize>) -> 
 /// The query for captured char/varchar/text columns whose codepage differs from the database's, as `schema.table.column`.
 pub(super) fn lossy_columns_sql(capture_instance: &str) -> String {
     format!(
-        "{} SELECT OBJECT_SCHEMA_NAME(@source) + '.' + OBJECT_NAME(@source) + '.' + sc.name \
+        "{} SELECT @schema + '.' + @table + '.' + sc.name \
          FROM sys.columns sc \
          WHERE sc.object_id = @source AND sc.name IN (SELECT name FROM @captured) \
            AND sc.system_type_id IN (35, 167, 175) \

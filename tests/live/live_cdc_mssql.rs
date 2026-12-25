@@ -3252,11 +3252,15 @@ impl AlteringSession {
     }
 }
 
-/// A pinned capture of a table `(id, v)`, read by a login of its own so that a session beside the run can tell the run's sessions.
+/// A pinned capture of a table `(id, v)`, read by an administrator's login of its own, so that a session beside the run can tell the run's sessions and the server checks no grant of a narrower one against the table that is being altered.
 fn scenario_of_its_own_login(label: &str) -> (CdcScenario, GrantLogin) {
     let mut login = None;
     let scn = CdcScenario::mssql_with(label, "id INT PRIMARY KEY, v INT", |rig, table| {
         let own = login.insert(GrantLogin::whole_table(table));
+        mssql_cdc_exec(&format!(
+            "ALTER SERVER ROLE sysadmin ADD MEMBER [{}]",
+            own.0
+        ));
         rig.source_url(&own.url())
     });
     scn.rig.run_ok();

@@ -1,4 +1,4 @@
-//! What the catalog holds of a capture instance, read one table a statement: a statement that waits for one table while it locks another deadlocks with the capture job and with an `ALTER` of the table.
+//! What the catalog holds of a capture instance, read one table a statement: a statement that waits for one table while it locks another deadlocks with the capture job and with an `ALTER` of the table. An account without `db_owner` is still checked against the table for each `sys.columns` row, so there the server may, rarely, end a read (1205); the run then stops and the next one goes on.
 
 /// `text` as a T-SQL string literal.
 pub(super) fn literal(text: &str) -> String {
@@ -14,10 +14,11 @@ pub(super) fn instance_objects(instance: &str) -> String {
     )
 }
 
-/// [`instance_objects`], then the captured columns as the table variable `@captured (name, ordinal)`.
+/// [`instance_objects`], then the table's names as `@schema` and `@table` and the captured columns as the table variable `@captured (name, ordinal)`.
 pub(super) fn captured_names(instance: &str) -> String {
     format!(
-        "{} DECLARE @captured TABLE (name sysname, ordinal int); \
+        "{} DECLARE @schema sysname = OBJECT_SCHEMA_NAME(@source), @table sysname = OBJECT_NAME(@source); \
+         DECLARE @captured TABLE (name sysname, ordinal int); \
          INSERT @captured SELECT column_name, column_ordinal \
            FROM cdc.captured_columns WHERE object_id = @changes; ",
         instance_objects(instance)

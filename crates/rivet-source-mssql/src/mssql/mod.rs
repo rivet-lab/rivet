@@ -1247,7 +1247,7 @@ fn instance_state_sql() -> String {
            WHEN IS_SRVROLEMEMBER('sysadmin') = 1 OR IS_MEMBER('db_owner') = 1 THEN 1 \
            WHEN @role IS NOT NULL AND ISNULL(IS_MEMBER(@role), 0) = 0 THEN 0 \
            WHEN EXISTS (SELECT 1 FROM @captured WHERE ISNULL(HAS_PERMS_BY_NAME( \
-                QUOTENAME(OBJECT_SCHEMA_NAME(@source)) + N'.' + QUOTENAME(OBJECT_NAME(@source)), \
+                QUOTENAME(@schema) + N'.' + QUOTENAME(@table), \
                 N'OBJECT', N'SELECT', name, N'COLUMN'), 0) = 0) THEN 0 \
            ELSE 1 END",
         instance_catalog::captured_names("@P1")

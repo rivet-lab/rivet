@@ -36,7 +36,7 @@ const KEY_VERDICT_SQL: &str = "SELECT CAST(HAS_PERMS_BY_NAME(QUOTENAME(OBJECT_SC
 /// The columns a capture instance captures, in capture order, with the relation it reads.
 pub(super) fn captured_sql() -> String {
     format!(
-        "{} SELECT OBJECT_SCHEMA_NAME(@source), OBJECT_NAME(@source), name \
+        "{} SELECT @schema, @table, name \
            FROM @captured ORDER BY ordinal",
         captured_names("@P1")
     )
