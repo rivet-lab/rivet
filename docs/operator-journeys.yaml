@@ -100,6 +100,7 @@ journeys:
       - cli: "compact --config {config}"
         with: ["--pool 2"]
       - cli: "validate --config {config}"
+      - cli: "state move-slot --config {config} --export {export}"
     unhappy:
       - step: compact
         mutation: kill

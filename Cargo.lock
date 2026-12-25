@@ -4360,6 +4360,7 @@ dependencies = [
  "simdutf8",
  "tempfile",
  "uuid",
+ "xxhash-rust",
 ]
 
 [[package]]

@@ -2,7 +2,7 @@
 name = "rivet-cli"
 version.workspace = true
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
 description = "Rivet: PostgreSQL/MySQL/SQL Server/MongoDB → Parquet/CSV (local, S3, GCS, Azure). Crate name rivet-cli; binary rivet."
@@ -251,3 +251,9 @@ inherits = "release"
 strip = false
 debug = true
 overflow-checks = false
+
+[profile.local]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true

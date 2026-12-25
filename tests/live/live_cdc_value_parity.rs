@@ -381,8 +381,8 @@ fn pg_floats() -> Vec<Col> {
     ]
 }
 
-/// A table of `cols` in the CDC database, an empty snapshot, then the rows through the stream and a batch run over the final table: the differences of both modes against the source.
-fn pg_batch_and_stream_differences(label: &str, cols: &[Col]) -> Vec<String> {
+/// A table of `cols` in the CDC database, an empty snapshot, then the rows through the stream and a batch run over the final table: the differences of both modes against the source, over a `test_decoding` slot when `text`.
+fn pg_batch_and_stream_differences(label: &str, cols: &[Col], text: bool) -> Vec<String> {
     let table = unique_name(label);
     let slot = unique_name(&format!("{label}_slot"));
     let mut pg =
@@ -391,6 +391,9 @@ fn pg_batch_and_stream_differences(label: &str, cols: &[Col]) -> Vec<String> {
         .unwrap_or_else(|e| panic!("create {table}: {e}"));
     let _table = PgTable::adopt_on(postgres_cdc_url(), table.clone());
     let _slot = Slot::new(slot.clone());
+    if text {
+        text_slot(&mut pg, &slot);
+    }
     let cdc = Rig::pg_cdc(&table, &slot).cdc_line("initial: snapshot");
     let snapshot = cdc.run();
     pg.batch_execute(&insert_of(&table, cols))
@@ -442,8 +445,9 @@ fn refusal_line(stderr: &[u8]) -> String {
         .map_or_else(String::new, |l| l.chars().take(260).collect())
 }
 
-/// The differences of every column of `cols`, each tried alone so one refusal does not hide the others.
+/// The differences of every column of `cols`: each tried alone over a new slot, so one refusal does not hide the others, and all in one table over a `test_decoding` slot.
 fn per_column(label: &str, cols: &[Col]) -> Vec<String> {
+    let text = pg_batch_and_stream_differences(&format!("{label}_td"), cols, true);
     let indexed: Vec<(usize, &Col)> = cols.iter().enumerate().collect();
     indexed
         .chunks(6)
@@ -453,7 +457,11 @@ fn per_column(label: &str, cols: &[Col]) -> Vec<String> {
                     .iter()
                     .map(|(i, c)| {
                         s.spawn(move || {
-                            pg_batch_and_stream_differences(&format!("{label}{i}"), &[(*c).clone()])
+                            pg_batch_and_stream_differences(
+                                &format!("{label}{i}"),
+                                &[(*c).clone()],
+                                false,
+                            )
                         })
                     })
                     .collect();
@@ -463,6 +471,7 @@ fn per_column(label: &str, cols: &[Col]) -> Vec<String> {
                     .collect::<Vec<_>>()
             })
         })
+        .chain(text.into_iter().map(|d| format!("test_decoding: {d}")))
         .collect()
 }
 

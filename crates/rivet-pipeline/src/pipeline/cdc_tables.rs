@@ -106,9 +106,10 @@ impl CapturedNumbers {
         }
     }
 
-    /// Take the tables the names stand for now as the stream's own; what changed, or `None`. Refused where the log names an old change by the table's name of today, so the changes of the two tables cannot be told apart.
+    /// Take the tables the names stand for now as the stream's own; what changed, or `None`. Refused where the log names an old change by the table's name of today, so the changes of the two tables cannot be told apart, and where the slot does not read the new table.
     pub(super) fn accept(
         &self,
+        engines: Engines,
         was: &BTreeMap<String, String>,
         config: &Config,
         export: &ExportConfig,
@@ -118,8 +119,9 @@ impl CapturedNumbers {
         let Some(moved) = replaced(was, &self.now, |_| false) else {
             return Ok(None);
         };
-        if !self.pinned {
-            return Err(refusal(config, export, config_path, &moved));
+        let way = WayOut::of(engines, config, export)?;
+        if !matches!(way, WayOut::Accept(_)) {
+            return Err(refusal(config, export, config_path, &moved, &way));
         }
         self.record(state)?;
         Ok(Some(format!(
@@ -148,10 +150,36 @@ pub(super) fn refuse_replaced_tables(
     if let Some(moved) = replaced(&was, &numbers.now, taken_again)
         && seeded!("cdc-replaced-table-read-on", false, true)
     {
-        return Err(refusal(config, export, config_path, &moved));
+        let way = WayOut::of(engines, config, export)?;
+        return Err(refusal(config, export, config_path, &moved, &way));
     }
     numbers.record(state)?;
     Ok(numbers)
+}
+
+/// What an operator does before the re-baseline of a stream whose table was replaced.
+enum WayOut {
+    /// The slot reads by name: a copy with the same rows may be accepted, else the slot is moved past the old changes.
+    Accept(String),
+    /// The slot reads only the tables published for it: it is made again.
+    NewSlot(String),
+    Rebaseline,
+}
+
+impl WayOut {
+    /// The way out of `export`, its slot asked on the server where it has one.
+    fn of(engines: Engines, config: &Config, export: &ExportConfig) -> Result<Self> {
+        if !config.source.source_type.pins_log_for_reader() {
+            return Ok(Self::Rebaseline);
+        }
+        let slot = export.cdc.as_ref().and_then(|c| c.slot.as_deref());
+        let slot = slot.unwrap_or(crate::config::DEFAULT_PG_SLOT).to_string();
+        let slots = super::cdc_release::EngineSlots::of(engines, config)?;
+        Ok(match slots.follows_names(&slot)? {
+            true => Self::Accept(slot),
+            false => Self::NewSlot(slot),
+        })
+    }
 }
 
 /// The refusal of `moved`.
@@ -160,21 +188,23 @@ fn refusal(
     export: &ExportConfig,
     config_path: &str,
     moved: &Replaced<'_>,
+    way: &WayOut,
 ) -> anyhow::Error {
     let Replaced { table, was, now } = moved;
-    let way_out = match config.source.source_type.pins_log_for_reader() {
-        true => {
-            let slot = export.cdc.as_ref().and_then(|c| c.slot.as_deref());
-            format!(
-                "If the new table is a copy with the same rows (a schema-change tool swapped it \
-                 in), run `rivet state accept -c {config_path} --export {}` and the stream goes \
-                 on. Otherwise first move the slot past the changes of the old table: SELECT \
-                 pg_replication_slot_advance('{}', pg_current_wal_lsn()); then: ",
-                export.name,
-                slot.unwrap_or(crate::config::DEFAULT_PG_SLOT)
-            )
-        }
-        false => String::new(),
+    let way_out = match way {
+        WayOut::Accept(slot) => format!(
+            "If the new table is a copy with the same rows (a schema-change tool swapped it \
+             in), run `rivet state accept -c {config_path} --export {}` and the stream goes \
+             on. Otherwise first move the slot past the changes of the old table: SELECT \
+             pg_replication_slot_advance('{slot}', pg_current_wal_lsn()); then: ",
+            export.name,
+        ),
+        WayOut::NewSlot(slot) => format!(
+            "The slot uses the 'pgoutput' plugin, which sends only the changes of the tables \
+             published for it, and the new table is not one of them. First drop the slot: \
+             SELECT pg_drop_replication_slot('{slot}'); then: "
+        ),
+        WayOut::Rebaseline => String::new(),
     };
     crate::source::cdc::checkpoint_identity::truncated(format!(
         "{} cdc: export '{}': the captured table `{table}` is not the table this stream read on \
@@ -275,6 +305,23 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_that_reads_only_published_tables_is_made_again_not_accepted() {
+        let (config, _) = postgres();
+        let moved = Replaced {
+            table: "orders",
+            was: "1",
+            now: "9",
+        };
+        let way = WayOut::NewSlot("s1".into());
+        let said = refusal(&config, &config.exports[0], "c.yaml", &moved, &way).to_string();
+        let told = "First drop the slot: SELECT pg_drop_replication_slot('s1'); then: ";
+        assert!(said.contains(told), "{said}");
+        for wrong in ["state accept", "slot_advance"] {
+            assert!(!said.contains(wrong), "{said}");
+        }
+    }
+
+    #[test]
     fn a_table_whose_baseline_this_run_takes_again_may_be_another_one() {
         let s = postgres();
         start(&s, [Some("1"), Some("2")], &[])
@@ -347,7 +394,7 @@ mod tests {
                 let meta: &mut (dyn Source + 'static) = &mut source;
                 let (was, now) =
                     CapturedNumbers::read(TEST_ENGINES, &s.0, export, &s.1, Some(meta)).unwrap();
-                now.accept(&was, &s.0, export, &s.1, "c.yaml")
+                now.accept(TEST_ENGINES, &was, &s.0, export, &s.1, "c.yaml")
             };
             assert_eq!(accept([Some("1"), Some("2")]).unwrap(), None);
             let moved = accept([Some("9"), Some("2")]);

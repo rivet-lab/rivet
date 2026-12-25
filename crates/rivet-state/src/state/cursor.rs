@@ -1165,7 +1165,7 @@ impl StateStore {
                 source_schema = excluded.source_schema,
                 population = excluded.population,
                 destination = excluded.destination";
-        let landing = Some(key.landing.to_stored()).filter(|_| key.landing != Landing::default());
+        let landing = (key.landing != Landing::default()).then_some(key.landing.to_stored());
         self.execute(
             sql,
             &[

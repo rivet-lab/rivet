@@ -1,5 +1,5 @@
 # Rivet developer shortcuts.
-# Requires Rust 1.94+ (see rust-toolchain.toml if present).
+# Requires Rust 1.95+ (see rust-toolchain.toml if present).
 
 # The Python harness runs through its pin (pyproject.toml + uv.lock), so the
 # oracle's reader is the same one on every run — `uv run` resolves the locked

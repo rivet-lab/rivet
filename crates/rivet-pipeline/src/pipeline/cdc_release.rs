@@ -5,7 +5,7 @@ use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::Position;
-use crate::source::engine_interface::{EngineInterface, Engines};
+use crate::source::engine_interface::{CdcAnchor, EngineInterface, Engines, SlotMove};
 use crate::state::{ProgressKey, StateStore};
 
 use super::summary::RunSummary;
@@ -38,16 +38,55 @@ pub(super) struct EngineSlots<'a> {
     tls: Option<&'a crate::config::TlsConfig>,
 }
 
+impl<'a> EngineSlots<'a> {
+    /// The slots of the source `config` names.
+    pub(super) fn of(engines: Engines, config: &'a Config) -> Result<Self> {
+        Ok(Self {
+            engine: (engines.of)(config.source.source_type),
+            url: config.source.resolve_url()?,
+            tls: config.source.tls.as_ref(),
+        })
+    }
+
+    fn url(&self) -> &str {
+        self.url.expose()
+    }
+
+    /// Whether a table swapped in under a captured name reads on through `slot`.
+    pub(super) fn follows_names(&self, slot: &str) -> Result<bool> {
+        self.engine
+            .cdc_slot_follows_names(self.url(), slot, self.tls)
+    }
+
+    /// Move `slot`, read through `publication` over `tables`, to the output plugin a new slot gets.
+    pub(super) fn move_slot(
+        &self,
+        slot: &str,
+        publication: Option<&str>,
+        tables: &[String],
+    ) -> Result<SlotMove> {
+        self.engine.move_cdc_slot(&CdcAnchor {
+            url: self.url(),
+            slot,
+            publication,
+            tables,
+            capture_instance: None,
+            checkpoint: None,
+            tls: self.tls,
+            prior: Default::default(),
+        })
+    }
+}
+
 impl SlotProbe for EngineSlots<'_> {
     fn exists(&self, slot: &str) -> Result<bool> {
-        self.engine
-            .cdc_slot_exists(self.url.expose(), slot, self.tls)
+        self.engine.cdc_slot_exists(self.url(), slot, self.tls)
     }
 }
 
 impl SlotServer for EngineSlots<'_> {
     fn drop_slot(&self, slot: &str) -> Result<()> {
-        self.engine.drop_cdc_slot(self.url.expose(), slot, self.tls)
+        self.engine.drop_cdc_slot(self.url(), slot, self.tls)
     }
 }
 

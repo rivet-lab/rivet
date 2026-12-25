@@ -431,7 +431,7 @@ mod tests {
     #[test]
     fn the_one_pass_search_agrees_with_the_reading_by_sets() {
         let alphabet = [b'k', b'K', b'i', b'x', 0x81, 0x90, 0xaa, 0x32, 0x60, b'y'];
-        let name_letters = [b'k', b'i', b'x', b'K'];
+        let name_letters = *b"kixK";
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
         let mut roll = move |n: usize| {
             seed = seed

@@ -27,8 +27,6 @@ pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::object_name;
-#[cfg(test)]
-pub(crate) use rivet_core::facade::skip_log;
 pub(crate) use rivet_core::facade::sql;
 pub(crate) use rivet_core::facade::test_hook;
 #[cfg(any(test, feature = "testkit"))]

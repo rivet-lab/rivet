@@ -2,7 +2,7 @@
 name = "rivet-cli-pipeline"
 version.workspace = true
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
 description = "Rivet's pipeline layer: the runners that drive a resolved plan from source to destination. Internal to rivet-cli, no stable API (ADR-0044)."

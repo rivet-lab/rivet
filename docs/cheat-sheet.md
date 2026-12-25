@@ -307,6 +307,7 @@ rivet state chunks       -c rivet.yaml -e {{NAME}}   # chunk checkpoint status
 rivet state reset-chunks -c rivet.yaml --stuck-checkpoints
 rivet state progression  -c rivet.yaml               # committed / verified boundaries
 rivet state runs         -c rivet.yaml --running     # run-status ledger
+rivet state move-slot    -c cdc.yaml -e {{NAME}}     # PostgreSQL CDC: an old slot to pgoutput, no re-baseline
 rivet state finish-run   -c rivet.yaml --run-id <id> # close a known-dead `running` row
 rivet metrics            -c rivet.yaml --last 10
 rivet journal            -c rivet.yaml -e {{NAME}}   # events, retries, quality issues
