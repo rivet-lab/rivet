@@ -28,10 +28,9 @@ fn of_link(e: &(dyn std::error::Error + 'static)) -> Option<AbsentObject> {
     if let Some(mysql::Error::MySqlError(my)) = e.downcast_ref::<mysql::Error>() {
         return mysql_absent(my.code);
     }
-    match e.downcast_ref::<tiberius::error::Error>() {
-        Some(tiberius::error::Error::Server(token)) => mssql_absent(token.code()),
-        _ => None,
-    }
+    e.downcast_ref::<tiberius::error::Error>()
+        .and_then(tiberius::error::Error::code)
+        .and_then(mssql_absent)
 }
 
 /// The object a MySQL error number names as absent: ER_NO_SUCH_TABLE, ER_BAD_DB_ERROR.
