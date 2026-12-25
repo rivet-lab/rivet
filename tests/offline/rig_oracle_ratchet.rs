@@ -60,7 +60,8 @@ const KNOWN_PRODUCT_DEFECT_CEILING: usize = 1; // ratchet-pin: failed-run-known-
 // 609 -> 610 (2026-12-10): the crash cells read every delivered (id, value) pair through one DuckDB read; closed when the rig oracle reads a crashed run's values.
 // 600 -> 585 (2026-12-23): the chunked crash twins, the parallel keyset crash tests and the rapid-run tests of the generated resilience matrix share seeded bodies.
 // 585 -> 577 (2026-12-24): eight Oracle cells share one rows-and-distinct-keys read, four new Oracle CDC cells read their parts through `assert_complete`, and the parallel MongoDB `_id` cell leaves its row count to the rig's own oracle.
-const DUCKDB_HELPER_CEILING: usize = 577; // ratchet-pin: duckdb-helper-sites (review 2027-02-01)
+// 577 -> 575 (2026-12-25): the `rivet cdc` flag cells are generated over one body per command.
+const DUCKDB_HELPER_CEILING: usize = 575; // ratchet-pin: duckdb-helper-sites (review 2027-02-01)
 
 /// Owned by a concurrent branch and migrated after it lands; not counted.
 const EXCLUDED: &[&str] = &["tests/live/live_cdc_type_parity.rs"];
