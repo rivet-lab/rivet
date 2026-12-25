@@ -221,12 +221,10 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                         }
                         Err(e) => {
                             let msg = crate::redact::redact_error(&e);
-                            if !debris.is_empty() {
-                                record_durable_parts(&st, part_row, &debris);
-                                let unit = UnitId::Chunk(chunk_index);
-                                for rec in debris.drain(..) {
-                                    fan_r.part(unit, rec);
-                                }
+                            record_durable_parts(&st, part_row, &debris);
+                            let unit = UnitId::Chunk(chunk_index);
+                            for rec in debris.drain(..) {
+                                fan_r.part(unit, rec);
                             }
                             fan_r.fail_on_err(
                                 &format!("chunk {chunk_index} state"),
@@ -319,8 +317,8 @@ mod tests {
             file_name: name.into(),
             rows,
             bytes: 10,
-            fingerprint: String::new(),
-            md5: String::new(),
+            fingerprint: format!("xxh3:{name}"),
+            md5: format!("md5:{name}"),
         };
         super::record_durable_parts(
             &store,
@@ -339,13 +337,28 @@ mod tests {
             },
             &[part("a.parquet", 3), part("b.parquet", 4)],
         );
-        let mut got: Vec<(String, i64)> = store
+        let mut got: Vec<_> = store
             .list_files_for_run("r1")
             .unwrap()
             .into_iter()
-            .map(|f| (f.file_name, f.row_count))
+            .map(|f| {
+                (
+                    f.file_name,
+                    f.row_count,
+                    f.content_fingerprint,
+                    f.content_md5,
+                )
+            })
             .collect();
         got.sort();
-        assert_eq!(got, vec![("a.parquet".into(), 3), ("b.parquet".into(), 4)]);
+        let logged = |name: &str, rows| {
+            (
+                name.to_string(),
+                rows,
+                format!("xxh3:{name}"),
+                format!("md5:{name}"),
+            )
+        };
+        assert_eq!(got, [logged("a.parquet", 3), logged("b.parquet", 4)]);
     }
 }
