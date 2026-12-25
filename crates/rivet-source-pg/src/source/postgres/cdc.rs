@@ -556,6 +556,65 @@ impl PgChangeStream {
             .collect()
     }
 
+    /// The `(schema, table)` the router reads a configured name as; `None` when the catalog holds no match.
+    pub(crate) fn elect_relation(
+        client: &mut Client,
+        cfg: &str,
+        say_note: bool,
+    ) -> Result<Option<(String, String)>> {
+        let matches: Vec<crate::source::cdc::identity::CatalogMatch> = client
+            .query(
+                "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, c.relkind::pg_catalog.text, \
+                        (c.relkind IN ('r','m') AND c.relpersistence = 'p') \
+                          AS capturable \
+                 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE c.relkind IN ('r','p','m','v','f') \
+                   AND n.nspname NOT IN ('pg_catalog','information_schema') \
+                   AND n.nspname NOT LIKE 'pg_temp%' \
+                   AND n.nspname NOT LIKE 'pg_toast%' \
+                   AND (c.oid = to_regclass($1) \
+                        OR (position('.' in $1) = 0 AND c.relname = $1) \
+                        OR (position('.' in $1) > 0 \
+                            AND n.nspname = split_part($1, '.', 1) \
+                            AND c.relname = substr($1, position('.' in $1) + 1)))",
+                &[&cfg],
+            )
+            .map_err(|e| {
+                if is_unresolvable_name_error(e.code()) {
+                    crate::error::coded(
+                        crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
+                        format!(
+                            "pg cdc: `{cfg}` names a relation in another database, or a relation whose name holds a dot ({e}). `table:` takes `table` or `schema.table` of the connected database, and a dotted `table:` is always read as `schema.table`; a relation whose name holds a dot cannot be captured by name: rename it."
+                        ),
+                    )
+                } else {
+                    anyhow::Error::new(e)
+                        .context(format!("pg cdc: listing catalog matches for `{cfg}`"))
+                }
+            })?
+            .iter()
+            .map(|r| crate::source::cdc::identity::CatalogMatch {
+                schema: r.get(0),
+                table: r.get(1),
+                kind: r.get::<_, String>(2),
+                capturable: r.get::<_, bool>(3),
+            })
+            .collect();
+        let matches: Vec<_> = match search_path_schema(client, cfg)? {
+            Some(sch) => matches.into_iter().filter(|m| m.schema == sch).collect(),
+            None => matches,
+        };
+        if matches.is_empty() {
+            return Ok(None);
+        }
+        let elected: crate::source::cdc::identity::CapturedTable =
+            crate::source::cdc::identity::resolve_captured_table(cfg, &matches)?;
+        if let Some(note) = election_note_to_say(elected.note.as_ref(), say_note) {
+            log::warn!(target: "rivet::source::postgres::cdc", "pg cdc: {note}");
+        }
+        Ok(Some((elected.schema, elected.table)))
+    }
+
     /// Live half of the routing guard: ask the CATALOG what each configured table actually is, and refuse a capture that could only ever drop everything.
     pub(crate) fn check_configured_tables_are_routable(
         client: &mut Client,
@@ -564,58 +623,7 @@ impl PgChangeStream {
     ) -> Result<()> {
         use anyhow::Context as _;
         for cfg in configured {
-            let matches: Vec<crate::source::cdc::identity::CatalogMatch> = client
-                .query(
-                    "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, c.relkind::pg_catalog.text, \
-                            (c.relkind IN ('r','m') AND c.relpersistence = 'p') \
-                              AS capturable \
-                     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-                     WHERE c.relkind IN ('r','p','m','v','f') \
-                       AND n.nspname NOT IN ('pg_catalog','information_schema') \
-                       AND n.nspname NOT LIKE 'pg_temp%' \
-                       AND n.nspname NOT LIKE 'pg_toast%' \
-                       AND (c.oid = to_regclass($1) \
-                            OR (position('.' in $1) = 0 AND c.relname = $1) \
-                            OR (position('.' in $1) > 0 \
-                                AND n.nspname = split_part($1, '.', 1) \
-                                AND c.relname = substr($1, position('.' in $1) + 1)))",
-                    &[&cfg.as_str()],
-                )
-                .map_err(|e| {
-                    if is_unresolvable_name_error(e.code()) {
-                        crate::error::coded(
-                            crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
-                            format!(
-                                "pg cdc: `{cfg}` names a relation in another database, or a relation whose name holds a dot ({e}). `table:` takes `table` or `schema.table` of the connected database, and a dotted `table:` is always read as `schema.table`; a relation whose name holds a dot cannot be captured by name: rename it."
-                            ),
-                        )
-                    } else {
-                        anyhow::Error::new(e)
-                            .context(format!("pg cdc: listing catalog matches for `{cfg}`"))
-                    }
-                })?
-                .iter()
-                .map(|r| crate::source::cdc::identity::CatalogMatch {
-                    schema: r.get(0),
-                    table: r.get(1),
-                    kind: r.get::<_, String>(2),
-                    capturable: r.get::<_, bool>(3),
-                })
-                .collect();
-            let matches: Vec<_> = match search_path_schema(client, cfg)? {
-                Some(sch) => matches.into_iter().filter(|m| m.schema == sch).collect(),
-                None => matches,
-            };
-            let resolved = if matches.is_empty() {
-                None
-            } else {
-                let elected: crate::source::cdc::identity::CapturedTable =
-                    crate::source::cdc::identity::resolve_captured_table(cfg, &matches)?;
-                if let Some(note) = election_note_to_say(elected.note.as_ref(), say_note) {
-                    log::warn!(target: "rivet::source::postgres::cdc", "pg cdc: {note}");
-                }
-                Some((elected.schema, elected.table))
-            };
+            let resolved = Self::elect_relation(client, cfg, say_note)?;
             let (rs, rt): (Option<&str>, Option<&str>) = match &resolved {
                 Some((sch, tbl)) => (Some(sch.as_str()), Some(tbl.as_str())),
                 None => (None, None),
@@ -1301,15 +1309,6 @@ fn slot_advanced_by_another(slot: &str, own: &str, confirmed: Option<&str>) -> O
     })
 }
 
-/// Why a configured table no relation answers to cannot be captured.
-pub(crate) fn absent_table_refusal(configured: &str) -> String {
-    format!(
-        "pg cdc: table `{configured}` does not exist on this server (as this connection's \
-         search_path resolves it), so no change to it could ever be captured; nothing was read \
-         or written. Create the table, or fix `table:` in the export, then re-run."
-    )
-}
-
 /// Why a configured table the schema probe cannot prepare is refused.
 pub(crate) fn table_probe_refusal(
     table: &str,
@@ -1317,11 +1316,11 @@ pub(crate) fn table_probe_refusal(
     said: &str,
 ) -> anyhow::Error {
     if sqlstate == Some("42P01") {
-        return crate::error::CodedError::new(
-            crate::error::codes::SOURCE_CDC_PREREQUISITE,
-            absent_table_refusal(table),
-        )
-        .into();
+        return crate::source::cdc::table_absent(
+            "pg",
+            table,
+            "as this connection's search_path resolves it",
+        );
     }
     crate::source::cdc::table_unreadable("pg", table, said)
 }
@@ -1681,6 +1680,18 @@ pub(crate) fn relation_from_rows(rows: &[Vec<Option<String>>]) -> Option<(String
         Some([Some(schema), Some(table), ..]) => Some((schema.clone(), table.clone())),
         None | Some([] | [_] | [None, ..] | [Some(_), None, ..]) => None,
     }
+}
+
+/// The `oid` of the relation routing elects for `cfg`; a TRUNCATE or a rewrite of the table keeps it.
+pub(crate) fn table_number(client: &mut Client, cfg: &str) -> Result<Option<String>> {
+    let Some((schema, table)) = PgChangeStream::elect_relation(client, cfg, false)? else {
+        return Ok(None);
+    };
+    let row = client.query_one(
+        "SELECT to_regclass(format('%I.%I', $1::pg_catalog.text, $2::pg_catalog.text))::pg_catalog.oid::pg_catalog.text",
+        &[&schema, &table],
+    )?;
+    Ok(row.get(0))
 }
 
 /// The type labels of a captured table's change that the session has not met, in the order they appear.
@@ -3289,17 +3300,6 @@ mod tests {
         );
     }
 
-    /// The absent-table refusal names the configured string and both remedies.
-    #[test]
-    fn an_absent_table_is_named_with_its_remedy() {
-        assert_eq!(
-            absent_table_refusal("public.orders"),
-            "pg cdc: table `public.orders` does not exist on this server (as this connection's \
-             search_path resolves it), so no change to it could ever be captured; nothing was \
-             read or written. Create the table, or fix `table:` in the export, then re-run."
-        );
-    }
-
     /// A position is past the bound only when there is one and it lies strictly beyond it.
     #[test]
     fn a_position_is_past_the_bound_only_strictly_beyond_one() {
@@ -3322,7 +3322,14 @@ mod tests {
             crate::error::error_code(&absent),
             Some("RIVET_SOURCE_CDC_PREREQUISITE")
         );
-        assert_eq!(absent.to_string(), absent_table_refusal("orders"));
+        assert_eq!(
+            absent.to_string(),
+            "pg cdc: table `orders` does not exist on this server (as this connection's \
+             search_path resolves it), so no change to it can be captured. Create the table, or \
+             fix `table:` in the export, then re-run. If the table was captured before and has \
+             been dropped, take it out of the config: the rows it had stay in the destination until \
+             you delete them there."
+        );
         for other in [Some("42501"), None] {
             let denied = table_probe_refusal("orders", other, "permission denied for table orders");
             assert_eq!(
@@ -5393,6 +5400,51 @@ mod tests {
             let all = sent(queries);
             assert_eq!(asked("pg_logical_slot_peek_changes", &all), 1, "{all:?}");
             assert_eq!(asked("AS untouched", &all), 1, "{all:?}");
+        }
+    }
+
+    /// A bare name two schemas hold is the table the search path finds, and its number is that table's `oid`; a name the catalog lacks has none.
+    #[test]
+    fn a_table_number_is_the_oid_of_the_table_the_search_path_elects() {
+        use crate::connect::postgres::wire_recorder::Script;
+        use postgres::types::Type;
+        let text = |s: &str| Some(s.as_bytes().to_vec());
+        for held in [true, false] {
+            let found = |schema: &str| vec![text(schema), text("t"), text("r"), Some(vec![1])];
+            let (mut stream, _queries) = scripted_stream(vec![
+                Script {
+                    statement: "AS capturable",
+                    params: vec![Type::TEXT.oid()],
+                    columns: [Type::TEXT, Type::TEXT, Type::TEXT, Type::BOOL]
+                        .map(|t| t.oid())
+                        .to_vec(),
+                    rows: if held {
+                        vec![found("other"), found("public")]
+                    } else {
+                        vec![]
+                    },
+                },
+                Script {
+                    statement: "SELECT n.nspname::pg_catalog.text FROM pg_class",
+                    params: vec![Type::TEXT.oid()],
+                    columns: vec![Type::TEXT.oid()],
+                    rows: if held {
+                        vec![vec![text("public")]]
+                    } else {
+                        vec![]
+                    },
+                },
+                Script {
+                    statement: "to_regclass(format(",
+                    params: vec![Type::TEXT.oid(), Type::TEXT.oid()],
+                    columns: vec![Type::TEXT.oid()],
+                    rows: vec![vec![text("16385")]],
+                },
+            ]);
+            let elected = PgChangeStream::elect_relation(&mut stream.client, "t", false).unwrap();
+            assert_eq!(elected, held.then(|| ("public".into(), "t".into())));
+            let number = table_number(&mut stream.client, "t").unwrap();
+            assert_eq!(number.as_deref(), held.then_some("16385"));
         }
     }
 

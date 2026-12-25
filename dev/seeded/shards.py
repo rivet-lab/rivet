@@ -122,10 +122,10 @@ def coverage_problems(shards: Sequence[dict], expected: Sequence[str]) -> list[s
 
 
 def load() -> tuple[list[Row], set[str], set[str]]:
-    """The ledger's rows, the devbox-only live test names, and every live test name (generated cells also as module::cell, as the ledger names them)."""
+    """The ledger's rows, the devbox-only live test names, and every live test name (a generated cell also as module::cell and a `state_cells!` test also by its body, as the ledger names them)."""
     from dev.release_oracle import live_modules
     table = live_modules.live_test_table()
-    live = {name for _, name, _ in table} | {f"{m}::{name}" for m, name, _ in table if "::" in name} | live_modules.lib_live_tests()
+    live = {name for _, name, _ in table} | {f"{m}::{name}" for m, name, _ in table if "::" in name} | live_modules.state_bodies() | live_modules.lib_live_tests()
     return parse_manifest(read_yaml(MANIFEST)), live_modules.part_tests(DEVBOX, table), live
 
 
@@ -181,11 +181,13 @@ def self_test() -> int:
     real_plan = plan(real, devbox, live)
     for made in (real_plan, plan(real, devbox, live, secs=priced)):
         assert not coverage_problems(made, expected(real, devbox)), "the real plan drops or doubles a seed"
-    from dev.release_oracle.live_modules import lib_live_tests
-    lib_live = lib_live_tests()
+    from dev.release_oracle import live_modules
+    lib_live = live_modules.lib_live_tests()
     needing = {s for s in hosted if any(c.startswith(LIB) and c.removeprefix(LIB) in lib_live for c in cells_of(real, s))}
     lean = {s for sh in real_plan if sh["stack"] == "lean" for s in sh["seeds"].split(",")}
+    per_backend = {s for s in hosted if cells_of(real, s) & live_modules.state_bodies()}
     assert needing, "no hosted seed grades a live test under src/: the lib live names are not read"
+    assert per_backend and per_backend <= lean, f"a seed whose cell is a state_cells! body runs without the stack: {sorted(per_backend - lean)}"
     assert needing <= lean, f"a seed whose cell is a live test under src/ runs without the stack: {sorted(needing - lean)}"
     generated = {s for s in hosted if any(c.removeprefix(LIB).count("::") == 2 for c in cells_of(real, s))}
     assert generated, "no hosted seed grades a generated cell: the module::cell form is not read"
