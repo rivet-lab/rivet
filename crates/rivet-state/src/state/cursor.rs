@@ -3044,6 +3044,19 @@ mod tests {
         }
     }
 
+    /// A config that names no source is left to the refusal of its URL.
+    #[test]
+    fn neighbour_a_key_without_a_source_is_not_refused_for_its_progress() {
+        let s = store();
+        s.update_with_column(&delivering(LOCALHOST, LANDING), "100")
+            .unwrap();
+        s.refuse_respelled_source(&delivering("", LANDING)).unwrap();
+        refusal(
+            s.refuse_respelled_source(&delivering(LOOPBACK, LANDING)),
+            "RIVET_STATE_CURSOR_SOURCE_RESPELLED",
+        );
+    }
+
     /// The remedy for two servers works from the refused state.
     #[test]
     fn two_servers_sharing_a_destination_start_over_by_accept_then_reset() {
