@@ -1123,7 +1123,9 @@ impl CdcScenario {
             super::LiveSource::Sql(super::SqlEngine::Mysql) => Self::mysql_with(label, COLS, by_id),
             super::LiveSource::Sql(super::SqlEngine::Mssql) => Self::mssql_with(label, COLS, by_id),
             #[cfg(feature = "oracle")]
-            super::LiveSource::Sql(super::SqlEngine::Oracle) => Self::oracle_with(label, by_id),
+            super::LiveSource::Sql(super::SqlEngine::Oracle) => {
+                Self::oracle_with(label, |rig, _| shape(rig, "ID"))
+            }
             super::LiveSource::Mongo => {
                 let collection = super::unique_name(label);
                 Self::mongo_collection_with(label, &collection, |rig, _| shape(rig, "_id"))
@@ -1449,7 +1451,21 @@ impl CdcScenario {
             ScnExec::Mongo(_) => "_id",
             ScnExec::MySql(_) | ScnExec::Pg(_) | ScnExec::Mssql { .. } => "id",
             #[cfg(feature = "oracle")]
-            ScnExec::Oracle => "id",
+            ScnExec::Oracle => "ID",
+        }
+    }
+
+    /// The value column as the warehouse holds it: Oracle folds a bare name up, the key's as well.
+    pub fn value(&self) -> &'static str {
+        if self.pk() == "ID" { "V" } else { "v" }
+    }
+
+    /// The table `rivet load` writes: the captured name, on Oracle with the schema its config spells joined on.
+    pub fn landed(&self) -> String {
+        if self.pk() == "ID" {
+            format!("RIVET_{}", self.table)
+        } else {
+            self.table.clone()
         }
     }
 

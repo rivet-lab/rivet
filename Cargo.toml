@@ -134,7 +134,7 @@ arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
 uuid = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
-oracledb = "=26.0.0-beta.4"
+oracledb = "=26.0.0-beta.7"
 simdutf8 = "0.1"
 atoi = "3"
 rivet-config = { workspace = true, features = ["testkit"] }
