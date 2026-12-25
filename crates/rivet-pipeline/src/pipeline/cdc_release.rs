@@ -8,6 +8,8 @@ use crate::source::cdc::Position;
 use crate::source::engine_interface::{CdcAnchor, EngineInterface, Engines, SlotMove};
 use crate::state::{ProgressKey, StateStore};
 
+use super::summary::RunSummary;
+
 /// How to ask a server whether a slot exists.
 pub(super) trait SlotProbe {
     /// Whether the slot exists on the server.
@@ -184,6 +186,42 @@ impl FirstRun {
         })
     }
 
+    /// The anchor still to release after the baseline `legs`: none once a leg wrote a part, which only this anchor continues from; a stop then says what is kept.
+    pub(super) fn unless_a_leg_wrote_parts(
+        self,
+        legs: &[(Result<()>, RunSummary)],
+    ) -> Option<Self> {
+        let wrote = seeded!(
+            "baseline-parts-release-the-anchor",
+            legs.iter().any(|(_, leg)| leg.validated == Some(false)),
+            legs.iter().any(|(_, leg)| leg.files_committed > 0)
+        );
+        let wrote = seeded!("validate-failed-baseline-releases-its-anchor", false, wrote);
+        if !wrote {
+            return Some(self);
+        }
+        if legs.iter().any(|(result, _)| result.is_err()) {
+            log::warn!("{}", self.kept_message());
+        }
+        None
+    }
+
+    /// What a stop that keeps the anchor says: what stays, why, and how to give the export up.
+    fn kept_message(&self) -> String {
+        let (what, remedy) = match (&self.slot, &self.checkpoint) {
+            (Some(slot), _) => (format!("replication slot '{slot}'"), drop_slot(slot)),
+            (None, Some(path)) => (
+                format!("checkpoint '{}'", path.display()),
+                delete_file(path),
+            ),
+            (None, None) => ("anchor".to_string(), "delete the export".to_string()),
+        };
+        format!(
+            "cdc: export '{}' stopped on its first run after its baseline wrote parts, so its {what} stays: the next run continues from it and captures every change made since. To give this export up instead, {remedy}",
+            self.export
+        )
+    }
+
     /// When `outcome` is a stop and the run delivered nothing, drop the slot, delete the checkpoint and forget the capture this run created.
     pub(super) fn release_after(self, config: &Config, state: &StateStore, outcome: &Result<()>) {
         let server = self.slot.as_ref().and_then(|_| {
@@ -233,23 +271,21 @@ impl FirstRun {
                 false => Ok(()),
             })
         {
-            let remedy = format!("run `SELECT pg_drop_replication_slot('{slot}')` on the source");
             not_released(
                 &self.export,
                 &format!("replication slot '{slot}'"),
                 &e,
-                &remedy,
+                &drop_slot(slot),
             );
         }
         if let Some(path) = &self.checkpoint
             && let Err(e) = remove_file(path)
         {
-            let remedy = format!("delete the file '{}'", path.display());
             not_released(
                 &self.export,
                 &format!("checkpoint '{}'", path.display()),
                 &e,
-                &remedy,
+                &delete_file(path),
             );
         }
         if let Err(e) = state.forget_captured_tables(&self.key, &self.destination) {
@@ -260,6 +296,16 @@ impl FirstRun {
             not_released(&self.export, "capture record", &e, &remedy);
         }
     }
+}
+
+/// The remedy that drops the slot by hand.
+fn drop_slot(slot: &str) -> String {
+    format!("run `SELECT pg_drop_replication_slot('{slot}')` on the source")
+}
+
+/// The remedy that removes the checkpoint by hand.
+fn delete_file(path: &std::path::Path) -> String {
+    format!("delete the file '{}'", path.display())
 }
 
 /// Remove `path`; an absent file is released already.
@@ -572,6 +618,59 @@ mod tests {
         first.release(&state, &stopped(), Some(&broken));
         assert!(!dir.path().join("cdc/o.ckpt").exists());
         assert!(state.captured_tables(&key, &dest).unwrap().is_none());
+    }
+
+    /// A leg that wrote a part keeps the anchor whether it failed or not, and a leg that wrote none leaves it to the release.
+    #[test]
+    fn a_leg_that_wrote_a_part_keeps_the_anchor_and_a_stop_says_so() {
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+        install_warn_capture();
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let after = |name: &str, source: &str, legs: &[(bool, usize)]| {
+            let (path, config, export) = config_with(dir.path(), name, source);
+            let slots = FakeSlots::holding(&[]);
+            let server: &dyn SlotProbe = &slots;
+            let first = FirstRun::proven(
+                (ENGINES.of)(config.source.source_type),
+                &config,
+                &export,
+                &state,
+                &path,
+                (config.source.source_type == SourceType::Postgres).then_some(server),
+            );
+            let legs: Vec<_> = legs
+                .iter()
+                .map(|(ok, files)| {
+                    let mut leg = RunSummary::stub_for_testing("r", "leg");
+                    leg.files_committed = *files;
+                    (if *ok { Ok(()) } else { stopped() }, leg)
+                })
+                .collect();
+            let released = first.unwrap().unless_a_leg_wrote_parts(&legs).is_some();
+            let said = captured_warnings_mentioning(&format!("export '{name}' stopped"));
+            (released, said)
+        };
+        let nothing = (true, Vec::new());
+        assert_eq!(after("kept_no_legs", PG_SOURCE, &[]), nothing);
+        assert_eq!(after("kept_no_part", PG_SOURCE, &[(false, 0)]), nothing);
+        let quiet = (false, Vec::new());
+        assert_eq!(after("kept_landed", PG_SOURCE, &[(true, 1)]), quiet);
+        let (released, said) = after("kept_slot", PG_SOURCE, &[(true, 0), (false, 2)]);
+        assert_eq!((released, said.len()), (false, 1), "{said:?}");
+        assert!(
+            said[0].contains("so its replication slot 's_o' stays: the next run continues from it")
+                && said[0].contains("run `SELECT pg_drop_replication_slot('s_o')` on the source"),
+            "{said:?}"
+        );
+        let (released, said) = after("kept_file", MYSQL_SOURCE, &[(false, 1)]);
+        assert_eq!((released, said.len()), (false, 1), "{said:?}");
+        let ckpt = dir.path().join("cdc/o.ckpt").display().to_string();
+        assert!(
+            said[0].contains(&format!("so its checkpoint '{ckpt}' stays"))
+                && said[0].contains(&format!("delete the file '{ckpt}'")),
+            "{said:?}"
+        );
     }
 
     /// The warning names the export, the part that stayed, its cause, and the remedy.

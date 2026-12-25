@@ -185,6 +185,15 @@ fn delivered_run_may_stay(rig: Rig) -> Rig {
     a_judged_run_may_leave(rig, &[Leftover::DeliveredRun])
 }
 
+/// `rig` for a first CDC run that fails after its baseline wrote parts: its anchor, the stream's state row and `left` stay.
+fn kept_anchor_may_stay(rig: Rig, left: &[Leftover]) -> Rig {
+    let anchor = [Leftover::CdcCheckpoint, Leftover::ChunkCheckpoint];
+    rig.a_failed_run_may_leave(
+        &[&anchor, left].concat(),
+        "a first run whose baseline wrote parts keeps the anchor it created, the stream's own state row, and what the baseline left",
+    )
+}
+
 /// RESULTS 2: `run --validate` over a destination that fails verification exits as `rivet validate` does on that prefix.
 fn run_validate_flag(engine: SqlEngine) {
     let (table, _guard) = id_v_table(engine, "oc_validate", ROWS);
@@ -329,9 +338,9 @@ pub(crate) fn failed_validate_first_snapshot_is_taken_again(
 ) {
     exec(Churn::Insert(1));
     exec(Churn::Insert(3));
-    let rig = delivered_run_may_stay(rig.cdc_line("initial: snapshot")).a_failed_run_may_leave(
-        &[Leftover::CdcCheckpoint, Leftover::ChunkCheckpoint],
-        "a first run keeps the anchor it created and the stream's own state row",
+    let rig = kept_anchor_may_stay(
+        delivered_run_may_stay(rig.cdc_line("initial: snapshot")),
+        &[],
     );
     let out = rig.out_dir();
     let snap = out.join("snapshot");
@@ -2773,6 +2782,57 @@ fn a_cdc_run_without_its_success_marker_is_a_delivery(kind: SourceType) {
         (baseline, stream, integer_keys(&snap, key), changes, marked),
         (true, true, vec![1, 3], vec![5], [true, true]),
         "(baseline coded, stream coded, baseline keys, change 5, _SUCCESS of both)"
+    );
+}
+
+/// A first CDC run whose baseline wrote its parts and not `manifest.json` keeps the anchor and says so: a delete made before the next run reaches the destination.
+fn a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut s = checkpoint_stream(kind, "oc_cdckept");
+    if matches!(LiveSource::of(kind), LiveSource::Sql(SqlEngine::Pg)) {
+        s.sql("SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name LIKE 'oc_cdckept_slot%' AND NOT active");
+    }
+    let left = [
+        Leftover::OrphanPart,
+        Leftover::FileLog,
+        Leftover::ObservedSchema,
+    ];
+    s.rig = kept_anchor_may_stay(s.rig, &left);
+    let key = match LiveSource::of(kind) {
+        LiveSource::Sql(engine) if engine.folds_upper() => "ID",
+        LiveSource::Sql(_) => "id",
+        LiveSource::Mongo => "_id",
+    };
+    s.insert(1);
+    s.insert(3);
+    s.settle();
+    let out = s.rig.out_dir();
+    let blocker = out.join("snapshot").join("manifest.json");
+    std::fs::create_dir_all(&blocker).expect("a directory where rivet writes `manifest.json`");
+    let stopped = s.rig.run();
+    std::fs::remove_dir(&blocker).expect("unblock the destination");
+    let said = text(&stopped);
+    let first = (
+        stopped.status.success(),
+        said.contains("[RIVET_DEST_MANIFEST_NOT_WRITTEN]"),
+        said.matches("stopped on its first run after its baseline wrote parts")
+            .count(),
+    );
+    s.delete(1);
+    s.insert(5);
+    s.settle();
+    s.rig.run_ok();
+    let deleted = delivered_keys(&out, "__op").contains(&"delete".to_string());
+    let mut got = delivered_keys(&out, key);
+    got.dedup();
+    assert_eq!(
+        (first, deleted, got),
+        (
+            (false, true, 1),
+            true,
+            ["1", "3", "5"].map(String::from).to_vec()
+        ),
+        "((first exit, coded, kept said), delete delivered, keys)\n{said}"
     );
 }
 
@@ -7219,6 +7279,42 @@ fn a_cdc_run_without_its_success_marker_is_a_delivery_oracle() {
 fn a_cdc_run_without_its_success_marker_is_a_delivery_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_cdc_run_without_its_success_marker_is_a_delivery(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor(SourceType::Mongo)
 }
 
 #[test]

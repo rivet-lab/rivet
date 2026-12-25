@@ -5465,6 +5465,18 @@ define_scenarios! {
             stem: "a_cdc_run_without_its_success_marker_is_a_delivery",
         }),
     };
+    ContractFirstCdcRunKeepsItsAnchor => {
+        matrix: OperatorContract,
+        id: "first_cdc_run_with_baseline_parts_keeps_its_anchor",
+        what: "a first CDC run whose baseline wrote its parts and could not write `manifest.json` keeps its slot or checkpoint and says so: a row deleted before the next run reaches the destination as a delete",
+        codes: &[codes::DEST_MANIFEST_NOT_WRITTEN],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor",
+            stem: "a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor",
+        }),
+    };
     ContractRunReconcileFailure => {
         matrix: OperatorContract,
         id: "run_reconcile_failure_is_a_failed_run",
@@ -8880,6 +8892,14 @@ define_scenarios! {
         codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened", stem: "a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened" }),
+    };
+    SabotageSourceColumnWidenedKeysetClickhouse => {
+        matrix: Sabotage,
+        id: "source_column_widened_keyset_clickhouse",
+        what: "a source column widened from 32 to 64 bits between two loaded runs of a `keyset_incremental` export into ClickHouse, whose change log sorts by nothing: the load is refused on every attempt (RIVET_LOAD_TARGET_OBJECT_CONFLICT, exit 5) with the warehouse untouched, `rivet validate` leaves the refusal, and the `ALTER TABLE ... MODIFY COLUMN` the refusal prints, run as printed, lets the load deliver the source, a value past 32 bits included",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened", stem: "a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened" }),
     };
     SabotageEqualCursorVersionsClickhouse => {
         matrix: Sabotage,

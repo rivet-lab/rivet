@@ -1722,6 +1722,23 @@ seeds:
       oracle:
         cells: [oracle_cdc_first_snapshot_that_failed_validate_is_taken_again]
 
+  - name: baseline-parts-release-the-anchor
+    class: "a first CDC run whose baseline wrote its parts and then failed releases the anchor, so a row deleted before the retry stays in the destination with no delete"
+    history: "see #1353 - `manifest.json` of the first snapshot cannot be written: the slot or checkpoint is released, the retry anchors anew and the first run's parts keep the deleted row"
+    scope: source
+    switch: baseline-parts-release-the-anchor
+    engines:
+      postgres:
+        cells: [a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_postgres, "lib:a_leg_that_wrote_a_part_keeps_the_anchor_and_a_stop_says_so"]
+      mysql:
+        cells: [a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_mysql, "lib:a_leg_that_wrote_a_part_keeps_the_anchor_and_a_stop_says_so"]
+      mssql:
+        cells: [a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_mssql, "lib:a_leg_that_wrote_a_part_keeps_the_anchor_and_a_stop_says_so"]
+      mongo:
+        cells: [a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_mongo, "lib:a_leg_that_wrote_a_part_keeps_the_anchor_and_a_stop_says_so"]
+      oracle:
+        cells: [a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_oracle, "lib:a_leg_that_wrote_a_part_keeps_the_anchor_and_a_stop_says_so"]
+
   - name: unmarked-delivery-holds-cursor
     class: "an incremental run whose manifest landed and whose `_SUCCESS` write failed leaves the cursor where it was, so the next run takes the window again and `rivet load` counts its rows twice"
     history: "see #1437 - a directory at `_SUCCESS`: the run stops, both runs' manifests say success and the rows are delivered twice"
@@ -6202,6 +6219,20 @@ seeds:
       clickhouse:
         cells:
           - "lib:an_existing_change_log_that_this_load_would_corrupt_is_refused"
+
+  - name: clickhouse-unsorted-log-unchecked
+    class: "an existing ClickHouse change log that sorts and partitions by nothing is taken for an absent one, so a changed column type is not refused and the server converts every value, exit 0"
+    history: "found 2026-12-24 (PostgreSQL, keyset_incremental, main 746411b9): int widened to bigint, 5000000000 served as 705032704 after INCREMENTAL LOAD OK"
+    scope: target
+    switch: clickhouse-unsorted-log-unchecked
+    engines:
+      bigquery:
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; the BigQuery loader has its own check of an existing table"
+      snowflake:
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; the Snowflake loader has its own check of an existing table"
+      clickhouse:
+        cells:
+          - "lib:a_log_that_sorts_by_nothing_is_checked_before_an_append"
 
   - name: clickhouse-drops-an-equal-part
     class: "ClickHouse Cloud and replicated tables drop an insert equal to an earlier one of the same table, so of several equal parts one lands and the load reports the full count, exit 0"

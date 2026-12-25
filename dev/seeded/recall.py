@@ -10,6 +10,7 @@ See docs/seeded-recall.md for what a row means and how to add a seed.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -26,7 +27,7 @@ from dev.pytools import evidence
 from dev.pytools.engine_keys import source_keys
 from dev.release_oracle import stand_health, stand_needs
 from dev.release_oracle.core import SKIP_ALLOWED, Ledger, SkipCause, isolate_state_db, nextest_filter, nextest_outcomes, nextest_panics, read_yaml, self_skipped
-from dev.release_oracle.live_modules import EXCLUSIVE_ENV, exclusive_tests, live_modules_env
+from dev.release_oracle.live_modules import EXCLUSIVE_ENV, exclusive_tests, live_modules_env, state_backends
 from dev.seeded import run_record
 from dev.seeded.patch_seeds import PATCH_SEEDS
 
@@ -273,10 +274,21 @@ def stale_message(seed: str, patch_text: str, git_out: str) -> str:
     return f"seed {seed} no longer applies to {', '.join(named)}: update the patch"
 
 
-def skip_keys(skipped: dict[str, str], cell: str) -> list[str]:
-    """The self-skip records (`module::fn`) that are this cell: its whole test path, or a whole-segment suffix of the record."""
+@functools.cache
+def spellings(cell: str) -> tuple[str, ...]:
+    """The test names a manifest cell stands for: its own, and for a `state_cells!` body one per state backend."""
     bare = cell.removeprefix(LIB)
-    return [k for k in skipped if k == bare or k.endswith("::" + bare)]
+    return bare, *(f"{bare}::{label}" for label, _ in state_backends())
+
+
+def is_cell(path: str, cell: str) -> bool:
+    """Whether the test at `path` is this cell: the whole path or a whole-segment suffix of it is one of its spellings."""
+    return any(path == n or path.endswith("::" + n) for n in spellings(cell))
+
+
+def skip_keys(skipped: dict[str, str], cell: str) -> list[str]:
+    """The self-skip records (`module::fn`) that are this cell."""
+    return [k for k in skipped if is_cell(k, cell)]
 
 
 def drop_skips(skipped: dict[str, str], cell: str) -> None:
@@ -291,8 +303,7 @@ def cell_outcomes(out: str, skipped: dict[str, str], cells: tuple[str, ...]) -> 
     panics = nextest_panics(out)
     res: dict[str, str] = {}
     for c in cells:
-        bare = c.removeprefix(LIB)
-        named = [(n, s) for n, s in final.items() if n == bare or n.endswith("::" + bare)]
+        named = [(n, s) for n, s in final.items() if is_cell(n, c)]
         seen = [s for _, s in named]
         failed = [n for n, s in named if s == "FAIL" or s.startswith("FAIL ")]
         if not seen:
@@ -517,7 +528,7 @@ class Cargo:
             skip_log = log.with_suffix(f"{tag}.skips")
             skip_log.write_text("")
             p = sh([*self.nextest(["run"], group), "--run-ignored", "all", "--no-fail-fast", "--retries", "0", *threads,
-                    "-E", nextest_filter([c.removeprefix(LIB) for c in group])],
+                    "-E", nextest_filter([n for c in group for n in spellings(c)])],
                    cwd=self.tree, env={**self.env, **extra, **env, "RIVET_SKIP_LOG": str(skip_log)})
             (log if not tag else log.with_suffix(f"{tag}.log")).write_text(p.stdout)
             skipped = self_skipped(skip_log)
@@ -553,8 +564,9 @@ def stand_refusal(cargo: Cargo, cells: list[str], sleep=time.sleep) -> str:
         p = sh([*cargo.nextest(["run"], live), "--retries", "0", *args], cwd=cargo.tree, env={**cargo.env, **env})
         return p.returncode, p.stdout
 
-    return stand_needs.ask(nextest, {}, [("", c) for c in live], {}, again=cargo.again[1] if cargo.again else None,
-                           only=f"binary(=live_suite) & ({nextest_filter(live)})", sleep=sleep).refusal
+    named = [n for c in live for n in spellings(c)]
+    return stand_needs.ask(nextest, {}, [("", n) for n in named], {}, again=cargo.again[1] if cargo.again else None,
+                           only=f"binary(=live_suite) & ({nextest_filter(named)})", sleep=sleep).refusal
 
 
 def recompiled(build_out: str) -> bool:
@@ -1102,6 +1114,10 @@ def selector_self_test() -> None:
     log = "        PASS [   1.0s] (1/2) rivet::live_suite m::first::postgres\n        FAIL [   1.0s] (2/2) rivet::live_suite m::second::postgres\n"
     assert cell_outcomes(log, {}, ("m::first::postgres", "m::second::postgres", "m::third::postgres")) == \
         {"m::first::postgres": "PASS", "m::second::postgres": "FAIL", "m::third::postgres": "ABSENT"}, "the same engine under two boundaries is two cells"
+    both = "        PASS [   1.0s] (1/2) rivet::live_suite m::t1::sqlite\n        {} [   1.0s] (2/2) rivet::live_suite m::t1::postgres\n"
+    assert cell_outcomes(both.format("PASS"), {}, ("t1", "t")) == {"t1": "PASS", "t": "ABSENT"}, "a state_cells! body is graded by the test of each backend"
+    assert cell_outcomes(both.format("FAIL"), {}, ("t1",)) == {"t1": "FAIL"} and cell_outcomes(both.format("PASS"), {"m::t1::postgres": "no state"}, ("t1",)) == {"t1": "SKIP"}
+    assert is_cell("m::t1", "t1") and not is_cell("m::xt1::sqlite", "t1") and not is_cell("m::t1::other", "t1"), "a whole path segment and a known backend"
     skips = {"m::first::postgres": "no stand"}
     assert skip_keys(skips, "m::first::postgres") == ["m::first::postgres"] and skip_keys(skips, "m::second::postgres") == []
     assert skip_keys({"live_a::t1": "x"}, "t1") == ["live_a::t1"] and skip_keys({"live_a::t1": "x"}, "1") == [], "a whole path segment, never a suffix"
