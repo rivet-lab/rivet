@@ -105,15 +105,17 @@ fn cached_table_map(
     (std::sync::Arc::new(tme), names, labels, types)
 }
 
-/// The entries of `all` at the positions `keep`; every one when there is no projection.
+/// The `names` and the `types` at the positions `keep`; all of them when there is no projection.
 fn kept_of(
-    all: std::sync::Arc<[String]>,
+    names: std::sync::Arc<[String]>,
+    types: Option<std::sync::Arc<[String]>>,
     keep: Option<&[usize]>,
-) -> Result<std::sync::Arc<[String]>> {
-    match keep {
-        Some(k) => project_names(&all, k),
-        None => Ok(all),
-    }
+) -> Result<(std::sync::Arc<[String]>, Option<std::sync::Arc<[String]>>)> {
+    let Some(keep) = keep else {
+        return Ok((names, types));
+    };
+    let types = types.map(|t| project_names(&t, keep)).transpose()?;
+    Ok((project_names(&names, keep)?, types))
 }
 
 /// The checkpoint key holding the start time of a file named with no commit in it, which tells it from a later file of the same name.
@@ -1431,10 +1433,8 @@ impl MysqlChangeStream {
                 let keep = captured_keep.map(Option::unwrap_or_default);
                 let full_arity = image_names.len();
                 let all_names = image_names.clone();
-                let image_names = kept_of(image_names, keep.as_deref())?;
-                let image_types = image_types
-                    .map(|t| kept_of(t, keep.as_deref()))
-                    .transpose()?;
+                let (image_names, image_types) =
+                    kept_of(image_names, image_types, keep.as_deref())?;
                 let project = |r| match &keep {
                     Some(k) => grants::project_row(r, k),
                     None => r,
@@ -3247,9 +3247,15 @@ mod tests {
     #[test]
     fn a_projection_keeps_the_entries_at_its_positions() {
         let all: std::sync::Arc<[String]> = vec!["a".to_string(), "b".into(), "c".into()].into();
-        assert_eq!(kept_of(all.clone(), None).unwrap(), all);
-        assert_eq!(kept_of(all.clone(), Some(&[0, 2])).unwrap()[..], ["a", "c"]);
-        let refused = kept_of(all, Some(&[0, 3])).unwrap_err();
+        let both = Some(all.clone());
+        assert_eq!(
+            kept_of(all.clone(), both.clone(), None).unwrap(),
+            (all.clone(), both.clone())
+        );
+        let (names, types) = kept_of(all.clone(), both, Some(&[0, 2])).unwrap();
+        assert_eq!(names[..], ["a", "c"]);
+        assert_eq!(types.unwrap()[..], ["a", "c"]);
+        let refused = kept_of(all, None, Some(&[0, 3])).unwrap_err();
         assert_eq!(
             crate::error::code_of(&refused),
             Some(crate::error::codes::INTERNAL_SOURCE_INVARIANT)

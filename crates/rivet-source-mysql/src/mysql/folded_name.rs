@@ -237,12 +237,12 @@ mod tests {
     /// A name that holds non-ASCII letters is found where it is written and nowhere else.
     #[test]
     fn a_non_ascii_name_is_found_as_it_is_written() {
-        for name in ["позиции_items", "bücher_kinds"] {
+        for name in ["θέσεις_items", "bücher_kinds"] {
             let named = format!("TRUNCATE TABLE shop.`{}`", name.to_ascii_uppercase());
             assert!(mentions_name(true, name, named.as_bytes()), "{name}");
         }
-        let other = "TRUNCATE TABLE shop.`остатки_items`";
-        assert!(!mentions_name(true, "позиции_items", other.as_bytes()));
+        let other = "TRUNCATE TABLE shop.`υπόλοιπα_items`";
+        assert!(!mentions_name(true, "θέσεις_items", other.as_bytes()));
     }
 
     /// ASCII case folds either way and the length must agree.

@@ -39,7 +39,10 @@ macro_rules! test_anyhow {
 #[track_caller]
 pub fn test_failed(args: std::fmt::Arguments<'_>) -> ! {
     let at = std::panic::Location::caller();
-    eprintln!("test support failed at {at}: {args}");
+    let _ = std::io::Write::write_fmt(
+        &mut std::io::stderr(),
+        format_args!("test support failed at {at}: {args}\n"),
+    );
     std::panic::resume_unwind(Box::new(std::fmt::format(args)))
 }
 
