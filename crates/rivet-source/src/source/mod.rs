@@ -208,6 +208,17 @@ pub struct ExportRequest<'a> {
     pub key_rest: &'a [String],
     /// A parallel range worker's page: its composite floor and ceiling may name only the leading key columns.
     pub key_range: bool,
+    /// Read one row at the edge of what the cursor column holds instead of the rows past `cursor`.
+    pub edge: Option<CursorEdge>,
+}
+
+/// The one row a request with [`ExportRequest::edge`] reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorEdge {
+    /// A row at or past the request's cursor, whatever its settle window.
+    AtOrPastCursor,
+    /// The row with the newest cursor value that has settled.
+    Newest,
 }
 
 impl<'a> ExportRequest<'a> {
@@ -229,6 +240,7 @@ impl<'a> ExportRequest<'a> {
             upper_bound: None,
             key_rest: &[],
             key_range: false,
+            edge: None,
         }
     }
 
@@ -251,6 +263,7 @@ impl<'a> ExportRequest<'a> {
             upper_bound: None,
             key_rest: &[],
             key_range: false,
+            edge: None,
         }
     }
 
@@ -289,6 +302,12 @@ impl<'a> ExportRequest<'a> {
     /// Page a composite keyset key: the columns after the lead.
     pub fn with_key_rest(mut self, key_rest: &'a [String]) -> Self {
         self.key_rest = key_rest;
+        self
+    }
+
+    /// Read the one row at `edge` of the cursor column.
+    pub fn with_edge(mut self, edge: CursorEdge) -> Self {
+        self.edge = Some(edge);
         self
     }
 

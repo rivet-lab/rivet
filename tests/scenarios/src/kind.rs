@@ -1,4 +1,4 @@
-//! The `type_*` rows of the type-fidelity matrix, derived: a row per `CommonKind`, a cell per engine that reads a column as the kind.
+//! The `type_*` rows of the type matrices, derived: a row per `CommonKind`, a cell per engine that reads a column as the kind.
 
 use rivet::config::SourceType;
 use rivet::types::kind::CommonKind;
@@ -52,4 +52,12 @@ pub fn engines(kind: CommonKind) -> Vec<SourceType> {
 /// The generated test of the cell of `kind` on `engine`.
 pub fn test(kind: CommonKind, engine: SourceType) -> String {
     format!("{}_{}", row_id(kind), engine.label())
+}
+
+/// What the CSV text of a value of `kind` must be, in the row's words.
+pub fn what_a_csv_cell_holds(kind: CommonKind) -> String {
+    let kind = kind.label();
+    format!(
+        "a value read as `{kind}` is its exact text in its own field, and a NULL is the bare empty field"
+    )
 }

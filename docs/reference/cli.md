@@ -869,6 +869,8 @@ A run refuses stored progress that was written reading another table, another sc
 `state accept` also answers `RIVET_STATE_PROGRESS_LOST`: when the state database has no record of the export and a manifest of its successful run at the destination names a cursor, it stores that cursor, and the next run continues from it. It refuses with the same code in a config with a `load:` block, and with `RIVET_STATE_CURSOR_OWNER_MISMATCH` when that run progressed on another column.
 
 - A `partition_by` export, or one of its partitions, is refused with `RIVET_STATE_ACCEPT_PARTITIONED` (exit 1) and nothing changes: its progress is held per partition, and `rivet state reset --export <export>` starts every partition over with a full pass. An export with `partition_by` and `mode: full` keeps no progress and is not refused.
+`state accept` also answers `RIVET_STATE_CURSOR_PAST_SOURCE`: when the source holds no row at or past the stored cursor, it moves the cursor back to the newest row there is, and the next run delivers what comes after it. The rows up to that one are not delivered, so use it when only the newest rows were deleted; after a refill, `state reset` delivers the new rows. It refuses with the same code when the source holds no row.
+
 - It acts on the one export named, on the source this config names, once. A later edit is refused again until it is accepted too; there is no setting that accepts edits in advance.
 - It reads the config as `rivet run` does, so pass the same `--param` values.
 - A cursor written for another `cursor_column` or keyset key is not accepted: the command stops with `RIVET_STATE_CURSOR_OWNER_MISMATCH` (exit 5) and changes nothing.

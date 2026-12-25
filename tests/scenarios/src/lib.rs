@@ -8,8 +8,10 @@ use std::collections::BTreeSet;
 pub mod artifact;
 pub mod attr;
 pub mod crash;
+pub mod csv;
 pub mod kind;
 pub mod leftover;
+pub mod runner;
 pub mod side;
 pub use rivet::pipeline::UnitPhase;
 

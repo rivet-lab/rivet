@@ -115,13 +115,14 @@ pub trait TargetLoader {
         expected_rows: Option<u64>,
     ) -> Result<u64>;
 
-    /// Append the CDC change Parquet into `<table>__changes` (created if absent), prepending the `__op` / `__pos` / `__seq` meta columns to `specs`.
+    /// Append the CDC change Parquet into `<table>__changes` (created if absent), prepending the `__op` / `__pos` / `__seq` meta columns to `specs`. With `over_held`, a mark higher than any given before, the rows appended win over the ones the log holds at an equal cursor value: `__seq` ranks them, the higher first and NULL as 0.
     fn append_changelog(
         &self,
         table: &str,
         specs: &[TargetColumnSpec],
         uris: &[String],
         pk: &[String],
+        over_held: Option<i64>,
     ) -> Result<u64>;
 
     /// Merge `<table>__changes` (the base-and-buffer layout's per-cycle buffer) into the base `table` and drop the buffer.
@@ -839,6 +840,18 @@ pub struct Append<'a> {
     pub expected_delta: Option<u64>,
     pub cleanup: Option<(&'a GcsStore, &'a Cleanup)>,
     pub ownership: Ownership,
+    /// The rows may be another version of ones the log holds: at an equal cursor value they win.
+    pub outranks_held: bool,
+}
+
+/// The mark that ranks the rows of `a` over the ones its log holds, when they may be other versions of them.
+fn mark_over_held(a: &Append<'_>) -> Result<Option<i64>> {
+    let log = format!("{}__changes", a.table);
+    let outranks = seeded!("equal-cursor-serves-any-version", false, a.outranks_held);
+    if !outranks || a.loader.object_kind(&log)? == ObjectKind::Absent {
+        return Ok(None);
+    }
+    Ok(Some(chrono::Utc::now().timestamp_micros()))
 }
 
 /// **CDC load driver.** Append the change log, gate the appended delta against `expected_delta` (`None` skips the gate), (re)build the current-state dedup view, then clean up the source.
@@ -859,6 +872,7 @@ fn append_and_view(
         expected_delta,
         cleanup,
         ownership,
+        outranks_held: _,
     } = a;
     before_write(append_preflight(loader, table, specs, uris, pk, label))?;
 
@@ -872,8 +886,9 @@ fn append_and_view(
         );
     }
     settle_changelog_shape(loader, table, rebuild_changelog)?;
+    let over_held = mark_over_held(&a)?;
 
-    let rows_appended = loader.append_changelog(table, specs, uris, pk)?;
+    let rows_appended = loader.append_changelog(table, specs, uris, pk, over_held)?;
 
     if let Some(expected) = expected_delta
         && rows_appended != expected
@@ -1070,6 +1085,7 @@ pub fn run_load_buffer(a: Append<'_>, label: &str) -> Result<CdcLoadReport> {
         expected_delta,
         cleanup,
         ownership,
+        outranks_held: _,
     } = a;
     before_write(append_preflight(loader, table, specs, uris, pk, label))?;
     seeded!(
@@ -1077,7 +1093,8 @@ pub fn run_load_buffer(a: Append<'_>, label: &str) -> Result<CdcLoadReport> {
         Ok(()),
         before_write(ensure_target_own(loader, table, true, ownership))
     )?;
-    let rows_appended = loader.append_changelog(table, specs, uris, pk)?;
+    let over_held = mark_over_held(&a)?;
+    let rows_appended = loader.append_changelog(table, specs, uris, pk, over_held)?;
     if let Some(expected) = expected_delta
         && rows_appended != expected
     {
