@@ -128,7 +128,7 @@ fn read_edge(
         .with_incremental(Some(walks))
         .with_cursor((edge == CursorEdge::AtOrPastCursor).then_some(stored))
         .with_edge(edge);
-    src.export(&request, &mut sink)?;
+    crate::source::read_export(src, &request, &mut sink)?;
     Ok((sink.rows > 0).then_some(sink.value))
 }
 
@@ -380,6 +380,20 @@ mod tests {
         assert!(
             part.contains("at `6`") && !part.contains("state accept"),
             "{part}"
+        );
+    }
+
+    /// A question the source refuses ends by the code `rivet check` gives a refused statement.
+    #[test]
+    fn a_refused_question_carries_the_query_code() {
+        let mut refusing =
+            ScriptedSource::default().export_with(|_, _| Err(test_anyhow!("no such column")));
+        let e = behind(&mut refusing, &plan(TABLE), &stored(Some("10")))
+            .err()
+            .expect("refused");
+        assert_eq!(
+            crate::error::error_code(&e),
+            Some("RIVET_SOURCE_QUERY_FAILED")
         );
     }
 

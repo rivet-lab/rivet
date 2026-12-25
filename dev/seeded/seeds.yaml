@@ -2096,6 +2096,23 @@ seeds:
         cells:
           - "lib:head_refuses_a_missing_container_and_reads_a_missing_key_as_absent"
 
+  - name: refused-write-uncoded-on-run
+    class: "a destination prefix that refuses a write ends `rivet run` with the OS or store text and no RIVET_ code"
+    history: "2026-12-24 - #1473 (#918): a local directory without write permission ended `rivet run` with `Operation not permitted (os error 1)` and no code"
+    scope: destination
+    switch: refused-write-uncoded-on-run
+    engines:
+      local:
+        cells: ["lib:every_write_of_a_run_goes_through_the_coder", "lib:a_write_the_prefix_refuses_carries_the_destination_code_and_the_os_words"]
+      s3:
+        cells: ["lib:a_write_the_prefix_refuses_carries_the_destination_code_and_the_os_words"]
+      gcs:
+        cells: ["lib:a_write_the_prefix_refuses_carries_the_destination_code_and_the_os_words"]
+      azure:
+        cells: ["lib:a_write_the_prefix_refuses_carries_the_destination_code_and_the_os_words"]
+      stdout:
+        na: "stdout is not a prefix, so its write is not wrapped"
+
   - name: named-credential-falls-back
     class: a credential the config names that cannot be used is dropped and an ambient identity is built instead
     history: "a GCS `credentials_file` that was a directory, an empty or malformed file passed config and fell back to the VM metadata identity; a relative path was read under the working directory (hunt 2026-11-01)"
@@ -8044,6 +8061,40 @@ seeds:
         cells: [a_stored_cursor_on_another_column_is_refused_oracle, a_stored_cursor_on_another_destination_is_refused_oracle]
       mongo:
         na: "a MongoDB export has no incremental cursor_column: mode full only"
+
+  - name: refused-read-uncoded-on-run
+    class: "a source query the server refuses ends `rivet run` with the driver's text and no RIVET_ code, where `rivet check` ends by RIVET_SOURCE_QUERY_FAILED"
+    history: "2026-12-24 - #1473, rows of #917 and #918: `rivet check` named the cause by code and `rivet run` of the same config did not; graded by the check_equals_run matrix as accepted red until this fix"
+    scope: source
+    switch: refused-read-uncoded-on-run
+    engines:
+      postgres:
+        cells: [a_missing_column_exits_by_its_code_whatever_its_name_holds_postgres, "lib:a_source_failure_with_no_code_carries_the_code_check_gives_and_keeps_its_words"]
+      mysql:
+        cells: [a_missing_column_exits_by_its_code_whatever_its_name_holds_mysql, "lib:a_source_failure_with_no_code_carries_the_code_check_gives_and_keeps_its_words"]
+      mssql:
+        na: "the driver error of this engine is coded in its own crate, below the shared read"
+      oracle:
+        na: "the driver error of this engine is coded in its own crate, below the shared read"
+      mongo:
+        cells: ["lib:a_source_failure_with_no_code_carries_the_code_check_gives_and_keeps_its_words"]
+
+  - name: strict-hides-why-types-are-unread
+    class: "`run --strict` calls every reason it could not read the column types RIVET_TYPE_UNSAFE_MAPPING (a missing table or column, a rejected password), so the operator looks for a type problem that is not there"
+    history: "2026-12-24 - #1473, rows of #917 and #918: `rivet check` named the cause by code and `rivet run` of the same config did not; graded by the check_equals_run matrix as accepted red until this fix"
+    scope: source
+    switch: strict-hides-why-types-are-unread
+    engines:
+      postgres:
+        cells: [a_missing_column_exits_by_its_code_whatever_its_name_holds_postgres, "lib:strict_with_unresolved_types_stops_with_the_cause_the_probe_met"]
+      mysql:
+        cells: [a_missing_column_exits_by_its_code_whatever_its_name_holds_mysql, "lib:strict_with_unresolved_types_stops_with_the_cause_the_probe_met"]
+      mssql:
+        cells: [a_missing_column_exits_by_its_code_whatever_its_name_holds_mssql, "lib:strict_with_unresolved_types_stops_with_the_cause_the_probe_met"]
+      oracle:
+        cells: [a_missing_column_exits_by_its_code_whatever_its_name_holds_oracle, "lib:strict_with_unresolved_types_stops_with_the_cause_the_probe_met"]
+      mongo:
+        cells: ["lib:strict_with_unresolved_types_stops_with_the_cause_the_probe_met"]
 
   - name: doctor-skips-cursor-admission
     class: "`rivet doctor` passes (exit 0) an incremental export whose cursor_column can hold NULL or has a type the cursor cannot render, while `run`, `check` and `plan` end RIVET_PLAN_CURSOR_NULLABLE or RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED, so the pre-run check does not name what run will do"
