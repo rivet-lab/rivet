@@ -2395,7 +2395,7 @@ fn a_skewed_uniqueidentifier_keyset_keeps_row_percentiles_mssql() {
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
 }
 
-/// `chunk_by_key` with `parallel: 4` delivers every key of `1..=3000` exactly once over more ranges than source connections: one per worker, the runner's and the planner's.
+/// `chunk_by_key` with `parallel: 4` delivers every key exactly once, over more ranges than it opens source connections.
 fn parallel_keyset_fans_out_and_reads_every_key(kind: SourceType) {
     let e = sql(kind);
     let _duckdb = e.alive_with::<DuckDb>();
