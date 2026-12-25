@@ -191,6 +191,7 @@ fn a_column_grant_role_delivers_only_what_it_may_read(identity: &str, expected: 
             "check under a column grant:\n{}",
             said_by(&check)
         );
+        assert_names_the_columns_left_out(&check, &table, "`pass`");
         let checked = said_by(&check);
         assert!(
             checked.contains("Verdict:") && checked.contains("client-side projection"),

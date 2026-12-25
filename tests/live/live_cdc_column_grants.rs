@@ -199,7 +199,15 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql() {
     ] {
         c.query_drop(sql).unwrap();
     }
-    rig.run_ok();
+    assert_names_the_columns_left_out(&rig.run_args(&[]), &table, "`pass`");
+    for sql in [
+        format!("ALTER TABLE rivet.{table} ADD COLUMN note VARCHAR(20)"),
+        format!("UPDATE rivet.{table} SET note = '{SECRET}note' WHERE id = 1"),
+        format!("INSERT INTO rivet.{table} VALUES (4, 'dee', '{SECRET}d', '{SECRET}new')"),
+    ] {
+        c.query_drop(sql).unwrap();
+    }
+    assert_names_the_columns_left_out(&rig.run_args(&[]), &table, "`pass`, `note`");
 
     let parts: Vec<_> = parquet_dirs(&rig.out_dir())
         .iter()
@@ -207,8 +215,10 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql() {
         .collect();
     let (names, cells) = names_and_cells(&parts);
     assert!(
-        !names.iter().any(|n| n.eq_ignore_ascii_case("pass")),
-        "`pass` is a column of the delivered parts: {names:?}"
+        !names
+            .iter()
+            .any(|n| ["pass", "note"].iter().any(|h| n.eq_ignore_ascii_case(h))),
+        "a hidden column is one of the delivered parts: {names:?}"
     );
     assert!(
         !cells.iter().any(|v| v.contains(SECRET)),
@@ -229,6 +239,7 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql() {
             ("insert".into(), 2, "bob".into()),
             ("insert".into(), 3, "cid".into()),
             ("delete".into(), 2, "bob".into()),
+            ("insert".into(), 4, "dee".into()),
         ],
         "an update of hidden columns only is not delivered; every other change is"
     );

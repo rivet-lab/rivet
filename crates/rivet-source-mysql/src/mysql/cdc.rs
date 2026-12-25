@@ -1511,7 +1511,7 @@ impl MysqlChangeStream {
                         }
                     }
                 }
-                let captured_keep = self.readable.as_ref().map(|readable| {
+                let captured_keep = self.readable.as_mut().map(|readable| {
                     self.configured_tables
                         .iter()
                         .find(|cfg| {
@@ -1522,8 +1522,11 @@ impl MysqlChangeStream {
                                 &table,
                             )
                         })
-                        .and_then(|cfg| readable.get(cfg))
-                        .map(|r| grants::kept_positions(&image_names, &r.columns, NAMES_MATCH))
+                        .and_then(|cfg| Some((cfg, readable.get_mut(cfg)?)))
+                        .map(|(cfg, r)| {
+                            say_left_out(r, cfg, &image_names);
+                            grants::kept_positions(&image_names, &r.columns, NAMES_MATCH)
+                        })
                 });
                 let captured = seeded!(
                     "cdc-partial-image-projected",
@@ -2870,6 +2873,23 @@ pub(crate) fn xa_prepare_refusal_message(schema: &str, table: &str) -> String {
          full` meanwhile.",
         crate::source::cdc::checkpoint_identity::RECOVER
     )
+}
+
+/// Warn, once for each new set of them, of the columns `table` logs in `names` and the account may not read: MySQL's catalog does not list them to it.
+fn say_left_out(readable: &mut crate::source::cdc::ReadableColumns, table: &str, names: &[String]) {
+    let hidden: Vec<&String> = names
+        .iter()
+        .filter(|n| !readable.columns.iter().any(|c| NAMES_MATCH(c, n)))
+        .collect();
+    if hidden.iter().copied().eq(&readable.unreadable) {
+        return;
+    }
+    readable.unreadable = hidden.into_iter().cloned().collect();
+    if seeded!("column-grants-left-out-unsaid", false, true)
+        && let Some(said) = readable.left_out(table)
+    {
+        log::warn!("{said}");
+    }
 }
 
 /// Whether a pending grants re-read is taken at this event: it can carry a row of a captured table or change what is captured.
@@ -6626,6 +6646,29 @@ mod quiet_end_tests {
                 at
             });
             assert_eq!(got, want);
+        }
+    }
+
+    /// The columns the log names and the account may not read are kept in table order, whatever the case of a name; a later set replaces them.
+    #[test]
+    fn the_hidden_columns_are_the_logged_ones_the_account_may_not_read() {
+        let mut readable = ReadableColumns {
+            columns: vec!["id".into(), "Name".into()],
+            select: String::new(),
+            unreadable: Vec::new(),
+        };
+        let logged = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        for (names, hidden) in [
+            (logged(&["id", "name"]), logged(&[])),
+            (logged(&["id", "pass", "name"]), logged(&["pass"])),
+            (
+                logged(&["id", "pass", "name", "note"]),
+                logged(&["pass", "note"]),
+            ),
+            (logged(&["id", "name"]), logged(&[])),
+        ] {
+            super::say_left_out(&mut readable, "t", &names);
+            assert_eq!(readable.unreadable, hidden, "{names:?}");
         }
     }
 
