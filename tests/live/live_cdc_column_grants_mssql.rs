@@ -390,7 +390,7 @@ fn a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql() {
     }
 }
 
-/// The whole table is delivered under the policy, also to a login denied `cdc.ddl_history`, whose run says that a `SWITCH` would go unseen, or the table's definition, whose run says it of an ALTER the capture job has not followed.
+/// The whole table is delivered under the policy, also to a login denied `cdc.ddl_history`, whose run says that a `SWITCH` would go unseen; without the policy, a login denied the table's definition is told it of an ALTER the capture job has not followed.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_login_that_may_read_every_column_delivers_every_column_under_the_policy_mssql() {
@@ -422,11 +422,10 @@ fn a_login_that_may_read_every_column_delivers_every_column_under_the_policy_mss
         "a login that may not look for a SWITCH reads the stream and is told so: {said}"
     );
     mssql_cdc_exec(&format!(
-        "UPDATE dbo.{table} SET pass = '{SECRET}w' WHERE id = 1; DENY VIEW DEFINITION ON dbo.{table} TO [{}]",
+        "DENY VIEW DEFINITION ON dbo.{table} TO [{}]",
         user.0
     ));
-    wait_for_capture(&ci, 2);
-    let out = rig.run_args(&[]);
+    let out = Rig::mssql_cdc(&table, &ci).source_url(&user.url()).run();
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success()

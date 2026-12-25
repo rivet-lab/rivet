@@ -157,7 +157,7 @@ fn step(from: &Spelled<'_>, to: &Spelled<'_>) -> Option<Step> {
         (K::Char | K::Text, K::Datetime | K::Timestamp) => Some(Step::Fraction(to.n)),
         (K::Bit, K::Bit) => (from.n > to.n).then_some(Step::Bits(to.n)),
         (K::Int | K::Year, K::Bit) => Some(Step::Bits(to.n)),
-        (K::Char | K::Text | K::Json, K::Bit) => Some(Step::Digits(to.n)),
+        (K::Char | K::Text | K::Json | K::Binary, K::Bit) => Some(Step::Digits(to.n)),
         (a, b) if a == b => None,
         (K::Int | K::Char | K::Text | K::Binary, K::Year) => Some(Step::YearRange),
         (K::Char | K::Text, K::Enum) => Some(Step::Label(labels())),
@@ -298,7 +298,10 @@ impl Retyped {
             Step::Fraction(digits) => stands(fraction_fits(v, *digits)?),
             Step::YearRange => {
                 let year = whole(v)?;
-                stands((1901..=2155).contains(&year) || (year == 0 && utf8(v).is_none()))
+                stands(
+                    (1901..=2155).contains(&year)
+                        || (year == 0 && utf8(v).is_none_or(|t| t == "0000")),
+                )
             }
             Step::Bits(bits) => {
                 let bits = u32::try_from(*bits).ok()?;
@@ -683,6 +686,7 @@ mod tests {
         for (written, v, want) in [
             ("varchar(8)", "007", Some(7)),
             ("json", "5", Some(5)),
+            ("varbinary(8)", "5", Some(5)),
             ("varchar(8)", "8", None),
             ("varchar(8)", "1.0", None),
             ("varchar(8)", "", None),
@@ -722,6 +726,7 @@ mod tests {
             ("varchar(8)", "year", text("2024"), text("24")),
             ("int", "year", V::Int(0), V::Int(12)),
             ("varbinary(8)", "year", text("2155"), text("0")),
+            ("varchar(8)", "year", text("0000"), text("00")),
             ("int", "bit(3)", V::Int(7), V::Int(8)),
             ("bigint unsigned", "bit(3)", V::UInt(7), V::UInt(8)),
             ("int", "bit(64)", V::Int(1), V::Int(-1)),
