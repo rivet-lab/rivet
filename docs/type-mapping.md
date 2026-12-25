@@ -364,7 +364,7 @@ defects in the PG / MySQL drivers; all have been fixed in v0.7.8:
 | `smallint` | `int16` | `Int16` | integer text | | golden |
 | `integer` | `int32` | `Int32` | integer text | | golden |
 | `bigint` | `int64` | `Int64` | integer text | | golden |
-| `numeric(p,s)` | `decimal(p,s)` | `DECIMAL(p,s)` | exact decimal text | a `numeric` with no precision is the server's text; declare `decimal(p,s)` to type it | contract + live matrix |
+| `numeric(p,s)` | `decimal(p,s)` | `DECIMAL(p,s)` | exact decimal text | a `numeric` with no precision is the server's text; declare `decimal(p,s)` to type it; a value that decimal cannot hold stops with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` | contract + live matrix |
 | `real` | `float32` | `Float32` | float text | | golden |
 | `double precision` | `float64` | `Float64` | float text | | golden |
 | `date` | `date` | `Date32` | ISO date | | golden |

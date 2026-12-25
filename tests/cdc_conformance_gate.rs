@@ -917,7 +917,8 @@ fn oracle_class_census_is_pinned() {
 // 136 -> 137 (2026-12-24): the Oracle cell whose logs are reused under an open stream reads the parts with DuckDB.
 // 137 -> 138 (2026-12-24): the Oracle cell of a DDL that moves rows without row changes counts the delivered row with DuckDB.
 // 138 -> 139 (2026-12-24): the SQL Server SWITCH cell reads the re-baseline's ids through DuckDB.
-const PIN_INDEPENDENT: usize = 139; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 139 -> 140 (2026-12-25): the MySQL cell of memory against the transaction's size compares source, parts and state with `row_census`.
+const PIN_INDEPENDENT: usize = 140; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.
@@ -962,7 +963,8 @@ const PIN_INDEPENDENT: usize = 139; // ratchet-pin: cdc-census-independent (revi
 // 161 -> 162 (2026-11-22, #1183): the Oracle CDC cell for an LTZ value outside Oracle's range reads the delivered in-range snapshot value with arrow and compares the refusal codes of the batch, snapshot and stream legs; closes when the census reads it as independent.
 // 162 -> 163 (2026-11-23): the PG CDC numeric-declared-text cell reads the snapshot and stream strings with arrow against the server's n::text; the rig oracle grades each run.
 // 163 -> 162 (2026-12-24): the PostgreSQL timestamp-declared-text cell also compares with the server's own text (`query_one`).
-const PIN_SHARED_CODEC: usize = 162; // ratchet-pin: cdc-census-shared-codec (review 2027-02-01)
+// 162 -> 161 (2026-12-25): the PG CDC declared-numeric cell runs its capture through a helper shared by text and decimal, which the census does not see.
+const PIN_SHARED_CODEC: usize = 161; // ratchet-pin: cdc-census-shared-codec (review 2027-02-01)
 const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (review 2027-02-01)
 // 2026-09-28: +1 presence — the SQL Server undecodable-cell refusal, whose oracle is the refusal.
 // 2026-09-29: +2 presence — the PG CDC LMT-timezone and DOMAIN parity cells compare CDC to batch output.

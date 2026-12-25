@@ -276,8 +276,8 @@ config shape — see [mongodb.md](mongodb.md)):
   whole stream.
 
 The per-table vs one-stream split is connection/resource **topology**, not
-throughput or memory: drain RSS is O(part `rollover`) per stream on all three
-engines, independent of table count. Each run produces the standard
+throughput or memory: PostgreSQL and SQL Server read up to a part `rollover` of
+changes per batch and MySQL a small portion, whatever the table count. Each run produces the standard
 per-export summary block and an `export_metrics` row (rows / files / bytes /
 duration / status), so CDC shows up in `rivet metrics` and the run aggregate
 exactly like a batch export. **TLS:** unlike the CLI (which is loopback-only),
@@ -1120,16 +1120,31 @@ behaviour depends on whether rivet is **running**:
   which **releases** WAL and relieves the pressure) or drop the slot. If PostgreSQL
   is too degraded to answer, rivet's query fails → the run fails → re-read next run.
 
-**Memory is O(largest transaction).** The adapters buffer a whole
-transaction until its COMMIT (parts never split a transaction — the resume
-invariant; SQL Server buffers per poll batch). Measured on MySQL: ~1.4 KB of RSS
-per buffered row (~14× a 100-byte payload): a 100k-row transaction drains at
-~170 MB RSS, 300k at ~440 MB — linear. A transaction past the hard caps (5M
-buffered rows or 2 GiB estimated bytes by default; `RIVET_CDC_MAX_TX_ROWS` /
-`RIVET_CDC_MAX_TX_BYTES` override them) fails the run LOUDLY before it can OOM.
-Opt-in `RIVET_CDC_SPILL_DIR` spills the adapter's copy past the cap to disk
-(PostgreSQL, MySQL, SQL Server; Oracle always refuses at the cap), but the sink
-still holds the whole transaction, so it saves only ~11% of peak RSS — see
+**Memory on MySQL does not grow with the transaction.** Changes are written to
+the open part as they arrive, in portions of 5,000 rows or 16 MiB per table, and
+the part is uploaded only when it is complete, so a transaction is still one part
+and the position still moves only after its COMMIT. While the MySQL adapter waits
+for that COMMIT it keeps the first portion in memory and the rest in a file under
+`.rivet-spill` beside the checkpoint (`<config dir>/.rivet/spill` without one);
+the file is readable by its owner only and is deleted when the transaction has
+been read back. Every record in it carries a checksum: a record the disk changed
+stops the run (`RIVET_INTERNAL_SPILL`, exit 6) with the position unmoved, and a
+file a killed run left is deleted by the next run, never read. Measured peaks with rows of about 550 bytes: 88 MB for a
+transaction of 600,000 rows and 94 MB for 1,200,000. `RIVET_CDC_SPILL_DIR` names
+another directory for that file, and `RIVET_CDC_SPILL_DIR=0` keeps the
+transaction in memory. When the directory cannot be used, rivet warns and keeps the transaction
+in memory too.
+
+**On the other engines memory is O(largest transaction).** Their adapters buffer a
+whole transaction until its COMMIT (SQL Server: a poll batch) unless
+`RIVET_CDC_SPILL_DIR` is set, which sends what passes the caps to disk
+(PostgreSQL and SQL Server; Oracle always refuses at the cap).
+
+A transaction kept in memory that passes the hard caps (5M buffered rows or 2 GiB
+estimated bytes by default; `RIVET_CDC_MAX_TX_ROWS` / `RIVET_CDC_MAX_TX_BYTES`
+override them) fails the run LOUDLY before it can OOM. The same caps hold for a
+transaction that moves rows to other key values: such a row waits in memory until
+the COMMIT, because a later change may have to be written before it. See
 [CDC failure modes](cdc-failure-modes.md). Run bulk backfills in batched
 transactions, or through `mode: full`/`initial: snapshot` (the batch path streams).
 

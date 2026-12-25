@@ -67,7 +67,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/init/yaml_scaffold.rs::export_block_lines#1", 242),
     (
         "crates/rivet-load/src/load/plan.rs::build_plans_keyed#1",
-        161,
+        157,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/apply_cmd.rs::run_apply_command#1",
@@ -138,7 +138,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         "crates/rivet-source-mysql/src/mysql/arrow_convert.rs::build_array#1",
         290,
     ),
-    ("crates/rivet-source-mysql/src/mysql/cdc.rs::fill#1", 213),
+    ("crates/rivet-source-mysql/src/mysql/cdc.rs::fill#1", 203),
     (
         "crates/rivet-source-oracle/src/source/oracle/arrow_convert.rs::build_column#1",
         155,

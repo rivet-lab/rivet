@@ -34,7 +34,7 @@ const SIBLING_FAMILY_CEILING: u64 = 13; // ratchet-pin: harness-sibling-families
 // 3685 -> 3657 (2026-12-23): docs/operator-contract-matrix.yaml is generated from the scenario registry; its new arms share one rig builder.
 // 3657 -> 3050 (2026-12-23): docs/resilience-matrix.yaml is generated from the scenario registry and the product's phases and runners; six chunked crash twins and three rapid-run twins became shared bodies.
 // 3050 -> 2968 (2026-12-23): docs/cross-config-matrix.yaml is generated from the scenario registry and docs/behaviour-matrix.yaml is gone; the codec, CSV, store, reconcile, meta-column and partition tests are one body each.
-const COPIED_LINE_CEILING: u64 = 2968; // ratchet-pin: harness-copied-lines (review 2027-02-01)
+const COPIED_LINE_CEILING: u64 = 2907; // ratchet-pin: harness-copied-lines (review 2027-02-01)
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.

@@ -32,6 +32,7 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
         repeats: " Expect this line once per peek until the sink acks past the commit: a \
                   slot peek does not consume, so an un-acked transaction is re-read (and \
                   re-spilled) on the next pass.",
+        head: (usize::MAX, usize::MAX),
     };
 
 /// What a PostgreSQL change stream does to a captured cell: a uuid in a text column printed as the server prints it.
@@ -511,7 +512,7 @@ impl<'a> Probe<'a> {
     /// The statement that describes `table`: every column, or only the ones the account may read.
     fn select_of(&self, client: &mut Client, table: &str) -> Result<String> {
         match self {
-            Self::Whole => Ok(format!("SELECT * FROM {table}")),
+            Self::Whole => Ok(crate::sql::TableName::written(table).select_all()),
             Self::Readable(resolved) => match (*resolved).and_then(|r| r.get(table)) {
                 Some(r) => Ok(r.select.clone()),
                 None => super::column_grants::readable_columns(client, table.trim())

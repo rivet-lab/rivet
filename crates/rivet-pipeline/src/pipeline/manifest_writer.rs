@@ -525,7 +525,13 @@ fn write_manifest_staged(
     let bytes = serde_json::to_vec_pretty(manifest)?;
     let success = matches!(manifest.status, ManifestStatus::Success);
 
-    let manifest_tmp = stage(staging, &bytes)?;
+    let manifest_tmp = anyhow::Context::with_context(stage(staging, &bytes), || {
+        let dir = std::env::temp_dir();
+        format!(
+            "writing a manifest in the temporary directory {}",
+            dir.display()
+        )
+    })?;
     let run_copy = run_unique_manifest_name(&manifest.run_id);
     let put = |name: &str| dest.write(manifest_tmp.path(), name).map(|_| ());
     let retire = || match success && how != Commit::HoldMarker {
