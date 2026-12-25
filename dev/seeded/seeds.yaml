@@ -1796,6 +1796,42 @@ seeds:
       oracle:
         cells: [a_range_checkpoint_run_killed_at_each_point_recovers_oracle, a_keyset_checkpoint_run_killed_at_each_point_recovers_oracle, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_oracle, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
 
+  - name: vanished-entry-fails-the-local-listing
+    class: "a listing of a local destination fails when one of its files is removed or renamed between the read of the directory and the look at the file, so a run beside another writer stops with RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE, exit 1, though the file is gone as intended"
+    history: "2026-12-25 - Nightly Recall run 51787727541, stand_pool_split_keyset_recovers_a_crash_postgres: two units of one `apply --pool --split` share a directory, one removes its dead run's part while the other lists; S3, GCS and Azure list with the metadata in one answer and have no such window"
+    scope: source
+    switch: vanished-entry-fails-the-local-listing
+    engines:
+      postgres:
+        cells:
+          - scenario: resilience_batch_crash
+            boundary: after_file_write
+          - stand_pool_split_keyset_recovers_a_crash_postgres
+          - "lib:list_prefix_beside_removals_and_renames_lists_what_stays"
+      mysql:
+        cells:
+          - scenario: resilience_batch_crash
+            boundary: after_file_write
+          - stand_pool_split_keyset_recovers_a_crash_mysql
+          - "lib:list_prefix_beside_removals_and_renames_lists_what_stays"
+      mssql:
+        cells:
+          - scenario: resilience_batch_crash
+            boundary: after_file_write
+          - stand_pool_split_keyset_recovers_a_crash_mssql
+          - "lib:list_prefix_beside_removals_and_renames_lists_what_stays"
+      mongo:
+        cells:
+          - scenario: resilience_batch_crash
+            boundary: after_file_write
+          - "lib:list_prefix_beside_removals_and_renames_lists_what_stays"
+      oracle:
+        cells:
+          - scenario: resilience_batch_crash
+            boundary: after_file_write
+          - stand_pool_split_keyset_recovers_a_crash_oracle
+          - "lib:list_prefix_beside_removals_and_renames_lists_what_stays"
+
   - name: altered-part-bytes-ignored
     class: "`rivet validate` does not compare a part it read back with the fingerprint its run recorded: a changed value, footer or CSV byte is PASSED, exit 0, or crashes the reader"
     history: "bug walk of 2026-12-25, row 19 - one byte changed in a 200-row Parquet part: 17 to 23 of 80 places passed validation on every engine and some ended in exit 101"
