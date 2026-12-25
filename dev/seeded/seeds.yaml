@@ -18,6 +18,23 @@ seeds:
       mongo:
         na: "no schemas: a collection is named in the one database the URL opened"
 
+  - name: init-writes-a-hidden-public-table-bare
+    class: "`rivet init --table public.<t>` writes `table: <t>`, which `run` reads as another schema's table when the login's search_path finds that one first: another table is exported, exit 0"
+    history: "2026-12-25 - the class check of `bare-table-name-read-in-a-fixed-schema`: `run` of the scaffold delivered 7 rows of `app.pair` for the 10 of `public.pair`, on main 710923fc0"
+    scope: source
+    switch: init-writes-a-hidden-public-table-bare
+    engines:
+      postgres:
+        cells: [init_writes_a_config_that_reads_the_table_it_was_asked_for, "lib:a_public_table_hidden_from_its_bare_name_is_written_with_its_schema"]
+      mysql:
+        na: "init writes no schema: the URL names the one database the table is in"
+      mssql:
+        na: "init always writes the schema of a SQL Server table"
+      oracle:
+        na: "init always writes the owner of an Oracle table"
+      mongo:
+        na: "no schemas: a collection is named in the one database the URL opened"
+
   - name: mysql-no-database-read-as-text
     class: "a MySQL URL that names no database makes SELECT DATABASE() NULL, read as text: `check` and `run` of a chunked export panic, exit 101, a schema-qualified `table:` included"
     history: "2026-12-25 - the search for one decision written twice, on main 86522bb52 and on 0.34.0"
