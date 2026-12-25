@@ -1273,7 +1273,7 @@ fn catalog_names(engine: SqlEngine, text: &str) -> String {
 }
 
 /// Sorted ids re-read from every part under `out`, whatever case and integer type the engine gives the column.
-fn delivered_ids(engine: SqlEngine, out: &Path) -> Vec<i64> {
+pub(crate) fn delivered_ids(engine: SqlEngine, out: &Path) -> Vec<i64> {
     use arrow::array::{Array, Int64Array};
     let col = if engine.folds_upper() { "ID" } else { "id" };
     let mut v = Vec::new();
