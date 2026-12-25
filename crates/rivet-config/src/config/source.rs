@@ -565,7 +565,7 @@ pub use crate::engine::SourceType;
 
 /// Refuse a URL whose raw separators let it be read as two different servers.
 fn require_one_reading(url: &str) -> crate::error::Result<()> {
-    if credentials_end(url) == CredentialsEnd::Disputed {
+    if credentials_end(url, crate::redact::has_keyword_password) == CredentialsEnd::Disputed {
         crate::config_bail!(
             crate::error::codes::CONFIG_SOURCE_URL_INVALID,
             "source: the url can be read as two different servers, because a raw `@`, `/`, `?` or \
@@ -582,7 +582,7 @@ fn require_one_reading(url: &str) -> crate::error::Result<()> {
 
 /// `engine://host:port/database` of `url`, credentials, query and fragment dropped.
 pub fn source_state_key(source_type: SourceType, url: &str) -> String {
-    if let CredentialsEnd::Server(rest) = credentials_end(url)
+    if let CredentialsEnd::Server(rest) = credentials_end(url, crate::redact::has_keyword_password)
         && seeded!("source-key-password-cut-by-its-text", false, true)
     {
         return key_of_server(source_type, rest);

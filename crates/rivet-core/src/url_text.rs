@@ -181,8 +181,8 @@ pub enum CredentialsEnd<'a> {
     Disputed,
 }
 
-/// Read where the credentials of `url` end as the driver that dials it does, or say that its raw separators leave two readings.
-pub fn credentials_end(url: &str) -> CredentialsEnd<'_> {
+/// Read where the credentials of `url` end as the driver that dials it does, or say that its raw separators leave two readings; `holds_a_property` answers whether a text holds a `password=` pair.
+pub fn credentials_end(url: &str, holds_a_property: impl Fn(&str) -> bool) -> CredentialsEnd<'_> {
     use CredentialsEnd::{Disputed, Server, Undisputed};
     let Some(a) = authority(url) else {
         return Undisputed;
@@ -191,7 +191,7 @@ pub fn credentials_end(url: &str) -> CredentialsEnd<'_> {
     let Some(userinfo) = a.userinfo else {
         return match is_host_list(a.hosts) {
             true => Undisputed,
-            false => raw_password_end(url),
+            false => raw_password_end(url, holds_a_property),
         };
     };
     let raw_at_in_path = path
@@ -200,7 +200,7 @@ pub fn credentials_end(url: &str) -> CredentialsEnd<'_> {
     if raw_at_in_path || a.hosts.contains(';') {
         return Disputed;
     }
-    match crate::redact::has_keyword_password(userinfo) {
+    match holds_a_property(userinfo) {
         false => Undisputed,
         true if opens_a_property_list(userinfo) => Disputed,
         true => Server(server_and_path(url)),
@@ -213,13 +213,13 @@ fn opens_a_property_list(credentials: &str) -> bool {
 }
 
 /// [`credentials_end`] of a URL whose raw password holds a `/`, `?` or `#`: its first `@`, unless a later one could end the password too.
-fn raw_password_end(url: &str) -> CredentialsEnd<'_> {
+fn raw_password_end(url: &str, holds_a_property: impl Fn(&str) -> bool) -> CredentialsEnd<'_> {
     use CredentialsEnd::{Disputed, Server, Undisputed};
     let after_scheme = url.split_once("://").map_or(url, |(_, after)| after);
     let Some((credentials, server)) = after_scheme.split_once('@') else {
         return Undisputed;
     };
-    if crate::redact::has_keyword_password(credentials) && opens_a_property_list(credentials) {
+    if holds_a_property(credentials) && opens_a_property_list(credentials) {
         return Disputed;
     }
     match server.contains('@') && !names_a_database(server) {
@@ -409,7 +409,7 @@ mod authority_tests {
                 format!("postgresql://u:{password}@h/db?a=b@c")
             };
             let (small, large) = linear_cost(unit, url(SMALL), url(SMALL * SCALE), |url| {
-                credentials_end(url) == CredentialsEnd::Disputed
+                credentials_end(url, |text| text.contains("pwd")) == CredentialsEnd::Disputed
             });
             assert_eq!(small, large, "{unit}: the length decides nothing");
         }
