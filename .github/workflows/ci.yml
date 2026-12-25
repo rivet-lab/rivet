@@ -314,11 +314,16 @@ jobs:
     runs-on: ubuntu-latest
     needs: [affected, queue-tested]
     if: ${{ !cancelled() && needs.affected.result == 'success' && needs.queue-tested.outputs.run == '' }}
+    timeout-minutes: 25
+    outputs:
+      part0: ${{ steps.ended.outputs.part0 }}
+      part1: ${{ steps.ended.outputs.part1 }}
+      part2: ${{ steps.ended.outputs.part2 }}
     strategy:
       fail-fast: false
       matrix:
         part: ["1/3", "2/3", "3/3"]
-    steps:
+    steps: &shard-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -333,24 +338,35 @@ jobs:
       - name: Offline suite, one hash partition
         env:
           PACKAGES: ${{ needs.affected.outputs.packages }}
+          PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
           read -ra PKGS <<< "$PACKAGES"
           [ "${#PKGS[@]}" -gt 0 ] || PKGS=(--workspace)
-          cargo nextest run "${PKGS[@]}" --all-targets --profile pr --partition hash:${{ matrix.part }}
+          cargo nextest run "${PKGS[@]}" --all-targets --profile pr --partition "hash:$PART"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: test-times-${{ strategy.job-index }}
+          name: test-times-${{ github.job }}-${{ strategy.job-index }}
           path: target/nextest/pr/junit.xml
           if-no-files-found: warn
+      - name: This runner reached the end of the job, with this result
+        id: ended
+        if: always()
+        env:
+          PART: ${{ strategy.job-index }}
+          STATUS: ${{ job.status }}
+        run: echo "part$PART=$STATUS" >> "$GITHUB_OUTPUT"
 
   test-gates:
     name: Tests (semantic gates)
     runs-on: ubuntu-latest
     needs: queue-tested
     if: ${{ !cancelled() && needs.queue-tested.outputs.run == '' }}
-    steps:
+    timeout-minutes: 25
+    outputs:
+      status: ${{ steps.ended.outputs.status }}
+    steps: &gate-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -377,10 +393,79 @@ jobs:
       - name: The nextest groups are what the live cells' declarations generate
         if: ${{ !cancelled() }}
         run: python3 -m dev.pytools.nextest_groups --check
+      - name: This runner reached the end of the job, with this result
+        id: ended
+        if: always()
+        env:
+          STATUS: ${{ job.status }}
+        run: echo "status=$STATUS" >> "$GITHUB_OUTPUT"
+
+  # A job whose runner GitHub lost ends with no `ended` output and runs once more. A job that ended red or out of time wrote one and stays red.
+  tests-lost:
+    name: Tests whose runner was lost
+    needs: [test, test-gates]
+    if: ${{ !cancelled() && (contains(fromJSON('["failure", "cancelled"]'), needs.test.result) || contains(fromJSON('["failure", "cancelled"]'), needs.test-gates.result)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      parts: ${{ steps.lost.outputs.parts }}
+      gates: ${{ steps.lost.outputs.gates }}
+    steps:
+      - name: Name the jobs that never ended, refuse when one ended red
+        id: lost
+        env:
+          SHARDS: ${{ needs.test.result }}
+          GATES: ${{ needs.test-gates.result }}
+          PART0: ${{ needs.test.outputs.part0 }}
+          PART1: ${{ needs.test.outputs.part1 }}
+          PART2: ${{ needs.test.outputs.part2 }}
+          GATES_ENDED: ${{ needs.test-gates.outputs.status }}
+        run: |
+          set -euo pipefail
+          parts=() gates=
+          if [ "$SHARDS" != success ]; then
+            [ "$SHARDS" != skipped ] || { echo "::error::the shards never ran"; exit 1; }
+            for part in "1/3=$PART0" "2/3=$PART1" "3/3=$PART2"; do
+              case "${part#*=}" in
+                success) ;;
+                "") parts+=("\"${part%%=*}\"") ;;
+                *) echo "::error::shard ${part%%=*} ended ${part#*=}"; exit 1 ;;
+              esac
+            done
+            [ "${#parts[@]}" -gt 0 ] || { echo "::error::every shard ended green, yet the shards are $SHARDS"; exit 1; }
+          fi
+          if [ "$GATES" != success ]; then
+            [ -z "$GATES_ENDED" ] && [ "$GATES" != skipped ] || { echo "::error::the semantic gates ended ${GATES_ENDED:-$GATES}"; exit 1; }
+            gates=lost
+          fi
+          list=$(IFS=,; echo "[${parts[*]}]")
+          echo "parts=$list" >> "$GITHUB_OUTPUT"
+          echo "gates=$gates" >> "$GITHUB_OUTPUT"
+          echo "::warning::GitHub lost the runner of: shards $list, semantic gates ${gates:-no}. They run once more."
+
+  test-again:
+    name: Tests again (shard ${{ matrix.part }})
+    runs-on: ubuntu-latest
+    needs: [affected, tests-lost]
+    if: ${{ !cancelled() && needs.tests-lost.result == 'success' && needs.tests-lost.outputs.parts != '[]' }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.tests-lost.outputs.parts) }}
+    steps: *shard-steps
+
+  test-gates-again:
+    name: Tests again (semantic gates)
+    runs-on: ubuntu-latest
+    needs: tests-lost
+    if: ${{ !cancelled() && needs.tests-lost.result == 'success' && needs.tests-lost.outputs.gates == 'lost' }}
+    timeout-minutes: 25
+    steps: *gate-steps
 
   tests-verdict:
     name: Tests
-    needs: [test, test-gates, queue-tested]
+    needs: [test, test-gates, queue-tested, tests-lost, test-again, test-gates-again]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
@@ -389,8 +474,14 @@ jobs:
           QUEUE_RUN: ${{ needs.queue-tested.outputs.run }}
           SHARDS: ${{ needs.test.result }}
           GATES: ${{ needs.test-gates.result }}
+          LOST: ${{ needs.tests-lost.result }}
+          SHARDS_AGAIN: ${{ needs.test-again.result }}
+          GATES_AGAIN: ${{ needs.test-gates-again.result }}
         run: |
-          [ -n "$QUEUE_RUN" ] || { [ "$SHARDS" = success ] && [ "$GATES" = success ]; }
+          [ -n "$QUEUE_RUN" ] || {
+            { [ "$SHARDS" = success ] || { [ "$LOST" = success ] && [ "$SHARDS_AGAIN" = success ]; }; } &&
+              { [ "$GATES" = success ] || { [ "$LOST" = success ] && [ "$GATES_AGAIN" = success ]; }; }
+          }
 
   # release-compat REMOVED from PR CI (2026-08-04).
   #

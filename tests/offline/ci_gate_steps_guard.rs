@@ -10,6 +10,8 @@ const PRE_LEG: &str =
     "${{ !cancelled() && steps.stand.outcome == 'success' && matrix.leg == 'pre' }}";
 /// The job that names the merge queue run of the same tree; its output excuses `Tests` on a push to main only.
 const QUEUE_JOB: &str = "queue-tested";
+/// The jobs that name the test jobs whose runner GitHub lost and run them once more.
+const AGAIN_JOBS: [&str; 3] = ["tests-lost", "test-again", "test-gates-again"];
 /// The partition legs run the live sweep, again only on a stand that is ready.
 const PARTITION_LEG: &str =
     "${{ !cancelled() && steps.stand.outcome == 'success' && matrix.leg != 'pre' }}";
@@ -248,17 +250,22 @@ fn the_tests_check_fails_unless_every_shard_and_the_gates_succeeded() {
         every_partition(&parts).is_some(),
         "the test shards {parts:?} are not every `i/N` of one N: a partition nobody runs is a silent cut"
     );
-    let run = steps_of(&ci, "test")
+    let shard = steps_of(&ci, "test");
+    assert!(
+        shard.iter().any(|s| {
+            s["env"]["PART"].as_str() == Some("${{ matrix.part }}")
+                && s["run"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("--partition \"hash:$PART\""))
+        }),
+        "the test shards run the partition their matrix names"
+    );
+    let run = shard
         .into_iter()
         .filter_map(|s| s["run"].as_str().map(str::to_string))
         .collect::<Vec<_>>()
         .join("\n");
-    for flag in [
-        "cargo nextest run ",
-        "--all-targets ",
-        "--profile pr ",
-        "--partition hash:${{ matrix.part }}",
-    ] {
+    for flag in ["cargo nextest run ", "--all-targets ", "--profile pr "] {
         assert!(run.contains(flag), "the test shards lost `{flag}`: {run}");
     }
     let jobs = ci["jobs"].as_mapping().expect("ci jobs");
@@ -284,7 +291,11 @@ fn the_tests_check_fails_unless_every_shard_and_the_gates_succeeded() {
         .iter()
         .filter_map(|v| v.as_str())
         .collect();
-    got.retain(|j| *j != QUEUE_JOB);
+    assert!(
+        AGAIN_JOBS.iter().all(|j| got.contains(j)),
+        "`Tests` needs each of {AGAIN_JOBS:?}: {got:?}"
+    );
+    got.retain(|j| *j != QUEUE_JOB && !AGAIN_JOBS.contains(j));
     want.sort();
     got.sort();
     assert_eq!(
@@ -319,6 +330,160 @@ fn the_tests_check_fails_unless_every_shard_and_the_gates_succeeded() {
             "`Tests` does not require `{job}` to be `success`: {run}"
         );
     }
+}
+
+/// Runs the `run:` text of the only `run` step of `job` under `env`; returns its success and what it wrote to `GITHUB_OUTPUT`.
+fn ran(job: &str, env: &[(&str, &str)]) -> (bool, String) {
+    let step = steps_of(&workflow("ci.yml"), job)
+        .into_iter()
+        .find(|s| s["run"].as_str().is_some())
+        .unwrap_or_else(|| panic!("job `{job}` has a run step"));
+    let output = tempfile::NamedTempFile::new().expect("a file for GITHUB_OUTPUT");
+    let mut bash = std::process::Command::new("bash");
+    bash.args(["-e", "-c", step["run"].as_str().unwrap_or_default()])
+        .env("GITHUB_OUTPUT", output.path());
+    for name in step["env"].as_mapping().expect("the step reads env").keys() {
+        bash.env(name.as_str().unwrap_or_default(), "");
+    }
+    let done = bash.envs(env.iter().copied()).output().expect("bash runs");
+    let wrote = std::fs::read_to_string(output.path()).expect("read GITHUB_OUTPUT");
+    (done.status.success(), wrote)
+}
+
+/// Only a job that never reported its end runs again; one that ended red, out of time or never started refuses.
+#[test]
+fn only_a_test_job_whose_runner_was_lost_runs_again() {
+    let lost = |shards, parts: [&str; 3], gates, ended| {
+        ran(
+            "tests-lost",
+            &[
+                ("SHARDS", shards),
+                ("PART0", parts[0]),
+                ("PART1", parts[1]),
+                ("PART2", parts[2]),
+                ("GATES", gates),
+                ("GATES_ENDED", ended),
+            ],
+        )
+    };
+    let ok = ["success"; 3];
+    for (shards, parts, gates, ended, want) in [
+        (
+            "failure",
+            ["success", "", "success"],
+            "success",
+            "success",
+            "parts=[\"2/3\"]\ngates=\n",
+        ),
+        (
+            "cancelled",
+            ["", "success", ""],
+            "success",
+            "success",
+            "parts=[\"1/3\",\"3/3\"]\ngates=\n",
+        ),
+        ("success", ok, "failure", "", "parts=[]\ngates=lost\n"),
+        ("success", ok, "cancelled", "", "parts=[]\ngates=lost\n"),
+        (
+            "failure",
+            ["", "", ""],
+            "failure",
+            "",
+            "parts=[\"1/3\",\"2/3\",\"3/3\"]\ngates=lost\n",
+        ),
+    ] {
+        let (green, wrote) = lost(shards, parts, gates, ended);
+        assert!(
+            green && wrote == want,
+            "{shards} {parts:?} {gates} {ended}: {green} {wrote}"
+        );
+    }
+    for (shards, parts, gates, ended) in [
+        (
+            "failure",
+            ["success", "failure", "success"],
+            "success",
+            "success",
+        ),
+        ("failure", ["", "failure", "success"], "success", "success"),
+        (
+            "cancelled",
+            ["success", "cancelled", "success"],
+            "success",
+            "success",
+        ),
+        ("failure", ok, "success", "success"),
+        ("skipped", ["", "", ""], "failure", ""),
+        ("failure", ["", "success", "success"], "failure", "failure"),
+        ("success", ok, "cancelled", "cancelled"),
+        ("success", ok, "skipped", ""),
+    ] {
+        let (green, wrote) = lost(shards, parts, gates, ended);
+        assert!(
+            !green && wrote.is_empty(),
+            "{shards} {parts:?} {gates} {ended}: {wrote}"
+        );
+    }
+}
+
+/// `Tests` is green only when each half succeeded, in its first run or in the run after a lost runner.
+#[test]
+fn the_tests_check_takes_a_second_run_only_after_a_lost_runner() {
+    let results = ["success", "failure", "cancelled", "skipped"];
+    for shards in results {
+        for gates in results {
+            for lost in results {
+                for shards_again in results {
+                    for gates_again in results {
+                        let half = |first, again| {
+                            first == "success" || (lost == "success" && again == "success")
+                        };
+                        let (green, _) = ran(
+                            "tests-verdict",
+                            &[
+                                ("SHARDS", shards),
+                                ("GATES", gates),
+                                ("LOST", lost),
+                                ("SHARDS_AGAIN", shards_again),
+                                ("GATES_AGAIN", gates_again),
+                            ],
+                        );
+                        assert_eq!(
+                            green,
+                            half(shards, shards_again) && half(gates, gates_again),
+                            "{shards} {gates} {lost} {shards_again} {gates_again}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The second run is the same steps, over the lost shards only, under the same time limit.
+#[test]
+fn the_second_run_of_a_lost_test_job_is_the_same_job() {
+    let ci = workflow("ci.yml");
+    let jobs = &ci["jobs"];
+    for (first, again) in [("test", "test-again"), ("test-gates", "test-gates-again")] {
+        assert_eq!(jobs[first]["steps"], jobs[again]["steps"], "{again}");
+        assert_eq!(
+            jobs[first]["timeout-minutes"], jobs[again]["timeout-minutes"],
+            "{again}"
+        );
+        let last = steps_of(&ci, first).pop().expect("steps");
+        assert_eq!(last["id"].as_str(), Some("ended"), "{first}");
+        assert_eq!(last["if"].as_str(), Some("always()"), "{first}");
+        assert_eq!(
+            last["env"]["STATUS"].as_str(),
+            Some("${{ job.status }}"),
+            "{first}"
+        );
+    }
+    assert_eq!(
+        jobs["test-again"]["strategy"]["matrix"]["part"].as_str(),
+        Some("${{ fromJSON(needs.tests-lost.outputs.parts) }}")
+    );
 }
 
 /// A nightly job the verdict job does not wait for can go red and leave the run green.
