@@ -5,7 +5,7 @@
 
 use crate::common::need::*;
 use crate::common::*;
-use crate::live_clickhouse_load::{BUCKET, Db, ch, into_clickhouse, load, load_line};
+use crate::live_clickhouse_load::{BUCKET, Db, ch, into_clickhouse, load};
 use mysql::prelude::Queryable as _;
 use rivet::config::SourceType;
 
@@ -1747,7 +1747,7 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 ));
                 rows.into_iter().flatten().flatten().collect()
             };
-            let line = load_line(CLICKHOUSE_HTTP_URL.get(), &db, "");
+            let line = crate::live_clickhouse_load::load_line(CLICKHOUSE_HTTP_URL.get(), &db, "");
             let loaded = |r: Rig, t: &str| {
                 let mut rig = loaded(r, t);
                 rig.set_top_line(&line.replace("pk: [id]", "pk: auto"));
