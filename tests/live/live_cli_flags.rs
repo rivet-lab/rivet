@@ -510,8 +510,11 @@ fn run_reconcile_reports_mismatch_when_source_grows_after_snapshot() {
         &[
             ("RIVET_TEST_PAUSE_AT", "pg_after_snapshot_open:5000"),
             ("RIVET_TEST_PAUSE_MARKER", marker.to_str().unwrap()),
-            // Exit 3 is --reconcile's verdict on a run that delivered everything it read.
-            (FAILED_RUN_LEAVES_ENV, "delivered-run"),
+            // Exit 3 is --reconcile's verdict on a run that wrote every part it read.
+            (
+                FAILED_RUN_LEAVES_ENV,
+                "orphan-part, file-log, observed-schema",
+            ),
         ],
     );
     writer.join().expect("writer thread");
@@ -521,6 +524,10 @@ fn run_reconcile_reports_mismatch_when_source_grows_after_snapshot() {
         stderr.contains("MISMATCH"),
         "run --reconcile must report MISMATCH when the source grew (250) past what \
          was exported (200); stderr:\n{stderr}"
+    );
+    assert!(
+        !out.path().join("_SUCCESS").exists(),
+        "a run that failed --reconcile leaves no _SUCCESS"
     );
     // And the export itself must still be the SNAPSHOT's 200 rows — if the late
     // rows are in the parquet, the pause fired before the snapshot opened and

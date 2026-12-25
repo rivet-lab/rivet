@@ -3,6 +3,7 @@
 mod arrow_convert;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+mod date_text;
 mod doctor;
 mod engine_types;
 mod init;
@@ -59,6 +60,58 @@ pub struct PostgresSource {
     client: Client,
     /// True when two consecutive pg_backend_pid() calls returned different values, indicating a transaction-mode connection pooler (pgBouncer, Odyssey, etc.).
     transaction_pooler: bool,
+    /// The URL names no database, so the server opens the one named like the login.
+    database_of_login: bool,
+}
+
+/// Whether `url` leaves the database to the login's name.
+fn names_no_database(url: &str) -> bool {
+    url.parse::<postgres::Config>()
+        .is_ok_and(|config| config.get_dbname().is_none())
+}
+
+/// The read of the schema each name of `relations` is found in, joined by `chr(31)` in their order (empty for a name that finds nothing), each behind its database when `with_database`; `None` when nothing is asked.
+fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>], with_database: bool) -> Option<String> {
+    let lit = |text: String| format!("'{}'", text.replace('\'', "''"));
+    let folded = |part: &crate::sql::NamePart| {
+        lit(match part.quoted {
+            true => part.name.clone(),
+            false => part.name.to_ascii_lowercase(),
+        })
+    };
+    let database = if with_database {
+        "current_database() || '.' || "
+    } else {
+        ""
+    };
+    let reads: Vec<String> = relations
+        .iter()
+        .map(|name| {
+            let found = match name.as_slice() {
+                [table] => {
+                    let spelled = match table.quoted {
+                        true => crate::sql::quote_ident(
+                            crate::sql::dialect::SqlEngine::Postgres,
+                            &table.name,
+                        ),
+                        false => table.name.clone(),
+                    };
+                    format!("c.oid = to_regclass({})", lit(spelled))
+                }
+                [schema, table] => format!(
+                    "n.nspname = {} AND c.relname = {}",
+                    folded(schema),
+                    folded(table)
+                ),
+                _ => "false".to_string(),
+            };
+            format!(
+                "coalesce((SELECT {database}n.nspname::pg_catalog.text FROM pg_catalog.pg_class c \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE {found}), '')"
+            )
+        })
+        .collect();
+    (!reads.is_empty()).then(|| format!("SELECT {}", reads.join(" || chr(31) || ")))
 }
 
 impl PostgresSource {
@@ -81,6 +134,7 @@ impl PostgresSource {
         Ok(Self {
             client,
             transaction_pooler,
+            database_of_login: names_no_database(url),
         })
     }
 
@@ -642,6 +696,24 @@ impl Catalog for PostgresSource {
     fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
     }
+
+    fn table_numbers(&mut self, captured: &[String]) -> Result<Vec<Option<String>>> {
+        captured
+            .iter()
+            .map(|cfg| cdc::table_number(&mut self.client, cfg))
+            .collect()
+    }
+
+    fn schemas_of(
+        &mut self,
+        relations: &[Vec<crate::sql::NamePart>],
+    ) -> Result<Vec<Option<String>>> {
+        let Some(sql) = schemas_of_sql(relations, self.database_of_login) else {
+            return Ok(Vec::new());
+        };
+        let found = self.scalar_within(&sql, 0)?.unwrap_or_default();
+        Ok(crate::sql::answers_of(&found))
+    }
 }
 
 impl super::Source for PostgresSource {
@@ -1149,6 +1221,38 @@ mod tests {
         );
         assert!(catalog_numeric_to_decimal_params(10, -129).is_none());
         assert!(catalog_numeric_to_decimal_params(76, 200).is_none());
+    }
+
+    /// A bare name is resolved by the server, a qualified one by its two folded parts, and the database is named only for a URL without one.
+    #[test]
+    fn the_schema_read_asks_for_each_name_of_the_query() {
+        use super::schemas_of_sql;
+        let names = crate::sql::relations_read("SELECT * FROM Tab, \"O'x\", S.\"Tab\", d.s.t");
+        let sql = schemas_of_sql(&names, false).unwrap();
+        for part in [
+            "to_regclass('Tab')",
+            "to_regclass('\"O''x\"')",
+            "n.nspname = 's' AND c.relname = 'Tab'",
+        ] {
+            assert!(sql.contains(part), "{part}: {sql}");
+        }
+        assert_eq!(sql.matches(" || chr(31) || ").count(), 3, "{sql}");
+        assert_eq!(sql.matches("WHERE false)").count(), 1, "{sql}");
+        assert!(!sql.contains("current_database()"), "{sql}");
+        let named = schemas_of_sql(&names, true).unwrap();
+        assert_eq!(named.matches("current_database()").count(), 4, "{named}");
+        assert_eq!(schemas_of_sql(&[], false), None);
+    }
+
+    /// Only a URL with no database leaves it to the login's name.
+    #[test]
+    fn a_url_without_a_database_is_told_from_one_with_it() {
+        use super::names_no_database;
+        assert!(names_no_database("postgresql://u:p@h:5432"));
+        assert!(names_no_database("postgresql://u:p@h:5432/"));
+        assert!(!names_no_database("postgresql://u:p@h:5432/db"));
+        assert!(!names_no_database("postgresql://u:p@h:5432?dbname=db"));
+        assert!(!names_no_database("not a url"));
     }
 
     #[test]

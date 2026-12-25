@@ -1,8 +1,15 @@
 //! The ISO 8601 duration text of a (months, days, microseconds) interval, shared by the PostgreSQL and Oracle readers.
 
-/// Serialise a PostgreSQL INTERVAL to an ISO 8601 duration string.
+/// Serialise a PostgreSQL INTERVAL to an ISO 8601 duration string; the all-maximum and all-minimum fields are the server's `infinity` and `-infinity`.
 pub fn pg_interval_to_iso8601(months: i32, days: i32, microseconds: i64) -> String {
     use std::fmt::Write as _;
+    if let Some(endless) = seeded!(
+        "pg-infinite-interval-printed-as-a-duration",
+        None,
+        endless_interval(months, days, microseconds)
+    ) {
+        return endless.into();
+    }
     let years = months / 12;
     let m = months % 12;
     let mut s = String::from("P");
@@ -44,9 +51,34 @@ pub fn pg_interval_to_iso8601(months: i32, days: i32, microseconds: i64) -> Stri
     s
 }
 
+/// The name of the infinite interval these wire fields stand for (PostgreSQL 17 and later), or `None` for a finite one.
+fn endless_interval(months: i32, days: i32, microseconds: i64) -> Option<&'static str> {
+    let fields = (months, days, microseconds);
+    if fields == (i32::MAX, i32::MAX, i64::MAX) {
+        return Some("infinity");
+    }
+    (fields == (i32::MIN, i32::MIN, i64::MIN)).then_some("-infinity")
+}
+
 #[cfg(test)]
 mod interval_render_tests {
     use super::pg_interval_to_iso8601;
+
+    /// Only the all-maximum and the all-minimum fields are infinite; one field short of them is a duration.
+    #[test]
+    fn an_infinite_interval_is_named_as_the_server_names_it() {
+        let (m, d, us) = (i32::MAX, i32::MAX, i64::MAX);
+        assert_eq!(pg_interval_to_iso8601(m, d, us), "infinity");
+        assert_eq!(
+            pg_interval_to_iso8601(i32::MIN, i32::MIN, i64::MIN),
+            "-infinity"
+        );
+        for (m, d, us) in [(m - 1, d, us), (m, d - 1, us), (m, d, us - 1), (m, d, -us)] {
+            let said = pg_interval_to_iso8601(m, d, us);
+            assert!(said.starts_with('P'), "{said}");
+        }
+        assert!(pg_interval_to_iso8601(i32::MIN, i32::MIN, 0).starts_with('P'));
+    }
 
     /// `pg_interval_to_iso8601` is a pure renderer with seven arithmetic steps and, until now, no direct test.
     #[test]

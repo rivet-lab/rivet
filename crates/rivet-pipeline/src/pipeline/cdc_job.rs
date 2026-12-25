@@ -3,6 +3,7 @@
 use super::cdc::{CaptureMeta, CdcCapture, run_capture};
 use super::finalize::finalize_run_report;
 use super::job::classify_error_message;
+use super::manifest_writer::is_unmarked;
 use super::summary::RunSummary;
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::{Config, ExportConfig};
@@ -69,19 +70,16 @@ pub(super) fn cdc_ignored_run_flags_warning(
     validate: bool,
     reconcile: bool,
 ) -> Option<String> {
-    let named: Vec<&str> = [("--validate", validate), ("--reconcile", reconcile)]
-        .iter()
-        .filter(|(_, on)| *on)
-        .map(|(k, _)| *k)
-        .collect();
-    (!named.is_empty()).then(|| {
-        format!(
-            "export '{export}': {} checks only an `initial: snapshot` / `backfill:` baseline — \
-             the change stream is not validated or reconciled by `rivet run`. Run `rivet \
-             validate` over the destination to check the captured parts.",
-            named.join(" and ")
-        )
-    })
+    let validated = validate.then_some(
+        "--validate checks only an `initial: snapshot` / `backfill:` baseline, not the change stream; \
+         run `rivet validate` over the destination to check the captured parts",
+    );
+    let counted = reconcile.then_some(
+        "--reconcile counts nothing here: a count taken after the baseline was read also counts \
+         the rows the change stream delivers",
+    );
+    let said: Vec<&str> = [validated, counted].into_iter().flatten().collect();
+    (!said.is_empty()).then(|| format!("export '{export}': {}.", said.join(". ")))
 }
 
 pub(super) fn run_cdc_export(
@@ -112,15 +110,19 @@ pub(super) fn run_cdc_export(
         e.destination = crate::destination::placeholder::expand_destination(e.destination, &ctx);
         e
     };
+    let marked = super::finalize::mark_before_a_run(state, &export.name, &export.destination);
     let export = &expanded_export;
 
-    if let Err(e) = super::job::ledger_begin_run(
-        state,
-        &export.name,
-        &config.source.state_key(),
-        &export.destination,
-        &run_id,
-    ) {
+    let begun = marked.and_then(|()| {
+        super::job::ledger_begin_run(
+            state,
+            &export.name,
+            &config.source.state_key(),
+            &export.destination,
+            &run_id,
+        )
+    });
+    if let Err(e) = begun {
         if seeded!("cdc-run-without-ledger-row", false, true) {
             #[expect(clippy::as_conversions)]
             let summary = cdc_summary(
@@ -169,6 +171,11 @@ pub(super) fn run_cdc_export(
     );
 
     let (manifests, outcome) = result;
+    let delivered = seeded!(
+        "unmarked-stream-recorded-failed",
+        outcome.is_ok(),
+        super::manifest_writer::landed(&outcome)
+    );
     let bytes_read = read_bytes.load(std::sync::atomic::Ordering::Relaxed);
     let bytes: u64 = manifests
         .iter()
@@ -179,13 +186,16 @@ pub(super) fn run_cdc_export(
     let mut summary = cdc_summary(
         &run_id,
         export,
-        if outcome.is_ok() { "success" } else { "failed" },
+        if delivered { "success" } else { "failed" },
         manifests.iter().map(|m| m.row_count).sum(),
         manifests.iter().map(|m| m.part_count as usize).sum(),
         bytes,
         bytes_read,
         duration_ms,
-        outcome.as_ref().err().map(crate::redact::redact_error),
+        outcome.as_ref().err().map(|e| match delivered {
+            true => super::manifest_writer::unmarked_record(&format!("{e:#}")),
+            false => crate::redact::redact_error(e),
+        }),
     );
     summary.peak_rss_mb = peak_rss_mb;
     summary.server_context_json = server_context;
@@ -228,6 +238,7 @@ pub(super) fn run_cdc_export(
     }
 
     record_metric(state, config, export, &summary);
+    super::job::report_an_unmarked_delivery_failed(&mut summary, is_unmarked(&outcome));
     finalize_run_report(config_path, &summary, "cdc");
     crate::notify::maybe_send(config.notifications.as_ref(), &summary);
     (outcome, summary)
@@ -320,7 +331,7 @@ pub(super) fn refuse_lost_file_anchor(
     }
 }
 
-/// Record after a successful run that the stream's checkpoint file exists.
+/// Record after a run that delivered that the stream's checkpoint file exists.
 pub(super) fn record_file_anchor(
     config: &Config,
     export: &ExportConfig,
@@ -328,8 +339,8 @@ pub(super) fn record_file_anchor(
     config_path: &str,
     outcome: &Result<()>,
 ) {
-    let Some((ckpt, key, dest)) =
-        file_anchor_of(config, export, config_path).filter(|_| outcome.is_ok())
+    let Some((ckpt, key, dest)) = file_anchor_of(config, export, config_path)
+        .filter(|_| super::manifest_writer::landed(outcome))
     else {
         return;
     };
@@ -529,6 +540,42 @@ pub fn pending_snapshot_legs(
     Ok(legs)
 }
 
+/// Write the run copy and `_SUCCESS` that the runs of a recorded baseline left missing.
+fn mark_an_unmarked_baseline(
+    state: &StateStore,
+    export: &ExportConfig,
+    target: &SnapshotTarget,
+) -> Result<()> {
+    let key = target.dcfg.state_key();
+    let leg = match state.snapshot_run_id(&export.name, &target.label, &key)? {
+        Some(run) => state.get_metric_by_run_id(&run)?,
+        None => None,
+    };
+    leg.map_or(Ok(()), |leg| {
+        let family = export.family();
+        super::finalize::mark_unmarked_runs_of(state, &leg.export_name, &target.dcfg, &family)
+            .stop()
+    })
+}
+
+/// Whether the baseline of `target` is recorded or `marked`; one recorded without its marker gets it written.
+fn baseline_taken(
+    state: &StateStore,
+    export: &ExportConfig,
+    target: &SnapshotTarget,
+    marked: bool,
+) -> Result<bool> {
+    let recorded = seeded!(
+        "bucket-cleanup-retakes-the-baseline",
+        false,
+        state.snapshot_done(&export.name, &target.label, &target.dcfg.state_key())?
+    );
+    if recorded && !marked {
+        mark_an_unmarked_baseline(state, export, target)?;
+    }
+    Ok(recorded || marked)
+}
+
 /// The baseline legs this run executes, each table's done flag read from the state row or the destination marker.
 pub fn initial_snapshot_pending(
     config: &Config,
@@ -557,13 +604,8 @@ pub fn initial_snapshot_pending(
     let mut done_flags = Vec::with_capacity(tables.len());
     for target in &targets {
         let dest = crate::destination::create_destination(&target.dcfg)?;
-        done_flags.push(
-            seeded!(
-                "bucket-cleanup-retakes-the-baseline",
-                false,
-                state.snapshot_done(&export.name, &target.label, &target.dcfg.state_key())?
-            ) || dest.head("_SUCCESS")?.is_some(),
-        );
+        let marked = dest.head("_SUCCESS")?.is_some();
+        done_flags.push(baseline_taken(state, export, target, marked)?);
     }
     let capture = crate::state::ProgressKey::cdc(&export.name, &config.source.state_key(), &tables);
     let capture_dest = export.destination.state_key();
@@ -753,6 +795,7 @@ fn cdc_opts(
     cdc: &crate::config::CdcExportConfig,
     configured_tables: Vec<String>,
     resolved_grants: Option<RunGrants>,
+    overrides: &crate::types::ColumnOverrides,
 ) -> CdcOpts {
     let engine = config.source.source_type;
     let defaults = CdcOpts::of(engine, configured_tables);
@@ -767,6 +810,7 @@ fn cdc_opts(
             .is_some_and(|m| matches!(m.json, crate::config::MongoJsonMode::Canonical)),
         keyed_tables: (engines.of)(engine).cdc_keyed_tables(config, export),
         resolved_grants,
+        declared_text: crate::source::cdc::DeclaredText::of(&defaults.configured_tables, overrides),
         engine: defaults.engine,
         configured_tables: defaults.configured_tables,
     }
@@ -901,6 +945,7 @@ fn run_cdc_inner(
                     &cdc,
                     wired.iter().map(|(t, _, _)| t.clone()).collect(),
                     grants,
+                    &all_overrides,
                 ),
             },
             outputs,
@@ -1021,6 +1066,93 @@ fn record_metric(state: &StateStore, config: &Config, export: &ExportConfig, sum
 
 #[cfg(test)]
 mod tests {
+
+    /// A baseline's missing `_SUCCESS` is written under the prefix its own run resolved, days later and across midnight too.
+    #[test]
+    fn an_unmarked_baseline_is_marked_under_the_prefix_of_its_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().display();
+        let (_, _, mut export) = anchored(dir.path(), "mysql", "./out");
+        export.destination.path = Some(format!("{root}/{{table}}/{{export}}/{{date}}"));
+        let target = super::SnapshotTarget {
+            label: "orders".into(),
+            read: "orders".into(),
+            dcfg: export.destination.clone(),
+        };
+        let key = target.dcfg.state_key();
+        for started in ["2026-03-05T09:00:00+00:00", "2026-03-06T00:00:01+00:00"] {
+            let state = crate::state::StateStore::open_in_memory().unwrap();
+            let prefix = dir.path().join(&export.name).join(&export.name);
+            let prefix = prefix.join("2026-03-05");
+            let mut resolved = export.destination.clone();
+            resolved.path = Some(prefix.display().to_string());
+            let uri = crate::pipeline::finalize::destination_uri_for_manifest(&resolved);
+            state.begin_run("r1", "leg", &uri, started).unwrap();
+            let row = crate::state::MetricRow {
+                export_name: "leg".into(),
+                run_id: "r1".into(),
+                status: "success".into(),
+                error_message: Some(crate::pipeline::manifest_writer::unmarked_record("denied")),
+                ..Default::default()
+            };
+            state.record_metric_full(&row).unwrap();
+            state
+                .mark_snapshot_done(&export.name, "orders", &key, "r1")
+                .unwrap();
+            std::fs::create_dir_all(&prefix).unwrap();
+            let m = crate::pipeline::finalize::tests::split_unit_success("r1", "leg");
+            let bytes = serde_json::to_vec(&m).unwrap();
+            std::fs::write(prefix.join("manifest.json"), bytes).unwrap();
+            assert!(super::baseline_taken(&state, &export, &target, false).unwrap());
+            std::fs::remove_file(prefix.join("_SUCCESS")).expect(started);
+            assert_eq!(
+                state
+                    .get_metric_by_run_id("r1")
+                    .unwrap()
+                    .unwrap()
+                    .error_message,
+                None
+            );
+        }
+    }
+
+    /// A baseline whose `_SUCCESS` stands is taken as it is, whatever its run recorded; one neither recorded nor marked is not taken.
+    #[test]
+    fn a_marked_baseline_keeps_its_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, export) = anchored(dir.path(), "mysql", "./out");
+        let mut dcfg = export.destination.clone();
+        dcfg.path = Some(dir.path().join("snap").display().to_string());
+        let target = super::SnapshotTarget {
+            label: "orders".into(),
+            read: "orders".into(),
+            dcfg,
+        };
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        assert!(!super::baseline_taken(&state, &export, &target, false).unwrap());
+        let uri = crate::pipeline::finalize::destination_uri_for_manifest(&target.dcfg);
+        state
+            .begin_run("r1", "leg", &uri, "2026-03-05T09:00:00+00:00")
+            .unwrap();
+        let row = crate::state::MetricRow {
+            export_name: "leg".into(),
+            run_id: "r1".into(),
+            status: "success".into(),
+            error_message: Some(crate::pipeline::manifest_writer::unmarked_record("denied")),
+            ..Default::default()
+        };
+        state.record_metric_full(&row).unwrap();
+        state
+            .mark_snapshot_done(&export.name, "orders", &target.dcfg.state_key(), "r1")
+            .unwrap();
+        let snap = dir.path().join("snap");
+        std::fs::create_dir_all(&snap).unwrap();
+        let m = crate::pipeline::finalize::tests::split_unit_success("r1", "leg");
+        std::fs::write(snap.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        std::fs::write(snap.join("_SUCCESS"), "held").unwrap();
+        assert!(super::baseline_taken(&state, &export, &target, true).unwrap());
+        assert_eq!(std::fs::read(snap.join("_SUCCESS")).unwrap(), b"held");
+    }
 
     /// A `mode: cdc` config in `dir` with checkpoint `./cdc/o.ckpt`; its path, config and export.
     fn anchored(
@@ -1398,13 +1530,19 @@ mod tests {
     #[test]
     fn cdc_warns_that_run_validate_and_reconcile_skip_the_change_stream() {
         assert!(cdc_ignored_run_flags_warning("orders", false, false).is_none());
-        let msg = cdc_ignored_run_flags_warning("orders", true, true).expect("must warn");
+        let both = cdc_ignored_run_flags_warning("orders", true, true).expect("must warn");
         assert!(
-            msg.starts_with("export 'orders': --validate and --reconcile checks only"),
-            "names both flags: {msg}"
+            both.starts_with("export 'orders': --validate checks only")
+                && both.contains("captured parts. --reconcile counts nothing here"),
+            "names both flags: {both}"
         );
         let msg = cdc_ignored_run_flags_warning("orders", false, true).expect("must warn");
-        assert!(msg.contains("'orders': --reconcile checks only"), "{msg}");
+        assert!(
+            msg.starts_with("export 'orders': --reconcile counts") && !msg.contains("--validate"),
+            "{msg}"
+        );
+        let msg = cdc_ignored_run_flags_warning("orders", true, false).expect("must warn");
+        assert!(!msg.contains("--reconcile"), "{msg}");
     }
 
     /// The split `cdc.backfill` rests on.

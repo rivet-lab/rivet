@@ -49,9 +49,11 @@ pub fn ora_system_conn() -> oracledb::Connection {
     ora(oracledb::connect(cfg), "connect as system")
 }
 
-/// Run one statement as `SYSTEM`.
+/// Run one statement as `SYSTEM` and commit.
 pub fn ora_system_exec(sql: &str) {
-    ora(ora_system_conn().execute(sql, &[]), sql);
+    let conn = ora_system_conn();
+    ora(conn.execute(sql, &[]), sql);
+    ora(conn.commit(), "commit");
 }
 
 /// Run one statement (DDL or DML) and commit.

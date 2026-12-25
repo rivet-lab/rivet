@@ -13,13 +13,17 @@ const LAYERS: &[(&str, &str)] = &[
         "EnvVar, every env name the product reads, and the one module that reads the environment",
     ),
     ("error", "error type, exit codes and the bail macros"),
-    ("test_hook", "fault-injection points the crash tests arm"),
-    ("skip_log", "the one live-test skip recorder"),
-    ("object_name", "the one minter of a test object name"),
     (
         "seeded",
         "feature-gated defect switches the seeded-recall harness arms",
     ),
+    (
+        "console",
+        "the print macros and what a report nobody read or no disk took means",
+    ),
+    ("test_hook", "fault-injection points the crash tests arm"),
+    ("skip_log", "the one live-test skip recorder"),
+    ("object_name", "the one minter of a test object name"),
     ("test_num", "integer to float conversions for tests"),
     (
         "test_budget",

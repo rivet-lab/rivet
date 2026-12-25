@@ -15,6 +15,8 @@
 #![deny(
     clippy::disallowed_macros,
     clippy::disallowed_methods,
+    clippy::print_stdout,
+    clippy::print_stderr,
     clippy::disallowed_types
 )]
 
@@ -145,8 +147,6 @@ pub(crate) use rivet_core::facade::seeded;
 pub(crate) use rivet_core::facade::skip_log;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_arrow;
-#[cfg(test)]
-pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_env::facade::host_env;
 pub(crate) use rivet_pipeline::facade::notify;
 pub(crate) use rivet_plan::facade::plan;

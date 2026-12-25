@@ -304,7 +304,12 @@ fn dispatch_load(
 }
 
 fn dispatch_completions(shell: clap_complete::Shell) -> Result<()> {
-    clap_complete::generate(shell, &mut Cli::command(), "rivet", &mut std::io::stdout());
+    clap_complete::generate(
+        shell,
+        &mut Cli::command(),
+        "rivet",
+        &mut rivet_core::facade::console::stdout(),
+    );
     Ok(())
 }
 
@@ -376,6 +381,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             configured_tables: a.table.clone(),
             keyed_tables: Vec::new(),
             resolved_grants: None,
+            declared_text: crate::source::cdc::DeclaredText::default(),
         },
     };
     let Some(dir) = a.output else {

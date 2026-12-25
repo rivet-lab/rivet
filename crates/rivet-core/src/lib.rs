@@ -1,10 +1,12 @@
 //! The lowest layer of rivet (ADR-0044): errors, credentials and redaction, the type system, the SQL dialect and the engine identity.
 
 #![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
-#![deny(clippy::disallowed_methods)]
+#![deny(clippy::disallowed_methods, clippy::print_stdout, clippy::print_stderr)]
 
 #[macro_use]
 mod seeded;
+#[macro_use]
+mod console;
 
 pub mod facade;
 

@@ -899,7 +899,7 @@ mod tests {
         assert_eq!(s.count_chunk_tasks_total("run_a").unwrap(), 1001);
     }
 
-    /// A sibling store that holds the write lock 4 ms at a time and takes it again at once must not starve a replan.
+    /// A sibling store that holds the write lock 4 ms at a time and takes it again at once must not starve a replan; each replan starts beside a sibling that has written since the last one.
     #[test]
     fn a_replan_beside_a_writer_that_never_lets_go_gets_its_turn() {
         let (dir, s) = store_on_disk();
@@ -909,8 +909,9 @@ mod tests {
         s.insert_chunk_tasks("run_b", &[(1, 5)]).unwrap();
         let cfg = dir.path().join("rivet.yaml");
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let writer = {
-            let stop = stop.clone();
+            let (stop, writes) = (stop.clone(), writes.clone());
             std::thread::spawn(move || {
                 let other = StateStore::open(cfg.to_str().unwrap()).expect("second store");
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -921,12 +922,18 @@ mod tests {
                             Ok(())
                         })
                         .expect("the sibling");
+                    writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             })
         };
-        std::thread::sleep(std::time::Duration::from_millis(50));
         let mut slow = Vec::new();
-        for i in 0..3i64 {
+        for i in 0..5i64 {
+            let seen = writes.load(std::sync::atomic::Ordering::Relaxed);
+            while writes.load(std::sync::atomic::Ordering::Relaxed) < seen + 2
+                && !writer.is_finished()
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             let t0 = std::time::Instant::now();
             let r = s.replan_chunk_tasks("run_a", false, &[(10 + i, 10 + i)]);
             if r.is_err() || t0.elapsed() > std::time::Duration::from_secs(2) {
@@ -938,7 +945,7 @@ mod tests {
         assert!(slow.is_empty(), "starved: {slow:?}");
         assert_eq!(
             s.count_chunk_tasks_total("run_a").unwrap(),
-            3,
+            5,
             "every replan landed"
         );
     }

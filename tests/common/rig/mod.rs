@@ -57,6 +57,7 @@ enum CloudDest {
     Azure {
         container: String,
         prefix: String,
+        endpoint: String,
     },
     GcsLive {
         bucket: String,
@@ -475,7 +476,7 @@ impl Rig {
     }
 
     /// The bucket and prefix of the primary export's fake-gcs destination.
-    fn fake_gcs_destination(&self) -> (&str, String) {
+    pub fn fake_gcs_destination(&self) -> (&str, String) {
         match &self.cloud_dest {
             Some(CloudDest::Gcs { bucket, prefix, .. }) => {
                 (bucket, format!("{prefix}/{}/", self.name))
@@ -526,10 +527,16 @@ impl Rig {
 
     /// The azurite sibling: the well-known dev account via
     /// `RIVET_TEST_AZURITE_KEY` (pass it in the run env), same layout.
-    pub fn dest_azure(mut self, container: &str, prefix: &str) -> Self {
+    pub fn dest_azure(self, container: &str, prefix: &str) -> Self {
+        self.dest_azure_at(container, prefix, crate::common::env::AZURITE_ENDPOINT)
+    }
+
+    /// The [`Rig::dest_azure`] destination reached at `endpoint`.
+    pub fn dest_azure_at(mut self, container: &str, prefix: &str, endpoint: &str) -> Self {
         self.cloud_dest = Some(CloudDest::Azure {
             container: container.to_string(),
             prefix: prefix.to_string(),
+            endpoint: endpoint.to_string(),
         });
         self
     }
@@ -1021,6 +1028,11 @@ pub struct CdcScenario {
     _guards: Vec<Box<dyn std::any::Any>>,
 }
 
+/// The statement that writes the row `values` into the columns `cols` of `table`.
+pub fn insert_into(table: &str, cols: &str, values: &str) -> String {
+    format!("INSERT INTO {table} ({cols}) VALUES ({values})")
+}
+
 /// Engine-specific executors for [`CdcScenario`].
 enum ScnExec {
     MySql(mysql::PooledConn),
@@ -1038,6 +1050,10 @@ enum ScnExec {
     #[cfg(feature = "oracle")]
     Oracle,
 }
+
+/// The columns of an Oracle `(id, v)` table.
+#[cfg(feature = "oracle")]
+const ORACLE_ID_V: &str = "id NUMBER(18) PRIMARY KEY, v NUMBER(18)";
 
 /// Drops a SQL Server capture instance + table on teardown (a CDC-tracked
 /// table can't just be dropped — the change table would orphan).
@@ -1116,6 +1132,7 @@ impl CdcScenario {
         for id in 1..=rows {
             scn.insert(id);
         }
+        scn.settle();
         scn
     }
 
@@ -1133,8 +1150,6 @@ impl CdcScenario {
         use mysql::prelude::Queryable as _;
         let table = super::unique_name(label);
         let mut conn = cdc_conn();
-        conn.query_drop(format!("DROP TABLE IF EXISTS {table}"))
-            .unwrap();
         conn.query_drop(format!("CREATE TABLE {table} ({cols})"))
             .unwrap();
         let guard = super::mysql::MysqlCdcTable(table.clone());
@@ -1155,29 +1170,8 @@ impl CdcScenario {
 
     /// [`Self::pg`] shaped before the first run, unpinned — see [`Self::mysql_with`].
     pub fn pg_with(label: &str, cols: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
-        let table = super::unique_name(label);
-        let slot = super::unique_name(&format!("{label}_slot"));
-        let sguard = super::pg::Slot::new(slot.clone());
-        let mut client = postgres::Client::connect(super::env::postgres_cdc_url(), postgres::NoTls)
-            .expect("connect postgres-cdc");
-        client
-            .batch_execute(&format!(
-                "DROP TABLE IF EXISTS {table}; CREATE TABLE {table} ({cols})"
-            ))
-            .unwrap();
-        let tguard = super::pg::PgTable::adopt_on(super::env::postgres_cdc_url(), table.clone());
-        client
-            .execute(
-                "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-                &[&slot],
-            )
-            .unwrap();
-        Self {
-            rig: shape(Rig::pg_cdc(&table, &slot), &table),
-            table,
-            exec: ScnExec::Pg(Box::new(client)),
-            _guards: vec![Box::new(tguard), Box::new(sguard)],
-        }
+        #[expect(clippy::reversed_empty_ranges, reason = "no row before the slot")]
+        Self::pg_seeded_with(label, cols, 1..=0, shape)
     }
 
     /// [`Self::pg_with`] with `(id, v)` rows `ids` inserted BEFORE the slot exists, so the first run's snapshot is the only delivery of them (a slot made first replays them from the WAL as well).
@@ -1199,12 +1193,12 @@ impl CdcScenario {
             .unwrap();
         let tguard = super::pg::PgTable::adopt_on(super::env::postgres_cdc_url(), table.clone());
         let rows: Vec<String> = ids.map(|i| format!("({i}, {i})")).collect();
-        client
-            .batch_execute(&format!(
-                "INSERT INTO {table} (id, v) VALUES {}",
-                rows.join(", ")
-            ))
-            .unwrap();
+        if !rows.is_empty() {
+            let values = rows.join(", ");
+            client
+                .batch_execute(&format!("INSERT INTO {table} (id, v) VALUES {values}"))
+                .unwrap();
+        }
         client
             .execute(
                 "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
@@ -1266,7 +1260,7 @@ impl CdcScenario {
     /// Oracle: a `RIVET` `(id, v)` table logged with all columns and readable by the capture user, unpinned and shaped.
     #[cfg(feature = "oracle")]
     pub fn oracle_with(label: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
-        Self::oracle_cols_with(label, "id NUMBER(18) PRIMARY KEY, v NUMBER(18)", shape)
+        Self::oracle_cols_with(label, ORACLE_ID_V, shape)
     }
 
     /// [`Self::oracle_with`] over the columns `cols`.
@@ -1274,16 +1268,22 @@ impl CdcScenario {
     pub fn oracle_cols_with(label: &str, cols: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
         let t = super::OracleTable::create(label, cols);
         let table = t.name().to_string();
-        super::ora_exec(&format!(
-            "ALTER TABLE {table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS"
-        ));
-        super::ora_exec(&format!("GRANT SELECT ON {table} TO c##rivetcdc"));
+        Self::log_to_the_capture_user(&table);
         Self {
             rig: shape(Rig::oracle_cdc(&table), &table),
             table,
             exec: ScnExec::Oracle,
             _guards: vec![Box::new(t)],
         }
+    }
+
+    /// Log every column of `table` and let the capture user read it.
+    #[cfg(feature = "oracle")]
+    fn log_to_the_capture_user(table: &str) {
+        super::ora_exec(&format!(
+            "ALTER TABLE {table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS"
+        ));
+        super::ora_exec(&format!("GRANT SELECT ON {table} TO c##rivetcdc"));
     }
 
     /// SQL Server: table + capture instance (guarded) + pin at max LSN.
@@ -1342,6 +1342,68 @@ impl CdcScenario {
         );
     }
 
+    /// Put another table, holding only row `id`, under the captured name: swapped in by a rename, or created after the old one was dropped.
+    pub fn replace_table(&mut self, id: i64, recreated: bool) {
+        let (table, next) = (self.table.clone(), format!("{}_n", self.table));
+        let old = format!("{table}_o");
+        match &mut self.exec {
+            ScnExec::Mongo(m) => {
+                use mongodb::bson::doc;
+                if recreated {
+                    m.drop_collection(&table);
+                    return m.append_int_id(&table, id, 1);
+                }
+                m.append_int_id(&next, id, 1);
+                let db = m.name();
+                let swap = doc! {
+                    "renameCollection": format!("{db}.{next}"),
+                    "to": format!("{db}.{table}"), "dropTarget": true,
+                };
+                m.run_command_on("admin", swap).expect("swap a collection");
+            }
+            ScnExec::Mssql { ci, .. } => {
+                let ci = ci.clone();
+                self._guards.push(Box::new(MssqlCdcTable {
+                    table: old.clone(),
+                    ci,
+                }));
+                super::mssql::mssql_cdc_exec(&format!(
+                    "SELECT * INTO dbo.{next} FROM dbo.{table} WHERE 1 = 0; \
+                     EXEC sp_rename 'dbo.{table}', '{old}'; EXEC sp_rename 'dbo.{next}', '{table}'"
+                ));
+            }
+            ScnExec::MySql(_) | ScnExec::Pg(_) => {
+                self.sql(&format!("CREATE TABLE {next} (LIKE {table})"));
+                self.swap_in(&next, &old, id, recreated);
+            }
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => {
+                let made = super::OracleTable::create("oc_next", ORACLE_ID_V);
+                let next = made.name().to_string();
+                Self::log_to_the_capture_user(&next);
+                self._guards.push(Box::new(made));
+                self.swap_in(&next, &old, id, recreated);
+            }
+        }
+    }
+
+    /// Give `next`, holding row `id`, the captured name after the captured table was renamed to `old` and dropped, or dropped at once.
+    fn swap_in(&mut self, next: &str, old: &str, id: i64, dropped_first: bool) {
+        let table = std::mem::replace(&mut self.table, next.to_string());
+        self.insert(id);
+        self.table = table.clone();
+        let rename = |from: &str, to: &str| format!("ALTER TABLE {from} RENAME TO {to}");
+        let gone = if dropped_first { &table } else { old };
+        if !dropped_first {
+            self.sql(&rename(&table, old));
+            self.sql(&rename(next, &table));
+        }
+        self.sql(&format!("DROP TABLE {gone}"));
+        if dropped_first {
+            self.sql(&rename(next, &table));
+        }
+    }
+
     /// Run `mongo` against the collection, or the statement `stmt` builds for the qualified table on every SQL engine.
     fn churn(
         &mut self,
@@ -1389,7 +1451,7 @@ impl CdcScenario {
     pub fn insert(&mut self, id: i64) {
         self.churn(
             |m, table| m.insert_many(table, vec![mongodb::bson::doc! { "_id": id, "v": id }]),
-            |t| format!("INSERT INTO {t} (id, v) VALUES ({id}, {id})"),
+            |t| insert_into(t, "id, v", &format!("{id}, {id}")),
         );
     }
 

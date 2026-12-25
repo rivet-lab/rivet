@@ -330,7 +330,11 @@ fn grade_exit(
         && case.exports.len() == 1
         && case.verb == "run"
         && refusal::names_its_delivery(&String::from_utf8_lossy(stderr));
-    if status.success() || delivered_unrecorded {
+    let unmarked = !status.success()
+        && case.exports.len() == 1
+        && case.verb == "run"
+        && refusal::names_its_missing_marker(&String::from_utf8_lossy(stderr));
+    if status.success() || delivered_unrecorded || unmarked {
         if delivered_unrecorded {
             case.unrecorded = Some(format!(
                 "exit {}: the run says its rows are delivered and its state was not stored, and its ledger holds no success row, so rivet's ledger (export_metrics, file_log) was not compared",
@@ -1369,7 +1373,8 @@ impl Case {
             }
             Some("gcs") => match s(dest, "endpoint") {
                 Some(ep) => {
-                    super::storage::gcs_pull_prefix(&unproxied(ep), bucket, &root, None, &into);
+                    let ep = super::forward::behind(&unproxied(ep));
+                    super::storage::gcs_pull_prefix(&ep, bucket, &root, None, &into);
                 }
                 None => {
                     let vars = "real GCS destination: no host ADC (`gcloud auth application-default login`)";
@@ -1391,6 +1396,7 @@ impl Case {
             },
             Some("azure") => {
                 let ep = s(dest, "endpoint").unwrap_or(super::env::AZURITE_ENDPOINT);
+                let ep = super::forward::behind(ep);
                 super::storage::azure_pull_prefix(ep.trim_end_matches('/'), bucket, &root, &into);
             }
             other => {

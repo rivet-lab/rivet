@@ -128,19 +128,6 @@ impl Leftover {
     }
 }
 
-/// Whether the next run removes the parts a dead run left outside every manifest.
-pub const fn removes_dead_parts(tracks_cursor: bool, page_size: Option<i64>) -> bool {
-    !tracks_cursor && page_size.is_none()
-}
-
-/// Rows the first `parts` parts of a `rows`-row export hold.
-pub fn rows_in_first_parts(page_size: Option<i64>, parts: usize, rows: i64) -> i64 {
-    match page_size {
-        Some(page) => rows.min(page.saturating_mul(i64::try_from(parts).unwrap_or(i64::MAX))),
-        None => rows,
-    }
-}
-
 /// The runner a crash row's engine column grades: the single runner where the engine runs `mode: incremental`, else the keyset runner; `runners:` holds the others.
 pub fn column_runner(kind: SourceType) -> BatchRunner {
     match kind.refusal(Capability::Mode(ExportMode::Incremental)) {

@@ -47,6 +47,17 @@ pub(super) fn oracle_type_to_rivet(
     })
 }
 
+/// The common kinds the columns the mapper tells apart are read as: every driver kind, the natives read by name and a `NUMBER` of each kind.
+pub(super) fn common_kinds() -> Vec<CommonKind> {
+    let by_name = ["timestamp_tz", "interval", "json"].map(|n| (OraKind::Text, n, 0, 0));
+    let numbers = [(9, 0), (18, 0), (38, 0)].map(|(p, s)| (OraKind::Number, "number", p, s));
+    let by_kind = OraKind::ALL.map(|kind| (kind, "", 0, 0));
+    let columns = by_name.into_iter().chain(numbers).chain(by_kind);
+    CommonKind::each_once(
+        columns.filter_map(|(k, native, p, s)| oracle_common_kind(k, native, p, s)),
+    )
+}
+
 /// The common kind a re-projected column of `kind`, declared as `native`, is read as, or `None` for a type this engine alone carries.
 fn oracle_common_kind(kind: OraKind, native: &str, precision: u8, scale: i8) -> Option<CommonKind> {
     #[expect(clippy::wildcard_enum_match_arm)]
