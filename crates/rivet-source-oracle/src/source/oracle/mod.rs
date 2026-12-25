@@ -35,31 +35,34 @@ pub(crate) trait Ora<T> {
 
 impl<T> Ora<T> for std::result::Result<T, oracledb::Error> {
     fn ora(self) -> Result<T> {
-        self.map_err(|e| driver_failure(format!("{e:?}"), server_verdict(&e)))
+        self.map_err(|e| driver_failure(format!("{e:?}"), server_number(&e)))
     }
 }
 
-/// The verdict of the server's own number in `e`, `None` when it is not a database error or the number is not typed.
-fn server_verdict(e: &oracledb::Error) -> Option<crate::error::retry::RetryClass> {
+/// The server's own number in `e`, `None` when it is not a database error.
+fn server_number(e: &oracledb::Error) -> Option<usize> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match e.kind() {
-        oracledb::ErrorKind::DbError(db) => crate::error::retry::oracle_number_class(db.code()),
+        oracledb::ErrorKind::DbError(db) => Some(db.code()),
         _ => None,
     }
 }
 
-/// An actionable hint for failures whose cause rivet has measured.
-fn driver_failure(msg: String, verdict: Option<crate::error::retry::RetryClass>) -> anyhow::Error {
+/// The coded failure of a driver error `msg` whose server number is `number`, with a hint where rivet has measured the cause.
+fn driver_failure(msg: String, number: Option<usize>) -> anyhow::Error {
     let code = driver_failure_code(&msg);
     let text = match known_failure_hint(&msg) {
         Some(hint) => format!("oracle: {msg}\n  hint: {hint}"),
         None => format!("oracle: {msg}"),
     };
-    let stop = crate::error::CodedError::new(code, text);
-    anyhow::Error::new(match verdict {
-        Some(class) => stop.over(class),
-        None => stop,
-    })
+    let stop = crate::error::CodedError::new(code, text)
+        .naming(number.and_then(crate::error::oracle_absent));
+    anyhow::Error::new(
+        match number.and_then(crate::error::retry::oracle_number_class) {
+            Some(class) => stop.over(class),
+            None => stop,
+        },
+    )
 }
 
 /// Connect-time failures (listener, credentials, a connection closed during setup) against statement-time ones.
@@ -1692,7 +1695,6 @@ mod error_code_tests {
     /// A statement failure whose server number is typed permanent exits 1 whatever transient word the identifier it quotes holds.
     #[test]
     fn a_typed_permanent_oracle_number_exits_1_whatever_the_name_it_quotes_holds() {
-        use crate::error::retry::oracle_number_class;
         for (number, message) in [
             (904, "ORA-00904: \"DEADLOCK_FLAG\": invalid identifier"),
             (904, "ORA-00904: \"login_timeout\": invalid identifier"),
@@ -1705,7 +1707,7 @@ mod error_code_tests {
             (936, "ORA-00936: missing expression near timeout"),
             (900, "ORA-00900: invalid SQL statement dns"),
         ] {
-            let err = driver_failure(message.into(), oracle_number_class(number));
+            let err = driver_failure(message.into(), Some(number));
             crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
         }
     }
@@ -1713,7 +1715,6 @@ mod error_code_tests {
     /// A failure whose number is transient, or not typed, is decided exactly as before.
     #[test]
     fn an_oracle_failure_that_is_not_a_typed_permanent_number_is_decided_as_before() {
-        use crate::error::retry::oracle_number_class;
         for (number, message, exit) in [
             (12541, "ORA-12541: TNS:no listener", 2),
             (3113, "ORA-03113: end-of-file on communication channel", 2),
@@ -1727,7 +1728,7 @@ mod error_code_tests {
                 2,
             ),
         ] {
-            let err = driver_failure(message.into(), oracle_number_class(number));
+            let err = driver_failure(message.into(), Some(number));
             assert_eq!(crate::error::classify_exit(&err), exit, "{message}");
         }
     }

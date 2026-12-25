@@ -18,14 +18,16 @@ pub mod engine {
     pub use crate::{enum_with_all, enum_with_variant_names};
 }
 pub mod error {
+    #[cfg(feature = "oracle")]
+    pub use crate::error::oracle_absent;
     pub use crate::error::{
-        Code, CodedError, ConnectHints, DataIntegrityError, ErrorKind, ExitClass, JobWaitTimeout,
-        ManifestInconsistency, PreclassifiedExit, Refused, Result, Retry, SchemaDriftError,
-        StatementDurationTimeout, TlsHandshakeFailed, UnreachableKind, UnreachableTarget,
-        categorize_source_error, classify_exit, code_of, coded, coded_driver, coded_flat, coded_io,
-        coded_over, codes_markdown, error_code, recoded, representative_failure_idx, rule_of,
-        source_error_hint, states_code, unreachable_marker_kind, values_unread_note,
-        worst_typed_failure_idx,
+        AbsentObject, Code, CodedError, ConnectHints, DataIntegrityError, ErrorKind, ExitClass,
+        JobWaitTimeout, ManifestInconsistency, PreclassifiedExit, Refused, Result, Retry,
+        SchemaDriftError, StatementDurationTimeout, TlsHandshakeFailed, UnreachableKind,
+        UnreachableTarget, absent_object, categorize_source_error, classify_exit, code_of, coded,
+        coded_driver, coded_flat, coded_io, coded_over, codes_markdown, error_code, recoded,
+        representative_failure_idx, rule_of, source_error_hint, states_code,
+        unreachable_marker_kind, values_unread_note, worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::error::{assert_coded, test_error};
