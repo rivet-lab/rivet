@@ -404,6 +404,16 @@ impl TargetLoader for SnowflakeLoader {
         .with_recovered(recovered, usize::from(recovered > 0)))
     }
 
+    fn check_adoption(
+        &self,
+        _table: &str,
+        _specs: &[TargetColumnSpec],
+        _uris: &[String],
+        _pk: &[String],
+    ) -> Result<()> {
+        Ok(())
+    }
+
     fn adopt_as_changelog(&self, table: &str) -> Result<()> {
         self.run_sql(&self.build_adoption_sql(table))?;
         Ok(())
@@ -1998,10 +2008,17 @@ mod tests {
             .expect("fixture table");
         let specs = [col("id", SfType::Number), col("v", SfType::Varchar)];
         let adopted = crate::load::adopt_full_load_table(
-            &loader,
-            &table,
-            &specs,
-            crate::load::Ownership::Own,
+            &crate::load::Append {
+                loader: &loader,
+                table: &table,
+                specs: &specs,
+                uris: &[],
+                pk: &[],
+                expected_delta: None,
+                cleanup: None,
+                ownership: crate::load::Ownership::Own,
+                outranks_held: false,
+            },
             false,
         );
         let view_sql = crate::load::cdc::inc_dedup_view_sql(

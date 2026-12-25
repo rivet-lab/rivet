@@ -266,6 +266,16 @@ impl TargetLoader for BigQueryLoader {
         self.count_rows(table)
     }
 
+    fn check_adoption(
+        &self,
+        _table: &str,
+        _specs: &[TargetColumnSpec],
+        _uris: &[String],
+        _pk: &[String],
+    ) -> Result<()> {
+        self.check_cluster_by()
+    }
+
     fn adopt_as_changelog(&self, table: &str) -> Result<()> {
         let src = self.fqtn(table);
         let changes = self.fqtn(&format!("{table}__changes"));

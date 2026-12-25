@@ -1381,10 +1381,17 @@ fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
     let before = loader.object_kind(&table);
     let specs = [typed("id", BqType::Int64), typed("v", BqType::String)];
     let adopted = crate::load::adopt_full_load_table(
-        &loader,
-        &table,
-        &specs,
-        crate::load::Ownership::Own,
+        &crate::load::Append {
+            loader: &loader,
+            table: &table,
+            specs: &specs,
+            uris: &[],
+            pk: &[],
+            expected_delta: None,
+            cleanup: None,
+            ownership: crate::load::Ownership::Own,
+            outranks_held: false,
+        },
         false,
     );
     let view_sql = crate::load::cdc::inc_dedup_view_sql(

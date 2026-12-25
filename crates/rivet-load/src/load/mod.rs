@@ -171,6 +171,15 @@ pub trait TargetLoader {
     /// Rename `table` to `<table>__changes` and add `__op` / `__pos` / `__seq` (NULL on every existing row), keeping its rows, partitioning and clustering.
     fn adopt_as_changelog(&self, table: &str) -> Result<()>;
 
+    /// Refuse, before any write, what [`TargetLoader::append_changelog`] would refuse once `table` is its change log.
+    fn check_adoption(
+        &self,
+        table: &str,
+        specs: &[TargetColumnSpec],
+        uris: &[String],
+        pk: &[String],
+    ) -> Result<()>;
+
     /// The warehouse's shape control, when it has one.
     fn shape(&self) -> Option<&dyn ShapeControl>;
 }
@@ -861,7 +870,7 @@ fn append_and_view(
     a: Append<'_>,
     rebuild_changelog: bool,
     label: &str,
-    build_view: impl FnOnce(&dyn TargetLoader) -> Result<()>,
+    build_view: impl Fn(&dyn TargetLoader) -> Result<()>,
 ) -> Result<CdcLoadReport> {
     let Append {
         loader,
@@ -876,8 +885,10 @@ fn append_and_view(
     } = a;
     before_write(append_preflight(loader, table, specs, uris, pk, label))?;
 
-    if let Some(rows) = adopt_full_load_table(loader, table, specs, ownership, rebuild_changelog)? {
+    let adopted = adopt_full_load_table(&a, rebuild_changelog)?;
+    if let Some(rows) = adopted {
         crate::test_hook::maybe_panic_at("load_after_adopt");
+        seeded!("load-append-fails-with-no-table", (), build_view(loader)?);
         eprintln!(
             "  note: `{}` held {rows} rows from an earlier full load — it is now `{}`, the change \
              log this load appends to, and the name becomes the current-state view",
@@ -965,13 +976,17 @@ fn append_preflight(
 }
 
 /// Turn a table an earlier whole-table load left at the view's name into `<table>__changes` by renaming it.
-pub fn adopt_full_load_table(
-    loader: &dyn TargetLoader,
-    table: &str,
-    specs: &[TargetColumnSpec],
-    ownership: Ownership,
-    rebuild: bool,
-) -> Result<Option<u64>> {
+#[allow(private_interfaces)]
+pub fn adopt_full_load_table(a: &Append<'_>, rebuild: bool) -> Result<Option<u64>> {
+    let &Append {
+        loader,
+        table,
+        specs,
+        uris,
+        pk,
+        ownership,
+        ..
+    } = a;
     if !before_write(adoptable(loader, table, specs, ownership))? {
         return Ok(None);
     }
@@ -994,6 +1009,11 @@ pub fn adopt_full_load_table(
             ),
         ));
     }
+    seeded!(
+        "load-adopts-before-asking",
+        (),
+        before_write(loader.check_adoption(table, specs, uris, pk))?
+    );
     let changes = format!("{table}__changes");
     let rows = before_write(loader.row_count(table))?;
     loader.adopt_as_changelog(table)?;
