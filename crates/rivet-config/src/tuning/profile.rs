@@ -210,6 +210,15 @@ impl SourceTuning {
         tuning
     }
 
+    /// `rows` as the batch size of the default profile where `config` names none.
+    pub fn with_default_rows(mut self, config: Option<&TuningConfig>, rows: usize) -> Self {
+        let named = config.is_some_and(|c| c.batch_size.is_some());
+        if !named && self.configured_profile == TuningProfile::Balanced {
+            self.batch_size = rows;
+        }
+        self
+    }
+
     fn from_profile(profile: TuningProfile) -> Self {
         match profile {
             TuningProfile::Fast => Self {
@@ -568,6 +577,33 @@ mod tests {
         assert_ne!(batch, t.batch_size);
         assert_eq!(t.pause_after(batch, Some(&schema)).as_millis(), 50);
         assert_eq!(t.pause_after(t.batch_size, None).as_millis(), 50);
+    }
+
+    #[test]
+    fn the_default_rows_yield_to_a_named_batch_size_and_to_another_profile() {
+        let rows = |cfg: TuningConfig| {
+            SourceTuning::from_config(Some(&cfg))
+                .with_default_rows(Some(&cfg), 50_000)
+                .batch_size
+        };
+        let safe = TuningConfig {
+            profile: Some(TuningProfile::Safe),
+            ..Default::default()
+        };
+        let named = TuningConfig {
+            batch_size: Some(700),
+            ..Default::default()
+        };
+        let budget = TuningConfig {
+            batch_size_memory_mb: Some(8),
+            ..Default::default()
+        };
+        assert_eq!(rows(TuningConfig::default()), 50_000);
+        assert_eq!(rows(budget), 50_000);
+        assert_eq!(rows(named), 700);
+        assert_eq!(rows(safe), 2_000);
+        let unset = SourceTuning::from_config(None).with_default_rows(None, 50_000);
+        assert_eq!(unset.batch_size, 50_000);
     }
 
     #[test]

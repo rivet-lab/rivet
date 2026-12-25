@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::config::capability::{Capability, KeysetFanOut};
 use crate::config::{Config, ExportConfig, ExportMode, SourceType};
 use crate::error::Result;
-use crate::sql::dialect::SqlEngine;
+use crate::sql::dialect::{SqlEngine, default_batch_rows};
 use crate::tuning::{SourceTuning, TuningProfile, merge_tuning_config};
 
 use super::contract::{
@@ -223,7 +223,11 @@ pub fn build_plan_on(
         .environment
         .map(|e| e.default_profile())
         .unwrap_or(TuningProfile::Balanced);
-    let tuning = SourceTuning::from_config_with_default_profile(merged.as_ref(), fallback_profile);
+    let mut tuning =
+        SourceTuning::from_config_with_default_profile(merged.as_ref(), fallback_profile);
+    if let Ok(engine) = SqlEngine::try_from(config.source.source_type) {
+        tuning = tuning.with_default_rows(merged.as_ref(), default_batch_rows(engine));
+    }
     if let Some(src) = probe.as_deref_mut() {
         src.limit_statements(tuning.probe_limits())?;
     }

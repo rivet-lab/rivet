@@ -202,6 +202,14 @@ scenarios:
     oracle: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_oracle }
     mongo: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mongo }
 
+  - id: cursor_run_warns_of_late_rows
+    what: "a run that continues past its stored cursor or key (incremental on an id, keyset_incremental, MongoDB resume) says, as `check` does, that a row which appears late under a lower value is never exported; a whole re-read does not"
+    postgres: { test: a_run_past_its_cursor_warns_of_late_rows_postgres }
+    mysql: { test: a_run_past_its_cursor_warns_of_late_rows_mysql }
+    mssql: { test: a_run_past_its_cursor_warns_of_late_rows_mssql }
+    oracle: { test: a_run_past_its_cursor_warns_of_late_rows_oracle }
+    mongo: { test: a_run_past_its_cursor_warns_of_late_rows_mongo }
+
   - id: read_only_state
     what: "RESULTS 3: a run over a state it cannot write is refused before it exports (RIVET_STATE_NOT_WRITABLE, exit 1), and runs once the state is writable"
     postgres: { test: a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_postgres }
@@ -631,6 +639,50 @@ scenarios:
     what: "2026-10-06 finding: range chunking takes an Oracle NUMBER(19) integer primary key, and refuses a key value past the 64-bit range instead of slicing it"
     varies: none
     cell: { test: range_chunking_takes_a_number_19_key_and_refuses_one_past_64_bits_oracle }
+
+  - id: rule_on_a_missing_column_is_one_verdict
+    what: "2026-12-25 finding: a `quality` or `row_hash` rule on a column the export does not deliver: `check` and `doctor` said good and `run` refused; `check`, `doctor`, `plan` and `run` now give one refusal"
+    code: [RIVET_CONFIG_QUALITY_COLUMN_UNKNOWN, RIVET_CONFIG_ROW_HASH_INVALID]
+    postgres: { test: a_rule_on_a_missing_column_is_refused_by_every_command_postgres }
+    mysql: { test: a_rule_on_a_missing_column_is_refused_by_every_command_mysql }
+    mssql: { test: a_rule_on_a_missing_column_is_refused_by_every_command_mssql }
+    oracle: { test: a_rule_on_a_missing_column_is_refused_by_every_command_oracle }
+    mongo: { test: a_rule_on_a_missing_column_is_refused_by_every_command_mongo }
+
+  - id: rules_over_an_empty_table_pass
+    what: "2026-12-25 finding: `row_hash` and `quality` over the key of an EMPTY table: `run` refused `row_hash` on PostgreSQL and MySQL, whose readers describe no column of a result with no rows, and `check` passed; every command now passes"
+    postgres: { test: rules_over_an_empty_table_pass_every_command_postgres }
+    mysql: { test: rules_over_an_empty_table_pass_every_command_mysql }
+    mssql: { test: rules_over_an_empty_table_pass_every_command_mssql }
+    oracle: { test: rules_over_an_empty_table_pass_every_command_oracle }
+    mongo: { test: rules_over_an_empty_table_pass_every_command_mongo }
+
+  - id: read_the_table_cannot_carry_is_one_verdict
+    what: "2026-12-25 finding: a NULL `chunk_column`, `chunk_by_days` on an integer, a missing `time_column`, a source column `_rivet_row_hash` and a sparse chunk key: `check` and `doctor` said good and `run` refused; `check`, `doctor`, `plan` and `run` now give one answer"
+    code: [RIVET_PLAN_CHUNK_KEY_NULL, RIVET_PLAN_CHUNK_KEY_SPARSE, RIVET_CONFIG_META_COLUMN_COLLISION]
+    needs: [mode_incremental, mode_chunked, mode_time_window]
+    postgres: { test: a_read_the_table_cannot_carry_is_refused_by_every_command_postgres }
+    mysql: { test: a_read_the_table_cannot_carry_is_refused_by_every_command_mysql }
+    mssql: { test: a_read_the_table_cannot_carry_is_refused_by_every_command_mssql }
+    oracle: { test: a_read_the_table_cannot_carry_is_refused_by_every_command_oracle }
+
+  - id: stream_columns_are_one_verdict
+    what: "2026-12-25 finding: a change stream with a `row_hash` list naming a missing column, or over a table with a column `_rivet_row_hash` or `__op`: `check` and `doctor` said good and `run` refused, or wrote `_rivet_row_hash` twice in one file; `check`, `doctor` and `run` now give one refusal"
+    code: [RIVET_CONFIG_ROW_HASH_INVALID, RIVET_CONFIG_META_COLUMN_COLLISION, RIVET_LOAD_RESERVED_COLUMN]
+    needs: [mode_cdc]
+    postgres: { test: a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_postgres }
+    mysql: { test: a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mysql }
+    mssql: { test: a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mssql }
+    oracle: { test: a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_oracle }
+    mongo: { test: a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mongo }
+
+  - id: stream_over_an_underscored_column
+    what: "2026-12-25 finding: an Oracle change stream over a table with a lower-case or underscored column was refused (ORA-00911, or RIVET_SOURCE_CDC_UNDECODABLE blaming the supplemental logging) after `check` said good, because LogMiner folds an unquoted name; the stream now delivers"
+    needs: [mode_cdc, mode_time_window]
+    postgres: { test: a_stream_over_an_underscored_column_is_delivered_postgres }
+    mysql: { test: a_stream_over_an_underscored_column_is_delivered_mysql }
+    mssql: { test: a_stream_over_an_underscored_column_is_delivered_mssql }
+    oracle: { test: a_stream_over_an_underscored_column_is_delivered_oracle }
 
   - id: decimal_chunk_column_verdict_follows_the_estimate
     what: "2026-10-09 finding: a `mode: chunked` config with a DECIMAL `chunk_column` is refused over 10 rows (chunk_size 4) and over 3: the shape is validated before the small-table escape"

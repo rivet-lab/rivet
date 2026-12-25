@@ -252,6 +252,14 @@ pub fn cap_floors(engine: SqlEngine) -> CapFloors {
     }
 }
 
+/// Rows of a batch when the config names none: more on Postgres, where every batch is a round trip.
+pub fn default_batch_rows(engine: SqlEngine) -> usize {
+    match engine {
+        SqlEngine::Postgres => 50_000,
+        SqlEngine::Mysql | SqlEngine::Mssql | SqlEngine::Oracle => 10_000,
+    }
+}
+
 /// How one engine spells a date and a timestamp literal so it parses them whatever the session's date settings are.
 struct TemporalForm {
     date_format: &'static str,
@@ -392,6 +400,18 @@ fn mssql_text_literal(value: &str, base_query: &str, key_expr: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_postgres_reads_more_rows_a_batch_by_default() {
+        for e in SqlEngine::ALL {
+            let rows = if e == SqlEngine::Postgres {
+                50_000
+            } else {
+                10_000
+            };
+            assert_eq!(default_batch_rows(e), rows, "{e:?}");
+        }
+    }
 
     #[test]
     fn each_engine_names_its_own_cap_floors() {
