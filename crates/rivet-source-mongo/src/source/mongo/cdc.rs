@@ -1938,10 +1938,30 @@ mod engine_interface_tests {
     use crate::source::cdc::*;
     use crate::source::engine_interface::EngineInterface as _;
     use crate::source::mongo::MongoEngine;
+    use crate::source::mongo::fake_server::FakeMongo;
 
-    /// A MongoDB capture with the policy reads its grants before the anchor and refuses at an unreachable server; without it nothing is read.
+    /// A capture of a standalone server is refused by code before anything is written, with the grants policy and without it.
     #[test]
-    fn a_mongo_capture_reads_the_grants_only_with_the_policy() {
+    fn a_standalone_server_is_refused_as_an_unmet_prerequisite() {
+        let fake = FakeMongo::serving(&[1; 16], Vec::new());
+        for grants in [false, true] {
+            let said = MongoEngine
+                .refuse_unmet_cdc_prerequisites(
+                    &fake.url("app"),
+                    None,
+                    &["t".to_string()],
+                    DrainMode::BoundedAtOpen,
+                    None,
+                    grants,
+                )
+                .unwrap_err();
+            crate::error::assert_coded(&said, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        }
+    }
+
+    /// A MongoDB capture refuses at an unreachable server before the anchor.
+    #[test]
+    fn a_mongo_capture_is_refused_at_an_unreachable_server() {
         let url = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300";
         let tables = vec!["orders".to_string()];
         let said = MongoEngine
@@ -1960,16 +1980,6 @@ mod engine_interface_tests {
                 .contains("server selection"),
             "{said:#}"
         );
-        MongoEngine
-            .refuse_unmet_cdc_prerequisites(
-                url,
-                None,
-                &tables,
-                DrainMode::BoundedAtOpen,
-                None,
-                false,
-            )
-            .unwrap();
     }
 }
 

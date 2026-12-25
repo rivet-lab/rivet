@@ -53,6 +53,9 @@ impl<'a> AdmittedStream<'a> {
         if baseline_first && validated {
             super::planning::refuse_unvalidatable_export(export)?;
         }
+        if baseline_first {
+            refuse_mixed_id_types(engines, config, export, dir_of(config_path))?;
+        }
         seeded!(
             "doctor-green-where-the-run-refuses",
             Ok(()),
@@ -70,9 +73,6 @@ impl<'a> AdmittedStream<'a> {
                 src,
                 &legs,
             )?);
-        }
-        if baseline_first {
-            refuse_mixed_id_types(engines, config, export, dir_of(config_path))?;
         }
         Ok(admitted)
     }
