@@ -156,7 +156,7 @@ fn oracle_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
     keyed_export_on_a_missing_table(Rig::oracle_batch("kmt"), Some("chunk_column: id"));
 }
 
-/// A table the search_path reaches but the catalog probe's `public.` lookup does not still plans on its explicit `chunk_column:` and delivers.
+/// A bare table the search_path reaches outside `public` plans on its explicit `chunk_column:` and delivers.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_chunk_column_on_a_table_the_search_path_reaches_is_delivered() {
@@ -182,17 +182,17 @@ fn pg_chunk_column_on_a_table_the_search_path_reaches_is_delivered() {
     rig.run_ok();
 }
 
-/// A keyset export over a table the search_path reaches but the catalog probe misses is refused as unreadable with the qualify remedy by check, run, plan and reconcile, never as a missing table.
+/// A keyset export over a bare table the search_path reaches outside `public` is accepted by check and plan, and delivered by a reconciled run.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn pg_keyset_on_a_table_the_search_path_reaches_is_not_called_missing() {
+fn pg_keyset_on_a_table_the_search_path_reaches_is_delivered() {
     let _pg = needs::<Postgres>();
     let table = unique_name("kmt_spk").to_lowercase();
     let schema = ScratchSchema::new("kmt_sch");
     pg_connect()
         .batch_execute(&format!(
             "CREATE TABLE {s}.{table} (id INT PRIMARY KEY, v TEXT); \
-             INSERT INTO {s}.{table} VALUES (1,'a')",
+             INSERT INTO {s}.{table} VALUES (1,'a'),(2,'b'),(3,'c')",
             s = schema.name
         ))
         .unwrap();
@@ -202,22 +202,12 @@ fn pg_keyset_on_a_table_the_search_path_reaches_is_not_called_missing() {
         .export_line("chunk_by_key: id")
         .with_format("csv");
     let name = rig.export_name().to_string();
-    let want = Refused::by_code("RIVET_PLAN_SOURCE_UNREADABLE", 1);
-    for command in [
-        &["check", "--export"][..],
-        &["run", "--export"],
-        &["plan", "--export"],
-        &["reconcile", "--export"],
-    ] {
+    for command in [&["check"][..], &["plan"], &["run", "--reconcile"]] {
         let mut argv = command.to_vec();
-        argv.push(&name);
+        argv.extend(["--export", &name]);
         let out = rig.cli(&argv);
-        assert_refused(&out, want);
         let said = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            said.contains("Qualify the table as `schema.table`"),
-            "{said}"
-        );
-        assert!(!said.contains("does not exist"), "{said}");
+        assert_eq!(out.status.code(), Some(0), "{command:?}:\n{said}");
+        assert!(!said.contains("Qualify the table"), "{command:?}:\n{said}");
     }
 }
