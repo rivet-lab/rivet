@@ -28,6 +28,9 @@ pub struct CaptureOutput<'a> {
 /// Everything needed to capture a change stream to typed files, assembled once.
 pub(crate) type SchemaGate<'a> = dyn Fn(&str, &[crate::types::TypeMapping]) -> Result<()> + 'a;
 
+/// Names the refusal a run reports for an open that failed.
+pub(crate) type RefusedOpen<'a> = dyn Fn(anyhow::Error) -> anyhow::Error + 'a;
+
 pub struct CdcCapture<'a> {
     /// `exports[].name` — recorded into each manifest's `export_family` so the load's shared-prefix guard groups the drain with its snapshot leg by what was WRITTEN, not by re-deriving it from the table string.
     pub export_name: String,
@@ -44,6 +47,8 @@ pub struct CdcCapture<'a> {
     pub state: Option<&'a crate::state::StateStore>,
     /// Judges each table's resolved columns before any change is read; an error ends the run unacknowledged.
     pub schema_gate: Option<&'a SchemaGate<'a>>,
+    /// What the run says of an open refused with the given error; as it is when `None`.
+    pub refused_open: Option<&'a RefusedOpen<'a>>,
     /// Where schema resolution reads from.
     pub meta: CaptureMeta<'a>,
     /// The type policy each table's resolved columns pass before any change is read.
@@ -92,7 +97,13 @@ pub fn run_capture(
     let mut stream = match create_change_stream(open, &cap.cdc_cfg, PeekBound::Sized(cap.rollover))
     {
         Ok(s) => s,
-        Err(e) => return (Vec::new(), Err(e)),
+        Err(e) => {
+            let said = match cap.refused_open {
+                Some(say) => say(e),
+                None => e,
+            };
+            return (Vec::new(), Err(said));
+        }
     };
     crate::test_hook::maybe_panic_at("cdc_after_open");
     crate::test_hook::maybe_pause_at("cdc_after_open");

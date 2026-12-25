@@ -3,7 +3,7 @@
 use crate::config::ExportConfig;
 use crate::destination::dest_for_table;
 use crate::engines::ENGINES;
-use crate::pipeline::cdc_admission::{AdmittedStream, Stream, pending_legs};
+use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream, pending_legs};
 use crate::pipeline::cdc_job::{refuse_mixed_id_types, resolve_grants};
 use crate::state::StateStore;
 
@@ -56,7 +56,7 @@ fn begun(
     state: &StateStore,
     validated: bool,
 ) -> crate::error::Result<Vec<ExportConfig>> {
-    AdmittedStream::of(stream, Some(state), None, validated)?.begin(state)
+    AdmittedStream::of(stream, Some(state), None, Asker::Run { validated })?.begin(state)
 }
 
 fn mongo_baseline_scenario(

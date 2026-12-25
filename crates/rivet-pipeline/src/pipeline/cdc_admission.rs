@@ -22,6 +22,15 @@ pub struct Stream<'a> {
     pub config_path: &'a str,
 }
 
+/// Who asks the admission of a stream.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Asker {
+    /// `check`, `doctor` or `plan`: no stream is opened after it.
+    Rehearsal,
+    /// `run`, with or without `--validate`/`--reconcile`.
+    Run { validated: bool },
+}
+
 /// A CDC export that passed every refusal its run meets before the first write; only [`AdmittedStream::of`] makes one, and the run takes nothing else.
 pub struct AdmittedStream<'a> {
     stream: Stream<'a>,
@@ -31,6 +40,8 @@ pub struct AdmittedStream<'a> {
     prior: PriorRun,
     grants: Option<RunGrants>,
     captured: Option<CapturedNumbers>,
+    /// The run opens its log at once, so what the open refuses is not asked on connections of its own.
+    opens_at_once: bool,
 }
 
 impl<'a> AdmittedStream<'a> {
@@ -39,7 +50,7 @@ impl<'a> AdmittedStream<'a> {
         stream: Stream<'a>,
         state: Option<&StateStore>,
         src: Option<&mut (dyn crate::source::Source + 'static)>,
-        validated: bool,
+        asker: Asker,
     ) -> Result<Self> {
         let Stream {
             engines,
@@ -50,31 +61,48 @@ impl<'a> AdmittedStream<'a> {
         let mut admitted = Self::surveyed(stream, state)?;
         let legs = admitted.legs(None)?;
         let baseline_first = writes_before_the_drain(&legs);
-        if baseline_first && validated {
+        if baseline_first && asker == (Asker::Run { validated: true }) {
             super::planning::refuse_unvalidatable_export(export)?;
         }
         if baseline_first {
             refuse_mixed_id_types(engines, config, export, dir_of(config_path))?;
         }
+        admitted.opens_at_once = asker != Asker::Rehearsal && !baseline_first;
+        if !admitted.opens_at_once {
+            admitted.refuse_what_the_open_refuses()?;
+        }
+        if let Some(state) = state {
+            let captured =
+                refuse_lost_file_anchor(config, export, state, config_path).and_then(|()| {
+                    refuse_replaced_tables(engines, config, export, state, config_path, src, &legs)
+                });
+            admitted.captured = Some(captured.map_err(|e| admitted.first_refusal(e))?);
+        }
+        Ok(admitted)
+    }
+
+    /// Refuse a source the capture open would refuse, then a position it could not go on from.
+    fn refuse_what_the_open_refuses(&self) -> Result<()> {
+        let Stream {
+            engines,
+            config,
+            export,
+            ..
+        } = self.stream;
         seeded!(
             "doctor-green-where-the-run-refuses",
             Ok(()),
             refuse_unmet_prerequisites(engines, config, export)
         )?;
-        admitted.at_its_anchor(|engine, at| engine.refuse_a_lost_cdc_position(at))?;
-        if let Some(state) = state {
-            refuse_lost_file_anchor(config, export, state, config_path)?;
-            admitted.captured = Some(refuse_replaced_tables(
-                engines,
-                config,
-                export,
-                state,
-                config_path,
-                src,
-                &legs,
-            )?);
+        self.at_its_anchor(|engine, at| engine.refuse_a_lost_cdc_position(at))
+    }
+
+    /// What a rehearsal says of a run stopped by `later`: the refusal left to the open comes first when both hold.
+    pub(super) fn first_refusal(&self, later: anyhow::Error) -> anyhow::Error {
+        if !self.opens_at_once {
+            return later;
         }
-        Ok(admitted)
+        self.refuse_what_the_open_refuses().err().unwrap_or(later)
     }
 
     /// `stream` with what its last run left, refused when another export holds its checkpoint or a table rejoins over its baseline.
@@ -106,6 +134,7 @@ impl<'a> AdmittedStream<'a> {
             prior,
             grants,
             captured: None,
+            opens_at_once: false,
         })
     }
 
@@ -127,7 +156,8 @@ impl<'a> AdmittedStream<'a> {
         let mut anchored_at = None;
         if !captures_changes_only(export) {
             self.baselines.mark_the_unmarked(state, export)?;
-            self.at_its_anchor(|engine, at| engine.ensure_cdc_anchor(at))?;
+            self.at_its_anchor(|engine, at| engine.ensure_cdc_anchor(at))
+                .map_err(|e| self.first_refusal(e))?;
             let (tables, _) = cdc_tables(export)?;
             let capture = ProgressKey::cdc(&export.name, &config.source.state_key(), &tables);
             state.record_captured_tables(&capture, &export.destination.state_key())?;
