@@ -880,7 +880,7 @@ fn append_and_view(
         pk,
         expected_delta,
         cleanup,
-        ownership,
+        ownership: _,
         outranks_held: _,
     } = a;
     before_write(append_preflight(loader, table, specs, uris, pk, label))?;
