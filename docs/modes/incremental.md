@@ -60,7 +60,7 @@ rivet state reset --config orders.yaml --export orders_incremental
 3. Subsequent runs: Rivet wraps your query in a subquery, adds `WHERE updated_at > <last cursor>`, and orders by the cursor column (the cursor is an inlined literal on Postgres/SQL Server — Postgres uses the escaped `E'…'` form — and a bind parameter on MySQL)
 4. Only new/updated rows are exported; the cursor advances after a successful write. A run that does not pass `--validate` leaves the cursor where it was, so the next run exports the same window again
 
-With a date/time cursor and no `settle`, a row re-updated within the same timestamp as the stored cursor, or committed late with a stamp at or below it, is never exported; see [Settle window](#settle-window) for the remedy.
+Without `settle` a row that becomes visible after a run with a cursor value at or below the stored one is never exported, and the run exits 0. A transaction takes its id or stamp before it commits, so an id cursor can pass such a row as a date/time one can. A row re-updated within the same timestamp as the stored cursor is passed too. `rivet check` and `rivet run` warn; see [Settle window](#settle-window) for the remedy, or use `mode: cdc` when no row may be missed.
 
 ```
 Run 1 (no cursor):  SELECT * FROM (SELECT ... FROM orders) AS _rivet ORDER BY "updated_at"

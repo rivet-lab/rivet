@@ -194,6 +194,14 @@ scenarios:
     oracle: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_oracle }
     mongo: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mongo }
 
+  - id: cursor_run_warns_of_late_rows
+    what: "a run that continues past its stored cursor or key (incremental on an id, keyset_incremental, MongoDB resume) says, as `check` does, that a row which appears late under a lower value is never exported; a whole re-read does not"
+    postgres: { test: a_run_past_its_cursor_warns_of_late_rows_postgres }
+    mysql: { test: a_run_past_its_cursor_warns_of_late_rows_mysql }
+    mssql: { test: a_run_past_its_cursor_warns_of_late_rows_mssql }
+    oracle: { test: a_run_past_its_cursor_warns_of_late_rows_oracle }
+    mongo: { test: a_run_past_its_cursor_warns_of_late_rows_mongo }
+
   - id: read_only_state
     what: "RESULTS 3: a run over a state it cannot write is refused before it exports (RIVET_STATE_NOT_WRITABLE, exit 1), and runs once the state is writable"
     postgres: { test: a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_postgres }

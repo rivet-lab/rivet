@@ -848,6 +848,43 @@ fn mongo_cursor_run_keeps_its_prefix() {
     });
 }
 
+/// `check` and `run` of `rig` each say once that a row which appears late under a lower `key` is skipped, or never when `warned` is false.
+fn late_rows_are_warned_of(rig: &Rig, key: &str, warned: bool) {
+    let text = format!("with a lower `{key}` is never exported");
+    let check = rig.cli(&["check"]);
+    let check = String::from_utf8_lossy(&check.stderr).into_owned();
+    for said in [check, rig.run_ok_capture()] {
+        assert_eq!(said.matches(&text).count(), usize::from(warned), "{said}");
+    }
+}
+
+/// [`late_rows_are_warned_of`] for the two ways `engine` continues past a stored id, and for a whole re-read.
+fn sql_late_rows_are_warned_of(engine: SqlEngine) {
+    for (mode, lines, warned) in [
+        ("incremental", &["cursor_column: id"][..], true),
+        ("chunked", KEYSET_INCREMENTAL, true),
+        ("full", &[][..], false),
+    ] {
+        let (table, _guard) = id_v_table(engine, "oc_late", ROWS);
+        let rig = lines
+            .iter()
+            .fold(engine.rig(&table).mode(mode), |r, l| r.export_line(l));
+        late_rows_are_warned_of(&rig, "id", warned);
+    }
+}
+
+/// [`late_rows_are_warned_of`] for a MongoDB export with and without `resume`.
+fn mongo_late_rows_are_warned_of() {
+    let (url, _m, _guard) = mongo_db("oc_late", ROWS);
+    for (opts, warned) in [
+        ("page_size: 40, resume: true", true),
+        ("page_size: 40", false),
+    ] {
+        let rig = Rig::mongo_batch("t").source_url(&url).mongo(opts);
+        late_rows_are_warned_of(&rig, "_id", warned);
+    }
+}
+
 /// RESULTS 3: a run over a state it cannot write is refused before it exports, and runs once the state is writable.
 fn read_only_state(engine: SqlEngine) {
     let (rig, _guard) = incremental_with_a_pending_delta(engine, "oc_rostate");
@@ -3491,6 +3528,18 @@ fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix(kind: SourceType) {
         }
         LiveSource::Mongo => {
             mongo_cursor_run_keeps_its_prefix();
+        }
+    }
+}
+
+/// The operator-contract row `cursor_run_warns_of_late_rows` on the source `kind`.
+fn a_run_past_its_cursor_warns_of_late_rows(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            sql_late_rows_are_warned_of(engine);
+        }
+        LiveSource::Mongo => {
+            mongo_late_rows_are_warned_of();
         }
     }
 }
@@ -8144,6 +8193,42 @@ fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_oracle() {
 fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_run_past_its_cursor_is_not_told_to_clear_its_prefix(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_warns_of_late_rows_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_past_its_cursor_warns_of_late_rows(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_warns_of_late_rows_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_past_its_cursor_warns_of_late_rows(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_warns_of_late_rows_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_past_its_cursor_warns_of_late_rows(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_warns_of_late_rows_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_past_its_cursor_warns_of_late_rows(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_warns_of_late_rows_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_past_its_cursor_warns_of_late_rows(SourceType::Mongo)
 }
 
 #[test]
