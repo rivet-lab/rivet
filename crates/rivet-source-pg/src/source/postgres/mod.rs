@@ -502,6 +502,68 @@ fn portion(rows: usize) -> i32 {
     i32::try_from(rows).unwrap_or(i32::MAX)
 }
 
+/// The bytes from the start of `sql` through the first `end` at or after `from`; all of it when there is none.
+fn through(sql: &str, from: usize, end: &str) -> usize {
+    let found = sql.get(from..).and_then(|rest| rest.find(end));
+    found.map_or(sql.len(), |at| from + at + end.len())
+}
+
+/// The length of the `E'...'` string whose quote `sql` starts at.
+fn escaped_string(sql: &str) -> usize {
+    let mut escaped = false;
+    let closes = |c: char| {
+        let closes = c == '\'' && !escaped;
+        escaped = c == '\\' && !escaped;
+        closes
+    };
+    sql[1..].find(closes).map_or(sql.len(), |at| at + 2)
+}
+
+/// The length of the block comment, nested ones included, that `sql` starts with.
+fn block_comment(sql: &str) -> usize {
+    let (mut at, mut depth) = (2, 1);
+    while depth > 0 && at < sql.len() {
+        match &sql.as_bytes()[at..] {
+            [b'*', b'/', ..] => (at, depth) = (at + 2, depth - 1),
+            [b'/', b'*', ..] => (at, depth) = (at + 2, depth + 1),
+            _ => at += 1,
+        }
+    }
+    at
+}
+
+/// The length of the dollar-quoted string `sql` starts with, 0 when its dollar opens none.
+fn dollar_string(sql: &str) -> usize {
+    let after = sql[1..].trim_start_matches(|c: char| c == '_' || c.is_alphanumeric());
+    let tag = sql.len() - after.len() + 1;
+    if after.starts_with('$') {
+        through(sql, tag, &sql[..tag])
+    } else {
+        0
+    }
+}
+
+/// `sql` up to the semicolon that ends its statement; the server has already refused a text of two.
+fn one_statement(sql: &str) -> &str {
+    let (mut at, mut before) = (0, b' ');
+    while let Some(&c) = sql.as_bytes().get(at) {
+        let rest = &sql.as_bytes()[at..];
+        let skipped = match rest {
+            [b';', ..] => return &sql[..at],
+            [b'\'', ..] if before.eq_ignore_ascii_case(&b'e') => escaped_string(&sql[at..]),
+            [b'\'', ..] => through(&sql[at..], 1, "'"),
+            [b'"', ..] => through(&sql[at..], 1, "\""),
+            [b'-', b'-', ..] => through(&sql[at..], 2, "\n"),
+            [b'/', b'*', ..] => block_comment(&sql[at..]),
+            [b'$', ..] => dollar_string(&sql[at..]),
+            _ => 0,
+        };
+        at += skipped.max(1);
+        before = c;
+    }
+    sql
+}
+
 /// `sql` under a row limit the planner cannot see, so it plans for the first rows as it does for a cursor and does not sort where an index gives the order.
 fn read_in_portions(sql: &str) -> String {
     if seeded!("pg-portal-planned-for-every-row", true, false) {
@@ -526,11 +588,12 @@ fn prepare_read(
         column_overrides,
         numeric_hints,
     );
-    let text_sql = pg_server_text_query(built_sql, &columns);
+    let one = one_statement(built_sql);
+    let text_sql = pg_server_text_query(one, &columns);
     if text_sql.is_some() {
         txn.batch_execute(SERVER_TEXT_SESSION)?;
     }
-    let read_sql = read_in_portions(text_sql.as_deref().unwrap_or(built_sql));
+    let read_sql = read_in_portions(text_sql.as_deref().unwrap_or(one));
     Ok((prepare_fresh(txn, &read_sql)?, described))
 }
 
@@ -1061,6 +1124,27 @@ mod tests {
             assert_eq!(key.as_deref(), want);
             drop(client);
             assert_eq!(statements.recv().expect("the statements").len(), 1);
+        }
+    }
+
+    /// Only a semicolon outside quotes and comments ends the statement.
+    #[test]
+    fn a_statement_ends_at_a_semicolon_outside_quotes_and_comments() {
+        for (sql, rest) in [
+            ("SELECT 1", ""),
+            ("SELECT 1", "; -- c"),
+            ("SELECT 1 /* a; /* b; */ c; */", "; /* d; */"),
+            ("SELECT ';' || 'it''s;', \"a;\"", ";"),
+            ("SELECT E'\\';\\\\', 'x\\'", "; -- 'y'"),
+            ("SELECT $$;$$, $q$ $$; $q$, a$1", ";"),
+            ("SELECT 'é;', é -- it's; so\n, 2", "; "),
+            ("SELECT 1 -- open;", ""),
+            ("SELECT 'open;", ""),
+            ("SELECT E'open;", ""),
+            ("SELECT $a$open;", ""),
+            ("SELECT /* open;", ""),
+        ] {
+            assert_eq!(super::one_statement(&format!("{sql}{rest}")), sql);
         }
     }
 
