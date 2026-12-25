@@ -2487,6 +2487,7 @@ fn a_chunk_rests_after_its_read_not_inside_it(kind: SourceType) {
             "VARCHAR(MAX)",
             "REPLICATE(CAST('x' AS VARCHAR(MAX)), 40000)",
         ),
+        #[cfg(feature = "oracle")]
         SqlEngine::Oracle => ("VARCHAR2(4000)", "RPAD('x', 4000, 'x')"),
     };
     let columns = format!(

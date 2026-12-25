@@ -1049,8 +1049,9 @@ mod tests {
 
     /// A source whose page is three rows over three distinct days of `d`.
     fn three_days() -> crate::source::catalog::scripted::ScriptedSource {
-        crate::source::catalog::scripted::ScriptedSource::default().export_with(|_, sink| {
+        crate::source::catalog::scripted::ScriptedSource::default().export_with(|request, sink| {
             use arrow::datatypes::{DataType, Field, Schema};
+            assert_eq!(request.tuning.throttle_ms, 0, "a page reads without pauses");
             let schema =
                 std::sync::Arc::new(Schema::new(vec![Field::new("d", DataType::Date32, true)]));
             sink.on_schema(schema.clone())?;
@@ -1132,6 +1133,30 @@ mod tests {
             ask.lock().unwrap().1,
             "a parallel worker's page reads a lead-bounded range"
         );
+    }
+
+    /// `throttle_ms` for every batch's worth of a page is waited once the page is read.
+    #[test]
+    fn a_page_is_followed_by_the_pause_its_rows_earn() {
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.tuning.throttle_ms = 40;
+        plan.tuning.batch_size = 1;
+        plan.tuning.batch_size_memory_mb = None;
+        let key = crate::plan::IncrementalCursorPlan {
+            primary_column: "d".into(),
+            fallback_column: None,
+            mode: crate::config::IncrementalCursorMode::SingleColumn,
+            settle: None,
+        };
+        let page = PageSpec {
+            key_plan: &key,
+            size: 10,
+            cursor: None,
+            upper: None,
+        };
+        let started = std::time::Instant::now();
+        read_page(&mut three_days(), &plan, page).unwrap();
+        assert!(started.elapsed() >= std::time::Duration::from_millis(120));
     }
 
     /// A page the sink rotated hands back the part that landed before a later part failed.

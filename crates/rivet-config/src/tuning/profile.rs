@@ -524,6 +524,18 @@ mod tests {
     }
 
     #[test]
+    fn a_read_without_pauses_keeps_every_other_setting() {
+        let set = SourceTuning::from_config(Some(&TuningConfig {
+            throttle_ms: Some(50),
+            batch_size: Some(123),
+            ..Default::default()
+        }));
+        let read = set.without_pauses();
+        assert_eq!((set.throttle_ms, read.throttle_ms), (50, 0));
+        assert_eq!(read.batch_size, 123);
+    }
+
+    #[test]
     fn the_pause_counts_batches_of_the_size_the_memory_target_gives() {
         let schema: SchemaRef = std::sync::Arc::new(arrow::datatypes::Schema::new(vec![
             arrow::datatypes::Field::new("id", arrow::datatypes::DataType::Int64, false),
