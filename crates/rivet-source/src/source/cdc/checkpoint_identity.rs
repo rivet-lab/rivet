@@ -24,6 +24,10 @@ fn refusal(code: crate::error::Code, why: impl Into<String>) -> anyhow::Error {
     anyhow::Error::new(crate::error::CodedError::new(code, why))
 }
 
+/// The way to deliver every change written under a type its column no longer has.
+pub const ALTER_BACK: &str = "To lose no change, alter the column back to the type it was \
+     written as, run until the stream has caught up, then alter it again. If that is not possible:";
+
 /// Refuse a checkpoint that cannot be resumed.
 pub fn checkpoint_invalid(why: String) -> anyhow::Error {
     refusal(crate::error::codes::SOURCE_CDC_CHECKPOINT_INVALID, why)

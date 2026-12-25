@@ -137,6 +137,23 @@ seeds:
       oracle:
         na: "LogMiner decodes only the table's current shape: a change older than the DDL is refused as RIVET_SOURCE_CDC_UNDECODABLE before a value is read (a_cdc_column_replaced_after_the_write_never_takes_its_value_oracle)"
 
+  - name: cdc-retyped-cell-lands-as-written
+    class: "a change written before an ALTER of its column's type is delivered as its log form read by the new type, not as the value the server converts it to: raw bytes for a uuid, a timestamptz without its offset, a rounded or cut number, exit 0"
+    history: "found 2026-12-25 while every pair of types was run against a batch export of the altered table; RED on main 2026-12-25 (106 of 256 PostgreSQL pairs, 69 MySQL ones; SQL Server between the ALTER and the capture job's own)"
+    scope: source
+    switch: cdc-retyped-cell-lands-as-written
+    engines:
+      postgres:
+        cells: [a_value_written_before_a_type_change_lands_as_written_postgres]
+      mysql:
+        cells: [a_value_written_before_a_type_change_lands_as_written_mysql]
+      mssql:
+        cells: [a_value_written_before_a_type_change_lands_as_written_mssql]
+      mongo:
+        na: "a MongoDB change carries BSON values, each with its own type (a_value_written_before_a_type_change_lands_as_written_mongo)"
+      oracle:
+        na: "LogMiner decodes only the table's current shape: a change older than the DDL is refused as RIVET_SOURCE_CDC_UNDECODABLE (a_value_written_before_a_type_change_lands_as_written_oracle)"
+
   - name: mysql-cdc-cell-read-by-the-catalog-type
     class: "a MySQL binlog cell is decoded by the type its column has now, not the one it was written under: an ENUM index, a BIT byte, an unsigned MEDIUMINT or an epoch lands as the value, exit 0"
     history: "found 2026-12-24 while the class of #1406 was run on every engine; RED on main 2026-12-24 (MEDIUMINT -1 lands as 16777215 after MODIFY to BIGINT, ENUM 'off' as '2' after MODIFY to VARCHAR)"
