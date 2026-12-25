@@ -25,6 +25,8 @@ pub(crate) struct SlotRef<'a> {
     pub(crate) publication: &'a str,
     /// The tables the publication must carry; empty for a stream over the whole database.
     pub(crate) tables: &'a [String],
+    /// The `-c` and `-e` that name the stream's export to a printed rivet command, when a config has it.
+    pub(crate) export_args: Option<&'a str>,
 }
 
 impl<'a> From<&'a str> for SlotRef<'a> {
@@ -34,6 +36,7 @@ impl<'a> From<&'a str> for SlotRef<'a> {
             slot,
             publication: slot,
             tables: &[],
+            export_args: None,
         }
     }
 }
@@ -113,12 +116,12 @@ fn server_too_old(slot: &str, version: i32) -> String {
 }
 
 /// The refusal for rows the publication did not cover when they were written: reading on would lose them.
-fn publication_gap(publication: &str) -> anyhow::Error {
+fn publication_gap(slot: &str, publication: &str) -> anyhow::Error {
     crate::source::cdc::checkpoint_identity::log_gap(format!(
         "pg cdc: publication '{publication}' did not exist when some of the slot's unread changes \
          were written, so the server cannot send them; nothing was acknowledged. The publication \
          was created after the slot, or dropped and created again. The stream cannot read those \
-         changes through this slot: drop it (`SELECT pg_drop_replication_slot(...)`), then {}",
+         changes through this slot: drop it (`SELECT pg_drop_replication_slot('{slot}')`), then {}",
         crate::source::cdc::checkpoint_identity::RECOVER
     ))
 }
@@ -155,7 +158,7 @@ pub(crate) fn drop_publications(client: &mut Client, slot: &str) {
     if let Err(e) = publication::drop_ours(client, slot) {
         log::warn!(target: "rivet::source::postgres::cdc",
             "pg cdc: the publication rivet created for slot '{slot}' was not dropped ({e:#}); \
-             it is no longer read, drop it with DROP PUBLICATION"
+             nothing reads it any more, so drop it as its owner"
         );
     }
 }
@@ -190,7 +193,7 @@ pub(crate) fn wire_of(
                     at.publication,
                 ),
                 published: publication::quoted_tables(client, at.tables)?,
-                assembler: assembler(),
+                assembler: assembler().of_slot(at.slot),
                 released: false,
                 skipped,
             })))
@@ -266,6 +269,7 @@ impl PgChangeStream {
                 slot: &self.slot,
                 publication: &reader.publication,
                 tables: &self.configured_tables,
+                export_args: None,
             };
             publication::refuse_a_table_that_left(&mut self.client, at, &reader.published)?;
         }
@@ -276,8 +280,9 @@ impl PgChangeStream {
         types.render(&mut self.client, cells)?;
         reader.assembler.reopen();
         let before = self.frontier;
-        for (lsn, msg) in batch {
-            if let Step::Stop = self.take_message(&mut reader.assembler, lsn, msg, before)? {
+        let mut rest = batch.into_iter();
+        while let Some(next) = rest.next() {
+            if let Step::Stop = self.take_message(&mut reader.assembler, next, &mut rest, before)? {
                 return Ok(());
             }
         }
@@ -300,25 +305,25 @@ impl PgChangeStream {
         })
         .map_err(|e| {
             if e.code() == Some(&SqlState::UNDEFINED_OBJECT) {
-                publication_gap(&reader.publication)
+                publication_gap(&self.slot, &reader.publication)
             } else {
                 e.into()
             }
         })?;
         if reader.skipped.take() {
-            return Err(publication_gap(&reader.publication));
+            return Err(publication_gap(&self.slot, &reader.publication));
         }
         rows.into_iter()
             .map(|r| Ok((r.get(0), decode(r.get(1))?)))
             .collect()
     }
 
-    /// Feed one message: a commit yields its transaction, a barrier or a commit past the bound ends the drain.
+    /// Feed one message, `rest` being what follows it: a commit yields its transaction, a barrier or a commit past the bound ends the drain.
     fn take_message(
         &mut self,
         assembler: &mut Assembler,
-        lsn: String,
-        msg: Message,
+        (lsn, msg): (String, Message),
+        rest: &mut impl Iterator<Item = (String, Message)>,
         before: u64,
     ) -> Result<Step> {
         if self
@@ -350,7 +355,10 @@ impl PgChangeStream {
             let Some((schema, table)) = ours else {
                 return Ok(Step::Next);
             };
-            let why = truncate_refusal_message(schema, table);
+            let past = rest
+                .find(|(_, m)| matches!(m, Message::Commit { .. }))
+                .map_or(lsn, |(end, _)| end);
+            let why = truncate_refusal_message(&self.slot, &past, schema, table);
             if self.frontier == before {
                 return Err(crate::source::cdc::checkpoint_identity::truncated(why));
             }
@@ -400,7 +408,9 @@ pub(crate) fn foreign_twin_test(
 
 #[cfg(test)]
 mod tests {
-    use super::super::slot_move::{holding_slot, move_slot, step_failed};
+    use super::super::slot_move::{
+        check_for_an_interrupted_move, holding_slot, move_slot, step_failed,
+    };
     use super::*;
     use crate::source::cdc::value::RivetValue;
     use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, PeekBound, PriorRun};
@@ -1203,6 +1213,150 @@ mod tests {
 
     const PREREQUISITE: &str = "RIVET_SOURCE_CDC_PREREQUISITE";
 
+    /// The SQL statements `text` prints, each complete: no placeholder is left for the reader to fill in.
+    fn printed(text: &str) -> Vec<String> {
+        let sql: Vec<String> = text
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|s| {
+                ["SELECT ", "ALTER ", "CREATE ", "DROP "]
+                    .iter()
+                    .any(|verb| s.starts_with(verb))
+            })
+            .map(str::to_string)
+            .collect();
+        assert!(!sql.is_empty(), "no statement in {text}");
+        for s in &sql {
+            assert!(!s.contains("...") && !s.contains('<'), "{s} in {text}");
+        }
+        sql
+    }
+
+    /// The stream's first refusal: its error, or why a change may not be written.
+    fn first_refusal(stream: &mut PgChangeStream) -> String {
+        loop {
+            match stream.next_change().expect("the stream refuses") {
+                Ok(ev) => {
+                    if let Some(why) = ev.poison {
+                        return why;
+                    }
+                }
+                Err(e) => return format!("{e:#}"),
+            }
+        }
+    }
+
+    /// Live: every statement a refused `pgoutput` stream prints runs as printed and does what the refusal asks.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_every_statement_a_refusal_prints_runs_as_printed() {
+        let ddl = "CREATE DOMAIN gone AS bytea; CREATE TABLE k (id int PRIMARY KEY, big text, v gone); \
+                   ALTER TABLE k ALTER big SET STORAGE EXTERNAL;";
+        let dropped =
+            "SELECT NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = '@')";
+        for (tag, change, done) in [
+            (
+                "toast",
+                "INSERT INTO k VALUES (1, repeat('x', 9000)); UPDATE k SET v = '\\x01'",
+                "SELECT relreplident = 'f' FROM pg_class WHERE relname = 'k'",
+            ),
+            (
+                "gone",
+                "INSERT INTO k VALUES (1, 'x', '\\x01'); ALTER TABLE k ALTER v TYPE bytea; DROP DOMAIN gone",
+                dropped,
+            ),
+            (
+                "gap",
+                "DROP PUBLICATION @; INSERT INTO k VALUES (1); CREATE PUBLICATION @ FOR TABLE k",
+                dropped,
+            ),
+            (
+                "truncate",
+                "BEGIN; TRUNCATE k; INSERT INTO k VALUES (6); COMMIT; INSERT INTO k VALUES (7)",
+                "SELECT true",
+            ),
+        ] {
+            let mut p = Pair::new(&format!("runs_{tag}"), ddl, "public.k");
+            let slot = format!("{}_new", p.db);
+            for sql in change.split("; ") {
+                p.client.batch_execute(&sql.replace('@', &slot)).unwrap();
+            }
+            let mut stream = p.open("new", &["public.k"], 100);
+            let text = first_refusal(&mut stream);
+            drop(stream);
+            let ran = printed(&text);
+            assert_eq!(ran.len(), 1, "{tag}: {text}");
+            p.client
+                .batch_execute(&ran[0])
+                .unwrap_or_else(|e| panic!("{tag}: {} : {e:?}", ran[0]));
+            let did = p.client.query_one(&done.replace('@', &slot), &[]);
+            assert!(did.unwrap().get::<_, bool>(0), "{tag}: {}", ran[0]);
+            if tag == "truncate" {
+                let got = p.drain("new", &["public.k"], 100);
+                let ids: Vec<_> = got.iter().map(|e| &e.after.as_ref().unwrap()[0]).collect();
+                assert_eq!(
+                    ids,
+                    [&RivetValue::Int(7)],
+                    "only the truncating transaction is passed"
+                );
+            }
+        }
+    }
+
+    /// Live: every statement about a publication that a refused open prints runs as printed, and the open is refused no more.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_every_publication_statement_a_refusal_prints_runs_as_printed() {
+        let ddl = "CREATE TABLE k (id int PRIMARY KEY); CREATE TABLE b (id int PRIMARY KEY);";
+        let mut p = Pair::new("runs_pub", ddl, "public.k");
+        let slot = format!("{}_new", p.db);
+        let tables = ["public.k".to_string()];
+        let at = SlotRef {
+            slot: &slot,
+            publication: "The Pub",
+            tables: &tables,
+            export_args: None,
+        };
+        for made in ["", "FOR TABLE b", "FOR TABLE b WITH (publish = 'insert')"] {
+            if !made.is_empty() {
+                p.client
+                    .batch_execute(&format!("CREATE PUBLICATION \"The Pub\" {made}"))
+                    .unwrap();
+            }
+            let err = publication::publish_for_a_slot_in_use(&mut p.client, at).unwrap_err();
+            for sql in printed(&format!("{err:#}")) {
+                p.client
+                    .batch_execute(&sql)
+                    .unwrap_or_else(|e| panic!("{made}: {sql} : {e:?}"));
+            }
+            publication::publish_for_a_slot_in_use(&mut p.client, at).unwrap();
+            p.client
+                .batch_execute("DROP PUBLICATION \"The Pub\"")
+                .unwrap();
+        }
+        drop(p.made(&["public.k"]).unwrap());
+        p.client
+            .batch_execute("DROP TABLE k; CREATE TABLE k (id int PRIMARY KEY)")
+            .unwrap();
+        let text = refused(p.made(&["public.k"]), "RIVET_SOURCE_CDC_LOG_GAP");
+        for sql in printed(&text) {
+            p.client.batch_execute(&sql).unwrap();
+        }
+        assert_eq!(p.made_objects().0, None);
+        let made = format!("{}_made", p.db);
+        let set_role = "CREATE ROLE runs_pub_guest; SET ROLE runs_pub_guest";
+        p.client.batch_execute(set_role).unwrap();
+        let kept = publication::drop_ours(&mut p.client, &made).unwrap_err();
+        p.client
+            .batch_execute("RESET ROLE; DROP ROLE runs_pub_guest")
+            .unwrap();
+        for sql in printed(&format!("{kept:#}")) {
+            p.client.batch_execute(&sql).unwrap();
+        }
+        assert_eq!(p.made_objects(), (None, None));
+    }
+
     /// Live: a new slot is a `pgoutput` one with a publication of the captured tables, and dropping the slot drops both.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
@@ -1404,6 +1558,7 @@ mod tests {
                 slot: &name,
                 publication: &name,
                 tables: &["public.k1".to_string()],
+                export_args: None,
             };
             crate::source::postgres::publication::publish_for_a_slot_in_use(&mut p.client, at)
                 .unwrap();
@@ -1463,6 +1618,7 @@ mod tests {
             slot: &slot,
             publication,
             tables: &tables,
+            export_args: None,
         };
         move_slot(&mut p.client, at)
     }
@@ -1609,11 +1765,16 @@ mod tests {
         p.client
             .execute("SELECT pg_drop_replication_slot($1)", &[&new])
             .unwrap();
-        let text = refused(
-            open_at(&p.url, &new, &["public.k"], 100, DrainMode::BoundedAtOpen),
-            PREREQUISITE,
+        let of_an_export = SlotRef {
+            export_args: Some("-c rivet.yaml -e orders"),
+            ..new.as_str().into()
+        };
+        let interrupted = check_for_an_interrupted_move(&mut p.client, of_an_export, false);
+        let text = format!("{:#}", interrupted.unwrap_err());
+        assert!(
+            text.contains("`rivet state move-slot -c rivet.yaml -e orders`"),
+            "{text}"
         );
-        assert!(text.contains("`rivet state move-slot`"), "{text}");
         assert_eq!(plugins(&mut p, "new"), [Some("pgoutput".into()), None]);
         assert_eq!(
             move_side(&mut p, "new", &new, &["public.k"]).unwrap(),
@@ -1727,6 +1888,7 @@ mod tests {
                         slot: &slot,
                         publication: &slot,
                         tables: &tables,
+                        export_args: None,
                     };
                     let err =
                         move_slot(&mut Client::connect(&url, NoTls).unwrap(), at).unwrap_err();
@@ -1742,7 +1904,7 @@ mod tests {
             p.client.batch_execute(NEXT_ROW).unwrap();
             if left[1].is_none() {
                 let opened = open_at(&p.url, &slot, &["public.k"], 100, DrainMode::BoundedAtOpen);
-                assert!(refused(opened, PREREQUISITE).contains("`rivet state move-slot`"));
+                assert!(refused(opened, PREREQUISITE).contains("`rivet state move-slot -c"));
             }
             if left[1] == text {
                 seen.extend(move_when_ready(&mut p, &slot, |_| {}));
@@ -1770,6 +1932,7 @@ mod tests {
             slot: &slot,
             publication: &slot,
             tables: &tables,
+            export_args: None,
         };
         let mut left_alone = |owner: &mut Pair| {
             let before = plugins(owner, "new");

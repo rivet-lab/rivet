@@ -87,6 +87,7 @@ impl EngineInterface for PostgresEngine {
                 slot: anchor.slot,
                 publication: anchor.publication.unwrap_or(anchor.slot),
                 tables: anchor.tables,
+                export_args: anchor.export_args,
             },
             anchor.prior,
             anchor.tls,
@@ -119,6 +120,7 @@ impl EngineInterface for PostgresEngine {
                     slot: &opts.slot,
                     publication: opts.publication.as_deref().unwrap_or(&opts.slot),
                     tables: &opts.configured_tables,
+                    export_args: opts.export_args.as_deref(),
                 },
                 prior,
                 cfg.tls.as_ref(),
@@ -178,6 +180,7 @@ impl EngineInterface for PostgresEngine {
                 slot: at.slot,
                 publication: at.publication.unwrap_or(at.slot),
                 tables: at.tables,
+                export_args: at.export_args,
             },
         )
     }

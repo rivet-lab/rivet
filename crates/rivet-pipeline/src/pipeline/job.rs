@@ -2043,7 +2043,6 @@ pub fn run_export_job_inner(
             let summary = synthetic_failed_summary(&export.name, &e);
             return (Err(e), summary);
         }
-        let cdc_config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
         let grants = match super::cdc_job::resolve_grants(opts.engines, config, export) {
             Ok(g) => g,
             Err(e) => return stop_around_baseline(config, export, state, None, e),
@@ -2061,7 +2060,7 @@ pub fn run_export_job_inner(
             config,
             export,
             state,
-            cdc_config_dir,
+            config_path,
             grants.as_ref(),
             opts,
         ) {
