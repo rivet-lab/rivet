@@ -6118,6 +6118,24 @@ seeds:
         switch: column-grants-boundary-unsaid
         cells: [a_view_account_delivers_no_hidden_field_by_name_or_value_in_batch_mongo]
 
+  - name: column-grants-left-out-unsaid
+    class: "under `columns_from: grants` a column the account may not SELECT is left out of a CDC run's output with no word, so a column added later is missing and nobody is told, exit 0"
+    history: "issue #1855 (2026-12-25); RED on 0.34.0: the run after an ADD COLUMN without a grant writes no log line"
+    scope: source
+    engines:
+      postgres:
+        switch: column-grants-left-out-unsaid
+        cells: [a_cdc_run_under_column_grants_delivers_no_hidden_value_postgres]
+      mssql:
+        switch: column-grants-left-out-unsaid
+        cells: [a_cdc_run_under_column_grants_delivers_no_hidden_value_mssql]
+      mysql:
+        na: "a statement that names a captured table stops the stream under the policy, so an ADD COLUMN is never passed over (an_add_column_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql)"
+      oracle:
+        na: "Oracle has no column-level SELECT: a table is readable whole or not at all, so no single column is left out for want of a grant"
+      mongo:
+        na: "MongoDB lists no fields to compare with: the fields are the ones of the view the operator wrote"
+
   - name: column-grants-schema-change-names-no-column
     class: "the refusal of a changed column set under `columns_from: grants` says only that something changed: the operator is not told which column appeared or was lost, nor the two ways it happens"
     history: "PR #719 review B8 (2026-10-29); RED from this patch: the refusal text carries no gained/lost column"

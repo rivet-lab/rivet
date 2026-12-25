@@ -394,8 +394,10 @@ pub fn resolve_grants(
             .as_ref()
             .and_then(|c| c.capture_instance.as_deref()),
     )?;
-    for said in tables.iter().filter_map(|t| grants.get(t)?.left_out(t)) {
-        log::warn!("{said}");
+    if seeded!("column-grants-left-out-unsaid", false, true) {
+        for said in tables.iter().filter_map(|t| grants.get(t)?.left_out(t)) {
+            log::warn!("{said}");
+        }
     }
     Ok(Some(grants))
 }
