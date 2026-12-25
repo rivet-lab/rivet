@@ -3199,3 +3199,98 @@ fn mssql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
         },
     );
 }
+
+/// A session that keeps altering `table`, each time in a transaction that is rolled back, and takes the locks of an `ALTER` and of the capture job that follows it in both orders: the table then `cdc.captured_columns`, and the reverse. Between the two it waits until a session other than the capture job waits for it.
+struct AlteringSession {
+    done: String,
+    writer: std::thread::JoinHandle<()>,
+}
+
+impl AlteringSession {
+    /// Alter `dbo.table`, captured by `ci`, until told to stop.
+    fn over(table: &str, ci: &str) -> Self {
+        let done = format!("{table}_done");
+        mssql_cdc_exec(&format!("CREATE TABLE dbo.{done} (held INT)"));
+        let stopped = format!("EXISTS (SELECT 1 FROM dbo.{done} WITH (NOLOCK))");
+        let waits = "EXISTS (SELECT 1 FROM sys.dm_exec_requests r \
+             JOIN sys.dm_exec_sessions s ON s.session_id = r.session_id \
+             WHERE r.blocking_session_id = @@SPID AND s.program_name NOT LIKE 'SQLAgent%')";
+        let hold = format!(
+            "WHILE NOT {waits} AND NOT {stopped} AND SYSDATETIME() < @end \
+               WAITFOR DELAY '00:00:00.010'; \
+             IF {waits} SET @held += 1;"
+        );
+        let alter = format!("ALTER TABLE dbo.{table} ALTER COLUMN v BIGINT;");
+        let record = format!(
+            "UPDATE cdc.captured_columns SET column_type = column_type \
+              WHERE object_id = OBJECT_ID('cdc.{ci}_CT');"
+        );
+        let sql = format!(
+            "SET XACT_ABORT ON; SET DEADLOCK_PRIORITY HIGH; \
+             DECLARE @held int = 0, @end datetime2 = DATEADD(SECOND, 60, SYSDATETIME()); \
+             WHILE NOT {stopped} AND SYSDATETIME() < @end BEGIN \
+               BEGIN TRAN; {record} {hold} {alter} ROLLBACK; \
+               BEGIN TRAN; {alter} {hold} {record} ROLLBACK; \
+             END; INSERT INTO dbo.{done} VALUES (@held);"
+        );
+        let writer = std::thread::spawn(move || mssql_cdc_exec(&sql));
+        Self { done, writer }
+    }
+
+    /// End the session and say how often it held another one.
+    fn stop(self) -> i64 {
+        mssql_cdc_exec(&format!("INSERT INTO dbo.{} VALUES (0)", self.done));
+        self.writer.join().expect("the altering session");
+        let held = mssql_cdc_query_i64(&format!("SELECT SUM(held) FROM dbo.{}", self.done));
+        mssql_cdc_drop_table(&format!("dbo.{}", self.done));
+        held
+    }
+}
+
+/// Run `rig` while another session alters its captured table, and say how often that session held it. The session ends before the run is graded: the oracle reads the same table.
+fn run_beside_an_alter(rig: &Rig, table: &str, ci: &str) -> (std::process::Output, i64) {
+    let mut run = rig.spawn_args_env(&[], &[]);
+    let altering = AlteringSession::over(table, ci);
+    while std::process::Child::try_wait(&mut run).unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let held = altering.stop();
+    (run.wait_with_output().unwrap(), held)
+}
+
+/// A run started while the captured table is being altered waits for the `ALTER` and delivers every change once.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_a_run_beside_an_alter_waits_and_delivers() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let mut scn = CdcScenario::mssql("rivet_cdc_beside_alter", "id INT PRIMARY KEY, v INT");
+    let table = scn.table.clone();
+    let mut delivered = Vec::new();
+    for id in 1..=3 {
+        scn.sql(&format!("INSERT INTO dbo.{table} VALUES ({id}, 10)"));
+        scn.settle();
+        let (out, held) = run_beside_an_alter(&scn.rig, &table, &format!("dbo_{table}"));
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "run {id}:\n{said}");
+        assert!(held > 0, "run {id} never waited for the ALTER");
+        delivered.push((id, "insert".to_string()));
+        assert_eq!(cdc_id_ops(&scn.rig.out_dir()), delivered, "run {id}");
+    }
+}
+
+/// A run started while the captured table is being altered still refuses a capture instance that lacks a column, and never delivers that column as NULL.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_a_partial_capture_instance_is_refused_beside_an_alter() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let mut scn = CdcScenario::mssql("rivet_cdc_partalter", "id INT PRIMARY KEY, v INT");
+    let table = scn.table.clone();
+    mssql_cdc_exec(&format!("ALTER TABLE dbo.{table} ADD late INT"));
+    scn.sql(&format!("INSERT INTO dbo.{table} VALUES (1, 10, 100)"));
+    scn.settle();
+    let (out, held) = run_beside_an_alter(&scn.rig, &table, &format!("dbo_{table}"));
+    assert!(held > 0, "the run never waited for the ALTER");
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("2 of 3 columns"), "{said}");
+}

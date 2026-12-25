@@ -7,6 +7,7 @@ pub(crate) mod column_grants;
 mod doctor;
 mod engine_types;
 mod init;
+mod instance_catalog;
 mod interface;
 mod partition_switch;
 mod preflight;
@@ -1237,23 +1238,25 @@ fn instance_state_of_row(
 const MIN_LSN_ASKS: u32 = 20;
 const MIN_LSN_ASK_GAP: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// T-SQL: whether the login may read the capture instance `@P1`: sysadmin or db_owner, or inside the gating role and able to SELECT every captured column.
-const INSTANCE_READABLE_SQL: &str = "(SELECT CASE \
-    WHEN IS_SRVROLEMEMBER('sysadmin') = 1 OR IS_MEMBER('db_owner') = 1 THEN 1 \
-    WHEN ct.role_name IS NOT NULL AND ISNULL(IS_MEMBER(ct.role_name), 0) = 0 THEN 0 \
-    WHEN EXISTS (SELECT 1 FROM cdc.captured_columns cc WHERE cc.object_id = ct.object_id \
-        AND ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(OBJECT_SCHEMA_NAME(ct.source_object_id)) + N'.' \
-            + QUOTENAME(OBJECT_NAME(ct.source_object_id)), N'OBJECT', N'SELECT', \
-            cc.column_name, N'COLUMN'), 0) = 0) THEN 0 \
-    ELSE 1 END FROM cdc.change_tables ct WHERE ct.capture_instance = @P1)";
+/// T-SQL for the instance `@P1`: its minimum LSN, whether the catalog holds it, and whether the login may read it (sysadmin or db_owner, or inside the gating role and able to SELECT every captured column).
+fn instance_state_sql() -> String {
+    format!(
+        "{} DECLARE @min varchar(24) = CONVERT(varchar(24), sys.fn_cdc_get_min_lsn(@P1), 1); \
+         SELECT @min, CASE WHEN @changes IS NULL THEN 0 ELSE 1 END, CASE \
+           WHEN @changes IS NULL THEN 0 \
+           WHEN IS_SRVROLEMEMBER('sysadmin') = 1 OR IS_MEMBER('db_owner') = 1 THEN 1 \
+           WHEN @role IS NOT NULL AND ISNULL(IS_MEMBER(@role), 0) = 0 THEN 0 \
+           WHEN EXISTS (SELECT 1 FROM @captured WHERE ISNULL(HAS_PERMS_BY_NAME( \
+                QUOTENAME(OBJECT_SCHEMA_NAME(@source)) + N'.' + QUOTENAME(OBJECT_NAME(@source)), \
+                N'OBJECT', N'SELECT', name, N'COLUMN'), 0) = 0) THEN 0 \
+           ELSE 1 END",
+        instance_catalog::captured_names("@P1")
+    )
+}
 
 /// The state of a capture instance; one that exists and is readable but has no minimum yet is asked again for a bounded time.
 async fn instance_state(client: &mut MssqlClient, ci: &str) -> Result<InstanceState> {
-    let sql = format!(
-        "SELECT CONVERT(varchar(24), sys.fn_cdc_get_min_lsn(@P1), 1), \
-                (SELECT COUNT(*) FROM cdc.change_tables WHERE capture_instance = @P1), \
-                {INSTANCE_READABLE_SQL}"
-    );
+    let sql = instance_state_sql();
     let mut state = InstanceState::Missing;
     for ask in 0..MIN_LSN_ASKS {
         let Some(row) = client.query(sql.as_str(), &[&ci]).await?.into_row().await? else {
