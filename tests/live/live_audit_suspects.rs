@@ -101,38 +101,73 @@ fn mysql_cdc_a_statement_logged_insert_is_captured_or_refused_never_dropped() {
     }
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
-fn mysql_cdc_a_dropped_captured_table_is_refused_like_a_truncate() {
-    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
-    let tbl = unique_name("aud_drop");
-    let mut c = mysql_cdc_conn(&mysql_cdc.url());
-    c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
-    c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
-        .unwrap();
-    let _guard = MysqlCdcTable(tbl.clone());
-
-    let rig = Rig::mysql_cdc(&tbl);
-    rig.run_ok(); // anchor
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (1, 10)"))
-        .unwrap();
-    rig.run_ok();
+/// Deliver one row of `scn`, drop its table at the source, and expect the refusal.
+fn drop_after_delivery_is_refused(scn: &mut CdcScenario) {
+    scn.insert(1);
+    scn.settle();
+    scn.rig.run_ok();
     assert_eq!(
-        duckdb_declared_dir_id_set(&rig.out_dir()),
+        duckdb_declared_dir_id_set(&scn.rig.out_dir()),
         [1].into_iter().collect(),
         "fixture: the row is delivered before the drop"
     );
+    let table = scn.table.clone();
+    scn.sql(&format!("DROP TABLE {table}"));
+    assert_dropped_table_refused(scn);
+}
 
-    c.query_drop(format!("DROP TABLE {tbl}")).unwrap();
-    let out = rig.run();
-    // The schema probe meets the missing table before the stream reaches the DROP.
+/// The next run refuses the scenario's table, which is gone, by code and says what to do with its rows.
+fn assert_dropped_table_refused(scn: &CdcScenario) {
+    let out = scn.rig.run();
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
     let text = said(&out);
     assert!(
-        !out.status.success()
-            && (text.contains(&format!("captured table `rivet.{tbl}` was DROPped"))
-                || text.contains(&format!("Table 'rivet.{tbl}' doesn't exist"))),
-        "the source table is gone while the destination still holds row 1 — the run must \
-         refuse it by name, as it refuses a TRUNCATE:\n{text}"
+        text.contains(&format!("{}`", scn.table))
+            && text.contains("take it out of the config: the rows it had stay in the destination"),
+        "the refusal names the table and what to do with the rows it delivered:\n{text}"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_a_dropped_captured_table_is_refused_by_code() {
+    let _servers = needs::<(MysqlCdc, DuckDb)>();
+    let mut scn = CdcScenario::mysql("aud_drop", "id INT PRIMARY KEY, v INT");
+    drop_after_delivery_is_refused(&mut scn);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pg_cdc_a_dropped_captured_table_is_refused_by_code() {
+    let _servers = needs::<(PostgresCdc, DuckDb)>();
+    let mut scn = CdcScenario::pg("aud_drop", "id INT PRIMARY KEY, v INT");
+    drop_after_delivery_is_refused(&mut scn);
+}
+
+/// SQL Server removes the capture instance some seconds after the drop: the run is refused before and after that, and once the table is back with CDC enabled the next run asks for the re-baseline.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_a_dropped_captured_table_is_refused_by_code() {
+    let _servers = needs::<(InTurn<MssqlCdc>, DuckDb)>();
+    let mut scn = CdcScenario::mssql("aud_drop", "id INT PRIMARY KEY, v INT");
+    drop_after_delivery_is_refused(&mut scn);
+    let table = scn.table.clone();
+    let ci = format!("dbo_{table}");
+    let row = format!("SELECT COUNT(*) FROM cdc.change_tables WHERE capture_instance = '{ci}'");
+    let gone = (0..120).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        mssql_query_i64_on(1434, &row) == 0
+    });
+    assert!(
+        gone,
+        "fixture: the server never removed capture instance {ci}"
+    );
+    assert_dropped_table_refused(&scn);
+    mssql_cdc_exec(&format!("SELECT 2 AS id, 20 AS v INTO dbo.{table}"));
+    enable_cdc(&table, &ci);
+    assert_refused(
+        &scn.rig.run(),
+        Refused::by_code("RIVET_SOURCE_CDC_LOG_GAP", 5),
     );
 }
 
@@ -459,40 +494,48 @@ fn cleanup_source_never_deletes_parts_an_extract_committed_during_the_load() {
     }
     rig.run_ok();
 
-    // The load decides whether a run is writing just before it appends, then spends
-    // seconds in BigQuery jobs and deletes the prefix at the end. An extract that
-    // starts after that decision and commits before the delete is the race. The
-    // decision's moment is not observable from outside, so the extract's start is
-    // swept until one attempt lands after it (the load then prints no "a run is
-    // writing" note) and before the load ends.
+    // The load reads the prefix, decides whether a run is writing, spends seconds in
+    // BigQuery jobs and deletes at the end. An extract that commits after the read and
+    // before the load ends is the race. The read's moment is not observable from
+    // outside, so the extract's start is swept until one attempt lands: the load prints
+    // no "a run is writing" note, does not hold the extract's row, and ends after it.
     let mut next_id = 51;
     let mut raced = false;
-    for delay_s in [4u64, 7, 10, 13] {
+    for delay_s in [1u64, 2, 0, 3, 4] {
         let started = std::time::Instant::now();
         let load = rivet_command(&["load", "-c", cfg.to_str().unwrap()], &[])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
             .expect("spawn rivet load");
+        let load = std::thread::spawn(move || {
+            let out = load.wait_with_output().expect("load finishes");
+            (out, started.elapsed())
+        });
         std::thread::sleep(std::time::Duration::from_secs(delay_s));
         c.query_drop(format!("INSERT INTO {tbl} VALUES ({next_id}, {next_id})"))
             .unwrap();
+        let raced_id = next_id;
         next_id += 1;
         rig.run_ok();
         let run_committed_at = started.elapsed();
-        let load_out = load.wait_with_output().expect("load finishes");
-        let load_took = started.elapsed();
+        let (load_out, load_took) = load.join().expect("the load's thread");
         let text = said(&load_out);
         assert!(
             load_out.status.success(),
             "fixture: the racing load:\n{text}"
         );
         let saw_the_run = text.contains("a run is writing");
+        let held = bq.read_bq_rows(&format!(
+            "SELECT COUNT(*) AS n FROM `{}.{}.{tbl}` WHERE id = {raced_id}",
+            bq.project, bq.dataset
+        ));
+        let loaded_the_run = held[0]["n"].as_str() != Some("0");
         eprintln!(
             "delay {delay_s}s: extract committed at {run_committed_at:?}, load ended at \
-             {load_took:?}, load saw the run: {saw_the_run}"
+             {load_took:?}, load saw the run: {saw_the_run}, load holds its row: {loaded_the_run}"
         );
-        if !saw_the_run && run_committed_at < load_took {
+        if !saw_the_run && !loaded_the_run && run_committed_at < load_took {
             raced = true;
             break;
         }

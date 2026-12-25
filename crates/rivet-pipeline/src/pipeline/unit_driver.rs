@@ -171,26 +171,26 @@ fn read_into_sink(
         Feed::Whole => {
             if PipelinedSink::enabled() {
                 let mut psink = PipelinedSink::spawn(plan)?;
-                let export_result = src.export(request, &mut psink);
+                let export_result = source::read_export(src, request, &mut psink);
                 let sink = psink.finish()?;
                 export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
                 return Ok(sink);
             }
             let mut sink = ExportSink::new(plan)?;
-            let export_result = src.export(request, &mut sink);
+            let export_result = source::read_export(src, request, &mut sink);
             export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
             Ok(sink)
         }
         Feed::Chunk((handle, streamed)) => {
             let mut sink =
                 ExportSink::new(plan)?.with_row_progress(handle.clone(), Arc::clone(streamed));
-            let export_result = src.export(request, &mut sink);
+            let export_result = source::read_export(src, request, &mut sink);
             export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
             Ok(sink)
         }
         Feed::Page => {
             let mut sink = ExportSink::new(plan)?;
-            src.export(request, &mut sink)?;
+            source::read_export(src, request, &mut sink)?;
             Ok(sink)
         }
     }
@@ -202,21 +202,22 @@ pub(super) struct ChunkSpec {
     pub(super) index: i64,
     pub(super) start: i64,
     pub(super) end: i64,
+    pub(super) run_mark: u64,
     pub(super) before_write: Option<fn() -> Result<()>>,
 }
 
 impl ChunkSpec {
-    /// The chunk `index` over `start..=end`, with `before_write` run before its parts are written.
+    /// The chunk `index` of `run_id` over `start..=end`, with `before_write` run before its parts are written.
     pub(super) fn new(
-        index: i64,
-        start: i64,
-        end: i64,
+        run_id: &str,
+        (index, start, end): (i64, i64, i64),
         before_write: Option<fn() -> Result<()>>,
     ) -> Self {
         Self {
             index,
             start,
             end,
+            run_mark: super::commit::run_mark(run_id),
             before_write,
         }
     }
@@ -344,7 +345,12 @@ impl ReadChunk {
             }
             ChunkDest::Shared(shared) => (shared, RunnerFrame::extension(plan)),
         };
-        let base = super::commit::chunk_part_filename(&plan.export_name, chunk.index, &ext);
+        let base = super::commit::chunk_part_filename(
+            chunk.run_mark,
+            &plan.export_name,
+            chunk.index,
+            &ext,
+        );
         let (parts, wrote) = super::commit::write_sink_parts(
             dest,
             &mut sink,
@@ -1222,6 +1228,7 @@ mod tests {
                 index,
                 start: 1,
                 end: 10,
+                run_mark: 0,
                 before_write: None,
             },
             ChunkDest::Fresh,

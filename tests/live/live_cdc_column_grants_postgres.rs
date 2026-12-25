@@ -468,6 +468,7 @@ fn a_spilled_transaction_delivers_no_hidden_column_in_cdc_postgres() {
     );
 }
 
+/// The order that left the slot short is forced: a foreign change, a logical message, then the transaction with no row.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_update_of_hidden_columns_only_advances_the_slot_in_cdc_postgres() {
@@ -479,6 +480,9 @@ fn an_update_of_hidden_columns_only_advances_the_slot_in_cdc_postgres() {
     let rig = grant_rig(&table, &slot, &role);
     rig.run_ok();
     let mut c = root();
+    let (_foreign_change, _other) = seeded("cg_pg_adv_other", "FULL");
+    c.batch_execute("SELECT pg_logical_emit_message(false, 'app', 'note'), txid_current()")
+        .unwrap();
     let before: String = c
         .query_one("SELECT pg_current_wal_lsn()::text", &[])
         .unwrap()

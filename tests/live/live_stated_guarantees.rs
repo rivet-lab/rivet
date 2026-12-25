@@ -838,12 +838,12 @@ fn every_batch_shape_through_a_transaction_pooler_leaves_its_session_as_it_was_p
     for (mode, lines) in shapes {
         let dest = tempfile::tempdir().unwrap();
         let export = unique_name("guar_pool_exp");
+        let rig = engine
+            .staged(engine.rig(&table).export_named(&export), mode, lines)
+            .source_url(&alone.url())
+            .export_line("tuning: {statement_timeout_s: 300, lock_timeout_s: 30}")
+            .dest_path(dest.path().to_path_buf());
         for cycle in 1..=2 {
-            let rig = engine
-                .staged(engine.rig(&table).export_named(&export), mode, lines)
-                .source_url(&alone.url())
-                .export_line("tuning: {statement_timeout_s: 300, lock_timeout_s: 30}")
-                .dest_path(dest.path().to_path_buf());
             rig.run_ok();
             if cycle == 1 {
                 assert_eq!(

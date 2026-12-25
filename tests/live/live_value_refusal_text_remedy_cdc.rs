@@ -1,4 +1,4 @@
-//! A baseline leg and the change stream of one table deliver one spelling: a server-text column declared `text` is refused on the pending baseline, and what the stream already carried stays as it was.
+//! A baseline leg and the change stream of one table deliver one spelling of a column declared `text`, the server's own, and a type the batch export does not read as text is refused on both.
 //!
 //! ```text
 //! cargo nextest run --test live_suite --run-ignored only -E 'test(/^live_value_refusal_text_remedy_cdc::/)'
@@ -12,12 +12,15 @@ use std::collections::BTreeSet;
 
 const WIRE: Refused<'static> = Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
 
-const SERVER_TEXT: &[(&str, &str, &str)] = &[
-    ("date", "DATE", "'2024-03-15'"),
-    ("time", "TIME", "'10:11:12.5'"),
-    ("timestamp", "TIMESTAMP", "'2024-03-15 10:11:12.5'"),
-    ("timestamptz", "TIMESTAMPTZ", "'2024-03-15 10:11:12.5+00'"),
-    ("int4_array", "INTEGER[]", "'{1,2}'"),
+const SERVER_TEXT: &[(&str, &str, &[&str])] = &[
+    ("date", "DATE", &["'2024-03-15'"]),
+    ("time", "TIME", &["'10:11:12.5'", "'24:00:00'"]),
+    ("timestamp", "TIMESTAMP", &["'2024-03-15 10:11:12.5'"]),
+    (
+        "timestamptz",
+        "TIMESTAMPTZ",
+        &["'2024-03-15 10:11:12.5+00'"],
+    ),
 ];
 
 const UUID_TEXT: &str = "550e8400-e29b-41d4-a716-446655440000";
@@ -89,14 +92,6 @@ fn both_check_spellings_accept(rig: &Rig, name: &str) {
     }
 }
 
-fn both_check_spellings_refuse(rig: &Rig, name: &str) {
-    assert_refused(&rig.cli(&["check", "--export", name]), WIRE);
-    assert_refused(
-        &rig.cli(&["check", "--export", name, "--type-report"]),
-        WIRE,
-    );
-}
-
 /// Every parquet part under `out`, at any depth.
 fn parts_under(out: &std::path::Path) -> usize {
     if !out.exists() {
@@ -156,19 +151,6 @@ fn every_case<I>(items: &[I], name: impl Fn(&I) -> String, case: impl Fn(&I)) {
     );
 }
 
-/// The `pg_type` name a refusal gives the column `label` stands for.
-fn native_type(label: &str) -> &str {
-    match label {
-        "int4_array" => "_int4",
-        other => other,
-    }
-}
-
-fn remove_declaration(rig: &mut Rig) {
-    rig.replace_export_line("columns:", "");
-    rig.replace_export_line("  v:", "");
-}
-
 fn delivers_every_source_row(scn: &CdcScenario, label: &str) {
     let source: i64 = source_client()
         .query_one(&format!("SELECT count(*) FROM {}", scn.table), &[])
@@ -179,40 +161,6 @@ fn delivers_every_source_row(scn: &CdcScenario, label: &str) {
         source,
         "{label}: the remedy delivers every source row"
     );
-}
-
-/// A stream-only export declared `text` over a server-text column is refused by the run, both `check` spellings and `doctor`, and its remedy delivers the row.
-fn stream_only_declared_text_is_refused_and_remedied(label: &str, ddl: &str, literal: &str) {
-    let mut scn = CdcScenario::pg_with(
-        &format!("vrt_cdc_only_{label}"),
-        &format!("id BIGINT PRIMARY KEY, v {ddl}"),
-        |r, _| declared_text(r),
-    );
-    put(&mut scn, literal);
-    let name = scn.rig.export_name().to_string();
-    let said = refused_alike(&scn.rig, &name);
-    assert!(
-        said.contains(&format!(
-            "column 'v' is declared text over a `{}` column, which a batch export delivers as the server's own text while the change stream renders the same cell in its own form",
-            native_type(label)
-        )),
-        "{label}: {said}"
-    );
-    assert!(
-        said.contains("no row was delivered. Remove `v` from `columns:`"),
-        "{label}: {said}"
-    );
-    assert_refused(&scn.rig.cli(&["doctor"]), WIRE);
-    remove_declaration(&mut scn.rig);
-    both_check_spellings_accept(&scn.rig, &name);
-    let doctor = scn.rig.cli(&["doctor"]);
-    assert!(
-        doctor.status.success(),
-        "{label}: {}",
-        String::from_utf8_lossy(&doctor.stderr)
-    );
-    scn.rig.run_ok();
-    delivers_every_source_row(&scn, label);
 }
 
 /// A typed column the stream spells otherwise, declared `text`, is refused on a pending baseline by `check`, `check --type-report`, `doctor` and the run, which delivers no part.
@@ -295,15 +243,17 @@ fn declared_text_is_the_servers_text(
     );
 }
 
-/// A stream-only export declares `text` over columns the server renders alike on both legs.
+/// A stream-only export delivers each column declared `text` as the server's text.
 fn stream_only_text_is_the_servers_text() {
+    let mut cases: Vec<(&str, &str, &[&str])> = vec![
+        ("uuid", "UUID", &UUIDS[..1]),
+        ("numeric", "NUMERIC(10,2)", &["12.50"]),
+        ("varchar", "VARCHAR(20)", &["'abc'"]),
+        ("numeric_array", "NUMERIC(10,2)[]", &NUMERIC_ARRAYS[..1]),
+    ];
+    cases.extend(SERVER_TEXT.iter().copied());
     every_case(
-        &[
-            ("uuid", "UUID", &UUIDS[..1]),
-            ("numeric", "NUMERIC(10,2)", &["12.50"][..]),
-            ("varchar", "VARCHAR(20)", &["'abc'"][..]),
-            ("numeric_array", "NUMERIC(10,2)[]", &NUMERIC_ARRAYS[..1]),
-        ],
+        &cases,
         |c| c.0.to_string(),
         |c| declared_text_is_the_servers_text(*c, false, 1),
     );
@@ -321,6 +271,7 @@ fn both_legs_deliver_one_spelling() {
         ("numeric_array", "NUMERIC(10,2)[]", NUMERIC_ARRAYS),
     ];
     cases.extend(PG_TYPED_TEXT.iter().copied());
+    cases.extend(SERVER_TEXT.iter().copied());
     every_case(
         &cases,
         |c| c.0.to_string(),
@@ -330,72 +281,33 @@ fn both_legs_deliver_one_spelling() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is_refused_and_its_remedy_delivers_postgres()
- {
+fn a_pending_baseline_declared_text_over_a_type_batch_does_not_read_as_text_is_refused_postgres() {
     let _postgres_cdc = needs::<PostgresCdc>();
-    every_case(
-        SERVER_TEXT,
-        |c| c.0.to_string(),
-        |(label, ddl, literal)| {
-            let mut scn = scenario(&format!("vrt_cdc_{label}"), ddl, declared_text);
-            put(&mut scn, literal);
-            let name = scn.rig.export_name().to_string();
-            scn.rig = a_refused_baseline_may_leave_its_schema_and_checkpoint(scn.rig);
-            let said = refused_alike(&scn.rig, &name);
-            assert!(
-            said.contains(&format!(
-                "column 'v' is declared text over a `{}` column, which the baseline leg would deliver as the server's own text while the change stream renders the same cell in its own form",
-                native_type(label)
-            )),
-            "{label}: {said}"
-        );
-            assert!(
-                said.contains("no row was delivered. Remove `v` from `columns:`"),
-                "{label}: {said}"
-            );
-            remove_declaration(&mut scn.rig);
-            scn.rig.run_ok();
-            let source: i64 = source_client()
-                .query_one(&format!("SELECT count(*) FROM {}", scn.table), &[])
-                .unwrap()
-                .get(0);
-            assert_eq!(
-                i64::try_from(parquet_column_values(&scn.rig, "id").len()).unwrap(),
-                source,
-                "{label}: the remedy delivers every source row"
-            );
-        },
-    );
     typed_columns_the_stream_spells_otherwise_are_refused_on_the_baseline();
 }
 
+/// `text` declared over a server-text column after its baseline is done streams the later rows as the server's text.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_done_baseline_and_a_stream_only_export_declared_text_are_refused_as_a_pending_baseline_is_postgres()
- {
+fn a_text_declared_after_the_baseline_is_the_servers_text_on_the_stream() {
     let _postgres_cdc = needs::<PostgresCdc>();
-    let mut scn = scenario("vrt_cdc_done", "DATE", |r| r);
-    put(&mut scn, "'2024-03-15'");
+    let mut scn = scenario("vrt_cdc_done", "TIMESTAMP", |r| r);
+    put(&mut scn, "'2024-03-15 10:11:12.5'");
+    scn.rig.run_ok();
+    let name = scn.rig.export_name().to_string();
+    scn.rig.amend_export_lines(&["columns:", "  v: \"text\""]);
+    both_check_spellings_accept(&scn.rig, &name);
+    scn.sql(&format!(
+        "UPDATE {} SET v = '2024-03-16 11:12:13.25'",
+        scn.table
+    ));
     scn.rig.run_ok();
     let want: String = source_client()
         .query_one(&format!("SELECT v::text FROM {}", scn.table), &[])
         .unwrap()
         .get(0);
-    assert_eq!(parquet_column_values(&scn.rig, "v"), BTreeSet::from([want]));
-    let name = scn.rig.export_name().to_string();
-    scn.rig.amend_export_lines(&["columns:", "  v: \"text\""]);
-    both_check_spellings_refuse(&scn.rig, &name);
-    assert_refused(&scn.rig.run_args(&["--export", &name]), WIRE);
-    remove_declaration(&mut scn.rig);
-    both_check_spellings_accept(&scn.rig, &name);
-    scn.rig.run_ok();
-    every_case(
-        SERVER_TEXT,
-        |c| c.0.to_string(),
-        |(label, ddl, literal)| {
-            stream_only_declared_text_is_refused_and_remedied(label, ddl, literal)
-        },
-    );
+    let delivered = parquet_column_values(&scn.rig, "v");
+    assert!(delivered.contains(&want), "{want}: {delivered:?}");
 }
 
 #[test]

@@ -67,6 +67,11 @@ impl MongoTest {
         })
     }
 
+    /// The database this helper works in.
+    pub fn name(&self) -> &str {
+        &self.db
+    }
+
     /// Test-URL for the rivet binary (matches the connection this helper uses).
     pub fn url(port: u16, db: &str) -> String {
         super::drove(SourceType::Mongo);

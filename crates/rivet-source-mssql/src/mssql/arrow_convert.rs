@@ -53,7 +53,7 @@ pub(super) fn has_no_delete_image(ct: ColumnType) -> bool {
 }
 
 /// Whether a batch cell of wire type `ct` read into a `Utf8` field is the server's text of the value: `sql_variant`, a CLR UDT, or a date-time type declared `text`.
-fn utf8_is_rendered(ct: ColumnType) -> bool {
+pub(super) fn utf8_is_rendered(ct: ColumnType) -> bool {
     renders_as_text(ct)
         || matches!(
             ct,
@@ -192,34 +192,50 @@ const UNIX_EPOCH_DAY: i32 = 0;
 
 use crate::source::value_within_ceiling;
 
+/// Every SQL Server wire type a common kind reads, with that kind; a type this engine alone carries is not here.
+const COMMON_WIRE_TYPES: [(ColumnType, CommonKind); 29] = [
+    (ColumnType::Bit, CommonKind::Bool),
+    (ColumnType::Bitn, CommonKind::Bool),
+    (ColumnType::Int1, CommonKind::I16),
+    (ColumnType::Int2, CommonKind::I16),
+    (ColumnType::Int4, CommonKind::I32),
+    (ColumnType::Int8, CommonKind::I64),
+    (ColumnType::Intn, CommonKind::I64),
+    (ColumnType::Float4, CommonKind::F32),
+    (ColumnType::Float8, CommonKind::F64),
+    (ColumnType::Floatn, CommonKind::F64),
+    (ColumnType::Decimaln, CommonKind::Dec),
+    (ColumnType::Numericn, CommonKind::Dec),
+    (ColumnType::Daten, CommonKind::Date),
+    (ColumnType::Datetime, CommonKind::Naive),
+    (ColumnType::Datetime4, CommonKind::Naive),
+    (ColumnType::Datetimen, CommonKind::Naive),
+    (ColumnType::Datetime2, CommonKind::Naive),
+    (ColumnType::DatetimeOffsetn, CommonKind::Utc),
+    (ColumnType::Timen, CommonKind::Time),
+    (ColumnType::Guid, CommonKind::Uuid),
+    (ColumnType::NVarchar, CommonKind::Text),
+    (ColumnType::NChar, CommonKind::Text),
+    (ColumnType::BigVarChar, CommonKind::Text),
+    (ColumnType::BigChar, CommonKind::Text),
+    (ColumnType::Text, CommonKind::Text),
+    (ColumnType::NText, CommonKind::Text),
+    (ColumnType::BigVarBin, CommonKind::Binary),
+    (ColumnType::BigBinary, CommonKind::Binary),
+    (ColumnType::Image, CommonKind::Binary),
+];
+
 /// The common kind a SQL Server wire type is read as, or `None` for a type this engine alone carries.
 fn mssql_common_kind(ct: ColumnType) -> Option<CommonKind> {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    Some(match ct {
-        ColumnType::Bit | ColumnType::Bitn => CommonKind::Bool,
-        ColumnType::Int1 | ColumnType::Int2 => CommonKind::I16,
-        ColumnType::Int4 => CommonKind::I32,
-        ColumnType::Int8 | ColumnType::Intn => CommonKind::I64,
-        ColumnType::Float4 => CommonKind::F32,
-        ColumnType::Float8 | ColumnType::Floatn => CommonKind::F64,
-        ColumnType::Decimaln | ColumnType::Numericn => CommonKind::Dec,
-        ColumnType::Daten => CommonKind::Date,
-        ColumnType::Datetime
-        | ColumnType::Datetime4
-        | ColumnType::Datetimen
-        | ColumnType::Datetime2 => CommonKind::Naive,
-        ColumnType::DatetimeOffsetn => CommonKind::Utc,
-        ColumnType::Timen => CommonKind::Time,
-        ColumnType::Guid => CommonKind::Uuid,
-        ColumnType::NVarchar
-        | ColumnType::NChar
-        | ColumnType::BigVarChar
-        | ColumnType::BigChar
-        | ColumnType::Text
-        | ColumnType::NText => CommonKind::Text,
-        ColumnType::BigVarBin | ColumnType::BigBinary | ColumnType::Image => CommonKind::Binary,
-        _ => return None,
-    })
+    COMMON_WIRE_TYPES
+        .iter()
+        .find(|(wire, _)| *wire == ct)
+        .map(|(_, kind)| *kind)
+}
+
+/// The common kinds the wire types are read as.
+pub(super) fn common_kinds() -> Vec<CommonKind> {
+    CommonKind::each_once(COMMON_WIRE_TYPES.map(|(_, kind)| kind))
 }
 
 /// The type of a `decimal` / `numeric` column before the catalog supplies its precision and scale.
@@ -1386,6 +1402,7 @@ mod type_map_tests {
             .map(|(ct, kind, t)| (format!("{ct:?}").to_lowercase(), kind, t));
         crate::types::kind::assert_engine_only_rows_are_declared(
             crate::config::SourceType::Mssql,
+            &super::common_kinds(),
             rows,
         );
     }

@@ -2,6 +2,7 @@
 
 use oracledb::Metadata;
 
+rivet_core::enum_with_all! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum OraKind {
     Number,
@@ -28,6 +29,7 @@ pub(super) enum OraKind {
     Object,
     Vector,
     Other,
+}
 }
 
 impl OraKind {

@@ -158,9 +158,9 @@ impl SeedClone {
 }
 
 /// A MongoDB collection of the stand's `rivet` database, dropped on scope exit.
-struct MongoCollection {
-    db: super::MongoTest,
-    name: String,
+pub struct MongoCollection {
+    pub db: super::MongoTest,
+    pub name: String,
 }
 
 impl Drop for MongoCollection {
@@ -216,6 +216,25 @@ pub fn clone_template(kind: SourceType, template: &str) -> SeedClone {
         }
     };
     SeedClone { name, _drop }
+}
+
+/// A view of the batch stand (see [`SqlEngine::view`]).
+pub struct View {
+    engine: SqlEngine,
+    name: String,
+}
+
+impl View {
+    /// The view's name as the server keeps it.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        self.engine.exec(&format!("DROP VIEW {}", self.name));
+    }
 }
 
 impl SqlEngine {
@@ -293,6 +312,17 @@ impl SqlEngine {
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => format!("\"{name}\""),
             _ => name.to_string(),
+        }
+    }
+
+    /// The schema the stand's own login finds a bare table name in.
+    pub fn own_schema(self) -> &'static str {
+        match self {
+            SqlEngine::Pg => "public",
+            SqlEngine::Mssql => "dbo",
+            SqlEngine::Mysql => "rivet",
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => "RIVET",
         }
     }
 
@@ -575,6 +605,18 @@ impl SqlEngine {
             SqlEngine::Oracle => unreachable!("created above"),
         };
         (name, guard)
+    }
+
+    /// A fresh view over `select`, dropped on scope exit.
+    pub fn view(self, prefix: &str, select: &str) -> View {
+        let minted = unique_name(prefix);
+        let name = if self.folds_upper() {
+            minted.to_uppercase()
+        } else {
+            minted
+        };
+        self.exec(&format!("CREATE VIEW {name} AS {select}"));
+        View { engine: self, name }
     }
 
     /// The INSERT of `ids` with `ext_id = id * 10`, `server_time` `minutes_ago`, `time_spent` and the [`label_of`] each id.
@@ -915,6 +957,43 @@ impl Reader {
         &self.url
     }
 
+    /// Create the reader's table name once more, with integer columns of type `int` and holding its rows `ids`, in the schema this login finds a bare name in first; `None` on MySQL, where the URL names the database.
+    pub fn table_in_its_own_schema(
+        &self,
+        int: &str,
+        ids: std::ops::RangeInclusive<i64>,
+    ) -> Option<OwnSchema> {
+        let (e, n) = (self.engine, &self.name);
+        let own = OwnSchema {
+            engine: e,
+            name: n.clone(),
+            table: format!("{n}.{}", self.table),
+            of: format!("{}.{}", e.own_schema(), self.table),
+        };
+        match e {
+            SqlEngine::Mysql => return None,
+            SqlEngine::Pg => e.exec(&format!("CREATE SCHEMA {n} AUTHORIZATION {n}")),
+            SqlEngine::Mssql => e.exec(&format!(
+                "EXEC('CREATE SCHEMA {n}'); ALTER USER {n} WITH DEFAULT_SCHEMA = {n}; \
+                 GRANT SELECT ON SCHEMA::{n} TO {n}"
+            )),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => {
+                super::ora_system_exec(&format!("ALTER TRIGGER SYSTEM.{n}_LOGON DISABLE"));
+                super::ora_system_exec(&format!("ALTER USER {n} QUOTA UNLIMITED ON USERS"));
+            }
+        }
+        own.exec(&create_sql(
+            &own.table,
+            &format!("({})", e.standard_columns(int)),
+        ));
+        if matches!(e, SqlEngine::Pg) {
+            e.exec(&format!("ALTER TABLE {} OWNER TO {n}", own.table));
+        }
+        own.copy(ids);
+        Some(own)
+    }
+
     /// Take this reader's SELECT on its table away.
     pub fn revoke(&self) {
         self.select("REVOKE", "FROM");
@@ -950,6 +1029,45 @@ impl Drop for Reader {
         };
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
             eprintln!("could not drop the reader {n}");
+        }
+    }
+}
+
+/// A login's own schema holding a table of the stand's name (see [`Reader::table_in_its_own_schema`]); on SQL Server dropped with this guard, elsewhere with the login.
+pub struct OwnSchema {
+    engine: SqlEngine,
+    pub name: String,
+    table: String,
+    /// The stand's table the rows are copied from.
+    of: String,
+}
+
+impl OwnSchema {
+    /// Run `sql` with the rights to write in this schema.
+    fn exec(&self, sql: &str) {
+        match self.engine {
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => super::ora_system_exec(sql),
+            e => e.exec(sql),
+        }
+    }
+
+    /// Copy the rows `ids` of the stand's table into the table of this schema.
+    pub fn copy(&self, ids: std::ops::RangeInclusive<i64>) {
+        let (of, from, to) = (&self.of, ids.start(), ids.end());
+        let rows = format!("SELECT * FROM {of} WHERE id BETWEEN {from} AND {to}");
+        self.exec(&add_rows_sql(&self.table, &rows));
+    }
+}
+
+impl Drop for OwnSchema {
+    fn drop(&mut self) {
+        if !matches!(self.engine, SqlEngine::Mssql) {
+            return;
+        }
+        let drop = format!("DROP TABLE {}; DROP SCHEMA {}", self.table, self.name);
+        if std::panic::catch_unwind(|| self.engine.exec(&drop)).is_err() {
+            eprintln!("could not drop the schema {}", self.name);
         }
     }
 }

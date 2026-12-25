@@ -120,6 +120,7 @@ impl EngineInterface for PostgresEngine {
                 cfg.checkpoint.as_deref(),
                 opts.resolved_grants.clone(),
             )
+            .map(|s| s.reading_declared_text(opts.declared_text.clone()))
             .map_err(|e| with_setup_hint(e, PG_CDC_HINT))?,
         ))
     }

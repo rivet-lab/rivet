@@ -425,6 +425,13 @@ impl ManifestVerification {
         }
     }
 
+    /// Grade the parts of a run that recorded itself failed for a reason `--validate` does not judge.
+    pub fn disregard_the_run_status(&mut self) {
+        self.failures
+            .retain(|f| !matches!(f, Failure::RunNotSuccessful { .. }));
+        self.recompute_passed();
+    }
+
     /// Apply the "a manifest must exist here" policy (finding #20).
     pub fn require_manifest_present(&mut self, prefix: &str) {
         self.require_manifest_with(Failure::ManifestRequiredButAbsent {
@@ -474,6 +481,19 @@ impl ManifestVerification {
             legacy_run: true,
             ..Self::empty()
         }
+    }
+
+    /// The verdict of a manifest the store did not return, with the store's own error.
+    pub(crate) fn unread(detail: String) -> Self {
+        Self {
+            failures: vec![Failure::ManifestReadError { detail }],
+            ..Self::empty()
+        }
+    }
+
+    /// Whether the store failed a read this verdict needed.
+    pub(crate) fn could_not_verify(&self) -> bool {
+        self.failures.iter().any(Failure::is_could_not_verify)
     }
 
     /// True iff this verification surfaced any explicit failure (i.e.
@@ -618,24 +638,12 @@ fn verify_unredacted(
         }
         Ok(Some(_)) => match read_capped(dest, &manifest_key, MANIFEST_MAX_BYTES) {
             Ok(b) => b,
-            Err(e) => {
-                let mut v = ManifestVerification::legacy();
-                v.legacy_run = false;
-                v.failures.push(Failure::ManifestReadError {
-                    detail: format!("{e:#}"),
-                });
-                v.passed = false;
-                return Ok(with_depth(v));
-            }
+            Err(e) => return Ok(with_depth(ManifestVerification::unread(format!("{e:#}")))),
         },
         Err(e) => {
-            let mut v = ManifestVerification::legacy();
-            v.legacy_run = false;
-            v.failures.push(Failure::ManifestReadError {
-                detail: format!("manifest head failed: {e:#}"),
-            });
-            v.passed = false;
-            return Ok(with_depth(v));
+            return Ok(with_depth(ManifestVerification::unread(format!(
+                "manifest head failed: {e:#}"
+            ))));
         }
     };
 

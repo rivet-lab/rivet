@@ -559,16 +559,25 @@ pub(crate) enum Verdict {
 /// The codes of a failure that the product raises only after the rows and the manifest are durable.
 const DELIVERED_UNRECORDED: &[&str] = &["RIVET_STATE_CURSOR_NOT_STORED"];
 
-/// Whether a run's stderr ends it on a failure that names its rows delivered and its state not stored.
-pub(crate) fn names_its_delivery(stderr: &str) -> bool {
+/// The codes of a failure that a run raises after it recorded its success: only `_SUCCESS` is missing.
+const DELIVERED_UNMARKED: &[&str] = &["RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN"];
+
+/// Whether `stderr` ends the run on one of `codes`.
+fn ends_on(stderr: &str, codes: &[&str]) -> bool {
     stderr
         .lines()
         .filter_map(|l| l.strip_prefix("Error: ["))
-        .any(|l| {
-            DELIVERED_UNRECORDED
-                .iter()
-                .any(|c| l.starts_with(&format!("{c}]")))
-        })
+        .any(|l| codes.iter().any(|c| l.starts_with(&format!("{c}]"))))
+}
+
+/// Whether a run's stderr ends it on a failure that names its rows delivered and its state not stored.
+pub(crate) fn names_its_delivery(stderr: &str) -> bool {
+    ends_on(stderr, DELIVERED_UNRECORDED)
+}
+
+/// Whether a run's stderr ends it on a failure that names its rows delivered and its `_SUCCESS` missing.
+pub(crate) fn names_its_missing_marker(stderr: &str) -> bool {
+    ends_on(stderr, DELIVERED_UNMARKED)
 }
 
 /// Drop what an export that recorded success left when the exit may not be its own (`may`: a sibling failed in a multi-export invocation, or the test declared [`Leftover::DeliveredRun`]); returns those exports.

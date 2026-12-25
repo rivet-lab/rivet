@@ -94,6 +94,51 @@ impl Knob {
         Ok(value)
     }
 
+    /// Refuse a megabyte setting whose bytes a signed 64-bit number cannot hold.
+    pub(crate) fn megabytes(
+        scope: &str,
+        name: &str,
+        value: Option<impl TryInto<u64>>,
+    ) -> Result<()> {
+        Self::ceiling(scope, name, value, Self::MAX / (1024 * 1024))
+    }
+
+    /// Refuse a second setting whose milliseconds a signed 64-bit number cannot hold.
+    fn seconds(scope: &str, name: &str, value: Option<u64>) -> Result<()> {
+        Self::ceiling(scope, name, value, Self::MAX / 1000)
+    }
+
+    /// Refuse a tuning setting whose bytes or milliseconds overflow.
+    pub(super) fn tuning(scope: &str, tuning: &crate::tuning::TuningConfig) -> Result<()> {
+        for (name, mb) in [
+            ("tuning.batch_size_memory_mb", tuning.batch_size_memory_mb),
+            ("tuning.max_batch_memory_mb", tuning.max_batch_memory_mb),
+            ("tuning.max_value_mb", tuning.max_value_mb),
+        ] {
+            Self::megabytes(scope, name, mb)?;
+        }
+        let timeout = tuning.statement_timeout_s;
+        Self::seconds(scope, "tuning.statement_timeout_s", timeout)
+    }
+
+    /// Refuse a `parallel` past the workers a 32-bit number counts.
+    pub(crate) fn workers(scope: &str, value: usize) -> Result<()> {
+        Self::ceiling(scope, "parallel", Some(value), u64::from(u32::MAX))
+    }
+
+    /// Refuse a set `value` past `max`.
+    fn ceiling(scope: &str, name: &str, value: Option<impl TryInto<u64>>, max: u64) -> Result<()> {
+        let Some(value) = value.map(|v| v.try_into().unwrap_or(u64::MAX)) else {
+            return Ok(());
+        };
+        if seeded!("config-size-ceiling-unchecked", false, value > max) {
+            return Err(PAST.refuse(format!(
+                "{scope}: {name} {value} is past {max}, the largest value rivet can compute with. Set a value up to {max}."
+            )));
+        }
+        Ok(())
+    }
+
     /// Refuse a null-ratio threshold that is not a number from 0 to 1.
     pub fn ratio(scope: &str, column: &str, value: f64) -> Result<f64> {
         if seeded!("config-knob-range-unchecked", false, true)

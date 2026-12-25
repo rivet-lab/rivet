@@ -570,6 +570,7 @@ fn no_column_shape_outside_the_common_kinds_is_delivered_as_a_common_type() {
         .map(|(label, _, kind, t)| (label.to_string(), kind, t));
     crate::types::kind::assert_engine_only_rows_are_declared(
         crate::config::SourceType::Mysql,
+        &super::common_kinds(),
         rows,
     );
 }

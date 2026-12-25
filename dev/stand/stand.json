@@ -965,6 +965,35 @@
       ],
       "version": "24.8.14.39"
     },
+    "clickhouse-replica": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-clickhouse-replica-1",
+      "profile": "replica",
+      "role": "warehouse",
+      "subject": {
+        "warehouse": "clickhouse"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": 8126,
+      "host_port_var": "RIVET_CLICKHOUSE_REPLICA_PORT",
+      "port_env": null,
+      "url": "http://127.0.0.1:8126",
+      "gate": "clickhouse-replica",
+      "stacks": [
+        "lean",
+        "full"
+      ],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": [
+        "ClickHouseReplica"
+      ],
+      "version": "24.8.14.39"
+    },
     "mongo": {
       "project": "rivet",
       "file": "docker-compose.yaml",

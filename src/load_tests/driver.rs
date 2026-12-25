@@ -138,6 +138,7 @@ pub(crate) struct FakeLoader {
     rows: u64,
     materialized: RefCell<Vec<String>>,
     appended: RefCell<Vec<String>>,
+    over_held: RefCell<Vec<Option<i64>>>,
     views: RefCell<Vec<String>>,
     kinds: RefCell<std::collections::HashMap<String, ObjectKind>>,
     /// Make `object_kind` FAIL — the shape a 503, a quota error or expired credentials takes at a metadata probe.
@@ -152,6 +153,10 @@ pub(crate) struct FakeLoader {
     leftovers: Vec<String>,
     /// A warehouse without shape control (the Snowflake shape).
     shapeless: bool,
+    /// The log refuses the rows, which the loader learns by asking before the rename.
+    adoption_refused: bool,
+    /// The append itself fails, which no question before the rename can tell.
+    append_fails: bool,
     calls: RefCell<Vec<String>>,
     /// Every call that changes the warehouse, shared so a test keeps reading it after the loader is boxed.
     writes: Journal,
@@ -180,6 +185,12 @@ impl FakeLoader {
     /// Say how many rows `table` holds.
     pub(crate) fn with_rows(self, table: &str, rows: u64) -> Self {
         self.counts.borrow_mut().insert(table.into(), rows);
+        self
+    }
+
+    /// Hold `rows` rows in `table`.
+    pub(crate) fn holding(self, table: &str, rows: u64) -> Self {
+        self.counts.borrow_mut().insert(table.to_string(), rows);
         self
     }
 
@@ -275,6 +286,21 @@ impl TargetLoader for FakeLoader {
     fn row_count(&self, table: &str) -> Result<u64> {
         Ok(self.counts.borrow().get(table).copied().unwrap_or(0))
     }
+    fn check_adoption(
+        &self,
+        table: &str,
+        _: &[TargetColumnSpec],
+        _: &[String],
+        _: &[String],
+    ) -> Result<()> {
+        if self.adoption_refused {
+            crate::rivet_bail!(
+                crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
+                "`{table}` cannot take this load"
+            );
+        }
+        Ok(())
+    }
     fn adopt_as_changelog(&self, table: &str) -> Result<()> {
         self.wrote(format!("adopt {table}"));
         self.calls.borrow_mut().push(format!("adopt {table}"));
@@ -307,9 +333,17 @@ impl TargetLoader for FakeLoader {
         _: &[TargetColumnSpec],
         _: &[String],
         _: &[String],
+        over_held: Option<i64>,
     ) -> Result<u64> {
         self.wrote(format!("append {table}"));
         self.calls.borrow_mut().push(format!("append {table}"));
+        if self.append_fails {
+            crate::rivet_bail!(
+                crate::error::codes::LOAD_WAREHOUSE_REJECTED,
+                "the warehouse rejected the parts"
+            );
+        }
+        self.over_held.borrow_mut().push(over_held);
         self.appended.borrow_mut().push(table.into());
         Ok(self.rows)
     }
@@ -373,6 +407,40 @@ fn load_incremental_as(f: &FakeLoader, ownership: Ownership) -> Result<CdcLoadRe
     load_incremental_with(f, ownership, false)
 }
 
+#[test]
+fn a_whole_pass_is_ranked_over_the_rows_its_log_holds() {
+    let ranks_of_an_append = |f: &FakeLoader, outranks_held: bool| {
+        let append = Append {
+            loader: f,
+            table: "t",
+            specs: &spec(TargetStatus::Ok),
+            uris: &uris(),
+            pk: &["id".to_string()],
+            expected_delta: Some(3),
+            cleanup: None,
+            ownership: Ownership::Own,
+            outranks_held,
+        };
+        run_load_buffer(append, "incremental").unwrap();
+        run_load_incremental(append, "id", false).unwrap();
+        f.over_held.borrow().clone()
+    };
+    let holding = fake_loader(3);
+    let log = ("t__changes".to_string(), ObjectKind::Table);
+    holding.kinds.borrow_mut().extend([log]);
+    let ranks = ranks_of_an_append(&holding, true);
+    assert!(ranks[0].is_some() && ranks[0] <= ranks[1], "{ranks:?}");
+    let no_log = ranks_of_an_append(&fake_loader(3), true);
+    assert_eq!(no_log, [None, None], "no log holds a row yet");
+    holding.over_held.borrow_mut().clear();
+    let delta = ranks_of_an_append(&holding, false);
+    assert_eq!(
+        delta,
+        [None, None],
+        "a delta holds no other version of a row"
+    );
+}
+
 fn load_incremental_with(
     f: &FakeLoader,
     ownership: Ownership,
@@ -388,6 +456,7 @@ fn load_incremental_with(
             expected_delta: Some(3),
             cleanup: None,
             ownership,
+            outranks_held: false,
         },
         "id",
         rebuild,
@@ -511,6 +580,7 @@ fn a_stop_before_the_write_is_typed_and_a_failure_after_it_is_not() {
                     expected_delta: None,
                     cleanup: None,
                     ownership: Ownership::Own,
+                    outranks_held: false,
                 },
                 "updated_at",
                 false,
@@ -547,6 +617,28 @@ fn a_stop_before_the_write_is_typed_and_a_failure_after_it_is_not() {
         "the count gate fails AFTER the write: {err:#}"
     );
     assert!(format!("{err:#}").contains("count validation failed"));
+}
+
+/// A first append over a full load that cannot land leaves the readers their rows under the table's name: refused beforehand it renames nothing, failing at the write it has put the view there already.
+#[test]
+fn an_append_that_cannot_land_leaves_the_full_load_readable() {
+    let refused = FakeLoader {
+        adoption_refused: true,
+        ..full_load_left(5)
+    };
+    let e = load_incremental_as(&refused, Ownership::Own).unwrap_err();
+    assert!(e.is::<Refused>(), "{e:#}");
+    assert!(calls(&refused).is_empty() && refused.views.borrow().is_empty());
+    assert_eq!(refused.object_kind("t").unwrap(), ObjectKind::Table);
+
+    let broken = FakeLoader {
+        append_fails: true,
+        ..full_load_left(5)
+    };
+    let e = load_incremental_as(&broken, Ownership::Own).unwrap_err();
+    assert!(!e.is::<Refused>(), "{e:#}");
+    assert_eq!(calls(&broken), ["adopt t", "append t"]);
+    assert_eq!(*broken.views.borrow(), ["t"]);
 }
 
 #[test]
@@ -611,7 +703,11 @@ fn a_full_load_table_becomes_the_changelog_before_the_first_append() {
     let f = full_load_left(5);
     load_incremental(&f).unwrap();
     assert_eq!(calls(&f), ["adopt t", "append t"]);
-    assert_eq!(*f.views.borrow(), ["t"]);
+    assert_eq!(
+        *f.views.borrow(),
+        ["t", "t"],
+        "at the rename, then over the new rows"
+    );
     assert_eq!(f.object_kind("t").unwrap(), ObjectKind::Absent);
     assert_eq!(f.object_kind("t__changes").unwrap(), ObjectKind::Table);
 }
@@ -767,6 +863,7 @@ fn a_full_load_table_is_adopted_on_the_cdc_path_too() {
             expected_delta: Some(3),
             cleanup: None,
             ownership: Ownership::Own,
+            outranks_held: false,
         },
         crate::config::SourceType::Mysql,
         false,
@@ -927,6 +1024,15 @@ fn a_rename_that_loses_rows_is_reported() {
         fn row_count(&self, t: &str) -> Result<u64> {
             Ok(self.0.row_count(t)? - u64::from(t.ends_with("__changes")))
         }
+        fn check_adoption(
+            &self,
+            t: &str,
+            s: &[TargetColumnSpec],
+            u: &[String],
+            p: &[String],
+        ) -> Result<()> {
+            self.0.check_adoption(t, s, u, p)
+        }
         fn adopt_as_changelog(&self, t: &str) -> Result<()> {
             self.0.adopt_as_changelog(t)
         }
@@ -945,8 +1051,9 @@ fn a_rename_that_loses_rows_is_reported() {
             s: &[TargetColumnSpec],
             u: &[String],
             p: &[String],
+            over_held: Option<i64>,
         ) -> Result<u64> {
-            self.0.append_changelog(t, s, u, p)
+            self.0.append_changelog(t, s, u, p, over_held)
         }
         fn warehouse(&self) -> &'static dyn target::Warehouse {
             self.0.warehouse()
@@ -998,8 +1105,18 @@ fn a_rename_that_loses_rows_is_reported() {
         }
     }
     let f = ShortCopy(full_load_left(5));
-    let e =
-        adopt_full_load_table(&f, "t", &spec(TargetStatus::Ok), Ownership::Own, false).unwrap_err();
+    let append = Append {
+        loader: &f,
+        table: "t",
+        specs: &spec(TargetStatus::Ok),
+        uris: &uris(),
+        pk: &["id".to_string()],
+        expected_delta: None,
+        cleanup: None,
+        ownership: Ownership::Own,
+        outranks_held: false,
+    };
+    let e = adopt_full_load_table(&append, false).unwrap_err();
     assert_eq!(
         (
             crate::error::error_code(&e),
@@ -1069,6 +1186,7 @@ fn appends_over(
             expected_delta: Some(3),
             cleanup: None,
             ownership,
+            outranks_held: false,
         },
         crate::config::SourceType::Mysql,
         false,
@@ -1213,6 +1331,7 @@ fn a_buffer_append_onto_a_base_or_buffer_the_ledger_has_no_record_of_is_refused(
                 expected_delta: Some(3),
                 cleanup: None,
                 ownership,
+                outranks_held: false,
             },
             "CDC",
         )
@@ -1448,6 +1567,7 @@ fn every_driver_leaves_a_canonical_pointer_that_changed_hands_during_the_jobs() 
                         expected_delta: Some(10),
                         cleanup: Some((s, c)),
                         ownership: Ownership::Own,
+                        outranks_held: false,
                     },
                     crate::config::SourceType::Mysql,
                     false,
@@ -1468,6 +1588,7 @@ fn every_driver_leaves_a_canonical_pointer_that_changed_hands_during_the_jobs() 
                         expected_delta: Some(10),
                         cleanup: Some((s, c)),
                         ownership: Ownership::Own,
+                        outranks_held: false,
                     },
                     "id",
                     false,
@@ -1488,6 +1609,7 @@ fn every_driver_leaves_a_canonical_pointer_that_changed_hands_during_the_jobs() 
                         expected_delta: Some(10),
                         cleanup: Some((s, c)),
                         ownership: Ownership::Own,
+                        outranks_held: false,
                     },
                     "buffer",
                 )
@@ -1719,6 +1841,7 @@ fn cdc_delta_mismatch_bails_without_view() {
             expected_delta: Some(5),
             cleanup: Some((&store, &Cleanup::plain(vec![format!("{REL}/x.parquet")]))),
             ownership: Ownership::Own,
+            outranks_held: false,
         },
         crate::config::SourceType::Mysql,
         false,
@@ -1757,6 +1880,7 @@ fn a_buffer_count_mismatch_exits_as_integrity_even_on_a_table_named_like_a_netwo
             expected_delta: Some(5),
             cleanup: None,
             ownership: Ownership::Own,
+            outranks_held: false,
         },
         "incremental",
     )
@@ -1789,6 +1913,7 @@ fn buffer_delta_mismatch_bails_and_an_exact_delta_reports() {
             expected_delta: Some(5),
             cleanup: Some((&store, &Cleanup::plain(vec![format!("{REL}/x.parquet")]))),
             ownership: Ownership::Own,
+            outranks_held: false,
         },
         "CDC",
     )
@@ -1814,6 +1939,7 @@ fn buffer_delta_mismatch_bails_and_an_exact_delta_reports() {
             expected_delta: Some(3),
             cleanup: None,
             ownership: Ownership::Own,
+            outranks_held: false,
         },
         "CDC",
     )
@@ -1843,6 +1969,7 @@ fn cdc_match_builds_view_then_cleans() {
             expected_delta: Some(5),
             cleanup: Some((&store, &Cleanup::plain(vec![format!("{REL}/x.parquet")]))),
             ownership: Ownership::Own,
+            outranks_held: false,
         },
         crate::config::SourceType::Mysql,
         false,
@@ -1932,7 +2059,8 @@ fn cdc_empty_pk_bails() {
                 pk: &[],
                 expected_delta: None,
                 cleanup: None,
-                ownership: Ownership::Own
+                ownership: Ownership::Own,
+                outranks_held: false,
             },
             crate::config::SourceType::Mysql,
             false
@@ -1981,7 +2109,8 @@ fn a_uri_with_a_quote_backslash_or_control_char_bails_before_the_driver_runs() {
                     pk: &["id".to_string()],
                     expected_delta: Some(1),
                     cleanup: None,
-                    ownership: Ownership::Own
+                    ownership: Ownership::Own,
+                    outranks_held: false,
                 },
                 crate::config::SourceType::Mysql,
                 false
@@ -2010,6 +2139,7 @@ fn incremental_cursor_not_in_specs_bails_before_append() {
             expected_delta: None,
             cleanup: None,
             ownership: Ownership::Own,
+            outranks_held: false,
         },
         "updated_at",
         false,
@@ -2039,6 +2169,7 @@ fn incremental_hostile_pk_is_refused_before_the_view_splice() {
             expected_delta: None,
             cleanup: None,
             ownership: Ownership::Own,
+            outranks_held: false,
         },
         "id",
         false,
@@ -2170,6 +2301,7 @@ fn each_append_stop_carries_its_code() {
                 expected_delta: Some(3),
                 cleanup: None,
                 ownership: Ownership::Own,
+                outranks_held: false,
             },
             crate::config::SourceType::Postgres,
             false,
@@ -2193,6 +2325,7 @@ fn each_append_stop_carries_its_code() {
             expected_delta: Some(3),
             cleanup: None,
             ownership: Ownership::Own,
+            outranks_held: false,
         },
         "updated_at",
         false,
