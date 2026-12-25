@@ -926,7 +926,8 @@ impl MssqlChangeStream {
                 }))));
             }
             Err(e) if !is_denied(e.code()) => {
-                return Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e).context(crate::source::cdc::MSSQL_CDC_HINT));
+                return Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
+                    .context(crate::source::cdc::MSSQL_CDC_HINT));
             }
             Ok(_) | Err(_) => {}
         }
@@ -947,7 +948,8 @@ impl MssqlChangeStream {
                     )
                     .into()
                 } else {
-                    anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e).context(crate::source::cdc::MSSQL_CDC_HINT)
+                    anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
+                        .context(crate::source::cdc::MSSQL_CDC_HINT)
                 }
             })
     }

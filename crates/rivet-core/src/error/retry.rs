@@ -1516,12 +1516,15 @@ mod tests {
         let cut = RawDocument::from_bytes(&whole[..whole.len() - 2]).unwrap_err();
         let cut = mongodb::error::Error::from(cut);
         assert_eq!(
-            classify_error(&anyhow::Error::new(cut)),
+            classify_error(&anyhow::Error::uncoded(cut)),
             TRANSIENT_RECONNECT
         );
         let undecodable = from_document::<Vec<i32>>(doc! { "a": 1 }).unwrap_err();
         let undecodable = mongodb::error::Error::from(undecodable);
-        assert_eq!(classify_error(&anyhow::Error::new(undecodable)), PERMANENT);
+        assert_eq!(
+            classify_error(&anyhow::Error::uncoded(undecodable)),
+            PERMANENT
+        );
     }
 
     /// Each typed marker alone is permanent, so no operand of the marker chain can be dropped.

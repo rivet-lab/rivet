@@ -1019,8 +1019,9 @@ impl MysqlChangeStream {
 
     /// Whether the server's time zone is UTC, so a TIMESTAMP turned into another type reads as rivet reads it.
     fn keeps_utc(conn: &mut mysql::Conn) -> Result<bool> {
-        let zones: Option<(String, String)> =
-            conn.query_first("SELECT @@global.time_zone, @@global.system_time_zone")?;
+        let zones: Option<(String, String)> = conn
+            .query_first("SELECT @@global.time_zone, @@global.system_time_zone")
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         Ok(zones.is_some_and(|(zone, system)| {
             let of = if zone == "SYSTEM" { system } else { zone };
             ["UTC", "Etc/UTC", "+00:00"].contains(&of.as_str())

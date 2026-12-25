@@ -939,7 +939,8 @@ mod tests {
         let of = |kind: ErrorKind| unless_gone::<()>(Err(Error::from(kind)));
         assert!(matches!(of(ErrorKind::NotFound), Ok(None)));
         let refused = of(ErrorKind::PermissionDenied).unwrap_err();
-        assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+        let kind = refused.downcast_ref::<Error>().map(Error::kind);
+        assert_eq!(kind, Some(ErrorKind::PermissionDenied));
         assert!(matches!(unless_gone(Ok(7)), Ok(Some(7))));
     }
 
