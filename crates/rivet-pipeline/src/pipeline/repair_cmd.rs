@@ -1226,6 +1226,7 @@ mod tests {
         assert!(
             crate::pipeline::value_readback::validate_manifest_checksums(&*dest, "")
                 .unwrap()
+                .fault
                 .is_none()
         );
     }

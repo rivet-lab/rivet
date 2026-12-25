@@ -1019,6 +1019,33 @@ impl CdcSchemaResolver<'static> {
     }
 }
 
+/// Refuse a captured table with a column named like one rivet adds to every change file or to the warehouse base.
+pub fn refuse_reserved_columns<'a>(
+    table: &str,
+    mut names: impl Iterator<Item = &'a str>,
+) -> Result<()> {
+    let reserved = |n: &&str| {
+        matches!(
+            *n,
+            "__op" | "__pos" | "__seq" | crate::enrich::DELETE_FLAG_COLUMN
+        )
+    };
+    if let Some(name) = names.find(reserved) {
+        crate::rivet_bail!(
+            crate::error::codes::LOAD_RESERVED_COLUMN,
+            "cdc: `{table}` has a column named `{}`, which is one of the names rivet \
+                 adds to every part (`__op`, `__pos`, `__seq`) or to the warehouse base \
+                 (`__is_deleted`). Capturing it would put two fields of that name in one \
+                 part and silently redirect `_rivet_row_hash` to the sink's value instead \
+                 of the source's — the drain and the snapshot leg would then disagree about \
+                 the same row. Project the column to another name with a `query:`, or \
+                 exclude it.",
+            name
+        );
+    }
+    Ok(())
+}
+
 impl<'s> CdcSchemaResolver<'s> {
     /// Resolve on a connection the run already holds.
     pub fn lent(
@@ -1075,24 +1102,7 @@ impl<'s> CdcSchemaResolver<'s> {
                 });
             }
         };
-        if let Some(m) = mappings.iter().find(|m| {
-            matches!(
-                m.column_name.as_str(),
-                "__op" | "__pos" | "__seq" | crate::enrich::DELETE_FLAG_COLUMN
-            )
-        }) {
-            crate::rivet_bail!(
-                crate::error::codes::LOAD_RESERVED_COLUMN,
-                "cdc: `{table}` has a column named `{}`, which is one of the names rivet \
-                 adds to every part (`__op`, `__pos`, `__seq`) or to the warehouse base \
-                 (`__is_deleted`). Capturing it would put two fields of that name in one \
-                 part and silently redirect `_rivet_row_hash` to the sink's value instead \
-                 of the source's — the drain and the snapshot leg would then disagree about \
-                 the same row. Project the column to another name with a `query:`, or \
-                 exclude it.",
-                m.column_name
-            );
-        }
+        refuse_reserved_columns(table, mappings.iter().map(|m| m.column_name.as_str()))?;
         let full = self
             .source()
             .catalog()

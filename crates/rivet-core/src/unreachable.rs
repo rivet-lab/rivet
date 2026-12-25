@@ -290,3 +290,28 @@ pub fn url_host_port(url: &str) -> (String, String) {
         _ => (first.trim_matches(['[', ']']).to_string(), String::new()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+
+    /// A server that answers a TLS hello in plaintext is a failed handshake: the warehouse refuses, and no retry is offered.
+    #[test]
+    fn a_plaintext_server_behind_an_https_url_is_a_failed_handshake() {
+        let listener = crate::test_stub::bind();
+        let url = format!("https://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+        });
+        let err = crate::http::test_client().get(&url).send().unwrap_err();
+        let said = describe_http_error(&url, Surface::ClickhouseLoad, err);
+        crate::error::assert_coded(&said, codes::LOAD_WAREHOUSE_REJECTED.id, 1);
+        assert!(
+            format!("{said:#}").contains("does not speak TLS"),
+            "{said:#}"
+        );
+    }
+}

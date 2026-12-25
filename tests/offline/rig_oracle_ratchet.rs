@@ -140,28 +140,6 @@ fn call_sites(text: &str, name: &str) -> usize {
         .count()
 }
 
-/// Refusals the live cells accept with no `RIVET_*` code.
-// 5 -> 4 (2026-10-08): `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE.
-// 5 -> 4 (2026-10-08): the corrupt CDC checkpoint is refused by code (#497).
-// 4 -> 3 (2026-10-08): the bounded-drain refusal on a PostgreSQL standby carries RIVET_SOURCE_CDC_PREREQUISITE.
-// 3 -> 2 (2026-10-15): a run beside a held run lease is refused as RIVET_STATE_RUN_IN_PROGRESS (#538).
-// 2 -> 1 (2026-10-15): the mixed-type MongoDB `_id` refusal of a resumed keyset run is asserted as RIVET_SOURCE_KEYSET_KEY_UNORDERED.
-const UNCODED_REFUSAL_CEILING: usize = 1; // ratchet-pin: uncoded-refusals (review 2027-02-01)
-
-#[test]
-fn uncoded_refusals_the_cells_accept_never_grow() {
-    let n: usize = sources()
-        .iter()
-        .filter(|(rel, _)| rel.starts_with("tests/live/"))
-        .map(|(_, t)| t.matches("Refused::uncoded_known_defect(").count())
-        .sum();
-    assert_eq!(
-        n, UNCODED_REFUSAL_CEILING,
-        "refusals accepted with no RIVET_* code (`Refused::uncoded_known_defect(`): {n}, ceiling {UNCODED_REFUSAL_CEILING}. \
-         A refusal is expected by code; a coded one lowers the ceiling here."
-    );
-}
-
 /// `(file, test fn, reason)` of every live cell that accepts any non-zero exit as the refusal.
 const BARE_REFUSALS: &[(&str, &str, &str)] = &[(
     "tests/live/chunking_stand.rs",

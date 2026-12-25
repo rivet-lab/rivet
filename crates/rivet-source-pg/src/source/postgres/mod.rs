@@ -20,6 +20,7 @@ pub(crate) mod retyped;
 pub(crate) mod retyped_text;
 pub(crate) mod slot_move;
 pub(crate) mod slot_retention;
+pub(crate) mod slots;
 pub(crate) mod td_line;
 pub(crate) mod wire_types;
 
@@ -32,7 +33,9 @@ use postgres::types::Type;
 
 use crate::config::TlsConfig;
 pub use crate::connect::postgres::connect_client;
-use crate::connect::postgres::{PgTxnGuard, detect_pg_transaction_pooler, read_pinned_within};
+use crate::connect::postgres::{
+    PgTxnGuard, detect_pg_transaction_pooler, read_pinned_within, set_local_limits,
+};
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
 use crate::source::catalog::Catalog;
@@ -41,6 +44,7 @@ use crate::source::query::{BuiltQuery, build_export_query};
 use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
 use crate::tuning::SourceTuning;
+use crate::tuning::StatementLimits;
 use crate::types::{ColumnOverrides, TypeMapping};
 
 use arrow_convert::{
@@ -66,6 +70,8 @@ pub(crate) const NAMED_RELATION: &str = "$1::pg_catalog.text::pg_catalog.regclas
 
 pub struct PostgresSource {
     client: Client,
+    /// The limits of the export this connection plans; none until it is told.
+    limits: StatementLimits,
     /// True when two consecutive pg_backend_pid() calls returned different values, indicating a transaction-mode connection pooler (pgBouncer, Odyssey, etc.).
     transaction_pooler: bool,
     /// The URL names no database, so the server opens the one named like the login.
@@ -123,6 +129,17 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>], with_database: bool) 
     (!reads.is_empty()).then(|| format!("SELECT {}", reads.join(" || chr(31) || ")))
 }
 
+/// `e` as the typed statement timeout when the server cancelled a read that ran under `statement_timeout_s`.
+fn timed_out(e: anyhow::Error, statement_timeout_s: u64) -> anyhow::Error {
+    let cancelled = e
+        .downcast_ref::<postgres::Error>()
+        .is_some_and(|e| e.code() == Some(&postgres::error::SqlState::QUERY_CANCELED));
+    if cancelled && statement_timeout_s > 0 {
+        return super::StatementDurationTimeout::postgres(statement_timeout_s).into();
+    }
+    e
+}
+
 impl PostgresSource {
     /// Connect with no transport security (legacy path).
     pub fn connect(url: &str) -> Result<Self> {
@@ -142,25 +159,40 @@ impl PostgresSource {
         }
         Ok(Self {
             client,
+            limits: StatementLimits::default(),
             transaction_pooler,
             database_of_login: names_no_database(url),
         })
     }
 
+    /// Run `read` in a transaction of its own under the limits, or as it is when there are none.
+    fn within_limits<T>(&mut self, read: impl FnOnce(&mut Client) -> Result<T>) -> Result<T> {
+        let limits = self.limits;
+        if limits == StatementLimits::default() {
+            return read(&mut self.client);
+        }
+        let mut guard = PgTxnGuard::begin_with(&mut self.client, &set_local_limits(limits))
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        let out = read(guard.client_mut()).map_err(|e| timed_out(e, limits.statement_timeout_s))?;
+        guard.commit().or_code(&codes::SOURCE_QUERY_FAILED)?;
+        Ok(out)
+    }
+
     /// The first cell of `sql`'s first row, read in a transaction of its own under `statement_timeout_s` (0 = no limit).
     fn scalar_within(&mut self, sql: &str, statement_timeout_s: u64) -> Result<Option<String>> {
-        let rows = read_pinned_within(&mut self.client, statement_timeout_s, |client| {
+        let limits = StatementLimits {
+            statement_timeout_s,
+            ..self.limits
+        };
+        let rows = read_pinned_within(&mut self.client, limits, |client| {
             let probe = prepare_fresh(client, sql)?;
             client.query(&probe, &[])
         })
         .map_err(|e| {
-            if e.code() == Some(&postgres::error::SqlState::QUERY_CANCELED)
-                && statement_timeout_s > 0
-            {
-                super::StatementDurationTimeout::postgres(statement_timeout_s).into()
-            } else {
-                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
-            }
+            timed_out(
+                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+                statement_timeout_s,
+            )
         })?;
         if rows.is_empty() {
             return Ok(None);
@@ -573,25 +605,8 @@ fn pg_run_export(
     sink: &mut dyn super::BatchSink,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> Result<(usize, bool)> {
-    let mut guard = PgTxnGuard::begin(client).or_code(&codes::SOURCE_QUERY_FAILED)?;
-    if tuning.statement_timeout_s > 0 {
-        guard
-            .client_mut()
-            .batch_execute(&format!(
-                "SET LOCAL statement_timeout = '{}s'",
-                tuning.statement_timeout_s
-            ))
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
-    }
-    if tuning.lock_timeout_s > 0 {
-        guard
-            .client_mut()
-            .batch_execute(&format!(
-                "SET LOCAL lock_timeout = '{}s'",
-                tuning.lock_timeout_s
-            ))
-            .or_code(&codes::SOURCE_QUERY_FAILED)?;
-    }
+    let mut guard = PgTxnGuard::begin_with(client, &set_local_limits(tuning.limits()))
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     let work_mem_bytes = pg_fetch_work_mem_bytes(guard.client_mut());
 
     guard
@@ -722,7 +737,7 @@ impl Catalog for PostgresSource {
         query: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
-        type_mappings_on(&mut self.client, query, column_overrides)
+        self.within_limits(|client| type_mappings_on(client, query, column_overrides))
     }
 
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
@@ -737,7 +752,7 @@ impl Catalog for PostgresSource {
     }
 
     fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
-        column_nullable_on(&mut self.client, query, column)
+        self.within_limits(|client| column_nullable_on(client, query, column))
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
@@ -797,7 +812,7 @@ impl super::Source for PostgresSource {
         &mut self,
         qualified_table: TableName<'_>,
     ) -> Result<crate::source::TableIntrospection> {
-        introspect_pg_on(&mut self.client, qualified_table)
+        self.within_limits(|client| introspect_pg_on(client, qualified_table))
     }
 
     fn export(
@@ -838,6 +853,11 @@ impl super::Source for PostgresSource {
         }
 
         log::info!(target: "rivet::source::postgres", "total: {} rows", total_rows);
+        Ok(())
+    }
+
+    fn limit_statements(&mut self, limits: StatementLimits) -> Result<()> {
+        self.limits = limits;
         Ok(())
     }
 
@@ -1080,6 +1100,56 @@ fn empty_result_needs_schema(had_schema: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::connect::postgres::wire_recorder::{Answer, BEGIN_PINNED, answering_server, sent};
+    use crate::source::Source as _;
+
+    /// What `read` returns from a server that refuses every prepared statement with `sqlstate`, and what it was sent after the dial.
+    fn refused<T>(
+        sqlstate: &'static str,
+        read: impl FnOnce(&mut super::PostgresSource) -> crate::error::Result<T>,
+    ) -> (bool, Vec<String>) {
+        let (url, queries) = answering_server(Answer::Error(sqlstate));
+        let mut source = super::PostgresSource::connect(&url).unwrap();
+        source.limits.lock_timeout_s = 2;
+        let e = read(&mut source)
+            .err()
+            .expect("the server refuses the read");
+        let typed = e.is::<crate::source::StatementDurationTimeout>();
+        drop(source);
+        let sent = sent(queries);
+        let begun = sent.iter().position(|q| q.starts_with("BEGIN"));
+        (typed, begun.map_or(Vec::new(), |at| sent[at..].to_vec()))
+    }
+
+    /// A cancelled read is the typed timeout only when it ran under a statement limit, and any other refusal keeps its own error.
+    #[test]
+    fn a_cancelled_read_is_a_timeout_only_under_a_limit_of_its_own() {
+        for (sqlstate, seconds, timeout, set) in [
+            ("57014", 5, true, "; SET LOCAL statement_timeout = '5s'"),
+            ("57014", 0, false, ""),
+            ("42P01", 5, false, "; SET LOCAL statement_timeout = '5s'"),
+        ] {
+            let (typed, sent) = refused(sqlstate, |s| s.scalar_within("SELECT 1", seconds));
+            assert_eq!(typed, timeout, "{sqlstate} under {seconds} s");
+            let begin = format!("{BEGIN_PINNED}{set}; SET LOCAL lock_timeout = '2s'");
+            assert_eq!(sent.first(), Some(&begin));
+        }
+    }
+
+    /// The introspection reads under the limits of the export, and with none as it is.
+    #[test]
+    fn an_introspection_reads_in_a_transaction_only_under_limits() {
+        let table = crate::sql::TableName::written("t");
+        let (_, sent) = refused("42P01", |s| s.introspect_for_chunking(table));
+        let begin = format!("{BEGIN_PINNED}; SET LOCAL lock_timeout = '2s'");
+        assert_eq!(sent.first(), Some(&begin));
+        let (_, sent) = refused("42P01", |s| {
+            s.limits = crate::tuning::StatementLimits::default();
+            s.introspect_for_chunking(table)
+        });
+        assert!(sent.is_empty(), "{sent:?}");
+    }
+
     /// The primary key is asked of the server under the name as written, and only a lone integer column is taken.
     #[test]
     fn the_integer_primary_key_is_read_under_the_name_as_written() {

@@ -59,6 +59,34 @@ fn hidden(client: &mut Client, schema: &str, table: &str) -> Result<bool> {
     Ok(row.get(0))
 }
 
+/// A column as `information_schema.columns` describes it: its type, `is_nullable` and `(numeric_precision, numeric_scale)`, with whether it is in the primary key and leads an index.
+fn declared_column(
+    name: String,
+    data_type: String,
+    is_nullable: &str,
+    (precision, scale): (Option<i32>, Option<i32>),
+    (is_primary_key, is_indexed): (bool, bool),
+) -> ColumnInfo {
+    ColumnInfo {
+        is_primary_key,
+        is_indexed,
+        name,
+        data_type,
+        is_nullable: is_nullable.eq_ignore_ascii_case("YES"),
+        numeric_precision: precision.and_then(|p| u32::try_from(p).ok()),
+        numeric_scale: scale.map(declared_scale),
+        ..Default::default()
+    }
+}
+
+/// The scale of a `numeric(p,s)` as declared: PostgreSQL 15 and later report a negative one as an 11-bit value (-2 as 2046), and no declared scale exceeds 1000.
+fn declared_scale(reported: i32) -> i32 {
+    match reported {
+        1001..=2047 => reported.saturating_sub(2048),
+        _ => reported,
+    }
+}
+
 fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::Introspected> {
     let row_estimate: i64 = client
         .query_opt(
@@ -120,27 +148,13 @@ fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::In
         return Err(init::table_not_found(&format!("{schema}.{table}")));
     }
 
-    #[expect(clippy::as_conversions)]
     let mut columns: Vec<ColumnInfo> = col_rows
         .iter()
         .map(|row| {
             let name: String = row.get(0);
-            let data_type: String = row.get(1);
-            let is_nullable_str: String = row.get(2);
-            let numeric_precision: Option<i32> = row.get(3);
-            let numeric_scale: Option<i32> = row.get(4);
-            let is_primary_key = pk_cols.contains(&name);
-            let is_indexed = indexed_cols.contains(&name);
-            ColumnInfo {
-                is_indexed,
-                name,
-                data_type,
-                is_primary_key,
-                is_nullable: is_nullable_str.eq_ignore_ascii_case("YES"),
-                numeric_precision: numeric_precision.map(|v| v as u32),
-                numeric_scale: numeric_scale.map(|v| v as u32),
-                ..Default::default()
-            }
+            let keys = (pk_cols.contains(&name), indexed_cols.contains(&name));
+            let digits = (row.get(3), row.get(4));
+            declared_column(name, row.get(1), row.get(2), digits, keys)
         })
         .collect();
     let unreadable = init::probe_keyset_refusals(
@@ -319,6 +333,31 @@ pub(super) fn answers() -> init::InitEngine {
 #[cfg(test)]
 mod tests {
     use super::LEADING_BTREE_KEY_SQL;
+
+    /// A catalog row keeps its name, type, nullability and declared digits.
+    #[test]
+    fn a_catalog_row_is_the_column_it_describes() {
+        let of = |nullable, digits, keys| {
+            super::declared_column("amount".into(), "numeric".into(), nullable, digits, keys)
+        };
+        let c = of("YES", (Some(5), Some(2046)), (true, false));
+        assert_eq!(
+            (c.name.as_str(), c.data_type.as_str()),
+            ("amount", "numeric")
+        );
+        assert_eq!((c.numeric_precision, c.numeric_scale), (Some(5), Some(-2)));
+        assert!(c.is_nullable && c.is_primary_key && !c.is_indexed);
+        let c = of("NO", (None, None), (false, true));
+        assert_eq!((c.numeric_precision, c.numeric_scale), (None, None));
+        assert!(!c.is_nullable && !c.is_primary_key && c.is_indexed);
+    }
+
+    /// A scale PostgreSQL reports in 11 bits is read back as the negative one it was declared with.
+    #[test]
+    fn a_reported_scale_is_the_declared_one() {
+        let declared = [0, 7, 1000, 2046, 1048].map(super::declared_scale);
+        assert_eq!(declared, [0, 7, 1000, -2, -1000]);
+    }
 
     /// H26: a non-leading, INCLUDE, hash/gin/brin, partial or invalid index position does not make a column range-seekable, so init must not call it indexed (preflight's leading-btree rule).
     #[test]

@@ -1,11 +1,10 @@
 //! What a stream's first CDC run created is released when that run ends in a stop.
 
-use crate::config::capability::EngineCapabilities as _;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::Position;
-use crate::source::engine_interface::{CdcAnchor, EngineInterface, Engines, SlotMove};
+use crate::source::engine_interface::{CdcAnchor, CdcSlots, Engines, ReplacedTable, SlotMove};
 use crate::state::{ProgressKey, StateStore};
 
 use super::summary::RunSummary;
@@ -31,18 +30,24 @@ impl SlotProbe for HeldConnection<'_, '_> {
     }
 }
 
-/// The server of a run's source, asked through its engine.
+/// The slots of a run's source, asked on its server.
 pub(super) struct EngineSlots<'a> {
-    engine: &'static dyn EngineInterface,
+    slots: &'static dyn CdcSlots,
     url: crate::secret::Secret,
     tls: Option<&'a crate::config::TlsConfig>,
 }
 
 impl<'a> EngineSlots<'a> {
-    /// The slots of the source `config` names.
-    pub(super) fn of(engines: Engines, config: &'a Config) -> Result<Self> {
+    /// The slots of the source `config` names, `None` where its engine keeps none.
+    pub(super) fn of(engines: Engines, config: &'a Config) -> Result<Option<Self>> {
+        let slots = (engines.of)(config.source.source_type).cdc_slots();
+        slots.map(|slots| Self::at(slots, config)).transpose()
+    }
+
+    /// `slots` on the server of the source `config` names.
+    fn at(slots: &'static dyn CdcSlots, config: &'a Config) -> Result<Self> {
         Ok(Self {
-            engine: (engines.of)(config.source.source_type),
+            slots,
             url: config.source.resolve_url()?,
             tls: config.source.tls.as_ref(),
         })
@@ -52,10 +57,19 @@ impl<'a> EngineSlots<'a> {
         self.url.expose()
     }
 
-    /// Whether a table swapped in under a captured name reads on through `slot`.
-    pub(super) fn follows_names(&self, slot: &str) -> Result<bool> {
-        self.engine
-            .cdc_slot_follows_names(self.url(), slot, self.tls)
+    /// What the stream of `slot` reads once another table stands under a captured name.
+    pub(super) fn over_a_replaced_table(&self, slot: &str) -> Result<ReplacedTable> {
+        self.slots.over_a_replaced_table(self.url(), slot, self.tls)
+    }
+
+    /// The statement that drops `slot` by hand.
+    pub(super) fn drop_statement(&self, slot: &str) -> String {
+        self.slots.drop_statement(slot)
+    }
+
+    /// The output plugin a new slot gets.
+    pub(super) fn new_plugin(&self) -> &'static str {
+        self.slots.new_plugin()
     }
 
     /// Move `slot`, read through `publication` over `tables`, to the output plugin a new slot gets.
@@ -65,7 +79,7 @@ impl<'a> EngineSlots<'a> {
         publication: Option<&str>,
         tables: &[String],
     ) -> Result<SlotMove> {
-        self.engine.move_cdc_slot(&CdcAnchor {
+        self.slots.move_to_new_plugin(&CdcAnchor {
             url: self.url(),
             slot,
             publication,
@@ -81,20 +95,35 @@ impl<'a> EngineSlots<'a> {
 
 impl SlotProbe for EngineSlots<'_> {
     fn exists(&self, slot: &str) -> Result<bool> {
-        self.engine.cdc_slot_exists(self.url(), slot, self.tls)
+        self.slots.exists(self.url(), slot, self.tls)
     }
 }
 
 impl SlotServer for EngineSlots<'_> {
     fn drop_slot(&self, slot: &str) -> Result<()> {
-        self.engine.drop_cdc_slot(self.url(), slot, self.tls)
+        self.slots.drop_slot(self.url(), slot, self.tls)
+    }
+}
+
+/// The slot a first run creates, and the engine that keeps it.
+struct NewSlot {
+    name: String,
+    slots: &'static dyn CdcSlots,
+}
+
+impl NewSlot {
+    /// The remedy that drops the slot by hand.
+    fn drop_by_hand(&self) -> String {
+        format!(
+            "run `{}` on the source",
+            self.slots.drop_statement(&self.name)
+        )
     }
 }
 
 /// A stream's anchors proven absent from the stored record and the server before its first run.
 pub(super) struct FirstRun {
-    engine: &'static dyn EngineInterface,
-    slot: Option<String>,
+    slot: Option<NewSlot>,
     checkpoint: Option<std::path::PathBuf>,
     key: ProgressKey,
     destination: String,
@@ -111,33 +140,27 @@ impl FirstRun {
         config_path: &str,
         meta: Option<&mut (dyn Source + '_)>,
     ) -> Option<Self> {
-        let engine = (engines.of)(config.source.source_type);
-        if !config.source.source_type.pins_log_for_reader() {
-            return Self::proven(engine, config, export, state, config_path, None);
-        }
+        let Some(slots) = (engines.of)(config.source.source_type).cdc_slots() else {
+            return Self::proven(config, export, state, config_path, None);
+        };
         let held = HeldConnection(std::cell::RefCell::new(meta?));
         seeded!(
             "cdc-first-run-probe-opens-its-own-connection",
             {
-                let own = EngineSlots {
-                    engine,
-                    url: config.source.resolve_url().ok()?,
-                    tls: config.source.tls.as_ref(),
-                };
-                Self::proven(engine, config, export, state, config_path, Some(&own))
+                let own = EngineSlots::at(slots, config).ok()?;
+                Self::proven(config, export, state, config_path, Some((slots, &own)))
             },
-            Self::proven(engine, config, export, state, config_path, Some(&held))
+            Self::proven(config, export, state, config_path, Some((slots, &held)))
         )
     }
 
-    /// [`FirstRun::of`] against `server` for the slot.
+    /// [`FirstRun::of`] against `server` for the slot its engine keeps.
     fn proven(
-        engine: &'static dyn EngineInterface,
         config: &Config,
         export: &ExportConfig,
         state: &StateStore,
         config_path: &str,
-        server: Option<&dyn SlotProbe>,
+        server: Option<(&'static dyn CdcSlots, &dyn SlotProbe)>,
     ) -> Option<Self> {
         let cdc = export.cdc.as_ref()?;
         let key = ProgressKey::cdc(
@@ -165,20 +188,16 @@ impl FirstRun {
             None => None,
         };
         let slot = match server {
-            Some(server) => {
-                let slot = cdc
-                    .slot
-                    .clone()
-                    .unwrap_or_else(|| crate::config::DEFAULT_PG_SLOT.to_string());
-                if server.exists(&slot).ok()? {
+            Some((slots, server)) => {
+                let name = crate::config::cdc_slot(export).to_string();
+                if server.exists(&name).ok()? {
                     return None;
                 }
-                Some(slot)
+                Some(NewSlot { name, slots })
             }
             None => None,
         };
         Some(Self {
-            engine,
             slot,
             checkpoint,
             key,
@@ -210,7 +229,10 @@ impl FirstRun {
     /// What a stop that keeps the anchor says: what stays, why, and how to give the export up.
     fn kept_message(&self) -> String {
         let (what, remedy) = match (&self.slot, &self.checkpoint) {
-            (Some(slot), _) => (format!("replication slot '{slot}'"), drop_slot(slot)),
+            (Some(slot), _) => (
+                format!("replication slot '{}'", slot.name),
+                slot.drop_by_hand(),
+            ),
             (None, Some(path)) => (
                 format!("checkpoint '{}'", path.display()),
                 delete_file(path),
@@ -225,13 +247,8 @@ impl FirstRun {
 
     /// When `outcome` is a stop and the run delivered nothing, drop the slot, delete the checkpoint and forget the capture this run created.
     pub(super) fn release_after(self, config: &Config, state: &StateStore, outcome: &Result<()>) {
-        let server = self.slot.as_ref().and_then(|_| {
-            config.source.resolve_url().ok().map(|url| EngineSlots {
-                engine: self.engine,
-                url,
-                tls: config.source.tls.as_ref(),
-            })
-        });
+        let slot = self.slot.as_ref();
+        let server = slot.and_then(|slot| EngineSlots::at(slot.slots, config).ok());
         #[expect(clippy::as_conversions)]
         self.release(
             state,
@@ -267,16 +284,16 @@ impl FirstRun {
             }
         }
         if let (Some(slot), Some(server)) = (&self.slot, server)
-            && let Err(e) = server.exists(slot).and_then(|there| match there {
-                true => server.drop_slot(slot),
+            && let Err(e) = server.exists(&slot.name).and_then(|there| match there {
+                true => server.drop_slot(&slot.name),
                 false => Ok(()),
             })
         {
             not_released(
                 &self.export,
-                &format!("replication slot '{slot}'"),
+                &format!("replication slot '{}'", slot.name),
                 &e,
-                &drop_slot(slot),
+                &slot.drop_by_hand(),
             );
         }
         if let Some(path) = &self.checkpoint
@@ -297,11 +314,6 @@ impl FirstRun {
             not_released(&self.export, "capture record", &e, &remedy);
         }
     }
-}
-
-/// The remedy that drops the slot by hand.
-fn drop_slot(slot: &str) -> String {
-    format!("run `SELECT pg_drop_replication_slot('{slot}')` on the source")
 }
 
 /// The remedy that removes the checkpoint by hand.
@@ -378,6 +390,12 @@ mod tests {
         }
     }
 
+    /// The slots of the test engine that keeps some.
+    fn pg_slots() -> &'static dyn CdcSlots {
+        let engine = (ENGINES.of)(SourceType::Postgres);
+        engine.cdc_slots().expect("this engine keeps slots")
+    }
+
     const PG_SOURCE: &str = "type: postgres\n  url: \"postgres://u:p@localhost/app\"";
     const PG_DOWN_SOURCE: &str = "type: postgres\n  url: \"postgres://u:p@127.0.0.1:1/app\"";
     const MYSQL_SOURCE: &str = "type: mysql\n  url: \"mysql://u:p@localhost/app\"";
@@ -431,16 +449,12 @@ mod tests {
         let (path, config, export) = config_in(dir.path());
         let state = StateStore::open_in_memory().unwrap();
         let slots = FakeSlots::holding(&["another"]);
-        let first = FirstRun::proven(
-            (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
-            &config,
-            &export,
-            &state,
-            &path,
-            Some(&slots),
-        )
-        .unwrap();
-        assert_eq!(first.slot.as_deref(), Some("s_o"));
+        let first =
+            FirstRun::proven(&config, &export, &state, &path, Some((pg_slots(), &slots))).unwrap();
+        assert_eq!(
+            first.slot.as_ref().map(|slot| slot.name.as_str()),
+            Some("s_o")
+        );
         assert_eq!(first.checkpoint, Some(dir.path().join("./cdc/o.ckpt")));
         assert_eq!(first.export, "o");
     }
@@ -454,15 +468,7 @@ mod tests {
             let (path, config, export) = config_in(dir.path());
             let state = StateStore::open_in_memory().unwrap();
             setup(dir.path(), &config, &export, &state);
-            FirstRun::proven(
-                (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
-                &config,
-                &export,
-                &state,
-                &path,
-                Some(&slots),
-            )
-            .is_some()
+            FirstRun::proven(&config, &export, &state, &path, Some((pg_slots(), &slots))).is_some()
         };
         assert!(prove(&|_, _, _, _| {}));
         assert!(!prove(&|_, c, e, s| {
@@ -497,44 +503,21 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let held = FakeSlots::holding(&["s_o"]);
         assert!(
-            FirstRun::proven(
-                (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
-                &config,
-                &export,
-                &state,
-                &path,
-                Some(&held)
-            )
-            .is_none()
+            FirstRun::proven(&config, &export, &state, &path, Some((pg_slots(), &held))).is_none()
         );
         let broken = FakeSlots {
             broken: true,
             ..FakeSlots::holding(&[])
         };
         assert!(
-            FirstRun::proven(
-                (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
-                &config,
-                &export,
-                &state,
-                &path,
-                Some(&broken)
-            )
-            .is_none()
+            FirstRun::proven(&config, &export, &state, &path, Some((pg_slots(), &broken)))
+                .is_none()
         );
         std::fs::create_dir_all(dir.path().join("cdc")).unwrap();
         std::fs::write(dir.path().join("cdc/o.ckpt"), "{not json").unwrap();
         let none = FakeSlots::holding(&[]);
         assert!(
-            FirstRun::proven(
-                (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
-                &config,
-                &export,
-                &state,
-                &path,
-                Some(&none)
-            )
-            .is_none()
+            FirstRun::proven(&config, &export, &state, &path, Some((pg_slots(), &none))).is_none()
         );
     }
 
@@ -546,15 +529,9 @@ mod tests {
             let (path, config, export) = config_in(dir.path());
             let state = StateStore::open_in_memory().unwrap();
             let slots = FakeSlots::holding(&[]);
-            let first = FirstRun::proven(
-                (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
-                &config,
-                &export,
-                &state,
-                &path,
-                Some(&slots),
-            )
-            .unwrap();
+            let first =
+                FirstRun::proven(&config, &export, &state, &path, Some((pg_slots(), &slots)))
+                    .unwrap();
             slots.held.borrow_mut().push("s_o".into());
             write_checkpoint(dir.path());
             let key = key_of(&config, &export);
@@ -576,15 +553,8 @@ mod tests {
         let (path, config, export) = config_in(dir.path());
         let state = StateStore::open_in_memory().unwrap();
         let slots = FakeSlots::holding(&[]);
-        let first = FirstRun::proven(
-            (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
-            &config,
-            &export,
-            &state,
-            &path,
-            Some(&slots),
-        )
-        .unwrap();
+        let first =
+            FirstRun::proven(&config, &export, &state, &path, Some((pg_slots(), &slots))).unwrap();
         slots.held.borrow_mut().push("s_o".into());
         write_checkpoint(dir.path());
         state
@@ -603,12 +573,11 @@ mod tests {
         let (path, config, export) = config_in(dir.path());
         let state = StateStore::open_in_memory().unwrap();
         let first = FirstRun::proven(
-            (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
             &config,
             &export,
             &state,
             &path,
-            Some(&FakeSlots::holding(&[])),
+            Some((pg_slots(), &FakeSlots::holding(&[]))),
         )
         .unwrap();
         write_checkpoint(dir.path());
@@ -635,13 +604,13 @@ mod tests {
             let (path, config, export) = config_with(dir.path(), name, source);
             let slots = FakeSlots::holding(&[]);
             let server: &dyn SlotProbe = &slots;
+            let kept = (ENGINES.of)(config.source.source_type).cdc_slots();
             let first = FirstRun::proven(
-                (ENGINES.of)(config.source.source_type),
                 &config,
                 &export,
                 &state,
                 &path,
-                (config.source.source_type == SourceType::Postgres).then_some(server),
+                kept.map(|kept| (kept, server)),
             );
             let legs: Vec<_> = legs
                 .iter()
@@ -664,7 +633,7 @@ mod tests {
         assert_eq!((released, said.len()), (false, 1), "{said:?}");
         assert!(
             said[0].contains("so its replication slot 's_o' stays: the next run continues from it")
-                && said[0].contains("run `SELECT pg_drop_replication_slot('s_o')` on the source"),
+                && said[0].contains("run `DROP SLOT s_o` on the source"),
             "{said:?}"
         );
         let (released, said) = after("kept_file", MYSQL_SOURCE, &[(false, 1)]);
@@ -685,9 +654,9 @@ mod tests {
                 "o",
                 "replication slot 's_o'",
                 &test_anyhow!("slot is active"),
-                "run `SELECT pg_drop_replication_slot('s_o')` on the source"
+                "run `DROP SLOT s_o` on the source"
             ),
-            "[RIVET_SOURCE_CDC_ANCHOR_NOT_RELEASED] cdc: export 'o' stopped on its first run and its replication slot 's_o' could not be released: slot is active; run `SELECT pg_drop_replication_slot('s_o')` on the source, or leave it: the next run of the export reuses it"
+            "[RIVET_SOURCE_CDC_ANCHOR_NOT_RELEASED] cdc: export 'o' stopped on its first run and its replication slot 's_o' could not be released: slot is active; run `DROP SLOT s_o` on the source, or leave it: the next run of the export reuses it"
         );
     }
 
@@ -710,7 +679,7 @@ mod tests {
         let (path, config, export) = config_with(dir.path(), "o", MYSQL_SOURCE);
         let state = StateStore::open_in_memory().unwrap();
         let first = FirstRun::of(ENGINES, &config, &export, &state, &path, None).unwrap();
-        assert_eq!(first.slot, None);
+        assert!(first.slot.is_none());
         assert_eq!(first.checkpoint, Some(dir.path().join("./cdc/o.ckpt")));
         assert_eq!(first.export, "o");
         write_checkpoint(dir.path());
@@ -748,7 +717,10 @@ mod tests {
         let (mut source, asked) = held(&["another"], false);
         let first =
             FirstRun::of(ENGINES, &config, &export, &state, &path, Some(&mut source)).unwrap();
-        assert_eq!(first.slot.as_deref(), Some("s_o"));
+        assert_eq!(
+            first.slot.as_ref().map(|slot| slot.name.as_str()),
+            Some("s_o")
+        );
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
         let (mut there, there_asked) = held(&["s_o"], false);
         assert!(FirstRun::of(ENGINES, &config, &export, &state, &path, Some(&mut there)).is_none());
@@ -779,7 +751,7 @@ mod tests {
         let (mut source, asked) = held(&[], false);
         let first =
             FirstRun::of(ENGINES, &config, &export, &state, &path, Some(&mut source)).unwrap();
-        assert_eq!(first.slot, None);
+        assert!(first.slot.is_none());
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
@@ -796,7 +768,7 @@ mod tests {
     #[test]
     fn an_unreachable_server_is_an_error_for_both_slot_calls() {
         let server = EngineSlots {
-            engine: (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
+            slots: pg_slots(),
             url: "postgres://u:p@127.0.0.1:1/app".into(),
             tls: None,
         };
@@ -833,8 +805,10 @@ mod tests {
         let (_, config, export) = config_with(dir.path(), "anchor_release_warn", PG_DOWN_SOURCE);
         let state = StateStore::open_in_memory().unwrap();
         let first = FirstRun {
-            engine: (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
-            slot: Some("s_o".to_string()),
+            slot: Some(NewSlot {
+                name: "s_o".to_string(),
+                slots: pg_slots(),
+            }),
             checkpoint: Some(dir.path().join("cdc/o.ckpt")),
             key: key_of(&config, &export),
             destination: export.destination.state_key(),
@@ -855,10 +829,7 @@ mod tests {
             said[0].contains("its replication slot 's_o' could not be released"),
             "{said:?}"
         );
-        assert!(
-            said[0].contains("SELECT pg_drop_replication_slot('s_o')"),
-            "{said:?}"
-        );
+        assert!(said[0].contains("DROP SLOT s_o"), "{said:?}");
         assert!(!dir.path().join("cdc/o.ckpt").exists());
         assert!(state.captured_tables(&key, &dest).unwrap().is_none());
     }

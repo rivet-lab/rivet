@@ -11,7 +11,7 @@ mod resume_m8;
 pub(crate) use resume_m8::tests::m8_plan;
 mod sequential_checkpoint;
 
-pub(crate) use detect::detect_and_generate_chunks;
+use detect::detect_and_generate_chunks;
 pub(in crate::pipeline) use exec::run_chunked_parallel;
 pub(crate) use exec::run_chunked_sequential;
 pub(crate) use math::chunk_plan_fingerprint;
@@ -45,15 +45,13 @@ use crate::error::Result;
 use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
 use crate::state::StateStore;
 
-/// The shared `Detect`-path preamble for all four chunked runners.
-pub(super) fn prepare_chunk_plan(
+/// The windows a run of `plan` reads now, or the refusal it meets: a NULL, fractional, undated or sparse chunk key.
+pub(crate) fn chunk_windows(
     src: &mut dyn crate::source::Source,
     plan: &ResolvedRunPlan,
-    state: Option<&StateStore>,
-    summary: &mut RunSummary,
+    cp: &ChunkedPlan,
 ) -> Result<Vec<(i64, i64)>> {
-    let cp = chunked_plan(plan);
-    let ranges = detect_and_generate_chunks(
+    detect_and_generate_chunks(
         src,
         &plan.base_query,
         &cp.column,
@@ -62,7 +60,17 @@ pub(super) fn prepare_chunk_plan(
         &plan.export_name,
         cp.by_days,
         plan.sql_engine()?,
-    )?;
+    )
+}
+
+/// The shared `Detect`-path preamble for all four chunked runners.
+pub(super) fn prepare_chunk_plan(
+    src: &mut dyn crate::source::Source,
+    plan: &ResolvedRunPlan,
+    state: Option<&StateStore>,
+    summary: &mut RunSummary,
+) -> Result<Vec<(i64, i64)>> {
+    let ranges = chunk_windows(src, plan, chunked_plan(plan))?;
     if let Some(st) = state {
         super::schema_drift::check_from_type_mappings(src, st, plan, summary)?;
     }

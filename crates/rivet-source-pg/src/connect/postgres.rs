@@ -31,13 +31,8 @@ pub(crate) struct PgTxnGuard<'a> {
 }
 
 impl<'a> PgTxnGuard<'a> {
-    /// `BEGIN` and the formats in one round trip.
-    pub(crate) fn begin(client: &'a mut Client) -> std::result::Result<Self, postgres::Error> {
-        Self::begin_with(client, "")
-    }
-
     /// `BEGIN`, the formats and `more` (a further `SET LOCAL`, led by `; `) in one round trip.
-    fn begin_with(
+    pub(crate) fn begin_with(
         client: &'a mut Client,
         more: &str,
     ) -> std::result::Result<Self, postgres::Error> {
@@ -79,18 +74,25 @@ pub fn read_pinned<T>(
     read_under(client, "", read)
 }
 
-/// [`read_pinned`] under `SET LOCAL statement_timeout` of `statement_timeout_s` seconds, none when it is 0.
+/// `SET LOCAL` for each limit that is on, led by `; `.
+pub(crate) fn set_local_limits(limits: crate::tuning::StatementLimits) -> String {
+    [
+        ("statement_timeout", limits.statement_timeout_s),
+        ("lock_timeout", limits.lock_timeout_s),
+    ]
+    .iter()
+    .filter(|(_, seconds)| *seconds > 0)
+    .map(|(name, seconds)| format!("; SET LOCAL {name} = '{seconds}s'"))
+    .collect()
+}
+
+/// [`read_pinned`] under `limits`.
 pub(crate) fn read_pinned_within<T>(
     client: &mut Client,
-    statement_timeout_s: u64,
+    limits: crate::tuning::StatementLimits,
     read: impl FnOnce(&mut Client) -> std::result::Result<T, postgres::Error>,
 ) -> std::result::Result<T, postgres::Error> {
-    let more = if statement_timeout_s > 0 {
-        format!("; SET LOCAL statement_timeout = '{statement_timeout_s}s'")
-    } else {
-        String::new()
-    };
-    read_under(client, &more, read)
+    read_under(client, &set_local_limits(limits), read)
 }
 
 /// [`read_pinned`] with floats in their shortest exact text too, for a read whose values arrive as the server's text (`test_decoding`).
@@ -177,11 +179,15 @@ mod tests {
     }
 
     #[test]
-    fn a_bounded_read_sets_the_statement_timeout_for_its_own_transaction_and_zero_sets_none() {
+    fn a_bounded_read_sets_its_limits_for_its_own_transaction_and_zero_sets_none() {
         let (url, queries) = recording_server();
         let mut client = super::connect_client(&url, None).unwrap();
         let read = |c: &mut postgres::Client, s| {
-            super::read_pinned_within(c, s, |c| c.batch_execute("SELECT 1").map(|()| 7))
+            let limits = crate::tuning::StatementLimits {
+                statement_timeout_s: s,
+                lock_timeout_s: s / 5,
+            };
+            super::read_pinned_within(c, limits, |c| c.batch_execute("SELECT 1").map(|()| 7))
         };
         assert_eq!(read(&mut client, 10).unwrap(), 7);
         assert_eq!(read(&mut client, 0).unwrap(), 7);
@@ -189,7 +195,7 @@ mod tests {
         assert_eq!(
             sent(queries),
             [
-                format!("{BEGIN_PINNED}; SET LOCAL statement_timeout = '10s'").as_str(),
+                format!("{BEGIN_PINNED}; SET LOCAL statement_timeout = '10s'; SET LOCAL lock_timeout = '2s'").as_str(),
                 "SELECT 1",
                 "COMMIT",
                 BEGIN_PINNED,
@@ -224,7 +230,7 @@ mod tests {
     fn a_transaction_dropped_open_is_rolled_back() {
         let (url, queries) = recording_server();
         let mut client = super::connect_client(&url, None).unwrap();
-        drop(super::PgTxnGuard::begin(&mut client).unwrap());
+        drop(super::PgTxnGuard::begin_with(&mut client, "").unwrap());
         drop(client);
         assert_eq!(sent(queries), [BEGIN_PINNED, "ROLLBACK"]);
     }
