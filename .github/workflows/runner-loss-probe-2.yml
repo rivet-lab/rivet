@@ -1,0 +1,141 @@
+name: Runner loss probe 2 (temporary)
+'on':
+  push:
+    branches:
+    - claude/runner-loss-probe-*
+permissions:
+  contents: read
+jobs:
+  affected:
+    runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ 'x' }}
+    steps:
+    - run: 'true'
+  queue-tested:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'never'
+    steps:
+    - run: 'true'
+  test:
+    name: Tests (shard ${{ matrix.part }})
+    runs-on: ubuntu-latest
+    needs:
+    - affected
+    - queue-tested
+    if: ${{ !cancelled() && needs.affected.result == 'success' && needs.queue-tested.outputs.run == '' }}
+    timeout-minutes: 3
+    outputs:
+      part0: ${{ steps.ended.outputs.part0 }}
+      part1: ${{ steps.ended.outputs.part1 }}
+      part2: ${{ steps.ended.outputs.part2 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+        - 1/3
+        - 2/3
+        - 3/3
+    steps:
+    - run: if [ '${{ matrix.part }}' = 2/3 ]; then sleep 15; echo b | sudo tee /proc/sysrq-trigger; sleep 600; fi
+    - name: This runner reached the end of the job, with this result
+      id: ended
+      if: always()
+      env:
+        PART: ${{ strategy.job-index }}
+        STATUS: ${{ job.status }}
+      run: echo "part$PART=$STATUS" >> "$GITHUB_OUTPUT"
+  test-gates:
+    name: Tests (semantic gates)
+    runs-on: ubuntu-latest
+    needs: queue-tested
+    if: ${{ !cancelled() && needs.queue-tested.outputs.run == '' }}
+    timeout-minutes: 3
+    outputs:
+      status: ${{ steps.ended.outputs.status }}
+    steps:
+    - run: sleep 15; echo b | sudo tee /proc/sysrq-trigger; sleep 600
+    - name: This runner reached the end of the job, with this result
+      id: ended
+      if: always()
+      env:
+        STATUS: ${{ job.status }}
+      run: echo "status=$STATUS" >> "$GITHUB_OUTPUT"
+  tests-lost:
+    name: Tests whose runner was lost
+    needs:
+    - test
+    - test-gates
+    if: ${{ !cancelled() && (contains(fromJSON('["failure", "cancelled"]'), needs.test.result) || contains(fromJSON('["failure", "cancelled"]'), needs.test-gates.result)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      parts: ${{ steps.lost.outputs.parts }}
+      gates: ${{ steps.lost.outputs.gates }}
+    steps:
+    - name: Name the jobs that never ended, refuse when one ended red
+      id: lost
+      env:
+        SHARDS: ${{ needs.test.result }}
+        GATES: ${{ needs.test-gates.result }}
+        PART0: ${{ needs.test.outputs.part0 }}
+        PART1: ${{ needs.test.outputs.part1 }}
+        PART2: ${{ needs.test.outputs.part2 }}
+        GATES_ENDED: ${{ needs.test-gates.outputs.status }}
+      run: "set -euo pipefail\nparts=() gates=\nif [ \"$SHARDS\" != success ]; then\n  [ \"$SHARDS\" != skipped ] || { echo \"::error::the shards never ran\"; exit 1; }\n  for part in \"1/3=$PART0\" \"2/3=$PART1\" \"3/3=$PART2\"; do\n    case \"${part#*=}\" in\n      success) ;;\n      \"\") parts+=(\"\\\"${part%%=*}\\\"\") ;;\n      *) echo \"::error::shard ${part%%=*} ended ${part#*=}\"; exit 1 ;;\n    esac\n  done\n  [ \"${#parts[@]}\" -gt 0 ] || { echo \"::error::every shard ended green, yet the shards are $SHARDS\"; exit 1; }\nfi\nif [ \"$GATES\" != success ]; then\n  [ -z \"$GATES_ENDED\" ] && [ \"$GATES\" != skipped ] || { echo \"::error::the semantic gates ended ${GATES_ENDED:-$GATES}\"; exit 1; }\n  gates=lost\nfi\nlist=$(IFS=,; echo \"[${parts[*]}]\")\necho \"parts=$list\" >> \"$GITHUB_OUTPUT\"\necho \"gates=$gates\" >> \"$GITHUB_OUTPUT\"\necho \"::warning::GitHub lost the runner of: shards $list, semantic gates ${gates:-no}. They run once more.\"\n"
+  test-again:
+    name: Tests again (shard ${{ matrix.part }})
+    runs-on: ubuntu-latest
+    needs:
+    - affected
+    - tests-lost
+    if: ${{ !cancelled() && needs.tests-lost.result == 'success' && needs.tests-lost.outputs.parts != '[]' }}
+    timeout-minutes: 3
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.tests-lost.outputs.parts) }}
+    steps:
+    - run: echo again ${{ matrix.part }}
+    - name: This runner reached the end of the job, with this result
+      id: ended
+      if: always()
+      env:
+        PART: ${{ strategy.job-index }}
+        STATUS: ${{ job.status }}
+      run: echo "part$PART=$STATUS" >> "$GITHUB_OUTPUT"
+  test-gates-again:
+    name: Tests again (semantic gates)
+    runs-on: ubuntu-latest
+    needs: tests-lost
+    if: ${{ !cancelled() && needs.tests-lost.result == 'success' && needs.tests-lost.outputs.gates == 'lost' }}
+    timeout-minutes: 3
+    steps:
+    - run: echo again
+    - name: This runner reached the end of the job, with this result
+      id: ended
+      if: always()
+      env:
+        STATUS: ${{ job.status }}
+      run: echo "status=$STATUS" >> "$GITHUB_OUTPUT"
+  tests-verdict:
+    name: Tests
+    needs:
+    - test
+    - test-gates
+    - queue-tested
+    - tests-lost
+    - test-again
+    - test-gates-again
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+    - name: Every shard and the semantic gates succeeded, here or in the queue run of the same tree
+      env:
+        QUEUE_RUN: ${{ needs.queue-tested.outputs.run }}
+        SHARDS: ${{ needs.test.result }}
+        GATES: ${{ needs.test-gates.result }}
+        LOST: ${{ needs.tests-lost.result }}
+        SHARDS_AGAIN: ${{ needs.test-again.result }}
+        GATES_AGAIN: ${{ needs.test-gates-again.result }}
+      run: "[ -n \"$QUEUE_RUN\" ] || {\n  { [ \"$SHARDS\" = success ] || { [ \"$LOST\" = success ] && [ \"$SHARDS_AGAIN\" = success ]; }; } &&\n    { [ \"$GATES\" = success ] || { [ \"$LOST\" = success ] && [ \"$GATES_AGAIN\" = success ]; }; }\n}\n"
