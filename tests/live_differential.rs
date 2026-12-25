@@ -270,9 +270,9 @@ exports:
 /// then fingerprints the recovered Parquet with **DuckDB** (a fully independent
 /// reader) and compares to the source.
 ///
-/// At-least-once means the crashed chunk is written twice, so the raw glob shows
-/// a surplus; `SELECT DISTINCT *` collapses the byte-identical duplicate parts to
-/// the exactly-once set, which must equal the source field-for-field.
+/// `--resume` moves the crashed chunk's part to `_quarantine/<run_id>/` before it
+/// reads the chunk again, so the prefix holds each row once and equals the source
+/// field-for-field with nothing collapsed.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_chunked_export_after_crash_matches_source_via_duckdb() {
@@ -304,7 +304,7 @@ exports:
     let cfg = write_config(&cfg_dir, &yaml);
 
     // Crash mid-run, after chunk 1's file is written but before it commits →
-    // chunk 1 re-runs on resume (at-least-once duplicate part).
+    // chunk 1 re-runs on resume.
     let crash = run_rivet_env(
         &[
             "run",
@@ -340,19 +340,16 @@ exports:
     let glob = format!("{container_dir}/*.parquet");
     let src = pg_fingerprint(&table);
 
-    // At-least-once: the raw destination physically holds MORE than N rows
-    // (chunk 1 written twice) — proves the duplicate part is really there.
-    assert!(
-        duckdb_raw_rows(&glob) > N,
-        "after a crash the destination must carry the at-least-once duplicate part (>{N} raw rows)"
+    assert_eq!(
+        duckdb_raw_rows(&format!("{container_dir}/_quarantine/*/*.parquet")),
+        CHUNK,
+        "the crash must have left the part of chunk 1, and --resume must have moved it out of the prefix"
     );
 
-    // Exactly-once view (duplicates collapsed) must equal the source — read by
-    // DuckDB, a fully independent reader, AFTER the crash + resume.
-    let dst = duckdb_fingerprint_dedup(&glob);
+    let dst = duckdb_fingerprint(&glob);
     assert_eq!(
         src, dst,
-        "POST-CRASH DIFFERENTIAL MISMATCH: DuckDB's exactly-once view of the recovered Parquet \
+        "POST-CRASH DIFFERENTIAL MISMATCH: DuckDB's view of the recovered Parquet \
          disagrees with the source — recovery lost or corrupted a row. source={src:?} dest={dst:?}"
     );
     assert_eq!(src.rows, N, "source must cover all {N} rows");
