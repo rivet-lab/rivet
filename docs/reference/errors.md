@@ -107,7 +107,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_COUNT_MISMATCH` | integrity | 3 | compare the counts the message names with the run's manifest before re-running; the source is kept |
 | `RIVET_LOAD_LEASE_LOST_DURING_WRITE` | integrity | 3 | compare the warehouse table with the source before relying on it: another load or compact may have written it at the same time; the next `rivet load` loads the same runs again |
 | `RIVET_LOAD_ADOPTION_COLUMN_MISMATCH` | refusal | 5 | add the export's new columns to the table (`ALTER TABLE … ADD COLUMN`) and re-run; do not rename it aside |
-| `RIVET_LOAD_TARGET_NOT_RIVETS` | refusal | 5 | the warehouse object exists and this state DB has no record of a successful rivet load: drop or rename it, or load into another table |
+| `RIVET_LOAD_TARGET_NOT_RIVETS` | refusal | 5 | the warehouse object exists and this state DB has no record of a successful rivet load: drop it, or rename it when it is a table, or load into another table |
 | `RIVET_LOAD_IDENTIFIER_UNSAFE` | usage | 1 | rename the column or table in the source, or alias it in the export's `query:`, to a plain identifier ([A-Za-z_][A-Za-z0-9_]*) |
 | `RIVET_LOAD_KEY_COLUMN_INVALID` | usage | 1 | name only columns the export delivers, in a type and number the target takes, under `pk:` / `cluster_by:` / `partition:` in the export's `load:` block (or add the column to the export's SELECT), as the message names |
 | `RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT` | refusal | 5 | declare the column under `columns:` with a type that keeps its order and every digit (`int64`, `decimal(p,s)`, `timestamp_ns`), or cast it in the export's `query:`, as the message names |
@@ -236,7 +236,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_INIT_NO_TABLES` | usage | 1 | point `--schema` at a schema the user can read, and loosen `--include` / `--exclude` |
 | `RIVET_INIT_NOTHING_EXPORTABLE` | refusal | 5 | fix what each skip reason names (an Oracle CDC skip clears with a batch `--mode`), or init the schema with `--include` naming a table it can export |
 | `RIVET_LOAD_SPLIT_GENERATIONS_MIXED` | refusal | 5 | load from a fresh destination prefix, or clear the stale split generation, and run again |
-| `RIVET_LOAD_SPEC_MISSING` | refusal | 5 | run `rivet run` for the export the message names so its column types are recorded, then load again |
+| `RIVET_LOAD_SPEC_MISSING` | refusal | 5 | run `rivet run` for the export the message names so its column types are recorded, then load again; when the run stops, do what its message says first |
 | `RIVET_MCP_REQUEST_INVALID` | usage | 1 | send a method and tool name `tools/list` advertises, with `params` |
 | `RIVET_PLAN_ARTIFACT_INVALID` | usage | 1 | pass a plan file `rivet plan` wrote, unedited; run `rivet plan` again to regenerate it |
 | `RIVET_PLAN_CHUNK_KEY_UNUSABLE` | usage | 1 | set `chunk_column:` (integer) or `chunk_by_key:` (a NOT NULL unique column of a supported type, or the primary key's columns in order), add such an index, or use `mode: full` |
