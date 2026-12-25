@@ -251,3 +251,9 @@ inherits = "release"
 strip = false
 debug = true
 overflow-checks = false
+
+[profile.local]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
