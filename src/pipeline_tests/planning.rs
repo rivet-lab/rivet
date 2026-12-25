@@ -95,6 +95,7 @@ fn an_unreachable_postgres_baseline_leg_with_an_override_is_refused_as_not_admit
         Probe {
             engines: crate::engines::ENGINES,
             src: &mut src,
+            cut_chunks: true,
         },
         None,
         &config,
@@ -241,6 +242,7 @@ fn cursor_verdict(
         Probe {
             engines: crate::engines::ENGINES,
             src: &mut src,
+            cut_chunks: true,
         },
         None,
         &config,

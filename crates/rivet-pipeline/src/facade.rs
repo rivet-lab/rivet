@@ -6,8 +6,8 @@ pub mod pipeline {
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::pipeline::planning::test_support;
         pub use crate::pipeline::planning::{
-            PlanFlags, PlannedExport, Probe, missing_relation_of, plan_and_admit, plan_run,
-            stream_verdicts,
+            AdmittedExport, PlanFlags, PlannedExport, Probe, missing_relation_of, plan_and_admit,
+            plan_run, stream_verdicts,
         };
     }
     pub mod cdc {

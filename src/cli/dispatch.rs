@@ -581,7 +581,7 @@ mod check_error_tests {
 }
 
 /// One selected batch export as `rivet run` plans it, or the refusal `run` would raise.
-type BatchPlan = (String, Result<crate::pipeline::planning::PlannedExport>);
+type BatchPlan = (String, Result<crate::pipeline::planning::AdmittedExport>);
 
 /// Every selected batch export planned by the function `run` executes, `--strict` as given.
 fn batch_plans(
@@ -661,7 +661,7 @@ fn plan_report(plans: Vec<BatchPlan>, json_output: bool) -> (Vec<String>, Option
         if json_output {
             continue;
         }
-        for d in planned.diags {
+        for d in &planned.diags {
             let line = format!("[{}] {}", d.rule, d.message);
             lines.push(match d.level {
                 crate::plan::DiagnosticLevel::Rejected => format!("Rejected: {line}"),
@@ -1278,6 +1278,7 @@ mod loads_listing_tests {
 #[cfg(test)]
 mod check_plan_report_tests {
     use crate::pipeline::planning::PlannedExport;
+    use crate::pipeline::planning::test_support::admitted;
     use crate::plan::DiagnosticLevel;
     use crate::plan::validate::Diagnostic;
 
@@ -1329,7 +1330,8 @@ mod check_plan_report_tests {
                 diag(DiagnosticLevel::Degraded, "d1"),
             ]
         };
-        let (lines, refused) = super::plan_report(vec![("a".into(), Ok(planned(diags())))], false);
+        let (lines, refused) =
+            super::plan_report(vec![("a".into(), Ok(admitted(planned(diags()))))], false);
         assert_eq!(
             lines,
             [
@@ -1339,7 +1341,8 @@ mod check_plan_report_tests {
             ]
         );
         assert!(refused.is_none());
-        let (lines, refused) = super::plan_report(vec![("a".into(), Ok(planned(diags())))], true);
+        let (lines, refused) =
+            super::plan_report(vec![("a".into(), Ok(admitted(planned(diags()))))], true);
         assert!(lines.is_empty() && refused.is_none());
     }
 }

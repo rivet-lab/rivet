@@ -17,7 +17,7 @@ use crate::plan::{
 };
 use crate::state::StateStore;
 
-use super::chunked::{chunk_plan_fingerprint, detect_and_generate_chunks};
+use super::chunked::{chunk_plan_fingerprint, chunk_windows};
 use super::run_set::RunSet;
 
 /// Output format for `rivet plan`.
@@ -515,16 +515,7 @@ fn compute_plan_data(
     match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => {
             let mut src = engines.create_source(&plan.source)?;
-            let chunk_ranges = detect_and_generate_chunks(
-                &mut *src,
-                &plan.base_query,
-                &cp.column,
-                cp.chunk_size,
-                cp.chunk_count,
-                &plan.export_name,
-                cp.by_days,
-                plan.sql_engine()?,
-            )?;
+            let chunk_ranges = chunk_windows(&mut *src, plan, cp)?;
             let chunk_count = chunk_ranges.len();
             let chunked_estimate = chunk_ranges
                 .first()
