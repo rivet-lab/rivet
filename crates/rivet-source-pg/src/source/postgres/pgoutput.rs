@@ -1763,16 +1763,22 @@ mod tests {
             final_lsn: 1,
             xid: 1,
         };
+        let insert = |id: i64| Message::Insert {
+            relation_id: 1,
+            after: cells(&[id]),
+        };
         let mut a = Assembler::default();
         a.push(bigints(&["id"])).unwrap();
         a.push(begin()).unwrap();
-        a.push(Message::Insert {
-            relation_id: 1,
-            after: cells(&[1]),
-        })
-        .unwrap();
+        a.push(insert(1)).unwrap();
         a.reopen();
         a.push(begin()).unwrap();
+        a.push(insert(2)).unwrap();
+        let commit = Message::Commit {
+            commit_lsn: 1,
+            end_lsn: 2,
+        };
+        assert_eq!(events(a.push(commit).unwrap()).len(), 1);
     }
 
     /// A cell of a type with a binary form that arrives as text is refused, not delivered in the session's format.
