@@ -203,7 +203,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
             wait_until_memory_fits(
                 chunk_index,
                 || resource::check_memory(plan.tuning.memory_threshold_mb),
-                || semaphore.held() > 1,
+                || semaphore.another_is_held(),
                 || std::thread::sleep(Duration::from_secs(2)),
             );
 

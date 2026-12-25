@@ -150,12 +150,13 @@ impl Semaphore {
         st.count += 1;
     }
 
-    /// How many permits are held now.
-    pub fn held(&self) -> usize {
+    /// Whether a permit is held besides the caller's own.
+    pub fn another_is_held(&self) -> bool {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .count
+            > 1
     }
 
     /// Return a permit and wake one blocked acquirer (if any).
@@ -268,10 +269,24 @@ mod tests {
             "worker must be blocked while 2/2 permits are taken"
         );
 
-        assert_eq!(sem.held(), 2, "a parked acquirer holds nothing");
         sem.release();
         admitted(&woke, "worker should have entered after release");
         sem.release();
+    }
+
+    #[test]
+    fn semaphore_tells_a_holder_whether_it_is_alone() {
+        let sem = Semaphore::new(3);
+        assert!(!sem.another_is_held(), "nothing is held");
+        sem.acquire();
+        assert!(!sem.another_is_held(), "the caller's own permit");
+        sem.acquire();
+        assert!(sem.another_is_held(), "two permits are held");
+        sem.acquire();
+        assert!(sem.another_is_held(), "three permits are held");
+        sem.release();
+        sem.release();
+        assert!(!sem.another_is_held(), "one permit is left");
     }
 
     #[test]
