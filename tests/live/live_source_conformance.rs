@@ -16,7 +16,7 @@ use rivet::source::catalog::{Catalog, Filled};
 use rivet::source::cdc::ReadableColumns;
 use rivet::source::cdc::value::RivetValue;
 use rivet::source::{BatchSink, ExportRequest, Source, TableIntrospection};
-use rivet::tuning::SourceTuning;
+use rivet::tuning::{SourceTuning, StatementLimits};
 use rivet::types::{ColumnOverrides, EngineTypes, TypeMapping};
 use rivet_core::facade::error::{Result, error_code};
 use rivet_core::facade::sql::{FoundRelation, NamePart, TableName};
@@ -324,6 +324,7 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         SourceMethod::QueryScalarWithin => {
             super::live_keyset_parallel::assert_scalar_within_obeys_on(engine, s);
         }
+        SourceMethod::LimitStatements => stops_at_the_lock_limit(s, engine),
         SourceMethod::ReplicationSlotExists => tells_a_slot(s, engine),
         SourceMethod::IntrospectForChunking => introspects(s, engine, table),
         SourceMethod::RefuseUnstreamable => refuses_what_no_stream_captures(s, engine, table),
@@ -353,6 +354,32 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         SourceMethod::SchemasOf => finds_schemas(s, way, table),
     }
     noted.asked.into_inner()
+}
+
+/// A lock limit of one second.
+const LOCK_LIMIT: StatementLimits = StatementLimits {
+    statement_timeout_s: 0,
+    lock_timeout_s: 1,
+};
+
+/// The columns of a table another session holds locked are refused at the lock limit, and those of a free table are read under it.
+fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
+    let columns = format!(
+        "id {} PRIMARY KEY, payload INT NOT NULL",
+        engine.range_int()
+    );
+    let (table, _guard) = engine.create("conf_lock", &columns);
+    engine.insert_rows(&table, "id, payload", 1..=1, |i| format!("({i}, {i})"));
+    let query = format!("SELECT * FROM {table}");
+    let described = |s: &mut Noted| s.catalog().type_mappings(&query, &Default::default());
+    s.limit_statements(LOCK_LIMIT).unwrap();
+    assert_eq!(described(s).unwrap().len(), 2);
+    if let Some(_held) = super::live_stop_class::locked_against_readers(engine, &table) {
+        let started = std::time::Instant::now();
+        described(s).expect_err("the table is locked");
+        let waited = started.elapsed().as_secs();
+        assert!((1..15).contains(&waited), "waited {waited} s");
+    }
 }
 
 /// The type table is the one of the engine the source reads.
@@ -768,6 +795,10 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
                 assert_eq!(said.as_deref(), Some("40"), "a budget of {budget} s");
             }
         }
+        SourceMethod::LimitStatements => {
+            s.limit_statements(LOCK_LIMIT).unwrap();
+            assert_eq!(s.query_scalar(count).unwrap().as_deref(), Some("40"));
+        }
         SourceMethod::ReplicationSlotExists => refuses_slots(s),
         SourceMethod::IntrospectForChunking => {
             let refused = s
@@ -1060,6 +1091,42 @@ fn source_query_scalar_within_oracle() {
 fn source_query_scalar_within_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_source_answers(SourceType::Mongo, SourceMethod::QueryScalarWithin)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_limit_statements_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::LimitStatements)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_limit_statements_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::LimitStatements)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_limit_statements_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::LimitStatements)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_limit_statements_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::LimitStatements)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_limit_statements_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::LimitStatements)
 }
 
 #[test]

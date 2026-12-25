@@ -708,6 +708,11 @@ fn paged_as(
 }
 
 impl Source for MongoSource {
+    /// Nothing to limit: a collection is read without a description query.
+    fn limit_statements(&mut self, _limits: crate::tuning::StatementLimits) -> Result<()> {
+        Ok(())
+    }
+
     fn query_scalar_within(
         &mut self,
         sql: &str,

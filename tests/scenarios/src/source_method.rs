@@ -24,6 +24,8 @@ macro_rules! source_methods {
                     => fn query_scalar(&mut self, sql: &str) -> Result<Option<String>>;
                 QueryScalarWithin: "query_scalar_within cancels a read that outlasts its budget with the coded statement-timeout error, serves the next read, and with no budget returns the read's value (MongoDB: the reconcile count, which is no timed statement)"
                     => fn query_scalar_within(&mut self, sql: &str, statement_timeout_s: u64) -> Result<Option<String>>;
+                LimitStatements: "limit_statements makes the read of a locked table's columns stop at the lock limit, and changes nothing for a table no session holds (Oracle and MongoDB: accepted and without effect, their column reads wait for no lock)"
+                    => fn limit_statements(&mut self, limits: StatementLimits) -> Result<()>;
                 ReplicationSlotExists: "replication_slot_exists tells a slot of the server from a name that is none (every engine but PostgreSQL: refused with RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED)"
                     => fn replication_slot_exists(&mut self, slot: &str) -> Result<bool>;
                 IntrospectForChunking: "introspect_for_chunking names the single integer key, the keyset keys with the primary key first, the integer columns and the row count; a keyless table has none of the keys (MongoDB: refused, it has no chunked mode)"

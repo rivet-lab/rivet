@@ -217,6 +217,9 @@ pub(super) fn plan_open_columns(
                         .filter_map(|m| Some((m.column_name.as_str(), m.arrow_type.as_ref()?))),
                 )?;
             }
+            if !seeded!("check-skips-declared-columns", true, false) {
+                refuse_absent_declared_columns(plan, &planned)?;
+            }
             *open = Some(planned);
         }
         None if strict => {
@@ -232,6 +235,24 @@ pub(super) fn plan_open_columns(
         None => {}
     }
     Ok(())
+}
+
+/// The refusal the sink gives over the export's columns: a `row_hash` or `quality` rule on a column it does not deliver, or a source column named like one rivet adds.
+fn refuse_absent_declared_columns(
+    plan: &ResolvedRunPlan,
+    planned: &[crate::types::TypeMapping],
+) -> Result<()> {
+    use arrow::datatypes::{DataType, Field, Schema};
+    let fields: Vec<Field> = planned
+        .iter()
+        .map(|m| {
+            let t = m.arrow_type.clone().unwrap_or(DataType::Null);
+            Field::new(&m.column_name, t, true)
+        })
+        .collect();
+    let schema = std::sync::Arc::new(Schema::new(fields));
+    crate::enrich::enrich_schema(&schema, &plan.meta_columns)?;
+    crate::quality::QualityTracker::new(plan.quality.clone()).resolve_columns(&schema)
 }
 
 /// A settle column must be a date/timestamp: the window compares it with the source clock.
@@ -279,45 +300,40 @@ pub(super) fn unsettled_cursor_warning(
     plan: &ResolvedRunPlan,
     mappings: Option<&[crate::types::TypeMapping]>,
 ) -> Option<String> {
-    late_key_warning(plan).or_else(|| unsettled_timestamp_warning(plan, mappings))
+    match plan.strategy.incremental_plan() {
+        Some(inc) if inc.settle.is_some() => None,
+        Some(inc) => unsettled_timestamp_warning(plan, inc, mappings?)
+            .or_else(|| late_row_warning(plan, inc.cursor_identity())),
+        None if plan.strategy.continues_stored_cursor() => {
+            late_row_warning(plan, plan.strategy.cursor_identity()?)
+        }
+        None => None,
+    }
 }
 
-/// The warning for a keyset read that continues past the last key of the run before, on an engine that has a remedy for it.
-fn late_key_warning(plan: &ResolvedRunPlan) -> Option<String> {
+/// The warning for a read that continues past the last `key` of the run before.
+fn late_row_warning(plan: &ResolvedRunPlan, key: String) -> Option<String> {
     use crate::config::capability::EngineCapabilities as _;
-    let crate::plan::ExtractionStrategy::Keyset(kp) = &plan.strategy else {
-        return None;
-    };
-    let remedy = plan.source.source_type.keyset_rules().late_key_remedy?;
-    let continues = seeded!(
-        "continued-key-read-says-nothing-of-late-rows",
-        false,
-        kp.incremental
-    );
-    continues.then(|| {
+    let warns = seeded!("continued-key-read-says-nothing-of-late-rows", false, true);
+    warns.then(|| {
         format!(
-            "export '{}': each run reads only `{key}` above the last one read before — a document \
-             that appears after a run with a lower `{key}` is never exported, and the run still \
-             exits 0 (ids made in one second by two processes, a transaction that commits late). \
-             {remedy}",
+            "export '{}': each run reads only `{key}` above the last one read before — a row that \
+             appears after a run with a lower `{key}` is never exported, and the run still exits 0 \
+             (a transaction that commits late, ids made out of order). {}",
             plan.export_name,
-            key = kp.key_column,
+            plan.source.source_type.keyset_rules().late_key_remedy,
         )
     })
 }
 
-/// The warning for an incremental cursor whose every column is date/time and has no `settle` window, or None.
+/// The warning for an unsettled incremental cursor whose every column is date/time, or None.
 fn unsettled_timestamp_warning(
     plan: &ResolvedRunPlan,
-    mappings: Option<&[crate::types::TypeMapping]>,
+    inc: &crate::plan::IncrementalCursorPlan,
+    mappings: &[crate::types::TypeMapping],
 ) -> Option<String> {
-    let inc = plan
-        .strategy
-        .incremental_plan()
-        .filter(|p| p.settle.is_none())?;
     let coalesced = inc.mode == crate::config::IncrementalCursorMode::Coalesce;
     let fallback = inc.fallback_column.as_deref().filter(|_| coalesced);
-    let mappings = mappings?;
     let native = std::iter::once(inc.primary_column.as_str())
         .chain(fallback)
         .map(|c| {
@@ -4069,7 +4085,7 @@ mod tests {
     use crate::config::SourceConfig;
     use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
 
-    /// The no-settle warning names a date/time cursor in its pinned text and stays silent for an integer cursor or a set `settle`.
+    /// The no-settle warning names a date/time cursor in its pinned text, another cursor in the text of a late row, and stays silent under a set `settle`.
     #[test]
     fn a_date_time_cursor_without_settle_warns_in_pinned_text() {
         use crate::config::IncrementalCursorMode::{Coalesce, SingleColumn};
@@ -4102,23 +4118,27 @@ mod tests {
             with("updated_at", None, SingleColumn, None).as_deref(),
             Some(expected)
         );
-        assert!(with("id", None, SingleColumn, None).is_none(), "integer");
+        let id = "export 'orders': each run reads only `id` above the last one read before — a row that appears after a run with a lower `id` is never exported, and the run still exits 0 (a transaction that commits late, ids made out of order). Use `mode: cdc` when no row may be missed, or `mode: incremental` with `settle: { column: <the row's insert time>, after: <longer than your longest write transaction> }`";
+        assert_eq!(with("id", None, SingleColumn, None).as_deref(), Some(id));
         let settle = Some(SettlePlan {
             column: None,
             after_secs: 2,
         });
-        assert!(with("updated_at", None, SingleColumn, settle).is_none());
+        assert!(with("updated_at", None, SingleColumn, settle.clone()).is_none());
+        assert!(with("id", None, SingleColumn, settle).is_none());
         let coalesce = with("updated_at", Some("created_at"), Coalesce, None).unwrap();
         assert!(coalesce.contains("cursor `coalesce(updated_at,created_at)` is a timestamp"));
-        assert!(with("id", Some("created_at"), Coalesce, None).is_none());
-        assert!(with("updated_at", Some("id"), Coalesce, None).is_none());
-        assert!(with("id", Some("created_at"), SingleColumn, None).is_none());
+        let late =
+            |w: Option<String>| w.is_some_and(|w| w.contains("above the last one read before"));
+        assert!(late(with("id", Some("created_at"), Coalesce, None)));
+        assert!(late(with("updated_at", Some("id"), Coalesce, None)));
+        assert!(late(with("id", Some("created_at"), SingleColumn, None)));
         assert!(unsettled_cursor_warning(&chunked_plan_with_quality(None), None).is_none());
     }
 
-    /// A MongoDB read continued past the last `_id` warns with its remedy; a whole re-read and a SQL key do not.
+    /// A keyset read continued past the last key warns with the remedy of its engine; a whole re-read does not.
     #[test]
-    fn a_continued_mongo_key_warns_of_late_documents() {
+    fn a_continued_key_warns_of_late_rows() {
         use crate::config::SourceType;
         use crate::plan::KeysetPlan;
         let warned = |engine, incremental| {
@@ -4134,10 +4154,17 @@ mod tests {
             });
             unsettled_cursor_warning(&plan, None)
         };
-        let expected = "export 'orders': each run reads only `_id` above the last one read before — a document that appears after a run with a lower `_id` is never exported, and the run still exits 0 (ids made in one second by two processes, a transaction that commits late). Use `mode: cdc` (it needs a replica set) when no document may be missed, or remove `resume` to read the whole collection every run";
+        let expected = "export 'orders': each run reads only `_id` above the last one read before — a row that appears after a run with a lower `_id` is never exported, and the run still exits 0 (a transaction that commits late, ids made out of order). Use `mode: cdc` (it needs a replica set) when no document may be missed, or remove `resume` to read the whole collection every run";
         assert_eq!(warned(SourceType::Mongo, true).as_deref(), Some(expected));
         assert!(warned(SourceType::Mongo, false).is_none());
-        assert!(warned(SourceType::Postgres, true).is_none());
+        for engine in SourceType::ALL
+            .into_iter()
+            .filter(|e| *e != SourceType::Mongo)
+        {
+            let said = warned(engine, true).unwrap();
+            assert!(said.contains("`mode: incremental` with `settle:"), "{said}");
+            assert!(warned(engine, false).is_none());
+        }
     }
 
     #[test]
@@ -5234,38 +5261,8 @@ mod harm_bracket_tests {
             NOTHING.cdc_baseline_reads(url, tls, export, tables, capture_instance)
         }
 
-        fn cdc_slot_exists(
-            &self,
-            url: &str,
-            slot: &str,
-            tls: Option<&TlsConfig>,
-        ) -> crate::error::Result<bool> {
-            NOTHING.cdc_slot_exists(url, slot, tls)
-        }
-
-        fn cdc_slot_follows_names(
-            &self,
-            url: &str,
-            slot: &str,
-            tls: Option<&TlsConfig>,
-        ) -> crate::error::Result<bool> {
-            NOTHING.cdc_slot_follows_names(url, slot, tls)
-        }
-
-        fn drop_cdc_slot(
-            &self,
-            url: &str,
-            slot: &str,
-            tls: Option<&TlsConfig>,
-        ) -> crate::error::Result<()> {
-            NOTHING.drop_cdc_slot(url, slot, tls)
-        }
-
-        fn move_cdc_slot(
-            &self,
-            at: &crate::source::engine_interface::CdcAnchor<'_>,
-        ) -> crate::error::Result<crate::source::engine_interface::SlotMove> {
-            NOTHING.move_cdc_slot(at)
+        fn cdc_slots(&self) -> Option<&'static dyn crate::source::engine_interface::CdcSlots> {
+            NOTHING.cdc_slots()
         }
 
         fn cdc_keyed_tables(
