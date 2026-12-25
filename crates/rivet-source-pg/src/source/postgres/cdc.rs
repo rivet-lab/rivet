@@ -795,7 +795,7 @@ impl PgChangeStream {
         }
         let existing = slot_plugin_on(&mut client, slot)?;
         let created = existing.is_none();
-        super::slot_move::check_for_an_interrupted_move(&mut client, slot, existing.is_some())?;
+        super::slot_move::check_for_an_interrupted_move(&mut client, at, existing.is_some())?;
         let plugin = match slot_action(slot, existing.is_some(), prior) {
             SlotAction::Reuse => {
                 refuse_a_foreign_slot_plugin(slot, existing.clone())?;
@@ -988,7 +988,7 @@ impl PgChangeStream {
                 .into_iter()
                 .find(|(sc, tb)| routes(&self.configured_tables, &self.bare_schema, sc, tb))
             {
-                let why = truncate_refusal_message(&schema, &table);
+                let why = truncate_refusal_message(&self.slot, &schema, &table);
                 if !yielded_any {
                     return Err(crate::source::cdc::checkpoint_identity::truncated(why));
                 }
@@ -1631,7 +1631,7 @@ pub(crate) fn truncate_targets(data: &str) -> Vec<(String, String)> {
 }
 
 /// Refuse a TRUNCATE on a captured table, naming why re-running cannot fix it.
-pub(crate) fn truncate_refusal_message(schema: &str, table: &str) -> String {
+pub(crate) fn truncate_refusal_message(slot: &str, schema: &str, table: &str) -> String {
     let qualified = if schema.is_empty() {
         table.to_string()
     } else {
@@ -1651,8 +1651,10 @@ pub(crate) fn truncate_refusal_message(schema: &str, table: &str) -> String {
          failing identically. \
          \
          First get the slot past this commit: \
-         SELECT pg_replication_slot_advance('<slot>', '<lsn past the truncate>'); \
-         re-baselining ALONE leaves the capture wedged, because the slot has not moved. \
+         `SELECT pg_replication_slot_advance('{slot}', pg_current_wal_lsn())` \
+         (on a standby `pg_last_wal_replay_lsn()` in place of `pg_current_wal_lsn()`); the changes \
+         it passes are in the table the new baseline reads. \
+         Re-baselining ALONE leaves the capture wedged, because the slot has not moved. \
          Then: {}",
         crate::source::cdc::checkpoint_identity::RECOVER
     )
@@ -2030,13 +2032,18 @@ pub(crate) fn row_image_verdict(images: &[(String, OldImage)]) -> crate::source:
     if keyed.is_empty() {
         return RowImage::Whole;
     }
+    let statements: Vec<String> = images
+        .iter()
+        .filter(|(_, img)| matches!(img, OldImage::PrimaryKey | OldImage::IndexColumns))
+        .map(|(t, _)| format!("ALTER TABLE {t} REPLICA IDENTITY FULL;"))
+        .collect();
     RowImage::KeyOnlyDeletes {
         why: format!(
             "{} of the captured table(s) put only a key in a DELETE, while INSERT and UPDATE keep \
-             their whole new-row image: {}. `ALTER TABLE <t> REPLICA IDENTITY FULL` if the \
-             before-image matters",
+             their whole new-row image: {}. If the before-image matters, run `{}`",
             keyed.len(),
-            keyed.join(", ")
+            keyed.join(", "),
+            statements.join(" ")
         ),
     }
 }
@@ -3885,15 +3892,16 @@ mod tests {
             "a list naming only OTHER tables must not fail this run"
         );
 
-        let msg = truncate_refusal_message("public", "orders");
+        let msg = truncate_refusal_message("s1", "public", "orders");
         assert!(
             msg.contains("public.orders")
+                && msg.contains("`SELECT pg_replication_slot_advance('s1', pg_current_wal_lsn())`")
                 && msg.ends_with(crate::source::cdc::checkpoint_identity::RECOVER),
             "the refusal must name the table AND the re-snapshot that recovers from \
              it; a bail with no way forward just moves the operator's problem: {msg}"
         );
         assert!(
-            truncate_refusal_message("", "orders").contains("`orders`"),
+            truncate_refusal_message("s1", "", "orders").contains("`orders`"),
             "a schema-less identity must not render a leading dot"
         );
     }
@@ -8443,8 +8451,9 @@ mod slot_creation_warning_tests {
                 "2 of the captured table(s) put only a key in a DELETE, while INSERT and UPDATE \
                  keep their whole new-row image: public.orders (its primary key), public.items \
                  (its replica identity index's columns; an UPDATE that changes a key column \
-                 outside that index stays one update). `ALTER TABLE <t> REPLICA IDENTITY FULL` \
-                 if the before-image matters"
+                 outside that index stays one update). If the before-image matters, run \
+                 `ALTER TABLE public.orders REPLICA IDENTITY FULL; ALTER TABLE public.items \
+                 REPLICA IDENTITY FULL;`"
             ),
             other @ (RowImage::Whole | RowImage::Partial { .. }) => {
                 panic!("a key-only identity must warn, got {other:?}")

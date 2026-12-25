@@ -142,9 +142,6 @@ pub(super) fn run_cdc_export(
     }
 
     let read_bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let config_dir = std::path::Path::new(config_path)
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
     let rss_before = crate::resource::get_rss_mb();
     let rss_sampler = crate::resource::RssPeakSampler::start(rss_before, 100);
     let mut meta = meta.or_else(|| engines.create_source(&config.source).ok());
@@ -157,7 +154,7 @@ pub(super) fn run_cdc_export(
         &run_id,
         state,
         &read_bytes,
-        config_dir,
+        config_path,
         meta.as_deref_mut(),
         strict,
         grants,
@@ -576,12 +573,25 @@ fn baseline_taken(
     Ok(recorded || marked)
 }
 
+/// The directory of the config at `config_path`.
+fn dir_of(config_path: &str) -> &std::path::Path {
+    std::path::Path::new(config_path)
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+}
+
+/// The arguments that name `export` of the config at `config_path` to a printed rivet command.
+fn export_args(config_path: &str, export: &str) -> String {
+    use super::report::shell_quote;
+    format!("-c {} -e {}", shell_quote(config_path), shell_quote(export))
+}
+
 /// The baseline legs this run executes, each table's done flag read from the state row or the destination marker.
 pub fn initial_snapshot_pending(
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
-    config_dir: &std::path::Path,
+    config_path: &str,
     grants: Option<&RunGrants>,
     opts: &super::RunOptions<'_>,
 ) -> Result<Vec<ExportConfig>> {
@@ -642,7 +652,7 @@ pub fn initial_snapshot_pending(
     let ckpt_path = cdc
         .checkpoint
         .as_deref()
-        .map(|raw| crate::source::cdc::resolve_checkpoint(raw, config_dir));
+        .map(|raw| crate::source::cdc::resolve_checkpoint(raw, dir_of(config_path)));
     let ckpt_resume = match ckpt_path.as_deref() {
         Some(p) => crate::source::cdc::Position::load(p)?.is_some(),
         None => false,
@@ -667,6 +677,7 @@ pub fn initial_snapshot_pending(
         checkpoint: ckpt_path.as_deref(),
         tls,
         prior,
+        export_args: Some(&export_args(config_path, &export.name)),
     })?;
     state.record_captured_tables(&capture, &capture_dest)?;
 
@@ -816,6 +827,7 @@ fn cdc_opts(
         declared_text: crate::source::cdc::DeclaredText::of(&defaults.configured_tables, overrides),
         engine: defaults.engine,
         configured_tables: defaults.configured_tables,
+        export_args: defaults.export_args,
     }
 }
 
@@ -827,11 +839,12 @@ fn run_cdc_inner(
     run_id: &str,
     state: &StateStore,
     read_bytes: &std::sync::Arc<std::sync::atomic::AtomicU64>,
-    config_dir: &std::path::Path,
+    config_path: &str,
     meta: Option<&mut (dyn crate::source::Source + 'static)>,
     strict: bool,
     grants: Option<RunGrants>,
 ) -> (Vec<crate::manifest::RunManifest>, Result<()>) {
+    let config_dir = dir_of(config_path);
     let url = match config.source.resolve_url() {
         Ok(u) => u,
         Err(e) => return (Vec::new(), Err(e)),
@@ -941,15 +954,18 @@ fn run_cdc_inner(
                     .map(|raw| crate::source::cdc::resolve_checkpoint(raw, config_dir)),
                 drain: DrainMode::from_until_current(cdc.until_current),
                 tls: config.source.tls.clone(),
-                opts: cdc_opts(
-                    engines,
-                    config,
-                    export,
-                    &cdc,
-                    wired.iter().map(|(t, _, _)| t.clone()).collect(),
-                    grants,
-                    &all_overrides,
-                ),
+                opts: CdcOpts {
+                    export_args: Some(export_args(config_path, &export.name)),
+                    ..cdc_opts(
+                        engines,
+                        config,
+                        export,
+                        &cdc,
+                        wired.iter().map(|(t, _, _)| t.clone()).collect(),
+                        grants,
+                        &all_overrides,
+                    )
+                },
             },
             outputs,
             format: export.format,
