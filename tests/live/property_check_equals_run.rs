@@ -53,10 +53,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         R_CODES,
     ),
     (
-        "check-run pre[exit=1 code=RIVET_SOURCE_TABLE_NOT_FOUND] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
-        R_CODES,
-    ),
-    (
         "check-strict-run pre[exit=1 code=RIVET_CLI_CHECK_REPORTED_ERRORS] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
         R_CODES,
     ),
@@ -70,10 +66,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
     ),
     (
         "check-strict-run pre[exit=1 code=RIVET_SOURCE_TABLE_NOT_FOUND] run[exit=1 code=RIVET_SOURCE_CDC_PREREQUISITE]",
-        R_CODES,
-    ),
-    (
-        "check-strict-run pre[exit=1 code=RIVET_SOURCE_TABLE_NOT_FOUND] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
         R_CODES,
     ),
     (
@@ -97,7 +89,7 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         R_WRAP,
     ),
     (
-        "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
+        "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_SOURCE_CDC_PREREQUISITE]",
         R_WRAP,
     ),
     (
