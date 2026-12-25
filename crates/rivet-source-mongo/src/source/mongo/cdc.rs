@@ -1773,7 +1773,7 @@ mod error_code_tests {
     /// A token cut or changed in the file is the same refusal and names the token, not the cursor or the server's setup.
     #[test]
     fn a_damaged_resume_token_is_refused_as_the_checkpoint_it_is() {
-        for rt in ["00ff", "0", "zz", "ю"] {
+        for rt in ["00ff", "0", "zz", "\u{e9}"] {
             let err = super::decode_resume_token(&serde_json::json!({ "rt": rt })).unwrap_err();
             crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
             let shown = format!(
