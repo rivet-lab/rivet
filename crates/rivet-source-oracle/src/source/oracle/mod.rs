@@ -1573,6 +1573,28 @@ mod tests {
         vec![packet(2, false, &accept), packet(6, true, &error)]
     }
 
+    /// A listener that refuses the connect message with the error `number`.
+    fn listener_refusal(number: usize) -> Vec<Vec<u8>> {
+        let said = format!("(DESCRIPTION=(ERR={number}))");
+        let len = u16::try_from(said.len()).unwrap().to_be_bytes();
+        let body = [&[0, 0], &len[..], said.as_bytes()].concat();
+        vec![packet(4, false, &body)]
+    }
+
+    /// The number a listener refuses with reaches the stop, whichever error the driver makes of it.
+    #[test]
+    fn a_listener_refusal_of_the_driver_gives_the_stop_its_number() {
+        for number in [12505, 12514, 12528] {
+            let err = refused_by(listener_refusal(number));
+            assert!(server_said(&err, &[number]), "{number}: {err:#}");
+            assert_eq!(
+                crate::error::code_of(&err),
+                Some(crate::error::codes::SOURCE_CONNECT_FAILED),
+                "{number}: {err:#}"
+            );
+        }
+    }
+
     /// The number a real driver error carries reaches the stop, so the missing table is told by it.
     #[test]
     fn a_database_error_of_the_driver_gives_the_stop_its_number() {
