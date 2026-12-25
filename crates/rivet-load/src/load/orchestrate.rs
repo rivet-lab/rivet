@@ -112,11 +112,7 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
                                 Ok(TableDone::Work(cdc_work(&report)))
                             }
                             None => {
-                                say(format!(
-                                    "CDC LOAD SKIP [{}]: {}",
-                                    plan.table,
-                                    skipped_because(journal)
-                                ));
+                                say(skip_line("CDC LOAD", &plan.table, journal));
                                 Ok(TableDone::Skipped(load::result::UP_TO_DATE))
                             }
                         }
@@ -133,11 +129,7 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
                                 Ok(TableDone::Work(Work::loaded(report.rows(), report.wrote())))
                             }
                             None => {
-                                say(format!(
-                                    "INCREMENTAL LOAD SKIP [{}]: {}",
-                                    plan.table,
-                                    skipped_because(journal)
-                                ));
+                                say(skip_line("INCREMENTAL LOAD", &plan.table, journal));
                                 Ok(TableDone::Skipped(load::result::UP_TO_DATE))
                             }
                         }
@@ -158,11 +150,7 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
                                 )))
                             }
                             None => {
-                                say(format!(
-                                    "LOAD SKIP [{}]: {}",
-                                    plan.table,
-                                    skipped_because(journal)
-                                ));
+                                say(skip_line("LOAD", &plan.table, journal));
                                 Ok(TableDone::Skipped(load::result::UP_TO_DATE))
                             }
                         }
@@ -1059,6 +1047,11 @@ fn skipped_because(journal: &load::result::JobJournal) -> &'static str {
         true => "up to date",
         false => "nothing to load, no staged run is Success",
     }
+}
+
+/// The report line of a `table` that `command` had nothing to write to.
+fn skip_line(command: &str, table: &str, journal: &load::result::JobJournal) -> String {
+    format!("{command} SKIP [{table}]: {}", skipped_because(journal))
 }
 
 /// The line of a load with nothing to write.
@@ -2366,7 +2359,10 @@ mod load_message_tests {
         );
         assert!(!later.contains("nothing has been loaded"), "{later}");
         let journal = load::result::JobJournal::new(false);
-        assert_eq!(skipped_because(&journal), "up to date");
+        assert_eq!(
+            skip_line("CDC LOAD", "t", &journal),
+            "CDC LOAD SKIP [t]: up to date"
+        );
         journal.no_success_staged();
         assert_eq!(
             skipped_because(&journal),

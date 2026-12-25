@@ -481,7 +481,8 @@ fn a_first_load_that_dies_after_appending_is_refused_until_the_leftovers_are_dro
         vec![],
     );
     assert!(
-        said.contains("no record of a successful rivet load") && said.contains("Drop or rename it"),
+        said.contains("no record of a successful rivet load")
+            && said.contains("drop it, do not rename it"),
         "the refusal says why and names the remedy:\n{said}"
     );
 
