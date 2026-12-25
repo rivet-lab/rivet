@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_column_grants_mssql::GrantLogin;
 use rivet::config::SourceType;
 
 /// One CDC rig per (table, capture instance, checkpoint, destination).
@@ -3200,21 +3201,24 @@ fn mssql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
     );
 }
 
-/// A session that keeps altering `table`, each time in a transaction that is rolled back, and takes the locks of an `ALTER` and of the capture job that follows it in both orders: the table then `cdc.captured_columns`, and the reverse. Between the two it waits until a session other than the capture job waits for it.
+/// A session that keeps altering `table`, each time in a transaction that is rolled back, and takes the locks of an `ALTER` and of the capture job that follows it in both orders: the table then `cdc.captured_columns`, and the reverse. Between the two it waits until a rivet session of `login` waits for it, and it starts with the first of them.
 struct AlteringSession {
     done: String,
     writer: std::thread::JoinHandle<()>,
 }
 
 impl AlteringSession {
-    /// Alter `dbo.table`, captured by `ci`, until told to stop.
-    fn over(table: &str, ci: &str) -> Self {
+    /// Alter `dbo.table`, captured as `dbo_table`, beside the rivet sessions of `login` until told to stop.
+    fn over(table: &str, login: &str) -> Self {
         let done = format!("{table}_done");
         mssql_cdc_exec(&format!("CREATE TABLE dbo.{done} (held INT)"));
         let stopped = format!("EXISTS (SELECT 1 FROM dbo.{done} WITH (NOLOCK))");
-        let waits = "EXISTS (SELECT 1 FROM sys.dm_exec_requests r \
-             JOIN sys.dm_exec_sessions s ON s.session_id = r.session_id \
-             WHERE r.blocking_session_id = @@SPID AND s.program_name NOT LIKE 'SQLAgent%')";
+        let rivet = format!(
+            "EXISTS (SELECT 1 FROM sys.dm_exec_sessions s \
+               LEFT JOIN sys.dm_exec_requests r ON r.session_id = s.session_id \
+              WHERE s.original_login_name = '{login}' AND s.program_name = 'tiberius'"
+        );
+        let waits = format!("{rivet} AND r.blocking_session_id = @@SPID)");
         let hold = format!(
             "WHILE NOT {waits} AND NOT {stopped} AND SYSDATETIME() < @end \
                WAITFOR DELAY '00:00:00.010'; \
@@ -3223,11 +3227,12 @@ impl AlteringSession {
         let alter = format!("ALTER TABLE dbo.{table} ALTER COLUMN v BIGINT;");
         let record = format!(
             "UPDATE cdc.captured_columns SET column_type = column_type \
-              WHERE object_id = OBJECT_ID('cdc.{ci}_CT');"
+              WHERE object_id = OBJECT_ID('cdc.dbo_{table}_CT');"
         );
         let sql = format!(
             "SET XACT_ABORT ON; SET DEADLOCK_PRIORITY HIGH; \
              DECLARE @held int = 0, @end datetime2 = DATEADD(SECOND, 60, SYSDATETIME()); \
+             WHILE NOT {rivet}) AND SYSDATETIME() < @end WAITFOR DELAY '00:00:00.005'; \
              WHILE NOT {stopped} AND SYSDATETIME() < @end BEGIN \
                BEGIN TRAN; {record} {hold} {alter} ROLLBACK; \
                BEGIN TRAN; {alter} {hold} {record} ROLLBACK; \
@@ -3247,10 +3252,21 @@ impl AlteringSession {
     }
 }
 
-/// Run `rig` while another session alters its captured table, and say how often that session held it. The session ends before the run is graded: the oracle reads the same table.
-fn run_beside_an_alter(rig: &Rig, table: &str, ci: &str) -> (std::process::Output, i64) {
-    let mut run = rig.spawn_args_env(&[], &[]);
-    let altering = AlteringSession::over(table, ci);
+/// A pinned capture of a table `(id, v)`, read by a login of its own so that a session beside the run can tell the run's sessions.
+fn scenario_of_its_own_login(label: &str) -> (CdcScenario, GrantLogin) {
+    let mut login = None;
+    let scn = CdcScenario::mssql_with(label, "id INT PRIMARY KEY, v INT", |rig, table| {
+        let own = login.insert(GrantLogin::whole_table(table));
+        rig.source_url(&own.url())
+    });
+    scn.rig.run_ok();
+    (scn, login.expect("the login the capture was shaped with"))
+}
+
+/// Run `scn` while another session alters its captured table, and say how often that session held the run. The session ends before the run is graded: the oracle reads the same table.
+fn run_beside_an_alter(scn: &CdcScenario, login: &GrantLogin) -> (std::process::Output, i64) {
+    let altering = AlteringSession::over(&scn.table, &login.0);
+    let mut run = scn.rig.spawn_args_env(&[], &[]);
     while std::process::Child::try_wait(&mut run).unwrap().is_none() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -3263,13 +3279,12 @@ fn run_beside_an_alter(rig: &Rig, table: &str, ci: &str) -> (std::process::Outpu
 #[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_a_run_beside_an_alter_waits_and_delivers() {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
-    let mut scn = CdcScenario::mssql("rivet_cdc_beside_alter", "id INT PRIMARY KEY, v INT");
-    let table = scn.table.clone();
+    let (mut scn, login) = scenario_of_its_own_login("rivet_cdc_beside_alter");
     let mut delivered = Vec::new();
     for id in 1..=3 {
-        scn.sql(&format!("INSERT INTO dbo.{table} VALUES ({id}, 10)"));
+        scn.sql(&format!("INSERT INTO dbo.{} VALUES ({id}, 10)", scn.table));
         scn.settle();
-        let (out, held) = run_beside_an_alter(&scn.rig, &table, &format!("dbo_{table}"));
+        let (out, held) = run_beside_an_alter(&scn, &login);
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "run {id}:\n{said}");
         assert!(held > 0, "run {id} never waited for the ALTER");
@@ -3283,12 +3298,14 @@ fn mssql_cdc_a_run_beside_an_alter_waits_and_delivers() {
 #[ignore = "live: requires docker compose stand"]
 fn mssql_a_partial_capture_instance_is_refused_beside_an_alter() {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
-    let mut scn = CdcScenario::mssql("rivet_cdc_partalter", "id INT PRIMARY KEY, v INT");
-    let table = scn.table.clone();
-    mssql_cdc_exec(&format!("ALTER TABLE dbo.{table} ADD late INT"));
-    scn.sql(&format!("INSERT INTO dbo.{table} VALUES (1, 10, 100)"));
+    let (mut scn, login) = scenario_of_its_own_login("rivet_cdc_partalter");
+    mssql_cdc_exec(&format!("ALTER TABLE dbo.{} ADD late INT", scn.table));
+    scn.sql(&format!(
+        "INSERT INTO dbo.{} VALUES (1, 10, 100)",
+        scn.table
+    ));
     scn.settle();
-    let (out, held) = run_beside_an_alter(&scn.rig, &table, &format!("dbo_{table}"));
+    let (out, held) = run_beside_an_alter(&scn, &login);
     assert!(held > 0, "the run never waited for the ALTER");
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
     let said = String::from_utf8_lossy(&out.stderr);
