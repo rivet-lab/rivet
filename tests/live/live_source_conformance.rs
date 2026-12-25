@@ -67,6 +67,7 @@ fn read(source: &mut dyn Source, query: &str, relation: Option<&str>) -> Collect
         upper_bound: None,
         key_rest: &[],
         key_range: false,
+        edge: None,
     };
     source.export(&request, &mut sink).expect("export");
     sink

@@ -883,7 +883,10 @@ mod compact_order_tests {
     #[test]
     fn the_cursor_order_is_the_one_the_incremental_view_ranks_by() {
         let order = CompactOrder::Cursor("updated_at".into()).order_by(&crate::bigquery::BigQuery);
-        assert_eq!(order, "`updated_at` IS NOT NULL DESC, `updated_at` DESC");
+        assert_eq!(
+            order,
+            "`updated_at` IS NOT NULL DESC, `updated_at` DESC, COALESCE(__seq, 0) DESC"
+        );
         let view = inc_dedup_view_sql(
             &crate::bigquery::BigQuery,
             "p.d.t",

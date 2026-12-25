@@ -3,6 +3,7 @@
 use super::chunking_matrix_guard::{all_fn_names, test_fns_of};
 use rivet::config::capability::{Capability, EngineCapabilities as _};
 use rivet::config::capability_cells::cell;
+use rivet::config::load::{LoadTargetKind, PartitionForm};
 use rivet::config::{DestinationType, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
 use rivet::types::kind::CommonKind;
@@ -11,7 +12,10 @@ use rivet_scenarios::attr::{
     Axis, Body, Column, Decl, External, ExternalPerSource, Matrix, Ran, Scenario,
     codes_without_a_row, matrix_columns,
 };
+use rivet_scenarios::csv::CsvPromise;
 use rivet_scenarios::leftover::column_runner;
+use rivet_scenarios::partition::{self, PartitionBy};
+use rivet_scenarios::runner::{Graded, RUNNER_ROWS, Reach, Runner, RunnerMatrix, RunnerRow, Seam};
 use rivet_scenarios::{UnitPhase, crash, guarantees, kind};
 use std::collections::{BTreeSet, HashSet};
 use std::io::Write as _;
@@ -62,32 +66,76 @@ fn registry() -> serde_json::Value {
                     serde_json::json!({ "id": id, "kind": kind, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "needs": need_ids(&d), "gap": d.open().filter(|_| d.body.axis() == Axis::Once), "gaps": gaps, "oracle": d.oracle, "cells": cells })
                 })
                 .collect();
-            let rows = [kinds(*matrix), scenarios].concat();
+            let rows = [kinds(*matrix), partitions(*matrix), scenarios].concat();
             let labels: Vec<&str> = columns.iter().map(|c| c.label()).collect();
             serde_json::json!({ "slug": matrix.slug(), "header": matrix.header(), "axis": axis, "columns": labels, "crashes": crashes(*matrix), "rows": rows })
         })
         .collect();
-    serde_json::json!({ "matrices": matrices, "artifacts": artifacts() })
+    serde_json::json!({ "matrices": matrices, "artifacts": artifacts(), "runners": runners() })
 }
 
-/// The derived kind rows of the type-fidelity matrix as the generator reads them; none for another matrix.
-fn kinds(matrix: Matrix) -> Vec<serde_json::Value> {
-    if matrix != Matrix::TypeFidelity {
+/// The derived partition rows of the load-spec matrix, each with a cell per warehouse; none for another matrix.
+fn partitions(matrix: Matrix) -> Vec<serde_json::Value> {
+    if matrix != Matrix::LoadSpec {
         return Vec::new();
     }
+    let cells = LoadTargetKind::ALL.map(|t| serde_json::json!({ "column": t.label(), "test": partition::TEST, "wrapper": null, "live": null }));
+    PartitionBy::ALL
+        .into_iter()
+        .flat_map(PartitionBy::rows)
+        .map(|(id, what)| serde_json::json!({ "id": id, "what": what, "axis": Axis::LoadTarget.kind(), "cells": cells }))
+        .collect()
+}
+
+/// The partition rows name every form the product's `partition:` block has, and their test is in its file.
+#[test]
+fn the_partition_rows_name_every_form_of_the_product() {
+    let named = PartitionBy::ALL.map(|by| format!("{by:?}"));
+    assert_eq!(named, PartitionForm::VARIANT_NAMES);
+    assert!(holds_test(partition::FILE, partition::TEST));
+}
+
+/// What a row of a kind promises and its cells.
+type KindCells = fn(CommonKind) -> (String, Vec<serde_json::Value>);
+
+/// The matrices with a row per common kind, each with what makes its cells.
+const KIND_MATRICES: &[(Matrix, KindCells)] = &[
+    (Matrix::TypeFidelity, fidelity_cells),
+    (Matrix::CsvFidelity, csv_cells),
+];
+
+/// The derived kind rows of the type matrices as the generator reads them; none for another matrix.
+fn kinds(matrix: Matrix) -> Vec<serde_json::Value> {
+    let derived = KIND_MATRICES.iter().find(|(m, _)| *m == matrix);
+    let Some((_, cells)) = derived else {
+        return Vec::new();
+    };
     CommonKind::ALL
         .into_iter()
         .map(|k| {
-            let cells: Vec<serde_json::Value> = kind::engines(k)
-                .into_iter()
-                .map(|e| {
-                    let live = serde_json::json!({ "file": kind::FILE, "body": kind::BODY, "variant": format!("{e:?}"), "kind": format!("{k:?}") });
-                    serde_json::json!({ "column": e.label(), "test": kind::test(k, e), "wrapper": null, "live": live })
-                })
-                .collect();
-            serde_json::json!({ "id": kind::row_id(k), "what": kind::what(k), "axis": Axis::Source.kind(), "reads": k.label(), "oracle": "independent", "cells": cells })
+            let (what, cells) = cells(k);
+            serde_json::json!({ "id": kind::row_id(k), "what": what, "axis": Axis::Source.kind(), "reads": k.label(), "oracle": "independent", "cells": cells })
         })
         .collect()
+}
+
+/// What a source column of `k` must keep, and a generated live cell per engine that has one.
+fn fidelity_cells(k: CommonKind) -> (String, Vec<serde_json::Value>) {
+    let cell = |e: SourceType| {
+        let live = serde_json::json!({ "file": kind::FILE, "body": kind::BODY, "variant": format!("{e:?}"), "kind": format!("{k:?}") });
+        serde_json::json!({ "column": e.label(), "test": kind::test(k, e), "wrapper": null, "live": live })
+    };
+    let cells = kind::engines(k).into_iter().map(cell).collect();
+    (kind::what(k).to_string(), cells)
+}
+
+/// What a CSV part must hold of a value of `k`, and the test of each promise that writes one.
+fn csv_cells(k: CommonKind) -> (String, Vec<serde_json::Value>) {
+    let cell = |p: CsvPromise| serde_json::json!({ "column": p.label(), "test": p.kinds_test(), "wrapper": null, "live": null });
+    (
+        kind::what_a_csv_cell_holds(k),
+        CsvPromise::ALL.into_iter().map(cell).collect(),
+    )
 }
 
 /// The derived crash rows of the resilience matrix as the generator reads them; none for another matrix.
@@ -129,6 +177,108 @@ fn artifacts() -> serde_json::Value {
         .collect();
     let engines: Vec<&str> = SourceType::ALL.iter().map(|e| e.label()).collect();
     serde_json::json!({ "header": HEADER, "engines": engines, "classes": classes, "rows": rows })
+}
+
+/// The runner matrices as the generator reads them: their columns and rows, each with the cells of the runners it grades itself.
+fn runners() -> Vec<serde_json::Value> {
+    let columns: Vec<&str> = Runner::all().into_iter().map(Runner::label).collect();
+    let cell = |row: &RunnerRow, runner: Runner| {
+        let (kind, name) = match row.graded(runner)? {
+            Graded::Test(name) => ("test", name.to_string()),
+            Graded::Holds(guarantee) => ("guarantee", format!("{guarantee:?}")),
+        };
+        Some(serde_json::json!({ "column": runner.label(), "kind": kind, "name": name }))
+    };
+    let row = |r: &RunnerRow| {
+        let cells: Vec<_> = Runner::all()
+            .into_iter()
+            .filter_map(|on| cell(r, on))
+            .collect();
+        serde_json::json!({ "id": r.id, "what": r.what, "reach": r.reach.label(), "seam": r.seam.map(Seam::label), "cells": cells })
+    };
+    RunnerMatrix::ALL
+        .into_iter()
+        .map(|m| {
+            let rows: Vec<_> = RUNNER_ROWS.iter().filter(|r| r.matrix == m).map(row).collect();
+            serde_json::json!({ "slug": m.slug(), "header": m.header(), "columns": columns, "rows": rows })
+        })
+        .collect()
+}
+
+/// Every runner a row is about has a cell or passes through the row's seam, and no other runner has one.
+#[test]
+fn every_runner_row_answers_for_every_runner() {
+    let faults: Vec<String> = RUNNER_ROWS
+        .iter()
+        .flat_map(|r| r.faults(&Runner::all()))
+        .collect();
+    assert_eq!(faults, Vec::<String>::new());
+    let ids: BTreeSet<&str> = RUNNER_ROWS.iter().map(|r| r.id).collect();
+    assert_eq!(ids.len(), RUNNER_ROWS.len(), "a row id is named twice");
+}
+
+/// A row over the change stream and the single runner.
+fn runner_row(
+    reach: Reach,
+    seam: Option<Seam>,
+    cells: &'static [(&'static [Runner], Graded)],
+) -> RunnerRow {
+    RunnerRow {
+        matrix: RunnerMatrix::Coverage,
+        id: "fixture",
+        what: "a fixture",
+        reach,
+        seam,
+        cells,
+    }
+}
+
+#[test]
+fn a_runner_row_names_each_hole_it_has() {
+    const ON_CDC: &[(&[Runner], Graded)] = &[(&[Runner::Cdc], Graded::Test("t"))];
+    const TWICE: &[(&[Runner], Graded)] = &[
+        (&[Runner::Cdc], Graded::Test("t")),
+        (&[Runner::Cdc], Graded::Test("u")),
+    ];
+    let single = Runner::all()[0];
+    let runners = [single, Runner::Cdc];
+    for (row, want) in [
+        (runner_row(Reach::Stream, None, ON_CDC), vec![]),
+        (
+            runner_row(Reach::Every, Some(Seam::JobWrapper), ON_CDC),
+            vec![],
+        ),
+        (
+            runner_row(Reach::Every, None, ON_CDC),
+            vec!["fixture: single has no cell and no seam"],
+        ),
+        (
+            runner_row(Reach::Every, Some(Seam::ChunkPreamble), ON_CDC),
+            vec![
+                "fixture: single has no cell and no seam",
+                "fixture: no cell, or a seam no runner needs",
+            ],
+        ),
+        (
+            runner_row(Reach::Stream, Some(Seam::JobWrapper), ON_CDC),
+            vec!["fixture: no cell, or a seam no runner needs"],
+        ),
+        (
+            runner_row(Reach::WholeQuery, None, &[]),
+            vec![
+                "fixture: single has no cell and no seam",
+                "fixture: no cell, or a seam no runner needs",
+            ],
+        ),
+        (
+            runner_row(Reach::Stream, None, TWICE),
+            vec!["fixture: cdc is graded twice"],
+        ),
+    ] {
+        assert_eq!(row.faults(&runners), want);
+    }
+    let outside = runner_row(Reach::Batch, None, ON_CDC).faults(&[Runner::Cdc]);
+    assert_eq!(outside, ["fixture: cdc is outside its reach"]);
 }
 
 /// A row's id in `matrix` and its kind there: the flag matrix keys a row that grades a flag by the flag.
@@ -195,7 +345,11 @@ fn the_scenario_matrices_are_the_generators_output() {
     let counts: serde_json::Value =
         serde_json::from_str(text.trim()).expect("the generator prints one JSON object");
     let listings: usize = Scenario::ALL.iter().map(|s| 1 + s.decl().also.len()).sum();
-    assert_eq!(counts["rows"], listings + CommonKind::ALL.len(), "{counts}");
+    let derived: usize = Matrix::ALL
+        .iter()
+        .map(|m| kinds(*m).len() + partitions(*m).len())
+        .sum();
+    assert_eq!(counts["rows"], listings + derived, "{counts}");
     for matrix in Matrix::ALL {
         assert!(
             Scenario::ALL.iter().any(|s| s.decl().matrix == *matrix),

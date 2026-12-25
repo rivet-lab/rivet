@@ -270,7 +270,9 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
             );
             let cur = wh.quote_ident("updated_at");
             assert!(
-                sql.contains(&format!("ORDER BY {cur} IS NOT NULL DESC, {cur} DESC")),
+                sql.contains(&format!(
+                    "ORDER BY {cur} IS NOT NULL DESC, {cur} DESC, COALESCE(__seq, 0) DESC"
+                )),
                 "{wh:?}: cursor order must guard NULL-baseline first: {sql}"
             );
             assert!(sql.contains("FALSE AS __is_deleted"), "{wh:?}: {sql}");
@@ -318,6 +320,20 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
             crate::config::SourceType::Mysql,
         );
         assert!(sql.contains("PARTITION BY `tenant`, `id`"));
+    }
+
+    #[test]
+    fn a_held_row_ranks_below_an_appended_one_and_above_those_held_longer() {
+        let rank = |mark| {
+            let sql = crate::load::cdc::rank_held_below_sql("l", mark);
+            let rest = sql
+                .strip_prefix("UPDATE l SET __seq = ")
+                .expect("an update");
+            let rank = rest.strip_suffix(" WHERE __seq IS NULL").expect("a rank");
+            rank.parse::<i64>().expect("a number")
+        };
+        assert!(rank(1) < rank(2) && rank(2) < 0);
+        assert!(rank(chrono::Utc::now().timestamp_micros()) < 0);
     }
 
     #[test]

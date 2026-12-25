@@ -224,7 +224,13 @@ impl ClickhouseLoader {
         let resp = client
             .post(self.url.expose())
             .basic_auth(&self.user, Some(pass.expose()))
-            .query(&[("wait_end_of_query", "1")])
+            .query(&[
+                ("wait_end_of_query", "1"),
+                (
+                    "insert_deduplicate",
+                    seeded!("clickhouse-drops-an-equal-part", "1", "0"),
+                ),
+            ])
             .query(params)
             .body(body)
             .send()
@@ -264,7 +270,12 @@ impl ClickhouseLoader {
             )
         })?;
         match status.is_success() {
-            true => Ok(text.trim().to_string()),
+            true => Ok(seeded!(
+                "clickhouse-unsorted-log-unchecked",
+                text.trim(),
+                text.trim_end_matches('\n')
+            )
+            .to_string()),
             false => Err((
                 Failure::Status(status.as_u16(), code),
                 crate::load::warehouse_http_error(
@@ -430,18 +441,19 @@ impl ClickhouseLoader {
         Ok(rows)
     }
 
-    /// Why an existing `<table>__changes` cannot take this load, read from the catalog.
+    /// Why the existing table `name` cannot take this load as its change log, read from the catalog; `restart` says how to start over without it.
     fn existing_changelog_conflict(
         &self,
-        table: &str,
+        name: &str,
+        restart: &str,
         shape: &ChangelogShape<'_>,
+        replicated: bool,
         pk: &[String],
         full: &[TargetColumnSpec],
     ) -> Result<Option<String>> {
-        let name = format!("{table}__changes");
         let found = self.query(&format!(
             "SELECT engine, sorting_key, partition_key FROM system.tables WHERE {} FORMAT TSVRaw",
-            self.system_filter(&name, "name")
+            self.system_filter(name, "name")
         ))?;
         let mut found = found.trim_end_matches('\n').splitn(3, '\t');
         let (Some(engine), Some(sorting_key), partition_key) =
@@ -451,7 +463,7 @@ impl ClickhouseLoader {
         };
         let cols = self.query(&format!(
             "SELECT name, type FROM system.columns WHERE {} FORMAT TSVRaw",
-            self.system_filter(&name, "table")
+            self.system_filter(name, "table")
         ))?;
         let existing: Vec<(&str, &str)> = cols.lines().filter_map(|l| l.split_once('\t')).collect();
         let declared: Vec<String> = full
@@ -464,18 +476,44 @@ impl ClickhouseLoader {
             .map(|s| s.column_name.as_str())
             .zip(canonical.split('\t'))
             .collect();
-        for warning in zone_less_columns(&TargetLoader::fqtn(self, &name), &existing, &wanted) {
+        let held = TargetLoader::fqtn(self, name);
+        for warning in zone_less_columns(&held, &existing, &wanted) {
             log::warn!(target: "rivet::load::clickhouse", "{warning}");
         }
         Ok(changelog_conflict(
-            &TargetLoader::fqtn(self, &name),
-            &TargetLoader::fqtn(self, table),
+            &held,
+            restart,
             shape,
             pk,
             (engine, sorting_key, partition_key),
             &existing,
             &wanted,
+        )
+        .or_else(|| {
+            on_one_replica(engine, replicated).then(|| {
+                format!(
+                    "{} Nothing was written. {restart}",
+                    one_replica_cause(&held, engine)
+                )
+            })
+        }))
+    }
+
+    /// The engine `system.tables` names for `table`; empty when there is none.
+    fn engine(&self, table: &str) -> Result<String> {
+        self.query(&format!(
+            "SELECT engine FROM system.tables WHERE {} FORMAT TSV",
+            self.system_filter(table, "name")
         ))
+    }
+
+    /// Whether the loader's database is a `Replicated` one, which copies table definitions to every replica and rows only of `Replicated…` tables.
+    fn in_replicated_database(&self) -> Result<bool> {
+        let engine = self.query(&format!(
+            "SELECT engine FROM system.databases WHERE name = {} FORMAT TSV",
+            literal(&self.database)
+        ))?;
+        Ok(engine.trim() == "Replicated")
     }
 
     /// `name = 'x' AND database = 'y'` for a `system.*` lookup of `table`.
@@ -516,16 +554,17 @@ impl TargetLoader for ClickhouseLoader {
         ))?;
         let target = self.quoted(table);
         let swap = self.quoted(&format!("{table}__rivet_swap"));
+        let engine = table_engine("MergeTree", self.in_replicated_database()?);
         self.query(&create_table_sql(
             "CREATE OR REPLACE TABLE",
             &swap,
             &columns_ddl(specs, &[]),
-            "MergeTree",
+            &engine,
             self.partition_by.as_deref(),
             &order_by(&self.cluster_by),
         ))?;
         crate::test_hook::maybe_panic_at("clickhouse_full_after_swap_created");
-        let read = PartRead::of(specs, &[]);
+        let read = PartRead::of(specs, &[], None);
         self.insert_uris(&swap, uris, &part_rows, Repeat::Undelivered, read.as_ref())?;
         let rows = self.number(&format!(
             "SELECT count() FROM {swap} SETTINGS select_sequential_consistency = 1"
@@ -551,6 +590,7 @@ impl TargetLoader for ClickhouseLoader {
         specs: &[TargetColumnSpec],
         uris: &[String],
         pk: &[String],
+        over_held: Option<i64>,
     ) -> Result<u64> {
         let part_rows = crate::load::before_write(checked_part_rows(
             || self.store(),
@@ -565,18 +605,21 @@ impl TargetLoader for ClickhouseLoader {
             pk,
             self.partition_by.as_deref(),
         ))?;
-        if let Some(why) = self.existing_changelog_conflict(table, &shape, pk, &full)? {
-            return Err(crate::load::refused(
-                crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
-                why,
-            ));
-        }
+        let replicated = self.in_replicated_database()?;
+        let log = format!("{table}__changes");
+        let restart = restart_log(
+            &TargetLoader::fqtn(self, &log),
+            &TargetLoader::fqtn(self, table),
+        );
+        refuse_conflict(
+            self.existing_changelog_conflict(&log, &restart, &shape, replicated, pk, &full)?,
+        )?;
         let ddl = columns_ddl(&full, shape.not_null) + &shape.version_column;
         self.query(&create_table_sql(
             "CREATE TABLE IF NOT EXISTS",
             &changes,
             &ddl,
-            shape.engine,
+            &table_engine(shape.engine, replicated),
             shape.partition,
             &shape.order_by,
         ))?;
@@ -584,7 +627,7 @@ impl TargetLoader for ClickhouseLoader {
             self.query(&alter)
                 .with_context(|| format!("adding new columns to `{table}__changes`"))?;
         }
-        let read = changelog_read(specs, shape.not_null);
+        let read = changelog_read(specs, shape.not_null, over_held);
         self.insert_uris(
             &changes,
             uris,
@@ -643,11 +686,7 @@ impl TargetLoader for ClickhouseLoader {
     }
 
     fn object_kind(&self, table: &str) -> Result<ObjectKind> {
-        let engine = self.query(&format!(
-            "SELECT engine FROM system.tables WHERE {} FORMAT TSV",
-            self.system_filter(table, "name")
-        ))?;
-        Ok(object_kind_of(&engine))
+        Ok(object_kind_of(&self.engine(table)?))
     }
 
     fn column_overlap(&self, table: &str, names: &[&str]) -> Result<(u64, u64)> {
@@ -670,24 +709,46 @@ impl TargetLoader for ClickhouseLoader {
         self.number(&format!("SELECT count() FROM {}", self.quoted(table)))
     }
 
-    fn adopt_as_changelog(&self, table: &str) -> Result<()> {
-        let from = self.quoted(table);
+    fn check_adoption(
+        &self,
+        table: &str,
+        specs: &[TargetColumnSpec],
+        uris: &[String],
+        pk: &[String],
+    ) -> Result<()> {
+        let held = TargetLoader::fqtn(self, table);
         if self.cdc {
             return Err(crate::load::refused(
                 crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
                 format!(
-                    "`{}` is a table from an earlier whole-table load; a ClickHouse CDC change log is \
+                    "`{held}` is a table from an earlier whole-table load; a ClickHouse CDC change log is \
                  a ReplacingMergeTree, which a table cannot become in place (ADR-0035 CH11). \
-                 Drop or rename `{}`, set a new `destination.prefix`, then `rivet run` and \
+                 Drop or rename `{held}`, set a new `destination.prefix`, then `rivet run` and \
                  `rivet load` — nothing was changed. The change log holds only changes from the \
                  stream's anchor on: to keep serving the table's existing rows, also set \
                  `cdc.initial: snapshot` (or a `cdc.backfill:`) before that run — the stream is \
-                 already anchored, so the snapshot overlaps it and no change falls between them",
-                    TargetLoader::fqtn(self, table),
-                    TargetLoader::fqtn(self, table)
+                 already anchored, so the snapshot overlaps it and no change falls between them"
                 ),
             ));
         }
+        let shape = changelog_shape(self.cdc, table, pk, self.partition_by.as_deref())?;
+        let restart = format!(
+            "Drop `{held}`, then start the export over with `rivet state reset`, `rivet run` and \
+             `rivet load`"
+        );
+        refuse_conflict(self.existing_changelog_conflict(
+            table,
+            &restart,
+            &shape,
+            self.in_replicated_database()?,
+            pk,
+            &changelog_specs(specs),
+        )?)?;
+        checked_part_rows(|| self.store(), uris, self.role(PartRole::CdcChangeLog)).map(|_| ())
+    }
+
+    fn adopt_as_changelog(&self, table: &str) -> Result<()> {
+        let from = self.quoted(table);
         let to = self.quoted(&format!("{table}__changes"));
         self.query_once(&format!("RENAME TABLE {from} TO {to}"))?;
         self.query(&format!(
@@ -865,9 +926,13 @@ fn changelog_specs(specs: &[TargetColumnSpec]) -> Vec<TargetColumnSpec> {
     full
 }
 
-/// How a change-log part is read: its meta columns come with the data columns, so a UUID read never drops them.
-fn changelog_read(specs: &[TargetColumnSpec], not_null: &[String]) -> Option<PartRead> {
-    PartRead::of(&changelog_specs(specs), not_null)
+/// How a change-log part is read: its meta columns come with the data columns, so a UUID read never drops them; `seq` is the `__seq` of every row, where the part holds none.
+fn changelog_read(
+    specs: &[TargetColumnSpec],
+    not_null: &[String],
+    seq: Option<i64>,
+) -> Option<PartRead> {
+    PartRead::of(&changelog_specs(specs), not_null, seq)
 }
 
 /// The engine, key and version column of a change log (ADR-0035 CH2, CH10).
@@ -914,10 +979,52 @@ fn changelog_shape<'a>(
     })
 }
 
+/// `engine` as a load creates it: the replicated form in a `Replicated` database.
+fn table_engine(engine: &str, replicated: bool) -> String {
+    let prefix = match seeded!("clickhouse-rows-on-one-replica", false, replicated) {
+        true => "Replicated",
+        false => "",
+    };
+    format!("{prefix}{engine}")
+}
+
+/// Whether a table of `engine` keeps its rows on the one replica that took them.
+fn on_one_replica(engine: &str, replicated: bool) -> bool {
+    replicated && !engine.starts_with("Replicated") && !engine.starts_with("Shared")
+}
+
+/// What is wrong with a table that keeps its rows on one replica.
+fn one_replica_cause(table: &str, engine: &str) -> String {
+    format!(
+        "`{table}` is a {engine} in a Replicated database: its rows are only on the replica that \
+         took them, and the others serve it without them."
+    )
+}
+
+/// How to start the change log `changes` under `view` over.
+fn restart_log(changes: &str, view: &str) -> String {
+    format!(
+        "Drop `{changes}` and `{view}`, then start the log over: an incremental \
+         export with `rivet state reset`; a CDC stream with its re-baseline. {}",
+        crate::source::cdc::checkpoint_identity::RECOVER
+    )
+}
+
+/// A refusal for the reason `why`, when there is one.
+fn refuse_conflict(why: Option<String>) -> Result<()> {
+    match why {
+        None => Ok(()),
+        Some(why) => Err(crate::load::refused(
+            crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
+            why,
+        )),
+    }
+}
+
 /// Why an existing change log (`engine`, `sorting_key`, `partition_key`, column types) cannot take a load shaped `shape` over `wanted`, or `None`.
 fn changelog_conflict(
     changes: &str,
-    view: &str,
+    restart: &str,
     shape: &ChangelogShape<'_>,
     pk: &[String],
     (engine, sorting_key, partition_key): (&str, &str, &str),
@@ -929,11 +1036,6 @@ fn changelog_conflict(
         .iter()
         .find_map(|p| engine.strip_prefix(p))
         .unwrap_or(engine);
-    let restart = format!(
-        "Drop `{changes}` and `{view}`, then start the log over: an incremental \
-         export with `rivet state reset`; a CDC stream with its re-baseline. {}",
-        crate::source::cdc::checkpoint_identity::RECOVER
-    );
     if engine != want_engine {
         return Some(format!(
             "`{changes}` is a {engine}, but this load writes a {want_engine} change log \
@@ -981,7 +1083,7 @@ fn changelog_conflict(
         let (_, have) = existing.iter().find(|(n, _)| *n == name)?;
         (*have != want && !zone_less_of(have, want)).then(|| {
             if let Some(depth) = uuid_bytes_depth(have, want) {
-                return uuid_bytes_conflict(changes, name, want, depth, &restart);
+                return uuid_bytes_conflict(changes, name, want, depth, restart);
             }
             format!(
                 "column `{name}` of `{changes}` is {have}, but the export now resolves it to {want}; \
@@ -1223,7 +1325,7 @@ fn uuid_from_bytes(expr: &str, depth: usize) -> String {
     )
 }
 
-/// How a part holding UUID columns is read: ClickHouse's Parquet reader hands a UUID over as `FixedString(16)`, which no direct insert into a `UUID` column accepts.
+/// How a part is read that is not inserted as it is: one whose rows get a `__seq`, or one holding UUID columns, as ClickHouse's Parquet reader hands a UUID over as `FixedString(16)`, which no direct insert into a `UUID` column accepts.
 struct PartRead {
     columns: String,
     select: String,
@@ -1231,45 +1333,46 @@ struct PartRead {
 }
 
 impl PartRead {
-    /// The read for `specs`, or `None` when none holds a UUID (the part is inserted as it is).
-    fn of(specs: &[TargetColumnSpec], not_null: &[String]) -> Option<Self> {
+    /// The read for `specs`, or `None` when none holds a UUID and no row gets a `seq` (the part is inserted as it is).
+    fn of(specs: &[TargetColumnSpec], not_null: &[String], seq: Option<i64>) -> Option<Self> {
         #[expect(clippy::wildcard_enum_match_arm)]
         let depth = |s: &TargetColumnSpec| match &s.target_type {
             TargetType::ClickHouse(t) => uuid_depth(t),
             _ => None,
         };
-        specs
+        let converts = specs
             .iter()
-            .any(|s| depth(s).is_some() && seeded!("clickhouse-uuid-lands-as-bytes", false, true))
-            .then(|| {
-                let quoted: Vec<String> = specs
-                    .iter()
-                    .map(|s| ClickHouse.quote_ident(&s.column_name))
-                    .collect();
-                let select = specs
-                    .iter()
-                    .zip(&quoted)
-                    .map(|(s, q)| match depth(s) {
-                        Some(d) => format!("{} AS {q}", uuid_from_bytes(q, d)),
-                        None => q.clone(),
-                    })
-                    .collect::<Vec<_>>();
-                let structure = specs
-                    .iter()
-                    .zip(&quoted)
-                    .map(|(s, q)| {
-                        format!(
-                            "{q} {}",
-                            file_column_type(s, not_null.contains(&s.column_name))
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                Self {
-                    columns: quoted.join(", "),
-                    select: select.join(", "),
-                    structure: structure.join(", "),
-                }
-            })
+            .any(|s| depth(s).is_some() && seeded!("clickhouse-uuid-lands-as-bytes", false, true));
+        (converts || seq.is_some()).then(|| {
+            let quoted: Vec<String> = specs
+                .iter()
+                .map(|s| ClickHouse.quote_ident(&s.column_name))
+                .collect();
+            let select = specs
+                .iter()
+                .zip(&quoted)
+                .map(|(s, q)| match (depth(s), seq) {
+                    (_, Some(seq)) if s.column_name == cdc::SEQ_COLUMN => seq.to_string(),
+                    (Some(d), _) => format!("{} AS {q}", uuid_from_bytes(q, d)),
+                    (None, _) => q.clone(),
+                })
+                .collect::<Vec<_>>();
+            let structure = specs
+                .iter()
+                .zip(&quoted)
+                .map(|(s, q)| {
+                    format!(
+                        "{q} {}",
+                        file_column_type(s, not_null.contains(&s.column_name))
+                    )
+                })
+                .collect::<Vec<_>>();
+            Self {
+                columns: quoted.join(", "),
+                select: select.join(", "),
+                structure: structure.join(", "),
+            }
+        })
     }
 
     /// `INSERT INTO target (columns) SELECT … FROM source`, the UUID columns converted.
@@ -1694,7 +1797,7 @@ mod tests {
             spec("us", list(RivetType::Uuid)),
             spec("name", RivetType::String),
         ];
-        let read = PartRead::of(&specs, &["id".to_string()]).expect("holds a uuid");
+        let read = PartRead::of(&specs, &["id".to_string()], None).expect("holds a uuid");
         assert_eq!(
             read.structure,
             "`id` Int64, `u` Nullable(FixedString(16)), \
@@ -1706,7 +1809,7 @@ mod tests {
              toUUID(UUIDNumToString(`u`)) AS `u`, \
              arrayMap(x1 -> toUUID(UUIDNumToString(x1)), `us`) AS `us`, `name` FROM input('s')"
         );
-        let log = changelog_read(&specs, &["id".to_string()]).expect("holds a uuid");
+        let log = changelog_read(&specs, &["id".to_string()], None).expect("holds a uuid");
         assert!(
             log.columns.starts_with("`__op`, `__pos`, `__seq`, `id`")
                 && log.select.starts_with("`__op`, `__pos`, `__seq`, `id`"),
@@ -1714,7 +1817,12 @@ mod tests {
             log.columns,
             log.select
         );
-        let key = PartRead::of(&specs, &["u".to_string()]).expect("holds a uuid");
+        let plain = [spec("id", RivetType::Int64)];
+        assert!(changelog_read(&plain, &[], None).is_none());
+        let ranked = changelog_read(&plain, &[], Some(7)).expect("each row gets a rank");
+        assert_eq!(ranked.columns, "`__op`, `__pos`, `__seq`, `id`");
+        assert_eq!(ranked.select, "`__op`, `__pos`, 7, `id`");
+        let key = PartRead::of(&specs, &["u".to_string()], None).expect("holds a uuid");
         assert!(
             key.structure.contains("`u` FixedString(16)"),
             "{}",
@@ -1723,7 +1831,8 @@ mod tests {
         assert!(
             PartRead::of(
                 &[spec("id", RivetType::Int64), spec("j", RivetType::Json)],
-                &[]
+                &[],
+                None
             )
             .is_none()
         );
@@ -1741,7 +1850,7 @@ mod tests {
         let conflict = |have: &str, want: &str| {
             changelog_conflict(
                 "d.t__changes",
-                "d.t",
+                &restart_log("d.t__changes", "d.t"),
                 &shape,
                 &pk,
                 ("MergeTree", "", ""),
@@ -1833,7 +1942,7 @@ mod tests {
             let (engine, sorting) = existing;
             changelog_conflict(
                 "d.t__changes",
-                "d.t",
+                &restart_log("d.t__changes", "d.t"),
                 shape,
                 key,
                 (engine, sorting, ""),
@@ -1948,7 +2057,7 @@ mod tests {
             let shape = changelog_shape(true, "t", &pk, partition).unwrap();
             changelog_conflict(
                 "d.t__changes",
-                "d.t",
+                &restart_log("d.t__changes", "d.t"),
                 &shape,
                 &pk,
                 ("ReplacingMergeTree", "id", existing),
@@ -1980,7 +2089,7 @@ mod tests {
             let shape = changelog_shape(true, "t", &pk, None).unwrap();
             changelog_conflict(
                 "d.t__changes",
-                "d.t",
+                &restart_log("d.t__changes", "d.t"),
                 &shape,
                 &pk,
                 ("ReplacingMergeTree", "id", ""),
@@ -2604,7 +2713,7 @@ mod tests {
             .unwrap();
         let specs = [spec("id", RivetType::Int64), spec("v", RivetType::String)];
         loader
-            .append_changelog("t", &specs, &[], &["id".to_string()])
+            .append_changelog("t", &specs, &[], &["id".to_string()], None)
             .unwrap();
         let rows = [
             (1, r#"{"lsn":"3D/484A4908"}"#, 0, "win"),
@@ -2678,6 +2787,7 @@ mod tests {
                 &[spec("id", RivetType::Int64)],
                 &[],
                 &["id".to_string()],
+                None,
             )
             .unwrap();
         let changes = loader.quoted("t__changes");
@@ -2777,9 +2887,9 @@ mod tests {
         let pk = ["id".to_string()];
         let uri = |name: &str| format!("gs://rivet-qa-ch-pull/{db}/{name}");
         let written = loader
-            .append_changelog("t", &specs, &[uri("ok.parquet")], &pk)
+            .append_changelog("t", &specs, &[uri("ok.parquet")], &pk, None)
             .unwrap();
-        let refused = loader.append_changelog("t", &specs, &[uri("null_key.parquet")], &pk);
+        let refused = loader.append_changelog("t", &specs, &[uri("null_key.parquet")], &pk, None);
         loader
             .create_current_view(
                 "t",
@@ -3062,6 +3172,117 @@ J10BsZgn5wxFlM4=
                     Some("RIVET_LOAD_COUNT_MISMATCH"),
                     "a drop that fails hides nothing: {case}"
                 ),
+            }
+        }
+    }
+
+    /// In a `Replicated` database every table a load creates is a replicated one, and a plain table there is neither appended to nor renamed.
+    #[test]
+    fn a_replicated_database_takes_replicated_tables() {
+        crate::host_env::set("RIVET_CH_REPLICA_PASSWORD", "x");
+        for (database, existing, prefix, refused) in [
+            ("Atomic", "MergeTree", "", false),
+            ("Replicated", "MergeTree", "Replicated", true),
+            ("Replicated", "ReplicatedMergeTree", "Replicated", false),
+            ("Replicated", "SharedMergeTree", "Replicated", false),
+        ] {
+            let stand =
+                crate::test_stub::http::Stand::start(move |seen, _| match seen.text.as_str() {
+                    s if s.contains("system.databases") => (200, format!("{database}\n")),
+                    s if s.starts_with("SELECT engine, sorting_key") => {
+                        (200, format!("{existing}\t\t\n"))
+                    }
+                    s if s.starts_with("SELECT engine") => (200, format!("{existing}\n")),
+                    s if s.starts_with("SELECT count()") => (200, "0".into()),
+                    _ => (200, String::new()),
+                });
+            let loader = ClickhouseLoader::new(
+                stand.endpoint(),
+                "d",
+                "u",
+                "RIVET_CH_REPLICA_PASSWORD",
+                crate::config::DestinationConfig::default(),
+            );
+            let specs = [spec("id", RivetType::Int64)];
+            loader.materialize("t", &specs, &[], None).unwrap();
+            let appended = loader.append_changelog("t", &specs, &[], &[], None);
+            let adopted = loader.check_adoption("t", &specs, &[], &[]);
+            let sent: Vec<String> = stand.seen().into_iter().map(|r| r.text).collect();
+            let case = format!("{database} {existing}: {sent:#?}");
+            let created: Vec<&String> = sent.iter().filter(|s| s.starts_with("CREATE")).collect();
+            assert_eq!(created.len(), if refused { 1 } else { 2 }, "{case}");
+            let engine = format!("ENGINE = {prefix}MergeTree ");
+            assert!(created.iter().all(|s| s.contains(&engine)), "{case}");
+            assert!(!sent.iter().any(|s| s.starts_with("RENAME")), "{case}");
+            for (result, said) in [
+                (appended.map(|_| ()), "then start the log over"),
+                (adopted, "then start the export over"),
+            ] {
+                let Err(e) = result else {
+                    assert!(!refused, "{case}");
+                    continue;
+                };
+                assert!(refused, "{e:#}: {case}");
+                assert_eq!(
+                    crate::error::error_code(&e),
+                    Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT")
+                );
+                let text = format!("{e:#}");
+                assert!(
+                    text.contains(said) && text.contains("only on the replica"),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    /// An existing log is compared with the load whatever the catalog leaves empty: a log that sorts and partitions by nothing is checked too.
+    #[test]
+    fn a_log_that_sorts_by_nothing_is_checked_before_an_append() {
+        crate::host_env::set("RIVET_CH_LOG_PASSWORD", "x");
+        for (held, sorted, refused) in [
+            ("Nullable(Int32)", "", true),
+            ("Nullable(Int32)", "id", true),
+            ("Nullable(Int64)", "", false),
+        ] {
+            let stand =
+                crate::test_stub::http::Stand::start(move |seen, _| match seen.text.as_str() {
+                    s if s.starts_with("SELECT engine, sorting_key") => {
+                        (200, format!("MergeTree\t{sorted}\t\n"))
+                    }
+                    s if s.starts_with("SELECT name, type") => (200, format!("id\t{held}\n")),
+                    s if s.starts_with("SELECT toTypeName") => (
+                        200,
+                        "Nullable(String)\tNullable(String)\tNullable(Int64)\tNullable(Int64)\n"
+                            .into(),
+                    ),
+                    _ => (200, String::new()),
+                });
+            let loader = ClickhouseLoader::new(
+                stand.endpoint(),
+                "d",
+                "u",
+                "RIVET_CH_LOG_PASSWORD",
+                crate::config::DestinationConfig::default(),
+            );
+            let specs = [spec("id", RivetType::Int64)];
+            let got = loader.append_changelog("t", &specs, &[], &["id".to_string()], None);
+            let sent: Vec<String> = stand.seen().into_iter().map(|r| r.text).collect();
+            let case = format!("{held} sorted by {sorted:?}: {sent:#?}");
+            assert_eq!(got.is_err(), refused, "{case}");
+            let writes = sent.iter().any(|s| !s.starts_with("SELECT"));
+            assert_eq!(writes, !refused, "{case}");
+            let asked = loader.check_adoption("t", &specs, &[], &["id".to_string()]);
+            assert_eq!(asked.is_err(), refused, "asked before the rename: {case}");
+            for (e, held) in [(got.err(), "`d.t__changes`"), (asked.err(), "`d.t`")] {
+                let Some(e) = e else { continue };
+                assert_eq!(
+                    crate::error::error_code(&e),
+                    Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT"),
+                    "{case}"
+                );
+                let said = format!("{e:#}");
+                assert!(said.contains(&format!("of {held} is")), "{said}");
             }
         }
     }

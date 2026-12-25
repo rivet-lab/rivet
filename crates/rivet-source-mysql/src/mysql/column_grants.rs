@@ -264,6 +264,36 @@ mod tests {
     }
 
     #[test]
+    fn a_denied_read_the_export_seam_already_coded_as_a_query_failure_keeps_its_grants_code() {
+        let mysql: &[&'static dyn crate::source::engine_interface::EngineInterface] =
+            &[&crate::mysql::MysqlEngine];
+        let read = || crate::source::code_read_failure(server_said(1143));
+        let batch = crate::source::column_grants::code_a_revoked_column(
+            read(),
+            "orders",
+            Some(mysql),
+            false,
+        );
+        assert_eq!(
+            crate::error::code_of(&batch),
+            Some(crate::error::codes::SOURCE_COLUMNS_UNREADABLE)
+        );
+        let leg = crate::source::column_grants::code_a_revoked_column(
+            read(),
+            "orders",
+            Some(mysql),
+            true,
+        );
+        crate::error::assert_coded(&leg, "RIVET_SOURCE_CDC_GRANTS_CHANGED", 2);
+        let off =
+            crate::source::column_grants::code_a_revoked_column(read(), "orders", None, false);
+        assert_eq!(
+            crate::error::code_of(&off),
+            Some(crate::error::codes::SOURCE_QUERY_FAILED)
+        );
+    }
+
+    #[test]
     fn a_denied_read_under_the_policy_is_coded_with_the_replan_remedy_and_nothing_else_is() {
         let code = crate::error::codes::SOURCE_COLUMNS_UNREADABLE;
         let coded = crate::source::column_grants::code_a_revoked_column(

@@ -79,6 +79,15 @@ scenarios:
     oracle: { test: a_cdc_run_without_its_success_marker_is_a_delivery_oracle }
     mongo: { test: a_cdc_run_without_its_success_marker_is_a_delivery_mongo }
 
+  - id: first_cdc_run_with_baseline_parts_keeps_its_anchor
+    what: "a first CDC run whose baseline wrote its parts and could not write `manifest.json` keeps its slot or checkpoint and says so: a row deleted before the next run reaches the destination as a delete"
+    code: [RIVET_DEST_MANIFEST_NOT_WRITTEN]
+    postgres: { test: a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_postgres }
+    mysql: { test: a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_mysql }
+    mssql: { test: a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_mssql }
+    oracle: { test: a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_oracle }
+    mongo: { test: a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_mongo }
+
   - id: run_reconcile_failure_is_a_failed_run
     what: "`run --reconcile` whose count does not match exits 3 and is recorded failed with no `_SUCCESS`: `rivet load` keeps the last good run, and the next run and load deliver the source"
     postgres: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_postgres }
@@ -364,6 +373,19 @@ scenarios:
     oracle: { test: a_cdc_truncate_is_refused_by_code_oracle }
     mongo: { test: a_cdc_truncate_is_refused_by_code_mongo }
 
+  - id: cdc_table_replaced_code
+    what: "another table under a captured name (swapped in by a rename, or created after the old one was dropped) is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source; SQL Server's capture instance follows the renamed table, so the stream is refused as RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH (exit 1) and reads nothing"
+    postgres: { test: a_replaced_cdc_table_is_refused_by_code_postgres }
+    mysql: { test: a_replaced_cdc_table_is_refused_by_code_mysql }
+    mssql: { test: a_replaced_cdc_table_is_refused_by_code_mssql }
+    oracle: { test: a_replaced_cdc_table_is_refused_by_code_oracle }
+    mongo: { test: a_replaced_cdc_table_is_refused_by_code_mongo }
+
+  - id: cdc_copy_swapped_in_accepted
+    what: "a copy with the same rows swapped in under a captured name (a schema-change tool) is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5) until `rivet state accept` keeps the stream; then the changes made after the swap are delivered. PostgreSQL only: MySQL reads the cut-over of gh-ost and pt-osc on (row `cdc_mysql_the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running`), and on Oracle and MongoDB the log names the old changes by the name of today or ends the stream, so only the re-baseline is offered"
+    varies: none
+    cell: { test: a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept }
+
   - id: cdc_replaced_column_code
     what: "a column dropped and another added after a change was written never takes the change's value: PostgreSQL and MySQL refuse as RIVET_SOURCE_CDC_UNDECODABLE (exit 5) until the old column is put back, which delivers each value under the name it was written by; SQL Server refuses a capture instance without the new column, Oracle a change older than the DDL, and MongoDB carries the field in the `document` column under its own name"
     code: [RIVET_SOURCE_CDC_UNDECODABLE]
@@ -575,6 +597,46 @@ scenarios:
     mssql: { test: reserved_column_is_refused_into_clickhouse_mssql }
     oracle: { test: reserved_column_is_refused_into_clickhouse_oracle }
 
+  - id: equal_parts_all_land_clickhouse
+    what: "a full export whose rows repeat (a `query:` without the key), loaded into ClickHouse in several equal parts: a server that drops an insert equal to an earlier one of the table, as ClickHouse Cloud and replicated tables do, still ends with every row of every part"
+    needs: [mode_full]
+    postgres: { test: a_load_serves_every_row_of_equal_parts_postgres }
+    mysql: { test: a_load_serves_every_row_of_equal_parts_mysql }
+    mssql: { test: a_load_serves_every_row_of_equal_parts_mssql }
+    oracle: { test: a_load_serves_every_row_of_equal_parts_oracle }
+    mongo: { test: a_load_serves_every_row_of_equal_parts_mongo }
+
+  - id: replicated_database__full
+    what: "a full export into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source, and a table there that keeps its rows on one server, as an earlier rivet created it, is replaced by the next load"
+    needs: [mode_full]
+    postgres: { test: a_full_load_into_a_replicated_database_postgres }
+    mysql: { test: a_full_load_into_a_replicated_database_mysql }
+    mssql: { test: a_full_load_into_a_replicated_database_mssql }
+    oracle: { test: a_full_load_into_a_replicated_database_oracle }
+    mongo: { test: a_full_load_into_a_replicated_database_mongo }
+
+  - id: replicated_database__incremental
+    what: "an incremental export into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source"
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_into_a_replicated_database_postgres }
+    mysql: { test: an_incremental_load_into_a_replicated_database_mysql }
+    mssql: { test: an_incremental_load_into_a_replicated_database_mssql }
+    oracle: { test: an_incremental_load_into_a_replicated_database_oracle }
+
+  - id: replicated_database__resume
+    what: "a MongoDB `resume: true` export into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source"
+    varies: none
+    cell: { test: a_resume_load_into_a_replicated_database }
+
+  - id: replicated_database__cdc
+    what: "a change stream into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source"
+    needs: [mode_cdc, cdc_load_clickhouse]
+    postgres: { test: a_stream_load_into_a_replicated_database_postgres }
+    mysql: { test: a_stream_load_into_a_replicated_database_mysql }
+    mssql: { test: a_stream_load_into_a_replicated_database_mssql }
+    oracle: { test: a_stream_load_into_a_replicated_database_oracle }
+    mongo: { test: a_stream_load_into_a_replicated_database_mongo }
+
   - id: reserved_source_column_bigquery
     what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into BigQuery is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows; on Oracle the column exists only as a quoted identifier"
     needs: [mode_incremental]
@@ -621,7 +683,7 @@ scenarios:
     mongo: { test: a_missing_relation_exits_by_its_code_whatever_its_name_holds_mongo }
 
   - id: missing_column_exits_by_its_code
-    what: "2026-11-05 finding D1 of the stop-class verification (VP-8 class): a column the table does not hold fails the read with exit 1 whatever words its name holds (SQL Server and Oracle carry RIVET_SOURCE_QUERY_FAILED; PostgreSQL and MySQL raise the driver error uncoded today, so their cells assert the exit alone); the driver numbers that name a missing or forbidden object or column (SQL Server 207/208/229/230, MySQL 1054/1142/1143, ORA-00904/00942/01031) are typed permanent, where a column named login_timeout, dns_cache or deadlock_flag exited 2 on SQL Server, MySQL and Oracle because the exit was read from the words of the message that holds the name; the plain-named neighbours (amount, region_code) exit 1 everywhere. MongoDB refuses `query:` itself by RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED, and quotes the words back"
+    what: "2026-11-05 finding D1 of the stop-class verification (VP-8 class): a column the table does not hold fails the read by RIVET_SOURCE_QUERY_FAILED with exit 1 whatever words its name holds, with and without `--strict`; the driver numbers that name a missing or forbidden object or column (SQL Server 207/208/229/230, MySQL 1054/1142/1143, ORA-00904/00942/01031) are typed permanent, where a column named login_timeout, dns_cache or deadlock_flag exited 2 on SQL Server, MySQL and Oracle because the exit was read from the words of the message that holds the name; the plain-named neighbours (amount, region_code) exit 1 everywhere. MongoDB refuses `query:` itself by RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED, and quotes the words back"
     postgres: { test: a_missing_column_exits_by_its_code_whatever_its_name_holds_postgres }
     mysql: { test: a_missing_column_exits_by_its_code_whatever_its_name_holds_mysql }
     mssql: { test: a_missing_column_exits_by_its_code_whatever_its_name_holds_mssql }

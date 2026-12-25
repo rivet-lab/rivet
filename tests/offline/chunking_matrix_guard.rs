@@ -52,6 +52,8 @@ use rivet::pipeline::BatchRunner;
 use rivet::types::kind::CommonKind;
 use rivet_core::facade::types::RivetType;
 use rivet_core::facade::types::target::ExportTarget;
+use rivet_scenarios::csv::CsvPromise;
+use rivet_scenarios::runner::Seam;
 use serde::Deserialize;
 
 /// The coverage ledgers and each one's admitted-gap ratchet ceiling. LOWER a
@@ -211,12 +213,7 @@ const MATRICES: &[(&str, usize)] = &[
     ("docs/config-validation-matrix.yaml", 0),
     // Generated from the scenario registry; columns are the clap leaves.
     ("docs/cli-surface-matrix.yaml", 0),
-    // CSV writer-fidelity — the TEXT-writer class round-7 opened: the CSV writer has
-    // its own value rendering AND escaping that Parquet's binary path never exercises,
-    // and two silent losses lived there (pre-1970 timestamp → empty cell; un-escaped
-    // header split off the data). Columns split silent-value-loss vs escape-corruption;
-    // the value cells assert against an INDEPENDENT oracle (hard-coded string / DuckDB
-    // re-read), not the writer's own rendering (the self-oracle that hid the bug). 0 gaps.
+    // Generated from `CommonKind::ALL` and the scenario registry; columns are the CSV promises.
     ("docs/csv-fidelity-matrix.yaml", 0),
     // Source conformance — every `Source` method called directly on a live source, one
     // test body for the SQL engines. A mutation sweep left 101 whole-body stubs of
@@ -388,9 +385,7 @@ const MATRICES: &[(&str, usize)] = &[
     // Raised 0 -> 1 (2026-11-22): the PostgreSQL timestamp-as-text cell is a disagreement of batch and stream, an open defect with a ledger entry (#1162).
     // Lowered 1 -> 0 (2026-12-24): the stream delivers the server's text of a PostgreSQL timestamp declared text, as batch does.
     ("docs/cdc-type-fidelity-matrix.yaml", 0),
-    // Load spec (ADR-0034) — `load.partition` form × granularity × warehouse target. The
-    // BigQuery form cells are live (run + load + tables.get per cell); Snowflake cells are
-    // SQL-text proofs (no live Snowflake from this stand); duckdb/clickhouse are `na`. 0 gaps.
+    // Generated from `PartitionBy::ALL`, `CommonKind::ALL` and the scenario registry; columns are the load targets.
     ("docs/load-spec-matrix.yaml", 0),
     // The same config three times (whole, unchanged, delta) per mode x warehouse x engine.
     // Lowered 3 -> 0 (2026-10-14): the Oracle CDC-into-a-warehouse cells grade the ADR-0037 refusal by code.
@@ -432,10 +427,9 @@ struct Scenario {
     /// The one cell of a row that varies over nothing.
     #[serde(default)]
     cell: Option<Cell>,
-    /// The row's prose. Read by guard #8, which derives the rows whose `na`
-    /// cells REST on the ADR-0028 seam from the ledger itself rather than from
-    /// a hand-kept list here.
+    /// The row's prose.
     #[serde(default)]
+    #[allow(dead_code)]
     what: Option<String>,
     /// Guarantee ids the row's body pins; `guarantee_cells` grades them against the body.
     #[serde(default)]
@@ -447,6 +441,12 @@ struct Scenario {
     /// The common kind a derived `type_*` row grades; an engine that reads no column as it is absent.
     #[serde(default)]
     reads: Option<String>,
+    /// The runners a generated runner row is about; one outside it, or carried by the row's `seam:`, is absent.
+    #[serde(default)]
+    reach: Option<String>,
+    /// The place in the code that carries a runner row for the runners with no cell.
+    #[serde(default)]
+    seam: Option<String>,
     /// Cells of the runners an engine column does not name: a `batch_crash_*` row's extra runners.
     #[serde(default)]
     runners: HashMap<String, Cell>,
@@ -534,7 +534,7 @@ impl Scenario {
         })
     }
 
-    /// `(column, cell)` generated from the row's axis: its one cell under [`NO_AXIS`] when it varies over nothing, else one per declared column, each present unless the row `needs:` a capability, whose refused columns `capability_matrix_guard` derives, or `reads:` a kind the engine's type table does not answer.
+    /// `(column, cell)` generated from the row's axis: its one cell under [`NO_AXIS`] when it varies over nothing, else one per declared column, each present unless the row `needs:` a capability, whose refused columns `capability_matrix_guard` derives, or `reads:` a kind the engine or warehouse does not hold.
     fn resolved_cells<'a>(&'a self, engines: &'a [String], path: &str) -> Vec<(&'a str, &'a Cell)> {
         if self.varies == Some(RowAxis::None) {
             let columns: BTreeSet<&String> = self.cells.keys().collect();
@@ -560,7 +560,9 @@ impl Scenario {
             .iter()
             .filter_map(|eng| match self.cells.get(eng) {
                 Some(cell) => Some((eng.as_str(), cell)),
-                None if !self.needs.is_empty() || self.unread_on(eng) => None,
+                None if !self.needs.is_empty() || self.reach.is_some() || self.unread_on(eng) => {
+                    None
+                }
                 None => panic!("{path} scenario '{}' is missing column '{}'", self.id, eng),
             })
             .collect()
@@ -1059,6 +1061,11 @@ fn column_axes() -> Vec<(&'static str, Option<RowAxis>, BTreeSet<String>)> {
             None,
             Leaf::ALL.iter().map(|l| l.path().to_string()).collect(),
         ),
+        (
+            "CsvPromise",
+            None,
+            CsvPromise::ALL.map(|p| p.label().to_string()).into(),
+        ),
     ]
 }
 
@@ -1075,10 +1082,6 @@ const NOT_ENUM_KEYED: &[(&str, &str)] = &[
     (
         "docs/config-validation-matrix.yaml",
         "columns are the two properties of a ConfigRule row, not an enum",
-    ),
-    (
-        "docs/csv-fidelity-matrix.yaml",
-        "columns are the two CSV properties, not an enum",
     ),
 ];
 
@@ -1568,13 +1571,11 @@ fn runner_matrix_columns_are_derived_from_the_batch_runners() {
 /// Before ADR-0028 the drift gate, the Form-B harvest and the shape-drift warn
 /// were re-assembled by hand in seven commit loops, and the ledger graded each
 /// one because each could forget. They now run once, from the CommitLedger the
-/// runners feed, in `finalize_export` — so those rows say `na: shared seam` and
+/// runners feed, in `finalize_export` — so those rows say `seam: job_tail` and
 /// the honest guard for them is not more cells, it is this: that the seam has
 /// exactly one caller and no runner re-applies it.
 ///
-/// That claim was prose in three `what:` fields and nothing checked it. If a
-/// runner starts calling the seam itself, those rows quietly become lies (a
-/// per-runner application graded by an `na` cell that says there isn't one) —
+/// If a runner starts calling the seam itself, those rows quietly become lies —
 /// the runner-bypass class returning through the door the ADR closed. This turns
 /// that into a diff-time failure naming the rows that would be affected.
 ///
@@ -1592,28 +1593,19 @@ fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
          seam that no longer exists by that name passes over nothing.",
     );
 
-    // The ledger rows whose `na:` cells REST on the seam being singular, read
-    // from the ledger itself rather than hand-listed here — so a row that starts
-    // (or stops) depending on the seam is named by the message without anyone
-    // remembering to update this test.
     let matrix = load_matrix(RUNNER_MATRIX);
     let seam_rows: Vec<&str> = matrix
         .scenarios
         .iter()
-        .filter(|s| {
-            s.what
-                .as_deref()
-                .is_some_and(|w| w.contains("finalize_export"))
-        })
+        .filter(|s| s.seam.as_deref() == Some(Seam::JobTail.label()))
         .map(|s| s.id.as_str())
         .collect();
     super::nonvacuity::require_enumerated(
         seam_rows.len(),
         2,
-        "scenarios of the runner ledger that cite the finalize_export seam",
-        "Those rows are `na` BECAUSE the tail is applied once; if they no longer say so, \
-         either the ADR was reversed (then they need per-runner cells again) or the prose \
-         drifted away from the mechanism it depends on.",
+        "rows of the runner ledger that the job tail carries",
+        "Those rows have no cell on most runners BECAUSE the tail is applied once; if none \
+         names the seam, they need a cell per runner again.",
     );
 
     let callers = top_level_callers_of(TAIL_SEAM);
@@ -1642,7 +1634,7 @@ fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
             format!(
                 " `{caller}` is a COMMIT LOOP: this is the runner-bypass class returning — \
                  the tail re-applied per runner, which is what ADR-0028 removed and what \
-                 rows [{}] now describe as shared-seam `na` cells.",
+                 rows [{}] now leave to the seam.",
                 seam_rows.join(", ")
             )
         } else {
@@ -1653,7 +1645,7 @@ fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
              caller.{runner} If a second dispatcher genuinely needs the tail, add it to \
              TAIL_SEAM_CALLERS with its reason; if a runner needs a feature the seam does not \
              give it, that feature is per-runner again and rows [{}] of {RUNNER_MATRIX} need \
-             real cells instead of `na: shared seam`.",
+             real cells instead of `seam: job_tail`.",
             seam_rows.join(", ")
         );
     }

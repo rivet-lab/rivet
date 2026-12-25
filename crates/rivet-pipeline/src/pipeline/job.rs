@@ -102,20 +102,20 @@ fn key_descriptor_json(plan: &ResolvedRunPlan, key_native_type: Option<&str>) ->
     Some(obj.to_string())
 }
 
-/// Capture failure-forensics context at run OPEN, best-effort.
+/// Capture failure-forensics context at run OPEN, best-effort; a failed column probe is returned coded as `rivet check` codes it.
 fn capture_open_forensics(
     plan: &ResolvedRunPlan,
     state: &StateStore,
     summary: &mut RunSummary,
     want_key: bool,
     meta: &mut MetaConn<'_>,
-) {
+) -> Option<anyhow::Error> {
     let Some(src) = meta.get() else {
         log::debug!(
             "open-forensics: no source connection for '{}'",
             plan.export_name
         );
-        return;
+        return meta.open_failure();
     };
     summary.server_context_json = src.server_context();
     match crate::plan::type_probe::probe_mappings(
@@ -172,12 +172,24 @@ fn capture_open_forensics(
                 );
             }
             summary.open_mappings = Some(mappings);
+            None
         }
-        Err(e) => log::debug!(
-            "open-forensics: type_mappings failed for '{}': {e}",
-            plan.export_name
-        ),
+        Err(e) => Some(open_probe_failure(plan, e)),
     }
+}
+
+/// A failed open column probe, logged and coded as `rivet check` codes its cause.
+fn open_probe_failure(plan: &ResolvedRunPlan, e: anyhow::Error) -> anyhow::Error {
+    log::debug!(
+        "open-forensics: type_mappings failed for '{}': {e}",
+        plan.export_name
+    );
+    crate::source::code_read_failure(crate::source::code_a_missing_relation(
+        e,
+        &plan.export_name,
+        plan.source_table.as_deref(),
+        Some(&plan.base_query),
+    ))
 }
 
 /// The run's column plan.
@@ -185,6 +197,7 @@ pub(super) fn plan_open_columns(
     plan: &ResolvedRunPlan,
     open: &mut Option<Vec<crate::types::TypeMapping>>,
     strict: bool,
+    unresolved: Option<anyhow::Error>,
 ) -> Result<()> {
     let subject = format!("export '{}'", plan.export_name);
     match open.as_ref() {
@@ -204,11 +217,16 @@ pub(super) fn plan_open_columns(
             }
             *open = Some(planned);
         }
-        None if strict => crate::rivet_bail!(
-            crate::error::codes::TYPE_UNSAFE_MAPPING,
-            "{subject}: strict mode: the column types could not be resolved at run start, so \
-             the type policy cannot be checked (run `rivet check --type-report` to see why)"
-        ),
+        None if strict => {
+            if let Some(cause) = seeded!("strict-hides-why-types-are-unread", None, unresolved) {
+                return Err(cause);
+            }
+            crate::rivet_bail!(
+                crate::error::codes::TYPE_UNSAFE_MAPPING,
+                "{subject}: strict mode: the column types could not be resolved at run start, so \
+                 the type policy cannot be checked (run `rivet check --type-report` to see why)"
+            )
+        }
         None => {}
     }
     Ok(())
@@ -386,6 +404,7 @@ pub(super) struct MetaConn<'a> {
     engines: crate::source::engine_interface::Engines,
     cfg: &'a crate::config::SourceConfig,
     src: Option<Box<dyn crate::source::Source>>,
+    failed: Option<anyhow::Error>,
 }
 
 impl<'a> MetaConn<'a> {
@@ -394,11 +413,24 @@ impl<'a> MetaConn<'a> {
         engines: crate::source::engine_interface::Engines,
         cfg: &'a crate::config::SourceConfig,
     ) -> Self {
+        let (src, failed) = match engines.create_source(cfg) {
+            Ok(src) => (Some(src), None),
+            Err(e) => (
+                None,
+                Some(crate::pipeline::single::attach_connect_hint(e, cfg)),
+            ),
+        };
         Self {
             engines,
             cfg,
-            src: engines.create_source(cfg).ok(),
+            src,
+            failed,
         }
+    }
+
+    /// Why the run's open could not connect, once.
+    pub(super) fn open_failure(&mut self) -> Option<anyhow::Error> {
+        self.failed.take()
     }
 
     /// No connection yet; the first `require` opens one.
@@ -408,6 +440,7 @@ impl<'a> MetaConn<'a> {
             engines: crate::pipeline::TEST_ENGINES,
             cfg,
             src: None,
+            failed: None,
         }
     }
 
@@ -1133,17 +1166,44 @@ pub(super) fn ledger_begin_run(
     Ok(started_at)
 }
 
+/// The interrupted run whose parts this run adopts instead of reading their rows again.
+fn continued_run(plan: &ResolvedRunPlan, progress: &ProgressClaim<'_>) -> Result<Option<String>> {
+    match &plan.strategy {
+        ExtractionStrategy::Chunked(cp) if cp.checkpoint => {
+            Ok(progress.chunk_run()?.map(|(run_id, _)| run_id))
+        }
+        ExtractionStrategy::Keyset(_) => progress.resume_run_id(),
+        ExtractionStrategy::Chunked(_)
+        | ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::TimeWindow { .. } => Ok(None),
+    }
+}
+
+/// [`begin_batch_run`] for a run that holds `progress`, keeping the parts of the run it continues.
+fn begin_claimed_run(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    export_family: &str,
+    run_id: &str,
+    progress: &ProgressClaim<'_>,
+) -> Result<()> {
+    let continued = continued_run(plan, progress)?;
+    begin_batch_run(state, plan, export_family, run_id, continued.as_deref())
+}
+
 /// Mark a batch run `running` at its START: the parts of the runs it closes are removed, then its ledger row, then its running marker.
 pub(super) fn begin_batch_run(
     state: &StateStore,
     plan: &ResolvedRunPlan,
     export_family: &str,
     run_id: &str,
+    continued: Option<&str>,
 ) -> Result<()> {
     seeded!(
         "dead-parts-read-after-their-row-closes",
         (),
-        super::dead_parts::remove_dead_snapshot_parts(state, plan)?
+        super::dead_parts::remove_dead_parts(state, plan, continued)?
     );
     let started_at = ledger_begin_run(
         state,
@@ -1154,7 +1214,7 @@ pub(super) fn begin_batch_run(
     )?;
     seeded!(
         "dead-parts-read-after-their-row-closes",
-        super::dead_parts::remove_dead_snapshot_parts(state, plan)?,
+        super::dead_parts::remove_dead_parts(state, plan, continued)?,
         ()
     );
     super::finalize::write_running_manifest(plan, export_family, run_id, &started_at);
@@ -1494,16 +1554,69 @@ fn run_batch_runner(
     }
 }
 
+/// `e` with the code of a revoked column or a missing relation where the read failed for one.
+fn coded_read_failure(
+    e: anyhow::Error,
+    plan: &ResolvedRunPlan,
+    cdc_leg: bool,
+    meta: &MetaConn<'_>,
+) -> anyhow::Error {
+    let e = crate::source::column_grants::code_a_revoked_column(
+        e,
+        &plan.export_name,
+        meta.engines().grants_of(&plan.source),
+        cdc_leg,
+    );
+    crate::source::code_a_missing_relation(
+        e,
+        &plan.export_name,
+        plan.source_table.as_deref(),
+        Some(&plan.base_query),
+    )
+}
+
+/// Refuse a run that read no row because its source holds none at or past the stored cursor; the run leaves nothing to resume.
+fn refuse_an_empty_read_of_a_refilled_source(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    progress: &ProgressClaim<'_>,
+    summary: &mut RunSummary,
+    meta: &mut MetaConn<'_>,
+) -> Result<()> {
+    let read_nothing = summary.total_rows == 0 && summary.manifest_parts.is_empty();
+    if !read_nothing || !plan.strategy.continues_stored_cursor() {
+        return Ok(());
+    }
+    let stored = progress.cursor()?;
+    if stored.last_cursor_value.is_none() {
+        return Ok(());
+    }
+    let held = meta
+        .get()
+        .map(|src| super::refilled::behind(src, plan, &stored));
+    let behind = match held {
+        Some(Ok(answer)) => answer,
+        _ => super::refilled::behind(meta.reopen()?, plan, &stored)?,
+    };
+    let refused = super::refilled::refuse_when_behind(plan, behind);
+    if refused.is_err() {
+        summary.cursor_high = None;
+        state.forget_run_shape(&summary.run_id)?;
+    }
+    refused
+}
+
 /// The refusals a run meets after its record is opened and before it reads a row, a binding question its source did not answer among them.
 fn refused_before_reading(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     strict: bool,
+    unresolved: Option<anyhow::Error>,
     asked: super::incarnation::Asked,
 ) -> Result<()> {
     let answered = asked.told_to(summary);
     warn_then_check_settle(plan, summary.open_mappings.as_deref())
-        .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, strict))
+        .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, strict, unresolved))
         .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan))
         .and(answered)
 }
@@ -1542,13 +1655,13 @@ fn execute_resolved_plan(
     let rss_sampler = crate::resource::RssPeakSampler::start(rss_before, 100);
     let mut summary = RunSummary::new(plan);
     summary.apply_context = tail.apply_context;
-    if let Err(e) = begin_batch_run(state, plan, tail.family, &summary.run_id) {
+    if let Err(e) = begin_claimed_run(state, plan, tail.family, &summary.run_id, &progress) {
         rss_sampler.stop();
         let summary = synthetic_failed_summary(&plan.export_name, &e);
         return (Err(e), summary);
     }
     let ledger_run_id = summary.run_id.clone();
-    capture_open_forensics(plan, state, &mut summary, tail.record_load_spec, &mut meta);
+    let cause = capture_open_forensics(plan, state, &mut summary, tail.record_load_spec, &mut meta);
 
     let harm = HarmBracket::open_on(meta.get());
 
@@ -1559,7 +1672,7 @@ fn execute_resolved_plan(
         });
     }
 
-    let gate = refused_before_reading(plan, &mut summary, tail.strict, bound.asked);
+    let gate = refused_before_reading(plan, &mut summary, tail.strict, cause, bound.asked);
     let result = match gate {
         Err(e) => Err(e),
         Ok(()) => run_batch_runner(
@@ -1573,24 +1686,15 @@ fn execute_resolved_plan(
     };
     let settled = settle_run_lease(result, &run_lease, state, plan, &summary.run_id);
     let lease_lost = settled.lost();
-    let result = settled.into_result();
+    let result = settled.into_result().and_then(|()| {
+        refuse_an_empty_read_of_a_refilled_source(state, plan, &progress, &mut summary, &mut meta)
+    });
     let data_complete = result.is_ok();
     let result = match result {
         Ok(()) => super::finalize::finalize_export(plan, Some(state), &mut summary),
         Err(e) => {
             super::finalize::finalize_export_records(&mut summary);
-            let e = crate::source::column_grants::code_a_revoked_column(
-                e,
-                &plan.export_name,
-                meta.engines().grants_of(&plan.source),
-                tail.cdc_leg,
-            );
-            Err(crate::source::code_a_missing_relation(
-                e,
-                &plan.export_name,
-                plan.source_table.as_deref(),
-                Some(&plan.base_query),
-            ))
+            Err(coded_read_failure(e, plan, tail.cdc_leg, &meta))
         }
     };
 
@@ -1865,6 +1969,30 @@ fn run_snapshot_legs(
     }
 }
 
+/// Refuse captured tables this run cannot go on with (another table under a name, mixed `_id` types under a baseline), else what it reads.
+fn hold_tables(
+    opts: &RunOptions<'_>,
+    (config, export, config_path): (&Config, &ExportConfig, &str),
+    state: &StateStore,
+    meta: &mut Option<Box<dyn crate::source::Source>>,
+    pending: &[ExportConfig],
+) -> Result<super::cdc_tables::CapturedNumbers> {
+    let tables = super::cdc_tables::refuse_replaced_tables(
+        opts.engines,
+        config,
+        export,
+        state,
+        config_path,
+        meta.as_deref_mut(),
+        pending,
+    )?;
+    if !pending.is_empty() {
+        let config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
+        refuse_mixed_id_types(opts.engines, config, export, config_dir)?;
+    }
+    Ok(tables)
+}
+
 /// A stop before the baseline legs: releases a first run's anchor, notifies and fails the export.
 fn stop_around_baseline(
     config: &Config,
@@ -1918,11 +2046,7 @@ pub fn run_export_job_inner(
         let cdc_config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
         let grants = match super::cdc_job::resolve_grants(opts.engines, config, export) {
             Ok(g) => g,
-            Err(e) => {
-                let summary = synthetic_failed_summary(&export.name, &e);
-                crate::notify::maybe_send(config.notifications.as_ref(), &summary);
-                return (Err(e), summary);
-            }
+            Err(e) => return stop_around_baseline(config, export, state, None, e),
         };
         let mut meta = opts.engines.create_source(&config.source).ok();
         let first_run = super::cdc_release::FirstRun::of(
@@ -1946,15 +2070,18 @@ pub fn run_export_job_inner(
         };
         if let Err(e) = super::cdc_job::refuse_lost_file_anchor(config, export, state, config_path)
         {
-            let summary = synthetic_failed_summary(&export.name, &e);
-            crate::notify::maybe_send(config.notifications.as_ref(), &summary);
-            return (Err(e), summary);
+            return stop_around_baseline(config, export, state, None, e);
         }
-        if !pending.is_empty()
-            && let Err(e) = refuse_mixed_id_types(opts.engines, config, export, cdc_config_dir)
-        {
-            return stop_around_baseline(config, export, state, first_run, e);
-        }
+        let tables = match hold_tables(
+            opts,
+            (config, export, config_path),
+            state,
+            &mut meta,
+            &pending,
+        ) {
+            Ok(tables) => tables,
+            Err(e) => return stop_around_baseline(config, export, state, first_run, e),
+        };
         let meta = if pending.is_empty() { meta } else { None };
         let outcomes = run_snapshot_legs(
             config_path,
@@ -1965,13 +2092,7 @@ pub fn run_export_job_inner(
             config_dir,
             opts,
         );
-        let first_run = first_run.filter(|_| {
-            seeded!(
-                "validate-failed-baseline-releases-its-anchor",
-                true,
-                outcomes.iter().all(|(_, leg)| leg.validated != Some(false))
-            )
-        });
+        let first_run = first_run.and_then(|first| first.unless_a_leg_wrote_parts(&outcomes));
         let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
             let outcome = super::cdc_job::run_cdc_export(
                 config_path,
@@ -1983,6 +2104,7 @@ pub fn run_export_job_inner(
                 meta,
             );
             super::cdc_job::record_file_anchor(config, export, state, config_path, &outcome.0);
+            tables.keep(state, &outcome.0);
             outcome
         });
         if let Some(first) = first_run {
@@ -2265,7 +2387,7 @@ mod snapshot_leg_tests {
     fn a_run_whose_tables_are_not_known_reads_nothing() {
         let mut plan = crate::plan::test_support::test_plan();
         let refused = |plan: &ResolvedRunPlan, asked| {
-            refused_before_reading(plan, &mut RunSummary::new(plan), false, asked)
+            refused_before_reading(plan, &mut RunSummary::new(plan), false, None, asked)
         };
         assert!(refused(&plan, Default::default()).is_ok());
         plan.source.source_type = crate::config::SourceType::Postgres;
@@ -2509,6 +2631,38 @@ mod tests {
         assert!(state.get_metrics(Some("orders"), 1).unwrap().is_empty());
     }
 
+    /// A stream whose source cannot be opened fails its run under its own name.
+    #[test]
+    fn a_stream_with_no_source_is_a_failed_run_of_that_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("a.yaml").display().to_string();
+        let config = Config::from_yaml(
+            "source: { type: postgres, url: \"postgresql://u:p@127.0.0.1:1/db\" }\n\
+             exports:\n  - name: c\n    mode: cdc\n    tables: [orders]\n    format: parquet\n\
+             \x20   cdc: { slot: s1 }\n    destination: { type: local, path: ./out }\n",
+        )
+        .unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let opts = RunOptions {
+            validate: false,
+            reconcile: false,
+            resume: false,
+            force: false,
+            params: None,
+            parallel_snapshots: false,
+            strict: false,
+            engines: crate::pipeline::TEST_ENGINES,
+        };
+        let export = &config.exports[0];
+        let (result, summary) =
+            run_export_job_inner(&config_path, &config, export, &state, dir.path(), &opts);
+        assert!(result.is_err(), "the test engines open no source");
+        assert_eq!(
+            (summary.export_name.as_str(), summary.status.as_str()),
+            ("c", "failed")
+        );
+    }
+
     /// A resume that ADOPTS a prior run's id must still close the row the ledger was opened under.
     #[test]
     fn an_adopted_run_id_does_not_strand_the_row_the_ledger_opened() {
@@ -2722,6 +2876,43 @@ mod tests {
     /// The claim a run of `plan` holds on `st`.
     fn claimed<'s>(st: &'s StateStore, plan: &ResolvedRunPlan) -> ProgressClaim<'s> {
         st.claim(plan.progress_key()).unwrap()
+    }
+
+    #[test]
+    fn a_run_goes_on_with_the_run_its_own_strategy_resumes() {
+        let keyset = keyset_plan(false);
+        let st = anchored_state(&keyset);
+        let on = continued_run(&keyset, &claimed(&st, &keyset)).unwrap();
+        assert_eq!(on.as_deref(), Some("r1"), "a keyset run");
+
+        let plain = chunked_plan_with_quality(None);
+        let mut kept = plain.clone();
+        if let ExtractionStrategy::Chunked(cp) = &mut kept.strategy {
+            cp.checkpoint = true;
+        }
+        let st = StateStore::open_in_memory().unwrap();
+        st.create_chunk_run("c1", "orders", "h", 3).unwrap();
+        let progress = claimed(&st, &kept);
+        let on = continued_run(&kept, &progress).unwrap();
+        assert_eq!(on.as_deref(), Some("c1"), "a checkpointed chunk run");
+        let on = continued_run(&plain, &progress).unwrap();
+        assert_eq!(on, None, "a chunk run without its checkpoint");
+    }
+
+    #[test]
+    fn a_claimed_run_is_recorded_running_at_its_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = keyset_plan(false);
+        plan.destination.path = Some(dir.path().to_string_lossy().into_owned());
+        let st = anchored_state(&plan);
+        begin_claimed_run(&st, &plan, "orders", "r2", &claimed(&st, &plan)).unwrap();
+        let running: Vec<String> = st
+            .dead_runs(&plan.export_name, &plan.source.state_key())
+            .unwrap()
+            .into_iter()
+            .map(|run| run.run_id)
+            .collect();
+        assert_eq!(running, ["r2"]);
     }
 
     #[test]
@@ -3477,9 +3668,11 @@ mod tests {
     #[test]
     fn a_run_that_begins_closes_the_running_rows_of_the_runs_that_died_before_it() {
         let state = crate::state::StateStore::open_in_memory().unwrap();
-        let plan = chunked_plan_with_quality(None);
-        begin_batch_run(&state, &plan, "orders", "run_dead").expect("a writable state");
-        begin_batch_run(&state, &plan, "orders", "run_next").expect("a writable state");
+        let out = tempfile::tempdir().unwrap();
+        let mut plan = chunked_plan_with_quality(None);
+        plan.destination.path = Some(out.path().to_string_lossy().into_owned());
+        begin_batch_run(&state, &plan, "orders", "run_dead", None).expect("a writable state");
+        begin_batch_run(&state, &plan, "orders", "run_next", None).expect("a writable state");
         let rows = state.recent_run_status(10, false).unwrap();
         let mut seen: Vec<(String, String)> =
             rows.into_iter().map(|r| (r.run_id, r.status)).collect();
@@ -3498,9 +3691,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("s.db");
         let state = crate::state::StateStore::open_at_path(&db).expect("a state DB");
-        let plan = chunked_plan_with_quality(None);
+        let mut plan = chunked_plan_with_quality(None);
+        plan.destination.path = Some(dir.path().join("out").display().to_string());
         let prefix = crate::pipeline::finalize::destination_uri_for_manifest(&plan.destination);
-        begin_batch_run(&state, &plan, "orders", "run_ok").expect("a writable state");
+        begin_batch_run(&state, &plan, "orders", "run_ok", None).expect("a writable state");
         let open_runs = || {
             let mut ids: Vec<String> = state
                 .active_run_ids_on_prefix(&prefix)
@@ -3523,7 +3717,7 @@ mod tests {
                  BEGIN SELECT RAISE(ABORT, 'the state is not writable'); END;",
             )
             .unwrap();
-        let err = begin_batch_run(&state, &plan, "orders", "run_refused").unwrap_err();
+        let err = begin_batch_run(&state, &plan, "orders", "run_refused", None).unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
             Some("RIVET_STATE_NOT_WRITABLE")
@@ -4330,16 +4524,42 @@ mod tests {
         };
         let plan = test_plan();
         let mut open = lossy();
-        assert!(plan_open_columns(&plan, &mut open, false).is_ok());
+        assert!(plan_open_columns(&plan, &mut open, false, None).is_ok());
         assert_eq!(open.as_ref().map(Vec::len), Some(1), "warn keeps the plan");
-        let err = plan_open_columns(&plan, &mut lossy(), true).unwrap_err();
+        let err = plan_open_columns(&plan, &mut lossy(), true, None).unwrap_err();
         assert!(format!("{err:#}").contains("ts"), "{err:#}");
-        assert!(plan_open_columns(&plan, &mut None, false).is_ok());
-        let err = plan_open_columns(&plan, &mut None, true).unwrap_err();
+        assert!(plan_open_columns(&plan, &mut None, false, None).is_ok());
+        let err = plan_open_columns(&plan, &mut None, true, None).unwrap_err();
         assert!(
             format!("{err:#}").contains("could not be resolved"),
             "{err:#}"
         );
+    }
+
+    /// A run whose open could not connect hands the cause on once.
+    #[test]
+    fn an_open_that_could_not_connect_says_why_once() {
+        let source = crate::plan::test_support::test_plan().source;
+        let mut meta = MetaConn::open(crate::pipeline::TEST_ENGINES, &source);
+        let said = [meta.open_failure(), meta.open_failure()].map(|cause| cause.is_some());
+        assert_eq!(said, [true, false], "the test engine opens no connection");
+    }
+
+    /// Strict with no resolved column types stops with the cause the probe met, not a type verdict.
+    #[test]
+    fn strict_with_unresolved_types_stops_with_the_cause_the_probe_met() {
+        let plan = crate::plan::test_support::test_plan();
+        let cause = crate::error::coded(
+            crate::error::codes::SOURCE_CONNECT_FAILED,
+            "password rejected",
+        );
+        let err = plan_open_columns(&plan, &mut None, true, Some(cause)).unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_SOURCE_CONNECT_FAILED")
+        );
+        let cause = crate::error::coded(crate::error::codes::SOURCE_CONNECT_FAILED, "unused");
+        assert!(plan_open_columns(&plan, &mut None, false, Some(cause)).is_ok());
     }
 
     /// A column the export's format cannot write stops the plan before any read, under warn and strict alike.
@@ -4362,12 +4582,12 @@ mod tests {
         csv.format = FormatType::Csv;
         let parquet = test_plan();
         for strict in [false, true] {
-            let err = plan_open_columns(&csv, &mut wide(), strict).unwrap_err();
+            let err = plan_open_columns(&csv, &mut wide(), strict, None).unwrap_err();
             assert_eq!(
                 crate::error::error_code(&err),
                 Some("RIVET_CONFIG_FORMAT_COLUMN_UNSUPPORTED")
             );
-            assert!(plan_open_columns(&parquet, &mut wide(), strict).is_ok());
+            assert!(plan_open_columns(&parquet, &mut wide(), strict, None).is_ok());
         }
     }
 
@@ -4403,6 +4623,7 @@ mod tests {
             engines: crate::pipeline::TEST_ENGINES,
             cfg,
             src: Some(Box::new(src)),
+            failed: None,
         }
     }
 
@@ -4632,6 +4853,7 @@ mod tests {
                 engines: crate::pipeline::TEST_ENGINES,
                 cfg: &plan.source,
                 src: Some(Box::new(finer_source())),
+                failed: None,
             };
             capture_open_forensics(&plan, &state, &mut summary, want_key, &mut meta);
             summary.open_finer_than_microsecond

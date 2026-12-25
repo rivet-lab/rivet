@@ -127,7 +127,7 @@ pub(crate) fn admit_columns(
     if let Some(w) = unsettled_timestamp_cursor_warning(plan, Some(&mappings)) {
         log::warn!("{w}");
     }
-    plan_open_columns(plan, &mut Some(mappings), strict)
+    plan_open_columns(plan, &mut Some(mappings), strict, None)
 }
 
 /// The exports `config` runs for `export_name` with every `partition_by` expanded, as `run` selects them.
@@ -206,11 +206,18 @@ fn refuse_stored_progress(
     let Some(state) = state else {
         return Ok(());
     };
-    let bound = match src {
-        Some(src) => super::incarnation::bound_to_schemas(plan, src)?,
-        None => None,
+    let Some(src) = src else {
+        return refused_by_state(state, config, plan);
     };
-    let key = bound.as_ref().unwrap_or(plan).progress_key();
+    let bound = super::incarnation::bound_to_schemas(plan, src)?;
+    let plan = bound.as_ref().unwrap_or(plan);
+    refused_by_state(state, config, plan)?;
+    super::refilled::refuse_progress_past_the_source(state, plan, src)
+}
+
+/// The refusal the stored progress alone gives a run of `plan`.
+fn refused_by_state(state: &StateStore, config: &Config, plan: &ResolvedRunPlan) -> Result<()> {
+    let key = plan.progress_key();
     super::renamed::refuse_renamed_export(config, state, &key)?;
     state.refuse_what_a_run_refuses(key, plan.strategy.needs_cursor_state())
 }

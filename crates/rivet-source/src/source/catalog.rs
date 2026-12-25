@@ -30,6 +30,9 @@ pub trait Catalog {
     /// `(column, full native type)` for `table` where the wire metadata lacks widths and labels.
     fn native_column_types(&mut self, table: &str) -> Result<Vec<(String, String)>>;
 
+    /// The catalog's number of the table each name of a CDC stream stands for now, in their order, `None` for a name that finds no table; an engine whose log or capture tells that another table took the name answers with an empty list.
+    fn table_numbers(&mut self, captured: &[String]) -> Result<Vec<Option<String>>>;
+
     /// The schema the server finds each name of `relations` (one part or two) in for this login, in their order, `None` for a name that finds no relation; an engine whose URL already names what a bare name means answers with an empty list.
     fn schemas_of(&mut self, relations: &[Vec<NamePart>]) -> Result<Vec<Option<String>>>;
 }

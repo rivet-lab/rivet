@@ -8,8 +8,11 @@ use std::collections::BTreeSet;
 pub mod artifact;
 pub mod attr;
 pub mod crash;
+pub mod csv;
 pub mod kind;
 pub mod leftover;
+pub mod partition;
+pub mod runner;
 pub mod side;
 pub use rivet::pipeline::UnitPhase;
 
@@ -234,18 +237,6 @@ fn after_source_read<S: Stand>(stand: &mut S) {
     got.assert_physical(rows, rows, "recovery after a pre-write crash");
 }
 
-/// The parts and rows the `found` parts a crash left beside the recovery: none where the run removes dead parts.
-fn orphans<S: Stand>(stand: &S, found: usize, rows: i64) -> (usize, i64) {
-    if leftover::removes_dead_parts(stand.tracks_cursor(), stand.page_size()) {
-        (0, 0)
-    } else {
-        (
-            found,
-            leftover::rows_in_first_parts(stand.page_size(), found, rows),
-        )
-    }
-}
-
 /// The parts a crash left on disk, at least one and at most the units the stand has in flight.
 fn found_on_disk<S: Stand>(stand: &S) -> usize {
     let found = stand.destination().parts();
@@ -257,7 +248,7 @@ fn found_on_disk<S: Stand>(stand: &S) -> usize {
     found
 }
 
-/// Killed after the part is on disk and before its manifest row: part on disk, manifest and cursor absent, no success run; recovery re-exports at least once with no row lost and the manifest declares every id.
+/// Killed after the part is on disk and before its manifest row: part on disk, manifest and cursor absent, no success run; recovery removes that part, re-exports every row and the manifest declares every id.
 fn after_file_write<S: Stand>(stand: &mut S) {
     let rows = seeded(stand, 8);
     stand.crash_at(UnitPhase::FileWrite);
@@ -280,8 +271,8 @@ fn after_file_write<S: Stand>(stand: &mut S) {
     cursor_after_recovery(stand);
     assert_eq!(
         stand.destination().parts(),
-        parts + orphans(stand, found, rows).0,
-        "the orphan parts stay beside the recovery's parts unless the run removes dead parts"
+        parts,
+        "the recovery removes the {found} parts of the dead run before it reads their rows again"
     );
     let got = stand.destination().delivered();
     got.assert_declared(
@@ -293,14 +284,10 @@ fn after_file_write<S: Stand>(stand: &mut S) {
         &stand.source_values(),
         "recovery must leave every source value at the destination",
     );
-    got.assert_physical(
-        rows,
-        rows + orphans(stand, found, rows).1,
-        "at-least-once: the orphans duplicate exactly the first parts, or are gone",
-    );
+    got.assert_physical(rows, rows, "no row of the dead run is delivered twice");
 }
 
-/// Killed after the manifest row is durable and before the cursor moves: part and manifest written, cursor not advanced; recovery re-exports the full source.
+/// Killed after the manifest row is durable and before the cursor moves: part and manifest written, cursor not advanced; recovery removes that part and re-exports the full source.
 fn after_manifest_update<S: Stand>(stand: &mut S) {
     let rows = seeded(stand, 7);
     stand.crash_at(UnitPhase::ManifestUpdate);
@@ -319,27 +306,19 @@ fn after_manifest_update<S: Stand>(stand: &mut S) {
     let parts = stand.parts_for(rows);
     assert_eq!(
         stand.manifest_rows(),
-        signed(parts)
-            + if leftover::removes_dead_parts(stand.tracks_cursor(), stand.page_size()) {
-                0
-            } else {
-                durable
-            },
-        "the dead run's file-log rows stay unless its parts were removed"
+        signed(parts),
+        "the {durable} file-log rows of the dead run go with its parts"
     );
     cursor_after_recovery(stand);
     assert_eq!(
         stand.destination().parts(),
-        parts + orphans(stand, found, rows).0
+        parts,
+        "the recovery removes the {found} parts of the dead run before it reads their rows again"
     );
     let got = stand.destination().delivered();
     got.assert_declared(rows, rows, "recovery re-exports the full source");
     got.assert_values(&stand.source_values(), "recovery re-exports every value");
-    got.assert_physical(
-        rows,
-        rows + orphans(stand, found, rows).1,
-        "at-least-once: the crashed parts are delivered again, or were removed",
-    );
+    got.assert_physical(rows, rows, "no row of the dead run is delivered twice");
 }
 
 /// Killed after the cursor is committed: recovery keeps the cursor and exports only what is past it, or the full source where no cursor is kept; rows added past it are then reachable through the success manifests.

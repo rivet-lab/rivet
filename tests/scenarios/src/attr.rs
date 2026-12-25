@@ -1,7 +1,9 @@
 //! The scenario registry: one declaration per matrix row, its body a Rust path (design rule 18, second source).
 
+use crate::csv::CsvPromise;
 use rivet::cli_for_tests::Leaf;
 use rivet::config::capability::{Capability, EngineCapabilities as _};
+use rivet::config::load::LoadTargetKind;
 use rivet::config::{DestinationType, ExportMode, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
 use rivet::load::LoadMode;
@@ -96,6 +98,14 @@ define_matrix! {
         slug: "type-fidelity",
         header: "# Type-fidelity matrix: a source column's value and type survive a batch export to Parquet, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `SourceType::ALL`. A `type_*` row with `reads:` is a kind of `CommonKind::ALL` (tests/scenarios/src/kind.rs) and has a cell per engine whose type table reads a column as that kind;\n# an absent engine has no native type of the kind. MongoDB has no typed column: a value rides inside the extended-JSON `document`, graded by the `mongo_*` rows.\n# Every other row runs once: it names one test and claims only what it asserts, so a new engine does not force a test for it.\n# `oracle:` is the strength of the cell's reader: `independent` reads source and Parquet with something other than rivet's decoder.\n# The CDC side is docs/cdc-type-fidelity-matrix.yaml; which native type an engine maps to which kind is docs/type-capability-matrix.yaml.\n\n"
     };
+    CsvFidelity => {
+        slug: "csv-fidelity",
+        header: "# CSV-fidelity matrix: what a CSV part holds of a value, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `CsvPromise::ALL` (tests/scenarios/src/csv.rs): `no_silent_loss`, a value is its exact text and never an empty cell; `no_corruption_on_escape`, a comma, quote or line\n# break inside a value leaves the neighbouring columns and rows in place. A `type_*` row with `reads:` is a kind of `CommonKind::ALL`; one test per column writes a column\n# of every kind through an exhaustive match (crates/rivet-delivery/src/format/csv_kinds.rs), so a new kind does not compile without its CSV text.\n# Every other row runs once: it names one test and claims only what it asserts. The expected text is written by hand or read back by DuckDB or the `csv` crate, never rendered\n# by the writer under test. The CDC sink builds its CSV parts through the same `Format::create_writer` as the batch sink, so it has no rows of its own rendering.\n\n"
+    };
+    LoadSpec => {
+        slug: "load-spec",
+        header: "# Load-spec matrix (ADR-0034): the partition, the clustering and the ownership of the table `rivet load` writes, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `PartitionBy::ALL`, `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `LoadTargetKind::ALL`. A `partition_*` row is a form of a `partition:` block (tests/scenarios/src/partition.rs), the column form once per kind of `CommonKind::ALL`.\n# One test resolves every form on every load target over every kind, `Granularity::ALL` and `LoadMode::ALL`, and compares the SQL with text written by hand or asks for the coded refusal\n# (src/load_tests/partition.rs): a new form, kind or granularity does not compile without its answer. It reads the SQL text; what lands is graded by the `*_lands_*` rows.\n# Every other row runs once: it opens with the warehouse it is about, names one test and claims only what it asserts. The BigQuery live tests skip without an account.\n\n"
+    };
 }
 
 /// What a row varies over, read off its body: nothing, or the columns of a product enum.
@@ -106,6 +116,8 @@ pub enum Axis {
     Source,
     Command,
     LoadMode,
+    CsvPromise,
+    LoadTarget,
 }
 
 /// One column of a matrix: a variant of the product enum the matrix's axis reads.
@@ -115,6 +127,8 @@ pub enum Column {
     Source(SourceType),
     Command(Leaf),
     LoadMode(LoadMode),
+    Csv(CsvPromise),
+    LoadTarget(LoadTargetKind),
 }
 
 impl Column {
@@ -125,6 +139,8 @@ impl Column {
             Column::Source(s) => s.label(),
             Column::Command(l) => l.path(),
             Column::LoadMode(m) => m.ledger_str(),
+            Column::Csv(p) => p.label(),
+            Column::LoadTarget(t) => t.label(),
         }
     }
 
@@ -135,6 +151,8 @@ impl Column {
             Column::Source(_) => "Source",
             Column::Command(_) => "Command",
             Column::LoadMode(_) => "LoadMode",
+            Column::Csv(_) => "Csv",
+            Column::LoadTarget(_) => "LoadTarget",
         }
     }
 
@@ -145,6 +163,8 @@ impl Column {
             Column::Source(s) => ("SourceType", format!("{s:?}")),
             Column::Command(l) => ("Leaf", format!("{l:?}")),
             Column::LoadMode(m) => ("LoadMode", format!("{m:?}")),
+            Column::Csv(p) => ("CsvPromise", format!("{p:?}")),
+            Column::LoadTarget(t) => ("LoadTargetKind", format!("{t:?}")),
         }
     }
 }
@@ -154,7 +174,12 @@ impl Axis {
     pub const fn kind(self) -> &'static str {
         match self {
             Axis::Once => "once",
-            Axis::Destination | Axis::Source | Axis::Command | Axis::LoadMode => "columns",
+            Axis::Destination
+            | Axis::Source
+            | Axis::Command
+            | Axis::LoadMode
+            | Axis::CsvPromise
+            | Axis::LoadTarget => "columns",
         }
     }
 
@@ -178,6 +203,8 @@ impl Axis {
                 .copied()
                 .map(Column::LoadMode)
                 .collect(),
+            Axis::CsvPromise => CsvPromise::ALL.into_iter().map(Column::Csv).collect(),
+            Axis::LoadTarget => LoadTargetKind::ALL.map(Column::LoadTarget).to_vec(),
         }
     }
 }
@@ -188,6 +215,8 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         Matrix::CliSurface => ("Leaf", Axis::Command.columns()),
         Matrix::Destination => ("DestinationType", Axis::Destination.columns()),
         Matrix::LoadMode => ("LoadMode", Axis::LoadMode.columns()),
+        Matrix::CsvFidelity => ("CsvPromise", Axis::CsvPromise.columns()),
+        Matrix::LoadSpec => ("LoadTargetKind", Axis::LoadTarget.columns()),
         Matrix::FailLoud
         | Matrix::PoolSplit
         | Matrix::Chunking
@@ -381,9 +410,12 @@ impl Decl {
     pub const fn needs_have_a_source_axis(&self) -> bool {
         match self.body.axis() {
             Axis::Source => true,
-            Axis::Once | Axis::Destination | Axis::Command | Axis::LoadMode => {
-                self.needs.is_empty()
-            }
+            Axis::Once
+            | Axis::Destination
+            | Axis::Command
+            | Axis::LoadMode
+            | Axis::CsvPromise
+            | Axis::LoadTarget => self.needs.is_empty(),
         }
     }
 
@@ -395,7 +427,11 @@ impl Decl {
             .into_iter()
             .filter(|column| match column {
                 Column::Source(s) => self.needs.iter().any(|&need| s.refusal(need).is_some()),
-                Column::Destination(_) | Column::Command(_) | Column::LoadMode(_) => false,
+                Column::Destination(_)
+                | Column::Command(_)
+                | Column::LoadMode(_)
+                | Column::Csv(_)
+                | Column::LoadTarget(_) => false,
             })
             .collect()
     }
@@ -4099,6 +4135,26 @@ define_scenarios! {
             test: "a_partitioned_table_exchanged_with_a_captured_table_stops_the_stream_mysql",
         }),
     };
+    CdcMysqlACapturedTableRenamedAwayOrReplacedByARenameStopsTheStream => {
+        matrix: Cdc,
+        id: "cdc_mysql_a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream",
+        what: "MySQL binlog statements: RENAME TABLE and ALTER TABLE ... RENAME that take a captured table's name away or give it to another table are refused with RIVET_SOURCE_CDC_TRUNCATED, also when the copy carries the gh-ost name of another table.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mysql_statement_seam.rs",
+            test: "a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream",
+        }),
+    };
+    CdcMysqlTheCutOverOfGhOstAndPtOscLeavesTheStreamRunning => {
+        matrix: Cdc,
+        id: "cdc_mysql_the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running",
+        what: "MySQL binlog statements: the rename that swaps in the copy gh-ost (`_<table>_gho`) or pt-online-schema-change (`_<table>_new`) made of a captured table leaves the stream running, and the rows written after it are delivered.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mysql_statement_seam.rs",
+            test: "the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running",
+        }),
+    };
     CdcMysqlTheSameStatementsOnTablesTheExportDoesNotCaptureLeaveTheStreamRunning => {
         matrix: Cdc,
         id: "cdc_mysql_the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_running",
@@ -5439,6 +5495,18 @@ define_scenarios! {
             stem: "a_cdc_run_without_its_success_marker_is_a_delivery",
         }),
     };
+    ContractFirstCdcRunKeepsItsAnchor => {
+        matrix: OperatorContract,
+        id: "first_cdc_run_with_baseline_parts_keeps_its_anchor",
+        what: "a first CDC run whose baseline wrote its parts and could not write `manifest.json` keeps its slot or checkpoint and says so: a row deleted before the next run reaches the destination as a delete",
+        codes: &[codes::DEST_MANIFEST_NOT_WRITTEN],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor",
+            stem: "a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor",
+        }),
+    };
     ContractRunReconcileFailure => {
         matrix: OperatorContract,
         id: "run_reconcile_failure_is_a_failed_run",
@@ -5902,6 +5970,29 @@ define_scenarios! {
             stem: "a_cdc_truncate_is_refused_by_code",
         }),
     };
+    ContractCdcTableReplacedCode => {
+        matrix: OperatorContract,
+        id: "cdc_table_replaced_code",
+        what: "another table under a captured name (swapped in by a rename, or created after the old one was dropped) is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source; SQL Server's capture instance follows the renamed table, so the stream is refused as RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH (exit 1) and reads nothing",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_replaced_cdc_table_is_refused_by_code",
+            stem: "a_replaced_cdc_table_is_refused_by_code",
+        }),
+    };
+    ContractCdcCopySwappedInAccepted => {
+        matrix: OperatorContract,
+        id: "cdc_copy_swapped_in_accepted",
+        what: "a copy with the same rows swapped in under a captured name (a schema-change tool) is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5) until `rivet state accept` keeps the stream; then the changes made after the swap are delivered. PostgreSQL only: MySQL reads the cut-over of gh-ost and pt-osc on (row `cdc_mysql_the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running`), and on Oracle and MongoDB the log names the old changes by the name of today or ends the stream, so only the re-baseline is offered",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept",
+        }),
+    };
     ContractCdcReplacedColumnCode => {
         matrix: OperatorContract,
         also: &[Matrix::Sabotage],
@@ -6311,6 +6402,49 @@ define_scenarios! {
             stem: "reserved_column_is_refused_into_clickhouse",
         }),
     };
+    ContractEqualPartsAllLandClickhouse => {
+        matrix: OperatorContract,
+        id: "equal_parts_all_land_clickhouse",
+        what: "a full export whose rows repeat (a `query:` without the key), loaded into ClickHouse in several equal parts: a server that drops an insert equal to an earlier one of the table, as ClickHouse Cloud and replicated tables do, still ends with every row of every part",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Full)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_full_load_of_equal_parts",
+            stem: "a_load_serves_every_row_of_equal_parts",
+        }),
+    };
+    ContractReplicatedDatabaseFull => {
+        matrix: OperatorContract,
+        id: "replicated_database__full",
+        what: "a full export into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source, and a table there that keeps its rows on one server, as an earlier rivet created it, is replaced by the next load",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Full)],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_replicated_database.rs", body: "a_full_load_into_a_replicated_database", stem: "a_full_load_into_a_replicated_database" }),
+    };
+    ContractReplicatedDatabaseIncremental => {
+        matrix: OperatorContract,
+        id: "replicated_database__incremental",
+        what: "an incremental export into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_replicated_database.rs", body: "an_incremental_load_into_a_replicated_database", stem: "an_incremental_load_into_a_replicated_database" }),
+    };
+    ContractReplicatedDatabaseResume => {
+        matrix: OperatorContract,
+        id: "replicated_database__resume",
+        what: "a MongoDB `resume: true` export into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_load_replicated_database.rs", test: "a_resume_load_into_a_replicated_database" }),
+    };
+    ContractReplicatedDatabaseCdc => {
+        matrix: OperatorContract,
+        id: "replicated_database__cdc",
+        what: "a change stream into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source",
+        codes: &[],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_replicated_database.rs", body: "a_stream_load_into_a_replicated_database", stem: "a_stream_load_into_a_replicated_database" }),
+    };
     ContractReservedSourceColumnBigquery => {
         matrix: OperatorContract,
         id: "reserved_source_column_bigquery",
@@ -6385,7 +6519,7 @@ define_scenarios! {
     ContractMissingColumnExitsByItsCode => {
         matrix: OperatorContract,
         id: "missing_column_exits_by_its_code",
-        what: "2026-11-05 finding D1 of the stop-class verification (VP-8 class): a column the table does not hold fails the read with exit 1 whatever words its name holds (SQL Server and Oracle carry RIVET_SOURCE_QUERY_FAILED; PostgreSQL and MySQL raise the driver error uncoded today, so their cells assert the exit alone); the driver numbers that name a missing or forbidden object or column (SQL Server 207/208/229/230, MySQL 1054/1142/1143, ORA-00904/00942/01031) are typed permanent, where a column named login_timeout, dns_cache or deadlock_flag exited 2 on SQL Server, MySQL and Oracle because the exit was read from the words of the message that holds the name; the plain-named neighbours (amount, region_code) exit 1 everywhere. MongoDB refuses `query:` itself by RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED, and quotes the words back",
+        what: "2026-11-05 finding D1 of the stop-class verification (VP-8 class): a column the table does not hold fails the read by RIVET_SOURCE_QUERY_FAILED with exit 1 whatever words its name holds, with and without `--strict`; the driver numbers that name a missing or forbidden object or column (SQL Server 207/208/229/230, MySQL 1054/1142/1143, ORA-00904/00942/01031) are typed permanent, where a column named login_timeout, dns_cache or deadlock_flag exited 2 on SQL Server, MySQL and Oracle because the exit was read from the words of the message that holds the name; the plain-named neighbours (amount, region_code) exit 1 everywhere. MongoDB refuses `query:` itself by RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED, and quotes the words back",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {
@@ -7454,6 +7588,14 @@ define_scenarios! {
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_cursor_past_the_manifest_is_refused_and_walked_out", stem: "a_cursor_past_the_manifest_is_refused_and_walked_out" }),
     };
+    SabotageRefusalStateCursorPastSource => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_cursor_past_source",
+        what: "RIVET_STATE_CURSOR_PAST_SOURCE: an incremental export (MongoDB: a `resume: true` export; SQL engines also `keyset_incremental`) whose newest source rows were deleted, then all of them; `state reset` over an emptied destination and the export under another name and destination deliver the source whole, `state accept` continues after the newest row left and is refused over an empty source, `state reset-chunks` leaves the refusal",
+        codes: &[codes::STATE_CURSOR_PAST_SOURCE],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_source_whose_newest_rows_are_gone_is_refused_and_walked_out", stem: "a_source_whose_newest_rows_are_gone_is_refused_and_walked_out" }),
+    };
     SabotageRefusalStateCursorStreamMismatch => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
@@ -7929,6 +8071,29 @@ define_scenarios! {
         codes: &[],
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_stream_load_over_an_emptied_table", stem: "a_stream_load_over_an_emptied_table" }),
+    };
+    SabotageWarehouseLogOnOneReplicaIncremental => {
+        matrix: Sabotage,
+        id: "warehouse_log_on_one_replica__incremental",
+        what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the change log of an incremental export is a plain table in a `Replicated` database, as an earlier rivet created it, so the other replica holds none of its rows; two loads are refused, exit 5, and write nothing, and the log and its view dropped, `rivet state reset`, `rivet run`, then load deliver the source to both replicas",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_replicated_database.rs", body: "an_incremental_load_over_a_log_on_one_replica", stem: "an_incremental_load_over_a_log_on_one_replica" }),
+    };
+    SabotageWarehouseLogOnOneReplicaResume => {
+        matrix: Sabotage,
+        id: "warehouse_log_on_one_replica__resume",
+        what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the change log of a MongoDB `resume: true` export is a plain table in a `Replicated` database, as an earlier rivet created it, so the other replica holds none of its rows; two loads are refused, exit 5, and write nothing, and the log and its view dropped, `rivet state reset`, `rivet run`, then load deliver the source to both replicas",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        body: Body::External(External { file: "tests/live/live_load_replicated_database.rs", test: "a_resume_load_over_a_log_on_one_replica" }),
+    };
+    SabotageWarehouseLogOnOneReplicaCdc => {
+        matrix: Sabotage,
+        id: "warehouse_log_on_one_replica__cdc",
+        what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the change log of a change stream is a plain table in a `Replicated` database, as an earlier rivet created it, so the other replica holds none of its rows; two loads are refused, exit 5, and write nothing, and the log and its view dropped, a new `destination.prefix`, `rivet run`, then load deliver the source to both replicas",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_replicated_database.rs", body: "a_stream_load_over_a_log_on_one_replica", stem: "a_stream_load_over_a_log_on_one_replica" }),
     };
     SabotageRefusalLoadTargetNotRivets => {
         matrix: Sabotage,
@@ -8408,14 +8573,14 @@ define_scenarios! {
     SabotageKillFull => {
         matrix: Sabotage,
         id: "kill_full",
-        what: "the process killed at each named point of a run (`mode: full`; points: after_source_read, after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (`mode: full`; points: after_source_read, after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_full_run_killed_at_each_point_recovers", stem: "a_full_run_killed_at_each_point_recovers" }),
     };
     SabotageKillIncremental => {
         matrix: Sabotage,
         id: "kill_incremental",
-        what: "the process killed at each named point of a run (`mode: incremental`; points: after_source_read, after_file_write, after_manifest_update, after_cursor_commit): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (`mode: incremental`; points: after_source_read, after_file_write, after_manifest_update, after_cursor_commit): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_incremental_run_killed_at_each_point_recovers", stem: "a_incremental_run_killed_at_each_point_recovers" }),
@@ -8423,7 +8588,7 @@ define_scenarios! {
     SabotageKillRange => {
         matrix: Sabotage,
         id: "kill_range",
-        what: "the process killed at each named point of a run (range-chunked, no checkpoint; points: after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (range-chunked, no checkpoint; points: after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_run_killed_at_each_point_recovers", stem: "a_range_run_killed_at_each_point_recovers" }),
@@ -8431,7 +8596,7 @@ define_scenarios! {
     SabotageKillRangeCheckpoint => {
         matrix: Sabotage,
         id: "kill_range_checkpoint",
-        what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`; points: after_chunk_file:2, after_chunk_complete:2, after_chunk_complete:9, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`; points: after_chunk_file:2, after_chunk_complete:2, after_chunk_complete:9, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_checkpoint_run_killed_at_each_point_recovers", stem: "a_range_checkpoint_run_killed_at_each_point_recovers" }),
@@ -8439,7 +8604,7 @@ define_scenarios! {
     SabotageKillRangeCheckpointParallel => {
         matrix: Sabotage,
         id: "kill_range_checkpoint_parallel",
-        what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`, `parallel: 2`; points: after_chunk_file:2, after_chunk_complete:2): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`, `parallel: 2`; points: after_chunk_file:2, after_chunk_complete:2): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_checkpoint_parallel_run_killed_at_each_point_recovers", stem: "a_range_checkpoint_parallel_run_killed_at_each_point_recovers" }),
@@ -8447,7 +8612,7 @@ define_scenarios! {
     SabotageKillKeyset => {
         matrix: Sabotage,
         id: "kill_keyset",
-        what: "the process killed at each named point of a run (keyset, no checkpoint; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (keyset, no checkpoint; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: STRATEGIES,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_run_killed_at_each_point_recovers", stem: "a_keyset_run_killed_at_each_point_recovers" }),
@@ -8455,7 +8620,7 @@ define_scenarios! {
     SabotageKillKeysetCheckpoint => {
         matrix: Sabotage,
         id: "kill_keyset_checkpoint",
-        what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: STRATEGIES,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_checkpoint_run_killed_at_each_point_recovers", stem: "a_keyset_checkpoint_run_killed_at_each_point_recovers" }),
@@ -8463,7 +8628,7 @@ define_scenarios! {
     SabotageKillKeysetCheckpointParallel => {
         matrix: Sabotage,
         id: "kill_keyset_checkpoint_parallel",
-        what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`, `parallel: 2`; points: keyset_parallel_range_committed:0): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`, `parallel: 2`; points: keyset_parallel_range_committed:0): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: STRATEGIES,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers", stem: "a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers" }),
@@ -8811,6 +8976,30 @@ define_scenarios! {
         codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened", stem: "a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened" }),
+    };
+    SabotageSourceColumnWidenedBeforeTheLogClickhouse => {
+        matrix: Sabotage,
+        id: "source_column_widened_before_the_log_clickhouse",
+        what: "a source column widened from 32 to 64 bits after the first loaded run of an incremental export into ClickHouse, so the next load is the one that turns the table into a change log: it is refused on every attempt (RIVET_LOAD_TARGET_OBJECT_CONFLICT, exit 5) with the table still under its name, `rivet validate` leaves the refusal, and the `ALTER TABLE ... MODIFY COLUMN` the refusal prints, run as printed, lets the load deliver the source, a value past 32 bits included",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched", stem: "a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched" }),
+    };
+    SabotageSourceColumnWidenedKeysetClickhouse => {
+        matrix: Sabotage,
+        id: "source_column_widened_keyset_clickhouse",
+        what: "a source column widened from 32 to 64 bits between two loaded runs of a `keyset_incremental` export into ClickHouse, whose change log sorts by nothing: the load is refused on every attempt (RIVET_LOAD_TARGET_OBJECT_CONFLICT, exit 5) with the warehouse untouched, `rivet validate` leaves the refusal, and the `ALTER TABLE ... MODIFY COLUMN` the refusal prints, run as printed, lets the load deliver the source, a value past 32 bits included",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened", stem: "a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened" }),
+    };
+    SabotageEqualCursorVersionsClickhouse => {
+        matrix: Sabotage,
+        id: "equal_cursor_versions_clickhouse",
+        what: "every row changed at the source under its old cursor value (the cursor is the key: `cursor_column`, `keyset_incremental`, a MongoDB `resume` export), then `state reset` and a whole pass loaded into the ClickHouse log that already holds the rows, twice: the view serves the source's values after the load and after ClickHouse merges the log's parts, and a later delta is added to them",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one", stem: "a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one" }),
     };
     SabotageEditDestinationStore => {
         matrix: Sabotage,
@@ -9715,6 +9904,626 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_mongo.rs",
             test: "mongo_batch_flat_id_is_labelled_by_the_bson_types_the_collection_holds",
+        }),
+    };
+    CsvTimestampPre1970 => {
+        matrix: CsvFidelity,
+        id: "timestamp_pre_1970",
+        what: "a timestamp before 1970 with a fraction of a second is its own text, never an empty cell",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "pre_1970_subsecond_timestamp_is_not_dropped_to_an_empty_cell",
+        }),
+    };
+    CsvTimestampNaiveVsInstant => {
+        matrix: CsvFidelity,
+        id: "timestamp_naive_vs_instant",
+        what: "a timestamp with a time zone ends in `Z` and one without does not",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "timestamp_marks_instant_utc_but_leaves_naive_bare",
+        }),
+    };
+    CsvNegativeTimeSignedDuration => {
+        matrix: CsvFidelity,
+        id: "negative_time_signed_duration",
+        what: "a negative time, a signed duration in MySQL, has one leading sign and prints its hours past 24 in full",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "negative_time_renders_one_leading_sign_not_a_minus_per_field",
+        }),
+    };
+    CsvFloatNonFinite => {
+        matrix: CsvFidelity,
+        id: "float_non_finite",
+        what: "NaN and the infinities are a literal, never the empty cell a reader takes for NULL",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "float_special_values_emit_literals_not_empty",
+        }),
+    };
+    CsvNullVsEmpty => {
+        matrix: CsvFidelity,
+        id: "null_vs_empty",
+        what: "an empty string is a quoted empty field and a NULL the bare empty field",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "an_empty_string_is_quoted_and_distinct_from_null",
+        }),
+    };
+    CsvBinaryHex => {
+        matrix: CsvFidelity,
+        id: "binary_hex",
+        what: "a binary value is lower-case hex",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "binary_is_written_as_hex",
+        }),
+    };
+    CsvBinaryNullVsEmpty => {
+        matrix: CsvFidelity,
+        id: "binary_null_vs_empty",
+        what: "an empty binary value is a quoted empty field and a NULL the bare empty field",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "an_empty_binary_is_quoted_and_distinct_from_null",
+        }),
+    };
+    CsvUnsupportedTypeFailsLoud => {
+        matrix: CsvFidelity,
+        id: "unsupported_type_fails_loud",
+        what: "a nested list is refused when the writer is made, naming the column",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "csv_rejects_nested_array_columns_loudly",
+        }),
+    };
+    CsvFlatListJsonText => {
+        matrix: CsvFidelity,
+        id: "flat_list_json_text",
+        what: "a flat list of scalars is one JSON array whose elements have the text of their type",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "a_list_of_typed_scalars_renders_each_as_its_scalar_text",
+        }),
+    };
+    CsvFlatListEscaping => {
+        matrix: CsvFidelity,
+        id: "flat_list_escaping",
+        what: "a list of text keeps commas, quotes, NULL elements and empty strings apart",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "a_list_of_text_keeps_commas_quotes_nulls_and_empty_strings_apart",
+        }),
+    };
+    CsvDecimal256PlainText => {
+        matrix: CsvFidelity,
+        id: "decimal256_plain_text",
+        what: "a decimal of more than 38 digits is its exact plain text",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "decimal256_writes_exact_plain_text_beyond_i128",
+        }),
+    };
+    CsvTimestampNanoseconds => {
+        matrix: CsvFidelity,
+        id: "timestamp_nanoseconds",
+        what: "a nanosecond timestamp keeps nine fraction digits, and the `Z` of an instant",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "timestamp_nanos_write_nine_digits_and_z_only_for_an_instant",
+        }),
+    };
+    CsvMssqlDatetimeTextUnchanged => {
+        matrix: CsvFidelity,
+        id: "mssql_datetime_text_unchanged",
+        what: "SQL Server: the date and time columns the previous release wrote keep its text, and `datetime2(7)` and `datetimeoffset(7)` have their seventh digit",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/check_override_wire.rs",
+            test: "a_csv_export_of_a_datetime_table_keeps_the_previous_release_text_and_adds_the_seventh_digit_mssql",
+        }),
+    };
+    CsvTemporalOutOfChronoRange => {
+        matrix: CsvFidelity,
+        id: "temporal_out_of_chrono_range",
+        what: "a date past the years chrono can name is refused, never written as an empty cell",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "a_date32_chrono_cannot_name_is_refused_not_written_as_an_empty_cell",
+        }),
+    };
+    CsvDataCellDelimiters => {
+        matrix: CsvFidelity,
+        id: "data_cell_delimiters",
+        what: "commas, quotes and line breaks in the text cells of a batch export are read back by DuckDB as they were stored, with every row",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live_differential.rs",
+            test: "batch_csv_export_complete_and_escaped_via_duckdb",
+        }),
+    };
+    CsvHeaderColumnName => {
+        matrix: CsvFidelity,
+        id: "header_column_name",
+        what: "a column name with a comma or a quote is quoted in the header",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "csv_header_quotes_a_column_name_with_a_comma_or_quote",
+        }),
+    };
+    CsvCdcManifestDeclaresTheRealCompression => {
+        matrix: CsvFidelity,
+        id: "cdc_manifest_declares_the_real_compression",
+        what: "the manifest of a CDC export names the compression its CSV part has",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-pipeline/src/pipeline/cdc/sink.rs",
+            test: "a_cdc_manifest_declares_the_compression_the_part_actually_has",
+        }),
+    };
+    LoadSpecTimestampLandsBigquery => {
+        matrix: LoadSpec,
+        id: "timestamp_lands_bigquery",
+        what: "BigQuery: a table partitioned by a TIMESTAMP column at every granularity has that partition in its metadata",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_timestamp_partitions_land_at_every_granularity",
+        }),
+    };
+    LoadSpecUnsupportedPartitionSnowflake => {
+        matrix: LoadSpec,
+        id: "unsupported_partition_snowflake",
+        what: "Snowflake: the refusal of a form or column it cannot cluster by names the column and its type; `expiration_days` and `require_filter` are refused",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms",
+        }),
+    };
+    LoadSpecUnsupportedPartitionClickhouse => {
+        matrix: LoadSpec,
+        id: "unsupported_partition_clickhouse",
+        what: "ClickHouse: the refusal of a form or column it cannot partition by names the column, its type and why; `expiration_days` and `require_filter` are refused",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms",
+        }),
+    };
+    LoadSpecDatetimeLandsBigquery => {
+        matrix: LoadSpec,
+        id: "datetime_lands_bigquery",
+        what: "BigQuery: a table partitioned by a DATETIME column at every granularity has that partition in its metadata",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_datetime_partitions_land_at_every_granularity",
+        }),
+    };
+    LoadSpecMonthLandsClickhouse => {
+        matrix: LoadSpec,
+        id: "month_lands_clickhouse",
+        what: "ClickHouse: a full load partitioned by month is partitioned so on the server",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_full_load_into_clickhouse_is_partitioned_by_month_as_declared",
+        }),
+    };
+    LoadSpecDateLandsBigquery => {
+        matrix: LoadSpec,
+        id: "date_lands_bigquery",
+        what: "BigQuery: a table partitioned by a DATE column by day, month and year has that partition in its metadata",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_date_partitions_land_by_day_month_and_year",
+        }),
+    };
+    LoadSpecUnsupportedPartitionBigquery => {
+        matrix: LoadSpec,
+        id: "unsupported_partition_bigquery",
+        what: "BigQuery: the refusal of a column names it, its type and why; a column the export does not have and an unsafe name are refused",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "bigquery_partition_refuses_a_form_the_column_type_cannot_take",
+        }),
+    };
+    LoadSpecRangeAndIngestionLandBigquery => {
+        matrix: LoadSpec,
+        id: "range_and_ingestion_land_bigquery",
+        what: "BigQuery: a table loaded with an integer range, or by load time at every granularity, has that partition in its metadata",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_range_and_load_time_partitions_land_as_declared",
+        }),
+    };
+    LoadSpecOneFormPerBlock => {
+        matrix: LoadSpec,
+        id: "one_form_per_block",
+        what: "Every warehouse: a `partition:` block with two forms, a stray granularity, a zero expiry, a reversed or too fine range, or an expiry on a range is refused when the config is read",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/load.rs",
+            test: "partition_block_refuses_two_forms_bad_ranges_and_zero_expiry",
+        }),
+    };
+    LoadSpecPerExportOverrideAndNone => {
+        matrix: LoadSpec,
+        id: "per_export_override_and_none",
+        what: "Every warehouse: a per-export `partition:` replaces the top-level one, `none` included",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/load.rs",
+            test: "with_override_replaces_some_fields_and_inherits_the_rest",
+        }),
+    };
+    LoadSpecExpirationAndFilterOptionsBigquery => {
+        matrix: LoadSpec,
+        id: "expiration_and_filter_options_bigquery",
+        what: "BigQuery: a full load sets the expiry and the partition filter, changes them in place, and refuses a changed partition key with nothing touched",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_full_load_partitions_by_day_and_keeps_the_options_in_step",
+        }),
+    };
+    LoadSpecChangelogInheritsTheTablePartitionBigquery => {
+        matrix: LoadSpec,
+        id: "changelog_inherits_the_table_partition_bigquery",
+        what: "BigQuery: the change log inherits the partition of the table it grew from, without the partition filter",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_changelog_inherits_the_partition_rivet_gave_the_table",
+        }),
+    };
+    LoadSpecChangelogInheritsTheTablePartitionSnowflake => {
+        matrix: LoadSpec,
+        id: "changelog_inherits_the_table_partition_snowflake",
+        what: "Snowflake: the first delta renames the table to the change log and adds the meta columns",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-snowflake/src/snowflake.rs",
+            test: "adoption_renames_the_table_and_adds_the_meta_columns",
+        }),
+    };
+    LoadSpecChangelogInheritsTheTablePartitionClickhouse => {
+        matrix: LoadSpec,
+        id: "changelog_inherits_the_table_partition_clickhouse",
+        what: "ClickHouse: a partitioned change log serves the latest rows",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_partitioned_incremental_export_into_clickhouse_serves_the_latest_rows",
+        }),
+    };
+    LoadSpecChangelogCreatedByRivetIsPartitionedWithoutAFilterBigquery => {
+        matrix: LoadSpec,
+        id: "changelog_created_by_rivet_is_partitioned_without_a_filter_bigquery",
+        what: "BigQuery: a change log rivet creates is partitioned as declared and never requires a partition filter",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-bigquery/src/bigquery/tests.rs",
+            test: "a_changelog_is_partitioned_like_the_table_but_never_requires_a_filter",
+        }),
+    };
+    LoadSpecChangelogCreatedByRivetIsPartitionedWithoutAFilterSnowflake => {
+        matrix: LoadSpec,
+        id: "changelog_created_by_rivet_is_partitioned_without_a_filter_snowflake",
+        what: "Snowflake: the partition expression leads the clustering key",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-snowflake/src/snowflake.rs",
+            test: "a_partition_expression_leads_the_clustering_key",
+        }),
+    };
+    LoadSpecChangelogCreatedByRivetIsPartitionedWithoutAFilterClickhouse => {
+        matrix: LoadSpec,
+        id: "changelog_created_by_rivet_is_partitioned_without_a_filter_clickhouse",
+        what: "ClickHouse: a CDC log partitioned by a column that moves serves one latest row per key",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_cdc_log_partitioned_by_a_moving_column_serves_one_latest_row_per_key",
+        }),
+    };
+    LoadSpecChangelogKeepsItsShapeUnderTheDefaultsBigquery => {
+        matrix: LoadSpec,
+        id: "changelog_keeps_its_shape_under_the_defaults_bigquery",
+        what: "BigQuery: a change log keeps its shape while no partition or clustering is written",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-bigquery/src/bigquery/tests.rs",
+            test: "changelog_drift_follows_only_a_declared_partition_or_clustering",
+        }),
+    };
+    LoadSpecChangelogKeepsItsShapeUnderTheDefaultsClickhouse => {
+        matrix: LoadSpec,
+        id: "changelog_keeps_its_shape_under_the_defaults_clickhouse",
+        what: "ClickHouse: a change log partitioned otherwise than declared is refused",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-clickhouse/src/clickhouse.rs",
+            test: "a_change_log_partitioned_otherwise_than_declared_is_refused",
+        }),
+    };
+    LoadSpecChangelogReclusteredInPlace => {
+        matrix: LoadSpec,
+        id: "changelog_reclustered_in_place",
+        what: "BigQuery: a change log is reclustered in place, a changed partition is refused, and `--rebuild-changelog` swaps a repartitioned copy in",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_changelog_follows_a_written_cluster_by_and_repartitions_only_on_rebuild",
+        }),
+    };
+    LoadSpecChangelogPartitionChangeRefusedUntilRebuildClickhouse => {
+        matrix: LoadSpec,
+        id: "changelog_partition_change_refused_until_rebuild_clickhouse",
+        what: "ClickHouse: a changed partition is refused before it touches the change log",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_changed_partition_is_refused_before_it_touches_the_change_log",
+        }),
+    };
+    LoadSpecSpanOverTheJobCapRefused => {
+        matrix: LoadSpec,
+        id: "span_over_the_job_cap_refused",
+        what: "BigQuery: one file that spans more partitions than a job may write is refused before any job, naming the file and a granularity that fits",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_partition_batches.rs",
+            test: "a_file_spanning_the_whole_history_is_refused_by_name_before_any_job",
+        }),
+    };
+    LoadSpecSpanOverTheJobCapLoadsInBatches => {
+        matrix: LoadSpec,
+        id: "span_over_the_job_cap_loads_in_batches",
+        what: "BigQuery: files that together span more partitions than one job may write are loaded in several jobs",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_partition_batches.rs",
+            test: "a_wide_history_read_by_keyset_loads_daily_partitions_in_batches",
+        }),
+    };
+    LoadSpecHourlyLifetimeWarning => {
+        matrix: LoadSpec,
+        id: "hourly_lifetime_warning",
+        what: "BigQuery only: hourly partitions with no expiry of at most 416 days are warned of",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "hourly_partitions_outlive_the_table_without_a_short_expiry",
+        }),
+    };
+    LoadSpecSpanBudgetCountsEveryPartThatHasStatistics => {
+        matrix: LoadSpec,
+        id: "span_budget_counts_every_part_that_has_statistics",
+        what: "BigQuery: a part with no statistics does not hide the partition span of the others",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/partition_budget.rs",
+            test: "a_stats_less_file_does_not_hide_the_other_files_span",
+        }),
+    };
+    LoadSpecChangelogNeverExpiresTheExportStamp => {
+        matrix: LoadSpec,
+        id: "changelog_never_expires_the_export_stamp",
+        what: "BigQuery: a change log partitioned by the export stamp or the load time gets no expiry",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-bigquery/src/bigquery/tests.rs",
+            test: "the_log_never_expires_partitions_on_the_export_stamp",
+        }),
+    };
+    LoadSpecForeignTableRefusalHoldsOnEveryAttemptBigquery => {
+        matrix: LoadSpec,
+        id: "foreign_table_refusal_holds_on_every_attempt_bigquery",
+        what: "BigQuery: a table rivet did not load is refused on every attempt",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_load_refuses_a_table_it_did_not_load_on_every_attempt",
+        }),
+    };
+    LoadSpecForeignTableRefusalHoldsOnEveryAttempt => {
+        matrix: LoadSpec,
+        id: "foreign_table_refusal_holds_on_every_attempt",
+        what: "A refused load does not make a foreign table rivet's own: the next load refuses again",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_refused_load_does_not_make_a_foreign_table_rivets_own",
+        }),
+    };
+    LoadSpecUnwrittenClusterByFollowsTheTable => {
+        matrix: LoadSpec,
+        id: "unwritten_cluster_by_follows_the_table",
+        what: "BigQuery: a full load with no written `cluster_by` keeps the clustering of its table",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_full_load_follows_the_clustering_of_the_table_it_overwrites",
+        }),
+    };
+    LoadSpecWholeTableRunOntoTheViewJoinsTheLogBigquery => {
+        matrix: LoadSpec,
+        id: "whole_table_run_onto_the_view_joins_the_log_bigquery",
+        what: "BigQuery: the first incremental run lands as a table and the first delta starts the change log",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_incremental_first_run_lands_as_a_table_and_the_first_delta_starts_the_changelog",
+        }),
+    };
+    LoadSpecWholeTableRunOntoTheViewJoinsTheLog => {
+        matrix: LoadSpec,
+        id: "whole_table_run_onto_the_view_joins_the_log",
+        what: "Every warehouse: a whole-table incremental run whose name is already the view is appended to the log, never refused",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_whole_table_run_joins_the_log_whenever_the_target_already_exists",
+        }),
+    };
+    LoadSpecFullThenIncrementalAdoptsTheTableBigquery => {
+        matrix: LoadSpec,
+        id: "full_then_incremental_adopts_the_table_bigquery",
+        what: "BigQuery: an export switched from full to incremental adopts its table as the change log and never overwrites it",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_incremental_never_overwrites_an_existing_table_and_adopts_it_as_the_log",
+        }),
+    };
+    LoadSpecFullThenIncrementalAdoptsTheTableClickhouse => {
+        matrix: LoadSpec,
+        id: "full_then_incremental_adopts_the_table_clickhouse",
+        what: "ClickHouse: the first delta adopts the table and the view serves the latest rows",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "an_incremental_export_into_clickhouse_adopts_the_table_and_serves_the_latest_rows",
+        }),
+    };
+    LoadSpecIncrementalOntoAPreExistingTableRefusedBigquery => {
+        matrix: LoadSpec,
+        id: "incremental_onto_a_pre_existing_table_refused_bigquery",
+        what: "BigQuery: a first incremental load onto a table already in the dataset is refused every time",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_incremental_onto_a_table_already_in_the_dataset_is_refused_every_time",
+        }),
+    };
+    LoadSpecIncrementalOntoAPreExistingTableRefused => {
+        matrix: LoadSpec,
+        id: "incremental_onto_a_pre_existing_table_refused",
+        what: "Every warehouse: a table the ledger does not know is not taken over",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_table_rivet_did_not_load_is_not_taken_over",
+        }),
+    };
+    LoadSpecAppendOntoAForeignViewOrLogRefusedEveryCycleBigquery => {
+        matrix: LoadSpec,
+        id: "append_onto_a_foreign_view_or_log_refused_every_cycle_bigquery",
+        what: "BigQuery: an incremental load onto a view or a change log rivet did not load is refused every time",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec.rs",
+            test: "bigquery_incremental_onto_a_view_or_a_log_it_did_not_load_is_refused_every_time",
+        }),
+    };
+    LoadSpecAppendOntoAForeignViewOrLogRefusedEveryCycle => {
+        matrix: LoadSpec,
+        id: "append_onto_a_foreign_view_or_log_refused_every_cycle",
+        what: "Every warehouse: an append onto a view or a change log the ledger does not know is refused on every cycle and writes nothing",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "an_append_refuses_a_foreign_view_or_log_on_every_cycle_and_writes_nothing",
+        }),
+    };
+    LoadSpecOwnViewAndLogFromAnotherStateDbRefusedEveryCycleClickhouse => {
+        matrix: LoadSpec,
+        id: "own_view_and_log_from_another_state_db_refused_every_cycle_clickhouse",
+        what: "ClickHouse: rivet's own view and log met from a state database that never recorded them are refused every cycle",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "an_incremental_load_from_another_state_db_refuses_rivets_own_view_and_log_every_cycle",
+        }),
+    };
+    LoadSpecBufferAppendBesideAForeignBaseRefused => {
+        matrix: LoadSpec,
+        id: "buffer_append_beside_a_foreign_base_refused",
+        what: "A base-and-buffer delta beside a base, or onto a buffer, the ledger does not know is refused",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_buffer_append_onto_a_base_or_buffer_the_ledger_has_no_record_of_is_refused",
+        }),
+    };
+    LoadSpecViewUnderTheBaseNameRefused => {
+        matrix: LoadSpec,
+        id: "view_under_the_base_name_refused",
+        what: "A base-and-buffer load that meets a view under the base name stops before any write, by code, on every load leg",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_view_under_the_base_name_stops_every_load_leg_with_the_coded_conflict",
+        }),
+    };
+    LoadSpecStaleBufferRefusalLeavesTheBaseForeign => {
+        matrix: LoadSpec,
+        id: "stale_buffer_refusal_leaves_the_base_foreign",
+        what: "The refusal of a stale buffer does not make a foreign base rivet's own",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_stale_buffer_refusal_does_not_make_a_foreign_base_rivets_own",
+        }),
+    };
+    LoadSpecStopBeforeTheWriteIsJournaledRefused => {
+        matrix: LoadSpec,
+        id: "stop_before_the_write_is_journaled_refused",
+        what: "A stop between the ledger read and the first write is journaled as a refusal, so it does not make the table rivet's own",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_stop_between_the_ledger_read_and_the_write_is_journaled_as_a_refusal",
+        }),
+    };
+    LoadSpecOwnershipAskedBeforeTheWritingMarker => {
+        matrix: LoadSpec,
+        id: "ownership_asked_before_the_writing_marker",
+        what: "A load killed at the ownership question leaves no row that claims the table",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_load_killed_while_asking_about_a_foreign_table_leaves_it_foreign",
+        }),
+    };
+    LoadSpecFailedClosingWriteLeavesTheTableForeign => {
+        matrix: LoadSpec,
+        id: "failed_closing_write_leaves_the_table_foreign",
+        what: "A closing ledger write that fails after a refusal leaves the table foreign",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_failed_closing_write_after_a_foreign_refusal_leaves_the_table_foreign",
+        }),
+    };
+    LoadSpecRebuildCarriesTheLogsProperties => {
+        matrix: LoadSpec,
+        id: "rebuild_carries_the_logs_properties",
+        what: "BigQuery: `--rebuild-changelog` carries the log's description, labels, expiry and key, and refuses a log with policies a copy cannot carry",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-bigquery/src/bigquery/tests.rs",
+            test: "a_rebuild_carries_the_logs_properties_and_refuses_the_policies_it_cannot",
         }),
     };
 }

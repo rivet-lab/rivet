@@ -836,6 +836,15 @@ fn result_columns<M: Clone>(
     (all.len() >= tail).then_some((row_index, metas))
 }
 
+/// The query for the `OBJECT_ID` of the table a CDC stream names `cfg`; a TRUNCATE or a MOVE keeps the number.
+fn table_number_sql(cfg: &str) -> String {
+    let (owner, table) = crate::sql::oracle_catalog_preds(cfg);
+    format!(
+        "SELECT TO_CHAR(object_id) FROM all_objects \
+           WHERE owner = {owner} AND object_name = {table} AND object_type = 'TABLE'"
+    )
+}
+
 /// The read of the owner each name of `relations` is found under, a synonym followed to the object it stands for, joined by `CHR(31)` in their order (empty for a name that finds nothing); `None` when nothing is asked.
 fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>]) -> Option<String> {
     let lit = |part: &crate::sql::NamePart| {
@@ -936,6 +945,13 @@ impl Catalog for OracleSource {
 
     fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
+    }
+
+    fn table_numbers(&mut self, captured: &[String]) -> Result<Vec<Option<String>>> {
+        captured
+            .iter()
+            .map(|cfg| self.query_scalar(&table_number_sql(cfg)))
+            .collect()
     }
 
     fn schemas_of(
@@ -1249,6 +1265,15 @@ mod tests {
         let text = with_causes(&refused);
         assert!(text.starts_with(&format!("{refused}: ")), "{text}");
         assert!(text.contains("refused"), "{text}");
+    }
+
+    #[test]
+    fn the_number_of_a_captured_table_is_its_object_id_under_its_owner() {
+        let sql = super::table_number_sql("rivet.orders");
+        assert!(sql.starts_with("SELECT TO_CHAR(object_id) FROM all_objects"));
+        let (owner, table) = crate::sql::oracle_catalog_preds("rivet.orders");
+        assert!(sql.contains(&format!("owner = {owner} AND object_name = {table}")));
+        assert!(sql.ends_with("object_type = 'TABLE'"));
     }
 
     #[test]

@@ -162,13 +162,15 @@ If the process is killed mid-export:
   manifest is durable. A crash mid-export leaves the cursor at the previous
   run's value, so re-running re-exports the whole window — into **new,
   uniquely-timestamped part files** (names embed a per-run millisecond stamp).
-  Files the crashed run already committed are complete, never partial, and are
-  **not overwritten** — they remain in the prefix as at-least-once duplicates,
-  which downstream consumers must tolerate (load from the manifest, see
+  The next run first removes the files of the dead run that no published manifest
+  names, because it reads their rows again. A crash after the manifest is
+  published and before the cursor is stored keeps the files, and the next run
+  delivers the same rows once more (load by key, see
   [semantics.md](../semantics.md)).
 
 - **Chunked** — each chunk is committed to state only after it writes
-  successfully. A crash mid-chunk means that chunk is retried on `--resume`.
+  successfully. A crash mid-chunk means that chunk is retried on `--resume`; a file
+  the crashed run wrote for it is moved to `_quarantine/<run_id>/`.
   Completed chunks are not re-exported. This holds for both the **sequential**
   checkpoint loop (`parallel: 1`) and the **parallel** worker pool
   (`parallel: N` with `chunk_checkpoint: true`); when one parallel worker
@@ -177,9 +179,8 @@ If the process is killed mid-export:
   C1–C4 (see [reliability-matrix.md § Failure-mode coverage](../reliability-matrix.md#failure-mode-coverage)).
 
 - **Full** — full exports have no cursor. Re-running after a crash starts from
-  the beginning and writes new, uniquely-timestamped part files; anything the
-  crashed run left behind stays in the prefix as an orphan (no manifest names
-  it) — load from the manifest, or clean orphans with `gc_orphans`.
+  the beginning and writes new, uniquely-timestamped part files; the files of the
+  dead run that no published manifest names are removed first.
 
 ---
 

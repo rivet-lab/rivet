@@ -5,6 +5,7 @@ mod apply_cmd;
 pub(crate) mod cdc;
 pub(crate) mod cdc_job;
 pub(crate) mod cdc_release;
+mod cdc_tables;
 pub(crate) mod chunked;
 #[doc(hidden)]
 pub use chunked::run_lease_key;
@@ -36,6 +37,7 @@ mod prefix_gate;
 mod prefix_verdict;
 pub(crate) mod progress;
 mod reconcile_cmd;
+mod refilled;
 mod renamed;
 pub(crate) mod repair_cmd;
 pub(crate) mod report;

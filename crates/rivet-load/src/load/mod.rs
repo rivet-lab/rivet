@@ -115,13 +115,14 @@ pub trait TargetLoader {
         expected_rows: Option<u64>,
     ) -> Result<u64>;
 
-    /// Append the CDC change Parquet into `<table>__changes` (created if absent), prepending the `__op` / `__pos` / `__seq` meta columns to `specs`.
+    /// Append the CDC change Parquet into `<table>__changes` (created if absent), prepending the `__op` / `__pos` / `__seq` meta columns to `specs`. With `over_held`, a mark higher than any given before, the rows appended win over the ones the log holds at an equal cursor value: `__seq` ranks them, the higher first and NULL as 0.
     fn append_changelog(
         &self,
         table: &str,
         specs: &[TargetColumnSpec],
         uris: &[String],
         pk: &[String],
+        over_held: Option<i64>,
     ) -> Result<u64>;
 
     /// Merge `<table>__changes` (the base-and-buffer layout's per-cycle buffer) into the base `table` and drop the buffer.
@@ -169,6 +170,15 @@ pub trait TargetLoader {
 
     /// Rename `table` to `<table>__changes` and add `__op` / `__pos` / `__seq` (NULL on every existing row), keeping its rows, partitioning and clustering.
     fn adopt_as_changelog(&self, table: &str) -> Result<()>;
+
+    /// Refuse, before any write, what [`TargetLoader::append_changelog`] would refuse once `table` is its change log.
+    fn check_adoption(
+        &self,
+        table: &str,
+        specs: &[TargetColumnSpec],
+        uris: &[String],
+        pk: &[String],
+    ) -> Result<()>;
 
     /// The warehouse's shape control, when it has one.
     fn shape(&self) -> Option<&dyn ShapeControl>;
@@ -839,6 +849,18 @@ pub struct Append<'a> {
     pub expected_delta: Option<u64>,
     pub cleanup: Option<(&'a GcsStore, &'a Cleanup)>,
     pub ownership: Ownership,
+    /// The rows may be another version of ones the log holds: at an equal cursor value they win.
+    pub outranks_held: bool,
+}
+
+/// The mark that ranks the rows of `a` over the ones its log holds, when they may be other versions of them.
+fn mark_over_held(a: &Append<'_>) -> Result<Option<i64>> {
+    let log = format!("{}__changes", a.table);
+    let outranks = seeded!("equal-cursor-serves-any-version", false, a.outranks_held);
+    if !outranks || a.loader.object_kind(&log)? == ObjectKind::Absent {
+        return Ok(None);
+    }
+    Ok(Some(chrono::Utc::now().timestamp_micros()))
 }
 
 /// **CDC load driver.** Append the change log, gate the appended delta against `expected_delta` (`None` skips the gate), (re)build the current-state dedup view, then clean up the source.
@@ -848,7 +870,7 @@ fn append_and_view(
     a: Append<'_>,
     rebuild_changelog: bool,
     label: &str,
-    build_view: impl FnOnce(&dyn TargetLoader) -> Result<()>,
+    build_view: impl Fn(&dyn TargetLoader) -> Result<()>,
 ) -> Result<CdcLoadReport> {
     let Append {
         loader,
@@ -858,12 +880,15 @@ fn append_and_view(
         pk,
         expected_delta,
         cleanup,
-        ownership,
+        ownership: _,
+        outranks_held: _,
     } = a;
     before_write(append_preflight(loader, table, specs, uris, pk, label))?;
 
-    if let Some(rows) = adopt_full_load_table(loader, table, specs, ownership, rebuild_changelog)? {
+    let adopted = adopt_full_load_table(&a, rebuild_changelog)?;
+    if let Some(rows) = adopted {
         crate::test_hook::maybe_panic_at("load_after_adopt");
+        seeded!("load-append-fails-with-no-table", (), build_view(loader)?);
         eprintln!(
             "  note: `{}` held {rows} rows from an earlier full load — it is now `{}`, the change \
              log this load appends to, and the name becomes the current-state view",
@@ -872,8 +897,9 @@ fn append_and_view(
         );
     }
     settle_changelog_shape(loader, table, rebuild_changelog)?;
+    let over_held = mark_over_held(&a)?;
 
-    let rows_appended = loader.append_changelog(table, specs, uris, pk)?;
+    let rows_appended = loader.append_changelog(table, specs, uris, pk, over_held)?;
 
     if let Some(expected) = expected_delta
         && rows_appended != expected
@@ -950,13 +976,17 @@ fn append_preflight(
 }
 
 /// Turn a table an earlier whole-table load left at the view's name into `<table>__changes` by renaming it.
-pub fn adopt_full_load_table(
-    loader: &dyn TargetLoader,
-    table: &str,
-    specs: &[TargetColumnSpec],
-    ownership: Ownership,
-    rebuild: bool,
-) -> Result<Option<u64>> {
+#[allow(private_interfaces)]
+pub fn adopt_full_load_table(a: &Append<'_>, rebuild: bool) -> Result<Option<u64>> {
+    let &Append {
+        loader,
+        table,
+        specs,
+        uris,
+        pk,
+        ownership,
+        ..
+    } = a;
     if !before_write(adoptable(loader, table, specs, ownership))? {
         return Ok(None);
     }
@@ -979,6 +1009,11 @@ pub fn adopt_full_load_table(
             ),
         ));
     }
+    seeded!(
+        "load-adopts-before-asking",
+        (),
+        before_write(loader.check_adoption(table, specs, uris, pk))?
+    );
     let changes = format!("{table}__changes");
     let rows = before_write(loader.row_count(table))?;
     loader.adopt_as_changelog(table)?;
@@ -1070,6 +1105,7 @@ pub fn run_load_buffer(a: Append<'_>, label: &str) -> Result<CdcLoadReport> {
         expected_delta,
         cleanup,
         ownership,
+        outranks_held: _,
     } = a;
     before_write(append_preflight(loader, table, specs, uris, pk, label))?;
     seeded!(
@@ -1077,7 +1113,8 @@ pub fn run_load_buffer(a: Append<'_>, label: &str) -> Result<CdcLoadReport> {
         Ok(()),
         before_write(ensure_target_own(loader, table, true, ownership))
     )?;
-    let rows_appended = loader.append_changelog(table, specs, uris, pk)?;
+    let over_held = mark_over_held(&a)?;
+    let rows_appended = loader.append_changelog(table, specs, uris, pk, over_held)?;
     if let Some(expected) = expected_delta
         && rows_appended != expected
     {

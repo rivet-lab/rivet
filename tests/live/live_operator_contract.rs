@@ -185,6 +185,15 @@ fn delivered_run_may_stay(rig: Rig) -> Rig {
     a_judged_run_may_leave(rig, &[Leftover::DeliveredRun])
 }
 
+/// `rig` for a first CDC run that fails after its baseline wrote parts: its anchor, the stream's state row and `left` stay.
+fn kept_anchor_may_stay(rig: Rig, left: &[Leftover]) -> Rig {
+    let anchor = [Leftover::CdcCheckpoint, Leftover::ChunkCheckpoint];
+    rig.a_failed_run_may_leave(
+        &[&anchor, left].concat(),
+        "a first run whose baseline wrote parts keeps the anchor it created, the stream's own state row, and what the baseline left",
+    )
+}
+
 /// RESULTS 2: `run --validate` over a destination that fails verification exits as `rivet validate` does on that prefix.
 fn run_validate_flag(engine: SqlEngine) {
     let (table, _guard) = id_v_table(engine, "oc_validate", ROWS);
@@ -329,9 +338,9 @@ pub(crate) fn failed_validate_first_snapshot_is_taken_again(
 ) {
     exec(Churn::Insert(1));
     exec(Churn::Insert(3));
-    let rig = delivered_run_may_stay(rig.cdc_line("initial: snapshot")).a_failed_run_may_leave(
-        &[Leftover::CdcCheckpoint, Leftover::ChunkCheckpoint],
-        "a first run keeps the anchor it created and the stream's own state row",
+    let rig = kept_anchor_may_stay(
+        delivered_run_may_stay(rig.cdc_line("initial: snapshot")),
+        &[],
     );
     let out = rig.out_dir();
     let snap = out.join("snapshot");
@@ -1562,7 +1571,7 @@ fn second_run_beside_a_live_checkpointed_one(engine: SqlEngine) {
 /// The second run of `rig` while its first is mid-export is refused as `RIVET_STATE_RUN_IN_PROGRESS` (exit 2), the first delivers `n` rows, and the refused command run again delivers.
 fn second_run_beside(rig: Rig, n: usize) {
     let (first, second) = rig
-        .beside_a_live_run(&[], Rig::has_a_part, Rig::run)
+        .beside_a_held_run(Rig::has_a_part, Rig::run)
         .answered_while_alive();
     assert!(first.status.success(), "the live run finishes");
     let delivered: usize = read_all_parts(&rig.out_dir())
@@ -1578,12 +1587,21 @@ fn second_run_beside(rig: Rig, n: usize) {
 }
 
 /// Mac report C: a TRUNCATE inside the stream is refused as `RIVET_SOURCE_CDC_TRUNCATED` (exit 5), every cycle; the re-baseline (after `first`, the engine's own step) delivers the source. Returns the walk.
-fn truncate_is_refused_by_code(mut s: CdcScenario, first: impl FnOnce(&mut Rig)) -> Walk {
+fn truncate_is_refused_by_code(s: CdcScenario, first: impl FnOnce(&mut Rig)) -> Walk {
+    rows_gone_unlogged_are_refused_by_code(s, CdcScenario::truncate, first)
+}
+
+/// The rows `vanish` takes from the captured name without a row event are refused as `RIVET_SOURCE_CDC_TRUNCATED` (exit 5), every cycle; the re-baseline (after `first`, the engine's own step) delivers the source. Returns the walk.
+fn rows_gone_unlogged_are_refused_by_code(
+    mut s: CdcScenario,
+    vanish: impl FnOnce(&mut CdcScenario),
+    first: impl FnOnce(&mut Rig),
+) -> Walk {
     s.rig.run_ok();
     s.insert(1);
     s.settle();
     s.rig.run_ok();
-    s.truncate();
+    vanish(&mut s);
     s.insert(2);
     s.settle();
     s.rig.refuses_twice_and_walks_out(
@@ -2743,6 +2761,57 @@ fn a_cdc_run_without_its_success_marker_is_a_delivery(kind: SourceType) {
     );
 }
 
+/// A first CDC run whose baseline wrote its parts and not `manifest.json` keeps the anchor and says so: a delete made before the next run reaches the destination.
+fn a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut s = checkpoint_stream(kind, "oc_cdckept");
+    if matches!(LiveSource::of(kind), LiveSource::Sql(SqlEngine::Pg)) {
+        s.sql("SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name LIKE 'oc_cdckept_slot%' AND NOT active");
+    }
+    let left = [
+        Leftover::OrphanPart,
+        Leftover::FileLog,
+        Leftover::ObservedSchema,
+    ];
+    s.rig = kept_anchor_may_stay(s.rig, &left);
+    let key = match LiveSource::of(kind) {
+        LiveSource::Sql(engine) if engine.folds_upper() => "ID",
+        LiveSource::Sql(_) => "id",
+        LiveSource::Mongo => "_id",
+    };
+    s.insert(1);
+    s.insert(3);
+    s.settle();
+    let out = s.rig.out_dir();
+    let blocker = out.join("snapshot").join("manifest.json");
+    std::fs::create_dir_all(&blocker).expect("a directory where rivet writes `manifest.json`");
+    let stopped = s.rig.run();
+    std::fs::remove_dir(&blocker).expect("unblock the destination");
+    let said = text(&stopped);
+    let first = (
+        stopped.status.success(),
+        said.contains("[RIVET_DEST_MANIFEST_NOT_WRITTEN]"),
+        said.matches("stopped on its first run after its baseline wrote parts")
+            .count(),
+    );
+    s.delete(1);
+    s.insert(5);
+    s.settle();
+    s.rig.run_ok();
+    let deleted = delivered_keys(&out, "__op").contains(&"delete".to_string());
+    let mut got = delivered_keys(&out, key);
+    got.dedup();
+    assert_eq!(
+        (first, deleted, got),
+        (
+            (false, true, 1),
+            true,
+            ["1", "3", "5"].map(String::from).to_vec()
+        ),
+        "((first exit, coded, kept said), delete delivered, keys)\n{said}"
+    );
+}
+
 /// The operator-contract row `run_validate_exit` on the source `kind`.
 fn run_validate_fails_the_run_over_a_failed_validation(kind: SourceType) {
     match LiveSource::of(kind) {
@@ -3331,6 +3400,54 @@ fn a_cdc_truncate_is_refused_by_code(kind: SourceType) {
         LiveSource::Mongo => {
             let s = CdcScenario::mongo_with("oc_trunc", |r, _| r);
             truncate_is_refused_by_code(s, |_| {});
+        }
+    }
+}
+
+/// SQL Server's capture instance follows the renamed table, so the stream refuses the other table under the configured name, every cycle.
+fn the_table_its_capture_instance_does_not_follow_is_refused() {
+    let mut s = CdcScenario::mssql("oc_repl", "id BIGINT PRIMARY KEY, v BIGINT");
+    s.insert(1);
+    s.settle();
+    s.rig.run_ok();
+    s.replace_table(7, false);
+    let mismatch = "RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH";
+    for _ in 0..2 {
+        assert_refused(&s.rig.run(), Refused::by_code(mismatch, 1));
+    }
+    assert_eq!(
+        parquet_rows(&s.rig.out_dir()),
+        1,
+        "nothing was read past it"
+    );
+}
+
+/// The operator-contract row `cdc_table_replaced_code` on the source `kind`.
+fn a_replaced_cdc_table_is_refused_by_code(kind: SourceType) {
+    needs_stream::<()>(kind);
+    for recreated in [false, true] {
+        let vanish = |s: &mut CdcScenario| s.replace_table(7, recreated);
+        match LiveSource::of(kind) {
+            LiveSource::Sql(SqlEngine::Pg) => {
+                let s = CdcScenario::pg("oc_repl", "id BIGINT PRIMARY KEY, v BIGINT");
+                rows_gone_unlogged_are_refused_by_code(s, vanish, advance_the_slot);
+            }
+            LiveSource::Sql(SqlEngine::Mysql) => {
+                let s = CdcScenario::mysql("oc_repl", "id BIGINT PRIMARY KEY, v BIGINT");
+                rows_gone_unlogged_are_refused_by_code(s, vanish, |_| {});
+            }
+            LiveSource::Sql(SqlEngine::Mssql) => {
+                return the_table_its_capture_instance_does_not_follow_is_refused();
+            }
+            #[cfg(feature = "oracle")]
+            LiveSource::Sql(SqlEngine::Oracle) => {
+                let s = CdcScenario::oracle_with("oc_repl", |r, _| r);
+                rows_gone_unlogged_are_refused_by_code(s, vanish, |_| {});
+            }
+            LiveSource::Mongo => {
+                let s = CdcScenario::mongo_with("oc_repl", |r, _| r);
+                rows_gone_unlogged_are_refused_by_code(s, vanish, |_| {});
+            }
         }
     }
 }
@@ -6653,6 +6770,34 @@ fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mongo() {
     resume_after_load_mongo();
 }
 
+/// A copy with the same rows, swapped in under the captured name, is refused until `rivet state accept` keeps the stream; then the changes made after the swap are delivered.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept() {
+    needs_stream::<()>(SourceType::Postgres);
+    let mut s = CdcScenario::pg("oc_copy", "id BIGINT PRIMARY KEY, v BIGINT");
+    s.insert(7);
+    s.settle();
+    s.rig.run_ok();
+    s.replace_table(7, false);
+    s.insert(8);
+    let accept = "(a schema-change tool swapped it in), run `rivet state accept -c";
+    s.rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        TRUNCATED,
+        vec![
+            deletes_only_the_checkpoint(Then::Refuses(TRUNCATED)),
+            Remedy::new(accept, Then::DeliversTheSource, |r| {
+                let kept = r.cli(&["state", "accept", "--export", r.export_name()]);
+                assert!(kept.status.success(), "{}", text(&kept));
+            }),
+        ],
+    );
+    let rows = parquet_rows(&s.rig.out_dir());
+    assert_eq!(rows, 2, "row 7 is not delivered again, row 8 is");
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
@@ -7093,6 +7238,42 @@ fn a_cdc_run_without_its_success_marker_is_a_delivery_oracle() {
 fn a_cdc_run_without_its_success_marker_is_a_delivery_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_cdc_run_without_its_success_marker_is_a_delivery(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor(SourceType::Mongo)
 }
 
 #[test]
@@ -8081,6 +8262,42 @@ fn a_cdc_truncate_is_refused_by_code_oracle() {
 fn a_cdc_truncate_is_refused_by_code_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_cdc_truncate_is_refused_by_code(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_replaced_cdc_table_is_refused_by_code_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_replaced_cdc_table_is_refused_by_code(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_replaced_cdc_table_is_refused_by_code_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_replaced_cdc_table_is_refused_by_code(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_replaced_cdc_table_is_refused_by_code_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_replaced_cdc_table_is_refused_by_code(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_replaced_cdc_table_is_refused_by_code_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_replaced_cdc_table_is_refused_by_code(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_replaced_cdc_table_is_refused_by_code_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_replaced_cdc_table_is_refused_by_code(SourceType::Mongo)
 }
 
 #[test]

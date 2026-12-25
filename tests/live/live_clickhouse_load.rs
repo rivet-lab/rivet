@@ -485,8 +485,7 @@ fn a_first_load_that_dies_after_appending_is_refused_until_the_leftovers_are_dro
         "the refusal says why and names the remedy:\n{said}"
     );
 
-    ch(&format!("DROP VIEW IF EXISTS {view}"));
-    ch(&format!("DROP TABLE IF EXISTS {view}__changes"));
+    clickhouse_drop(&format!("{view}, {view}__changes"));
     load(&rig);
     clickhouse_rows_match_source(&view, source_rows(&tbl), "");
 }
@@ -1300,9 +1299,10 @@ fn a_materialized_view_on_the_change_log_does_not_break_the_count() {
     let view = format!("{}.{tbl}", db.0);
     rig.run_ok();
     load(&rig);
-    ch(&format!(
-        "CREATE TABLE {view}_audit (id Int64) ENGINE = MergeTree ORDER BY id"
-    ));
+    clickhouse_create_table(
+        &format!("{view}_audit"),
+        "(id Int64) ENGINE = MergeTree ORDER BY id",
+    );
     ch(&format!(
         "CREATE MATERIALIZED VIEW {view}_audit_mv TO {view}_audit AS SELECT id FROM {view}__changes"
     ));
@@ -1770,11 +1770,12 @@ fn a_full_load_replaces_a_fixed_string_uuid_table_with_the_native_column() {
     let rig = batch_into_clickhouse(Rig::pg_batch(&tbl).mode("full"), &db);
     rig.run_ok();
     load(&rig);
-    ch(&format!("DROP TABLE {}.{tbl}", db.0));
-    ch(&format!(
-        "CREATE TABLE {}.{tbl} (id Int64, u Nullable(FixedString(16))) ENGINE = MergeTree ORDER BY tuple()",
-        db.0
-    ));
+    let table = format!("{}.{tbl}", db.0);
+    clickhouse_drop(&table);
+    clickhouse_create_table(
+        &table,
+        "(id Int64, u Nullable(FixedString(16))) ENGINE = MergeTree ORDER BY tuple()",
+    );
     rig.run_ok();
     load(&rig);
     assert_eq!(catalog_type(&db.0, &tbl, "u"), "Nullable(UUID)");
@@ -3387,10 +3388,10 @@ fn a_range_refusal_claims_nothing_so_a_table_made_after_it_stays_foreign() {
         "a refusal before the first statement leaves no table, the swap table included"
     );
 
-    ch(&format!(
-        "CREATE TABLE {}.{tbl} (id Int64, note String) ENGINE = MergeTree ORDER BY id",
-        db.0
-    ));
+    clickhouse_create_table(
+        &format!("{}.{tbl}", db.0),
+        "(id Int64, note String) ENGINE = MergeTree ORDER BY id",
+    );
     ch(&format!(
         "INSERT INTO {}.{tbl} VALUES (99, 'foreign')",
         db.0
@@ -3737,7 +3738,7 @@ fn rolled_back_to(as_old: fn(&Rig) -> Option<Rig>, must_migrate: bool) {
         "the newer release's ledger minus the restored one names the table it created"
     );
     for t in created {
-        ch(&format!("DROP TABLE {t}"));
+        clickhouse_drop(t);
     }
     old.run_ok();
     old.load_ok(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
