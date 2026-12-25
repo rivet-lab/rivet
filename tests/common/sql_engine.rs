@@ -1005,13 +1005,7 @@ impl Reader {
                 super::ora_system_exec(&format!("ALTER USER {n} QUOTA UNLIMITED ON USERS"));
             }
         }
-        own.exec(&create_sql(
-            &own.table,
-            &format!("({})", e.standard_columns(int)),
-        ));
-        if matches!(e, SqlEngine::Pg) {
-            e.exec(&format!("ALTER TABLE {} OWNER TO {n}", own.table));
-        }
+        own.create(&e.standard_columns(int));
         own.copy(ids);
         Some(own)
     }
@@ -1072,6 +1066,35 @@ impl OwnSchema {
             SqlEngine::Oracle => super::ora_system_exec(sql),
             e => e.exec(sql),
         }
+    }
+
+    /// Create the table of this schema with `columns`, owned by the login.
+    fn create(&self, columns: &str) {
+        self.exec(&create_sql(&self.table, &format!("({columns})")));
+        if matches!(self.engine, SqlEngine::Pg) {
+            let owner = format!("ALTER TABLE {} OWNER TO {}", self.table, self.name);
+            self.exec(&owner);
+        }
+    }
+
+    /// Create the table of this schema again, empty, with integer columns of type `int`: with the keys of the stand's table, or with a repeatable `id` and a nullable `ext_id`.
+    pub fn create_again(&self, int: &str, keys: bool) {
+        self.exec(&format!("DROP TABLE {}", self.table));
+        let columns = self.engine.standard_columns(int);
+        self.create(&match keys {
+            true => columns,
+            false => columns.replacen("PRIMARY KEY", "NOT NULL", 1).replacen(
+                "NOT NULL UNIQUE",
+                "NULL",
+                1,
+            ),
+        });
+    }
+
+    /// Add the column `amount` of type `ty` holding `value` in every row.
+    pub fn add_amount(&self, ty: &str, value: &str) {
+        self.exec(&format!("ALTER TABLE {} ADD amount {ty}", self.table));
+        self.exec(&format!("UPDATE {} SET amount = {value}", self.table));
     }
 
     /// Copy the rows `ids` of the stand's table into the table of this schema.
