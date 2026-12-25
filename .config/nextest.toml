@@ -521,6 +521,7 @@ test-group = 'toxiproxy-queue'
 
 [[profile.default.overrides]]
 filter = 'test(=property_check_equals_run::the_live_matrix_agrees)'
+priority = 100
 slow-timeout = { period = "900s", terminate-after = 4 }
 
 [[profile.default.overrides]]

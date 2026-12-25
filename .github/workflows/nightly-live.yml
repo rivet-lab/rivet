@@ -618,7 +618,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [pre, 1/4, 2/4, 3/4, 4/4]
+        leg: [pre, 1/5, 2/5, 3/5, 4/5, 5/5]
     env:
       RIVET_TEST_STATE_URL: postgresql://rivet:rivet@127.0.0.1:5433/rivet_state_ci
       RIVET_SKIP_LOG: ${{ github.workspace }}/target/rivet-skips.log
