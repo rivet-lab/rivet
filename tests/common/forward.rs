@@ -31,20 +31,18 @@ pub struct TcpForward {
     budget: Arc<AtomicUsize>,
 }
 
-impl super::toxi::ByteCut for TcpForward {
+impl TcpForward {
     /// Close each connection once the server has sent `bytes` on it.
-    fn cut_after(&self, bytes: u64) {
+    pub fn cut_after(&self, bytes: u64) {
         self.budget
             .store(usize::try_from(bytes).expect("a byte budget"), SeqCst);
     }
 
     /// Relay without a budget again.
-    fn lift(&self) {
+    pub fn lift(&self) {
         self.budget.store(usize::MAX, SeqCst);
     }
-}
 
-impl TcpForward {
     /// `url` with its `host:port` replaced by this forwarder's address.
     pub fn respell(&self, url: &str) -> String {
         let (scheme, rest) = url.split_once("://").expect("a URL with a scheme");

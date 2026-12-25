@@ -169,7 +169,7 @@ const MATRICES: &[(&str, usize)] = &[
     // Lowered 10 -> 5 (2026-10-08): five Oracle crash rows cite the every_*_runner_hook_loses_nothing_on_oracle cells that already crash at their hooks.
     // Lowered 5 -> 0 (2026-10-08): Oracle clean-state, rapid-run and keyset two-run cells; assert_no_loss now requires each declared row once.
     // Raised 0 -> 3 (2026-11-06): mid-row cut retry unproven on mssql/mongo/oracle; closed by a live cut cell per engine (0.33.1).
-    ("docs/resilience-matrix.yaml", 1),
+    ("docs/resilience-matrix.yaml", 0),
     // Generated from `CommonKind::ALL`, `TargetOutcome` and the scenario registry; columns are the export targets.
     ("docs/warehouse-load-matrix.yaml", 0),
     // Fail-loud / error-surface — the inverse of silent corruption: every

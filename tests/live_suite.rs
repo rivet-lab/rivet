@@ -170,6 +170,8 @@ mod live_cross_config;
 mod live_cross_db_parity;
 #[path = "live/live_cursor_admission.rs"]
 mod live_cursor_admission;
+#[path = "live/live_cut_mid_read.rs"]
+mod live_cut_mid_read;
 #[path = "live/live_decimal_to_float_override.rs"]
 mod live_decimal_to_float_override;
 #[path = "live/live_density_probe.rs"]
@@ -258,8 +260,6 @@ mod live_mssql_incremental_isolation;
 mod live_mssql_money;
 #[path = "live/live_mssql_ns_override.rs"]
 mod live_mssql_ns_override;
-#[path = "live/live_mssql_oracle_cut_mid_row.rs"]
-mod live_mssql_oracle_cut_mid_row;
 #[path = "live/live_mssql_reconcile_repair.rs"]
 mod live_mssql_reconcile_repair;
 #[path = "live/live_mssql_resume.rs"]

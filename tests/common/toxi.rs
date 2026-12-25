@@ -266,31 +266,11 @@ pub fn toxi_enable(front: &Front) {
     );
 }
 
-/// A route that can cut every connection after a byte budget.
-pub trait ByteCut {
-    /// Close each connection once the server has sent `bytes` on it.
-    fn cut_after(&self, bytes: u64);
-    /// Take the budget away.
-    fn lift(&self);
-}
-
-impl ByteCut for Front {
-    /// Close each connection once the server has sent `bytes` on it.
-    fn cut_after(&self, bytes: u64) {
-        toxi_add_limit_data(self, bytes, "downstream");
-    }
-
-    /// Take the budget away.
-    fn lift(&self) {
-        toxi_reset_toxics(self);
-    }
-}
-
 /// Run `rig` with a byte-budget cut armed on `front`, lift the cut once the first retry starts, and grade exactly-once delivery.
 pub fn assert_midrow_cut_retried_and_delivered_exactly_once(
     rig: &super::Rig,
     export: &str,
-    front: &impl ByteCut,
+    front: &Front,
     cut_after_bytes: u64,
     rows: i64,
     pad_bytes: usize,
@@ -298,12 +278,12 @@ pub fn assert_midrow_cut_retried_and_delivered_exactly_once(
 ) {
     use std::time::{Duration, Instant};
 
-    front.cut_after(cut_after_bytes);
+    toxi_add_limit_data(front, cut_after_bytes, "downstream");
     let mut run = rig.spawn_args_env(&["--export", export], &[]);
     let deadline = Instant::now() + Duration::from_secs(120);
     while Instant::now() < deadline {
         if run.stderr_so_far().contains("retry 1/") {
-            front.lift();
+            toxi_reset_toxics(front);
             break;
         }
         if run.try_wait().expect("poll the run").is_some() {
@@ -312,7 +292,7 @@ pub fn assert_midrow_cut_retried_and_delivered_exactly_once(
         std::thread::sleep(Duration::from_millis(50));
     }
     let out_run = run.wait_with_output().expect("reap the run");
-    front.lift();
+    toxi_reset_toxics(front);
 
     let stderr = String::from_utf8_lossy(&out_run.stderr);
     assert!(

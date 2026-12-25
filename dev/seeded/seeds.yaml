@@ -7652,14 +7652,14 @@ seeds:
           - "lib:mysql_codec_errors_keep_their_class_except_a_connection_lost_mid_packet"
       mssql:
         cells:
-          - mssql_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once
+          - a_connection_cut_mid_read_is_retried_mssql
       mongo:
         cells:
           - mongo_export_recovers_after_mid_stream_connection_cut_with_retries
           - "lib:a_mongo_reply_cut_inside_its_document_is_retried_and_an_undecodable_one_is_not"
       oracle:
         cells:
-          - oracle_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once
+          - a_connection_cut_mid_read_is_retried_oracle
 
   - name: mongo-sharded-cdc-requests-pre-images-below-6-0
     class: a MongoDB CDC stream asks the server for pre-images whatever its version, and a sharded cluster before 6.0 refuses that option (error 51771), so every run on a sharded 4.4 or 5.0 cluster stops before reading a change

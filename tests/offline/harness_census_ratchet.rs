@@ -17,7 +17,7 @@ const CELL_MACRO_CEILING: u64 = 1; // ratchet-pin: harness-cell-macros (review 2
 // 189 -> 188 (2026-12-22): ADR-0043 H4, the `services=` port lists of the gate's rig tests are gone.
 // 188 -> 187 (2026-12-23): docs/resilience-matrix.yaml is generated from the scenario registry and the product's phases and runners; the typed runner list of its live cells and the MongoDB branch of the two-run keyset row are gone, the engines of one row's gaps are a list.
 // 187 -> 186 (2026-12-24): the CDC differential names the engines of its liveness probe once.
-const ENGINE_LIST_CEILING: u64 = 186; // ratchet-pin: harness-engine-lists (review 2027-02-01)
+const ENGINE_LIST_CEILING: u64 = 185; // ratchet-pin: harness-engine-lists (review 2027-02-01)
 
 // 0 -> 14 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); H9 PR 3 generates the sibling families from the engine axis.
 // 14 -> 13 (2026-12-21): the per-engine hand tests of nine chunking rows call one body through generated cells.
@@ -83,7 +83,8 @@ const PHASE_NA_CELL_CEILING: u64 = 0; // ratchet-pin: harness-phase-na-cells (re
 // 236 -> 181 (2026-12-23): docs/cross-config-matrix.yaml is generated from the scenario registry and docs/behaviour-matrix.yaml is gone; the per-engine tests are generated cells, and rows that run once left the count because the census counts only rows naming two or more tests.
 // 181 -> 161 (2026-12-24): docs/type-fidelity-matrix.yaml is generated; its cells per kind and engine call one body, its hand tests are rows that run once and leave the count because the census counts only rows naming two or more tests, and no test was deleted.
 // 149 -> 142 (2026-12-25): docs/source-conformance-matrix.yaml is generated from `SourceMethod::ALL`.
-const HAND_CELL_CEILING: u64 = 142; // ratchet-pin: harness-hand-cells (review 2027-02-01)
+// 142 -> 140 (2026-12-25): the cut-connection row of docs/resilience-matrix.yaml calls one body on every engine.
+const HAND_CELL_CEILING: u64 = 140; // ratchet-pin: harness-hand-cells (review 2027-02-01)
 
 // 0 -> 2111 (2026-12-17): hand fns named `_<engine>` outside `@generated` regions, 2022 of them under tests/ (design rule 20, owner chat 2026-12-17); a family folded into a cells! body lowers it.
 // 2111 -> 1888 (2026-12-17): the 64 generated cells of live_state_reset_partition.rs and the 159 of live_mode_transition.rs are `@generated` regions.

@@ -7,10 +7,9 @@ use std::collections::VecDeque;
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde_json::json;
-use tiberius::{Client, ColumnData, Row};
-use tokio::net::TcpStream;
-use tokio_util::compat::Compat;
+use tiberius::{ColumnData, Row};
 
+use super::MssqlClient;
 use super::arrow_convert::{
     cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text, utf8_is_rendered,
 };
@@ -135,7 +134,7 @@ pub(crate) fn row_image_verdict(
 /// The first column of a query's rows as text; `None` when the query fails.
 fn first_column_on(
     rt: &tokio::runtime::Runtime,
-    client: &mut Client<Compat<TcpStream>>,
+    client: &mut MssqlClient,
     sql: String,
 ) -> Option<Vec<String>> {
     let rows = rt
@@ -356,7 +355,7 @@ pub(crate) fn identity_verdict(
 }
 
 /// The connected database's identity, or `None` when the login cannot see it.
-async fn db_identity(client: &mut Client<Compat<TcpStream>>) -> Result<Option<DbIdentity>> {
+async fn db_identity(client: &mut MssqlClient) -> Result<Option<DbIdentity>> {
     let row = client
         .query(
             "SELECT CONVERT(varchar(36), family_guid), CONVERT(varchar(36), recovery_fork_guid) \
@@ -603,7 +602,7 @@ fn classify_source_object(
 
 pub(crate) struct MssqlChangeStream {
     rt: tokio::runtime::Runtime,
-    client: Client<Compat<TcpStream>>,
+    client: MssqlClient,
     capture_instance: String,
     schema: String,
     table: String,
@@ -675,11 +674,7 @@ impl MssqlCdcConfig {
 fn connect_to_resume(
     cfg: &MssqlCdcConfig,
     tls: Option<&TlsConfig>,
-) -> Result<(
-    tokio::runtime::Runtime,
-    Client<Compat<TcpStream>>,
-    Option<DbIdentity>,
-)> {
+) -> Result<(tokio::runtime::Runtime, MssqlClient, Option<DbIdentity>)> {
     if !cfg
         .capture_instance
         .bytes()
@@ -737,7 +732,7 @@ pub(crate) fn refuse_a_lost_position(
 /// The relation capture instance `ci` emits changes for, refused when the database has no such instance or it follows none of `tables`.
 fn captured_relation(
     rt: &tokio::runtime::Runtime,
-    client: &mut Client<Compat<TcpStream>>,
+    client: &mut MssqlClient,
     ci: &str,
     tables: &[String],
 ) -> Result<(String, String)> {
@@ -1377,10 +1372,7 @@ fn cell_fallthrough(data: &ColumnData<'_>) -> Result<RivetValue> {
     )
 }
 
-async fn connect(
-    cfg: &MssqlCdcConfig,
-    tls: Option<&TlsConfig>,
-) -> Result<Client<Compat<TcpStream>>> {
+async fn connect(cfg: &MssqlCdcConfig, tls: Option<&TlsConfig>) -> Result<MssqlClient> {
     let config = crate::mssql::tiberius_config(
         &cfg.host,
         cfg.port,
