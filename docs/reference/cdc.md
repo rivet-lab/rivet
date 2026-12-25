@@ -470,7 +470,7 @@ Limits:
 
 - Every source engine enforces the policy: MySQL here, PostgreSQL, SQL Server, Oracle and MongoDB in their sections below.
 - The binlog still leaves the server in full: the filter is in rivet, not in MySQL.
-- Without `columns_from: grants` a column added with a default is delivered from the next change of each row on; the rows not changed since hold NULL at the destination, because MySQL writes no row event for the default.
+- Without `columns_from: grants` a column added with a default stops the stream too, with a way to go on that the policy does not have: see [A column added with a default](#a-column-added-with-a-default).
 - Why a name match is enough, where the stream cannot read a statement: a captured name is built of ASCII letters, digits, `_` and `.` (the stream's open refuses any other); every client character set MySQL allows (it refuses `ucs2`, `utf16`, `utf16le` and `utf32`) writes ASCII as the same ASCII bytes; a comment cannot split an identifier (`ord/**/ers` is two words); an identifier has no escape that spells a letter another way (a doubled backtick is a different name); and DDL run from a procedure or `EXECUTE` is logged with its own text, naming what it changes. A statement that changes a captured table therefore carries its name as bytes, and the match finds it.
 - Where the server folds case (`lower_case_table_names` 1 or 2, read when the stream opens) the name in a statement can be spelled with characters that are not the ASCII letters of the configured name: the server folds the Kelvin sign (`U+212A`) to `k` and `U+0130` to `i`. So under a folding server a name matches when it matches under ASCII case folding with a non-ASCII unit allowed to stand for one `k` or one `i` and for no other letter (a unit is a byte of `0x80` or more, with one ASCII byte after it when the client character set writes the character with two or more bytes; one letter may be spelled by up to four such units). The argument: the server folds one character to at most one ASCII character, and the characters it folds are the ones the MySQL 8.0.46 and 8.4.13 collation corpus lists in its `folds` header (`U+0130` to `i`, `U+212A` to `k`); every non-ASCII character of an allowed client character set starts with a byte of `0x80` or more; ASCII never folds to a non-ASCII character. The rule over-matches (`ship` also matches `sh<non-ASCII>p` when that was never folded to `i`), and an over-match is an accepted over-stop, not a delivered loss; text in another script (Chinese, Cyrillic) cannot stand for a letter other than `k` or `i`, so a name that holds any other letter is never matched by it. With `lower_case_table_names = 0` the rule is the exact ASCII-case-insensitive byte match above, as before. The match runs on the bytes the statement was logged with, so it holds whatever the client character set, and a spelling the server folds (`TRUNCATE TABLE shop.KINDS`, or the Kelvin sign for `k`) is refused with `RIVET_SOURCE_CDC_UNDECODABLE` (exit 5) like any other statement that names the table (`RIVET_SOURCE_CDC_TRUNCATED` is the code of a `TRUNCATE` or `DROP` spelled exactly as the configured name). Without `columns_from: grants` the statement is read, not matched by bytes, and a statement is matched to its table by the exact fold of the server: on a folding server the ASCII letters of the name match in either case, and `U+0130` and `U+212A` match `i` and `k` only in the spelling the client character set gives them (`C4B0` and `E284AA` in utf8mb3, utf8mb4 and binary, `81309032` and `8136BF32` in gb18030, `8FAAC4` and nothing for `k` in ujis and eucjpms, `DD` and nothing for `k` in latin5; no other character set can spell them). A name that holds no letter the fold changes is compared exactly, so a table whose name only resembles a captured one (another script, an accented letter) is not stopped on. On `lower_case_table_names` = 0 the compare is exact, as before.
 - Without `columns_from: grants`, and under it, three more statements that remove or move the rows of a captured table without a row event stop the stream before them with `RIVET_SOURCE_CDC_TRUNCATED` (exit 5; the re-baseline the message ends with is the remedy): `DROP DATABASE` or `DROP SCHEMA` of a database that holds a captured table (message: ``database `X`, which holds a captured table, was DROPped``), and `ALTER TABLE ... TRUNCATE PARTITION`, `DROP PARTITION` or `EXCHANGE PARTITION` of a captured table, or an `EXCHANGE PARTITION` that swaps one in (message: ``captured table `shop.kinds` had a partition truncated, dropped or exchanged``). MySQL logs none of them as row events, so every row they take out would stay live in the destination. Before this change they passed without a stop when `columns_from: grants` was off. `ANALYZE`, `OPTIMIZE`, `REBUILD` and `REORGANIZE PARTITION` change no row and continue. A `TRUNCATE`, `DROP TABLE` or statement-format write that the server resolves to a captured table through its case fold (`TRUNCATE TABLE SHOP.KINDS` on `lower_case_table_names` = 1) stops the same way; before this change it passed.
@@ -1181,7 +1181,8 @@ name it was written by. To rename a captured column without a stop, let the
 export catch up right before the `RENAME`, with no writes between the two.
 A column ADDED while a run is open
 (a continuous run, `until_current: false`) shows up in the first change that carries it: the run
-closes the table's part under the old schema, reads the table's columns again, judges the change by
+closes the table's part under the old schema, reads the table's columns again, stops if the column was
+[added with a default](#a-column-added-with-a-default), judges the change by
 `on_schema_drift` (`fail` stops the run there, before the change is acknowledged), and continues in
 a new part with the new column, so none of its values is dropped. One run's parts then carry two
 schemas; `rivet load` takes both into one change log (a part without the column reads it as
@@ -1301,6 +1302,43 @@ So is a checkpoint written before the pluggable database was rewound (flashback 
 point-in-time recovery): the destination holds changes the database no longer has.
 Without `SELECT` on `v_$pdb_incarnation` rivet cannot see the rewind; every run and
 `rivet doctor` then print the missing grant.
+
+### A column added with a default
+
+`ALTER TABLE t ADD COLUMN x int DEFAULT 7` gives every row a value, and the log carries no change for it.
+Only the rows changed later would arrive with their 7; every other row would stay NULL in the destination
+while the source holds 7. So the stream stops with `RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED` (exit 5), whatever
+`on_schema_drift` says, and nothing past the last delivered change is acknowledged. `rivet check` and
+`rivet doctor` stop the same way. A run that is open when the column is added stops at the first change that
+carries it.
+
+| Engine | A new column stops the stream when | It passes when |
+|---|---|---|
+| PostgreSQL | it has, or was added with, a default (also one of its domain type), or is an identity, `serial` or generated column | it is nullable and was added without a default |
+| MySQL | it is `NOT NULL`, generated, or has, or was added with, a default | it is nullable and was added without a default |
+| Oracle | it has a default | it has none |
+| SQL Server | always, with `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1): a capture instance keeps the columns it was created with | never |
+| MongoDB | never: an `updateMany` that fills a field is logged for each document | always |
+
+Two ways on, both printed by the stop:
+
+- [Re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream: every row arrives with its value.
+- `rivet state accept -c <config> --export <name>`: the stream goes on, and the rows not changed since the
+  `ALTER` keep NULL in the new column until their next change. Right when the column was added empty and filled
+  by an `UPDATE`, which is logged, or when the old rows do not matter. It covers the columns there are now; the
+  next one stops the stream again.
+
+To add such a column without a stop, add it nullable without a default, let the export run, then
+`UPDATE` the rows and set the default. Limits:
+
+- On PostgreSQL a table rewritten since it was created (`VACUUM FULL`, `CLUSTER`, a type change) no longer tells
+  a default set later from one the column was added with, so both stop.
+- On MySQL a column added with a default that is then changed to `SET DEFAULT NULL` before the next run is not
+  noticed: the server keeps no trace of the first default.
+- On PostgreSQL a column added without a default and filled by `ALTER COLUMN x TYPE ... USING <value>` before the
+  next run is not noticed; neither is a column that took another one's place by `RENAME`.
+- A `mode: cdc` stream with `columns_from: grants` on MySQL stops as [that section](#mysql-statements-read-past-under-the-policy)
+  says, and `state accept` does not lift that stop.
 
 ### Another table under a captured name
 

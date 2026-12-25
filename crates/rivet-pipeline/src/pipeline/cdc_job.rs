@@ -732,7 +732,7 @@ pub(crate) use crate::destination::dest_for_table;
 /// Build the capture from the config and export; drive it through [`crate::source::cdc::run_capture`].
 #[allow(clippy::too_many_arguments)]
 /// The schema-baseline key of one captured table.
-fn cdc_drift_key(export: &str, table: &str, multi: bool) -> String {
+pub(super) fn cdc_drift_key(export: &str, table: &str, multi: bool) -> String {
     if multi {
         format!("{export}/{table}")
     } else {
@@ -870,9 +870,21 @@ fn run_cdc_inner(
     }
 
     let pending = std::sync::Mutex::new(crate::state::PendingBaselines::default());
-    let schema_gate = |table: &str, cols: &[crate::types::TypeMapping]| {
+    let schema_gate = |table: &str,
+                       relation: &str,
+                       cols: &[crate::types::TypeMapping],
+                       catalog: &mut dyn crate::source::catalog::Catalog| {
         let key = cdc_drift_key(&export.name, table, multi);
         let mut held = pending.lock().unwrap_or_else(|p| p.into_inner());
+        let known = super::cdc_added::Known::of(state, &mut held, &key, &export.name, table, cols)?;
+        super::cdc_added::refuse_unlogged(
+            catalog,
+            &export.name,
+            table,
+            relation,
+            config.source.columns_from_grants(),
+            &known.lacks(cols),
+        )?;
         super::schema_drift::check_from_cdc_mappings(
             state,
             &key,

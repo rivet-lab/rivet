@@ -28,6 +28,16 @@ axis: SourceType
 engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
+  - id: cdc_added_column_the_server_fills
+    what: "a column added with a default: the rows not changed since hold a value the log never carried, so on PostgreSQL (both slot kinds), MySQL and Oracle `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, with a run open on the first change that carries it too, until the stream is re-baselined (every row has the value) or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, and MongoDB logs each document it fills."
+    code: [RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED]
+    needs: [mode_cdc]
+    postgres: { test: an_added_column_the_server_fills_stops_the_stream_postgres }
+    mysql: { test: an_added_column_the_server_fills_stops_the_stream_mysql }
+    mssql: { test: an_added_column_the_server_fills_stops_the_stream_mssql }
+    oracle: { test: an_added_column_the_server_fills_stops_the_stream_oracle }
+    mongo: { test: an_added_column_the_server_fills_stops_the_stream_mongo }
+
   - id: cdc_table_put_back_is_refused_until_rebaselined
     what: "a table taken out of `tables:` and put back is not continued over its old baseline: it is refused (RIVET_STATE_CDC_TABLE_REJOINED, exit 5) on every run until its files are moved out and its `cdc_snapshot` row deleted, and moving only the files is refused again; the next run re-reads the table and captures it again, and the destination then holds the source."
     code: [RIVET_STATE_CDC_TABLE_REJOINED]

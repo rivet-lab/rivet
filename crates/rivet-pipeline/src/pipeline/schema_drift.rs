@@ -77,15 +77,11 @@ pub(super) fn check_from_cdc_mappings(
     policy: SchemaDriftPolicy,
     pending: &mut PendingBaselines,
 ) -> Result<()> {
-    let fields: Vec<arrow::datatypes::Field> = mappings
-        .iter()
-        .filter_map(crate::types::build_arrow_field)
-        .collect();
-    if fields.is_empty() {
+    let columns = delivered_columns(mappings);
+    if columns.is_empty() {
         return Ok(());
     }
     migrate_baseline(state, pending, key, mappings, AbsentColumns::Adopt);
-    let columns = crate::state::arrow_schema_to_columns(&arrow::datatypes::Schema::new(fields));
     judge(
         state,
         pending,
@@ -94,6 +90,15 @@ pub(super) fn check_from_cdc_mappings(
         policy,
         &mut RunSummary::default(),
     )
+}
+
+/// The columns of `mappings` that reach a part, as a baseline records them.
+pub(super) fn delivered_columns(mappings: &[crate::types::TypeMapping]) -> Vec<SchemaColumn> {
+    let fields: Vec<arrow::datatypes::Field> = mappings
+        .iter()
+        .filter_map(crate::types::build_arrow_field)
+        .collect();
+    crate::state::arrow_schema_to_columns(&arrow::datatypes::Schema::new(fields))
 }
 
 /// Whether a column the baseline never recorded may be adopted into it: only a CDC baseline omitted an unbuildable column, a batch baseline did not.

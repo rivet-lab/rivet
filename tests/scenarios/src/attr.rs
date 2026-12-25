@@ -3441,6 +3441,19 @@ define_scenarios! {
             stem: "a_value_written_before_a_type_change_lands_as_written",
         }),
     };
+    CdcAddedColumnTheServerFills => {
+        matrix: Cdc,
+        also: &[Matrix::Sabotage, Matrix::FailLoud],
+        id: "cdc_added_column_the_server_fills",
+        what: "a column added with a default: the rows not changed since hold a value the log never carried, so on PostgreSQL (both slot kinds), MySQL and Oracle `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, with a run open on the first change that carries it too, until the stream is re-baselined (every row has the value) or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, and MongoDB logs each document it fills.",
+        codes: &[codes::SOURCE_CDC_COLUMN_NOT_LOGGED],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cdc_schema_drift.rs",
+            body: "an_added_column_the_server_fills_stops_the_stream",
+            stem: "an_added_column_the_server_fills_stops_the_stream",
+        }),
+    };
     CdcColumnAddedWhileARunIsOpenMssql => {
         matrix: Cdc,
         id: "cdc_column_added_while_a_run_is_open_mssql",

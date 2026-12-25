@@ -275,6 +275,8 @@ Controls what Rivet does when it detects a structural change in the output schem
 
 Under `warn` and `continue` the observed schema is held and stored only when the run ends clean (batch and CDC alike): a run refused after the drift check, by a coded stop or any later failure, leaves the stored schema as it found it, so the retry warns about the same drift again and stores it once it succeeds.
 
+A CDC export stops on one kind of new column under every value of this setting: one the server filled in the rows that were there before without logging it (a default, `NOT NULL`, a generated value). See [a column added with a default](cdc.md#a-column-added-with-a-default).
+
 `fail` is useful in CI pipelines where schema changes must be reviewed before the new shape is exported downstream.
 
 ```yaml

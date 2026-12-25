@@ -983,6 +983,24 @@ impl Catalog for OracleSource {
         Ok(Vec::new())
     }
 
+    fn filled_without_a_change(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+        _under_grants: bool,
+    ) -> Result<Vec<String>> {
+        let (owner, table) = crate::sql::oracle_catalog_preds(table);
+        let filled = self.query_list(&format!(
+            "SELECT column_name FROM all_tab_columns \
+             WHERE owner = {owner} AND table_name = {table} AND default_length IS NOT NULL"
+        ))?;
+        Ok(added
+            .iter()
+            .filter(|c| filled.contains(c))
+            .cloned()
+            .collect())
+    }
+
     fn captured_relations(
         &mut self,
         captured: &[String],

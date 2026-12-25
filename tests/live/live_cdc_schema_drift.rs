@@ -1526,7 +1526,209 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
     }
 }
 
+/// What a run says over a column whose earlier values the log never carried.
+const NOT_LOGGED: Refused = Refused::by_code("RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED", 5);
+
+/// Keep NULL in the rows not changed since the column was added.
+fn accept_null_in_the_earlier_rows(rig: &mut Rig) {
+    let kept = rig.cli(&["state", "accept", "--export", rig.export_name()]);
+    let said = String::from_utf8_lossy(&kept.stdout).into_owned();
+    assert!(
+        kept.status.success() && said.contains("NULL in every row not changed since they were"),
+        "{said}{}",
+        String::from_utf8_lossy(&kept.stderr)
+    );
+}
+
+/// Row 1 to 4 get a value the log never carries, twice: every command stops, first until the operator keeps NULL there, then until the stream is re-baselined; `add` writes the statement that adds a column, with a default when told so.
+fn stops_until_accepted_or_re_baselined(
+    mut scn: CdcScenario,
+    exec: &dyn Fn(&str),
+    add: &dyn Fn(&str, bool) -> String,
+) {
+    let t = scn.table.clone();
+    for id in 1..=3 {
+        scn.insert(id);
+    }
+    scn.rig.run_ok();
+    exec(&format!("ALTER TABLE {t} {}", add("c", false)));
+    scn.insert(4);
+    scn.rig.run_ok();
+    exec(&format!("ALTER TABLE {t} {}", add("d", true)));
+    scn.insert(5);
+    for command in ["check", "doctor"] {
+        scn.rig
+            .refuses_twice_then(&[command], &[], NOT_LOGGED, vec![]);
+    }
+    let goes_on = Remedy::wrong(
+        "tells the drift check to go on",
+        Then::Refuses(NOT_LOGGED),
+        |r| {
+            r.replace_export_line("on_schema_drift", "on_schema_drift: continue");
+        },
+    );
+    let accepts = Remedy::new(
+        "If NULL in those rows is right",
+        Then::DeliversTheSource,
+        |r| {
+            accept_null_in_the_earlier_rows(r);
+            exec(&format!("UPDATE {t} SET v = v + 1"));
+        },
+    );
+    let said =
+        scn.rig
+            .refuses_twice_and_walks_out(&["run"], &[], NOT_LOGGED, vec![goes_on, accepts]);
+    assert!(
+        said.to_lowercase().contains("has column(s) d this stream"),
+        "{said}"
+    );
+    exec(&format!("ALTER TABLE {t} {}", add("e", true)));
+    scn.insert(6);
+    let said = scn
+        .rig
+        .refuses_twice_then(&["run"], &[], NOT_LOGGED, vec![]);
+    assert!(
+        said.contains(REBASELINE_REMEDY)
+            && said.to_lowercase().contains("has column(s) e this stream"),
+        "{said}"
+    );
+    follow_rebaseline_remedy(&mut scn.rig, true);
+    scn.insert(7);
+    scn.rig.run_ok();
+}
+
+/// A default added while a run is open stops that run at the first change that carries the column, and the next one at its start.
+fn an_open_run_stops_at_the_added_column(mut scn: CdcScenario, exec: &dyn Fn(&str)) {
+    let add = format!(
+        "ALTER TABLE {} ADD COLUMN c VARCHAR(16) DEFAULT 'none'",
+        scn.table
+    );
+    let (out, said) = run_while_a_column_is_added(&mut scn, exec, &add);
+    assert_refused(&out, NOT_LOGGED);
+    assert!(said.contains("column(s) c "), "{said}");
+    scn.rig
+        .replace_cdc_line("until_current", "until_current: true");
+    assert_refused(&scn.rig.run(), NOT_LOGGED);
+}
+
+/// The CDC row `cdc_added_column_the_server_fills` on the source `kind`.
+fn an_added_column_the_server_fills_stops_the_stream(kind: SourceType) {
+    const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
+    let add = |name: &str, filled: bool| {
+        let default = if filled { " DEFAULT 7" } else { "" };
+        format!("ADD COLUMN {name} INT{default}")
+    };
+    let baselined = |r: Rig, _: &str| r.cdc("initial: snapshot").export_line(DRIFT_WARN);
+    let open = |r: Rig, _: &str| {
+        equal_arity_shape(r).a_failed_run_may_leave(
+            &[
+                Leftover::OrphanPart,
+                Leftover::FileLog,
+                Leftover::CdcFlush,
+                Leftover::CdcCheckpoint,
+            ],
+            "the stop comes at the first change that carries the column: the parts committed before it stay",
+        )
+    };
+    needs_stream::<()>(kind);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => {
+            let exec = |q: &str| {
+                postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+                    .and_then(|mut c| c.batch_execute(q))
+                    .expect(q)
+            };
+            let over: [fn(CdcScenario) -> CdcScenario; 2] = [|s| s, CdcScenario::on_text_slot];
+            for slot in over {
+                let scn = slot(CdcScenario::pg_with("add_dflt_pg", COLS, baselined));
+                stops_until_accepted_or_re_baselined(scn, &exec, &add);
+                let scn = slot(CdcScenario::pg_with("hot_dflt_pg", COLS, open));
+                an_open_run_stops_at_the_added_column(scn, &exec);
+            }
+        }
+        LiveSource::Sql(SqlEngine::Mysql) => {
+            let exec = |q: &str| cdc_conn().query_drop(q).expect(q);
+            let scn = CdcScenario::mysql_with("add_dflt_my", COLS, baselined);
+            stops_until_accepted_or_re_baselined(scn, &exec, &add);
+            let scn = CdcScenario::mysql_with("hot_dflt_my", COLS, open);
+            an_open_run_stops_at_the_added_column(scn, &exec);
+        }
+        LiveSource::Sql(SqlEngine::Mssql) => {
+            let mut scn = CdcScenario::mssql_with("add_dflt_ms", COLS, baselined);
+            scn.insert(1);
+            scn.settle();
+            scn.rig.run_ok();
+            mssql_cdc_exec(&format!(
+                "ALTER TABLE dbo.{} ADD d INT NOT NULL DEFAULT 7",
+                scn.table
+            ));
+            let prerequisite = Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1);
+            scn.rig
+                .refuses_twice_then(&["run"], &[], prerequisite, vec![]);
+        }
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            let scn = CdcScenario::oracle_with("add_dflt_or", baselined);
+            stops_until_accepted_or_re_baselined(scn, &|q| ora_exec(q), &|name, filled| {
+                let default = if filled { " DEFAULT 7" } else { "" };
+                format!("ADD ({name} NUMBER(9){default})")
+            });
+        }
+        LiveSource::Mongo => {
+            let mut scn = CdcScenario::mongo_with("add_dflt_mo", |r, _| r);
+            scn.rig.run_ok();
+            scn.insert(1);
+            scn.insert(2);
+            scn.update(1);
+            scn.update(2);
+            scn.rig.run_ok();
+            let docs = delivered_documents(&read_all_parts(&scn.rig.out_dir()));
+            assert_eq!(
+                docs.len(),
+                4,
+                "every document filled later is a change: {docs:?}"
+            );
+        }
+    }
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_added_column_the_server_fills_stops_the_stream_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_added_column_the_server_fills_stops_the_stream(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_added_column_the_server_fills_stops_the_stream_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_added_column_the_server_fills_stops_the_stream(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_added_column_the_server_fills_stops_the_stream_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_added_column_the_server_fills_stops_the_stream(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_added_column_the_server_fills_stops_the_stream_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_added_column_the_server_fills_stops_the_stream(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_added_column_the_server_fills_stops_the_stream_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_added_column_the_server_fills_stops_the_stream(SourceType::Mongo)
+}
 
 #[test]
 #[ignore = "live: requires docker compose stand"]

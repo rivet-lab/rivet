@@ -59,6 +59,21 @@ pub(crate) fn primary_key_sql(table: TableName<'_>) -> String {
     )
 }
 
+/// The columns of `table` that a row may hold a value of with no change in the log: one the server fills on read, an identity or a generated one, or one with a default in a table whose file was rewritten.
+fn filled_without_a_change_sql(table: TableName<'_>) -> String {
+    format!(
+        "SELECT string_agg(a.attname::pg_catalog.text, chr(31)) \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid \
+         JOIN pg_catalog.pg_type y ON y.oid = a.atttypid \
+         WHERE c.oid = pg_catalog.to_regclass('{}') AND a.attnum > 0 AND NOT a.attisdropped \
+           AND (a.atthasmissing OR a.attidentity <> '' OR a.attgenerated <> '' \
+                OR ((a.atthasdef OR y.typdefault IS NOT NULL) \
+                    AND pg_catalog.pg_relation_filenode(c.oid) IS DISTINCT FROM c.oid))",
+        table.as_written().replace('\'', "''")
+    )
+}
+
 /// The relation the name in `$1` means, found through the `search_path` as the login's own `SELECT` finds it; an absent one is the server's missing-relation error.
 pub(crate) const NAMED_RELATION: &str = "$1::pg_catalog.text::pg_catalog.regclass";
 
@@ -720,6 +735,21 @@ impl Catalog for PostgresSource {
 
     fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
+    }
+
+    fn filled_without_a_change(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+        _under_grants: bool,
+    ) -> Result<Vec<String>> {
+        let filled = super::Source::query_scalar(self, &filled_without_a_change_sql(table))?;
+        let filled = crate::source::split_key_list(filled).unwrap_or_default();
+        Ok(added
+            .iter()
+            .filter(|c| filled.contains(c))
+            .cloned()
+            .collect())
     }
 
     fn captured_relations(

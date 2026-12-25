@@ -30,6 +30,14 @@ pub trait Catalog {
     /// `(column, full native type)` for `table` where the wire metadata lacks widths and labels.
     fn native_column_types(&mut self, table: TableName<'_>) -> Result<Vec<(String, String)>>;
 
+    /// The columns among `added` of `table` that may hold a value in a row the log has no change for (a default, an identity, a generated value); an engine whose capture, with `columns_from: grants` when `under_grants`, stops at such a column or logs it answers with an empty list.
+    fn filled_without_a_change(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+        under_grants: bool,
+    ) -> Result<Vec<String>>;
+
     /// The relation each name of a CDC stream stands for now, in their order and named for [`Catalog::schemas_of`], `None` for a name that finds none; an engine whose log or capture tells that another table took the name answers with an empty list.
     fn captured_relations(&mut self, captured: &[String]) -> Result<Vec<Option<Vec<NamePart>>>>;
 

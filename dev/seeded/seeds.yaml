@@ -120,6 +120,23 @@ seeds:
       oracle:
         na: "Oracle CDC only drains to the SCN current at open (`until_current: false` is refused) and resolves its schema after it, so a run never reads a change written after its schema; an ADD COLUMN inside the window is refused before any write as RIVET_SOURCE_CDC_UNDECODABLE (oracle_cdc_a_change_older_than_an_alter_is_refused_by_code), and one between runs is delivered with its values (oracle_cdc_delivers_a_column_added_to_the_source)"
 
+  - name: cdc-added-column-filled-unseen
+    class: "a column added to a captured table with a default (or NOT NULL, an identity, a generated value) is taken into the stream though the log carries no change for the rows that were there: they stay NULL in the destination while the source holds the value, exit 0"
+    history: "found 2026-12-25 by the check of MySQL ALTERs under column grants (#1853); RED on main 2026-12-25 (PostgreSQL over both slot kinds, MySQL and Oracle, loaded into ClickHouse)"
+    scope: source
+    switch: cdc-added-column-filled-unseen
+    engines:
+      postgres:
+        cells: [an_added_column_the_server_fills_stops_the_stream_postgres, "lib:only_a_new_column_the_source_fills_is_refused"]
+      mysql:
+        cells: [an_added_column_the_server_fills_stops_the_stream_mysql]
+      oracle:
+        cells: [an_added_column_the_server_fills_stops_the_stream_oracle]
+      mssql:
+        na: "a capture instance never carries a column added after it was created, so the run is refused as RIVET_SOURCE_CDC_PREREQUISITE before a change is read (an_added_column_the_server_fills_stops_the_stream_mssql)"
+      mongo:
+        na: "MongoDB has no column default, and an update that fills a field is logged for each document (an_added_column_the_server_fills_stops_the_stream_mongo)"
+
   - name: cdc-retype-under-an-open-run-unseen
     class: "a column retyped while a CDC run is open keeps the type the run opened with: text written after the change is read as the old integer ('007' lands as 7), exit 0"
     history: "found 2026-12-24 while the class of #1406 was run on every engine; RED on main 2026-12-24 (PostgreSQL, MySQL and SQL Server deliver 7 for '007')"

@@ -154,6 +154,14 @@ scenarios:
     oracle: { test: source_native_column_types_oracle }
     mongo: { test: source_native_column_types_mongo }
 
+  - id: source_filled_without_a_change
+    what: "the catalog's filled_without_a_change names the added columns the server gives earlier rows a value of without logging it (PostgreSQL, MySQL and Oracle: a default, NOT NULL, an identity, a generated value), never a nullable one without a default; none where the capture stops at the column or logs it (SQL Server, MongoDB, MySQL under `columns_from: grants`)"
+    postgres: { test: source_filled_without_a_change_postgres }
+    mysql: { test: source_filled_without_a_change_mysql }
+    mssql: { test: source_filled_without_a_change_mssql }
+    oracle: { test: source_filled_without_a_change_oracle }
+    mongo: { test: source_filled_without_a_change_mongo }
+
   - id: source_captured_relations
     what: "the catalog's captured_relations answers the relation a stream's table name stands for, and none for a name that finds nothing on PostgreSQL (Oracle: the name as its catalog spells it; the other engines: an empty list)"
     postgres: { test: source_captured_relations_postgres }

@@ -1906,20 +1906,24 @@ fn cdc_outcome_with_legs(
     (result, summary)
 }
 
-/// Record one finished baseline snapshot in the state DB, right after it lands; best-effort.
+/// Record one finished baseline snapshot in the state DB, right after it lands, in place of the columns the stream last read; best-effort.
 fn record_snapshot_done(
     state: &StateStore,
     export_name: &str,
     synth: &ExportConfig,
     summary: &RunSummary,
 ) {
+    summary.pending_baselines.clone().commit(state);
     if let Some(table) = synth.snapshot_label.as_deref().or(synth.table.as_deref())
-        && let Err(e) = state.mark_snapshot_done(
-            export_name,
-            table,
-            &synth.destination.state_key(),
-            &summary.journal.run_id,
-        )
+        && let Err(e) = super::cdc_added::forget_streamed_columns(state, export_name, table)
+            .and_then(|()| {
+                state.mark_snapshot_done(
+                    export_name,
+                    table,
+                    &synth.destination.state_key(),
+                    &summary.journal.run_id,
+                )
+            })
     {
         log::warn!(
             "cdc: snapshot-completion persist failed for '{}' table '{}': {:#}",

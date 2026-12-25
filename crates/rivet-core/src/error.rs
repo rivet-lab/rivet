@@ -1103,6 +1103,11 @@ pub(crate) mod codes {
             "RIVET_SOURCE_CDC_UNDECODABLE",
             "re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
         );
+        /// A column the stream meets for the first time may hold values in rows the log has no change for.
+        pub const SOURCE_CDC_COLUMN_NOT_LOGGED: Code = refusal(
+            "RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED",
+            "re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run; or keep NULL in the rows not changed since with `rivet state accept`",
+        );
         /// A captured cell holding a value the CDC decoder has no faithful reading for.
         pub const SOURCE_CDC_CELL_UNSUPPORTED: Code = refusal(
             "RIVET_SOURCE_CDC_CELL_UNSUPPORTED",

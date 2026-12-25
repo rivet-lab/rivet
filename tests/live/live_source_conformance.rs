@@ -347,6 +347,7 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
             });
         }
         SourceMethod::NativeColumnTypes => adds_native_types(s, way, table),
+        SourceMethod::FilledWithoutAChange => names_what_the_server_fills(s, engine, table),
         SourceMethod::CapturedRelations => resolves_captured_names(s, engine, table),
         SourceMethod::SchemasOf => finds_schemas(s, way, table),
     }
@@ -539,6 +540,87 @@ fn resolves_captured_names(s: &mut Noted, engine: SqlEngine, table: &str) {
     assert_eq!(said, want);
 }
 
+/// Columns added over rows already there: each one the server fills without logging it is named, a nullable one without a default never.
+fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
+    let (adds, filled): (&[&str], &[&str]) = match engine {
+        SqlEngine::Pg => (
+            &[
+                "ADD COLUMN plain INT",
+                "ADD COLUMN dflt INT DEFAULT 7",
+                "ADD COLUMN req INT NOT NULL DEFAULT 7",
+                "ADD COLUMN moment TIMESTAMPTZ DEFAULT now()",
+                "ADD COLUMN gone INT DEFAULT 7",
+                "ALTER COLUMN gone DROP DEFAULT",
+            ],
+            &["dflt", "req", "moment", "gone"],
+        ),
+        SqlEngine::Mysql => (
+            &[
+                "ADD COLUMN plain INT",
+                "ADD COLUMN dflt INT DEFAULT 7",
+                "ADD COLUMN req INT NOT NULL",
+                "ADD COLUMN moment DATETIME DEFAULT CURRENT_TIMESTAMP",
+                "ADD COLUMN stored INT AS (time_spent + 1) STORED",
+                "ADD COLUMN virt INT AS (time_spent + 1) VIRTUAL",
+                "ADD COLUMN gone INT DEFAULT 7",
+                "ALTER COLUMN gone DROP DEFAULT",
+            ],
+            &["dflt", "req", "moment", "stored", "virt", "gone"],
+        ),
+        SqlEngine::Mssql => (
+            &["ADD plain INT NULL", "ADD dflt INT NOT NULL DEFAULT 7"],
+            &[],
+        ),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => (
+            &[
+                "ADD (plain NUMBER(9))",
+                "ADD (dflt NUMBER(9) DEFAULT 7)",
+                "ADD (req NUMBER(9) DEFAULT 7 NOT NULL)",
+            ],
+            &["dflt", "req"],
+        ),
+    };
+    for add in adds {
+        engine.exec(&format!("ALTER TABLE {table} {add}"));
+    }
+    let mut named = |added: &[&str], under_grants: bool| {
+        s.catalog()
+            .filled_without_a_change(
+                TableName::written(table),
+                &columns(engine, added),
+                under_grants,
+            )
+            .unwrap()
+    };
+    let added = ["plain", "dflt", "req", "moment", "stored", "virt", "gone"];
+    let added: Vec<&str> = added
+        .into_iter()
+        .filter(|c| adds.iter().any(|a| a.contains(c)))
+        .collect();
+    let filled = columns(engine, filled);
+    assert_eq!(named(&added, false), filled);
+    let under_grants = match engine {
+        SqlEngine::Mysql => vec![],
+        SqlEngine::Pg | SqlEngine::Mssql => filled,
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => filled,
+    };
+    assert_eq!(named(&added, true), under_grants);
+    if let SqlEngine::Pg = engine {
+        engine.exec(&format!(
+            "ALTER TABLE {table} ADD COLUMN num INT GENERATED ALWAYS AS IDENTITY, \
+             ADD COLUMN chance DOUBLE PRECISION DEFAULT random(), \
+             ADD COLUMN calc INT GENERATED ALWAYS AS (time_spent + 1) STORED, ADD COLUMN bare INT"
+        ));
+        assert_eq!(
+            named(&["num", "chance", "calc", "bare"], false),
+            ["num", "chance", "calc"],
+            "a table whose file was rewritten"
+        );
+    }
+}
+
 /// The schema a bare name is found in and the server's own number of the table, none for a name that finds nothing.
 fn finds_schemas(s: &mut Noted, way: &Ways, table: &str) {
     let bare = |name: String| {
@@ -729,6 +811,12 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
                 .native_column_types(TableName::written("t"))
                 .unwrap(),
             Vec::<(String, String)>::new()
+        ),
+        SourceMethod::FilledWithoutAChange => assert_eq!(
+            s.catalog()
+                .filled_without_a_change(TableName::written("t"), &["document".to_string()], false)
+                .unwrap(),
+            Vec::<String>::new()
         ),
         SourceMethod::CapturedRelations => assert_eq!(
             s.catalog().captured_relations(&["t".to_string()]).unwrap(),
@@ -1438,6 +1526,42 @@ fn source_native_column_types_oracle() {
 fn source_native_column_types_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_source_answers(SourceType::Mongo, SourceMethod::NativeColumnTypes)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_filled_without_a_change_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::FilledWithoutAChange)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_filled_without_a_change_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::FilledWithoutAChange)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_filled_without_a_change_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::FilledWithoutAChange)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_filled_without_a_change_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::FilledWithoutAChange)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_filled_without_a_change_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::FilledWithoutAChange)
 }
 
 #[test]

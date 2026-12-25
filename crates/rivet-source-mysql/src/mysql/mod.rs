@@ -1,5 +1,6 @@
 //! MySQL `Source` implementation.
 
+mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
 mod column_charset;
@@ -947,6 +948,19 @@ impl Catalog for MysqlSource {
              WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
             (&schema, bare),
         )?)
+    }
+
+    fn filled_without_a_change(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+        under_grants: bool,
+    ) -> Result<Vec<String>> {
+        if under_grants {
+            return Ok(Vec::new());
+        }
+        let mut conn = self.pool.get_conn()?;
+        added_columns::filled_without_a_change(conn.as_mut(), table, added)
     }
 
     fn captured_relations(

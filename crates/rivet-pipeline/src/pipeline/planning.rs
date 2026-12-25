@@ -275,7 +275,7 @@ pub fn plan_run(
             config_path,
         };
         let admitted = AdmittedStream::of(stream, state.as_ref(), shared, false)
-            .and_then(AdmittedStream::rehearse)
+            .and_then(|admitted| admitted.rehearse(state.as_ref()))
             .and_then(|legs| {
                 refuse_recorded_unit(engines, state.as_ref(), config, export, config_dir, params)
                     .map(|()| legs)

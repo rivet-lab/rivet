@@ -25,9 +25,16 @@ pub struct CaptureOutput<'a> {
     pub key: Option<Vec<String>>,
 }
 
-/// Everything needed to capture a change stream to typed files, assembled once.
-pub(crate) type SchemaGate<'a> = dyn Fn(&str, &[crate::types::TypeMapping]) -> Result<()> + 'a;
+/// Judges the resolved columns of one table, named as captured and as read, with its source's catalog at hand.
+pub(crate) type SchemaGate<'a> = dyn Fn(
+        &str,
+        &str,
+        &[crate::types::TypeMapping],
+        &mut dyn crate::source::catalog::Catalog,
+    ) -> Result<()>
+    + 'a;
 
+/// Everything needed to capture a change stream to typed files, assembled once.
 pub struct CdcCapture<'a> {
     /// `exports[].name` — recorded into each manifest's `export_family` so the load's shared-prefix guard groups the drain with its snapshot leg by what was WRITTEN, not by re-deriving it from the table string.
     pub export_name: String,
@@ -141,10 +148,10 @@ pub fn run_capture(
             Ok(c) => c,
             Err(e) => return (Vec::new(), Err(e)),
         };
-        if let Err(e) = cap
-            .schema_gate
-            .map_or(Ok(()), |gate| gate(&o.table, &columns))
-        {
+        let judged = cap.schema_gate.map_or(Ok(()), |gate| {
+            gate(&o.table, &probe, &columns, resolver.source().catalog())
+        });
+        if let Err(e) = judged {
             return (Vec::new(), Err(e));
         }
         let key = match o.key {
@@ -204,7 +211,7 @@ pub fn run_capture(
             .resolve(probe, overrides, readable.as_ref())
             .and_then(|c| crate::types::plan_columns(c, policy, &subject))?;
         if let Some(gate) = schema_gate {
-            gate(table, &columns)?;
+            gate(table, probe, &columns, resolver.source().catalog())?;
         }
         Ok(columns)
     });

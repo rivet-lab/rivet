@@ -118,6 +118,15 @@ impl StateStore {
         Ok(())
     }
 
+    /// Forget the stored schema of `export_name`.
+    pub fn forget_schema(&self, export_name: &str) -> Result<()> {
+        self.execute(
+            "DELETE FROM export_schema WHERE export_name = ?1",
+            &[export_name.into()],
+        )?;
+        Ok(())
+    }
+
     /// Store the schema ONLY when no baseline exists yet.
     pub fn store_schema_if_absent(
         &self,
