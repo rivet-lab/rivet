@@ -3408,7 +3408,7 @@ mod live_only_decisions {
     /// The "not one is Success" note is for a prefix that holds manifests and no Success run.
     #[test]
     fn the_no_success_note_is_for_manifests_without_one_success() {
-        let note = |seen, ok| no_success_note("orders", "gs://b/p", seen, ok, false);
+        let note = |seen, ok| no_success_note("orders", "gs://b/p", seen, ok, 0);
         let said = note(3, 0).expect("three aborted runs");
         assert!(said.contains(
             "3 manifest(s) under gs://b/p and NOT ONE is Success — every run there was stopped, aborted, \

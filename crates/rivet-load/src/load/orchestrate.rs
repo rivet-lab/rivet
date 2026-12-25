@@ -687,13 +687,13 @@ pub fn no_success_note(
     prefix: &str,
     manifests_seen: usize,
     success_runs: usize,
-    loaded_before: bool,
+    loaded_runs: usize,
 ) -> Option<String> {
-    let so_far = match loaded_before {
-        true => {
+    let so_far = match loaded_runs {
+        0 => "nothing has been loaded",
+        _ => {
             "this load adds nothing to what earlier loads left in the table, which may lack newer rows"
         }
-        false => "nothing has been loaded",
     };
     (manifests_seen > 0 && success_runs == 0).then(|| {
         format!(
@@ -802,7 +802,7 @@ pub fn prepare_load(
             &plan.gcs_prefix,
             manifests_seen,
             success_runs,
-            !loaded.is_empty(),
+            loaded.len(),
         ) {
             eprintln!("{note}");
             journal.no_success_staged();
@@ -2345,10 +2345,10 @@ mod load_message_tests {
     /// A prefix without one Success run says what the table holds and never calls it up to date.
     #[test]
     fn a_prefix_with_no_success_run_is_not_up_to_date() {
-        assert_eq!(no_success_note("t", "gs://b/p/", 0, 0, false), None);
-        assert_eq!(no_success_note("t", "gs://b/p/", 2, 1, false), None);
-        let first = no_success_note("t", "gs://b/p/", 2, 0, false).unwrap();
-        let later = no_success_note("t", "gs://b/p/", 2, 0, true).unwrap();
+        assert_eq!(no_success_note("t", "gs://b/p/", 0, 0, 0), None);
+        assert_eq!(no_success_note("t", "gs://b/p/", 2, 1, 0), None);
+        let first = no_success_note("t", "gs://b/p/", 2, 0, 0).unwrap();
+        let later = no_success_note("t", "gs://b/p/", 2, 0, 1).unwrap();
         assert!(
             first.contains("so nothing has been loaded. Run `rivet run`"),
             "{first}"
