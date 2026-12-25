@@ -97,7 +97,10 @@ impl DestinationConfig {
         self.bucket.as_deref().ok_or_else(|| {
             let what = match self.destination_type {
                 DestinationType::Azure => "'bucket' (container name)",
-                _ => "'bucket'",
+                DestinationType::Local
+                | DestinationType::S3
+                | DestinationType::Gcs
+                | DestinationType::Stdout => "'bucket'",
             };
             crate::error::coded(
                 crate::error::codes::CONFIG_DESTINATION_SETTING_MISSING,
