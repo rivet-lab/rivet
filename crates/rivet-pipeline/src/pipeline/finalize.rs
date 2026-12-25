@@ -481,81 +481,74 @@ pub(super) fn release_held_marker(
     released
 }
 
-/// Run the manifest-aware `--validate` pass against the destination prefix (ADR-0012 M5/M6, ADR-0013).
+/// Whether the manifest pass takes back a run's per-file pass: its verdict failed on a parsed manifest, or the store did not let it be reached.
 pub(super) fn should_downgrade_validated(
     v: &crate::pipeline::validate_manifest::ManifestVerification,
     current: Option<bool>,
 ) -> bool {
-    !v.passed && v.manifest_found && current == Some(true)
+    let judged = seeded!(
+        "run-validate-passes-over-an-unanswering-store",
+        v.manifest_found,
+        v.manifest_found || v.could_not_verify()
+    );
+    !v.passed && judged && current == Some(true)
 }
 
+/// Run the manifest-aware `--validate` pass against the destination prefix (ADR-0012 M5/M6, ADR-0013).
 pub(super) fn finalize_validate_manifest(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     kind: &str,
 ) {
-    use crate::pipeline::validate_manifest::{ValidateDepth, verify_at_destination};
+    use crate::pipeline::validate_manifest::{
+        ManifestVerification, ValidateDepth, verify_at_destination,
+    };
 
-    let dest = match crate::destination::create_destination(&plan.destination) {
-        Ok(d) => d,
-        Err(e) => {
-            log::warn!(
-                "{} '{}': could not create destination for --validate manifest pass (not fatal): {:#}",
+    let read_back = crate::destination::create_destination(&plan.destination).and_then(|dest| {
+        if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
+            return Ok(None);
+        }
+        verify_at_destination(&*dest, "", ValidateDepth::Full).map(Some)
+    });
+    let mut v = match read_back {
+        Ok(Some(v)) => v,
+        Ok(None) => {
+            log::debug!(
+                "{} '{}': streaming destination — skipping manifest-aware --validate",
                 kind,
-                summary.export_name,
-                e
+                summary.export_name
             );
             return;
         }
+        Err(e) => ManifestVerification::unread(crate::redact::redact_error(&e)),
     };
-    if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
-        log::debug!(
-            "{} '{}': streaming destination — skipping manifest-aware --validate",
-            kind,
-            summary.export_name
-        );
-        return;
+    v.enforce_content_policy(plan.verify.requires_content());
+    if summary.failed_by_reconcile {
+        v.disregard_the_run_status();
     }
-
-    match verify_at_destination(&*dest, "", ValidateDepth::Full) {
-        Ok(mut v) => {
-            v.enforce_content_policy(plan.verify.requires_content());
-            if summary.failed_by_reconcile {
-                v.disregard_the_run_status();
-            }
-            if should_downgrade_validated(&v, summary.validated) {
-                summary.validated = Some(false);
-            }
-            log::info!(
-                "{} '{}': --validate manifest pass: {} parts verified, {} failed{}{}",
-                kind,
-                summary.export_name,
-                v.parts_verified,
-                v.parts_failed,
-                if v.success_marker_consistent {
-                    " (_SUCCESS consistent)"
-                } else if v.manifest_found {
-                    ""
-                } else {
-                    " (legacy_run: no manifest)"
-                },
-                if v.has_failures() {
-                    format!(" — {} issue(s)", v.failures.len())
-                } else {
-                    String::new()
-                },
-            );
-            summary.manifest_verification = Some(v);
-        }
-        Err(e) => {
-            log::warn!(
-                "{} '{}': --validate manifest pass failed (not fatal): {:#}",
-                kind,
-                summary.export_name,
-                e
-            );
-        }
+    if should_downgrade_validated(&v, summary.validated) {
+        summary.validated = Some(false);
     }
+    log::info!(
+        "{} '{}': --validate manifest pass: {} parts verified, {} failed{}{}",
+        kind,
+        summary.export_name,
+        v.parts_verified,
+        v.parts_failed,
+        if v.success_marker_consistent {
+            " (_SUCCESS consistent)"
+        } else if v.legacy_run {
+            " (legacy_run: no manifest)"
+        } else {
+            ""
+        },
+        if v.has_failures() {
+            format!(" — {} issue(s)", v.failures.len())
+        } else {
+            String::new()
+        },
+    );
+    summary.manifest_verification = Some(v);
 }
 
 /// What an operator does about a split giant whose prefix `_SUCCESS` is missing.
@@ -1226,6 +1219,12 @@ pub(crate) mod tests {
             !should_downgrade_validated(&v(false, false), Some(true)),
             "a LEGACY run has no manifest to be judged by and keeps the verdict it earned"
         );
+        let unread = ManifestVerification::unread("the store did not answer".into());
+        assert!(
+            should_downgrade_validated(&unread, Some(true)),
+            "a manifest the store did not return is no pass"
+        );
+        assert!(!should_downgrade_validated(&unread, None));
         assert!(
             !should_downgrade_validated(&v(false, true), None),
             "there is nothing to downgrade from — writing Some(false) would claim a verdict \
@@ -2005,6 +2004,43 @@ pub(crate) mod tests {
             Some(false),
             "the manifest declares a part the destination does not hold"
         );
+    }
+
+    /// A store that cannot be opened or read back leaves a recorded could-not-verify verdict and no pass.
+    #[test]
+    fn the_manifest_pass_withdraws_validated_when_the_store_does_not_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let past_the_cap = std::fs::File::create(dir.path().join("manifest.json")).unwrap();
+        past_the_cap
+            .set_len(crate::manifest::MANIFEST_MAX_BYTES + 1)
+            .unwrap();
+        let unopenable = DestinationConfig {
+            destination_type: DestinationType::Gcs,
+            bucket: Some("rivet-no-such-bucket".into()),
+            credentials_file: Some("/nonexistent/rivet-key.json".into()),
+            ..Default::default()
+        };
+        let unreadable = fin_plan(dir.path()).destination;
+        for (case, destination) in [("not opened", unopenable), ("not read", unreadable)] {
+            let plan = crate::plan::ResolvedRunPlan {
+                destination,
+                ..test_plan()
+            };
+            let mut summary = fin_summary(&plan, "success");
+            summary.validated = Some(true);
+
+            finalize_validate_manifest(&plan, &mut summary, "export");
+
+            let v = summary.manifest_verification.expect("a verdict");
+            assert_eq!(summary.validated, Some(false), "{case}");
+            assert_eq!(v.failures.len(), 1, "{case}");
+            assert_eq!(
+                v.failures[0].error_code(),
+                "RIVET_VERIFY_MANIFEST_READ_ERROR",
+                "{case}"
+            );
+            assert!(!v.has_verified_wrong_failure() && !v.legacy_run, "{case}");
+        }
     }
 
     /// `--validate` of a run that only `--reconcile` failed grades its parts: an intact one passes, a missing one is named.

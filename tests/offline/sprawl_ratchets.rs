@@ -124,7 +124,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/validate_manifest.rs::verify_unredacted#1",
-        222,
+        210,
     ),
     ("crates/rivet-plan/src/plan/build.rs::build_plan_on#1", 168),
     (
