@@ -152,3 +152,20 @@ must be a real two-server fixture — the stand already runs
 checkpoint field, or the test grades its own forgery instead of the product's
 check (the fabricated-input class in the process rules). And per the exit-status rule,
 assert the specific error, not merely a non-zero exit.
+
+---
+
+## Amendment 2026-12-25: both drivers end a drain through one function
+
+The two loops stay separate, but how a drain ENDS is one decision, and it had two copies. #1777 moved the
+checkpoint to the end of the log read in the file driver only, so `rivet cdc` to stdout kept refusing a quiet
+source with a false `RIVET_SOURCE_CDC_LOG_GAP`.
+
+**Decision.** `source::cdc::end_drain()` closes the drain of every output: it refuses an image that went partial
+while the drain ran, then saves the drained frontier as the checkpoint. Each driver only says whether its drain
+was complete (`DrainEnd`).
+
+**Two facts above are out of date.** The NDJSON driver does `ack`: it acknowledges the last commit it printed
+once the drain ends, or a PostgreSQL slot never moves. And the drivers share more than a loop skeleton: the
+transaction order, the event cap that waits for a commit, the partial-image refusals and the acknowledgement were
+each corrected in one driver before the other. Whether that reverses the decision to keep two loops is open.

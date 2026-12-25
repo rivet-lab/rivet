@@ -6,11 +6,27 @@ use std::process::Command;
 const PAST_CONFIG: &str = "RIVET_SOURCE_";
 const RIVET_BIN: &str = env!("CARGO_BIN_EXE_rivet");
 
+/// The probe of a supported cell with nothing to wait for: the bucket on a closed local port without a login, not Google's metadata server, and MongoDB's address as a URL that gives up after 300 ms, not 10 s. A refused cell keeps its probe.
+fn reaching_fast(cell: &CapabilityCell, probe: &str) -> String {
+    if cell.refusal.is_some() {
+        return probe.to_string();
+    }
+    probe
+        .replace(
+            "type: gcs, bucket: b,",
+            "type: gcs, bucket: b, endpoint: \"http://127.0.0.1:1\", allow_anonymous: true,",
+        )
+        .replace(
+            "type: mongo, host: 127.0.0.1, port: 1, user: u, password: p, database: db",
+            "type: mongo, url: \"mongodb://u:p@127.0.0.1:1/db?serverSelectionTimeoutMS=300\"",
+        )
+}
+
 /// Runs `rivet check` on the cell's probe config and returns (exit code, stdout + stderr).
 fn check(cell: &CapabilityCell, probe: &str) -> (i32, String) {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = dir.path().join("rivet.yaml");
-    std::fs::write(&config, probe).expect("write probe");
+    std::fs::write(&config, reaching_fast(cell, probe)).expect("write probe");
     let out = Command::new(RIVET_BIN)
         .current_dir(dir.path())
         .args(["check", "--config", "rivet.yaml"])

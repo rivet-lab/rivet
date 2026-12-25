@@ -1234,11 +1234,14 @@ pub fn base_type(target_type: &TargetType) -> String {
         .to_ascii_uppercase()
 }
 
+/// What a whole-table BigQuery load appends to its table's name for the copy it counts first.
+pub const FULL_LOAD_STAGING: &str = "__rivet_staging";
+
 /// Reject two exports that touch the SAME warehouse object.
 pub fn reject_duplicate_target_tables(plans: &[(&str, LoadMode)]) -> Result<()> {
     let mut seen: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
     for (t, mode) in plans {
-        let mut objects = vec![t.to_string(), format!("{t}__staging")];
+        let mut objects = vec![t.to_string(), format!("{t}{FULL_LOAD_STAGING}")];
         if !matches!(mode, LoadMode::Full) {
             objects.push(format!("{t}__changes"));
             objects.push(format!("{t}__changes__staging"));
@@ -1259,10 +1262,10 @@ pub fn reject_duplicate_target_tables(plans: &[(&str, LoadMode)]) -> Result<()> 
     Ok(())
 }
 
-/// Resolve the config's source engine into the engine whose change log the load reads.
+/// The engine of the config's source, whose change log the load reads.
 pub(crate) fn source_engine(config_path: &str) -> Result<crate::config::SourceType> {
     let yaml = std::fs::read_to_string(config_path)
         .with_context(|| format!("reading config {config_path}"))?;
     let cfg = crate::config::Config::from_yaml(&yaml).context("parsing rivet config")?;
-    crate::load::cdc::loadable_engine(cfg.source.source_type)
+    Ok(cfg.source.source_type)
 }

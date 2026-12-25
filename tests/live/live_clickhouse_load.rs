@@ -486,12 +486,12 @@ fn a_first_load_that_dies_after_appending_is_refused_until_the_leftovers_are_dro
         vec![],
     );
     assert!(
-        said.contains("no record of a successful rivet load") && said.contains("Drop or rename it"),
+        said.contains("no record of a successful rivet load")
+            && said.contains("drop it, do not rename it"),
         "the refusal says why and names the remedy:\n{said}"
     );
 
-    ch(&format!("DROP VIEW IF EXISTS {view}"));
-    ch(&format!("DROP TABLE IF EXISTS {view}__changes"));
+    clickhouse_drop(&format!("{view}, {view}__changes"));
     load(&rig);
     clickhouse_rows_match_source(&view, source_rows(&tbl), "");
 }
@@ -581,6 +581,62 @@ fn a_load_without_the_source_variable_types_its_table_from_the_runs_spec() {
         pg_rows(&mut c, &tbl),
         "the load landed the source's rows"
     );
+}
+
+/// `rivet run ... 2>&1 | head` and `rivet load ... 2>&1 | head`: with nobody reading either output, every export is delivered and every table loaded, exit 0.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_and_a_load_nobody_reads_deliver_every_table() {
+    let (clickhouse, gcs, pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
+    ensure_gcs_bucket(BUCKET);
+    let (one, _one, mut c) = pg_batch_seeded("rivet_ch_unread_a", 5);
+    let (two, _two, _) = pg_batch_seeded("rivet_ch_unread_b", 7);
+    let db = Db::new("rivet_chtest");
+    let dir = tempfile::tempdir().expect("config dir");
+    let cfg = dir.path().join("rivet.yaml");
+    let prefix = unique_name("chunread");
+    let export = |tbl: &str| {
+        format!(
+            "  - {{ name: {tbl}, table: {tbl}, mode: full, format: parquet, destination: {{ type: gcs, \
+             bucket: {BUCKET}, prefix: \"{prefix}/{tbl}/\", endpoint: \"{}\", allow_anonymous: true }} }}\n",
+            gcs.url()
+        )
+    };
+    std::fs::write(
+        &cfg,
+        format!(
+            "source: {{ type: postgres, url: \"{}\" }}\nload: {{ target: clickhouse, url: \"{}\", \
+             database: {}, user: {CLICKHOUSE_USER}, password_env: {PASSWORD_ENV}, pk: [id] }}\nexports:\n{}{}",
+            pg.url(),
+            clickhouse.url(),
+            db.0,
+            export(&one),
+            export(&two)
+        ),
+    )
+    .unwrap();
+    let cfg = cfg.to_str().unwrap();
+    for args in [
+        &["run", "--parallel-exports", "-c", cfg][..],
+        &["load", "-c", cfg],
+    ] {
+        let status = rivet_command(args, &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())])
+            .stdout(child_process::unread())
+            .stderr(child_process::unread())
+            .status()
+            .expect("run rivet");
+        assert_eq!(status.code(), Some(0), "rivet {args:?}");
+    }
+    for tbl in [&one, &two] {
+        assert_eq!(
+            clickhouse_rows(&format!(
+                "SELECT id, v FROM {}.{tbl} ORDER BY id FORMAT TSV",
+                db.0
+            )),
+            pg_rows(&mut c, tbl),
+            "{tbl} holds the source's rows"
+        );
+    }
 }
 
 /// A whole-table load replaces the table: the second load serves the source as it
@@ -756,10 +812,12 @@ fn a_repaired_row_of_an_incremental_log_wins_until_the_next_load() {
         rig.run_ok();
         load(&rig);
     };
-    let repair = |v: i64, own_cursor: &str, rank: i64| {
+    let repair = |v: i64, own_cursor: &str| {
         ch(&format!(
             "INSERT INTO {view}__changes (id, v, updated_at, __pos, __seq) \
-             SELECT id, {v}, {own_cursor}, toString(updated_at), {rank} FROM {view} WHERE id <= 2"
+             SELECT id, {v}, {own_cursor}, toString(updated_at), \
+             (SELECT greatest(ifNull(max(__seq), 0), 0) + 1 FROM {view}__changes) \
+             FROM {view} WHERE id <= 2"
         ));
     };
 
@@ -768,13 +826,23 @@ fn a_repaired_row_of_an_incremental_log_wins_until_the_next_load() {
     deliver(&mut c, "2026-02-01 10:00:00.123456");
     assert_eq!(held(), [(1, 11), (2, 12), (3, 13)]);
 
-    repair(70, "toDateTime64('2025-01-01 00:00:00', 6)", 1);
+    repair(70, "toDateTime64('2025-01-01 00:00:00', 6)");
     assert_eq!(held(), [(1, 70), (2, 70), (3, 13)], "an older cursor");
     ch(&format!(
         "INSERT INTO {view}__changes (id, v, updated_at, __pos, __seq) \
          VALUES (1, 80, '2026-02-01 10:00:00.123456', '2026-02-01 10:00:00.123456', 2)"
     ));
     assert_eq!(held(), [(1, 80), (2, 70), (3, 13)], "a second repair");
+
+    c.batch_execute(&format!("UPDATE {tbl} SET v = v + 100"))
+        .expect("a change that keeps the cursor");
+    let reset = rig.cli(&["state", "reset", "--export", rig.export_name()]);
+    assert!(reset.status.success(), "{reset:?}");
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(held(), pg_rows(&mut c, &tbl), "a table read again");
+    repair(90, "updated_at");
+    assert_eq!(held(), [(1, 90), (2, 90), (3, 113)], "a repair after it");
 
     deliver(&mut c, "2026-02-01 10:00:00.123457");
     assert_eq!(held(), pg_rows(&mut c, &tbl), "the next load");
@@ -1289,9 +1357,10 @@ fn a_materialized_view_on_the_change_log_does_not_break_the_count() {
     let view = format!("{}.{tbl}", db.0);
     rig.run_ok();
     load(&rig);
-    ch(&format!(
-        "CREATE TABLE {view}_audit (id Int64) ENGINE = MergeTree ORDER BY id"
-    ));
+    clickhouse_create_table(
+        &format!("{view}_audit"),
+        "(id Int64) ENGINE = MergeTree ORDER BY id",
+    );
     ch(&format!(
         "CREATE MATERIALIZED VIEW {view}_audit_mv TO {view}_audit AS SELECT id FROM {view}__changes"
     ));
@@ -1759,11 +1828,12 @@ fn a_full_load_replaces_a_fixed_string_uuid_table_with_the_native_column() {
     let rig = batch_into_clickhouse(Rig::pg_batch(&tbl).mode("full"), &db);
     rig.run_ok();
     load(&rig);
-    ch(&format!("DROP TABLE {}.{tbl}", db.0));
-    ch(&format!(
-        "CREATE TABLE {}.{tbl} (id Int64, u Nullable(FixedString(16))) ENGINE = MergeTree ORDER BY tuple()",
-        db.0
-    ));
+    let table = format!("{}.{tbl}", db.0);
+    clickhouse_drop(&table);
+    clickhouse_create_table(
+        &table,
+        "(id Int64, u Nullable(FixedString(16))) ENGINE = MergeTree ORDER BY tuple()",
+    );
     rig.run_ok();
     load(&rig);
     assert_eq!(catalog_type(&db.0, &tbl, "u"), "Nullable(UUID)");
@@ -2550,7 +2620,7 @@ impl LossyProxy {
                         let lost = n > 0
                             && saw_insert.swap(false, SeqCst)
                             && budget
-                                .fetch_update(SeqCst, SeqCst, |b| b.checked_sub(1))
+                                .try_update(SeqCst, SeqCst, |b| b.checked_sub(1))
                                 .is_ok();
                         if n == 0 || lost || c_out.write_all(&buf[..n]).is_err() {
                             break;
@@ -2580,6 +2650,14 @@ impl LossyProxy {
     fn inserts(&self) -> usize {
         self.inserts.load(std::sync::atomic::Ordering::SeqCst)
     }
+}
+
+/// `rig`, whose failed load leaves its `failed` ledger row: the load did write to ClickHouse before it failed.
+pub(crate) fn whose_load_fails_after_a_write(rig: Rig) -> Rig {
+    rig.a_failed_run_may_leave(
+        &[Leftover::LoadAttempt],
+        "the load's INSERTs reached ClickHouse before it failed: it did attempt the write",
+    )
 }
 
 /// An INSERT into a CDC change log whose answer is lost after ClickHouse ran it is sent
@@ -2617,12 +2695,8 @@ fn a_cdc_insert_whose_every_answer_is_lost_fails_after_five_attempts() {
     let (tbl, _guard) = seeded("rivet_ch_lostall", 3);
     let db = Db::new("rivet_chtest");
     let proxy = LossyProxy::start(usize::MAX);
-    let rig = Rig::mysql_cdc(&tbl)
+    let rig = whose_load_fails_after_a_write(Rig::mysql_cdc(&tbl))
         .cdc("initial: snapshot")
-        .a_failed_run_may_leave(
-            &[Leftover::LoadAttempt],
-            "every INSERT reached ClickHouse and only the answers were lost: the load did attempt the write",
-        )
         .dest_gcs(BUCKET, &unique_name("chload"), &gcs.url())
         .top_line(&load_line(&proxy.url(), &db, ""));
     rig.run_ok();
@@ -2648,12 +2722,8 @@ fn a_full_load_insert_whose_answer_is_lost_is_not_resent() {
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_lostfull", 5);
     let db = Db::new("rivet_chtest");
     let proxy = LossyProxy::start(0);
-    let rig = Rig::pg_batch(&tbl)
+    let rig = whose_load_fails_after_a_write(Rig::pg_batch(&tbl))
         .mode("full")
-        .a_failed_run_may_leave(
-            &[Leftover::LoadAttempt],
-            "the INSERT reached ClickHouse and only its answer was lost: the load did attempt the write",
-        )
         .dest_gcs(BUCKET, &unique_name("chload"), &gcs.url())
         .top_line(&load_line(&proxy.url(), &db, ""));
     let table = format!("{}.{tbl}", db.0);
@@ -3376,10 +3446,10 @@ fn a_range_refusal_claims_nothing_so_a_table_made_after_it_stays_foreign() {
         "a refusal before the first statement leaves no table, the swap table included"
     );
 
-    ch(&format!(
-        "CREATE TABLE {}.{tbl} (id Int64, note String) ENGINE = MergeTree ORDER BY id",
-        db.0
-    ));
+    clickhouse_create_table(
+        &format!("{}.{tbl}", db.0),
+        "(id Int64, note String) ENGINE = MergeTree ORDER BY id",
+    );
     ch(&format!(
         "INSERT INTO {}.{tbl} VALUES (99, 'foreign')",
         db.0
@@ -3431,7 +3501,18 @@ fn nested_cdc_prefix_cell(
         &format!("{prefix}/{table}/cdc/"),
         FAKE_GCS_ENDPOINT,
     );
+    let [batch_table, cdc_view] = [&batch_db, &cdc_db].map(|db| format!("{}.{table}", db.0));
+    nested_cdc_runs_stay_apart(&batch, &cdc, [&batch_table, &cdc_view], source, change);
+}
 
+/// The two loads of [`nested_cdc_prefix_cell`] over staged rigs, each read back from its relation of `landed`, the batch one first.
+fn nested_cdc_runs_stay_apart(
+    batch: &Rig,
+    cdc: &Rig,
+    landed: [&str; 2],
+    source: &dyn Fn() -> Vec<(i64, i64)>,
+    change: &dyn Fn(),
+) {
     cdc.run_ok();
     change();
     batch.run_ok();
@@ -3443,8 +3524,8 @@ fn nested_cdc_prefix_cell(
     assert!(out.status.success(), "batch load: {stderr}");
     assert_eq!(
         clickhouse_rows(&format!(
-            "SELECT id, v FROM {}.{table} ORDER BY id FORMAT TSV",
-            batch_db.0
+            "SELECT id, v FROM {} ORDER BY id FORMAT TSV",
+            landed[0]
         )),
         snapshot,
         "the batch table holds the batch run, not the CDC stream"
@@ -3453,8 +3534,8 @@ fn nested_cdc_prefix_cell(
         stderr.contains("skipped the CDC runs under") && stderr.contains("/cdc/"),
         "the batch load names the CDC runs it skipped: {stderr}"
     );
-    load(&cdc);
-    clickhouse_rows_match_source(&format!("{}.{table}", cdc_db.0), source(), "2");
+    load(cdc);
+    clickhouse_rows_match_source(landed[1], source(), "2");
 }
 
 /// A SQL Server table on the CDC stand, CDC-enabled, holding ids `1..=5`.
@@ -3586,6 +3667,44 @@ fn an_incremental_load_under_a_nested_cdc_prefix_takes_only_its_own_manifests_po
     );
 }
 
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_batch_load_leaves_an_oracle_stream_nested_in_its_prefix_alone() {
+    let (_clickhouse, _gcs, _oracle) = needs::<(ClickHouse, FakeGcs, InTurn<Oracle>)>();
+    ensure_gcs_bucket(BUCKET);
+    let [batch_db, cdc_db] = [(); 2].map(|()| Db::new("rivet_chtest"));
+    let prefix = unique_name("chnest");
+    let keyed =
+        |db: &Db| load_line(CLICKHOUSE_HTTP_URL.get(), db, "").replace("pk: [id]", "pk: [ID]");
+    let cols = "id NUMBER(18) PRIMARY KEY, v NUMBER(18)";
+    let mut s = CdcScenario::oracle_cols_with("ch_ora_nest", cols, |rig, t| {
+        staged_at(rig, &format!("{prefix}/{t}/cdc/")).top_line(&keyed(&cdc_db))
+    });
+    (1..=5).for_each(|id| s.insert(id));
+    let t = s.table.clone();
+    let batch = Rig::oracle_batch(&t)
+        .mode("incremental")
+        .export_line("cursor_column: ID")
+        .export_line("columns: { ID: int64, V: int64 }")
+        .dest_gcs(BUCKET, &format!("{prefix}/"), FAKE_GCS_ENDPOINT)
+        .top_line(&keyed(&batch_db));
+    let batch_table = format!("(SELECT ID AS id, V AS v FROM {}.{t})", batch_db.0);
+    let change = || {
+        oracle_tx(&[
+            format!("DELETE FROM {t} WHERE id = 2"),
+            format!("INSERT INTO {t} VALUES (6, 6)"),
+        ]);
+    };
+    nested_cdc_runs_stay_apart(
+        &batch,
+        &s.rig,
+        [&batch_table, &oracle_relation(&cdc_db, &t)],
+        &|| oracle_rows(&t),
+        &change,
+    );
+}
+
 /// The warehouse tables in `rivet state loads` output (its last column), one per load row.
 fn loaded_targets(out: &std::process::Output) -> std::collections::BTreeSet<String> {
     assert!(
@@ -3677,7 +3796,7 @@ fn rolled_back_to(as_old: fn(&Rig) -> Option<Rig>, must_migrate: bool) {
         "the newer release's ledger minus the restored one names the table it created"
     );
     for t in created {
-        ch(&format!("DROP TABLE {t}"));
+        clickhouse_drop(t);
     }
     old.run_ok();
     old.load_ok(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
@@ -4216,6 +4335,39 @@ fn a_column_added_while_a_mysql_cdc_run_is_open_loads_into_clickhouse_with_every
     );
 }
 
+/// A column retyped to text while a CDC run is open lands in parts of two types; one ClickHouse load serves every value as written.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_mysql_cdc_run_is_open_loads_into_clickhouse_as_written() {
+    let (_clickhouse, _gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
+    ensure_gcs_bucket(BUCKET);
+    let db = Db::new("rivet_chtest");
+    let mut scn = CdcScenario::mysql_with("hot_type_ch", "id BIGINT PRIMARY KEY, v INT", |r, _| {
+        into_clickhouse(r, &db)
+            .cdc("rollover: 1")
+            .cdc("max_events: 1000000")
+    });
+    let table = scn.table.clone();
+    let exec = |q: &str| conn().query_drop(q).expect(q);
+    let (out, said) = crate::live_cdc_schema_drift::run_while_a_column_is_retyped(
+        &mut scn,
+        &exec,
+        &format!("ALTER TABLE {table} MODIFY COLUMN v VARCHAR(16)"),
+    );
+    assert!(out.status.success(), "the open run ends clean:\n{said}");
+    scn.rig
+        .replace_cdc_line("until_current", "until_current: true");
+    load(&scn.rig);
+    assert_eq!(
+        ch(&format!(
+            "SELECT id, v FROM {}.{table} ORDER BY id FORMAT TSV",
+            db.0
+        )),
+        "1\t10\n2\t20\n3\t30\n4\t007\n5\tfive",
+        "every value as it was written"
+    );
+}
+
 /// A Mongo CDC export of collection `t` in `mdb` on the server at `port`, staged on fake-gcs under `prefix` and loaded into `db`.
 fn mongo_cdc_into_clickhouse_on(port: u16, mdb: &str, db: &Db, prefix: &str) -> Rig {
     Rig::mongo_cdc("t")
@@ -4708,6 +4860,7 @@ fn a_mongo_re_snapshot_over_a_log_holding_the_stream_is_refused_until_truncated(
 /// The source side of a re-baseline cell: SQL on the source, its `(id, v)` rows, a wait for capture, and the incident that loses the log.
 struct RebaselineSource<'a> {
     table: String,
+    view: String,
     rig: Rig,
     exec: &'a dyn Fn(&str),
     rows: &'a dyn Fn() -> Vec<(i64, i64)>,
@@ -4716,7 +4869,7 @@ struct RebaselineSource<'a> {
 }
 
 /// The `TRUNCATE TABLE ...` statement a refusal printed, without its `;`.
-fn printed_truncate(out: &std::process::Output) -> String {
+pub(crate) fn printed_truncate(out: &std::process::Output) -> String {
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -4731,19 +4884,18 @@ fn printed_truncate(out: &std::process::Output) -> String {
 /// A key deleted while the log was lost: the re-baseline is refused over the old log, and after the printed TRUNCATE the view is the source.
 fn a_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate(
     src: RebaselineSource,
-    db: &Db,
     prefix: &str,
 ) {
-    let view = format!("{}.{}", db.0, src.table);
+    let view = &src.view;
     let t = &src.table;
     src.rig.run_ok();
     load(&src.rig);
-    clickhouse_rows_match_source(&view, (src.rows)(), "");
+    clickhouse_rows_match_source(view, (src.rows)(), "");
     (src.exec)(&format!("UPDATE {t} SET v = 10 WHERE id = 1"));
     (src.settle)(5);
     src.rig.run_ok();
     load(&src.rig);
-    clickhouse_rows_match_source(&view, (src.rows)(), "");
+    clickhouse_rows_match_source(view, (src.rows)(), "");
     let streamed = clickhouse_rows(&format!(
         "SELECT id, v FROM {view} WHERE NOT __is_deleted ORDER BY id FORMAT TSV"
     ));
@@ -4783,7 +4935,7 @@ fn a_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate(
     load(&src.rig);
     let want = (src.rows)();
     assert_eq!(want, vec![(1, 20), (3, 3), (4, 4)]);
-    clickhouse_rows_match_source(&view, want, "");
+    clickhouse_rows_match_source(view, want, "");
 }
 
 /// MySQL: the re-baseline anchors past a delete it never streams; the load waits for the printed TRUNCATE.
@@ -4799,13 +4951,13 @@ fn a_mysql_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate() 
     a_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate(
         RebaselineSource {
             table: tbl.clone(),
+            view: format!("{}.{tbl}", db.0),
             rig,
             exec: &|sql| conn().query_drop(sql).expect("source change"),
             rows: &|| source_rows(&tbl),
             settle: &|_| {},
             lose_log: &|| {},
         },
-        &db,
         &prefix,
     );
 }
@@ -4832,6 +4984,7 @@ fn a_postgres_re_baseline_after_a_dropped_slot_loads_only_after_the_printed_trun
     a_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate(
         RebaselineSource {
             table: tbl.clone(),
+            view: format!("{}.{tbl}", db.0),
             rig,
             exec: &|sql| pg().batch_execute(sql).expect("source change"),
             rows: &|| pg_rows(&mut pg(), &tbl),
@@ -4841,17 +4994,26 @@ fn a_postgres_re_baseline_after_a_dropped_slot_loads_only_after_the_printed_trun
                     .expect("drop the slot");
             },
         },
-        &db,
         &prefix,
     );
 }
 
-/// A PostgreSQL unresolved-label refusal on a warehouse-loaded stream: the printed remedy followed literally, truncate included, loads the source; without the truncate the load is refused.
+/// A PostgreSQL unresolved-label refusal on a warehouse-loaded stream: the printed remedy followed literally, truncate included, loads the source; without the truncate the load is refused. Over both slot kinds.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate() {
     let (_clickhouse, gcs, _pg_cdc) = needs::<(ClickHouse, FakeGcs, PostgresCdc)>();
     ensure_gcs_bucket(BUCKET);
+    for make_slot in SLOT_KINDS {
+        an_unresolved_label_remedy_loads_after_the_changes_truncate(make_slot, &gcs.url());
+    }
+}
+
+/// The body of the cell above on a stream whose slot `make_slot` makes.
+fn an_unresolved_label_remedy_loads_after_the_changes_truncate(
+    make_slot: fn(&mut postgres::Client, &str, &[&str]),
+    gcs: &str,
+) {
     let tbl = unique_name("rivet_ch_pglabel");
     let slot = unique_name("rivet_ch_label_slot");
     let dom = unique_name("rivet_ch_dom");
@@ -4865,9 +5027,13 @@ fn a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate()
     ))
     .expect("seed");
     let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    make_slot(&mut pg(), &slot, &[&tbl]);
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("chlabel");
-    let rig = into_clickhouse(Rig::pg_cdc(&tbl, &slot), &db).dest_gcs(BUCKET, &prefix, &gcs.url());
+    let ckpts = tempfile::tempdir().expect("checkpoint dir");
+    let ckpt = ckpts.path().join("cdc.ckpt");
+    let rig = into_clickhouse(Rig::pg_cdc(&tbl, &slot).checkpoint_path(ckpt.clone()), &db)
+        .dest_gcs(BUCKET, &prefix, gcs);
     let view = format!("{}.{tbl}", db.0);
     rig.run_ok();
     load(&rig);
@@ -4880,23 +5046,26 @@ fn a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate()
 
     pg().batch_execute(&format!(
         "INSERT INTO {tbl} VALUES (4, 4, ARRAY['b']); \
-         ALTER DOMAIN {dom} RENAME TO {dom}_renamed; \
+         ALTER TABLE {tbl} ALTER m TYPE text[]; DROP DOMAIN {dom}; \
          INSERT INTO {tbl} VALUES (5, 5, ARRAY['c'])"
     ))
-    .expect("rename under the open slot");
+    .expect("drop the type under the open slot");
     let refused = rig.run();
     let said = String::from_utf8_lossy(&refused.stderr).to_string();
     assert_eq!(refused.status.code(), Some(5), "{said}");
     assert!(
         said.contains("RIVET_SOURCE_CDC_CELL_UNSUPPORTED")
-            && said.contains(
-                "truncate its `<table>__changes` table if a warehouse load consumes the stream"
-            ),
+            && said.contains("truncate its `<table>__changes` table"),
         "the refusal names the changes truncate: {said}"
     );
 
     pg().execute("SELECT pg_drop_replication_slot($1)", &[&slot])
         .expect("remedy 1: drop the slot");
+    assert!(
+        said.contains("delete the checkpoint file if there is one"),
+        "the refusal names the checkpoint file: {said}"
+    );
+    std::fs::remove_file(&ckpt).expect("the checkpoint file");
     assert!(
         rig.empty_fake_gcs_destination() > 0,
         "remedy 2: the destination files"
@@ -4948,6 +5117,7 @@ fn a_sql_server_re_baseline_after_a_lost_log_loads_only_after_the_printed_trunca
     a_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate(
         RebaselineSource {
             table: table.clone(),
+            view: format!("{}.{table}", db.0),
             rig,
             exec: &|sql| mssql_cdc_exec(&sql.replace(&table, &format!("dbo.{table}"))),
             rows: &|| {
@@ -4961,7 +5131,6 @@ fn a_sql_server_re_baseline_after_a_lost_log_loads_only_after_the_printed_trunca
             settle: &|n| wait_for_capture(&ci, n),
             lose_log: &|| {},
         },
-        &db,
         &prefix,
     );
 }
@@ -5583,4 +5752,342 @@ fn a_cdc_baseline_holding_a_null_array_is_refused_with_the_rebaseline_and_loads_
     rig.run_ok();
     load(&rig);
     clickhouse_rows_match_source(&view, (1..=6).map(|i| (i, i)).collect(), "");
+}
+
+/// An Oracle CDC stream over `(id, v)` and the further columns `cols`, holding the rows `1..=rows`, loaded into `db` with `extra` in its load block.
+#[cfg(feature = "oracle")]
+fn oracle_stream(cols: &str, rows: i64, db: &Db, extra: &str) -> CdcScenario {
+    ensure_gcs_bucket(BUCKET);
+    let cols = format!("id NUMBER(18) PRIMARY KEY, v NUMBER(18){cols}");
+    let mut s = CdcScenario::oracle_cols_with("ch_ora", &cols, |rig, _| {
+        oracle_into_clickhouse_as(rig, db, extra)
+    });
+    (1..=rows).for_each(|id| s.insert(id));
+    s
+}
+
+/// `rig` with its snapshot and changes staged on fake-gcs and loaded into `db` keyed on `ID`.
+#[cfg(feature = "oracle")]
+fn oracle_into_clickhouse_as(rig: Rig, db: &Db, extra: &str) -> Rig {
+    rig.cdc("initial: snapshot")
+        .dest_gcs(BUCKET, &unique_name("chload"), FAKE_GCS_ENDPOINT)
+        .top_line(&load_line(CLICKHOUSE_HTTP_URL.get(), db, extra).replace("pk: [id]", "pk: [ID]"))
+}
+
+/// The loaded relation of the Oracle table `t`, its key and value under the names the shared checks read.
+#[cfg(feature = "oracle")]
+fn oracle_relation(db: &Db, t: &str) -> String {
+    format!(
+        "(SELECT ID AS id, V AS v, __is_deleted FROM {}.RIVET_{t})",
+        db.0
+    )
+}
+
+/// `stmts` in one Oracle transaction.
+#[cfg(feature = "oracle")]
+fn oracle_tx(stmts: &[String]) {
+    ora_exec(&format!("BEGIN {}; END;", stmts.join("; ")));
+}
+
+/// The `(ID, V)` rows of the Oracle table `t`, ordered by id.
+#[cfg(feature = "oracle")]
+fn oracle_rows(t: &str) -> Vec<(i64, i64)> {
+    ora_text_rows(&format!(
+        "SELECT TO_CHAR(id) || CHR(9) || TO_CHAR(v) FROM {t} ORDER BY id"
+    ))
+    .iter()
+    .flat_map(|r| pairs(r[0].as_deref().expect("a row")))
+    .collect()
+}
+
+/// The view of the table `t` holds Oracle's rows, and exactly `deleted` is flagged.
+#[cfg(feature = "oracle")]
+fn clickhouse_rows_are_the_source(db: &Db, t: &str, deleted: &str) {
+    clickhouse_rows_match_source(&oracle_relation(db, t), oracle_rows(t), deleted);
+}
+
+/// Runs and loads `s`; the view then holds Oracle's rows, and exactly `deleted` is flagged.
+#[cfg(feature = "oracle")]
+fn oracle_cycle(s: &CdcScenario, db: &Db, deleted: &str) {
+    s.rig.run_ok();
+    load(&s.rig);
+    clickhouse_rows_are_the_source(db, &s.table, deleted);
+}
+
+/// Snapshot, then two cycles of changes: a key updated twice in one transaction and across two, a key moved, a key deleted and inserted again; after each load the view equals Oracle.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_oracle_cdc_stream_loads_and_the_clickhouse_view_matches_the_source() {
+    let (_clickhouse, _gcs, _oracle) = needs::<(ClickHouse, FakeGcs, InTurn<Oracle>)>();
+    let db = Db::new("rivet_chtest");
+    let mut s = oracle_stream("", 5, &db, "");
+    let t = s.table.clone();
+    oracle_cycle(&s, &db, "");
+    s.insert(6);
+    oracle_tx(&[
+        format!("UPDATE {t} SET v = 30 WHERE id = 3"),
+        format!("UPDATE {t} SET v = 31 WHERE id = 3"),
+    ]);
+    s.sql(&format!("UPDATE {t} SET v = 98 WHERE id = 1"));
+    s.sql(&format!("UPDATE {t} SET v = 97 WHERE id = 1"));
+    oracle_tx(&[
+        format!("UPDATE {t} SET id = 9 WHERE id = 4"),
+        format!("DELETE FROM {t} WHERE id = 2"),
+    ]);
+    oracle_cycle(&s, &db, "2\n4");
+    s.insert(2);
+    s.delete(9);
+    oracle_cycle(&s, &db, "4\n9");
+}
+
+/// An Oracle load that dies after appending appends its parts again: the copies share key and version, so the view equals Oracle.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_oracle_load_that_dies_after_appending_is_re_run_without_duplicating_the_view() {
+    let (_clickhouse, _gcs, _oracle) = needs::<(ClickHouse, FakeGcs, InTurn<Oracle>)>();
+    let db = Db::new("rivet_chtest");
+    let mut s = oracle_stream("", 5, &db, "");
+    oracle_cycle(&s, &db, "");
+    s.update(1);
+    s.delete(2);
+    s.rig.run_ok();
+    let crashed = s.rig.load_args_env(
+        &[],
+        &[
+            (PASSWORD_ENV, CLICKHOUSE_PASSWORD.get()),
+            ("RIVET_TEST_PANIC_AT", "load_after_append"),
+        ],
+    );
+    assert!(!crashed.status.success(), "the hook must stop the load");
+    let log = format!("{}.{}__changes", db.0, s.landed());
+    ch(&format!("SYSTEM STOP MERGES {log}"));
+    load(&s.rig);
+    assert_eq!(
+        ch(&format!("SELECT count() FROM {log}")),
+        "9",
+        "the re-run appended the two changes twice"
+    );
+    clickhouse_rows_are_the_source(&db, &s.table, "2");
+}
+
+/// An Oracle change log partitioned by a date that moves: the moved key keeps a version in each month, and the view serves one latest row.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_oracle_change_log_partitioned_by_a_moving_date_serves_one_latest_row_per_key() {
+    let (_clickhouse, _gcs, _oracle) = needs::<(ClickHouse, FakeGcs, InTurn<Oracle>)>();
+    let db = Db::new("rivet_chtest");
+    let mut s = oracle_stream(
+        ", at DATE DEFAULT DATE '2026-01-15' NOT NULL",
+        5,
+        &db,
+        ", partition: { column: AT, granularity: month }",
+    );
+    oracle_cycle(&s, &db, "");
+    let t = s.table.clone();
+    s.sql(&format!(
+        "UPDATE {t} SET v = 10, at = DATE '2026-02-15' WHERE id = 1"
+    ));
+    oracle_cycle(&s, &db, "");
+    let log = format!("{}.{}__changes", db.0, s.landed());
+    ch(&format!("OPTIMIZE TABLE {log} FINAL"));
+    assert_eq!(
+        ch(&format!(
+            "SELECT DISTINCT _partition_id FROM {log} WHERE ID = 1 ORDER BY 1 FORMAT TSV"
+        )),
+        "202601\n202602",
+        "merges never cross partitions"
+    );
+    clickhouse_rows_are_the_source(&db, &t, "");
+}
+
+/// A column added to an Oracle table between two runs reaches the loaded view, null on the rows written before it.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_added_to_an_oracle_stream_reaches_the_loaded_view() {
+    let (_clickhouse, _gcs, _oracle) = needs::<(ClickHouse, FakeGcs, InTurn<Oracle>)>();
+    let db = Db::new("rivet_chtest");
+    let mut s = oracle_stream("", 3, &db, "");
+    oracle_cycle(&s, &db, "");
+    let t = s.table.clone();
+    s.sql(&format!("ALTER TABLE {t} ADD (w NUMBER(18))"));
+    s.insert(4);
+    s.sql(&format!("UPDATE {t} SET w = id * 10 WHERE id > 2"));
+    oracle_cycle(&s, &db, "");
+    assert_eq!(
+        ch(&format!(
+            "SELECT ID, W FROM {}.{} ORDER BY ID FORMAT TSV",
+            db.0,
+            s.landed()
+        )),
+        "1\t\\N\n2\t\\N\n3\t30\n4\t40"
+    );
+}
+
+/// Two tables of one Oracle stream, changed in one transaction, load each into its own view.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn two_tables_of_one_oracle_stream_load_into_their_own_views() {
+    let (_clickhouse, _gcs, _oracle) = needs::<(ClickHouse, FakeGcs, InTurn<Oracle>)>();
+    let db = Db::new("rivet_chtest");
+    let a = oracle_stream("", 2, &db, "");
+    let mut b = oracle_stream("", 3, &db, "");
+    let [ta, tb] = [&a, &b].map(|s| s.table.clone());
+    let names = [&ta, &tb].map(|t| format!("RIVET.{t}"));
+    let both = a.rig.twin().tables(&[names[0].as_str(), names[1].as_str()]);
+    let cycle = |deleted: &str| {
+        both.run_ok();
+        load(&both);
+        clickhouse_rows_are_the_source(&db, &ta, "");
+        clickhouse_rows_are_the_source(&db, &tb, deleted);
+    };
+    cycle("");
+    oracle_tx(&[
+        format!("UPDATE {ta} SET v = 10 WHERE id = 1"),
+        format!("UPDATE {tb} SET v = 20 WHERE id = 1"),
+        format!("UPDATE {ta} SET v = 11 WHERE id = 1"),
+    ]);
+    cycle("");
+    b.delete(2);
+    cycle("2");
+}
+
+/// Oracle: the re-baseline anchors past a delete it never streams; the load waits for the printed TRUNCATE.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_oracle_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate() {
+    let (_clickhouse, gcs, _oracle) = needs::<(ClickHouse, FakeGcs, InTurn<Oracle>)>();
+    let db = Db::new("rivet_chtest");
+    let s = oracle_stream("", 3, &db, "");
+    let prefix = unique_name("chrebase");
+    a_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate(
+        RebaselineSource {
+            table: s.table.clone(),
+            view: oracle_relation(&db, &s.table),
+            rig: s.rig.twin().dest_gcs(BUCKET, &prefix, &gcs.url()),
+            exec: &ora_exec,
+            rows: &|| oracle_rows(&s.table),
+            settle: &|_| {},
+            lose_log: &|| {},
+        },
+        &prefix,
+    );
+}
+
+/// Every type the Oracle stream captures: a row the snapshot loads and the same row the stream loads under a moved key read back equal in ClickHouse.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_oracle_stream_row_loads_as_the_snapshot_row_does() {
+    let (_clickhouse, _gcs, _oracle) = needs::<(ClickHouse, FakeGcs, InTurn<Oracle>)>();
+    ensure_gcs_bucket(BUCKET);
+    let table = crate::live_cdc_oracledb::type_table();
+    let t = table.name();
+    crate::live_cdc_oracledb::seed_types(t);
+    ora_exec(&format!(
+        "UPDATE {t} SET d = DATE '1901-02-03', ts = TIMESTAMP '2299-12-31 23:59:59.999999' WHERE id = 2"
+    ));
+    let db = Db::new("rivet_chtest");
+    let rig = oracle_into_clickhouse_as(Rig::oracle_cdc(t), &db, "");
+    let rows = || {
+        clickhouse_rows_tsv(&format!(
+            "SELECT * EXCEPT (ID) FROM {}.RIVET_{t} WHERE NOT __is_deleted ORDER BY ID FORMAT TSVWithNames",
+            db.0
+        ))
+    };
+    rig.run_ok();
+    load(&rig);
+    let snapshot = rows();
+    assert_eq!(snapshot.lines().count(), 5, "{snapshot}");
+    ora_exec(&format!("UPDATE {t} SET id = id + 100"));
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(
+        ch(&format!(
+            "SELECT count() FROM {}.RIVET_{t} WHERE __is_deleted",
+            db.0
+        )),
+        "4",
+        "every key moved, so every live row came from the stream"
+    );
+    assert_eq!(rows(), snapshot);
+}
+
+/// The scaffold `yaml` with its GCS destinations served by the stand's fake-gcs.
+#[cfg(feature = "oracle")]
+fn on_fake_gcs(yaml: &str) -> String {
+    yaml.lines()
+        .flat_map(|l| {
+            let indent = &l[..l.len() - l.trim_start().len()];
+            let stand = l.trim_start().starts_with("bucket:").then(|| {
+                format!("{indent}endpoint: \"{FAKE_GCS_ENDPOINT}\"\n{indent}allow_anonymous: true")
+            });
+            [Some(l.to_string()), stand]
+        })
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `rivet init --mode cdc` with a ClickHouse target, then check, run and load as written, three times: the view equals Oracle.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_oracle_cdc_config_init_writes_loads_as_written() {
+    let (_clickhouse, _gcs, _oracle) = needs::<(ClickHouse, FakeGcs, InTurn<Oracle>)>();
+    let db = Db::new("rivet_chtest");
+    let mut s = oracle_stream("", 5, &db, "");
+    let dir = tempfile::tempdir().expect("config dir");
+    let envs = [
+        ("DATABASE_URL", oracle_cdc_url()),
+        ("CLICKHOUSE_PASSWORD", CLICKHOUSE_PASSWORD.get()),
+    ];
+    let rivet = |args: &[&str]| crate::live_init_delta::rivet_ok_in(dir.path(), args, &envs);
+    rivet(&[
+        "init",
+        "--source-env",
+        "DATABASE_URL",
+        "--schema",
+        "RIVET",
+        "--table",
+        &s.table,
+        "--mode",
+        "cdc",
+        "--gcs-bucket",
+        BUCKET,
+        "--clickhouse-url",
+        CLICKHOUSE_HTTP_URL.get(),
+        "--clickhouse-database",
+        &db.0,
+        "--clickhouse-user",
+        CLICKHOUSE_USER.get(),
+        "--output",
+        "rivet.yaml",
+    ]);
+    let path = dir.path().join("rivet.yaml");
+    let written = std::fs::read_to_string(&path).expect("the scaffold");
+    std::fs::write(&path, on_fake_gcs(&written)).expect("the scaffold on the stand's bucket");
+    let changes: [fn(&mut CdcScenario); 4] = [
+        |_| {},
+        |s| s.update(5),
+        |s| s.delete(1),
+        |s| {
+            s.sql(&format!(
+                "INSERT /*+ APPEND */ INTO {0} (id, v) SELECT id + 100, v FROM {0}",
+                s.table
+            ))
+        },
+    ];
+    for change in changes {
+        change(&mut s);
+        rivet(&["check", "-c", "rivet.yaml"]);
+        rivet(&["run", "-c", "rivet.yaml"]);
+        rivet(&["load", "-c", "rivet.yaml"]);
+    }
+    clickhouse_rows_are_the_source(&db, &s.table, "1");
 }

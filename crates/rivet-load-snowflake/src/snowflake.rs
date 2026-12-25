@@ -238,7 +238,7 @@ impl TargetLoader for SnowflakeLoader {
         let landed = self.run_sql(&sql).and_then(|result| {
             let rows = extract_count(&result)
                 .context("COPY ran but the row count could not be read from the answer")?;
-            crate::load::check_loaded_rows(&self.fqtn(table), rows, expected_rows)?;
+            crate::load::check_staged_rows(&self.fqtn(table), rows, expected_rows, || ())?;
             if seeded!("snowflake-full-load-empties-before-copy", false, true) {
                 self.run_sql(&self.build_clone_in_sql(table, &staging))?;
             }
@@ -256,8 +256,18 @@ impl TargetLoader for SnowflakeLoader {
         specs: &[TargetColumnSpec],
         uris: &[String],
         _pk: &[String],
+        over_held: Option<i64>,
     ) -> Result<u64> {
         let sql = crate::load::before_write(self.build_append_changelog_sql(table, specs, uris))?;
+        if let Some(mark) = over_held {
+            let log = self.fqtn(&format!("{table}__changes"));
+            self.run_sql(&format!(
+                "ALTER SESSION SET QUERY_TAG = '{tag}';\nUSE WAREHOUSE {wh};\n{};",
+                crate::load::cdc::rank_held_below_sql(&log, mark),
+                tag = self.query_tag(table),
+                wh = self.warehouse
+            ))?;
+        }
         let result = self.run_sql(&sql)?;
         let before = extract_named(&result, "BEFORE_")
             .context("CDC load ran but the pre-append count (BEFORE_) could not be read")?;
@@ -394,6 +404,16 @@ impl TargetLoader for SnowflakeLoader {
         .with_recovered(recovered, usize::from(recovered > 0)))
     }
 
+    fn check_adoption(
+        &self,
+        _table: &str,
+        _specs: &[TargetColumnSpec],
+        _uris: &[String],
+        _pk: &[String],
+    ) -> Result<()> {
+        Ok(())
+    }
+
     fn adopt_as_changelog(&self, table: &str) -> Result<()> {
         self.run_sql(&self.build_adoption_sql(table))?;
         Ok(())
@@ -499,11 +519,15 @@ impl SnowflakeLoader {
     fn build_prior_changes_sql(&self, table: &str) -> String {
         let changes_fqtn = self.fqtn(&format!("{table}__changes"));
         let tag = sanitize_tag(table);
+        let filter = seeded!(
+            "rebaseline-over-a-first-baseline",
+            " WHERE __op IS NOT NULL",
+            ""
+        );
         format!(
             "ALTER SESSION SET QUERY_TAG = 'rivet_probe_{tag}';\n\
              USE WAREHOUSE {wh};\n\
-             SELECT COUNT(*) AS PROBE_ FROM (SELECT 1 FROM {changes_fqtn} \
-             WHERE __op IS NOT NULL LIMIT 1);",
+             SELECT COUNT(*) AS PROBE_ FROM (SELECT 1 FROM {changes_fqtn}{filter} LIMIT 1);",
             wh = self.warehouse,
         )
     }
@@ -1381,8 +1405,8 @@ mod tests {
              default — every sibling query here does: {sql}"
         );
         assert!(
-            sql.contains("orders__changes"),
-            "and it must probe the change log, not the base: {sql}"
+            sql.contains("(SELECT 1 FROM DB.SC.orders__changes LIMIT 1)"),
+            "and it must ask the change log for any row, a baseline's too: {sql}"
         );
     }
 
@@ -1869,21 +1893,30 @@ mod tests {
         assert_eq!(
             stand
                 .loader()
-                .append_changelog("t", &specs, &uris, &[])
+                .append_changelog("t", &specs, &uris, &[], None)
                 .unwrap(),
             4
         );
+        let both = answer(r#"{"BEFORE_":10,"AFTER_":14}"#);
+        let over = Stand::scripted(&[("SET __seq", 0, "[]", ""), ("BEFORE_", 0, &both, "")]);
+        let loader = over.loader();
+        let landed = loader.append_changelog("t", &specs, &uris, &[], Some(7));
+        assert_eq!(landed.unwrap(), 4);
+        let sent = over.sent();
+        let held = "UPDATE DB.SC.t__changes SET __seq = -9223372036854775800 WHERE __seq IS NULL;";
+        assert!(sent[0].contains(held), "{}", sent[0]);
+        assert!(sent[1].contains("BEFORE_"), "{}", sent[1]);
         let lost = Stand::scripted(&[("BEFORE_", 0, &answer(r#"{"BEFORE_":14,"AFTER_":10}"#), "")]);
         assert_eq!(
             lost.loader()
-                .append_changelog("t", &specs, &uris, &[])
+                .append_changelog("t", &specs, &uris, &[], None)
                 .unwrap(),
             0
         );
         let unread = Stand::scripted(&[("BEFORE_", 0, &answer(r#"{"AFTER_":10}"#), "")]);
         let err = unread
             .loader()
-            .append_changelog("t", &specs, &uris, &[])
+            .append_changelog("t", &specs, &uris, &[], None)
             .unwrap_err();
         assert!(
             format!("{err:#}").contains("pre-append count (BEFORE_)"),
@@ -1987,10 +2020,17 @@ mod tests {
             .expect("fixture table");
         let specs = [col("id", SfType::Number), col("v", SfType::Varchar)];
         let adopted = crate::load::adopt_full_load_table(
-            &loader,
-            &table,
-            &specs,
-            crate::load::Ownership::Own,
+            &crate::load::Append {
+                loader: &loader,
+                table: &table,
+                specs: &specs,
+                uris: &[],
+                pk: &[],
+                expected_delta: None,
+                cleanup: None,
+                ownership: crate::load::Ownership::Own,
+                outranks_held: false,
+            },
             false,
         );
         let view_sql = crate::load::cdc::inc_dedup_view_sql(

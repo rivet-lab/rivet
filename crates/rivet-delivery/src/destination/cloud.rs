@@ -53,20 +53,25 @@ pub(crate) fn retry_layer(
 pub(crate) struct RivetRetryNotify;
 
 impl opendal::layers::RetryInterceptor for RivetRetryNotify {
-    fn intercept(&self, err: &opendal::Error, dur: Duration) {
-        let n = TRANSIENT_RETRIES.fetch_add(1, Ordering::Relaxed);
-        if n == 0 {
-            log::warn!(target: "rivet::destination::cloud",
-                "destination: transient error, retrying in {:.1}s (further retries log at \
-                 DEBUG; the run summary reports the total): {err}",
-                dur.as_secs_f64(),
-            );
-        } else {
-            log::debug!(target: "rivet::destination::cloud",
-                "destination: transient error, retrying in {:.1}s: {err}",
-                dur.as_secs_f64(),
-            );
-        }
+    fn intercept(&self, event: opendal::layers::RetryEvent<'_>) {
+        note_retry(event.err, event.retry_after);
+    }
+}
+
+/// Count one absorbed retry; only the first of the process warns.
+fn note_retry(err: &opendal::Error, dur: Duration) {
+    let n = TRANSIENT_RETRIES.fetch_add(1, Ordering::Relaxed);
+    if n == 0 {
+        log::warn!(target: "rivet::destination::cloud",
+            "destination: transient error, retrying in {:.1}s (further retries log at \
+             DEBUG; the run summary reports the total): {err}",
+            dur.as_secs_f64(),
+        );
+    } else {
+        log::debug!(target: "rivet::destination::cloud",
+            "destination: transient error, retrying in {:.1}s: {err}",
+            dur.as_secs_f64(),
+        );
     }
 }
 
@@ -419,16 +424,15 @@ mod tests {
     #[test]
     fn a_transient_retry_after_the_first_does_not_warn() {
         use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
-        use opendal::layers::RetryInterceptor as _;
         install_warn_capture();
         let first = "intercept-probe-first-7f3a";
         let later = "intercept-probe-later-7f3a";
         let wait = std::time::Duration::from_millis(400);
-        super::RivetRetryNotify.intercept(
+        super::note_retry(
             &opendal::Error::new(opendal::ErrorKind::Unexpected, first),
             wait,
         );
-        super::RivetRetryNotify.intercept(
+        super::note_retry(
             &opendal::Error::new(opendal::ErrorKind::Unexpected, later),
             wait,
         );
@@ -623,13 +627,12 @@ mod tests {
     /// The retry interceptor must COUNT every transient retry it absorbs.
     #[test]
     fn retry_interceptor_counts_every_absorbed_retry() {
-        use super::{RivetRetryNotify, transient_retries_total};
-        use opendal::layers::RetryInterceptor as _;
+        use super::transient_retries_total;
         use std::time::Duration;
         let before = transient_retries_total();
         let err = opendal::Error::new(opendal::ErrorKind::Unexpected, "transient blip");
-        RivetRetryNotify.intercept(&err, Duration::from_millis(200));
-        RivetRetryNotify.intercept(&err, Duration::from_millis(400));
+        super::note_retry(&err, Duration::from_millis(200));
+        super::note_retry(&err, Duration::from_millis(400));
         assert!(
             transient_retries_total() >= before + 2,
             "both retries must be counted"

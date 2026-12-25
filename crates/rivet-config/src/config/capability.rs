@@ -1,6 +1,7 @@
 //! The engine capability seam: each capability is one total `match` over `SourceType`, read by config check, init, plan, run and load.
 
 use super::cdc::{CdcExportConfig, CdcResource, DEFAULT_MYSQL_SERVER_ID, DEFAULT_PG_SLOT};
+use super::load::LoadTargetKind;
 use super::{ExportMode, MongoConfig};
 use crate::engine::SourceType;
 use crate::error::{Code, ConnectHints, codes};
@@ -14,7 +15,6 @@ macro_rules! standalone_capabilities {
         $cb! {
             RangeSplit,
             PartitionBy,
-            CdcLoad,
             ContinuousCdc,
             CdcResumeWithoutCheckpoint,
             BaselineWithoutCheckpoint,
@@ -24,13 +24,14 @@ macro_rules! standalone_capabilities {
     };
 }
 
-/// Declares `Capability`: each export mode, then the standalone capabilities.
+/// Declares `Capability`: each export mode, a CDC load into each warehouse, then the standalone capabilities.
 macro_rules! capabilities {
     ($($variant:ident),+ $(,)?) => {
         /// What an engine can be asked to do; a variant added without an answer below fails to compile.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum Capability {
             Mode(ExportMode),
+            CdcLoad(LoadTargetKind),
             $($variant),+
         }
     };
@@ -59,8 +60,10 @@ pub struct Refusal {
 /// What ties stored progress to the table it was read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgressIdentity {
-    /// The table's name.
+    /// The table's name: the URL names the database it is read from.
     Name,
+    /// The table's name and the schema the server finds it in, which the login decides for a name written without one.
+    Schema,
     /// The incarnation the server lists for the name: a table dropped and made again is another one.
     Incarnation,
 }
@@ -197,7 +200,7 @@ impl Capability {
             Capability::Mode(mode) => format!("mode_{}", mode.as_str()),
             Capability::RangeSplit => "range_split".into(),
             Capability::PartitionBy => "partition_by".into(),
-            Capability::CdcLoad => "cdc_load".into(),
+            Capability::CdcLoad(target) => format!("cdc_load_{}", target.label()),
             Capability::ContinuousCdc => "continuous_cdc".into(),
             Capability::CdcResumeWithoutCheckpoint => "cdc_resume_without_checkpoint".into(),
             Capability::BaselineWithoutCheckpoint => "baseline_without_checkpoint".into(),
@@ -206,11 +209,12 @@ impl Capability {
         }
     }
 
-    /// Every capability once: each export mode, then each standalone one.
+    /// Every capability once: each export mode, a CDC load into each warehouse, then each standalone one.
     pub(crate) fn every() -> Vec<Capability> {
         ExportMode::ALL
             .into_iter()
             .map(Capability::Mode)
+            .chain(LoadTargetKind::ALL.map(Capability::CdcLoad))
             .chain(Self::STANDALONE)
             .collect()
     }
@@ -323,8 +327,8 @@ pub trait EngineCapabilities {
     /// What ties an export's stored progress to the table it was read from.
     fn progress_identity(self) -> ProgressIdentity;
 
-    /// Whether a CDC stream from this engine can load into a warehouse.
-    fn cdc_load(self) -> Answer;
+    /// Whether `rivet load` takes this engine's change stream into `target`.
+    fn cdc_load(self, target: LoadTargetKind) -> Answer;
 
     /// Whether the CDC stream may run until stopped (`until_current: false`).
     fn continuous_cdc(self) -> Answer;
@@ -380,7 +384,7 @@ impl EngineCapabilities for SourceType {
             Capability::Mode(mode) => self.mode_answer(mode.as_str(), Some(mode)),
             Capability::RangeSplit => self.range_split(),
             Capability::PartitionBy => self.partition_by(),
-            Capability::CdcLoad => self.cdc_load(),
+            Capability::CdcLoad(target) => self.cdc_load(target),
             Capability::ContinuousCdc => self.continuous_cdc(),
             Capability::CdcResumeWithoutCheckpoint => self.cdc_resume_without_checkpoint(),
             Capability::BaselineWithoutCheckpoint => self.baseline_without_checkpoint(),
@@ -447,8 +451,9 @@ impl EngineCapabilities for SourceType {
 
     fn progress_identity(self) -> ProgressIdentity {
         match self {
-            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
-                ProgressIdentity::Name
+            SourceType::Mysql => ProgressIdentity::Name,
+            SourceType::Postgres | SourceType::Mssql | SourceType::Oracle => {
+                ProgressIdentity::Schema
             }
             SourceType::Mongo => ProgressIdentity::Incarnation,
         }
@@ -572,16 +577,23 @@ impl EngineCapabilities for SourceType {
         }
     }
 
-    fn cdc_load(self) -> Answer {
+    fn cdc_load(self, target: LoadTargetKind) -> Answer {
         match self {
             SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => {
                 Answer::Supported
             }
-            SourceType::Oracle => Answer::Refused(Refusal::new(
-                codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-                "loading an Oracle CDC stream is not supported yet: the Oracle CDC preview \
-                 captures to files only (ADR-0037); load its parts with your own tooling",
-            )),
+            SourceType::Oracle => match target {
+                LoadTargetKind::Bigquery | LoadTargetKind::Clickhouse => Answer::Supported,
+                LoadTargetKind::Snowflake => Answer::Refused(Refusal::new(
+                    codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
+                    format!(
+                        "loading an Oracle CDC stream into {} is not supported yet: the \
+                             stream loads into ClickHouse and BigQuery only \
+                             (ADR-0037); load its parts with your own tooling",
+                        target.label()
+                    ),
+                )),
+            },
         }
     }
 
@@ -925,9 +937,11 @@ mod tests {
                 "mode_chunked",
                 "mode_time_window",
                 "mode_cdc",
+                "cdc_load_bigquery",
+                "cdc_load_snowflake",
+                "cdc_load_clickhouse",
                 "range_split",
                 "partition_by",
-                "cdc_load",
                 "continuous_cdc",
                 "cdc_resume_without_checkpoint",
                 "baseline_without_checkpoint",
@@ -985,7 +999,7 @@ mod tests {
     /// Each standalone capability is refused by exactly the engines the product has always refused it on.
     #[test]
     fn each_standalone_capability_is_refused_by_exactly_its_engines() {
-        use SourceType::{Mongo, Mssql, Mysql, Oracle, Postgres};
+        use SourceType::{Mongo, Mssql, Mysql, Oracle};
         let refused_by = |c: Capability| {
             SourceType::ALL
                 .into_iter()
@@ -994,7 +1008,13 @@ mod tests {
         };
         assert_eq!(refused_by(Capability::RangeSplit), vec![Mongo]);
         assert_eq!(refused_by(Capability::PartitionBy), vec![Mongo]);
-        assert_eq!(refused_by(Capability::CdcLoad), vec![Oracle]);
+        for (target, engines) in [
+            (LoadTargetKind::Bigquery, vec![]),
+            (LoadTargetKind::Snowflake, vec![Oracle]),
+            (LoadTargetKind::Clickhouse, vec![]),
+        ] {
+            assert_eq!(refused_by(Capability::CdcLoad(target)), engines);
+        }
         assert_eq!(refused_by(Capability::ContinuousCdc), vec![Oracle]);
         assert_eq!(
             refused_by(Capability::CdcResumeWithoutCheckpoint),
@@ -1016,7 +1036,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![Mysql]
         );
-        assert!(!refused_by(Capability::CdcLoad).contains(&Postgres));
     }
 
     /// One server pins its log for a reader and one engine gained nanoseconds; every other engine answers no.
@@ -1032,10 +1051,10 @@ mod tests {
         assert_eq!(those(SourceType::gained_nanoseconds), [SourceType::Mssql]);
     }
 
-    /// Only a document store reads a table name whole, ties progress to a collection's incarnation and has no SQL to recount with.
+    /// Only a document store reads a table name whole, ties progress to a collection's incarnation and has no SQL to recount with; where the login picks the schema, progress is tied to it.
     #[test]
     fn a_document_store_alone_reads_names_whole_binds_an_incarnation_and_is_not_recounted() {
-        use ProgressIdentity::{Incarnation, Name};
+        use ProgressIdentity::{Incarnation, Name, Schema};
         use TableNames::{Literal, Qualified};
         assert_eq!(
             SourceType::ALL.map(table_names),
@@ -1043,7 +1062,7 @@ mod tests {
         );
         assert_eq!(
             SourceType::ALL.map(SourceType::progress_identity),
-            [Name, Name, Name, Name, Incarnation]
+            [Schema, Name, Schema, Schema, Incarnation]
         );
         assert_eq!(
             SourceType::ALL.map(SourceType::recount_gap),
@@ -1187,13 +1206,13 @@ mod tests {
         assert_eq!(holding(|r| r.remedy.contains("stay refused")), vec![Oracle]);
     }
 
-    /// The registry lists every mode and every standalone capability once.
+    /// The registry lists every mode, every load target and every standalone capability once.
     #[test]
     fn every_capability_is_listed_once() {
         let all = Capability::every();
         assert_eq!(
             all.len(),
-            ExportMode::ALL.len() + Capability::STANDALONE.len()
+            ExportMode::ALL.len() + LoadTargetKind::ALL.len() + Capability::STANDALONE.len()
         );
         for (i, a) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(a), "{a:?} listed twice");

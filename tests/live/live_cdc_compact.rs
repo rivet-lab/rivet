@@ -95,7 +95,7 @@ fn base_and_buffer_cycle_run_load_compact_keeps_deletes_as_flags() {
     assert!(said.contains("layout=base+buffer"), "{said}");
     assert_eq!(
         bq.read_bq_table_type(&table).as_deref(),
-        Some("BASE TABLE"),
+        Some("CLONE"),
         "the base is a TABLE, not a view"
     );
     assert_eq!(
@@ -265,7 +265,7 @@ fn tombstone_shape(rig: Rig, table: &str, pk: &str, bq: &BqLive) -> Rig {
 /// then compact flags the delete, refreshes the update and drops the buffer.
 /// `key` and `value` are the oracle's SQL for the key column and the `v` value.
 fn tombstone_cycle(mut scn: CdcScenario, key: &str, value: &str, bq: &BqLive) {
-    let table = scn.table.clone();
+    let table = scn.landed();
     let changes = format!("{table}__changes");
     let _cleanup = bq.cleanup(&[&table, &changes]);
     for id in 1..=5 {
@@ -371,6 +371,20 @@ fn base_and_buffer_cycle_keeps_deletes_as_flags_mssql() {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let scn = CdcScenario::mssql_with("compact_ms", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         tombstone_shape(r, t, "id", &bq)
+    });
+    tombstone_cycle(scn, "id", "v", &bq);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + BigQuery creds"]
+fn an_oracle_base_and_buffer_cycle_keeps_deletes_as_flags() {
+    let Some(bq) = BqLive::from_env("compact_ora") else {
+        return;
+    };
+    let _oracle = needs::<Oracle>();
+    let scn = CdcScenario::oracle_with("compact_ora", |r, t| {
+        tombstone_shape(r, &format!("RIVET.{t}"), "ID", &bq)
     });
     tombstone_cycle(scn, "id", "v", &bq);
 }
@@ -892,10 +906,7 @@ fn a_base_table_rivet_never_loaded_is_refused_before_any_write() {
     );
 }
 
-/// The base is dropped out from under a live stream (a hand-run DROP, a rebuilt
-/// dataset). The next cycle still buffers its changes, and `compact` REFUSES by
-/// name instead of passing BigQuery's `Not found: Table` through — with the buffer
-/// left whole, so nothing of the cycle is lost.
+/// A base dropped between a load and its `rivet compact` is refused by code, and the buffer is left whole.
 #[test]
 #[ignore = "live: requires mysql-cdc + BigQuery creds"]
 fn a_missing_base_refuses_the_compaction_and_keeps_the_buffer() {
@@ -922,8 +933,6 @@ fn a_missing_base_refuses_the_compaction_and_keeps_the_buffer() {
     load_ok(&scn.rig);
     assert_eq!(base_profile(&bq, &table).0, 2, "the base landed");
 
-    bq.exec(&format!("DROP TABLE `{fqtn}`"));
-    scn.rig = scn.rig.no_oracle("the base is dropped on purpose; the warehouse grade fails an absent table under source rows");
     scn.insert(3);
     scn.update(1);
     scn.settle();
@@ -932,9 +941,11 @@ fn a_missing_base_refuses_the_compaction_and_keeps_the_buffer() {
     assert_eq!(
         bq.read_bq_count(&changes),
         "2",
-        "the cycle's changes are buffered whatever the base is doing"
+        "the cycle's changes are buffered"
     );
 
+    bq.exec(&format!("DROP TABLE `{fqtn}`"));
+    scn.rig = scn.rig.no_oracle("the base is dropped on purpose; the warehouse grade fails an absent table under source rows");
     let (ok, said) = compact(&scn.rig, &[]);
     assert!(!ok, "a missing base must refuse the merge:\n{said}");
     assert!(

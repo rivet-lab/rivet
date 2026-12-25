@@ -2,6 +2,7 @@
 
 use super::{RivetType, TimeUnit};
 
+crate::enum_with_all! {
 /// A type that means the same on every engine that carries it; a type with engine-only meaning stays in that engine's own table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommonKind {
@@ -22,8 +23,37 @@ pub enum CommonKind {
     Uuid,
     Interval,
 }
+}
 
 impl CommonKind {
+    /// The kind's name in docs/type-mapping.md and in the type matrices.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Bool => "bool",
+            Self::I16 => "int16",
+            Self::I32 => "int32",
+            Self::I64 => "int64",
+            Self::F32 => "float32",
+            Self::F64 => "float64",
+            Self::Dec => "decimal",
+            Self::Date => "date",
+            Self::Naive => "timestamp",
+            Self::Utc => "timestamp_tz",
+            Self::Text => "text",
+            Self::Binary => "binary",
+            Self::Json => "json",
+            Self::Time => "time",
+            Self::Uuid => "uuid",
+            Self::Interval => "interval",
+        }
+    }
+
+    /// The kinds among `read`, each once, in declaration order.
+    pub fn each_once(read: impl IntoIterator<Item = Self>) -> Vec<Self> {
+        let read: Vec<Self> = read.into_iter().collect();
+        Self::ALL.into_iter().filter(|k| read.contains(k)).collect()
+    }
+
     /// The common kind of `t`, or `None` for a type only some engines carry (unsigned, nanosecond stamp, enum, list, unsupported).
     pub(crate) fn of(t: &RivetType) -> Option<Self> {
         Some(match t {
@@ -144,14 +174,19 @@ const ENGINE_ONLY_IN_COMMON_SHAPE: &[(crate::engine::SourceType, &str, &str)] = 
 const NEVER_ENGINE_ONLY: [CommonKind; 3] =
     [CommonKind::Time, CommonKind::Uuid, CommonKind::Interval];
 
-/// Fails unless the rows no common kind reads but whose type is common-shaped are exactly the declared engine-only ones, none is a time, uuid or interval, and the doc's by-kind column for the engine matches the kinds read.
+/// Fails unless the rows no common kind reads but whose type is common-shaped are exactly the declared engine-only ones, none is a time, uuid or interval, the kinds read are the ones the engine answers (`answered`), and the doc's by-kind column for the engine matches them.
 #[cfg(any(test, feature = "testkit"))]
 pub fn assert_engine_only_rows_are_declared(
     engine: crate::engine::SourceType,
+    answered: &[CommonKind],
     rows: impl IntoIterator<Item = (String, Option<CommonKind>, RivetType)>,
 ) {
     let rows: Vec<_> = rows.into_iter().collect();
-    let seen: Vec<CommonKind> = rows.iter().filter_map(|(_, kind, _)| *kind).collect();
+    let seen = CommonKind::each_once(rows.iter().filter_map(|(_, kind, _)| *kind));
+    assert_eq!(
+        answered, seen,
+        "{engine:?}: the kinds the engine answers are not the kinds its rows read"
+    );
     super::kind_doc::assert_doc_column_matches(engine, &seen);
     assert_rows_are_declared(engine, rows);
 }

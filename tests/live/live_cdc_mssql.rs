@@ -779,6 +779,66 @@ fn mssql_cdc_rebaseline_remedy_recovers_the_lost_rows() {
     );
 }
 
+/// Rows moved by `ALTER TABLE ... SWITCH`, out of or into a captured table, stop the stream on every run, and the printed re-baseline delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows() {
+    let _mssql_cdc = needs::<(InTurn<MssqlCdc>, DuckDb)>();
+    const COLS: &str = "id INT NOT NULL PRIMARY KEY, v INT";
+    const TRUNCATED: Refused = Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5);
+    for (into_captured, switch) in [
+        (
+            false,
+            "alter table [dbo].[{t}] /* out */ switch partition 1 to dbo.{o}",
+        ),
+        (true, "ALTER TABLE dbo.{o} SWITCH TO dbo.{t}"),
+    ] {
+        let mut other = CdcScenario::mssql("cdc_switch_o", COLS);
+        let mut s = CdcScenario::mssql("cdc_switch", COLS);
+        s.rig.run_ok();
+        if into_captured {
+            other.insert(50);
+        } else {
+            s.insert(1);
+            s.settle();
+            s.rig.run_ok();
+        }
+        let switch = switch.replace("{t}", &s.table).replace("{o}", &other.table);
+        mssql_cdc_exec(&switch);
+        s.insert(2);
+        s.settle();
+        let said = s.rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            TRUNCATED,
+            vec![
+                Remedy::wrong(
+                    "moves the destination's files out and nothing else",
+                    Then::Refuses(TRUNCATED),
+                    |r| {
+                        let out = r.out_dir();
+                        let _ = std::fs::rename(&out, out.with_extension("aside"));
+                        std::fs::create_dir_all(&out).expect("recreate the destination");
+                    },
+                ),
+                Remedy::new(REBASELINE_REMEDY, Then::DeliversTheSource, |r| {
+                    apply_rebaseline_remedy(r, false)
+                }),
+            ],
+        );
+        assert!(
+            said.contains(&switch),
+            "the refusal quotes `{switch}`:\n{said}"
+        );
+        let held = if into_captured { vec![2, 50] } else { vec![2] };
+        assert_eq!(
+            duckdb_dir_parquet_id_set(&s.rig.out_dir().join("snapshot")),
+            held.into_iter().collect(),
+            "the re-baseline after the SWITCH holds the source's rows"
+        );
+    }
+}
+
 /// A quiet table's checkpoint must move to the drained open-time bound.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -816,6 +876,8 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
         mssql_cdc_rig(&table, &ci, &ckpt, &out).run_ok();
         out
     };
+    let to_stdout = Rig::mssql_cdc(&format!("dbo.{table}"), &ci);
+    let printed = || to_stdout.cli_cdc_ndjson(true).len();
 
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1,10)"));
     wait_for_capture(&ci, 1);
@@ -824,6 +886,7 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
         1,
         "run 1 captures the one change"
     );
+    assert_eq!(printed(), 1, "the stdout reader prints the one change");
     let captured_at = lsn();
 
     mssql_cdc_exec(&format!("INSERT INTO dbo.{other} VALUES (1,10)"));
@@ -833,6 +896,7 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
         0,
         "run 2 is idle for this table"
     );
+    assert_eq!(printed(), 0, "the stdout reader is idle too");
     let frontier = lsn();
     assert!(
         frontier > captured_at,
@@ -848,16 +912,19 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
         0,
         "no change was lost, so the run must not be refused as a retention gap"
     );
+    assert_eq!(printed(), 0, "nor may the stdout reader be refused");
 
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (2,20)"));
     wait_for_capture(&ci, 1);
     let out4 = run("out4");
-    assert_eq!(duckdb_dir_scalar(&out4, "count(*)", None), 1);
-    assert_eq!(
-        duckdb_dir_scalar(&out4, "count(*)", Some("id = 2 AND __op = 'insert'")),
-        1,
-        "run 4 must deliver exactly the new insert"
-    );
+    for only in [None, Some("id = 2 AND __op = 'insert'")] {
+        assert_eq!(
+            duckdb_dir_scalar(&out4, "count(*)", only),
+            1,
+            "run 4 must deliver exactly the new insert"
+        );
+    }
+    assert_eq!(printed(), 1, "the stdout reader prints the new insert");
 }
 
 #[test]
@@ -2756,10 +2823,10 @@ fn mssql_datetime2_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc() {
     );
 }
 
-/// A datetime2 declared `text` is the server's own text on the batch export and is refused by code on the pending baseline of a change stream and on a stream-only export.
+/// A datetime2 declared `text` is the server's own text on the batch export, on the baseline of a change stream and on the stream.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cdc_leg() {
+fn mssql_a_datetime2_declared_text_is_one_text_on_batch_and_every_cdc_leg() {
     let mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = unique_name("rivet_cdc_tx");
     let ci = format!("dbo_{table}");
@@ -2772,49 +2839,53 @@ fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cd
         table: table.clone(),
         ci: ci.clone(),
     };
-    mssql_cdc_exec(&format!(
-        "INSERT INTO dbo.{table} VALUES (1, '2000-01-01 00:00:00.5')"
-    ));
+    let insert = |id: i32| {
+        mssql_cdc_exec(&format!(
+            "INSERT INTO dbo.{table} VALUES ({id}, '2000-01-01 00:00:00.5')"
+        ));
+    };
+    insert(1);
     wait_for_capture(&ci, 1);
     let declared = "columns: {t7: text}";
     let rig = Rig::mssql_cdc(&table, &ci)
         .cdc("initial: snapshot")
         .cdc("until_current: true")
         .export_line(declared);
-    let streamed = run_cells(&rig.run(), Side::Stream, &rig.out_dir(), "id", &["t7"]);
+    let text = |id: &str| {
+        Ok(std::collections::BTreeMap::from([(
+            id.to_string(),
+            "2000-01-01 00:00:00.5000000".to_string(),
+        )]))
+    };
+    let snapshot = rig.out_dir().join("snapshot");
     assert_eq!(
-        streamed,
-        Err(Side::Stream.refused(Some("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"), Some(1))),
-        "a datetime2 declared text on a pending baseline is refused by code"
+        run_cells(&rig.run(), Side::Stream, &snapshot, "id", &["t7"]),
+        text(":1"),
+        "the baseline leg"
     );
     let stream_only = Rig::mssql_cdc(&table, &ci)
         .cdc("until_current: true")
         .export_line(declared);
+    stream_only.run_ok();
+    insert(2);
+    wait_for_capture(&ci, 2);
+    let out = stream_only.out_dir();
     assert_eq!(
-        run_cells(
-            &stream_only.run(),
-            Side::Stream,
-            &stream_only.out_dir(),
-            "id",
-            &["t7"]
-        ),
-        Err(Side::Stream.refused(Some("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"), Some(1))),
-        "a datetime2 declared text on a stream-only export is refused by code"
+        run_cells(&stream_only.run(), Side::Stream, &out, "id", &["t7"]),
+        Ok(std::collections::BTreeMap::from(
+            ["insert:1", "insert:2"]
+                .map(|id| (id.to_string(), "2000-01-01 00:00:00.5000000".to_string())),
+        )),
+        "the stream"
     );
+    mssql_cdc_exec(&format!("DELETE FROM dbo.{table} WHERE id = 2"));
     let batch_out = tempfile::tempdir().unwrap();
     let batch = Rig::mssql_batch(&table)
         .source_url(&mssql_cdc.url())
         .dest_path(batch_out.path().to_path_buf())
         .export_line(declared);
     let batched = run_cells(&batch.run(), Side::Batch, batch_out.path(), "id", &["t7"]);
-    assert_eq!(
-        batched,
-        Ok(std::collections::BTreeMap::from([(
-            ":1".to_string(),
-            "2000-01-01 00:00:00.5000000".to_string()
-        )])),
-        "batch delivers the server's own text"
-    );
+    assert_eq!(batched, text(":1"), "the batch export");
 }
 
 const LEGACY_LOB_COLS: &str = "id INT PRIMARY KEY, t TEXT, nt NTEXT, im IMAGE, \

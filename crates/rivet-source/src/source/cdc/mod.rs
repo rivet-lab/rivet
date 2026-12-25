@@ -3,6 +3,8 @@
 #![allow(dead_code)]
 
 pub(crate) mod checkpoint_identity;
+mod declared_text;
+pub use declared_text::DeclaredText;
 pub(crate) mod identity;
 pub(crate) mod partition_guard;
 /// The routing rule under the name the engines call it by; the file sink is `pipeline::cdc::sink`.
@@ -250,8 +252,10 @@ pub struct ChangeEvent {
     pub before_names: Option<std::sync::Arc<[String]>>,
     /// A deferred refusal of an undecodable old-image cell, raised only where the old image is written.
     pub before_poison: Option<String>,
-    /// Labels of the ENUM and SET columns whose catalog spelling cannot be trusted, read from the binlog table map (MySQL only).
+    /// Labels of the ENUM and SET columns as they stood at the write, read from the binlog table map (MySQL only).
     pub image_labels: Option<std::sync::Arc<[value::WireLabels]>>,
+    /// The type each cell of `image_names` was written under, as the log names it; `None` where the stream does not say.
+    pub image_types: Option<std::sync::Arc<[String]>>,
 }
 
 /// Stamps each change with its intra-transaction ordinal ([`ChangeEvent::seq`]).
@@ -352,16 +356,13 @@ impl ChangeEvent {
                     + vs.iter().map(RivetValue::estimated_bytes).sum::<usize>()
             })
         };
-        let names = self.image_names.as_ref().map_or(0, |a| {
-            let own: usize =
-                a.len() * std::mem::size_of::<String>() + a.iter().map(String::len).sum::<usize>();
-            own / std::sync::Arc::strong_count(a).max(1)
-        });
-        let before_names = self.before_names.as_ref().map_or(0, |a| {
-            let own: usize =
-                a.len() * std::mem::size_of::<String>() + a.iter().map(String::len).sum::<usize>();
-            own / std::sync::Arc::strong_count(a).max(1)
-        });
+        let strings = |of: &Option<std::sync::Arc<[String]>>| {
+            of.as_ref().map_or(0, |a| {
+                let own: usize = a.len() * std::mem::size_of::<String>()
+                    + a.iter().map(String::len).sum::<usize>();
+                own / std::sync::Arc::strong_count(a).max(1)
+            })
+        };
         let labels = self.image_labels.as_ref().map_or(0, |a| {
             let own: usize = a
                 .iter()
@@ -383,8 +384,9 @@ impl ChangeEvent {
             + text(&self.poison)
             + text(&self.before_poison)
             + text(&self.row_id)
-            + names
-            + before_names
+            + strings(&self.image_names)
+            + strings(&self.before_names)
+            + strings(&self.image_types)
             + labels
             + img(&self.before)
             + img(&self.after)
@@ -528,7 +530,43 @@ pub fn run(
     let acked = last_commit.map_or(Ok(()), |p| {
         seeded!("stdout-drain-never-acks", Ok(()), stream.ack(&p))
     });
-    drained.and(acked)
+    let end = drained?;
+    acked?;
+    let kept_behind = seeded!("stdout-drain-leaves-the-checkpoint-behind", true, false);
+    if kept_behind {
+        return Ok(());
+    }
+    end_drain(stream, &tables, checkpoint.as_deref(), end)
+}
+
+/// Where a drain without an error stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrainEnd {
+    /// The stream had nothing more to hand out, and every commit it handed out is acknowledged.
+    Drained,
+    /// Changes may be left: the event cap stopped the drain, or a commit is not acknowledged yet.
+    Short,
+}
+
+/// Close a drain, for every output: refuse an image that went partial while it ran, then checkpoint past everything a drained stream read.
+pub fn end_drain(
+    stream: &mut dyn ChangeStream,
+    tables: &[String],
+    checkpoint: Option<&Path>,
+    end: DrainEnd,
+) -> Result<()> {
+    if let (true, RowImage::Partial { why }) = (
+        seeded!("cdc-hot-added-column-dropped", false, true),
+        stream.row_image(tables),
+    ) {
+        return Err(open_partial_image_refusal(stream.engine(), &why));
+    }
+    if end == DrainEnd::Drained
+        && let (Some(ck), Some(frontier)) = (checkpoint, stream.drained_frontier())
+    {
+        stream.checkpoint_of(&frontier).save(ck)?;
+    }
+    Ok(())
 }
 
 /// The emit loop of [`run`]; `last_commit` ends at the last commit boundary whose lines were all printed.
@@ -538,7 +576,7 @@ fn emit_ndjson(
     tables: &[String],
     max_events: Option<usize>,
     last_commit: &mut Option<Position>,
-) -> Result<()> {
+) -> Result<DrainEnd> {
     let mut emitted = 0usize;
     let eng = stream.engine();
     let mut txn_seq = TxnSeq::default();
@@ -586,10 +624,10 @@ fn emit_ndjson(
                     }
                 }
             }
-            break;
+            return Ok(DrainEnd::Short);
         }
     }
-    Ok(())
+    Ok(DrainEnd::Drained)
 }
 
 /// The columns a `columns_from: grants` run delivers for one table, and the `SELECT` that reads them.
@@ -610,6 +648,8 @@ pub struct CdcOpts {
     pub server_id: u32,
     /// PostgreSQL logical slot name.
     pub slot: String,
+    /// PostgreSQL publication a `pgoutput` slot is read through; `None` is the slot's name.
+    pub publication: Option<String>,
     /// SQL Server capture instance (required for `sqlserver://`).
     pub capture_instance: Option<String>,
     /// Whether a MongoDB document is written as canonical Extended JSON.
@@ -620,6 +660,10 @@ pub struct CdcOpts {
     pub keyed_tables: Vec<String>,
     /// The grants the run resolved before its anchor.
     pub resolved_grants: Option<std::sync::Arc<std::collections::HashMap<String, ReadableColumns>>>,
+    /// The columns `columns:` declares text, which the stream reads as the text a batch export delivers.
+    pub declared_text: DeclaredText,
+    /// The `-c` and `-e` that name this stream's export to a printed rivet command; `None` for `rivet cdc`, which has no config.
+    pub export_args: Option<String>,
 }
 
 impl CdcOpts {
@@ -629,12 +673,21 @@ impl CdcOpts {
             engine,
             server_id: crate::config::DEFAULT_MYSQL_SERVER_ID,
             slot: crate::config::DEFAULT_PG_SLOT.to_string(),
+            publication: None,
             capture_instance: None,
             canonical_json: false,
             configured_tables: tables,
             keyed_tables: Vec::new(),
             resolved_grants: None,
+            declared_text: DeclaredText::default(),
+            export_args: None,
         }
+    }
+
+    /// These options for the export that `args` name to a rivet command.
+    pub fn of_export(mut self, args: String) -> Self {
+        self.export_args = Some(args);
+        self
     }
 }
 
@@ -823,7 +876,7 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
 pub const MYSQL_CDC_HINT: &str = "if this is a permissions/setup error: MySQL CDC needs binlog_format=ROW plus a REPLICATION SLAVE + REPLICATION CLIENT grant (and SELECT on the table) — see the 'MySQL — the binlog grants' section of docs/reference/cdc.md";
 pub const PG_CDC_HINT: &str = "if this is a permissions/setup error: PostgreSQL CDC needs wal_level=logical and a role with the REPLICATION attribute — see the 'PostgreSQL — the logical slot' section of docs/reference/cdc.md";
 pub const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: SQL Server CDC must be enabled on the table (sys.sp_cdc_enable_table) with SQL Server Agent running, and the reader needs SELECT on the cdc schema — see the 'SQL Server — CDC change tables' section of docs/reference/cdc.md";
-pub const ORACLE_CDC_HINT: &str = "if this is a permissions/setup error: Oracle CDC mines redo with LogMiner from CDB$ROOT — the URL names the pluggable database's service, the user is a COMMON user (C##…) granted CREATE SESSION, SET CONTAINER, LOGMINING, EXECUTE_CATALOG_ROLE and SELECT on V_$DATABASE, V_$ARCHIVED_LOG, V_$LOG, V_$LOGFILE, V_$LOGMNR_CONTENTS, V_$LOGMNR_LOGS, V_$TRANSACTION with CONTAINER=ALL, plus SELECT on the captured tables — see the 'Oracle — LogMiner' section of docs/reference/cdc.md";
+pub const ORACLE_CDC_HINT: &str = "if this is a permissions/setup error: Oracle CDC mines redo with LogMiner from CDB$ROOT — the URL names the pluggable database's service, the user is a COMMON user (C##…) granted CREATE SESSION, SET CONTAINER, LOGMINING, EXECUTE_CATALOG_ROLE and SELECT on V_$DATABASE, V_$ARCHIVED_LOG, V_$LOG, V_$LOGFILE, V_$LOGMNR_CONTENTS, V_$LOGMNR_LOGS, V_$TRANSACTION, V_$PDB_INCARNATION with CONTAINER=ALL, plus SELECT on the captured tables — see the 'Oracle — LogMiner' section of docs/reference/cdc.md";
 pub const MONGO_CDC_HINT: &str = "if this is a setup error: MongoDB change streams require a replica set (a single-node replica set is fine) — a standalone mongod cannot watch(); the reader needs a role that can run changeStream (readAnyDatabase / read on the db) (connect with directConnection=true to a port-mapped single-node set) — see the 'Prerequisites' section of docs/reference/mongodb.md";
 
 /// Where an oversized transaction spills — `None` unless the operator named a directory in `RIVET_CDC_SPILL_DIR`.
@@ -963,6 +1016,13 @@ impl<'s> CdcSchemaResolver<'s> {
             .type_mappings(&select, &crate::types::ColumnOverrides::new())
         {
             Ok(m) => m,
+            Err(e) if names_an_absent_table(&e) => {
+                return Err(table_absent(
+                    self.engine.source_type().label(),
+                    table,
+                    "as the account of this connection sees it",
+                ));
+            }
             Err(e) => {
                 let e = schema_read_error(self.denials, readable.is_some(), table, e);
                 return Err(match readable {
@@ -997,8 +1057,7 @@ impl<'s> CdcSchemaResolver<'s> {
                 m.source_native_type = ct.to_string();
             }
         }
-        refuse_by_override_table(self.source(), &select, &mappings, overrides)?;
-        refuse_stream_text_declaration(self.engine.types(), &mappings, overrides)?;
+        refuse_overrides_before_a_change(self.source(), &select, &mappings, overrides)?;
         let declared = mappings.clone();
         let mut planned = mappings
             .into_iter()
@@ -1059,24 +1118,26 @@ pub fn stream_override_refusal(
     else {
         return Ok(());
     };
-    refuse_by_override_table(src, query, &mappings, overrides)?;
-    refuse_stream_text_declaration(src.types(), &mappings, overrides)?;
+    refuse_overrides_before_a_change(src, query, &mappings, overrides)?;
     mappings
         .into_iter()
         .try_for_each(|m| retype_for_stream(m, overrides).map(drop))
 }
 
-/// A `columns:` text declaration over a column the batch reader delivers as the server's own text, which the change stream renders in its own form, is refused on a stream export as on a baseline leg.
-pub(crate) fn refuse_stream_text_declaration(
-    types: &dyn crate::types::EngineTypes,
+/// Every refusal of a stream's `columns:` that needs no change to decide: a key in another case than its column, a pair the batch table decides, and text the engine does not read.
+fn refuse_overrides_before_a_change(
+    src: &mut dyn crate::source::Source,
+    query: &str,
     detected: &[crate::types::TypeMapping],
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
-    use crate::types::override_table as table;
-    if seeded!("cdc-stream-text-declaration-admitted", true, false) {
-        return Ok(());
+    let keys: Vec<String> = overrides.keys().cloned().collect();
+    let names: Vec<&str> = detected.iter().map(|m| m.column_name.as_str()).collect();
+    if seeded!("cdc-override-case-miss-ignored", false, true) {
+        crate::types::refuse_override_case_miss(&keys, &names)?;
     }
-    table::refuse_cdc_text_declaration(types, table::CdcLeg::Stream, detected, overrides)
+    refuse_by_override_table(src, query, detected, overrides)?;
+    crate::types::override_table::refuse_unread_stream_text(src.types(), detected, overrides)
 }
 
 /// An integer override over a numeric, float or text column, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
@@ -1251,6 +1312,25 @@ pub fn table_unreadable(tag: &str, table: &str, said: &str) -> anyhow::Error {
     crate::error::coded(
         crate::error::codes::SOURCE_QUERY_FAILED,
         format!("{tag} cdc: cannot read `{table}` ({said}); nothing was read or written."),
+    )
+}
+
+/// Whether a schema read failed because the table, or the database it is in, is gone.
+fn names_an_absent_table(err: &anyhow::Error) -> bool {
+    crate::source::names_a_missing_relation(err)
+        || crate::error::absent_object(err) == Some(crate::error::AbsentObject::Database)
+}
+
+/// The refusal of a configured table no relation answers to; `read_as` says how the server resolves a bare name.
+pub fn table_absent(tag: &str, table: &str, read_as: &str) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        format!(
+            "{tag} cdc: table `{table}` does not exist on this server ({read_as}), so no change to \
+             it can be captured. Create the table, or fix `table:` in the export, then re-run. If \
+             the table was captured before and has been dropped, take it out of the config: the \
+             rows it had stay in the destination until you delete them there."
+        ),
     )
 }
 
@@ -1465,6 +1545,52 @@ mod mod_decisions {
         assert_eq!(native_type_for(&[], "id"), None);
     }
 
+    /// A schema read of a table that is gone, or of a dropped MySQL database, is refused by code; any other failure stays as it came.
+    #[test]
+    fn a_schema_read_of_an_absent_table_is_a_coded_refusal() {
+        let read = |code: u16, said: &'static str| {
+            let mut src =
+                ScriptedSource::over(ScriptedCatalog::default().mapping_with(move |_, _| {
+                    Err(anyhow::Error::new(::mysql::Error::MySqlError(
+                        ::mysql::MySqlError {
+                            state: "42S02".to_string(),
+                            message: said.to_string(),
+                            code,
+                        },
+                    )))
+                }));
+            CdcSchemaResolver::lent(
+                &crate::source::engine_interface::ReadsNothing(crate::types::UnreadTypes(
+                    SourceType::Mysql,
+                )),
+                &[],
+                &mut src,
+            )
+            .resolve("d.t", &crate::types::ColumnOverrides::new(), None)
+            .unwrap_err()
+        };
+        for (code, gone) in [
+            (1146, "Table 'd.t' doesn't exist"),
+            (1049, "Unknown database 'd'"),
+        ] {
+            let e = read(code, gone);
+            assert_eq!(
+                crate::error::error_code(&e),
+                Some("RIVET_SOURCE_CDC_PREREQUISITE")
+            );
+            assert_eq!(
+                e.to_string(),
+                "mysql cdc: table `d.t` does not exist on this server (as the account of this \
+                 connection sees it), so no change to it can be captured. Create the table, or fix \
+                 `table:` in the export, then re-run. If the table was captured before and has \
+                 been dropped, take it out of the config: the rows it had stay in the destination \
+                 until you delete them there."
+            );
+        }
+        let other = read(1054, "Unknown column 'x' in 'ERROR 1049 ('");
+        assert_eq!(crate::error::error_code(&other), None);
+    }
+
     fn rereads(now: anyhow::Result<Option<Vec<&'static str>>>) -> ScriptedSource {
         let catalog = match now {
             Ok(Some(columns)) => ScriptedCatalog::default().readable("d.t", readable(&columns)),
@@ -1674,6 +1800,7 @@ mod mod_decisions {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let mut seq = TxnSeq::default();
 
@@ -1716,6 +1843,7 @@ mod mod_decisions {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let empty = mk(None, None).estimated_bytes();
         assert_eq!(
@@ -2162,6 +2290,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let mut stream = Fake(
             [
@@ -2336,6 +2465,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         }
     }
 
@@ -2458,6 +2588,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         }
     }
 
@@ -2580,6 +2711,90 @@ mod tests {
         );
         super::run(&mut s, None, vec!["orders".into()], None).expect_err("the poison");
         assert_eq!(s.1, ["0/1"]);
+    }
+
+    /// The stdout driver moves the checkpoint past everything a drained stream read, and leaves it at the last commit when the cap stopped it, the stream names no such position or the image went partial.
+    #[test]
+    fn the_ndjson_driver_checkpoints_the_drained_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let ck = dir.path().join("ck.json");
+        let end = || Some(Position::new(serde_json::json!({ "lsn": "0/FF" })));
+        let run = |events: &[&str], max, frontier, images: &[RowImage]| {
+            let _ = std::fs::remove_file(&ck);
+            let events: Vec<_> = events.iter().map(|l| event_at("orders", l, true)).collect();
+            let mut s = Ending {
+                events: events.into(),
+                images: images.to_vec().into(),
+                frontier,
+            };
+            let out = super::run(&mut s, Some(ck.clone()), vec!["orders".into()], max);
+            let at = Position::load(&ck)
+                .unwrap()
+                .map(|p| p.json()["lsn"].clone());
+            (out, at.map(|l| l.as_str().unwrap().to_string()))
+        };
+        let clean = |events: &[&str], max, frontier| {
+            let (out, at) = run(events, max, frontier, &[]);
+            out.expect("a clean drain");
+            at
+        };
+        assert_eq!(clean(&[], None, end()).as_deref(), Some("0/FF"), "idle");
+        assert_eq!(clean(&["0/1"], None, end()).as_deref(), Some("0/FF"));
+        assert_eq!(
+            clean(&["0/1", "0/2"], Some(1), end()).as_deref(),
+            Some("0/1"),
+            "the cap left a change unread"
+        );
+        assert_eq!(clean(&["0/1"], None, None).as_deref(), Some("0/1"));
+        assert_eq!(clean(&[], None, None), None);
+        let partial = RowImage::Partial { why: "cut".into() };
+        let (out, at) = run(&["0/1"], None, end(), &[RowImage::Whole, partial]);
+        out.expect_err("an image that went partial while the drain ran");
+        assert_eq!(at.as_deref(), Some("0/1"), "not past what was printed");
+    }
+
+    /// A stream with a scripted image verdict per question (whole once they run out) and drained end.
+    struct Ending {
+        events: std::collections::VecDeque<super::ChangeEvent>,
+        images: std::collections::VecDeque<RowImage>,
+        frontier: Option<Position>,
+    }
+    impl super::ChangeStream for Ending {
+        fn engine(&self) -> crate::config::SourceType {
+            crate::config::SourceType::Mysql
+        }
+
+        fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
+            self.events.pop_front().map(Ok)
+        }
+
+        fn row_image(&mut self, _tables: &[String]) -> RowImage {
+            self.images.pop_front().unwrap_or(RowImage::Whole)
+        }
+
+        fn retention_warnings(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn ack(&mut self, _position: &Position) -> Result<()> {
+            Ok(())
+        }
+
+        fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+            None
+        }
+
+        fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
+            None
+        }
+
+        fn drained_frontier(&self) -> Option<Position> {
+            self.frontier.clone()
+        }
+
+        fn checkpoint_of(&self, position: &Position) -> Position {
+            position.clone()
+        }
     }
 
     /// A stream of events with a fixed open-time image verdict.
@@ -2817,6 +3032,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let base = bare.estimated_bytes();
         let names = super::ChangeEvent {
@@ -2834,6 +3050,20 @@ mod tests {
             "an Arc held twice charges each holder half"
         );
         drop(shared);
+        for (image_names, image_types) in [
+            (Some(vec!["identifier".to_string()].into()), None),
+            (None, Some(vec!["identifier".to_string()].into())),
+        ] {
+            let one = super::ChangeEvent {
+                image_names,
+                image_types,
+                ..bare.clone()
+            };
+            assert_eq!(
+                one.estimated_bytes(),
+                base + std::mem::size_of::<String>() + "identifier".len()
+            );
+        }
         let ids = super::ChangeEvent {
             row_id: Some("AAAVrg".into()),
             before_poison: Some("bad".into()),
@@ -2860,6 +3090,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let base = bare.estimated_bytes();
         let labels: std::sync::Arc<[super::value::WireLabels]> = vec![
@@ -2881,6 +3112,7 @@ mod tests {
             + "bcd".len();
         let ev = super::ChangeEvent {
             image_labels: Some(labels.clone()),
+            image_types: None,
             ..bare
         };
         drop(labels);
@@ -2912,6 +3144,7 @@ mod tests {
             before_names: Some(vec!["id".to_string()].into()),
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         assert_eq!(
             super::ndjson_line(&ev),
@@ -2925,6 +3158,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
             before: Some(vec![RivetValue::Bytes(b"a".to_vec()), RivetValue::Int(1)]),
             ..ev
         };
@@ -3016,6 +3250,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let payload = ev.payload_bytes();
         assert_eq!(
@@ -3205,6 +3440,21 @@ mod override_table_tests {
             .expect("a string override is not the table's pair");
         super::refuse_by_override_table(&mut src, "q", &detected, &ColumnOverrides::new())
             .expect("no override is not the table's pair");
+    }
+
+    /// A stream refuses an override key that names its column in another case, as a batch export does; one that names no column of this table is another table's.
+    #[test]
+    fn a_stream_refuses_an_override_key_in_another_case() {
+        let mut src = table_source(vec![numeric()]);
+        let mut verdict = |key: &str| {
+            let all = ColumnOverrides::from([(key.to_string(), RivetType::String)]);
+            super::stream_override_refusal(&mut src, "q", &all)
+        };
+        verdict("v").expect("the column as it is spelled");
+        verdict("other").expect("a column of another table");
+        let err = verdict("V").unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_COLUMN_OVERRIDE_CASE", 1);
+        assert!(format!("{err:#}").contains("Spell the key `v`"), "{err:#}");
     }
 
     fn column(native: &str, t: RivetType) -> TypeMapping {

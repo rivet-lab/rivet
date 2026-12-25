@@ -3,6 +3,7 @@
 mod arrow_convert;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+mod date_text;
 mod doctor;
 mod engine_types;
 mod init;
@@ -11,12 +12,12 @@ mod preflight;
 pub use interface::PostgresEngine;
 mod from_parse;
 pub(crate) mod pgoutput;
-#[allow(dead_code)]
+pub(crate) mod pgoutput_stream;
 pub(crate) mod publication;
+pub(crate) mod slot_move;
 pub(crate) mod slot_retention;
 pub(crate) mod td_line;
-#[allow(dead_code)]
-pub(crate) mod type_labels;
+pub(crate) mod wire_types;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -55,10 +56,66 @@ pub(crate) fn primary_key_sql(table: &str) -> String {
     )
 }
 
+/// The relation the name in `$1` means, found through the `search_path` as the login's own `SELECT` finds it; an absent one is the server's missing-relation error.
+pub(crate) const NAMED_RELATION: &str = "$1::pg_catalog.text::pg_catalog.regclass";
+
 pub struct PostgresSource {
     client: Client,
     /// True when two consecutive pg_backend_pid() calls returned different values, indicating a transaction-mode connection pooler (pgBouncer, Odyssey, etc.).
     transaction_pooler: bool,
+    /// The URL names no database, so the server opens the one named like the login.
+    database_of_login: bool,
+}
+
+/// Whether `url` leaves the database to the login's name.
+fn names_no_database(url: &str) -> bool {
+    url.parse::<postgres::Config>()
+        .is_ok_and(|config| config.get_dbname().is_none())
+}
+
+/// The read of the schema each name of `relations` is found in, joined by `chr(31)` in their order (empty for a name that finds nothing), each behind its database when `with_database`; `None` when nothing is asked.
+fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>], with_database: bool) -> Option<String> {
+    let lit = |text: String| format!("'{}'", text.replace('\'', "''"));
+    let folded = |part: &crate::sql::NamePart| {
+        lit(match part.quoted {
+            true => part.name.clone(),
+            false => part.name.to_ascii_lowercase(),
+        })
+    };
+    let database = if with_database {
+        "current_database() || '.' || "
+    } else {
+        ""
+    };
+    let reads: Vec<String> = relations
+        .iter()
+        .map(|name| {
+            let found = match name.as_slice() {
+                [table] => {
+                    let spelled = match table.quoted {
+                        true => crate::sql::quote_ident(
+                            crate::sql::dialect::SqlEngine::Postgres,
+                            &table.name,
+                        ),
+                        false => table.name.clone(),
+                    };
+                    format!("c.oid = to_regclass({})", lit(spelled))
+                }
+                [schema, table] => format!(
+                    "n.nspname = {} AND c.relname = {}",
+                    folded(schema),
+                    folded(table)
+                ),
+                _ => "false".to_string(),
+            };
+            format!(
+                "coalesce((SELECT {database}n.nspname::pg_catalog.text || chr(30) || \
+                 CASE WHEN c.relkind IN ('r', 'p', 'm', 'f') THEN c.oid::pg_catalog.text ELSE '' END FROM pg_catalog.pg_class c \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE {found}), '')"
+            )
+        })
+        .collect();
+    (!reads.is_empty()).then(|| format!("SELECT {}", reads.join(" || chr(31) || ")))
 }
 
 impl PostgresSource {
@@ -81,6 +138,7 @@ impl PostgresSource {
         Ok(Self {
             client,
             transaction_pooler,
+            database_of_login: names_no_database(url),
         })
     }
 
@@ -392,20 +450,41 @@ fn single_int_pk_of(pk_rows: &[(String, String)], qualified: &str) -> Option<Str
     None
 }
 
-fn introspect_pg_on(
-    client: &mut Client,
-    qualified_table: &str,
-) -> Result<crate::source::TableIntrospection> {
-    let (schema, table) = match qualified_table.split_once('.') {
-        Some((s, t)) => (s.to_string(), t.to_string()),
-        None => ("public".to_string(), qualified_table.to_string()),
-    };
+/// The one integer primary-key column of `table`, which an unset `chunk_column` resolves to.
+pub(crate) fn single_int_pk_on(client: &mut Client, table: &str) -> Result<Option<String>> {
+    let pk_sql = format!(
+        "SELECT a.attname::pg_catalog.text, t.typname::pg_catalog.text \
+         FROM pg_index i \
+         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
+         JOIN pg_type t ON t.oid = a.atttypid \
+         WHERE i.indrelid = {NAMED_RELATION} \
+           AND i.indisprimary"
+    );
+    let pk_sql = seeded!(
+        "pg-batch-catalog-casts-unqualified",
+        pk_sql.replace("::pg_catalog.", "::"),
+        pk_sql
+    );
+    let pk_rows = client.query(&pk_sql, &[&table])?;
+    let pk_pairs: Vec<(String, String)> = pk_rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    Ok(single_int_pk_of(&pk_pairs, table))
+}
 
+fn introspect_pg_on(client: &mut Client, table: &str) -> Result<crate::source::TableIntrospection> {
+    let table = &seeded!(
+        "bare-table-name-read-in-a-fixed-schema",
+        match table.contains('.') {
+            true => table.to_string(),
+            false => format!("public.{table}"),
+        },
+        table.to_string()
+    );
     let (row_estimate, rel_size_bytes) = match client.query_opt(
-        "SELECT c.reltuples::pg_catalog.int8, pg_relation_size(c.oid)::pg_catalog.int8 \
-         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = $1::pg_catalog.text AND c.relname = $2::pg_catalog.text",
-        &[&schema, &table],
+        &format!(
+            "SELECT c.reltuples::pg_catalog.int8, pg_relation_size(c.oid)::pg_catalog.int8 \
+             FROM pg_class c WHERE c.oid = {NAMED_RELATION}"
+        ),
+        &[&table],
     )? {
         Some(row) => {
             let rt: i64 = row.try_get(0).unwrap_or(0);
@@ -416,29 +495,18 @@ fn introspect_pg_on(
     };
     let avg_row_bytes = avg_row_bytes(row_estimate, rel_size_bytes);
 
-    const PK_SQL: &str = "SELECT a.attname::pg_catalog.text, t.typname::pg_catalog.text \
-         FROM pg_index i \
-         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
-         JOIN pg_type t ON t.oid = a.atttypid \
-         WHERE i.indrelid = (($1::pg_catalog.text || '.' || $2::pg_catalog.text)::pg_catalog.regclass) \
-           AND i.indisprimary";
-    let pk_sql = seeded!(
-        "pg-batch-catalog-casts-unqualified",
-        PK_SQL.replace("::pg_catalog.", "::"),
-        PK_SQL.to_string()
-    );
-    let pk_rows = client.query(&pk_sql, &[&schema, &table])?;
-    let pk_pairs: Vec<(String, String)> = pk_rows.iter().map(|r| (r.get(0), r.get(1))).collect();
-    let single_int_pk = single_int_pk_of(&pk_pairs, &format!("{schema}.{table}"));
+    let single_int_pk = single_int_pk_on(client, table)?;
 
     let keyset_rows = client.query(
-        "SELECT a.attname::pg_catalog.text, i.indisprimary \
-         FROM pg_index i \
-         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] \
-         WHERE i.indrelid = (($1::pg_catalog.text || '.' || $2::pg_catalog.text)::pg_catalog.regclass) \
-           AND i.indisunique AND i.indnkeyatts = 1 AND a.attnotnull \
-           AND i.indpred IS NULL AND i.indisvalid",
-        &[&schema, &table],
+        &format!(
+            "SELECT a.attname::pg_catalog.text, i.indisprimary \
+             FROM pg_index i \
+             JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] \
+             WHERE i.indrelid = {NAMED_RELATION} \
+               AND i.indisunique AND i.indnkeyatts = 1 AND a.attnotnull \
+               AND i.indpred IS NULL AND i.indisvalid"
+        ),
+        &[&table],
     )?;
     let keyset_columns: Vec<(String, bool)> = keyset_rows
         .iter()
@@ -448,12 +516,14 @@ fn introspect_pg_on(
 
     let int_columns: Vec<String> = client
         .query(
-            "SELECT a.attname::pg_catalog.text FROM pg_attribute a \
-             JOIN pg_type t ON t.oid = a.atttypid \
-             WHERE a.attrelid = (($1::pg_catalog.text || '.' || $2::pg_catalog.text)::pg_catalog.regclass) \
-               AND a.attnum > 0 AND NOT a.attisdropped \
-               AND t.typname IN ('int2', 'int4', 'int8')",
-            &[&schema, &table],
+            &format!(
+                "SELECT a.attname::pg_catalog.text FROM pg_attribute a \
+                 JOIN pg_type t ON t.oid = a.atttypid \
+                 WHERE a.attrelid = {NAMED_RELATION} \
+                   AND a.attnum > 0 AND NOT a.attisdropped \
+                   AND t.typname IN ('int2', 'int4', 'int8')"
+            ),
+            &[&table],
         )?
         .iter()
         .map(|r| r.get(0))
@@ -641,6 +711,31 @@ impl Catalog for PostgresSource {
 
     fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
+    }
+
+    fn captured_relations(
+        &mut self,
+        captured: &[String],
+    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
+        let exact = |name: String| crate::sql::NamePart { name, quoted: true };
+        captured
+            .iter()
+            .map(|cfg| {
+                let elected = cdc::PgChangeStream::elect_relation(&mut self.client, cfg, false)?;
+                Ok(elected.map(|(schema, table)| vec![exact(schema), exact(table)]))
+            })
+            .collect()
+    }
+
+    fn schemas_of(
+        &mut self,
+        relations: &[Vec<crate::sql::NamePart>],
+    ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
+        let Some(sql) = schemas_of_sql(relations, self.database_of_login) else {
+            return Ok(Vec::new());
+        };
+        let found = self.scalar_within(&sql, 0)?.unwrap_or_default();
+        Ok(crate::sql::answers_of(&found))
     }
 }
 
@@ -831,11 +926,13 @@ fn pg_fetch_numeric_catalog_hints(
     let Some(regclass_lit) = try_parse_pg_simple_from_regclass_literal(query) else {
         return Ok(None);
     };
-    let locate_sql = "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text \
+    let locate_sql = format!(
+        "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE c.oid = ($1::pg_catalog.text)::pg_catalog.regclass";
-    let row_opt = match client.query_opt(locate_sql, &[&regclass_lit]) {
+         WHERE c.oid = {NAMED_RELATION}"
+    );
+    let row_opt = match client.query_opt(&locate_sql, &[&regclass_lit]) {
         Ok(r) => r,
         Err(e) => {
             log::warn!(target: "rivet::source::postgres", "PG numeric catalog: '{regclass_lit}' regclass lookup failed: {e}");
@@ -944,6 +1041,25 @@ fn empty_result_needs_schema(had_schema: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// The primary key is asked of the server under the name as written, and only a lone integer column is taken.
+    #[test]
+    fn the_integer_primary_key_is_read_under_the_name_as_written() {
+        use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
+        for (ty, want) in [("int8", Some("id")), ("text", None)] {
+            let (url, statements) = answering_server(Answer::Scripted(vec![Script {
+                statement: "$1::pg_catalog.text::pg_catalog.regclass",
+                params: vec![25],
+                columns: vec![25, 25],
+                rows: vec![vec![Some(b"id".to_vec()), Some(ty.as_bytes().to_vec())]],
+            }]));
+            let mut client = super::connect_client(&url, None).expect("connect to the stub");
+            let key = super::single_int_pk_on(&mut client, "orders").expect("the key is read");
+            assert_eq!(key.as_deref(), want);
+            drop(client);
+            assert_eq!(statements.recv().expect("the statements").len(), 1);
+        }
+    }
+
     #[test]
     fn an_empty_result_gets_an_empty_schema_and_a_read_one_does_not() {
         assert!(super::empty_result_needs_schema(false));
@@ -1149,6 +1265,39 @@ mod tests {
         );
         assert!(catalog_numeric_to_decimal_params(10, -129).is_none());
         assert!(catalog_numeric_to_decimal_params(76, 200).is_none());
+    }
+
+    /// A bare name is resolved by the server, a qualified one by its two folded parts, and the database is named only for a URL without one.
+    #[test]
+    fn the_schema_read_asks_for_each_name_of_the_query() {
+        use super::schemas_of_sql;
+        let names = crate::sql::relations_read("SELECT * FROM Tab, \"O'x\", S.\"Tab\", d.s.t");
+        let sql = schemas_of_sql(&names, false).unwrap();
+        for part in [
+            "to_regclass('Tab')",
+            "to_regclass('\"O''x\"')",
+            "n.nspname = 's' AND c.relname = 'Tab'",
+            "CASE WHEN c.relkind IN ('r', 'p', 'm', 'f') THEN c.oid",
+        ] {
+            assert!(sql.contains(part), "{part}: {sql}");
+        }
+        assert_eq!(sql.matches(" || chr(31) || ").count(), 3, "{sql}");
+        assert_eq!(sql.matches("WHERE false)").count(), 1, "{sql}");
+        assert!(!sql.contains("current_database()"), "{sql}");
+        let named = schemas_of_sql(&names, true).unwrap();
+        assert_eq!(named.matches("current_database()").count(), 4, "{named}");
+        assert_eq!(schemas_of_sql(&[], false), None);
+    }
+
+    /// Only a URL with no database leaves it to the login's name.
+    #[test]
+    fn a_url_without_a_database_is_told_from_one_with_it() {
+        use super::names_no_database;
+        assert!(names_no_database("postgresql://u:p@h:5432"));
+        assert!(names_no_database("postgresql://u:p@h:5432/"));
+        assert!(!names_no_database("postgresql://u:p@h:5432/db"));
+        assert!(!names_no_database("postgresql://u:p@h:5432?dbname=db"));
+        assert!(!names_no_database("not a url"));
     }
 
     #[test]

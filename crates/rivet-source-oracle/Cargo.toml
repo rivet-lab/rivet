@@ -2,7 +2,7 @@
 name = "rivet-cli-source-oracle"
 version.workspace = true
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
 description = "Rivet's Oracle Database engine: its driver, row loop, decoders, LogMiner CDC reader and catalog SQL. Internal to rivet-cli, no stable API (ADR-0044)."
@@ -16,7 +16,7 @@ anyhow = "1"
 arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
 chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
-oracledb = "=26.0.0-beta.4"
+oracledb = "=26.0.0-beta.7"
 rivet-config = { workspace = true }
 rivet-core = { workspace = true, features = ["oracle"] }
 rivet-source = { workspace = true }

@@ -158,9 +158,9 @@ impl SeedClone {
 }
 
 /// A MongoDB collection of the stand's `rivet` database, dropped on scope exit.
-struct MongoCollection {
-    db: super::MongoTest,
-    name: String,
+pub struct MongoCollection {
+    pub db: super::MongoTest,
+    pub name: String,
 }
 
 impl Drop for MongoCollection {
@@ -216,6 +216,25 @@ pub fn clone_template(kind: SourceType, template: &str) -> SeedClone {
         }
     };
     SeedClone { name, _drop }
+}
+
+/// A view of the batch stand (see [`SqlEngine::view`]).
+pub struct View {
+    engine: SqlEngine,
+    name: String,
+}
+
+impl View {
+    /// The view's name as the server keeps it.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        self.engine.exec(&format!("DROP VIEW {}", self.name));
+    }
 }
 
 impl SqlEngine {
@@ -293,6 +312,17 @@ impl SqlEngine {
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => format!("\"{name}\""),
             _ => name.to_string(),
+        }
+    }
+
+    /// The schema the stand's own login finds a bare table name in.
+    pub fn own_schema(self) -> &'static str {
+        match self {
+            SqlEngine::Pg => "public",
+            SqlEngine::Mssql => "dbo",
+            SqlEngine::Mysql => "rivet",
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => "RIVET",
         }
     }
 
@@ -517,6 +547,28 @@ impl SqlEngine {
         ));
     }
 
+    /// Drop `table` under the guard that made it.
+    pub fn drop_table(self, table: &str) {
+        self.exec(&format!("DROP TABLE {table}"));
+    }
+
+    /// Drop `table`, made by [`SqlEngine::range_table`], and create it again with the rows it held.
+    pub fn drop_and_create_again(self, table: &str) {
+        let (kept, _guard) = self.range_table("kept");
+        let copy = |to: &str, from: &str| {
+            self.exec(&add_rows_sql(to, &format!("SELECT * FROM {from}")));
+        };
+        copy(&kept, table);
+        self.drop_table(table);
+        self.range_table_again(table);
+        copy(table, &kept);
+    }
+
+    /// Whether the catalog numbers a table anew when it is created again, where a login may read the number (not MySQL).
+    pub fn numbers_a_new_table(self) -> bool {
+        !matches!(self, SqlEngine::Mysql)
+    }
+
     /// The compose service and URL of this engine's second database when its server cannot create one, else None; the skip-policy guard and the cell generator read the arms.
     fn second_service(self) -> Option<SecondService> {
         match self {
@@ -575,6 +627,18 @@ impl SqlEngine {
             SqlEngine::Oracle => unreachable!("created above"),
         };
         (name, guard)
+    }
+
+    /// A fresh view over `select`, dropped on scope exit.
+    pub fn view(self, prefix: &str, select: &str) -> View {
+        let minted = unique_name(prefix);
+        let name = if self.folds_upper() {
+            minted.to_uppercase()
+        } else {
+            minted
+        };
+        self.exec(&format!("CREATE VIEW {name} AS {select}"));
+        View { engine: self, name }
     }
 
     /// The INSERT of `ids` with `ext_id = id * 10`, `server_time` `minutes_ago`, `time_spent` and the [`label_of`] each id.
@@ -915,6 +979,37 @@ impl Reader {
         &self.url
     }
 
+    /// Create the reader's table name once more, with integer columns of type `int` and holding its rows `ids`, in the schema this login finds a bare name in first; `None` on MySQL, where the URL names the database.
+    pub fn table_in_its_own_schema(
+        &self,
+        int: &str,
+        ids: std::ops::RangeInclusive<i64>,
+    ) -> Option<OwnSchema> {
+        let (e, n) = (self.engine, &self.name);
+        let own = OwnSchema {
+            engine: e,
+            name: n.clone(),
+            table: format!("{n}.{}", self.table),
+            of: format!("{}.{}", e.own_schema(), self.table),
+        };
+        match e {
+            SqlEngine::Mysql => return None,
+            SqlEngine::Pg => e.exec(&format!("CREATE SCHEMA {n} AUTHORIZATION {n}")),
+            SqlEngine::Mssql => e.exec(&format!(
+                "EXEC('CREATE SCHEMA {n}'); ALTER USER {n} WITH DEFAULT_SCHEMA = {n}; \
+                 GRANT SELECT ON SCHEMA::{n} TO {n}"
+            )),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => {
+                super::ora_system_exec(&format!("ALTER TRIGGER SYSTEM.{n}_LOGON DISABLE"));
+                super::ora_system_exec(&format!("ALTER USER {n} QUOTA UNLIMITED ON USERS"));
+            }
+        }
+        own.create(&e.standard_columns(int));
+        own.copy(ids);
+        Some(own)
+    }
+
     /// Take this reader's SELECT on its table away.
     pub fn revoke(&self) {
         self.select("REVOKE", "FROM");
@@ -950,6 +1045,82 @@ impl Drop for Reader {
         };
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
             eprintln!("could not drop the reader {n}");
+        }
+    }
+}
+
+/// A login's own schema holding a table of the stand's name (see [`Reader::table_in_its_own_schema`]); on SQL Server dropped with this guard, elsewhere with the login.
+pub struct OwnSchema {
+    engine: SqlEngine,
+    pub name: String,
+    table: String,
+    /// The stand's table the rows are copied from.
+    of: String,
+}
+
+impl OwnSchema {
+    /// Run `sql` with the rights to write in this schema.
+    fn exec(&self, sql: &str) {
+        match self.engine {
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => super::ora_system_exec(sql),
+            e => e.exec(sql),
+        }
+    }
+
+    /// Create the table of this schema with `columns`, owned by the login.
+    fn create(&self, columns: &str) {
+        self.exec(&create_sql(&self.table, &format!("({columns})")));
+        if matches!(self.engine, SqlEngine::Pg) {
+            let owner = format!("ALTER TABLE {} OWNER TO {}", self.table, self.name);
+            self.exec(&owner);
+        }
+    }
+
+    /// Drop the table of this schema.
+    fn drop_table(&self) {
+        self.exec(&format!("DROP TABLE {}", self.table));
+    }
+
+    /// Create the table of this schema again, empty, with integer columns of type `int`: with the keys of the stand's table, or with a repeatable `id` and a nullable `ext_id`.
+    pub fn create_again(&self, int: &str, keys: bool) {
+        self.drop_table();
+        let columns = self.engine.standard_columns(int);
+        self.create(&match keys {
+            true => columns,
+            false => columns.replacen("PRIMARY KEY", "NOT NULL", 1).replacen(
+                "NOT NULL UNIQUE",
+                "NULL",
+                1,
+            ),
+        });
+    }
+
+    /// Add the column `amount` of type `ty` holding `value` in every row.
+    pub fn add_amount(&self, ty: &str, value: &str) {
+        self.exec(&format!("ALTER TABLE {} ADD amount {ty}", self.table));
+        self.exec(&format!("UPDATE {} SET amount = {value}", self.table));
+    }
+
+    /// Copy the rows `ids` of the stand's table into the table of this schema.
+    pub fn copy(&self, ids: std::ops::RangeInclusive<i64>) {
+        let (of, from, to) = (&self.of, ids.start(), ids.end());
+        let rows = format!("SELECT * FROM {of} WHERE id BETWEEN {from} AND {to}");
+        self.exec(&add_rows_sql(&self.table, &rows));
+    }
+}
+
+impl Drop for OwnSchema {
+    fn drop(&mut self) {
+        if !matches!(self.engine, SqlEngine::Mssql) {
+            return;
+        }
+        let drop = || {
+            self.drop_table();
+            self.exec(&format!("DROP SCHEMA {}", self.name));
+        };
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(drop)).is_err() {
+            eprintln!("could not drop the schema {}", self.name);
         }
     }
 }

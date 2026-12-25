@@ -1,306 +1,345 @@
-# Load-spec matrix (ADR-0034) — `load.partition` form × granularity × warehouse target.
-# Columns are the LOAD targets (`axis: LoadTargetKind` — the guard derives them from
-# `LoadTargetKind`). Cell = { test } | { na } | { gap }.
+# Load-spec matrix (ADR-0034): the partition, the clustering and the ownership of the table `rivet load` writes, mapped to the test that grades it.
+# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
+# (dev/pytools/scenario_matrix.py over `PartitionBy::ALL`, `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).
 #
-# What this guards: rivet writes the warehouse partition expression from the column type
-# the metabase recorded (D3), so every (type × granularity) pair has one expression, one
-# refusal, or one warehouse-specific mapping — and each is a cell here. The BigQuery
-# `test:` cells for the forms are LIVE (a run + load per cell on the test project, the
-# metadata read back through `tables.get`); the Snowflake ones are SQL-text proofs: the
-# Snowflake load itself is live in tests/live/live_snowflake_load.rs (values read back through
-# DuckDB's `snowflake` extension), its partition forms are not yet. Validation rows are target-agnostic config
-# checks and cite the same test in every load column. ClickHouse partitions by a date or time
-# column (ADR-0035 CH8): the forms are one expression test plus live cells; it has no shape
-# control beyond refusing a change log whose declared partition differs.
+# Columns = `LoadTargetKind::ALL`. A `partition_*` row is a form of a `partition:` block (tests/scenarios/src/partition.rs), the column form once per kind of `CommonKind::ALL`.
+# One test resolves every form on every load target over every kind, `Granularity::ALL` and `LoadMode::ALL`, and compares the SQL with text written by hand or asks for the coded refusal
+# (src/load_tests/partition.rs): a new form, kind or granularity does not compile without its answer. It reads the SQL text; what lands is graded by the `*_lands_*` rows.
+# Every other row runs once: it opens with the warehouse it is about, names one test and claims only what it asserts. The BigQuery live tests skip without an account.
 
 axis: LoadTargetKind
 engines: [bigquery, snowflake, clickhouse]
 
 scenarios:
-  - id: timestamp_hour
-    what: "a TIMESTAMP column by hour → TIMESTAMP_TRUNC(c, HOUR); Snowflake a leading DATE_TRUNC('HOUR', c) clustering expression"
-    bigquery:   { test: bigquery_timestamp_partitions_land_at_every_granularity }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_column_bool
+    what: "a `column` partition over a column read as `bool` has its expression or is refused by code, at every granularity and in every load mode"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: timestamp_day
-    what: "a TIMESTAMP column by day → TIMESTAMP_TRUNC(c, DAY) (BigQuery renders it DATE(c); compared as metadata, not text)"
-    bigquery:   { test: bigquery_timestamp_partitions_land_at_every_granularity }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_column_int16
+    what: "a `column` partition over a column read as `int16` has its expression or is refused by code, at every granularity and in every load mode"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: timestamp_month
-    what: "a TIMESTAMP column by month → TIMESTAMP_TRUNC(c, MONTH)"
-    bigquery:   { test: bigquery_timestamp_partitions_land_at_every_granularity }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_column_int32
+    what: "a `column` partition over a column read as `int32` has its expression or is refused by code, at every granularity and in every load mode"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: timestamp_year
-    what: "a TIMESTAMP column by year → TIMESTAMP_TRUNC(c, YEAR)"
-    bigquery:   { test: bigquery_timestamp_partitions_land_at_every_granularity }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_column_int64
+    what: "a `column` partition over a column read as `int64` has its expression or is refused by code, at every granularity and in every load mode"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: datetime_hour
-    what: "a DATETIME column by hour → DATETIME_TRUNC(c, HOUR)"
-    bigquery:   { test: bigquery_datetime_partitions_land_at_every_granularity }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_column_float32
+    what: "a `column` partition over a column read as `float32` has its expression or is refused by code, at every granularity and in every load mode"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: datetime_day
-    what: "a DATETIME column by day → DATETIME_TRUNC(c, DAY)"
-    bigquery:   { test: bigquery_datetime_partitions_land_at_every_granularity }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_column_float64
+    what: "a `column` partition over a column read as `float64` has its expression or is refused by code, at every granularity and in every load mode"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: datetime_month
-    what: "a DATETIME column by month → DATETIME_TRUNC(c, MONTH)"
-    bigquery:   { test: bigquery_datetime_partitions_land_at_every_granularity }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: a_full_load_into_clickhouse_is_partitioned_by_month_as_declared }
+  - id: partition_column_decimal
+    what: "a `column` partition over a column read as `decimal` has its expression or is refused by code, at every granularity and in every load mode"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: datetime_year
-    what: "a DATETIME column by year → DATETIME_TRUNC(c, YEAR)"
-    bigquery:   { test: bigquery_datetime_partitions_land_at_every_granularity }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_column_date
+    what: "a `column` partition over a column read as `date` has its expression or is refused by code, at every granularity and in every load mode"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: date_day
-    what: "a DATE column by day → the column itself"
-    bigquery:   { test: bigquery_date_partitions_land_by_day_month_and_year }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_column_timestamp
+    what: "a `column` partition over a column read as `timestamp` has its expression or is refused by code, at every granularity and in every load mode"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: date_month
-    what: "a DATE column by month → DATE_TRUNC(c, MONTH)"
-    bigquery:   { test: bigquery_date_partitions_land_by_day_month_and_year }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_column_timestamp_tz
+    what: "a `column` partition over a column read as `timestamp_tz` has its expression or is refused by code, at every granularity and in every load mode"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: date_year
-    what: "a DATE column by year → DATE_TRUNC(c, YEAR)"
-    bigquery:   { test: bigquery_date_partitions_land_by_day_month_and_year }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_column_text
+    what: "a `column` partition over a column read as `text` has its expression or is refused by code, at every granularity and in every load mode"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: date_hour_refused
-    what: "a DATE column by hour is refused at plan time — a DATE has no hours"
-    bigquery:   { test: bigquery_partition_refuses_a_form_the_column_type_cannot_take }
-    snowflake:  { na: "Snowflake's DATE_TRUNC truncates a DATE at any granularity; nothing to refuse" }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_column_binary
+    what: "a `column` partition over a column read as `binary` has its expression or is refused by code, at every granularity and in every load mode"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: non_temporal_column_refused
-    what: "a STRING / INT64 column under `column:` is refused, naming the type; the column lookup is one seam for both targets (resolve_partition)"
-    bigquery:   { test: bigquery_partition_refuses_a_form_the_column_type_cannot_take }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_column_json
+    what: "a `column` partition over a column read as `json` has its expression or is refused by code, at every granularity and in every load mode"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: range_int64
-    what: "an INT64 column with `range` → RANGE_BUCKET(c, GENERATE_ARRAY(start, end, interval))"
-    bigquery:   { test: bigquery_range_and_load_time_partitions_land_as_declared }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_column_time
+    what: "a `column` partition over a column read as `time` has its expression or is refused by code, at every granularity and in every load mode"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: range_on_a_non_integer_refused
-    what: "`range` on anything but INT64 is refused at plan time"
-    bigquery:   { test: bigquery_partition_refuses_a_form_the_column_type_cannot_take }
-    snowflake:  { na: "Snowflake has no range partitions; the form itself is refused (range_int64)" }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_column_uuid
+    what: "a `column` partition over a column read as `uuid` has its expression or is refused by code, at every granularity and in every load mode"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: ingestion_hour
-    what: "load time by hour → TIMESTAMP_TRUNC(_PARTITIONTIME, HOUR)"
-    bigquery:   { test: bigquery_range_and_load_time_partitions_land_as_declared }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_column_interval
+    what: "a `column` partition over a column read as `interval` has its expression or is refused by code, at every granularity and in every load mode"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: ingestion_day
-    what: "load time by day → _PARTITIONDATE"
-    bigquery:   { test: bigquery_range_and_load_time_partitions_land_as_declared }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_range
+    what: "a `range` partition has its expression over an integer column and is refused by code over every other kind, or on a warehouse with no integer ranges"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: ingestion_month
-    what: "load time by month → TIMESTAMP_TRUNC(_PARTITIONTIME, MONTH)"
-    bigquery:   { test: bigquery_range_and_load_time_partitions_land_as_declared }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: partition_ingestion
+    what: "an `ingestion` partition has its expression at every granularity, or is refused by code on a warehouse with no load-time partitions"
+    bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
-  - id: ingestion_year
-    what: "load time by year → TIMESTAMP_TRUNC(_PARTITIONTIME, YEAR)"
-    bigquery:   { test: bigquery_range_and_load_time_partitions_land_as_declared }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: timestamp_lands_bigquery
+    what: "BigQuery: a table partitioned by a TIMESTAMP column at every granularity has that partition in its metadata"
+    varies: none
+    cell: { test: bigquery_timestamp_partitions_land_at_every_granularity }
+
+  - id: unsupported_partition_snowflake
+    what: "Snowflake: the refusal of a form or column it cannot cluster by names the column and its type; `expiration_days` and `require_filter` are refused"
+    varies: none
+    cell: { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
+
+  - id: unsupported_partition_clickhouse
+    what: "ClickHouse: the refusal of a form or column it cannot partition by names the column, its type and why; `expiration_days` and `require_filter` are refused"
+    varies: none
+    cell: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+
+  - id: datetime_lands_bigquery
+    what: "BigQuery: a table partitioned by a DATETIME column at every granularity has that partition in its metadata"
+    varies: none
+    cell: { test: bigquery_datetime_partitions_land_at_every_granularity }
+
+  - id: month_lands_clickhouse
+    what: "ClickHouse: a full load partitioned by month is partitioned so on the server"
+    varies: none
+    cell: { test: a_full_load_into_clickhouse_is_partitioned_by_month_as_declared }
+
+  - id: date_lands_bigquery
+    what: "BigQuery: a table partitioned by a DATE column by day, month and year has that partition in its metadata"
+    varies: none
+    cell: { test: bigquery_date_partitions_land_by_day_month_and_year }
+
+  - id: unsupported_partition_bigquery
+    what: "BigQuery: the refusal of a column names it, its type and why; a column the export does not have and an unsafe name are refused"
+    varies: none
+    cell: { test: bigquery_partition_refuses_a_form_the_column_type_cannot_take }
+
+  - id: range_and_ingestion_land_bigquery
+    what: "BigQuery: a table loaded with an integer range, or by load time at every granularity, has that partition in its metadata"
+    varies: none
+    cell: { test: bigquery_range_and_load_time_partitions_land_as_declared }
 
   - id: one_form_per_block
-    what: "a `partition:` block names exactly one of column / range / ingestion; a stray granularity, a zero expiry, a reversed or too-fine range and a typo'd key are refused when the block is read"
-    bigquery:   { test: partition_block_refuses_two_forms_bad_ranges_and_zero_expiry }
-    snowflake:  { test: partition_block_refuses_two_forms_bad_ranges_and_zero_expiry }
-    clickhouse: { test: partition_block_refuses_two_forms_bad_ranges_and_zero_expiry }
+    what: "Every warehouse: a `partition:` block with two forms, a stray granularity, a zero expiry, a reversed or too fine range, or an expiry on a range is refused when the config is read"
+    varies: none
+    cell: { test: partition_block_refuses_two_forms_bad_ranges_and_zero_expiry }
 
   - id: per_export_override_and_none
-    what: "a per-export `partition:` replaces the top-level one, `none` included; the top-level default is `none`"
-    bigquery:   { test: with_override_replaces_some_fields_and_inherits_the_rest }
-    snowflake:  { test: with_override_replaces_some_fields_and_inherits_the_rest }
-    clickhouse: { test: with_override_replaces_some_fields_and_inherits_the_rest }
+    what: "Every warehouse: a per-export `partition:` replaces the top-level one, `none` included"
+    varies: none
+    cell: { test: with_override_replaces_some_fields_and_inherits_the_rest }
 
-  - id: expiration_and_filter_options
-    what: "`expiration_days` / `require_filter` land as partition_expiration_days / require_partition_filter on the full table; Snowflake refuses both"
-    bigquery:   { test: bigquery_full_load_partitions_by_day_and_keeps_the_options_in_step }
-    snowflake:  { test: snowflake_partition_is_a_leading_date_trunc_and_refuses_bigquery_only_forms }
-    clickhouse: { test: clickhouse_partitions_a_date_column_in_every_mode_and_refuses_bigquery_only_forms }
+  - id: expiration_and_filter_options_bigquery
+    what: "BigQuery: a full load sets the expiry and the partition filter, changes them in place, and refuses a changed partition key with nothing touched"
+    varies: none
+    cell: { test: bigquery_full_load_partitions_by_day_and_keeps_the_options_in_step }
 
-  - id: options_change_in_place
-    what: "a changed expiry / filter is applied with ALTER TABLE SET OPTIONS after the overwrite — BigQuery refuses an overwrite declaring different options (verified 2026-09-12)"
-    bigquery:   { test: bigquery_full_load_partitions_by_day_and_keeps_the_options_in_step }
-    snowflake:  { na: "no partition options" }
-    clickhouse: { na: "a ClickHouse load sets no partition options — expiration_days / require_filter are refused (ADR-0035 CH8)" }
+  - id: changelog_inherits_the_table_partition_bigquery
+    what: "BigQuery: the change log inherits the partition of the table it grew from, without the partition filter"
+    varies: none
+    cell: { test: bigquery_changelog_inherits_the_partition_rivet_gave_the_table }
 
-  - id: changed_partition_of_a_full_table_refused
-    what: "a full load onto rivet's own table with a different partition key or granularity is refused naming both, nothing touched (D5)"
-    bigquery:   { test: bigquery_full_load_partitions_by_day_and_keeps_the_options_in_step }
-    snowflake:  { na: "a full load lands a new staging table with the new clustering key and clones it over the table (CREATE OR REPLACE TABLE … CLONE … COPY GRANTS) — Snowflake has no partition spec to conflict" }
-    clickhouse: { na: "a ClickHouse full load re-creates its table (CREATE OR REPLACE, then EXCHANGE) in the declared partition — nothing to conflict (ADR-0035 CH1)" }
+  - id: changelog_inherits_the_table_partition_snowflake
+    what: "Snowflake: the first delta renames the table to the change log and adds the meta columns"
+    varies: none
+    cell: { test: adoption_renames_the_table_and_adds_the_meta_columns }
 
-  - id: changelog_inherits_the_table_partition
-    what: "the first delta renames the partitioned full table to `__changes`, keeping the partition and lifting require_partition_filter (MT7)"
-    bigquery:   { test: bigquery_changelog_inherits_the_partition_rivet_gave_the_table }
-    snowflake:  { test: adoption_renames_the_table_and_adds_the_meta_columns }
-    clickhouse: { test: a_partitioned_incremental_export_into_clickhouse_serves_the_latest_rows }
+  - id: changelog_inherits_the_table_partition_clickhouse
+    what: "ClickHouse: a partitioned change log serves the latest rows"
+    varies: none
+    cell: { test: a_partitioned_incremental_export_into_clickhouse_serves_the_latest_rows }
 
-  - id: changelog_created_by_rivet_is_partitioned_without_a_filter
-    what: "a change log rivet creates (CDC) takes the partition and a column/range expiry, never require_partition_filter or a load-date expiry"
-    bigquery:   { test: a_changelog_is_partitioned_like_the_table_but_never_requires_a_filter }
-    snowflake:  { test: a_partition_expression_leads_the_clustering_key }
-    clickhouse: { test: a_cdc_log_partitioned_by_a_moving_column_serves_one_latest_row_per_key }
+  - id: changelog_created_by_rivet_is_partitioned_without_a_filter_bigquery
+    what: "BigQuery: a change log rivet creates is partitioned as declared and never requires a partition filter"
+    varies: none
+    cell: { test: a_changelog_is_partitioned_like_the_table_but_never_requires_a_filter }
 
-  - id: changelog_keeps_its_shape_under_the_defaults
-    what: "with `partition` absent and `cluster_by: auto` an existing change log keeps the shape it has (D2: the log follows the table it grew from) — no drift is ever reported"
-    bigquery:   { test: changelog_drift_follows_only_a_declared_partition_or_clustering }
-    snowflake:  { na: "no change-log shape probe (changelog_drift defaults to none)" }
-    clickhouse: { test: a_change_log_partitioned_otherwise_than_declared_is_refused }
+  - id: changelog_created_by_rivet_is_partitioned_without_a_filter_snowflake
+    what: "Snowflake: the partition expression leads the clustering key"
+    varies: none
+    cell: { test: a_partition_expression_leads_the_clustering_key }
+
+  - id: changelog_created_by_rivet_is_partitioned_without_a_filter_clickhouse
+    what: "ClickHouse: a CDC log partitioned by a column that moves serves one latest row per key"
+    varies: none
+    cell: { test: a_cdc_log_partitioned_by_a_moving_column_serves_one_latest_row_per_key }
+
+  - id: changelog_keeps_its_shape_under_the_defaults_bigquery
+    what: "BigQuery: a change log keeps its shape while no partition or clustering is written"
+    varies: none
+    cell: { test: changelog_drift_follows_only_a_declared_partition_or_clustering }
+
+  - id: changelog_keeps_its_shape_under_the_defaults_clickhouse
+    what: "ClickHouse: a change log partitioned otherwise than declared is refused"
+    varies: none
+    cell: { test: a_change_log_partitioned_otherwise_than_declared_is_refused }
 
   - id: changelog_reclustered_in_place
-    what: "a written `cluster_by` that differs from the log's is patched in place (tables.patch clustering, set or cleared) before the append"
-    bigquery:   { test: bigquery_changelog_follows_a_written_cluster_by_and_repartitions_only_on_rebuild }
-    snowflake:  { na: "no change-log shape probe; Snowflake could ALTER TABLE … CLUSTER BY in place — not wired, not live-run" }
-    clickhouse: { na: "no shape control on ClickHouse (ADR-0035)" }
+    what: "BigQuery: a change log is reclustered in place, a changed partition is refused, and `--rebuild-changelog` swaps a repartitioned copy in"
+    varies: none
+    cell: { test: bigquery_changelog_follows_a_written_cluster_by_and_repartitions_only_on_rebuild }
 
-  - id: changelog_partition_change_refused_until_rebuild
-    what: "a written `partition` that differs from the log's refuses the load naming both keys and the bytes a rebuild reads; nothing is touched"
-    bigquery:   { test: bigquery_changelog_follows_a_written_cluster_by_and_repartitions_only_on_rebuild }
-    snowflake:  { na: "no change-log shape probe" }
-    clickhouse: { test: a_changed_partition_is_refused_before_it_touches_the_change_log }
-
-  - id: rebuild_changelog_swaps_a_repartitioned_copy_in
-    what: "`rivet load --rebuild-changelog` copies the log in the declared shape (billed CTAS), checks the row count, renames the old aside, the copy in, drops the old; an interrupted swap's leftovers stop the next load"
-    bigquery:   { test: bigquery_changelog_follows_a_written_cluster_by_and_repartitions_only_on_rebuild }
-    snowflake:  { na: "rebuild_changelog is refused as unsupported on Snowflake" }
-    clickhouse: { na: "no shape control on ClickHouse (ADR-0035)" }
+  - id: changelog_partition_change_refused_until_rebuild_clickhouse
+    what: "ClickHouse: a changed partition is refused before it touches the change log"
+    varies: none
+    cell: { test: a_changed_partition_is_refused_before_it_touches_the_change_log }
 
   - id: span_over_the_job_cap_refused
-    what: "ONE Parquet file whose values alone span more than 4,000 partitions is refused from the footer statistics before any job, naming the file and the granularity that fits (D4) — the shape no batching splits (dates uncorrelated with the read key)"
-    bigquery:   { test: a_file_spanning_the_whole_history_is_refused_by_name_before_any_job }
-    snowflake:  { na: "no per-job partition cap" }
-    clickhouse: { na: "no per-job partition cap; ClickHouse itself fails an insert block over 100 partitions (ADR-0035 CH8)" }
+    what: "BigQuery: one file that spans more partitions than a job may write is refused before any job, naming the file and a granularity that fits"
+    varies: none
+    cell: { test: a_file_spanning_the_whole_history_is_refused_by_name_before_any_job }
 
   - id: span_over_the_job_cap_loads_in_batches
-    what: "files that are each narrow but together wide are packed, by their lowest value, into LOAD DATA jobs of at most 4,000 partitions each (a keyset export over an autoincrement key is date-local without chunking by date); a whole-table load that needs several jobs fills `<table>__staging` and swaps it in with one CLONE, an append load runs its batches into `__changes`. Measured live: 5,000 daily partitions read by keyset → two jobs, DAY partitions kept; the same rows with dates permuted → refused by file name, ledger `refused`, nothing in the warehouse"
-    bigquery:   { test: a_wide_history_read_by_keyset_loads_daily_partitions_in_batches }
-    snowflake:  { na: "no per-job partition cap — one COPY" }
-    clickhouse: { na: "no per-job partition cap; ClickHouse itself fails an insert block over 100 partitions (ADR-0035 CH8)" }
+    what: "BigQuery: files that together span more partitions than one job may write are loaded in several jobs"
+    varies: none
+    cell: { test: a_wide_history_read_by_keyset_loads_daily_partitions_in_batches }
 
   - id: hourly_lifetime_warning
-    what: "hourly partitions without an expiry of at most 416 days warn at plan time — 10,000 partitions per table"
-    bigquery:   { test: hourly_partitions_outlive_the_table_without_a_short_expiry }
-    snowflake:  { na: "no per-table partition cap" }
-    clickhouse: { na: "the warning names BigQuery's per-table cap and is BigQuery-only" }
+    what: "BigQuery only: hourly partitions with no expiry of at most 416 days are warned of"
+    varies: none
+    cell: { test: hourly_partitions_outlive_the_table_without_a_short_expiry }
 
   - id: span_budget_counts_every_part_that_has_statistics
-    what: "a part without statistics for the column leaves its own rows to BigQuery; the span the other parts prove is still refused, in either order — and an INT32-stored range column (PG integer, MySQL int) is budgeted like INT64"
-    bigquery:   { test: a_stats_less_file_does_not_hide_the_other_files_span }
-    snowflake:  { na: "no per-job partition cap" }
-    clickhouse: { na: "no per-job partition cap" }
-
-  - id: range_partition_takes_no_expiry
-    what: "`range` + `expiration_days` is refused when the block is read (BigQuery has no expiry for integer ranges), before the extract"
-    bigquery:   { test: partition_block_refuses_two_forms_bad_ranges_and_zero_expiry }
-    snowflake:  { test: partition_block_refuses_two_forms_bad_ranges_and_zero_expiry }
-    clickhouse: { test: partition_block_refuses_two_forms_bad_ranges_and_zero_expiry }
+    what: "BigQuery: a part with no statistics does not hide the partition span of the others"
+    varies: none
+    cell: { test: a_stats_less_file_does_not_hide_the_other_files_span }
 
   - id: changelog_never_expires_the_export_stamp
-    what: "a change log partitioned on `_rivet_exported_at` (one value per run) is partitioned by load date: its expiry is dropped like an ingestion-time one, else the never-changed baseline rows expire out of the view"
-    bigquery:   { test: the_log_never_expires_partitions_on_the_export_stamp }
-    snowflake:  { na: "expiration_days is refused on Snowflake" }
-    clickhouse: { na: "expiration_days is refused on ClickHouse" }
+    what: "BigQuery: a change log partitioned by the export stamp or the load time gets no expiry"
+    varies: none
+    cell: { test: the_log_never_expires_partitions_on_the_export_stamp }
+
+  - id: foreign_table_refusal_holds_on_every_attempt_bigquery
+    what: "BigQuery: a table rivet did not load is refused on every attempt"
+    varies: none
+    cell: { test: bigquery_load_refuses_a_table_it_did_not_load_on_every_attempt }
 
   - id: foreign_table_refusal_holds_on_every_attempt
-    what: "the ownership refusal is journaled as `refused`, which never makes the table rivet's own — the second load (a scheduler retry) refuses again instead of overwriting or adopting the table"
-    bigquery:   { test: bigquery_load_refuses_a_table_it_did_not_load_on_every_attempt }
-    snowflake:  { test: a_refused_load_does_not_make_a_foreign_table_rivets_own }
-    clickhouse: { test: a_refused_load_does_not_make_a_foreign_table_rivets_own }
+    what: "A refused load does not make a foreign table rivet's own: the next load refuses again"
+    varies: none
+    cell: { test: a_refused_load_does_not_make_a_foreign_table_rivets_own }
 
   - id: unwritten_cluster_by_follows_the_table
-    what: "a full load onto its own table with `cluster_by` unwritten (auto) keeps the table's clustering (an unclustered 0.23 table is not refused after the upgrade); a written one still conflicts"
-    bigquery:   { test: bigquery_full_load_follows_the_clustering_of_the_table_it_overwrites }
-    snowflake:  { na: "no table shape probe on Snowflake (no ShapeControl)" }
-    clickhouse: { na: "no shape control on ClickHouse (ADR-0035)" }
+    what: "BigQuery: a full load with no written `cluster_by` keeps the clustering of its table"
+    varies: none
+    cell: { test: bigquery_full_load_follows_the_clustering_of_the_table_it_overwrites }
+
+  - id: whole_table_run_onto_the_view_joins_the_log_bigquery
+    what: "BigQuery: the first incremental run lands as a table and the first delta starts the change log"
+    varies: none
+    cell: { test: bigquery_incremental_first_run_lands_as_a_table_and_the_first_delta_starts_the_changelog }
 
   - id: whole_table_run_onto_the_view_joins_the_log
-    what: "an incremental whole-table run (after `state reset`, or re-selected by a stateless cycle) whose name is already the view is appended to the log at least once, never refused on the view"
-    bigquery:   { test: bigquery_incremental_first_run_lands_as_a_table_and_the_first_delta_starts_the_changelog }
-    snowflake:  { test: a_whole_table_run_joins_the_log_whenever_the_target_already_exists }
-    clickhouse: { test: a_whole_table_run_joins_the_log_whenever_the_target_already_exists }
+    what: "Every warehouse: a whole-table incremental run whose name is already the view is appended to the log, never refused"
+    varies: none
+    cell: { test: a_whole_table_run_joins_the_log_whenever_the_target_already_exists }
 
-  - id: full_then_incremental_adopts_the_table
-    what: "an export switched from `mode: full` to incremental: the whole pass (MT1) NEVER overwrites the existing table — the table is renamed into `__changes` and the pass appended to it, so a row deleted at the source survives in the log; counted in the warehouse per leg"
-    bigquery:   { test: bigquery_incremental_never_overwrites_an_existing_table_and_adopts_it_as_the_log }
-    snowflake:  { test: adoption_renames_the_table_and_adds_the_meta_columns }
-    clickhouse: { test: an_incremental_export_into_clickhouse_adopts_the_table_and_serves_the_latest_rows }
+  - id: full_then_incremental_adopts_the_table_bigquery
+    what: "BigQuery: an export switched from full to incremental adopts its table as the change log and never overwrites it"
+    varies: none
+    cell: { test: bigquery_incremental_never_overwrites_an_existing_table_and_adopts_it_as_the_log }
+
+  - id: full_then_incremental_adopts_the_table_clickhouse
+    what: "ClickHouse: the first delta adopts the table and the view serves the latest rows"
+    varies: none
+    cell: { test: an_incremental_export_into_clickhouse_adopts_the_table_and_serves_the_latest_rows }
+
+  - id: incremental_onto_a_pre_existing_table_refused_bigquery
+    what: "BigQuery: a first incremental load onto a table already in the dataset is refused every time"
+    varies: none
+    cell: { test: bigquery_incremental_onto_a_table_already_in_the_dataset_is_refused_every_time }
 
   - id: incremental_onto_a_pre_existing_table_refused
-    what: "`mode: incremental` from the first run onto a table already in the dataset that the ledger does not know: refused on every attempt, nothing written, no `__changes` adopted"
-    bigquery:   { test: bigquery_incremental_onto_a_table_already_in_the_dataset_is_refused_every_time }
-    snowflake:  { test: a_table_rivet_did_not_load_is_not_taken_over }
-    clickhouse: { test: a_table_rivet_did_not_load_is_not_taken_over }
+    what: "Every warehouse: a table the ledger does not know is not taken over"
+    varies: none
+    cell: { test: a_table_rivet_did_not_load_is_not_taken_over }
+
+  - id: append_onto_a_foreign_view_or_log_refused_every_cycle_bigquery
+    what: "BigQuery: an incremental load onto a view or a change log rivet did not load is refused every time"
+    varies: none
+    cell: { test: bigquery_incremental_onto_a_view_or_a_log_it_did_not_load_is_refused_every_time }
 
   - id: append_onto_a_foreign_view_or_log_refused_every_cycle
-    what: "an incremental or CDC load onto a VIEW at `<table>`, or a `<table>__changes`, that the ledger does not know: refused on every cycle with exit 5 and `RIVET_LOAD_TARGET_NOT_RIVETS`, the object untouched; with both names freed the load lands. Snowflake and ClickHouse cells drive the shared driver over a fake speaking their dialect (no live cell)"
-    bigquery:   { test: bigquery_incremental_onto_a_view_or_a_log_it_did_not_load_is_refused_every_time }
-    snowflake:  { test: an_append_refuses_a_foreign_view_or_log_on_every_cycle_and_writes_nothing }
-    clickhouse: { test: an_append_refuses_a_foreign_view_or_log_on_every_cycle_and_writes_nothing }
+    what: "Every warehouse: an append onto a view or a change log the ledger does not know is refused on every cycle and writes nothing"
+    varies: none
+    cell: { test: an_append_refuses_a_foreign_view_or_log_on_every_cycle_and_writes_nothing }
 
-  - id: own_view_and_log_from_another_state_db_refused_every_cycle
-    what: "rivet's OWN view and change log met by the same export from a state DB that never recorded them (a moved config, a lost `.rivet_state.db`): refused on every cycle with exit 5 and `RIVET_LOAD_TARGET_NOT_RIVETS`, both objects untouched, only `refused` journaled; there is no adopt path. The ledger cannot tell this from a foreign object, so BigQuery and Snowflake cite the foreign-object cells; the ClickHouse cell is live and has a CDC sibling, `a_cdc_load_from_another_state_db_refuses_rivets_own_view_and_log_every_cycle`"
-    bigquery:   { test: bigquery_incremental_onto_a_view_or_a_log_it_did_not_load_is_refused_every_time }
-    snowflake:  { test: an_append_refuses_a_foreign_view_or_log_on_every_cycle_and_writes_nothing }
-    clickhouse: { test: an_incremental_load_from_another_state_db_refuses_rivets_own_view_and_log_every_cycle }
+  - id: own_view_and_log_from_another_state_db_refused_every_cycle_clickhouse
+    what: "ClickHouse: rivet's own view and log met from a state database that never recorded them are refused every cycle"
+    varies: none
+    cell: { test: an_incremental_load_from_another_state_db_refuses_rivets_own_view_and_log_every_cycle }
 
   - id: buffer_append_beside_a_foreign_base_refused
-    what: "a base-and-buffer load whose deltas arrive without a whole-table pass does not create or append `<table>__changes` beside a base (or onto a buffer) the ledger does not know"
-    bigquery:   { test: a_buffer_append_onto_a_base_or_buffer_the_ledger_has_no_record_of_is_refused }
-    snowflake:  { test: a_buffer_append_onto_a_base_or_buffer_the_ledger_has_no_record_of_is_refused }
-    clickhouse: { na: "`load.layout: base_buffer` is refused for ClickHouse: it does not compact" }
+    what: "A base-and-buffer delta beside a base, or onto a buffer, the ledger does not know is refused"
+    varies: none
+    cell: { test: a_buffer_append_onto_a_base_or_buffer_the_ledger_has_no_record_of_is_refused }
 
   - id: view_under_the_base_name_refused
-    what: "a base-and-buffer load (BigQuery with `backfill:` or a written `base_buffer`; Snowflake by default) that meets a VIEW under the base name (the current-state view of a changelog+view table) stops before any write with exit 5 and `RIVET_LOAD_TARGET_OBJECT_CONFLICT` on every load leg, journaled `refused`; the same view under `log_view` is the log's own and loads"
-    bigquery:   { test: a_view_under_the_base_name_stops_every_load_leg_with_the_coded_conflict }
-    snowflake:  { test: a_view_under_the_base_name_stops_every_load_leg_with_the_coded_conflict }
-    clickhouse: { na: "`load.layout: base_buffer` is refused for ClickHouse: it does not compact" }
+    what: "A base-and-buffer load that meets a view under the base name stops before any write, by code, on every load leg"
+    varies: none
+    cell: { test: a_view_under_the_base_name_stops_every_load_leg_with_the_coded_conflict }
+
+  - id: stale_buffer_refusal_leaves_the_base_foreign
+    what: "The refusal of a stale buffer does not make a foreign base rivet's own"
+    varies: none
+    cell: { test: a_stale_buffer_refusal_does_not_make_a_foreign_base_rivets_own }
 
   - id: stop_before_the_write_is_journaled_refused
-    what: "every stop between the ledger read and the first warehouse write (the stale-buffer stop, a staged part that vanished) is journaled `refused`, on every cycle, so it never makes a foreign base rivet's own"
-    bigquery:   { test: a_stale_buffer_refusal_does_not_make_a_foreign_base_rivets_own }
-    snowflake:  { test: a_stop_between_the_ledger_read_and_the_write_is_journaled_as_a_refusal }
-    clickhouse: { test: a_stop_between_the_ledger_read_and_the_write_is_journaled_as_a_refusal }
+    what: "A stop between the ledger read and the first write is journaled as a refusal, so it does not make the table rivet's own"
+    varies: none
+    cell: { test: a_stop_between_the_ledger_read_and_the_write_is_journaled_as_a_refusal }
 
   - id: ownership_asked_before_the_writing_marker
-    what: "the ownership question precedes the `writing` ledger row: a load killed at the ownership probe, or one whose closing ledger write failed after the refusal, leaves no row that claims the table, and the next load refuses again"
-    bigquery:   { test: a_load_killed_while_asking_about_a_foreign_table_leaves_it_foreign }
-    snowflake:  { test: a_load_killed_while_asking_about_a_foreign_table_leaves_it_foreign }
-    clickhouse: { test: a_failed_closing_write_after_a_foreign_refusal_leaves_the_table_foreign }
+    what: "A load killed at the ownership question leaves no row that claims the table"
+    varies: none
+    cell: { test: a_load_killed_while_asking_about_a_foreign_table_leaves_it_foreign }
+
+  - id: failed_closing_write_leaves_the_table_foreign
+    what: "A closing ledger write that fails after a refusal leaves the table foreign"
+    varies: none
+    cell: { test: a_failed_closing_write_after_a_foreign_refusal_leaves_the_table_foreign }
 
   - id: rebuild_carries_the_logs_properties
-    what: "`--rebuild-changelog` carries description, labels, friendly name, table expiry and the KMS key onto the copy, and refuses a log with column policy tags or row access policies (a copy carries neither)"
-    bigquery:   { test: a_rebuild_carries_the_logs_properties_and_refuses_the_policies_it_cannot }
-    snowflake:  { na: "rebuild_changelog is refused as unsupported on Snowflake" }
-    clickhouse: { na: "no shape control on ClickHouse (ADR-0035)" }
+    what: "BigQuery: `--rebuild-changelog` carries the log's description, labels, expiry and key, and refuses a log with policies a copy cannot carry"
+    varies: none
+    cell: { test: a_rebuild_carries_the_logs_properties_and_refuses_the_policies_it_cannot }

@@ -3,6 +3,8 @@
 #![deny(
     clippy::disallowed_macros,
     clippy::disallowed_methods,
+    clippy::print_stdout,
+    clippy::print_stderr,
     clippy::disallowed_types
 )]
 
@@ -22,6 +24,7 @@ mod tuning;
 pub(crate) use rivet_core::facade::engine;
 pub(crate) use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::gcp_auth;
+pub(crate) use rivet_core::facade::http;
 pub(crate) use rivet_core::facade::redact;
 pub(crate) use rivet_core::facade::runner;
 pub(crate) use rivet_core::facade::secret;

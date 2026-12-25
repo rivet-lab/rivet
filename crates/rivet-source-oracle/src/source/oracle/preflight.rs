@@ -140,8 +140,7 @@ fn facts_oracle(
         .query_scalar("SELECT value FROM v$parameter WHERE name = 'processes'")
         .ok()
         .flatten()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .filter(|&n| n > 0);
+        .and_then(|s| process_limit(&s));
 
     Ok(ProbeFacts {
         reading: Reading::ByMode,
@@ -157,6 +156,11 @@ fn facts_oracle(
     })
 }
 
+/// The server's `processes` limit from its parameter text; zero or no number is no limit.
+fn process_limit(value: &str) -> Option<u32> {
+    value.trim().parse::<u32>().ok().filter(|&n| n > 0)
+}
+
 /// The preflight's verdict on a failed parse.
 fn oracle_schema_verdict(e: anyhow::Error, export: &ExportConfig) -> Option<anyhow::Error> {
     if crate::source::names_a_missing_relation(&e) {
@@ -167,7 +171,7 @@ fn oracle_schema_verdict(e: anyhow::Error, export: &ExportConfig) -> Option<anyh
             export.query.as_deref(),
         ));
     }
-    if !format!("{e:#}").contains("ORA-00904") {
+    if !super::server_said(&e, &[super::INVALID_IDENTIFIER]) {
         return None;
     }
     Some(
@@ -220,7 +224,7 @@ fn key_column_fail_oracle(
     let quoted = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Oracle, col);
     let probe = format!("SELECT {quoted} FROM ({base_query}) \"_rivet_probe\"");
     let e = conn.parses(&probe).err()?;
-    if !format!("{e:#}").contains("ORA-00904") {
+    if !super::server_said(&e, &[super::INVALID_IDENTIFIER]) {
         return None;
     }
     let catalog = base_table.and_then(|t| catalog_column(conn, t, col));
@@ -307,19 +311,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_process_limit_is_a_positive_number() {
+        let read = ["300", " 1 ", "0", "", "-5", "many"].map(process_limit);
+        assert_eq!(read, [Some(300), Some(1), None, None, None, None]);
+    }
+
+    #[test]
     fn the_schema_verdict_codes_a_missing_relation_and_names_a_missing_column() {
         let orders = ExportConfig {
             table: Some("ORDERS".to_string()),
             ..crate::config::sample_export("orders")
         };
-        let parse = |text: &str| {
-            crate::error::coded(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                format!("oracle: OracleError {{ code: 0, message: \"{text}\" }}"),
-            )
-        };
+        let parse =
+            |number: usize, text: &str| super::super::driver_failure(text.into(), Some(number));
         let missing = oracle_schema_verdict(
-            parse("ORA-00942: table or view \"RIVET\".\"ORDERS\" does not exist"),
+            parse(
+                942,
+                "ORA-00942: table or view \"RIVET\".\"ORDERS\" does not exist",
+            ),
             &orders,
         )
         .expect("a missing relation is a verdict");
@@ -332,9 +341,11 @@ mod tests {
             format!("{missing:#}").contains("(`table: ORDERS`)"),
             "{missing:#}"
         );
-        let column =
-            oracle_schema_verdict(parse("ORA-00904: \"TOTL\": invalid identifier"), &orders)
-                .expect("a missing column is a verdict");
+        let column = oracle_schema_verdict(
+            parse(904, "ORA-00904: \"TOTL\": invalid identifier"),
+            &orders,
+        )
+        .expect("a missing column is a verdict");
         let text = format!("{column:#}");
         assert!(
             text.starts_with(
@@ -343,7 +354,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            oracle_schema_verdict(parse("ORA-12541: TNS:no listener"), &orders).is_none(),
+            oracle_schema_verdict(parse(12541, "ORA-12541: TNS:no listener"), &orders).is_none(),
             "anything else stays fail-soft"
         );
     }
@@ -381,6 +392,11 @@ mod tests {
         let lower = ("updated_at".to_string(), false);
         assert!(
             unknown_key_column_detail("UPDATED_AT", Some(&lower)).ends_with("spelled 'updated_at'")
+        );
+        assert_eq!(
+            unknown_key_column_detail("ID", Some(&real)),
+            "column 'ID' is not in the export's result",
+            "a name spelled as the catalog holds it is not called misspelled"
         );
         let hidden = ("K".to_string(), true);
         assert!(unknown_key_column_detail("K", Some(&hidden)).contains("is INVISIBLE"));

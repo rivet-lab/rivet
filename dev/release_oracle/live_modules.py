@@ -181,6 +181,12 @@ def _live_test_rows() -> tuple[tuple[str, str, bool], ...]:
     return tuple((m, name, devbox_only(reason, needs.get((m, name.split("::")[0]), ()))) for m, reason, name in scan_tests(live_sources(), hooks, state_backends()))
 
 
+def state_bodies() -> set[str]:
+    """The bare names of the live test bodies graded once per state backend."""
+    labels = {label for label, _ in state_backends()}
+    return {body for body, _, label in (name.rpartition("::") for _, name, _ in live_test_table()) if label in labels and "::" not in body and body}
+
+
 def unplanned_modules(sources: dict[str, str], table: list[tuple[str, str, bool]]) -> list[str]:
     """The modules that hold an `#[ignore` of any shape and no row in `table`: the planner drops a module with no names, so the gate would never run it."""
     planned = {m for m, _, _ in table}
@@ -302,6 +308,12 @@ def _consts(trees: dict[str, ast.Module]) -> dict[str, set[str]]:
     return consts
 
 
+@functools.cache
+def _harness_consts() -> dict[str, set[str]]:
+    """`_consts` of the harness modules on disk, read once per process."""
+    return _consts(_harness_trees())
+
+
 def _call_name(f: ast.expr) -> str:
     """The bare name of what a call calls."""
     return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
@@ -329,7 +341,7 @@ def _registrar_strings(trees: dict[str, ast.Module]) -> frozenset[str]:
 def stage_strings(file: str, function: str, sources: dict[str, str] | None = None) -> tuple[set[str], set[str]]:
     """(registrar strings, pool test filters) of `function` of harness module `file` and of the functions of that module it names."""
     trees = _parsed(sources)
-    consts = _consts(trees)
+    consts = _harness_consts() if sources is None else _consts(trees)
     defs = {n.name: n for n in trees[file].body if isinstance(n, ast.FunctionDef)} if file in trees else {}
     todo, seen = [function], set()
     named: set[str] = set()

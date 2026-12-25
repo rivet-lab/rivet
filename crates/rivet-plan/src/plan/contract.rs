@@ -132,6 +132,9 @@ pub struct ResolvedRunPlan {
     /// The incarnation of the source collection the run reads, found before the progress claim.
     #[serde(skip)]
     pub collection_incarnation: Option<String>,
+    /// The query's tables as the server finds them for the login the run reads as, found before the progress claim.
+    #[serde(skip)]
+    pub found_tables: Vec<crate::state::FoundTable>,
     pub strategy: ExtractionStrategy,
     pub format: FormatType,
     pub compression: CompressionType,
@@ -231,7 +234,10 @@ impl ResolvedRunPlan {
                     self.base_query.as_str(),
                     self.query_template.as_deref().unwrap_or(&self.base_query)
                 )),
-                self.collection_incarnation.as_deref(),
+                self.collection_incarnation
+                    .clone()
+                    .or_else(|| crate::state::incarnation_of_tables(&self.found_tables))
+                    .as_deref(),
             ),
             column: self.strategy.cursor_identity(),
             landing: crate::state::Landing {

@@ -893,7 +893,7 @@ mod compact_order_tests {
                     ELSE COALESCE(SAFE_CAST(__pos AS TIMESTAMP), `updated_at`) END";
         assert_eq!(
             order,
-            format!("{rank} IS NOT NULL DESC, {rank} DESC, __seq IS NOT NULL DESC, __seq DESC")
+            format!("{rank} IS NOT NULL DESC, {rank} DESC, COALESCE(__seq, 0) DESC")
         );
         let view = inc_dedup_view_sql(
             &crate::bigquery::BigQuery,

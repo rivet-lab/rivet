@@ -96,25 +96,44 @@ pub(crate) fn column_definition(
     p
 }
 
-/// Serve one connection: every query holding `COUNT(` answers the one cell `answer`, every other command is OK.
-fn serve_counts(mut s: TcpStream, answer: &str) -> io::Result<()> {
-    const OK: [u8; 7] = [0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00];
-    const EOF: [u8; 5] = [0xfe, 0x00, 0x00, 0x02, 0x00];
-    try_write_packet(&mut s, 0, &handshake_greeting())?;
-    try_read_packet(&mut s)?;
-    try_write_packet(&mut s, 2, &OK)?;
+const OK: [u8; 7] = [0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00];
+const EOF: [u8; 5] = [0xfe, 0x00, 0x00, 0x02, 0x00];
+
+/// Greet one client and accept whatever it logs in with.
+fn try_greet(s: &mut TcpStream) -> io::Result<()> {
+    try_write_packet(s, 0, &handshake_greeting())?;
+    try_read_packet(s)?;
+    try_write_packet(s, 2, &OK)
+}
+
+/// Answer a query with one row of text cells; `None` is NULL.
+fn try_write_row(s: &mut TcpStream, cells: &[Option<&str>]) -> io::Result<()> {
+    let count = u8::try_from(cells.len()).map_err(io::Error::other)?;
+    let mut row = Vec::new();
+    try_write_packet(s, 1, &[count])?;
+    for (seq, cell) in (2..).zip(cells) {
+        match cell {
+            Some(text) => lenc_bytes(&mut row, text.as_bytes()),
+            None => row.push(0xfb),
+        }
+        try_write_packet(s, seq, &column_definition("c", 33, 255, 0xfd, 0, 0))?;
+    }
+    try_write_packet(s, count + 2, &EOF)?;
+    try_write_packet(s, count + 3, &row)?;
+    try_write_packet(s, count + 4, &EOF)
+}
+
+/// Serve one connection: every query holding `asked` answers the one cell `answer`, every other command is OK.
+fn serve_cell(mut s: TcpStream, asked: &str, answer: Option<&str>) -> io::Result<()> {
+    try_greet(&mut s)?;
     while let Ok(command) = try_read_packet(&mut s) {
         if command.first() == Some(&0x01) {
             break;
         }
-        if command.first() == Some(&0x03) && command.windows(6).any(|w| w == b"COUNT(") {
-            let mut row = Vec::new();
-            lenc_bytes(&mut row, answer.as_bytes());
-            try_write_packet(&mut s, 1, &[0x01])?;
-            try_write_packet(&mut s, 2, &column_definition("c", 33, 255, 0xfd, 0, 0))?;
-            try_write_packet(&mut s, 3, &EOF)?;
-            try_write_packet(&mut s, 4, &row)?;
-            try_write_packet(&mut s, 5, &EOF)?;
+        if command.first() == Some(&0x03)
+            && command.windows(asked.len()).any(|w| w == asked.as_bytes())
+        {
+            try_write_row(&mut s, &[answer])?;
         } else {
             try_write_packet(&mut s, 1, &OK)?;
         }
@@ -124,6 +143,11 @@ fn serve_counts(mut s: TcpStream, answer: &str) -> io::Result<()> {
 
 /// The URL of a loopback server that answers every count query with `answer`, ended with the calling thread.
 pub fn answering_counts(answer: &'static str) -> String {
+    answering("COUNT(", Some(answer))
+}
+
+/// The URL of a loopback server that answers every query holding `asked` with the one cell `answer`.
+pub(crate) fn answering(asked: &'static str, answer: Option<&'static str>) -> String {
     let listener = crate::test_stub::bind();
     let port = listener.local_addr().map_or_else(
         |e| {
@@ -135,11 +159,68 @@ pub fn answering_counts(answer: &'static str) -> String {
     std::thread::spawn(move || {
         for client in listener.incoming().flatten() {
             std::thread::spawn(move || {
-                if let Err(e) = serve_counts(client, answer) {
+                if let Err(e) = serve_cell(client, asked, answer) {
                     eprintln!("fake MySQL server: {e:?}");
                 }
             });
         }
+    });
+    format!("mysql://root@127.0.0.1:{port}/db")
+}
+
+/// One binlog event without a position of its own, as a dump sends it: the OK byte, the header, the body.
+#[cfg(test)]
+fn dumped(t: mysql_common::binlog::consts::EventType, at: u32, body: &[u8]) -> Vec<u8> {
+    let size = u32::try_from(19 + body.len()).unwrap_or(u32::MAX);
+    let mut p = vec![0x00];
+    p.extend(at.to_le_bytes());
+    p.push(event_type_byte(t));
+    p.extend(1u32.to_le_bytes());
+    p.extend(size.to_le_bytes());
+    p.extend([0; 6]);
+    p.extend(body);
+    p
+}
+
+/// The URL of a server whose log ends at `end` and whose dump walks `files`, each with its start time and no transaction, then ends.
+#[cfg(test)]
+pub(crate) fn dumping_quiet_files(
+    end: (&'static str, &'static str),
+    files: &'static [(&'static str, u32)],
+) -> String {
+    use mysql_common::binlog::consts::EventType;
+    let listener = crate::test_stub::bind();
+    let port = listener.local_addr().expect("a loopback port").port();
+    std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().expect("the stream connects");
+        try_greet(&mut s).expect("greet");
+        while let Ok(command) = try_read_packet(&mut s) {
+            let asks = |what: &[u8]| command.windows(what.len()).any(|w| w == what);
+            if command.first() == Some(&0x12) {
+                break;
+            } else if asks(b"SHOW BINARY LOG STATUS") {
+                try_write_row(&mut s, &[Some(end.0), Some(end.1)]).expect("the end of the log");
+            } else if asks(b"lower_case_table_names") {
+                try_write_row(&mut s, &[Some("0")]).expect("the case rule");
+            } else {
+                write_packet(&mut s, 1, &OK);
+            }
+        }
+        let mut version = b"8.0.99".to_vec();
+        version.resize(50, 0);
+        let mut seq = 1;
+        for (file, started) in files {
+            let rotate = [&4u64.to_le_bytes()[..], file.as_bytes()].concat();
+            let format = [&[4, 0], &version[..], &[0; 4], &[19], &[0; 41], &[0; 5]].concat();
+            for event in [
+                dumped(EventType::ROTATE_EVENT, 0, &rotate),
+                dumped(EventType::FORMAT_DESCRIPTION_EVENT, *started, &format),
+            ] {
+                write_packet(&mut s, seq, &event);
+                seq += 1;
+            }
+        }
+        write_packet(&mut s, seq, &EOF);
     });
     format!("mysql://root@127.0.0.1:{port}/db")
 }

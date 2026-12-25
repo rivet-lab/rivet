@@ -50,6 +50,8 @@ What it does, in order:
    patch`. It is never skipped.
 4. **CONTROL.** The union of all declared cells runs once on the unpatched tree. A
    cell that is red, self-skipped or absent here proves nothing, so it is not graded.
+   Unless `SKIP_ALLOWED` lists its skip, it also makes `make seeded-recall` and the Nightly
+   Recall red; the release gate prints it and fails only on the table below.
 5. **One pass per patch.** Patches are graded one at a time in sorted order, cell runs never
    overlap, and only the compiles of later patches overlap a run (up to `POOL` trees; the
    grading and the rows are those of a serial run). The runner snapshots the files the patch touches, applies

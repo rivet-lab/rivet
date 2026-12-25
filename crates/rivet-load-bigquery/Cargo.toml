@@ -2,7 +2,7 @@
 name = "rivet-cli-load-bigquery"
 version.workspace = true
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
 description = "Rivet's BigQuery load target: its loader, REST client, SQL dialect and type and partition rules. Internal to rivet-cli, no stable API (ADR-0044)."
@@ -15,7 +15,7 @@ path = "src/lib.rs"
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }
 rivet-config = { workspace = true }
 rivet-core = { workspace = true }
 rivet-env = { workspace = true }

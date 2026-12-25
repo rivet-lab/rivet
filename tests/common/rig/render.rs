@@ -162,12 +162,15 @@ impl Rig {
             Some(CloudDest::GcsLive { bucket, prefix }) => {
                 format!("{{ type: gcs, bucket: {bucket}, prefix: \"{prefix}/{export}{slash}\" }}")
             }
-            Some(CloudDest::Azure { container, prefix }) => format!(
+            Some(CloudDest::Azure {
+                container,
+                prefix,
+                endpoint: ep,
+            }) => format!(
                 "{{ type: azure, bucket: {container}, prefix: \"{prefix}/{export}{slash}\", \
                  account_name: {act}, account_key_env: RIVET_TEST_AZURITE_KEY, \
                  endpoint: \"{ep}\" }}",
                 act = crate::common::env::AZURITE_ACCOUNT,
-                ep = crate::common::env::AZURITE_ENDPOINT,
             ),
             None => format!(
                 "{{ type: local, path: \"{}\" }}",

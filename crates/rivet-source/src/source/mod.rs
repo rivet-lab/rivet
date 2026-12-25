@@ -208,6 +208,17 @@ pub struct ExportRequest<'a> {
     pub key_rest: &'a [String],
     /// A parallel range worker's page: its composite floor and ceiling may name only the leading key columns.
     pub key_range: bool,
+    /// Read one row at the edge of what the cursor column holds instead of the rows past `cursor`.
+    pub edge: Option<CursorEdge>,
+}
+
+/// The one row a request with [`ExportRequest::edge`] reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorEdge {
+    /// A row at or past the request's cursor, whatever its settle window.
+    AtOrPastCursor,
+    /// The row with the newest cursor value that has settled.
+    Newest,
 }
 
 impl<'a> ExportRequest<'a> {
@@ -229,6 +240,7 @@ impl<'a> ExportRequest<'a> {
             upper_bound: None,
             key_rest: &[],
             key_range: false,
+            edge: None,
         }
     }
 
@@ -251,6 +263,7 @@ impl<'a> ExportRequest<'a> {
             upper_bound: None,
             key_rest: &[],
             key_range: false,
+            edge: None,
         }
     }
 
@@ -289,6 +302,12 @@ impl<'a> ExportRequest<'a> {
     /// Page a composite keyset key: the columns after the lead.
     pub fn with_key_rest(mut self, key_rest: &'a [String]) -> Self {
         self.key_rest = key_rest;
+        self
+    }
+
+    /// Read the one row at `edge` of the cursor column.
+    pub fn with_edge(mut self, edge: CursorEdge) -> Self {
+        self.edge = Some(edge);
         self
     }
 
@@ -372,18 +391,7 @@ pub fn names_a_missing_relation(err: &anyhow::Error) -> bool {
     if seeded!("dropped-source-table-uncoded", true, false) {
         return false;
     }
-    if let Some(db) = err
-        .chain()
-        .find_map(|e| e.downcast_ref::<::postgres::Error>())
-        .and_then(::postgres::Error::as_db_error)
-    {
-        return *db.code() == ::postgres::error::SqlState::UNDEFINED_TABLE;
-    }
-    if let Some(e) = err.chain().find_map(|e| e.downcast_ref::<::mysql::Error>()) {
-        return matches!(e, ::mysql::Error::MySqlError(me) if me.code == 1146);
-    }
-    let text = format!("{err:#}");
-    text.contains("(code: 208,") || text.contains("ORA-00942") || text.contains("ERROR 1146 (")
+    crate::error::absent_object(err) == Some(crate::error::AbsentObject::Relation)
 }
 
 /// The SOURCE_TABLE_NOT_FOUND refusal of `err` for `export`, naming what it reads (its `table:`, or the one relation of a simple `query:`).
@@ -428,6 +436,62 @@ pub fn code_a_missing_relation(
         return err;
     }
     missing_relation_refusal(err, export, table, query)
+}
+
+/// An uncoded read failure as `RIVET_SOURCE_QUERY_FAILED`, the code `rivet check` gives a refused statement, with the failure kept in the chain for its retry verdict; a coded one passes unchanged.
+pub fn code_read_failure(err: anyhow::Error) -> anyhow::Error {
+    let coded = crate::error::error_code(&err).is_some();
+    if seeded!("refused-read-uncoded-on-run", true, coded) {
+        return err;
+    }
+    err.context(crate::error::CodedError::new(
+        crate::error::codes::SOURCE_QUERY_FAILED,
+        "the source refused the read",
+    ))
+}
+
+/// The sink [`read_export`] hands the source, remembering whether the sink itself failed.
+struct WatchedSink<'a> {
+    sink: &'a mut dyn BatchSink,
+    failed: bool,
+}
+
+impl BatchSink for WatchedSink<'_> {
+    fn on_schema(&mut self, schema: SchemaRef) -> Result<()> {
+        let r = self.sink.on_schema(schema);
+        self.failed |= r.is_err();
+        r
+    }
+
+    fn on_batch(&mut self, batch: &RecordBatch) -> Result<()> {
+        let r = self.sink.on_batch(batch);
+        self.failed |= r.is_err();
+        r
+    }
+
+    fn set_source_cursor(&mut self, token: String) {
+        self.sink.set_source_cursor(token);
+    }
+
+    fn note_nulled(&mut self, column: &str, n: u64) {
+        self.sink.note_nulled(column, n);
+    }
+}
+
+/// The export read every pipeline path calls: [`Source::export`] into `sink`, a failure of the source coded by [`code_read_failure`], one the sink raised returned as it is.
+pub fn read_export(
+    src: &mut dyn Source,
+    request: &ExportRequest<'_>,
+    sink: &mut dyn BatchSink,
+) -> Result<()> {
+    let mut watched = WatchedSink {
+        sink,
+        failed: false,
+    };
+    match src.export(request, &mut watched) {
+        Err(e) if !watched.failed => Err(code_read_failure(e)),
+        other => other,
+    }
 }
 
 /// A key column list, or `None` when the table has no key.
@@ -890,6 +954,7 @@ mod error_code_tests {
 #[cfg(test)]
 mod missing_relation_tests {
     use super::{code_a_missing_relation, names_a_missing_relation};
+    use crate::error::{AbsentObject, CodedError, codes};
 
     /// A real `postgres::Error` carrying `sqlstate`, from a server that answers every statement with it.
     fn pg_error(sqlstate: &'static str) -> anyhow::Error {
@@ -912,9 +977,11 @@ mod missing_relation_tests {
         }))
     }
 
-    /// The driver's rendering as the SQL Server and Oracle sources lift it: a coded string.
-    fn rendered(text: &str) -> anyhow::Error {
-        crate::error::coded(crate::error::codes::SOURCE_QUERY_FAILED, text.to_string())
+    /// A driver failure as the SQL Server and Oracle sources lift it: a coded string and the object its number names as absent.
+    fn lifted(absent: Option<AbsentObject>, text: &str) -> anyhow::Error {
+        anyhow::Error::new(
+            CodedError::new(codes::SOURCE_QUERY_FAILED, text.to_string()).naming(absent),
+        )
     }
 
     #[test]
@@ -928,13 +995,19 @@ mod missing_relation_tests {
                 true,
             ),
             (
+                "a text that only quotes the number of a missing table",
+                test_anyhow!("ERROR 1146 ( and ORA-00942 (code: 208, state: 1)"),
+                false,
+            ),
+            (
                 "mysql 1054",
                 mysql_error(1054, "Unknown column 'totl' in 'field list'"),
                 false,
             ),
             (
                 "mssql 208",
-                rendered(
+                lifted(
+                    Some(AbsentObject::Relation),
                     "mssql: query failed: Token error: 'Invalid object name 'drop_probe_b'.' on \
                      server x executing  on line 1 (code: 208, state: 1, class: 16)",
                 ),
@@ -942,7 +1015,8 @@ mod missing_relation_tests {
             ),
             (
                 "mssql 207",
-                rendered(
+                lifted(
+                    None,
                     "mssql: query failed: Token error: 'Invalid column name 'totl'.' on server \
                      x executing  on line 1 (code: 207, state: 1, class: 16)",
                 ),
@@ -950,7 +1024,8 @@ mod missing_relation_tests {
             ),
             (
                 "oracle ORA-00942",
-                rendered(
+                lifted(
+                    Some(AbsentObject::Relation),
                     "oracle: OracleError { code: 942, message: \"ORA-00942: table or view does \
                      not exist\" }",
                 ),
@@ -958,7 +1033,8 @@ mod missing_relation_tests {
             ),
             (
                 "oracle ORA-00904",
-                rendered(
+                lifted(
+                    None,
                     "oracle: OracleError { code: 904, message: \"ORA-00904: \\\"TOTL\\\": \
                      invalid identifier\" }",
                 ),
@@ -966,7 +1042,9 @@ mod missing_relation_tests {
             ),
             (
                 "a wrapper that re-rendered the MySQL error",
-                rendered(
+                crate::error::recoded(
+                    &mysql_error(1146, "Table 'rivet.t' doesn't exist"),
+                    codes::RUN_UNITS_FAILED,
                     "page 3: MySqlError { ERROR 1146 (42S02): Table 'rivet.t' doesn't exist }",
                 ),
                 true,
@@ -1359,5 +1437,94 @@ mod json_declared_tests {
         run(&batch(false, DataType::Utf8, &garbage), &["v"]).unwrap();
         run(&batch(false, DataType::LargeUtf8, &garbage), &["v"]).unwrap();
         assert!(run(&batch(true, DataType::Utf8, &garbage), &["v"]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod read_export_tests {
+    use super::catalog::scripted::ScriptedSource;
+    use super::*;
+    use crate::error::{CodedError, codes};
+    use arrow::datatypes::Schema;
+    use std::sync::Arc;
+
+    /// A sink whose `0` step fails: `schema`, `batch` or none.
+    struct Sink(&'static str);
+
+    impl BatchSink for Sink {
+        fn on_schema(&mut self, _schema: SchemaRef) -> Result<()> {
+            if self.0 == "schema" {
+                return Err(test_anyhow!("disk full"));
+            }
+            Ok(())
+        }
+
+        fn on_batch(&mut self, _batch: &RecordBatch) -> Result<()> {
+            if self.0 == "batch" {
+                return Err(test_anyhow!("disk full"));
+            }
+            Ok(())
+        }
+
+        fn set_source_cursor(&mut self, _token: String) {}
+
+        fn note_nulled(&mut self, _column: &str, _n: u64) {}
+    }
+
+    fn read(failure: fn() -> anyhow::Error, sink_fails: &'static str) -> anyhow::Error {
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let overrides = ColumnOverrides::new();
+        let request = ExportRequest::unwrapped("SELECT a FROM t", &tuning, &overrides);
+        let mut src = ScriptedSource::default().export_with(move |_, sink| {
+            sink.on_schema(Arc::new(Schema::empty()))?;
+            sink.on_batch(&RecordBatch::new_empty(Arc::new(Schema::empty())))?;
+            Err(failure())
+        });
+        read_export(&mut src, &request, &mut Sink(sink_fails)).unwrap_err()
+    }
+
+    #[test]
+    fn a_source_failure_with_no_code_carries_the_code_check_gives_and_keeps_its_words() {
+        let err = read(|| test_anyhow!("db error: column \"x\" does not exist"), "");
+        crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
+        assert!(
+            format!("{err:#}").contains("column \"x\" does not exist"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn a_dropped_connection_keeps_its_transient_exit_under_the_code() {
+        let err = read(
+            || anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+            "",
+        );
+        crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 2);
+    }
+
+    #[test]
+    fn a_coded_source_failure_keeps_its_code() {
+        let err = read(
+            || anyhow::Error::new(CodedError::new(codes::SOURCE_TABLE_NOT_FOUND, "gone")),
+            "",
+        );
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_SOURCE_TABLE_NOT_FOUND")
+        );
+    }
+
+    #[test]
+    fn the_words_the_code_adds_do_not_make_a_permanent_failure_transient() {
+        let err = code_read_failure(test_anyhow!("a value the converter cannot hold"));
+        crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
+    }
+
+    #[test]
+    fn a_failure_the_sink_raised_is_not_called_a_source_failure() {
+        for step in ["schema", "batch"] {
+            let err = read(|| test_anyhow!("unused"), step);
+            assert_eq!(crate::error::error_code(&err), None, "{step}: {err:#}");
+        }
     }
 }

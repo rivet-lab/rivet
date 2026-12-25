@@ -399,10 +399,15 @@ pub enum BaseSupport {
 impl LoadTarget {
     /// The target name the type resolver is keyed on (`ExportTarget::parse`).
     pub fn name(&self) -> &'static str {
+        self.kind().label()
+    }
+
+    /// The warehouse without its connection.
+    pub fn kind(&self) -> LoadTargetKind {
         match self {
-            LoadTarget::Bigquery { .. } => "bigquery",
-            LoadTarget::Snowflake { .. } => "snowflake",
-            LoadTarget::Clickhouse { .. } => "clickhouse",
+            LoadTarget::Bigquery { .. } => LoadTargetKind::Bigquery,
+            LoadTarget::Snowflake { .. } => LoadTargetKind::Snowflake,
+            LoadTarget::Clickhouse { .. } => LoadTargetKind::Clickhouse,
         }
     }
 
@@ -573,6 +578,7 @@ impl JsonSchema for KeyColumns {
     }
 }
 
+crate::engine::enum_with_all! {
 /// A partition granularity: `hour`, `day`, `month` or `year`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -581,6 +587,7 @@ pub enum Granularity {
     Day,
     Month,
     Year,
+}
 }
 
 impl Granularity {
@@ -636,6 +643,7 @@ pub struct PartitionSpec {
     pub require_filter: bool,
 }
 
+crate::engine::enum_with_variant_names! {
 /// The one partition form a `partition:` block names.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PartitionForm {
@@ -653,6 +661,7 @@ pub enum PartitionForm {
     },
     /// The load time, at a granularity.
     Ingestion(Granularity),
+}
 }
 
 impl PartitionForm {

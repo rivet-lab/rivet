@@ -245,6 +245,27 @@ pub fn oracle_range_int_pred() -> String {
     )
 }
 
+/// What a server finds under a relation's name: its schema and, for a table, the catalog's own number of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundRelation {
+    pub schema: String,
+    pub number: Option<String>,
+}
+
+/// The answers of a CHAR(31)-joined catalog read in their order, each a schema and after CHAR(30) a table's number; `None` for a name that finds nothing.
+pub fn answers_of(joined: &str) -> Vec<Option<FoundRelation>> {
+    joined
+        .split('\u{1f}')
+        .map(|answer| {
+            let (schema, number) = answer.split_once('\u{1e}').unwrap_or((answer, ""));
+            (!schema.is_empty()).then(|| FoundRelation {
+                schema: schema.to_string(),
+                number: (!number.is_empty()).then(|| number.to_string()),
+            })
+        })
+        .collect()
+}
+
 /// `(owner, table)` catalog literals for an Oracle `[owner.]table`: an unquoted
 /// part folds upper-case as Oracle resolves it, a double-quoted part stays verbatim.
 pub fn oracle_catalog_preds(qualified: &str) -> (String, String) {
@@ -449,6 +470,126 @@ pub fn single_relation(query: &str, only: bool) -> Option<Vec<NamePart>> {
 pub fn first_relation(query: &str) -> Option<Vec<NamePart>> {
     let (parts, rest) = outer_name(query, false)?;
     (!joins_another(rest)).then_some(parts)
+}
+
+/// What a word outside quotes means to a scan for the relations a query reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FromWord {
+    /// `FROM` or `JOIN`: a relation follows.
+    Opens,
+    /// A word that may stand between `FROM` and the relation's name.
+    Modifies,
+    /// A word that ends the `FROM` list it stands in.
+    Ends,
+    /// Any other word: a relation's name where one is expected.
+    Other,
+}
+
+impl FromWord {
+    /// What `word` means where a relation is expected, or where none is.
+    fn of(word: &str, expected: bool) -> Self {
+        const ENDS: [&str; 14] = [
+            "select",
+            "values",
+            "where",
+            "group",
+            "having",
+            "order",
+            "limit",
+            "offset",
+            "fetch",
+            "union",
+            "intersect",
+            "except",
+            "minus",
+            "window",
+        ];
+        let is = |k: &&str| k.eq_ignore_ascii_case(word);
+        if ["from", "join"].iter().any(is) {
+            FromWord::Opens
+        } else if ENDS.iter().any(is) || (expected && is(&"with")) {
+            FromWord::Ends
+        } else if expected && ["only", "lateral"].iter().any(is) {
+            FromWord::Modifies
+        } else {
+            FromWord::Other
+        }
+    }
+}
+
+/// The dotted name `rest` starts with, as far as it is well formed, and what follows it.
+fn dotted_name(rest: &str) -> Option<(Vec<NamePart>, &str)> {
+    let (first, mut tail) = name_part(rest)?;
+    let mut parts = vec![first];
+    while let Some(after) = skip_blank(tail).strip_prefix('.') {
+        tail = after;
+        let Some((part, next)) = name_part(skip_blank(after)) else {
+            break;
+        };
+        parts.push(part);
+        tail = next;
+    }
+    Some((parts, tail))
+}
+
+/// `rest` past its first token when that token is no name: a string or another quoted text, a number, or one character.
+fn skip_token(rest: &str) -> &str {
+    let mut chars = rest.chars();
+    let Some(first) = chars.next() else {
+        return "";
+    };
+    let after = chars.as_str();
+    let ident = |c: char| u8::try_from(c).map_or(true, ident_byte);
+    match u8::try_from(first).ok().and_then(quote_closer) {
+        Some(close) => after
+            .split_once(char::from(close))
+            .map_or("", |(_, tail)| tail),
+        None if ident(first) => after.trim_start_matches(ident),
+        None => after,
+    }
+}
+
+/// Every name `query` puts where a relation stands, at any depth and in the order written: after `FROM`, after `JOIN` and after a comma of a `FROM` list. A name a `WITH` defines is among them; a function call is not.
+pub fn relations_read(query: &str) -> Vec<Vec<NamePart>> {
+    let mut found = Vec::new();
+    let mut lists = Vec::new();
+    let (mut in_list, mut expected) = (false, false);
+    let mut rest = skip_blank(query);
+    while !rest.is_empty() {
+        let Some((name, tail)) = dotted_name(rest) else {
+            if rest.starts_with('(') {
+                lists.push(std::mem::replace(&mut in_list, expected));
+            } else if rest.starts_with(')') {
+                in_list = lists.pop().unwrap_or(false);
+                expected = false;
+            } else {
+                expected = rest.starts_with(',') && in_list;
+            }
+            rest = skip_blank(skip_token(rest));
+            continue;
+        };
+        rest = skip_blank(tail);
+        let word = match name.as_slice() {
+            [one] if !one.quoted => FromWord::of(&one.name, expected),
+            _ => FromWord::Other,
+        };
+        match word {
+            FromWord::Modifies => {}
+            FromWord::Opens | FromWord::Ends => {
+                in_list = word == FromWord::Opens;
+                expected = in_list;
+            }
+            FromWord::Other => {
+                let ends_here = rest.bytes().next().is_none_or(|b| {
+                    ident_byte(b) || quote_closer(b).is_some() || b",);".contains(&b)
+                });
+                if std::mem::take(&mut expected) && ends_here {
+                    found.push(name);
+                }
+            }
+        }
+    }
+    found
 }
 
 /// Extract a `schema.table` (or bare `table`) from a single-relation `SELECT … FROM <name>` query.
@@ -1134,6 +1275,89 @@ mod tests {
         proptest::collection::vec(proptest::sample::select(pieces), 0..14).prop_map(|p| p.concat())
     }
 
+    /// Joined answers keep their places, an empty one as `None`, and only a table has a number.
+    #[test]
+    fn joined_answers_keep_their_places() {
+        let a = |schema: &str, number: Option<&str>| {
+            Some(FoundRelation {
+                schema: schema.into(),
+                number: number.map(Into::into),
+            })
+        };
+        assert_eq!(
+            answers_of("a\u{1e}7\u{1f}\u{1f}b\u{1e}\u{1f}c"),
+            [a("a", Some("7")), None, a("b", None), a("c", None)]
+        );
+        assert_eq!(answers_of(""), [None]);
+    }
+
+    /// Every relation of a query is named in the order written, at any depth, and nothing that is no relation is.
+    #[test]
+    fn the_relations_of_a_query_are_all_named() {
+        let read = |q: &str| {
+            relations_read(q)
+                .iter()
+                .map(|name| {
+                    let part = |p: &NamePart| {
+                        if p.quoted {
+                            format!("<{}>", p.name)
+                        } else {
+                            p.name.clone()
+                        }
+                    };
+                    name.iter().map(part).collect::<Vec<_>>().join(".")
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for (query, names) in [
+            ("SELECT * FROM t", "t"),
+            (
+                "select a, b from s . t x where a in (1, 2) order by a, b",
+                "s.t",
+            ),
+            (
+                "SELECT * FROM \"T\", [u] v, `w` WHERE a = 'from x'",
+                "<T> <u> <w>",
+            ),
+            (
+                "SELECT * FROM a JOIN b ON a.i = b.i LEFT JOIN c USING (i), d",
+                "a b c d",
+            ),
+            (
+                "SELECT * FROM (SELECT x, y FROM t /* from z */) q, u -- from z",
+                "t u",
+            ),
+            ("SELECT * FROM (a CROSS JOIN b), c", "a b c"),
+            (
+                "WITH x AS (SELECT * FROM t) SELECT * FROM x UNION ALL SELECT 1, 2 FROM y",
+                "t x y",
+            ),
+            (
+                "SELECT * FROM (WITH x AS (SELECT 1 FROM t) SELECT * FROM x) z",
+                "t x",
+            ),
+            ("SELECT * FROM t WITH (NOLOCK), u WITH (NOLOCK)", "t u"),
+            ("SELECT * FROM ONLY t, LATERAL f(t.a, 1) g, ONLY (u)", "t u"),
+            ("SELECT * FROM t@far, u", "u"),
+            (
+                "SELECT (SELECT MAX(i) FROM b) m, 1.5 FROM t WHERE EXISTS (SELECT 1 FROM c)",
+                "b t c",
+            ),
+            (
+                "SELECT * FROM t GROUP BY a, b HAVING 1 > 0 LIMIT 5, 10",
+                "t",
+            ),
+            ("SELECT \"from\" a, `join` b FROM t", "t"),
+            ("SELECT 2from a FROM t", "t"),
+            ("SELECT 1", ""),
+            ("SELECT * FROM", ""),
+            ("SELECT * FROM t )) , u", "t"),
+        ] {
+            assert_eq!(read(query), names, "{query}");
+        }
+    }
+
     /// The one relation a simple query reads, whatever stands around it; a comment is whitespace wherever it stands.
     #[test]
     fn single_relation_reads_one_table_and_declines_the_rest() {
@@ -1344,6 +1568,16 @@ mod tests {
                 true,
             ),
             (
+                "a dotted name",
+                format!("SELECT a FROM {}", "a.".repeat(mb / 2)),
+                false,
+            ),
+            (
+                "open brackets",
+                format!("SELECT a FROM t {}", "[".repeat(mb)),
+                false,
+            ),
+            (
                 "comments after FROM",
                 format!("SELECT a FROM {}t", "--\n".repeat(mb / 3)),
                 true,
@@ -1365,6 +1599,7 @@ mod tests {
                     outer_from_relation(input),
                     row_set(input).len(),
                     bare_column_source(input, "c"),
+                    relations_read(input).len(),
                 );
                 read
             });
@@ -1382,6 +1617,7 @@ mod tests {
         let _ = single_relation(query, false);
         let _ = first_relation(query);
         let _ = bare_column_source(query, "c");
+        let _ = relations_read(query);
         for engine in SqlEngine::ALL {
             let _ = aggregate_sql(engine, "min", "id", query);
             let _ = null_key_probe_sql(engine, "id", query);

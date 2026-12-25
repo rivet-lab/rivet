@@ -13,11 +13,13 @@ use std::sync::{Arc, OnceLock};
 mod cdc_tests;
 pub(crate) mod compaction;
 mod ddl;
+mod row_policies;
 mod shape;
 #[cfg(test)]
 mod tests;
 
 use ddl::*;
+use row_policies::*;
 use shape::*;
 
 /// Maximum clustering columns BigQuery allows.
@@ -227,9 +229,12 @@ impl BigQueryLoader {
 impl TargetLoader for BigQueryLoader {
     fn changes_has_prior_changes(&self, table: &str) -> Result<bool> {
         let fqtn = self.fqtn(&format!("{table}__changes"));
-        let sql = format!(
-            "SELECT COUNT(*) AS n FROM (SELECT 1 FROM `{fqtn}` WHERE __op IS NOT NULL LIMIT 1)"
+        let filter = seeded!(
+            "rebaseline-over-a-first-baseline",
+            " WHERE __op IS NOT NULL",
+            ""
         );
+        let sql = format!("SELECT COUNT(*) AS n FROM (SELECT 1 FROM `{fqtn}`{filter} LIMIT 1)");
         match self
             .api()?
             .run_query_scalar(&sql, &self.labels("load", table))
@@ -259,6 +264,16 @@ impl TargetLoader for BigQueryLoader {
 
     fn row_count(&self, table: &str) -> Result<u64> {
         self.count_rows(table)
+    }
+
+    fn check_adoption(
+        &self,
+        _table: &str,
+        _specs: &[TargetColumnSpec],
+        _uris: &[String],
+        _pk: &[String],
+    ) -> Result<()> {
+        self.check_cluster_by()
     }
 
     fn adopt_as_changelog(&self, table: &str) -> Result<()> {
@@ -299,18 +314,20 @@ impl TargetLoader for BigQueryLoader {
         table: &str,
         specs: &[TargetColumnSpec],
         uris: &[String],
-        _expected_rows: Option<u64>,
+        expected_rows: Option<u64>,
     ) -> Result<u64> {
         self.check_cluster_by()?;
         let target = self.fqtn(table);
-        let schema = build_file_schema(specs, &self.renames);
-
-        let existing = self.existing_shape(table)?;
-        let options = creation_options(existing.is_none(), self.partition.as_ref());
+        let meta = self.api()?.table_metadata(&self.dataset, table)?;
+        let existing = meta.as_ref().map(parse_table_shape);
+        let before = meta.as_ref().map(parse_table_props);
+        let kept = before.clone().unwrap_or_default();
+        let schema = build_kept_file_schema(specs, &self.renames, &kept);
         let cluster = table_clustering(&self.clustering, existing.as_ref());
         check_cluster_columns(cluster)?;
         if uris.is_empty() {
             eprintln!("{}", empty_run_note(&target, existing.is_some()));
+            let options = creation_options(existing.is_none(), self.partition.as_ref());
             let sql = build_empty_table_sql(
                 &target,
                 existing.is_some(),
@@ -322,26 +339,9 @@ impl TargetLoader for BigQueryLoader {
             self.run_sql(&sql, "load", table)?;
             return self.count_rows(table);
         }
+        let held = any_policy(&self.row_policies(table, existing.as_ref())?);
         let batches = self.batches(uris, self.partition.as_ref())?;
-        if loads_directly(&self.renames, &batches) {
-            let sql = build_load_data_sql(
-                &target,
-                true,
-                &schema,
-                self.partition_expr(),
-                cluster,
-                options.as_deref(),
-                uris,
-            );
-            self.run_sql(&sql, "load", table)?;
-            if let Some(alter) = options_drift(&target, existing.as_ref(), self.partition.as_ref())
-            {
-                self.run_sql(&alter, "load", table)?;
-                eprintln!("  note: `{target}` partition options changed: {alter}");
-            }
-            return self.count_rows(table);
-        }
-        let staging = format!("{table}__staging");
+        let staging = format!("{table}{}", crate::load::plan::FULL_LOAD_STAGING);
         let staging_fqtn = self.fqtn(&staging);
         eprintln!(
             "  {target}: {} files in {} load jobs (≤ {} partitions each) via `{staging_fqtn}`",
@@ -349,35 +349,61 @@ impl TargetLoader for BigQueryLoader {
             batches.len(),
             crate::load::partition_budget::MAX_PARTITIONS_PER_JOB
         );
-        self.run_sql(
-            &format!("DROP TABLE IF EXISTS `{staging_fqtn}`;"),
-            "load",
-            table,
-        )?;
-        let fresh = creation_options(true, self.partition.as_ref());
-        if let Some((first, rest)) = batches.split_first() {
-            let sql = build_load_data_sql(
+        let drop_staging = build_drop_sql(&staging_fqtn);
+        self.run_sql(&drop_staging, "load", table)?;
+        let fresh = staging_options(self.partition.as_ref(), &kept);
+        if held {
+            let created = build_empty_table_sql(
                 &staging_fqtn,
-                true,
+                false,
                 &schema,
                 self.partition_expr(),
                 cluster,
                 fresh.as_deref(),
-                first,
             );
+            self.run_sql(&created, "load", table)?;
+            self.run_sql(&build_hold_sql(&staging_fqtn), "load", table)?;
+        }
+        for (i, batch) in batches.iter().enumerate() {
+            let sql = match (held, i) {
+                (false, 0) => build_load_data_sql(
+                    &staging_fqtn,
+                    true,
+                    &schema,
+                    self.partition_expr(),
+                    cluster,
+                    fresh.as_deref(),
+                    batch,
+                ),
+                (true, _) | (false, _) => {
+                    build_load_data_sql(&staging_fqtn, false, &schema, None, &[], None, batch)
+                }
+            };
             self.run_sql(&sql, "load", table)?;
-            for batch in rest {
-                let sql =
-                    build_load_data_sql(&staging_fqtn, false, &schema, None, &[], None, batch);
-                self.run_sql(&sql, "load", table)?;
-            }
         }
         if let Some(rename) = build_rename_columns_sql(&staging_fqtn, &self.renames) {
             self.run_sql(&rename, "load", table)?;
         }
-        self.run_sql(&build_clone_sql(&target, &staging_fqtn), "load", table)?;
-        self.run_sql(&format!("DROP TABLE `{staging_fqtn}`;"), "load", table)?;
-        self.count_rows(table)
+        let staged = self.count_rows(&staging)?;
+        crate::load::check_staged_rows(&target, staged, expected_rows, || {
+            if let Err(e) = self.run_sql(&drop_staging, "load", table) {
+                log::warn!(target: "rivet::load::bigquery", "could not drop the staging table `{staging_fqtn}`: {e:#}; the next load of the table replaces it");
+            }
+        })?;
+        let policies = self.row_policies(table, existing.as_ref())?;
+        self.replace_by_clone(table, &staging_fqtn, (&policies, held), kept.expiration_ms)?;
+        let rows = self.count_rows(table)?;
+        let meta = self.api()?.table_metadata(&self.dataset, table)?;
+        let cloned = meta.as_ref().map(parse_table_shape);
+        let given = meta.as_ref().map(parse_table_props).unwrap_or_default();
+        let alters = [
+            unwanted_expiry(&target, before.as_ref(), &given),
+            options_drift(&target, cloned.as_ref(), self.partition.as_ref()),
+        ];
+        for alter in alters.iter().flatten() {
+            self.run_sql(alter, "load", table)?;
+        }
+        Ok(rows)
     }
 
     fn append_changelog(
@@ -386,6 +412,7 @@ impl TargetLoader for BigQueryLoader {
         specs: &[TargetColumnSpec],
         uris: &[String],
         _pk: &[String],
+        over_held: Option<i64>,
     ) -> Result<u64> {
         self.check_cluster_by()?;
         let mut full = crate::load::cdc::meta_column_specs(&crate::bigquery::BigQuery);
@@ -399,6 +426,12 @@ impl TargetLoader for BigQueryLoader {
 
         let changes = format!("{table}__changes");
         let changes_fqtn = self.fqtn(&changes);
+
+        if let Some(mark) = over_held {
+            let rank_below =
+                crate::load::cdc::rank_held_below_sql(&format!("`{changes_fqtn}`"), mark);
+            self.run_sql(&rank_below, "load", &changes)?;
+        }
 
         let log_partition_decl = if self.layout.log_is_disposable() {
             None
@@ -472,7 +505,7 @@ impl TargetLoader for BigQueryLoader {
         specs: &[TargetColumnSpec],
         pk: &[String],
     ) -> Result<u64> {
-        self.append_changelog(table, specs, &[], pk)?;
+        self.append_changelog(table, specs, &[], pk, None)?;
         let changes = format!("{table}__changes");
         let columns: Vec<&str> = specs
             .iter()
@@ -954,7 +987,7 @@ const MAX_LABEL_LEN: usize = 63;
 pub(crate) fn augment_partition_limit(e: anyhow::Error) -> anyhow::Error {
     let s = e.to_string().to_lowercase();
     if s.contains("partition")
-        && (s.contains("4000") || s.contains("quota") || s.contains("exceed"))
+        && (crate::error::states_code(&s, "4000") || s.contains("quota") || s.contains("exceed"))
     {
         return e.context(
             "BigQuery caps a single load/query job at 4,000 modified partitions — split the \

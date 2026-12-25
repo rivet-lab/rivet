@@ -1,17 +1,11 @@
 //! CDC current-state view: the latest change per key by `(__pos, __seq)`, a deleted row kept with `__is_deleted`.
 
 use crate::config::SourceType;
-use crate::config::capability::{Capability, EngineCapabilities as _};
 use crate::load::target::Warehouse;
 use crate::types::target::{TargetColumnSpec, TargetStatus, TargetType};
 
-/// The engine whose change log a stream loads from; the engine's own `CdcLoad` answer refuses the one with none, coded.
-pub(crate) fn loadable_engine(source: SourceType) -> anyhow::Result<SourceType> {
-    match source.refusal(Capability::CdcLoad) {
-        Some(refusal) => Err(refusal.raise()),
-        None => Ok(source),
-    }
-}
+/// The meta column that ranks rows of one position, or of one cursor value.
+pub const SEQ_COLUMN: &str = "__seq";
 
 /// What decides the WINNER when a key appears more than once in a compaction buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,13 +69,13 @@ fn order_exprs(engine: SourceType, warehouse: &dyn Warehouse) -> Vec<String> {
     warehouse
         .position_order(engine)
         .into_iter()
-        .chain(std::iter::once("__seq".to_string()))
+        .chain(std::iter::once(SEQ_COLUMN.to_string()))
         .collect()
 }
 
 /// The three CDC meta columns rivet's change log carries, typed for `warehouse`.
 pub fn is_meta_column(name: &str) -> bool {
-    matches!(name, "__op" | "__pos" | "__seq")
+    matches!(name, "__op" | "__pos" | SEQ_COLUMN)
 }
 
 pub fn meta_column_specs(warehouse: &dyn Warehouse) -> Vec<TargetColumnSpec> {
@@ -89,7 +83,7 @@ pub fn meta_column_specs(warehouse: &dyn Warehouse) -> Vec<TargetColumnSpec> {
     ["__op", "__pos"]
         .into_iter()
         .map(|name| meta_spec(name, str_ty.clone()))
-        .chain(std::iter::once(meta_spec("__seq", int_ty)))
+        .chain(std::iter::once(meta_spec(SEQ_COLUMN, int_ty)))
         .collect()
 }
 
@@ -289,16 +283,25 @@ fn build_dedup_view(
     )
 }
 
-/// The greatest cursor wins. A repaired row (`__seq` set) ranks at the cursor it was written over (`__pos`), above the rows of that cursor and below every later one.
+/// The greatest cursor wins, a NULL last; at an equal one, the row the higher `__seq` ranks first ([`TargetLoader::append_changelog`](crate::load::TargetLoader::append_changelog)). A repaired row (`__pos` and a `__seq` above 0) ranks at the cursor it was written over, below every later one.
 fn cursor_order_by(warehouse: &dyn Warehouse, cursor: &CursorKey) -> String {
     let cur = warehouse.quote_ident(&cursor.column);
     let rank = match warehouse.parse_text("__pos", &cursor.ty) {
         Some(over) => {
             format!("CASE WHEN __seq IS NULL THEN {cur} ELSE COALESCE({over}, {cur}) END")
         }
-        None => return format!("{cur} IS NOT NULL DESC, {cur} DESC"),
+        None => cur,
     };
-    format!("{rank} IS NOT NULL DESC, {rank} DESC, __seq IS NOT NULL DESC, __seq DESC")
+    format!("{rank} IS NOT NULL DESC, {rank} DESC, COALESCE(__seq, 0) DESC")
+}
+
+/// The statement of a warehouse whose append cannot write `__seq`: every row `log` holds that ranks at 0 or above (a loaded row without `__seq` counts as 0, a repaired one is above it) gets a rank below 0 and, `mark` growing, above the ranks given before; a repaired row stays above the loaded ones.
+pub fn rank_held_below_sql(log: &str, mark: i64) -> String {
+    let rank = mark.saturating_sub(i64::MAX);
+    format!(
+        "UPDATE {log} SET {SEQ_COLUMN} = {rank} + COALESCE({SEQ_COLUMN}, 0) \
+         WHERE {SEQ_COLUMN} IS NULL OR {SEQ_COLUMN} > 0"
+    )
 }
 
 /// Build the current-state dedup view for an **incremental** load's change log.
@@ -334,25 +337,4 @@ pub fn merge_inputs<'a>(
     let pk_refs = pk.iter().map(String::as_str).collect();
     let deleted_flag = specs.iter().any(|s| s.column_name == DELETE_FLAG_COLUMN);
     (columns, pk_refs, deleted_flag)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every engine loads from its own change log, and Oracle's preview stream is refused with its coded message.
-    #[test]
-    fn every_engine_loads_its_own_change_log_and_oracle_is_refused_coded() {
-        for source in SourceType::ALL {
-            match source.refusal(Capability::CdcLoad) {
-                None => assert_eq!(loadable_engine(source).unwrap(), source),
-                Some(refusal) => {
-                    let err = loadable_engine(source).unwrap_err();
-                    crate::error::assert_coded(&err, "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED", 1);
-                    assert_eq!(err.to_string(), refusal.why);
-                }
-            }
-        }
-        assert!(loadable_engine(SourceType::Oracle).is_err());
-    }
 }

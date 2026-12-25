@@ -85,6 +85,8 @@ mod live_catalog_hints;
 mod live_cdc;
 #[path = "live/live_cdc_backfill.rs"]
 mod live_cdc_backfill;
+#[path = "live/live_cdc_batch_values.rs"]
+mod live_cdc_batch_values;
 #[path = "live/live_cdc_cli_surface.rs"]
 mod live_cdc_cli_surface;
 #[path = "live/live_cdc_column_grants.rs"]
@@ -158,6 +160,8 @@ mod live_continued_key_load;
 #[path = "live/live_crash_recovery.rs"]
 mod live_crash_recovery;
 
+#[path = "live/live_bare_table_name.rs"]
+mod live_bare_table_name;
 #[path = "live/live_crash_soak.rs"]
 mod live_crash_soak;
 #[path = "live/live_cross_config.rs"]
@@ -212,8 +216,14 @@ mod live_keyset_parallel;
 mod live_load_key_admission;
 #[path = "live/live_load_lease_keeper.rs"]
 mod live_load_lease_keeper;
+#[path = "live/live_load_missing_part.rs"]
+mod live_load_missing_part;
+#[path = "live/live_load_missing_table.rs"]
+mod live_load_missing_table;
 #[path = "live/live_load_partition_batches.rs"]
 mod live_load_partition_batches;
+#[path = "live/live_load_replicated_database.rs"]
+mod live_load_replicated_database;
 #[path = "live/live_load_spec.rs"]
 mod live_load_spec;
 #[path = "live/live_load_spec_pin.rs"]
@@ -355,6 +365,8 @@ mod live_state_backend_parity;
 mod live_temp_spill;
 #[path = "live/live_three_cycles.rs"]
 mod live_three_cycles;
+#[path = "live/live_type_fidelity.rs"]
+mod live_type_fidelity;
 #[path = "live/live_type_policy.rs"]
 mod live_type_policy;
 #[path = "live/live_validate_source.rs"]

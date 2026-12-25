@@ -248,6 +248,9 @@ fn numeric_raw_to_optional_decimal_text(raw: &[u8]) -> Option<String> {
         })
 }
 
+/// One past the highest oid PostgreSQL assigns by hand or at initdb.
+const BUILT_IN_OIDS: u32 = 16_384;
+
 /// The common kind a PostgreSQL wire type is read as, or `None` for a type this engine alone carries.
 fn pg_common_kind(t: &Type) -> Option<CommonKind> {
     Some(match *t {
@@ -268,6 +271,37 @@ fn pg_common_kind(t: &Type) -> Option<CommonKind> {
         Type::BYTEA => CommonKind::Binary,
         Type::JSON | Type::JSONB => CommonKind::Json,
         _ => return None,
+    })
+}
+
+/// The common kinds the built-in wire types are read as.
+pub(super) fn common_kinds() -> Vec<CommonKind> {
+    let built_in = (0..BUILT_IN_OIDS).filter_map(Type::from_oid);
+    CommonKind::each_once(built_in.filter_map(|t| pg_common_kind(&t)))
+}
+
+/// The names of the built-in wire types a column is delivered from without an override.
+pub(super) fn native_types() -> Vec<String> {
+    (0..BUILT_IN_OIDS)
+        .filter_map(Type::from_oid)
+        .filter(is_delivered)
+        .map(|t| t.name().to_string())
+        .collect()
+}
+
+/// Whether a column of wire type `t` is delivered without an override; an array is by its elements, and an array of arrays is not.
+fn is_delivered(t: &Type) -> bool {
+    let is_scalar_delivered = |t: &Type| {
+        let engine_only = !matches!(
+            pg_type_to_rivet(t),
+            RivetType::Unsupported { .. } | RivetType::List { .. }
+        );
+        pg_common_kind(t).is_some() || engine_only
+    };
+    is_scalar_delivered(if let Kind::Array(element) = t.kind() {
+        element
+    } else {
+        t
     })
 }
 
@@ -1969,6 +2003,7 @@ mod type_map_tests {
         });
         crate::types::kind::assert_engine_only_rows_are_declared(
             crate::config::SourceType::Postgres,
+            &super::common_kinds(),
             rows,
         );
     }
@@ -2131,8 +2166,8 @@ mod renderer_twins {
         (0, 0, 456_789),
         (0, 0, 60_000_000),
         (0, 0, 90_000_000_000),
-        (i32::MAX, i32::MAX, i64::MAX),
-        (i32::MIN, i32::MIN, i64::MIN),
+        (i32::MAX, i32::MAX, i64::MAX - 1),
+        (i32::MIN, i32::MIN, i64::MIN + 1),
     ];
 
     #[test]

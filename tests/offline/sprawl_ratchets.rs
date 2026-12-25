@@ -66,24 +66,12 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     ("src/init/yaml_scaffold.rs::export_block_lines#1", 242),
     (
-        "crates/rivet-load/src/load/orchestrate.rs::load_incremental_job#1",
-        151,
-    ),
-    (
-        "crates/rivet-load/src/load/orchestrate.rs::load_one_cdc_base#1",
-        154,
-    ),
-    (
         "crates/rivet-load/src/load/plan.rs::build_plans_keyed#1",
         161,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/apply_cmd.rs::run_apply_command#1",
-        239,
-    ),
-    (
-        "crates/rivet-pipeline/src/pipeline/cdc/sink.rs::run_to_files#1",
-        184,
+        238,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
@@ -103,11 +91,11 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/job.rs::execute_resolved_plan#1",
-        205,
+        186,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/job.rs::run_export_job_inner#1",
-        199,
+        192,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset#1",
@@ -132,7 +120,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/validate_manifest.rs::verify_unredacted#1",
-        222,
+        188,
     ),
     ("crates/rivet-plan/src/plan/build.rs::build_plan_on#1", 168),
     (
@@ -150,7 +138,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         "crates/rivet-source-mysql/src/mysql/arrow_convert.rs::build_array#1",
         290,
     ),
-    ("crates/rivet-source-mysql/src/mysql/cdc.rs::fill#1", 228),
+    ("crates/rivet-source-mysql/src/mysql/cdc.rs::fill#1", 213),
     (
         "crates/rivet-source-oracle/src/source/oracle/arrow_convert.rs::build_column#1",
         155,

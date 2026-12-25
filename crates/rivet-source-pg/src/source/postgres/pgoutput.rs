@@ -1,9 +1,7 @@
 //! The `pgoutput` logical-decoding message format — PURE bytes-in, message-out.
 
-#![allow(dead_code)]
-
 use crate::error::Result;
-use crate::source::cdc::tx_buffer::{SpooledTail, TxBuffer, replay};
+use crate::source::cdc::tx_buffer::{SpooledTail, TxBuffer};
 use crate::source::postgres::cdc::TX_TERMS;
 
 /// An LSN as PostgreSQL prints it (`X/X`, hex halves).
@@ -331,8 +329,7 @@ pub(crate) fn value_from_binary(
         21 => V::Int(de::<i16>(&ty, raw, "int2")? as i64),
         #[expect(clippy::as_conversions)]
         23 => V::Int(de::<i32>(&ty, raw, "int4")? as i64),
-        #[expect(clippy::as_conversions)]
-        700 => V::Float(de::<f32>(&ty, raw, "float4")? as f64),
+        700 => V::Float(float4_shortest(de::<f32>(&ty, raw, "float4")?)),
         701 => V::Float(de::<f64>(&ty, raw, "float8")?),
         1184 => {
             V::DateTime(de::<chrono::DateTime<chrono::Utc>>(&ty, raw, "timestamptz")?.naive_utc())
@@ -379,8 +376,7 @@ pub(crate) fn value_from_binary(
         1016 => array_of(de::<Vec<Option<i64>>>(&ty, raw, "int8[]")?, V::Int),
         1000 => array_of(de::<Vec<Option<bool>>>(&ty, raw, "bool[]")?, V::Bool),
         1021 => array_of(de::<Vec<Option<f32>>>(&ty, raw, "float4[]")?, |v| {
-            #[expect(clippy::as_conversions)]
-            V::Float(v as f64)
+            V::Float(float4_shortest(v))
         }),
         1022 => array_of(de::<Vec<Option<f64>>>(&ty, raw, "float8[]")?, V::Float),
         1009 | 1014 | 1015 => array_of(de::<Vec<Option<String>>>(&ty, raw, "text[]")?, |v| {
@@ -396,6 +392,11 @@ pub(crate) fn value_from_binary(
             ty.name()
         ),
     })
+}
+
+/// A `float4` as the double its shortest decimal text names: 1.1, not 1.100000023841858.
+fn float4_shortest(v: f32) -> f64 {
+    v.to_string().parse().unwrap_or_else(|_| f64::from(v))
 }
 
 /// Raw `time` microseconds, refusing 24:00:00 (a day-length value no time-of-day can hold).
@@ -467,10 +468,36 @@ pub(crate) struct Assembler {
     relations: std::collections::HashMap<u32, RelationInfo>,
     /// The open transaction's events: in memory to the cap, then on disk, until its `Commit`.
     tx: TxBuffer,
+    /// How a cell of each type met on the stream is read.
+    pub(crate) types: super::wire_types::WireTypes,
+    /// The columns a captured table may deliver; `None` delivers all of them.
+    keep: Option<KeepColumns>,
+    /// Whether `(schema, table)` is a relation the run does not mean.
+    foreign: Option<ForeignTwin>,
+    /// Whether a change says the type each cell was written under: only a run whose columns can change under it needs it.
+    says_types: bool,
     /// A refusal inside the CURRENT transaction poisons the rest of it.
     poisoned: Option<(crate::error::Code, String)>,
     /// The open transaction's commit LSN as text, for the spill log lines.
     at: String,
+    /// The slot the messages come from, named in a refusal.
+    slot: String,
+}
+
+/// Whether a `schema`, `table` is a relation no capture names but shares a name with one.
+pub(crate) type ForeignTwin = Box<dyn Fn(&str, &str) -> bool>;
+
+/// The columns `(schema, table)` may deliver, or `None` for all of them.
+pub(crate) type KeepColumns = Box<dyn Fn(&str, &str) -> Option<Vec<String>>>;
+
+/// One decoded row image: the delivered columns, and why the change may not be written.
+#[derive(Default)]
+struct Image {
+    names: Vec<String>,
+    values: Vec<crate::source::cdc::value::RivetValue>,
+    unrecovered: Vec<String>,
+    unrepresentable: Vec<String>,
+    gone: Vec<String>,
 }
 
 struct RelationInfo {
@@ -479,6 +506,30 @@ struct RelationInfo {
     columns: Vec<Column>,
     /// Built once per relation, shared by every event that references it.
     names: std::sync::Arc<[String]>,
+    /// The type each of `names` is written under, when the run says it.
+    types: Option<std::sync::Arc<[String]>>,
+    /// The columns the run may not deliver, by position.
+    hidden: Vec<bool>,
+    /// The columns declared text, by position.
+    as_text: Vec<bool>,
+    /// A relation the run does not mean.
+    foreign: bool,
+}
+
+/// The type a column's cells are written under, its modifier included.
+fn written_type(c: &Column) -> String {
+    format!("{}:{}", c.type_oid, c.type_modifier)
+}
+
+impl RelationInfo {
+    /// The types of an old image's columns `names`, when the run says them.
+    fn types_under(&self, names: Option<&[String]>) -> Option<std::sync::Arc<[String]>> {
+        self.types.as_ref()?;
+        names?
+            .iter()
+            .map(|n| self.columns.iter().find(|c| c.name == *n).map(written_type))
+            .collect()
+    }
 }
 
 /// A committed transaction: its in-memory head, then a tail on disk when it crossed the cap.
@@ -506,22 +557,53 @@ impl Default for Assembler {
     }
 }
 
-/// The next event of a spilled tail, decoded; `None` once the tail is done.
-pub(crate) fn next_spooled(
-    tail: &mut Option<SpooledTail>,
-) -> Result<Option<crate::source::cdc::ChangeEvent>> {
-    replay(tail, crate::source::cdc::spill::decode_event)
-}
-
 impl Assembler {
     /// An assembler whose oversized transactions spill under `spill_dir` (`None` refuses them).
     pub(crate) fn new(spill_dir: Option<std::path::PathBuf>) -> Self {
         Self {
             relations: std::collections::HashMap::new(),
             tx: TxBuffer::new(&TX_TERMS, spill_dir),
+            types: super::wire_types::WireTypes::default(),
+            keep: None,
+            foreign: None,
+            says_types: false,
             poisoned: None,
             at: String::new(),
+            slot: String::new(),
         }
+    }
+
+    /// The same assembler for the messages of `slot`.
+    pub(crate) fn of_slot(mut self, slot: &str) -> Self {
+        self.slot = slot.to_string();
+        self
+    }
+
+    /// The same assembler delivering only the columns `keep` names and no change of a `foreign` relation.
+    pub(crate) fn keeping(mut self, keep: Option<KeepColumns>, foreign: ForeignTwin) -> Self {
+        self.keep = keep;
+        self.foreign = Some(foreign);
+        self
+    }
+
+    /// The same assembler for a run of `mode`: an unbounded run's changes name their types.
+    pub(crate) fn draining(mut self, mode: crate::source::cdc::DrainMode) -> Self {
+        self.says_types = !mode.is_bounded();
+        self
+    }
+
+    /// Drop what a batch left open: the next one is read from the slot again.
+    pub(crate) fn reopen(&mut self) {
+        self.tx.clear();
+        self.poisoned = None;
+    }
+
+    /// The `schema.table` of each relation id a TRUNCATE names, as far as the stream has described them.
+    pub(crate) fn relation_names(&self, ids: &[u32]) -> Vec<(String, String)> {
+        ids.iter()
+            .filter_map(|id| self.relations.get(id))
+            .map(|r| (r.schema.clone(), r.table.clone()))
+            .collect()
     }
 
     /// Feed one message. Returns the transaction when it COMMITS, and `None` before then.
@@ -567,8 +649,27 @@ impl Assembler {
                 name,
                 columns,
             } => {
-                let names: std::sync::Arc<[String]> =
-                    columns.iter().map(|c| c.name.clone()).collect();
+                let keep = self.keep.as_ref().and_then(|of| of(&namespace, &name));
+                let hidden: Vec<bool> = columns
+                    .iter()
+                    .map(|c| keep.as_ref().is_some_and(|k| !k.contains(&c.name)))
+                    .collect();
+                let names: std::sync::Arc<[String]> = columns
+                    .iter()
+                    .zip(&hidden)
+                    .filter(|(_, hidden)| !**hidden)
+                    .map(|(c, _)| c.name.clone())
+                    .collect();
+                let types = self.says_types.then(|| {
+                    columns
+                        .iter()
+                        .zip(&hidden)
+                        .filter(|(_, hidden)| !**hidden)
+                        .map(|(c, _)| written_type(c))
+                        .collect()
+                });
+                let as_text = self.types.declared_text_of(&name, &columns);
+                let foreign = self.foreign.as_ref().is_some_and(|f| f(&namespace, &name));
                 self.relations.insert(
                     relation_id,
                     RelationInfo {
@@ -576,12 +677,16 @@ impl Assembler {
                         table: name,
                         columns,
                         names,
+                        types,
+                        hidden,
+                        as_text,
+                        foreign,
                     },
                 );
                 Ok(None)
             }
             Message::Insert { relation_id, after } => {
-                let after = self.decode_tuple(relation_id, &after)?;
+                let after = self.decode_tuple(relation_id, &after, false)?;
                 self.buffer(ChangeOp::Insert, relation_id, None, Some(after))
             }
             Message::Update {
@@ -592,19 +697,19 @@ impl Assembler {
                 let after = merge_unchanged_toast(&after, before.as_deref());
                 let before = before
                     .as_deref()
-                    .map(|t| self.decode_tuple(relation_id, t))
+                    .map(|t| self.decode_tuple(relation_id, t, true))
                     .transpose()?;
-                let after = self.decode_tuple(relation_id, &after)?;
+                let after = self.decode_tuple(relation_id, &after, false)?;
                 self.buffer(ChangeOp::Update, relation_id, before, Some(after))
             }
             Message::Delete {
                 relation_id,
                 before,
             } => {
-                let before = self.decode_tuple(relation_id, &before)?;
+                let before = self.decode_tuple(relation_id, &before, true)?;
                 self.buffer(ChangeOp::Delete, relation_id, Some(before), None)
             }
-            Message::Commit { commit_lsn, .. } => self.close(commit_lsn).map(Some),
+            Message::Commit { end_lsn, .. } => self.close(end_lsn).map(Some),
             Message::Truncate { relation_ids } => {
                 let named: Vec<String> = relation_ids
                     .iter()
@@ -632,15 +737,48 @@ impl Assembler {
         &mut self,
         op: crate::source::cdc::ChangeOp,
         relation_id: u32,
-        before: Option<Vec<crate::source::cdc::value::RivetValue>>,
-        after: Option<Vec<crate::source::cdc::value::RivetValue>>,
+        before: Option<Image>,
+        after: Option<Image>,
     ) -> Result<Option<Closed>> {
+        use crate::source::cdc::ChangeOp;
         let rel = self.relations.get(&relation_id).ok_or_else(|| {
             crate::error::coded(
                 crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                 format!("pgoutput: relation {relation_id} vanished between decode and buffer"),
             )
         })?;
+        if rel.foreign {
+            return Ok(None);
+        }
+        let refusal = |img: &Image| img.refusal(&self.slot, &rel.schema, &rel.table);
+        let before_poison = before.as_ref().and_then(refusal);
+        let (poison, before_poison) = match op {
+            ChangeOp::Delete => (before_poison, None),
+            ChangeOp::Insert | ChangeOp::Update => {
+                (after.as_ref().and_then(refusal), before_poison)
+            }
+        };
+        let (before, old_names) = before
+            .map(|i| (i.values, std::sync::Arc::<[String]>::from(i.names)))
+            .unzip();
+        let after = after.map(|i| i.values);
+        let image_types = match op {
+            ChangeOp::Delete => rel.types_under(old_names.as_deref()),
+            ChangeOp::Insert | ChangeOp::Update => rel.types.clone(),
+        };
+        let (image_names, before_names) = match op {
+            ChangeOp::Delete => (old_names, None),
+            ChangeOp::Insert | ChangeOp::Update => (Some(rel.names.clone()), old_names),
+        };
+        if self.keep.is_some()
+            && op == ChangeOp::Update
+            && poison.is_none()
+            && before_poison.is_none()
+            && let (Some(b), Some(a), Some(bn)) = (&before, &after, &before_names)
+            && super::column_grants::only_unread_columns_changed(&rel.names, a, bn, b)
+        {
+            return Ok(None);
+        }
         let ev = crate::source::cdc::ChangeEvent {
             op,
             schema: rel.schema.clone(),
@@ -649,32 +787,30 @@ impl Assembler {
             after,
             position: crate::source::cdc::Position::new(serde_json::Value::Null),
             committed: false,
-            image_names: Some(rel.names.clone()),
+            image_names,
             seq: 0,
-            poison: None,
+            poison,
             row_id: None,
-            before_names: None,
-            before_poison: None,
+            before_names,
+            before_poison,
             image_labels: None,
+            image_types,
         };
         self.tx
             .push(ev, crate::source::cdc::spill::encode_event, &self.at)?;
         Ok(None)
     }
 
-    /// Close the open transaction at `commit_lsn`: the position on every row, `committed` on the LAST only (on disk when it spilled).
-    fn close(&mut self, commit_lsn: u64) -> Result<Closed> {
-        let text = lsn_text(commit_lsn);
+    /// Close the open transaction at `end_lsn`, the position a slot advanced to it does not send again: the position on every row, `committed` on the LAST only (on disk when it spilled).
+    fn close(&mut self, end_lsn: u64) -> Result<Closed> {
+        let text = lsn_text(end_lsn);
         let position = crate::source::cdc::Position::new(serde_json::json!({ "lsn": text }));
         let (head, tail) = self.tx.close_transaction(&position, &text)?;
         Ok(Closed { head, tail })
     }
 
-    fn decode_tuple(
-        &self,
-        relation_id: u32,
-        cells: &[Cell],
-    ) -> Result<Vec<crate::source::cdc::value::RivetValue>> {
+    fn decode_tuple(&self, relation_id: u32, cells: &[Cell], old: bool) -> Result<Image> {
+        use super::wire_types::CellRead;
         use crate::source::cdc::value::RivetValue as V;
         let Some(rel) = self.relations.get(&relation_id) else {
             crate::rivet_bail!(
@@ -694,22 +830,42 @@ impl Assembler {
                 rel.columns.len()
             );
         }
-        cells
-            .iter()
-            .zip(&rel.columns)
-            .map(|(cell, col)| match cell {
-                Cell::Null => Ok(V::Null),
-                Cell::Binary(raw) => value_from_binary(col.type_oid, raw),
-                Cell::ToastUnchanged => crate::rivet_bail!(
-                    crate::error::codes::SOURCE_CDC_CELL_UNSUPPORTED,
-                    "pgoutput: {}.{}: column `{}` is an unchanged TOAST value this \
-                     UPDATE did not carry, and no pre-image holds it. Set REPLICA \
-                     IDENTITY FULL on the table so the old row travels with the \
-                     change, then re-capture.",
-                    rel.schema,
-                    rel.table,
-                    col.name
-                ),
+        let mut img = Image::default();
+        let columns = rel.columns.iter().zip(&rel.hidden).zip(&rel.as_text);
+        for (cell, ((col, hidden), as_text)) in cells.iter().zip(columns) {
+            let sent = !old || (col.is_key && *cell != Cell::ToastUnchanged);
+            if *hidden || !sent {
+                continue;
+            }
+            let value = match cell {
+                Cell::Null => V::Null,
+                Cell::ToastUnchanged => {
+                    img.unrecovered.push(col.name.clone());
+                    V::Null
+                }
+                Cell::Binary(raw) => match self.types.read(col.type_oid, raw, *as_text) {
+                    CellRead::Value(v) => v,
+                    CellRead::Unrepresentable => {
+                        img.unrepresentable.push(col.name.clone());
+                        V::Null
+                    }
+                    CellRead::Gone => {
+                        img.gone
+                            .push(format!("{} (oid {})", col.name, col.type_oid));
+                        V::Null
+                    }
+                    CellRead::NeedsServer(oid) => crate::rivet_bail!(
+                        crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                        "pgoutput: {}.{}: column `{}` (oid {oid}) was not rendered before \
+                         its row was assembled",
+                        rel.schema,
+                        rel.table,
+                        col.name
+                    ),
+                },
+                Cell::Text(raw) if self.types.may_arrive_as_text(col.type_oid) => {
+                    V::Bytes(raw.clone())
+                }
                 Cell::Text(_) => crate::rivet_bail!(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                     "pgoutput: {}.{}: column `{}` arrived in TEXT form. The slot must \
@@ -720,26 +876,78 @@ impl Assembler {
                     rel.table,
                     col.name
                 ),
-            })
-            .collect()
+            };
+            img.values.push(value);
+            if old {
+                img.names.push(col.name.clone());
+            }
+        }
+        Ok(img)
+    }
+}
+
+impl Image {
+    /// Why a change carrying this image may not be written, or `None`.
+    fn refusal(&self, slot: &str, schema: &str, table: &str) -> Option<String> {
+        if !self.unrecovered.is_empty() {
+            return Some(format!(
+                "pgoutput: {schema}.{table}: column(s) [{}] are an unchanged-TOAST value this \
+                 UPDATE did not carry, and no pre-image holds it. Capture the old row with the \
+                 change: `ALTER TABLE {schema}.{table} REPLICA IDENTITY FULL;`",
+                self.unrecovered.join(", ")
+            ));
+        }
+        if !self.unrepresentable.is_empty() {
+            return Some(format!(
+                "pg cdc: {schema}.{table}: column(s) [{}] hold a value rivet cannot decode \
+                 faithfully (e.g. `infinity`, a time of 24:00:00). rivet refuses rather than \
+                 writing NULL. Map such values to representable ones in the source, or exclude \
+                 the column from capture.",
+                self.unrepresentable.join(", ")
+            ));
+        }
+        (!self.gone.is_empty()).then(|| {
+            format!(
+                "pg cdc: {schema}.{table}: column(s) [{}] hold a value of a type that was dropped \
+                 after the change was written, so nothing says how to read it. \
+                 Drop the stream's slot (`SELECT pg_drop_replication_slot('{slot}')`), then {}",
+                self.gone.join(", "),
+                crate::source::cdc::checkpoint_identity::RECOVER
+            )
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::source::cdc::tx_buffer::replay;
+
     /// Every event of a closed transaction in order, the spilled tail replayed after the head.
     fn events(closed: Option<Closed>) -> Vec<crate::source::cdc::ChangeEvent> {
         let Some(Closed { head, mut tail }) = closed else {
             return Vec::new();
         };
         let mut out = head;
-        while let Some(ev) = next_spooled(&mut tail).expect("replay") {
+        while let Some(ev) =
+            replay(&mut tail, crate::source::cdc::spill::decode_event).expect("replay")
+        {
             out.push(ev);
         }
         out
     }
 
     use super::*;
+
+    /// Commit the open transaction and return the refusal its only change carries.
+    fn only_poison(a: &mut Assembler) -> String {
+        let commit = Message::Commit {
+            commit_lsn: 1,
+            end_lsn: 2,
+        };
+        let mut evs = events(a.push(commit).expect("commit"));
+        assert_eq!(evs.len(), 1);
+        evs.remove(0).poison.expect("a refusal")
+    }
 
     /// Real bytes from a real server, not a hand-built fixture.
     fn fixture() -> Vec<Vec<u8>> {
@@ -1267,12 +1475,15 @@ mod tests {
         let causes: std::collections::BTreeSet<&str> = refused.iter().map(String::as_str).collect();
         assert_eq!(
             causes.len(),
-            2,
-            "two distinct refusals — the unchanged TOAST and the TRUNCATE: {causes:#?}"
+            1,
+            "the TRUNCATE is the only refusal of a message: {causes:#?}"
         );
         assert!(
-            causes.iter().any(|e| e.contains("unchanged TOAST")),
-            "the DEFAULT-identity UPDATE must refuse, naming the column: {refused:?}"
+            yielded.iter().flatten().any(|e| e
+                .poison
+                .as_ref()
+                .is_some_and(|w| w.contains("unchanged-TOAST"))),
+            "the DEFAULT-identity UPDATE carries its refusal, naming the column"
         );
         assert!(
             causes.iter().any(|e| e.contains("TRUNCATE")),
@@ -1283,7 +1494,7 @@ mod tests {
             yielded.iter().filter(|t| !t.is_empty()).collect();
         assert_eq!(
             real.iter().map(|t| t.len()).collect::<Vec<_>>(),
-            vec![3, 1],
+            vec![3, 2, 1],
             "MULTI-row transactions, deliberately: with one row per transaction \
              `i == last`, `true` and `i == 0` are the same answer and every one of \
              those mutants survives — measured, and the sixth time this session a \
@@ -1402,7 +1613,7 @@ mod tests {
             })
             .collect();
         let pos = format!("{:?}", got[0].position);
-        assert!(pos.contains("1/A0"), "{pos}");
+        assert!(pos.contains("1/B0"), "the end of the commit: {pos}");
         assert_eq!(
             seen,
             vec![
@@ -1482,17 +1693,117 @@ mod tests {
             }],
         })
         .expect("relation");
-        let err = a
-            .push(Message::Update {
-                relation_id: 1,
-                before: None,
-                after: vec![Cell::ToastUnchanged],
-            })
-            .expect_err("an unchanged TOAST value is not a value");
-        let text = format!("{err:#}");
+        a.push(Message::Update {
+            relation_id: 1,
+            before: None,
+            after: vec![Cell::ToastUnchanged],
+        })
+        .expect("the refusal waits for the change's turn");
+        let text = only_poison(&mut a);
         assert!(
             text.contains("big") && text.contains("REPLICA IDENTITY FULL"),
             "{text}"
+        );
+    }
+
+    /// A `bigint` column, and a relation of them.
+    fn bigints(names: &[&str]) -> Message {
+        let columns = names
+            .iter()
+            .map(|n| Column {
+                name: n.to_string(),
+                type_oid: 20,
+                type_modifier: -1,
+                is_key: true,
+            })
+            .collect();
+        Message::Relation {
+            relation_id: 1,
+            namespace: "public".into(),
+            name: "t".into(),
+            columns,
+        }
+    }
+
+    /// A row of `bigint` cells.
+    fn cells(values: &[i64]) -> Vec<Cell> {
+        let cell = |v: &i64| Cell::Binary(v.to_be_bytes().to_vec());
+        values.iter().map(cell).collect()
+    }
+
+    /// Under column grants only the readable columns arrive, each with its type, and an update of an unreadable one alone is no change.
+    #[test]
+    fn a_column_the_run_may_not_read_never_leaves_the_assembler() {
+        let keep: KeepColumns = Box::new(|_, _| Some(vec!["id".to_string(), "v".to_string()]));
+        let mut a = Assembler::default()
+            .draining(crate::source::cdc::DrainMode::Continuous)
+            .keeping(Some(keep), Box::new(|_, _| false));
+        a.push(bigints(&["id", "secret", "v"])).unwrap();
+        let update = |before: &[i64], after: &[i64]| Message::Update {
+            relation_id: 1,
+            before: Some(cells(before)),
+            after: cells(after),
+        };
+        a.push(update(&[1, 7, 3], &[1, 8, 3])).unwrap();
+        a.push(update(&[1, 8, 3], &[1, 8, 4])).unwrap();
+        a.push(Message::Delete {
+            relation_id: 1,
+            before: cells(&[1, 8, 4]),
+        })
+        .unwrap();
+        let commit = Message::Commit {
+            commit_lsn: 1,
+            end_lsn: 2,
+        };
+        let seen = events(a.push(commit).unwrap());
+        let ops: Vec<_> = seen.iter().map(|e| e.op).collect();
+        use crate::source::cdc::ChangeOp;
+        assert_eq!(ops, [ChangeOp::Update, ChangeOp::Delete]);
+        for ev in &seen {
+            assert_eq!(ev.image_names.as_deref().unwrap(), ["id", "v"]);
+            assert_eq!(ev.image_types.as_deref().unwrap(), ["20:-1", "20:-1"]);
+        }
+    }
+
+    /// A batch read again starts clean: what the last one left open is not in its way.
+    #[test]
+    fn a_reopened_assembler_forgets_the_open_transaction() {
+        let begin = || Message::Begin {
+            final_lsn: 1,
+            xid: 1,
+        };
+        let insert = |id: i64| Message::Insert {
+            relation_id: 1,
+            after: cells(&[id]),
+        };
+        let mut a = Assembler::default();
+        a.push(bigints(&["id"])).unwrap();
+        a.push(begin()).unwrap();
+        a.push(insert(1)).unwrap();
+        a.reopen();
+        a.push(begin()).unwrap();
+        a.push(insert(2)).unwrap();
+        let commit = Message::Commit {
+            commit_lsn: 1,
+            end_lsn: 2,
+        };
+        assert_eq!(events(a.push(commit).unwrap()).len(), 1);
+    }
+
+    /// A cell of a type with a binary form that arrives as text is refused, not delivered in the session's format.
+    #[test]
+    fn a_text_cell_of_a_binary_type_is_refused() {
+        let mut a = Assembler::default();
+        a.push(bigints(&["id"])).unwrap();
+        let err = a
+            .push(Message::Insert {
+                relation_id: 1,
+                after: vec![Cell::Text(b"1".to_vec())],
+            })
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("arrived in TEXT form"),
+            "{err:#}"
         );
     }
 
@@ -1638,14 +1949,13 @@ mod tests {
         .expect("begin");
 
         let id = Cell::Binary(7i64.to_be_bytes().to_vec());
-        let err = a
-            .push(Message::Update {
-                relation_id: 1,
-                before: Some(vec![id.clone(), Cell::ToastUnchanged]),
-                after: vec![id, Cell::ToastUnchanged],
-            })
-            .expect_err("a marker cannot be recovered from a marker");
-        let text = format!("{err:#}");
+        a.push(Message::Update {
+            relation_id: 1,
+            before: Some(vec![id.clone(), Cell::ToastUnchanged]),
+            after: vec![id, Cell::ToastUnchanged],
+        })
+        .expect("the refusal waits for the change's turn");
+        let text = only_poison(&mut a);
         assert!(
             text.contains("big") && text.contains("no pre-image holds it"),
             "the refusal must name the column and say the pre-image is no help — \

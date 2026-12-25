@@ -1,6 +1,7 @@
 //! MySQL → Arrow conversion machinery — twin of `postgres/arrow_convert.rs`.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use arrow::array::{
@@ -91,6 +92,36 @@ fn derive_decimal_ps(column_length: u32, scale: u8, signed: bool) -> Option<(u8,
 
 /// The widest `BIT(n)` whose every value fits a signed 64-bit integer; `BIT(64)` is delivered unsigned.
 const BIT_INT64_MAX_WIDTH: u32 = 63;
+
+/// The columns the mapper tells apart: every wire type, signed and not, one wide and wider, binary and text.
+fn told_apart() -> impl Iterator<Item = mysql::Column> {
+    (0..=u8::MAX)
+        .filter_map(|n| ColumnType::try_from(n).ok())
+        .flat_map(|t| [ColumnFlags::empty(), ColumnFlags::UNSIGNED_FLAG].map(|f| (t, f)))
+        .flat_map(|(t, f)| [1, 11].map(|length| (t, f, length)))
+        .flat_map(|(t, f, length)| [63, 33].map(|c| (t, f, length, c)))
+        .map(|(t, flags, length, charset)| {
+            mysql::Column::new(t)
+                .with_flags(flags)
+                .with_column_length(length)
+                .with_character_set(charset)
+        })
+}
+
+/// The common kinds the columns the mapper tells apart are read as.
+pub(super) fn common_kinds() -> Vec<CommonKind> {
+    CommonKind::each_once(told_apart().filter_map(|c| mysql_common_kind(&c)))
+}
+
+/// The names of the native types a column is delivered from without an override.
+pub(super) fn native_types() -> Vec<String> {
+    let delivered = told_apart().filter_map(|c| {
+        let source = SourceColumn::simple("c", mysql_native_type_name(&c), true);
+        let mapping = mysql_mapping(&source, mysql_type_to_rivet(&c));
+        mapping.arrow_type.map(|_| source.native_type)
+    });
+    delivered.collect::<BTreeSet<_>>().into_iter().collect()
+}
 
 /// The common kind a MySQL column is read as, or `None` for a type this engine alone carries.
 fn mysql_common_kind(col: &mysql::Column) -> Option<CommonKind> {
@@ -811,47 +842,42 @@ fn parse_time_str_to_micros(s: &str) -> Option<i64> {
     Some(if neg { -total } else { total })
 }
 
-/// Largest integer magnitude a `float8` holds exactly (2^53).
-const F64_EXACT_INT_MAX: i128 = 1 << 53;
-/// Largest integer magnitude a `float4` holds exactly (2^24).
-const F32_EXACT_INT_MAX: i128 = 1 << 24;
-
-/// A MySQL integer under a `float4`/`float8` override as a float, or a coded refusal when the float cannot hold it exactly.
-fn exact_float(v: i128, max: i128, kind: &str, wider: &str, column: &str) -> Result<f64> {
-    if v.abs() > max {
-        crate::rivet_bail!(
-            crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+/// The refusal of a MySQL integer a `float4`/`float8` override cannot hold exactly.
+fn rounded_int(v: i128, max: i128, kind: &str, wider: &str, column: &str) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+        format!(
             "column `{column}` is declared {kind} by a `columns:` override but holds {v}, which a \
              {kind} cannot hold exactly (exact up to {max}) — rivet refuses rather than rounding \
              it. {wider}"
-        );
-    }
-    #[expect(clippy::as_conversions)]
-    Ok(v as f64)
+        ),
+    )
 }
 
-/// [`exact_float`] for `float8`.
+/// A MySQL integer under a `float8` override, or a coded refusal when the float cannot hold it exactly.
 fn exact_f64(v: i128, column: &str) -> Result<f64> {
-    exact_float(
-        v,
-        F64_EXACT_INT_MAX,
-        "float8",
-        "Declare `decimal(20,0)` to keep the integer, or remove the override.",
-        column,
-    )
+    crate::types::decimal::exact_f64_of_int(v).ok_or_else(|| {
+        rounded_int(
+            v,
+            crate::types::decimal::F64_EXACT_INT_MAX,
+            "float8",
+            "Declare `decimal(20,0)` to keep the integer, or remove the override.",
+            column,
+        )
+    })
 }
 
-/// [`exact_float`] for `float4`.
+/// [`exact_f64`] for `float4`.
 fn exact_f32(v: i128, column: &str) -> Result<f32> {
-    #[expect(clippy::as_conversions)]
-    exact_float(
-        v,
-        F32_EXACT_INT_MAX,
-        "float4",
-        "Declare `float8` (exact up to 9007199254740992) or `decimal(20,0)`, or remove the override.",
-        column,
-    )
-    .map(|f| f as f32)
+    crate::types::decimal::exact_f32_of_int(v).ok_or_else(|| {
+        rounded_int(
+            v,
+            crate::types::decimal::F32_EXACT_INT_MAX,
+            "float4",
+            "Declare `float8` (exact up to 9007199254740992) or `decimal(20,0)`, or remove the override.",
+            column,
+        )
+    })
 }
 
 /// A text cell that no parse of `target` accepts: refused by code, never written as NULL.

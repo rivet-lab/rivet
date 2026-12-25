@@ -53,7 +53,7 @@ pub(super) fn has_no_delete_image(ct: ColumnType) -> bool {
 }
 
 /// Whether a batch cell of wire type `ct` read into a `Utf8` field is the server's text of the value: `sql_variant`, a CLR UDT, or a date-time type declared `text`.
-fn utf8_is_rendered(ct: ColumnType) -> bool {
+pub(super) fn utf8_is_rendered(ct: ColumnType) -> bool {
     renders_as_text(ct)
         || matches!(
             ct,
@@ -66,7 +66,6 @@ fn utf8_is_rendered(ct: ColumnType) -> bool {
                 | ColumnType::Int2
                 | ColumnType::Int4
                 | ColumnType::Int8
-                | ColumnType::Intn
                 | ColumnType::Decimaln
                 | ColumnType::Numericn
                 | ColumnType::Money
@@ -192,34 +191,78 @@ const UNIX_EPOCH_DAY: i32 = 0;
 
 use crate::source::value_within_ceiling;
 
+/// Every SQL Server wire type a common kind reads, with that kind; a type this engine alone carries is not here.
+const COMMON_WIRE_TYPES: [(ColumnType, CommonKind); 27] = [
+    (ColumnType::Bit, CommonKind::Bool),
+    (ColumnType::Bitn, CommonKind::Bool),
+    (ColumnType::Int1, CommonKind::I16),
+    (ColumnType::Int2, CommonKind::I16),
+    (ColumnType::Int4, CommonKind::I32),
+    (ColumnType::Int8, CommonKind::I64),
+    (ColumnType::Float4, CommonKind::F32),
+    (ColumnType::Float8, CommonKind::F64),
+    (ColumnType::Decimaln, CommonKind::Dec),
+    (ColumnType::Numericn, CommonKind::Dec),
+    (ColumnType::Daten, CommonKind::Date),
+    (ColumnType::Datetime, CommonKind::Naive),
+    (ColumnType::Datetime4, CommonKind::Naive),
+    (ColumnType::Datetimen, CommonKind::Naive),
+    (ColumnType::Datetime2, CommonKind::Naive),
+    (ColumnType::DatetimeOffsetn, CommonKind::Utc),
+    (ColumnType::Timen, CommonKind::Time),
+    (ColumnType::Guid, CommonKind::Uuid),
+    (ColumnType::NVarchar, CommonKind::Text),
+    (ColumnType::NChar, CommonKind::Text),
+    (ColumnType::BigVarChar, CommonKind::Text),
+    (ColumnType::BigChar, CommonKind::Text),
+    (ColumnType::Text, CommonKind::Text),
+    (ColumnType::NText, CommonKind::Text),
+    (ColumnType::BigVarBin, CommonKind::Binary),
+    (ColumnType::BigBinary, CommonKind::Binary),
+    (ColumnType::Image, CommonKind::Binary),
+];
+
+/// Every SQL Server wire type this engine alone delivers, with the type it is read as.
+fn engine_wire_types() -> [(ColumnType, RivetType); 5] {
+    let money = |precision| RivetType::Decimal {
+        precision,
+        scale: 4,
+    };
+    let xml = seeded!(
+        "mssql-xml-refused",
+        no_mapping(ColumnType::Xml),
+        RivetType::String
+    );
+    [
+        (ColumnType::Money, money(19)),
+        (ColumnType::Money4, money(10)),
+        (ColumnType::SSVariant, RivetType::String),
+        (ColumnType::Udt, RivetType::String),
+        (ColumnType::Xml, xml),
+    ]
+}
+
 /// The common kind a SQL Server wire type is read as, or `None` for a type this engine alone carries.
 fn mssql_common_kind(ct: ColumnType) -> Option<CommonKind> {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    Some(match ct {
-        ColumnType::Bit | ColumnType::Bitn => CommonKind::Bool,
-        ColumnType::Int1 | ColumnType::Int2 => CommonKind::I16,
-        ColumnType::Int4 => CommonKind::I32,
-        ColumnType::Int8 | ColumnType::Intn => CommonKind::I64,
-        ColumnType::Float4 => CommonKind::F32,
-        ColumnType::Float8 | ColumnType::Floatn => CommonKind::F64,
-        ColumnType::Decimaln | ColumnType::Numericn => CommonKind::Dec,
-        ColumnType::Daten => CommonKind::Date,
-        ColumnType::Datetime
-        | ColumnType::Datetime4
-        | ColumnType::Datetimen
-        | ColumnType::Datetime2 => CommonKind::Naive,
-        ColumnType::DatetimeOffsetn => CommonKind::Utc,
-        ColumnType::Timen => CommonKind::Time,
-        ColumnType::Guid => CommonKind::Uuid,
-        ColumnType::NVarchar
-        | ColumnType::NChar
-        | ColumnType::BigVarChar
-        | ColumnType::BigChar
-        | ColumnType::Text
-        | ColumnType::NText => CommonKind::Text,
-        ColumnType::BigVarBin | ColumnType::BigBinary | ColumnType::Image => CommonKind::Binary,
-        _ => return None,
-    })
+    COMMON_WIRE_TYPES
+        .iter()
+        .find(|(wire, _)| *wire == ct)
+        .map(|(_, kind)| *kind)
+}
+
+/// The common kinds the wire types are read as.
+pub(super) fn common_kinds() -> Vec<CommonKind> {
+    CommonKind::each_once(COMMON_WIRE_TYPES.map(|(_, kind)| kind))
+}
+
+/// The names of the wire types a column is delivered from without an override.
+pub(super) fn native_types() -> Vec<String> {
+    let common = COMMON_WIRE_TYPES.map(|(ct, _)| ct);
+    common
+        .into_iter()
+        .chain(engine_wire_types().map(|(ct, _)| ct))
+        .map(|ct| format!("{ct:?}").to_lowercase())
+        .collect()
 }
 
 /// The type of a `decimal` / `numeric` column before the catalog supplies its precision and scale.
@@ -232,24 +275,10 @@ fn bare_decimal() -> RivetType {
 
 /// The type of a wire type this engine alone carries, or `Unsupported` for one it does not map.
 fn mssql_engine_type(ct: ColumnType) -> RivetType {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match ct {
-        ColumnType::Money => RivetType::Decimal {
-            precision: 19,
-            scale: 4,
-        },
-        ColumnType::Money4 => RivetType::Decimal {
-            precision: 10,
-            scale: 4,
-        },
-        ColumnType::SSVariant | ColumnType::Udt => RivetType::String,
-        ColumnType::Xml => seeded!(
-            "mssql-xml-refused",
-            no_mapping(ColumnType::Xml),
-            RivetType::String
-        ),
-        other => no_mapping(other),
-    }
+    engine_wire_types()
+        .into_iter()
+        .find(|(wire, _)| *wire == ct)
+        .map_or_else(|| no_mapping(ct), |(_, read)| read)
 }
 
 /// The `Unsupported` type of a wire type this engine does not map.
@@ -1316,10 +1345,18 @@ mod type_map_tests {
             (ColumnType::Int2, Some(I16), RivetType::Int16),
             (ColumnType::Int4, Some(I32), RivetType::Int32),
             (ColumnType::Int8, Some(I64), RivetType::Int64),
-            (ColumnType::Intn, Some(I64), RivetType::Int64),
+            (
+                ColumnType::Intn,
+                None,
+                unsupported("intn", ColumnType::Intn),
+            ),
             (ColumnType::Float4, Some(F32), RivetType::Float32),
             (ColumnType::Float8, Some(F64), RivetType::Float64),
-            (ColumnType::Floatn, Some(F64), RivetType::Float64),
+            (
+                ColumnType::Floatn,
+                None,
+                unsupported("floatn", ColumnType::Floatn),
+            ),
             (ColumnType::Decimaln, Some(Dec), dec(38, 0)),
             (ColumnType::Numericn, Some(Dec), dec(38, 0)),
             (ColumnType::Money, None, dec(19, 4)),
@@ -1386,6 +1423,7 @@ mod type_map_tests {
             .map(|(ct, kind, t)| (format!("{ct:?}").to_lowercase(), kind, t));
         crate::types::kind::assert_engine_only_rows_are_declared(
             crate::config::SourceType::Mssql,
+            &super::common_kinds(),
             rows,
         );
     }

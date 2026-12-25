@@ -706,10 +706,10 @@ fn cdc_ddl_between_runs_is_captured_with_each_runs_schema() {
     assert_eq!(ids.len(), 2, "both shapes captured across their runs");
 }
 
-// RENAME is positionally safe: same arity, values stay in their columns.
+/// A change written before a RENAME is refused, since the log cannot tell a rename from a replaced column; the old name put back delivers each value under the name it was written by.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn cdc_mid_window_rename_is_positionally_safe() {
+fn cdc_mid_window_rename_is_refused_until_the_old_name_is_back() {
     let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("cdc_ddl_ren");
     let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
@@ -722,7 +722,9 @@ fn cdc_mid_window_rename_is_positionally_safe() {
     ))
     .unwrap();
     let _guard = Table(tbl.clone());
-    let rig = ddl_cfg(&tbl);
+    let rig = ddl_cfg(&tbl).no_oracle(
+        "a value written before the rename lands under the old name; the oracle reads the one column the source has now",
+    );
     let out = rig.out_dir();
     rig.run_ok(); // pin
     c.query_drop(format!("INSERT INTO {tbl} VALUES (1,'AAA')"))
@@ -731,25 +733,21 @@ fn cdc_mid_window_rename_is_positionally_safe() {
         .unwrap();
     c.query_drop(format!("INSERT INTO {tbl} VALUES (2,'ZZZ')"))
         .unwrap();
+    assert_refused(
+        &rig.run(),
+        Refused::by_code("RIVET_SOURCE_CDC_UNDECODABLE", 5),
+    );
+    c.query_drop(format!("ALTER TABLE {tbl} ADD COLUMN a VARCHAR(10)"))
+        .unwrap();
     rig.run_ok();
-    // Both values land under the RESOLVED (new) name, positions intact.
-    use arrow::array::StringArray;
-    let mut vals = Vec::new();
-    for b in read_all_parts(&out) {
-        let a2 = b
-            .column(b.schema().index_of("a2").expect("resolved name a2"))
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap()
-            .clone();
-        for r in 0..b.num_rows() {
-            vals.push(a2.value(r).to_string());
-        }
-    }
+    let pair = |id: &str, cell: &str| vec![(id.to_string(), cell.to_string())];
     assert_eq!(
-        vals,
-        vec!["AAA", "ZZZ"],
-        "values stay in their column across a rename"
+        (
+            delivered_cells(&read_all_parts(&out), "a"),
+            delivered_cells(&read_all_parts(&out), "a2")
+        ),
+        (pair("1", "AAA"), pair("2", "ZZZ")),
+        "each value under the name it was written by"
     );
 }
 
@@ -1606,11 +1604,7 @@ fn pg_cdc_delete_with_non_first_pk_lands_in_the_pk_column() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     c.batch_execute(&format!(
         "INSERT INTO {tbl} VALUES ('alice', 42); DELETE FROM {tbl} WHERE id = 42;"
     ))
@@ -1682,11 +1676,7 @@ fn pg_cdc_pk_changing_update_captures_and_does_not_brick() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     c.batch_execute(&format!(
         "INSERT INTO {tbl} VALUES ('a', 1); UPDATE {tbl} SET id = 2 WHERE id = 1;"
     ))
@@ -1737,13 +1727,29 @@ fn pg_cdc_pk_changing_update_captures_and_does_not_brick() {
     );
 }
 
-/// `(op, id, v)` of every row a PostgreSQL capture of `tbl` delivers after `changes`, in `__seq` order.
+type CapturedOps = Vec<(String, Option<i32>, Option<String>)>;
+
+/// `(op, id, v)` of every row a PostgreSQL capture of `tbl` delivers after `changes`, in `__seq` order, the same over each slot kind.
 fn pg_capture_ops(
     tbl: &str,
     create: &str,
     changes: &str,
-    adjust: impl FnOnce(Rig) -> Rig,
-) -> Vec<(String, Option<i32>, Option<String>)> {
+    adjust: impl Fn(Rig) -> Rig,
+) -> CapturedOps {
+    let [ops, over_text] =
+        SLOT_KINDS.map(|make_slot| pg_capture_ops_over(make_slot, tbl, create, changes, &adjust));
+    assert_eq!(over_text, ops, "test_decoding against pgoutput");
+    ops
+}
+
+/// [`pg_capture_ops`] over the slot `make_slot` creates.
+fn pg_capture_ops_over(
+    make_slot: fn(&mut postgres::Client, &str, &[&str]),
+    tbl: &str,
+    create: &str,
+    changes: &str,
+    adjust: impl Fn(Rig) -> Rig,
+) -> CapturedOps {
     use postgres::NoTls;
     let slot = unique_name("rivet_pkabs_slot");
     let _slot = Slot::new(slot.clone());
@@ -1751,11 +1757,7 @@ fn pg_capture_ops(
     c.batch_execute(&format!("DROP TABLE IF EXISTS {tbl}; {create}"))
         .unwrap();
     let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.to_string());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    make_slot(&mut c, &slot, &[tbl]);
     c.batch_execute(changes).unwrap();
     let rig = adjust(pg_mbt_cfg(tbl, &slot));
     let out = rig.out_dir();
@@ -1903,11 +1905,7 @@ fn pg_cdc_an_undecodable_old_cell_in_a_key_move_is_refused_not_nulled() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     c.batch_execute(&format!(
         "UPDATE {tbl} SET id = 2, valid_until = '2025-01-01' WHERE id = 1;"
     ))
@@ -1959,11 +1957,7 @@ fn pg_cdc_warns_about_a_table_whose_changes_carry_no_old_image() {
         c.batch_execute(&format!("DROP TABLE IF EXISTS {tbl}; {create}"))
             .unwrap();
         let guard = PgTable::adopt_on(&postgres_cdc.url(), tbl.to_string());
-        c.execute(
-            "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-            &[&slot],
-        )
-        .unwrap();
+        text_slot(&mut c, &slot);
         c.batch_execute(&format!("INSERT INTO {tbl} VALUES (1, 'a')"))
             .unwrap();
         let rig = pg_mbt_cfg(tbl, &slot);

@@ -35,6 +35,7 @@ const ENGINE_INTERFACE_HOMES: &[&str] = &[
 /// The dispatch enum whose variants name the per-engine source directories and the engines every other enum is compared to.
 const ENGINE_ENUM_OF_DIRS: &str = "SourceType";
 
+const REMEDY_PARTIAL: &str = "inside a home or an engine's own code a question on the engine is one `match` that names every variant: no `==`, `matches!` or catch-all arm";
 const REMEDY_ENGINE: &str = "a decision on the engine belongs behind the engine interface (a trait step, the dialect module or a capability answer), not in shared code";
 
 const REMEDY_EVASION: &str = "an engine enum is named by its own name so the ledger can read it: no alias, rename, re-export, const or qualified path of it";
@@ -581,6 +582,19 @@ fn tuple_cases(p: &Pat) -> Vec<&PatTuple> {
 }
 
 /// Reads the engine branches of one file as `file::context: kind detail` ids.
+/// The methods that compare their receiver with an argument.
+const COMPARING: &[&str] = &["eq", "ne", "contains", "eq_ignore_ascii_case"];
+
+/// The string literals under an expression or a pattern.
+#[derive(Default)]
+struct Literals(Vec<String>);
+
+impl<'ast> Visit<'ast> for Literals {
+    fn visit_lit_str(&mut self, l: &'ast syn::LitStr) {
+        self.0.push(l.value());
+    }
+}
+
 struct Reader<'s, 'a> {
     file: &'s str,
     scope: &'s Scope<'a>,
@@ -642,6 +656,53 @@ impl<'s, 'a> Reader<'s, 'a> {
             hits: Vec::new(),
         };
         h.visit_pat(p);
+        h.hits
+    }
+
+    /// The engine names among `texts`: a variant's name in lower case, alone or as the head of a longer word (`mongodb`).
+    fn engine_words(&self, texts: &[String]) -> Vec<String> {
+        let names = |t: &String| {
+            let word = t.to_lowercase();
+            word.chars().all(|c| c.is_ascii_alphabetic())
+                && self.scope.enums.iter().any(|e| {
+                    e.variants
+                        .iter()
+                        .any(|v| word.starts_with(&v.to_lowercase()))
+                })
+        };
+        texts.iter().filter(|t| names(t)).cloned().collect()
+    }
+
+    /// Records a comparison with an engine named by text in `e`.
+    fn text_in_expr(&mut self, e: &Expr) {
+        let mut found = Literals::default();
+        found.visit_expr(e);
+        self.text(&found.0);
+    }
+
+    /// Records a pattern that names an engine by text.
+    fn text_in_pat(&mut self, p: &Pat) {
+        let mut found = Literals::default();
+        found.visit_pat(p);
+        self.text(&found.0);
+    }
+
+    /// Records the engine names among `texts` as one site.
+    fn text(&mut self, texts: &[String]) {
+        let words = self.engine_words(texts);
+        if !words.is_empty() {
+            self.push("text", &unique_join(&words));
+        }
+    }
+
+    /// The labels of the engine variants an expression names.
+    fn expr_hits(&self, e: &Expr) -> Vec<String> {
+        let mut h = PatHits {
+            scope: self.scope,
+            self_enum: self.self_enum(),
+            hits: Vec::new(),
+        };
+        h.visit_expr(e);
         h.hits
     }
 
@@ -828,6 +889,7 @@ impl<'ast> Visit<'ast> for Reader<'_, '_> {
                 self.push("arm", &unique_join(h));
             }
             let (pat, guard) = arm_pat(arm);
+            self.text_in_pat(pat);
             if !enums.is_empty() && self.engine_wild(pat, &positions) {
                 self.push("wildcard", &enums.join("|"));
             }
@@ -845,6 +907,11 @@ impl<'ast> Visit<'ast> for Reader<'_, '_> {
                 let named: Vec<String> = [l.clone(), r.clone()].into_iter().flatten().collect();
                 self.push("compare", &unique_join(&named));
             }
+            for side in [&i.left, &i.right] {
+                if matches!(&**side, Expr::Lit(_)) {
+                    self.text_in_expr(side);
+                }
+            }
             if l.is_none() {
                 self.visit_expr(&i.left);
             }
@@ -856,7 +923,23 @@ impl<'ast> Visit<'ast> for Reader<'_, '_> {
         visit::visit_expr_binary(self, i);
     }
 
+    fn visit_expr_method_call(&mut self, i: &'ast syn::ExprMethodCall) {
+        if COMPARING.contains(&i.method.to_string().as_str()) {
+            let listed = matches!(&*i.receiver, Expr::Array(_) | Expr::Lit(_));
+            let mut h = Vec::new();
+            for e in i.args.iter().chain(listed.then_some(&*i.receiver)) {
+                h.extend(self.expr_hits(e));
+                self.text_in_expr(e);
+            }
+            if !h.is_empty() {
+                self.push("compare", &unique_join(&h));
+            }
+        }
+        visit::visit_expr_method_call(self, i);
+    }
+
     fn visit_expr_let(&mut self, i: &'ast ExprLet) {
+        self.text_in_pat(&i.pat);
         let h = self.pat_hits(&i.pat);
         if !h.is_empty() {
             self.push("compare", &unique_join(&h));
@@ -911,6 +994,7 @@ impl<'ast> Visit<'ast> for Reader<'_, '_> {
                 if !h.is_empty() {
                     self.push("compare", &unique_join(&h));
                 }
+                self.text_in_pat(&p);
                 self.visit_expr(&e);
                 if let Some(g) = &guard {
                     self.visit_expr(g);
@@ -1262,7 +1346,7 @@ fn enum_drift(files: &[(String, syn::File)], enums: &[EngineEnum]) -> Vec<String
     drift
 }
 
-/// Shared product code branches on no engine, and the reader still finds the branches of the homes.
+/// Shared product code branches on no engine, the homes answer by whole matches, and the reader still finds their branches.
 #[test]
 fn shared_code_branches_on_no_engine() {
     let sources = product_sources();
@@ -1272,14 +1356,29 @@ fn shared_code_branches_on_no_engine() {
         !ENGINE_INTERFACE_HOMES.contains(&f) && !dirs.iter().any(|d| f.starts_with(d))
     });
     assert!(!shared.is_empty(), "no shared product file was read");
-    let in_homes: usize = parse_where(&sources, |f| ENGINE_INTERFACE_HOMES.contains(&f))
+    let homes: Vec<(String, String)> = ENGINE_INTERFACE_HOMES
         .iter()
-        .map(|(f, ast)| read_engine_sites(f, ast, &enums).len())
-        .sum();
+        .map(|h| {
+            let text = crate::source_tree::text(&super::nonvacuity::repo_root().join(h));
+            (h.to_string(), text.expect("read a home").to_string())
+        })
+        .collect();
+    let in_homes: Vec<Vec<String>> = parse_all(&homes)
+        .iter()
+        .map(|(f, ast)| read_engine_sites(f, ast, &enums))
+        .collect();
     assert!(
-        in_homes > 0,
-        "the reader finds no branch even in the homes, so it is blind and zero would read as green"
+        in_homes.iter().all(|sites| !sites.is_empty()),
+        "the reader finds no branch in one of the homes, so it is blind there and zero would read as green: {in_homes:?}"
     );
+    let in_engines = parse_where(&sources, |f| dirs.iter().any(|d| f.starts_with(d)));
+    let partial: Vec<String> = in_engines
+        .iter()
+        .flat_map(|(f, ast)| read_engine_sites(f, ast, &enums))
+        .chain(in_homes.into_iter().flatten())
+        .filter(|s| s.contains(": compare ") || s.contains(": wildcard "))
+        .collect();
+    assert_eq!(partial, Vec::<String>::new(), "{REMEDY_PARTIAL}");
     assert_eq!(
         engine_branch_sites(&shared, &enums),
         Vec::<String>::new(),
@@ -1362,6 +1461,15 @@ fn whole() { pick!(SourceType); }
 fn alias_self(x: SourceType) -> bool { use crate::config::SourceType::{self as S}; S::Mysql == x }
 impl Display for SourceType { fn fmt(&self) -> bool { matches!(self, Self::Mysql) } }
 impl From<SourceType> for Other { fn from(t: SourceType) -> bool { t == SourceType::Mysql } }
+fn t_eq(t: SourceType) -> bool { t.key_name() == "postgres" }
+fn t_arm(t: SourceType) -> u8 { match t.label() { "mysql" => 1, "x" => 2, _ => 3 } }
+fn t_mat(t: SourceType) -> bool { matches!(t.key_name(), "mongodb" | "mssql") }
+fn t_list(t: SourceType) -> bool { ["mssql", "csv"].contains(&t.label()) }
+fn t_call(t: SourceType) -> bool { t.key_name().eq("mysql") }
+fn t_let(t: SourceType) -> bool { if let Some("mysql") = t.name() { true } else { false } }
+fn m_eq(t: SourceType) -> bool { t.eq(&SourceType::Mysql) }
+fn m_list(t: SourceType) -> bool { [SourceType::Mysql, SourceType::Mssql].contains(&t) }
+fn t_said(t: SourceType) -> bool { say("mysql"); t.name() == "mysql: gone" && t.name() == "csv" }
 "##;
 
 #[test]
@@ -1409,6 +1517,17 @@ fn the_reader_counts_engine_branches_and_not_comments_strings_or_test_code() {
         "alias_self: compare SourceType::Mysql",
         "SourceType as Display::fmt: compare SourceType::Mysql",
         "Other as From<SourceType>::from: compare SourceType::Mysql",
+        "t_eq: text postgres",
+        "t_arm: text mysql",
+        "t_mat: text mongodb|mssql",
+        "t_list: text mssql",
+        "t_call: text mysql",
+        "t_let: text mysql",
+        "m_eq: compare SourceType::Mysql",
+        "m_eq: arg SourceType::Mysql",
+        "m_list: compare SourceType::Mysql|SourceType::Mssql",
+        "m_list: arg SourceType::Mysql",
+        "m_list: arg SourceType::Mssql",
     ]
     .map(|s| format!("x.rs::{s}"))
     .to_vec();

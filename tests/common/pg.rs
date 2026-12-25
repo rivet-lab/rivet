@@ -251,11 +251,98 @@ impl Drop for Slot {
             )
             .is_ok()
             {
+                let _ = c.batch_execute(&format!("DROP PUBLICATION IF EXISTS \"{}\"", self.name));
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
     }
+}
+
+/// Create the publication the slot named `slot` is read through, over `tables` (spelled as SQL), as a table owner does for an account without the right.
+pub fn publish_tables(client: &mut postgres::Client, slot: &str, tables: &[&str]) {
+    client
+        .batch_execute(&format!(
+            "CREATE PUBLICATION \"{slot}\" FOR TABLE {}",
+            tables.join(", ")
+        ))
+        .expect("publish the captured tables");
+}
+
+/// Publish `table` on the cdc-standby primary for a slot on its standby, and wait until the standby holds the publication; the guard drops it.
+pub fn publish_for_the_standby(slot: &str, table: &str) -> Slot {
+    use super::env::{PG_STANDBY_PRIMARY_URL, PG_STANDBY_URL};
+    let connect = |url| postgres::Client::connect(url, postgres::NoTls).expect("connect the pair");
+    let guard = Slot::on(PG_STANDBY_PRIMARY_URL, slot.to_string());
+    publish_tables(&mut connect(PG_STANDBY_PRIMARY_URL), slot, &[table]);
+    let mut standby = connect(PG_STANDBY_URL);
+    for _ in 0..60 {
+        let held = standby
+            .query("SELECT 1 FROM pg_publication WHERE pubname = $1", &[&slot])
+            .expect("ask the standby");
+        if !held.is_empty() {
+            return guard;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    panic!("fixture: the standby never held publication {slot}");
+}
+
+/// Create `slot` and its publication over `tables`, as a first run of rivet does.
+pub fn anchor_slot(client: &mut postgres::Client, slot: &str, tables: &[&str]) {
+    publish_tables(client, slot, tables);
+    make_slot(client, slot, "pgoutput");
+}
+
+/// Create a `test_decoding` slot named `slot`, which rivet reads with its text parser.
+pub fn text_slot(client: &mut postgres::Client, slot: &str) {
+    make_slot(client, slot, "test_decoding");
+}
+
+/// The two ways a cell makes its slot: read through `pgoutput`, and through `test_decoding`.
+pub const SLOT_KINDS: [fn(&mut postgres::Client, &str, &[&str]); 2] =
+    [anchor_slot, |client, slot, _| text_slot(client, slot)];
+
+/// Create a logical slot with `plugin`.
+fn make_slot(client: &mut postgres::Client, slot: &str, plugin: &str) {
+    client
+        .execute(
+            "SELECT pg_create_logical_replication_slot($1, $2)",
+            &[&slot, &plugin],
+        )
+        .expect("create the slot");
+}
+
+/// The `(lsn, line)` of every change the slot still holds, in the server's own text whatever the slot's plugin; the slot does not move.
+pub fn slot_lines(client: &mut postgres::Client, slot: &str) -> Vec<(String, String)> {
+    let copy = super::unique_name("rivet_peek_copy");
+    client
+        .execute(
+            "SELECT pg_copy_logical_replication_slot($1, $2, true, 'test_decoding')",
+            &[&slot, &copy],
+        )
+        .expect("copy the slot");
+    let rows = client
+        .query(
+            "SELECT lsn::text, data FROM pg_logical_slot_peek_changes($1, NULL, NULL)",
+            &[&copy],
+        )
+        .expect("peek the copy");
+    client
+        .execute("SELECT pg_drop_replication_slot($1)", &[&copy])
+        .expect("drop the copy");
+    rows.iter().map(|r| (r.get(0), r.get(1))).collect()
+}
+
+/// The query for the position of the first commit after the last TRUNCATE of `table` the slot holds, where its owner advances the slot to; read through a temporary `test_decoding` copy.
+pub fn past_the_truncate_sql(slot: &str, table: &str) -> String {
+    let copy = super::unique_name("rivet_peek_copy");
+    format!(
+        "WITH c AS MATERIALIZED (SELECT * FROM pg_copy_logical_replication_slot('{slot}', '{copy}', true, 'test_decoding')), \
+              p AS MATERIALIZED (SELECT x.lsn, x.data FROM c, LATERAL pg_logical_slot_peek_changes(c.slot_name, NULL, NULL) x) \
+         SELECT min(lsn)::text FROM p WHERE data LIKE 'COMMIT%' \
+         AND lsn > (SELECT max(lsn) FROM p WHERE data LIKE '%{table}%: TRUNCATE:%')"
+    )
 }
 
 /// RAII guard for a SERVER-LEVEL PostgreSQL setting — reverts it on scope exit.

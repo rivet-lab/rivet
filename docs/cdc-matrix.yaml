@@ -11,6 +11,16 @@ axis: SourceType
 engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
+  - id: a_stream_value_is_the_batch_value
+    what: "a value under a declared type is one value on the change stream and on the batch export of the same table, for each type whose stream and batch readers differ, under `text` and under no override (MongoDB: the document); an integer a `float8` override cannot hold exactly (9007199254740993) is refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) by the stream and never rounded by the batch export; a `columns:` key that names a column in another case is refused RIVET_CONFIG_COLUMN_OVERRIDE_CASE (exit 1) by both. MongoDB takes no override of a field, so only the documents are compared there"
+    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_CONFIG_COLUMN_OVERRIDE_CASE]
+    needs: [mode_cdc]
+    postgres: { test: a_stream_value_is_the_batch_value_postgres }
+    mysql: { test: a_stream_value_is_the_batch_value_mysql }
+    mssql: { test: a_stream_value_is_the_batch_value_mssql }
+    oracle: { test: a_stream_value_is_the_batch_value_oracle }
+    mongo: { test: a_stream_value_is_the_batch_value_mongo }
+
   - id: cdc_initial_snapshot_then_stream
     what: "`initial: snapshot`: the first run's snapshot holds the pre-existing rows. PostgreSQL, MySQL, SQL Server and Oracle also assert that the next run delivers the later insert alone; the MongoDB body asserts the snapshot only (500 documents)."
     needs: [mode_cdc]
@@ -98,6 +108,24 @@ scenarios:
     what: "MySQL: a run stopped right after the roll a column added while it is open forces resumes at the commit before the change that caused it, so the next run delivers that change."
     varies: none
     cell: { test: mysql_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it }
+
+  - id: cdc_column_retyped_while_a_run_is_open
+    what: "an integer column retyped to text while a run is open: a value written after it lands as written ('007', not 7), in a new part under the new type, on PostgreSQL, MySQL and SQL Server; Oracle refuses an open run (`until_current: false`), and MongoDB carries the value in the `document` column."
+    needs: [mode_cdc]
+    postgres: { test: a_column_retyped_while_a_run_is_open_lands_as_written_postgres }
+    mysql: { test: a_column_retyped_while_a_run_is_open_lands_as_written_mysql }
+    mssql: { test: a_column_retyped_while_a_run_is_open_lands_as_written_mssql }
+    oracle: { test: a_column_retyped_while_a_run_is_open_lands_as_written_oracle }
+    mongo: { test: a_column_retyped_while_a_run_is_open_lands_as_written_mongo }
+
+  - id: cdc_value_written_before_a_type_change
+    what: "a value written under one column type and read after the column was retyped is the value written, not its log form read by the new type: PostgreSQL, SQL Server and MySQL (ENUM and SET labels, MEDIUMINT sign, BINARY padding, BIT, TIMESTAMP); Oracle refuses a change older than the DDL, and MongoDB carries the value in the `document` column."
+    needs: [mode_cdc]
+    postgres: { test: a_value_written_before_a_type_change_lands_as_written_postgres }
+    mysql: { test: a_value_written_before_a_type_change_lands_as_written_mysql }
+    mssql: { test: a_value_written_before_a_type_change_lands_as_written_mssql }
+    oracle: { test: a_value_written_before_a_type_change_lands_as_written_oracle }
+    mongo: { test: a_value_written_before_a_type_change_lands_as_written_mongo }
 
   - id: cdc_column_added_while_a_run_is_open_mssql
     what: "SQL Server: a capture instance never carries a column added after it was created, so a run open over one stops with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) instead of rolling; the printed remedy delivers every value of the column."
@@ -210,11 +238,11 @@ scenarios:
   - id: cdc_type_fidelity
     what: "values delivered through CDC are the values the batch export delivers: PostgreSQL, MySQL, SQL Server and Oracle compare every ledger row of both; MongoDB asserts that the change stream's `document` renders a large Int64, a Decimal128 and nested non-ASCII JSON verbatim, the literals the batch export pins (mongo_batch_type_fidelity_document_is_verbatim_extjson)."
     needs: [mode_cdc]
-    postgres: { test: postgres_cdc_delivers_values_as_batch_does }
-    mysql: { test: mysql_cdc_delivers_values_as_batch_does }
-    mssql: { test: mssql_cdc_delivers_values_as_batch_does }
-    oracle: { test: oracle_cdc_delivers_values_as_batch_does }
-    mongo: { test: mongo_cdc_delivers_values_as_batch_does }
+    postgres: { test: postgres_cdc_delivers_values_as_batch_does, oracle: independent }
+    mysql: { test: mysql_cdc_delivers_values_as_batch_does, oracle: independent }
+    mssql: { test: mssql_cdc_delivers_values_as_batch_does, oracle: independent }
+    oracle: { test: oracle_cdc_delivers_values_as_batch_does, oracle: independent }
+    mongo: { test: mongo_cdc_delivers_values_as_batch_does, oracle: independent }
 
   - id: cdc_silent_update_captured
     what: "PostgreSQL: an update that does not bump `updated_at` (the change an incremental `WHERE updated_at > last_seen` sync misses) is captured with its new after-image. The after-image of an update on the other engines is row `cdc_update_and_delete_capture`."
@@ -491,6 +519,16 @@ scenarios:
     what: "MySQL binlog statements: an EXCHANGE PARTITION on another table that swaps a captured table in is refused with RIVET_SOURCE_CDC_TRUNCATED."
     varies: none
     cell: { test: a_partitioned_table_exchanged_with_a_captured_table_stops_the_stream_mysql }
+
+  - id: cdc_mysql_a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream
+    what: "MySQL binlog statements: RENAME TABLE and ALTER TABLE ... RENAME that take a captured table's name away or give it to another table are refused with RIVET_SOURCE_CDC_TRUNCATED, also when the copy carries the gh-ost name of another table."
+    varies: none
+    cell: { test: a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream }
+
+  - id: cdc_mysql_the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running
+    what: "MySQL binlog statements: the rename that swaps in the copy gh-ost (`_<table>_gho`) or pt-online-schema-change (`_<table>_new`) made of a captured table leaves the stream running, and the rows written after it are delivered."
+    varies: none
+    cell: { test: the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running }
 
   - id: cdc_mysql_the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_running
     what: "MySQL binlog statements: TRUNCATE, partition and DROP statements on tables the export does not capture leave the stream running."

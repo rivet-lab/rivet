@@ -52,8 +52,8 @@ pub fn compact_gate(
                 "refusing to compact `{buffer_fqtn}` into `{base_fqtn}`: the base table does not \
              exist. The buffer holds changes for a table that was never loaded — load the \
              backfill first (the `cdc.backfill:` export builds the base), or drop the buffer \
-             to discard EVERY change buffered since the last compaction (it accumulates \
-             across loads). Nothing was merged and the buffer is untouched"
+             and set a new `destination.prefix` to discard EVERY change buffered since the last \
+             compaction (it accumulates across loads). Nothing was merged and the buffer is untouched"
             ),
         ),
         (ObjectKind::View, _) => CompactGate::Refuse(

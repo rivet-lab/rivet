@@ -1,6 +1,6 @@
 //! Rivet's snowflake load target (ADR-0044): its loader, SQL dialect and type and partition rules.
 
-#![deny(clippy::disallowed_methods)]
+#![deny(clippy::disallowed_methods, clippy::print_stdout, clippy::print_stderr)]
 
 #[macro_use]
 extern crate rivet_core;
@@ -18,6 +18,7 @@ pub(crate) use rivet_config::facade::enrich;
 pub(crate) use rivet_core::facade::error;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::gcp_auth;
+pub(crate) use rivet_core::facade::http;
 pub(crate) use rivet_core::facade::secret;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::skip_log;

@@ -223,6 +223,7 @@ pub fn run_capture(
         state: cap.state,
         read_bytes: std::sync::Arc::clone(read_bytes),
         reschema: Some(reschema),
+        columns_settled: cap.cdc_cfg.drain.is_bounded(),
     };
     sink::run_to_files(stream.as_mut(), sink_cfg)
 }

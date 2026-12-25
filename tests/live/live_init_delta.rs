@@ -106,7 +106,7 @@ fn rivet_ok(args: &[&str], envs: &[(&str, &str)]) -> String {
 }
 
 /// Run rivet in `dir` (a generated config's relative paths resolve there) and return what it said, asserting it exited 0.
-fn rivet_ok_in(dir: &std::path::Path, args: &[&str], envs: &[(&str, &str)]) -> String {
+pub(crate) fn rivet_ok_in(dir: &std::path::Path, args: &[&str], envs: &[(&str, &str)]) -> String {
     let out = run_rivet_in_dir(dir, args, envs);
     let said = format!(
         "{}{}",
@@ -227,7 +227,7 @@ fn warehouse_chain(e: SqlEngine, label: &str) {
     rivet_ok(&["load", "-c", cfg], &[]);
     assert_eq!(
         bq.read_bq_table_type(&export).as_deref(),
-        Some("BASE TABLE"),
+        Some("CLONE"),
         "the first incremental pass lands a table, not a view"
     );
     assert_eq!(bq.read_bq_count(&export), "10");
@@ -960,7 +960,7 @@ fn cdc_warehouse_chain(src: CdcSource, bq: &BqLive) {
     rivet_ok(&["load", "-c", cfg], &[]);
     assert_eq!(
         bq.read_bq_table_type(&export).as_deref(),
-        Some("BASE TABLE"),
+        Some("CLONE"),
         "the first run's baseline lands as the base"
     );
     assert_eq!(bq.read_bq_count(&export), "10");
@@ -1218,8 +1218,41 @@ fn a_generated_cdc_config_drives_run_load_compact_mongo() {
 }
 
 #[cfg(feature = "oracle")]
-/// Oracle CDC does not load yet (ADR-0037): init writes no `load:` block even with a
-/// warehouse named, says why, and the config it writes passes `check` and captures the
+#[test]
+#[ignore = "live: needs Oracle + BigQuery creds"]
+fn an_oracle_config_init_writes_drives_run_load_compact() {
+    let Some(bq) = BqLive::from_env("init_cdc_ora") else {
+        return;
+    };
+    let _oracle = needs::<Oracle>();
+    let t = crate::live_cdc_oracledb::cdc_table(
+        "init_cdc_ora",
+        "id NUMBER(18) PRIMARY KEY, name VARCHAR2(64) NOT NULL",
+    );
+    let name = t.name().to_string();
+    let landed = format!("RIVET_{name}");
+    cdc_warehouse_chain(
+        CdcSource {
+            url: oracle_cdc_url().into(),
+            init_args: ["--schema", "RIVET", "--table", &name]
+                .map(String::from)
+                .to_vec(),
+            apply: Box::new(move |ops| {
+                for op in ops {
+                    ora_exec(&op_sql(&name, *op));
+                }
+            }),
+            bq_id: "id",
+            bq_name: "name",
+            bq_table: Some(landed),
+        },
+        &bq,
+    );
+}
+
+#[cfg(feature = "oracle")]
+/// Oracle CDC does not load into Snowflake (ADR-0037): init writes no `load:` block with
+/// Snowflake named, says why, and the config it writes passes `check` and captures the
 /// baseline to Parquet.
 pub(crate) fn the_config_init_writes_runs_cdc_on_oracle() {
     let t = crate::live_cdc_oracledb::cdc_table(
@@ -1253,17 +1286,27 @@ pub(crate) fn the_config_init_writes_runs_cdc_on_oracle() {
         (said, generated)
     };
 
-    // A warehouse named: no `load:` block, the reason in the file, no load promised.
+    // Snowflake named: no `load:` block, the reason in the file, no load promised.
     let wh = tempfile::tempdir().expect("config dir");
     let (said, generated) = init(
         wh.path(),
         &[
             "--gcs-bucket",
             "b",
-            "--bigquery-project",
-            "p",
-            "--bigquery-dataset",
+            "--snowflake-account",
+            "a",
+            "--snowflake-user",
+            "u",
+            "--snowflake-private-key-path",
+            "k.p8",
+            "--snowflake-warehouse",
+            "w",
+            "--snowflake-database",
             "d",
+            "--snowflake-schema",
+            "s",
+            "--snowflake-storage-integration",
+            "i",
         ],
     );
     assert!(
@@ -2014,13 +2057,14 @@ fn an_oracle_cdc_scaffold_leaves_out_the_tables_the_capture_refuses_and_runs() {
     let said = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(out.status.success(), "{said}");
     let generated = std::fs::read_to_string(dir.path().join("rivet.yaml")).unwrap();
+    let flat = generated.replace("\n  # ", " ");
     for (t, why) in [
         (&blob, "BODY BLOB"),
         (&long, "over 30 bytes"),
         (&wide, "301 columns"),
     ] {
         assert!(
-            generated.contains(&format!("# SKIPPED {}", t.name())) && generated.contains(why),
+            generated.contains(&format!("# SKIPPED {}", t.name())) && flat.contains(why),
             "{} is left out for `{why}`:\n{generated}",
             t.name()
         );

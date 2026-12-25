@@ -1,118 +1,194 @@
-# CSV writer-fidelity matrix — the TEXT-writer class round-7 opened. Six audit
-# rounds pinned Parquet + warehouse type fidelity (type-fidelity-matrix), but the
-# CSV writer has its OWN value rendering AND its OWN escaping that Parquet's binary
-# path never exercises, and two silent losses lived exactly there:
-#   * pre-1970 sub-second timestamps rendered as an EMPTY cell (signed-remainder
-#     wrap → from_timestamp None) while Parquet kept the value (round-7 HIGH).
-#   * the CSV HEADER was emitted un-escaped while data cells were RFC-4180 quoted,
-#     so a curated-query alias with a comma split the header off the data (round-7).
-# The value-checksum can't catch either: side A shares the writer's own rendering
-# (self-oracle) — so this class needs the writer's bytes checked against an
-# INDEPENDENT oracle (a hard-coded expected string, or a DuckDB re-read).
+# CSV-fidelity matrix: what a CSV part holds of a value, mapped to the test that grades it.
+# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
+# (dev/pytools/scenario_matrix.py over `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).
 #
-# rivet ships exactly two formats (Parquet, CSV); there is no NDJSON writer, so the
-# text axis is CSV only. Two columns split the two ways a text writer fails:
-#   no_silent_loss          — the VALUE is never silently dropped / emptied / wrongly
-#                             coerced (a numeric/temporal/binary rendering, or an
-#                             unsupported type that must FAIL LOUD, not skip).
-#   no_corruption_on_escape — a delimiter / quote / CR / LF / column-name never
-#                             breaks column alignment; RFC-4180 quoting is applied to
-#                             BOTH data cells and the header.
-#
-# A rendering with a fixed alphabet (digits, `hex`, ISO timestamp) has nothing to
-# escape → its escape cell is `na`. A concern that is pure escaping (header, cell
-# delimiters) has no value to lose → its loss cell is `na`. Cell = test/na/gap.
+# Columns = `CsvPromise::ALL` (tests/scenarios/src/csv.rs): `no_silent_loss`, a value is its exact text and never an empty cell; `no_corruption_on_escape`, a comma, quote or line
+# break inside a value leaves the neighbouring columns and rows in place. A `type_*` row with `reads:` is a kind of `CommonKind::ALL`; one test per column writes a column
+# of every kind through an exhaustive match (crates/rivet-delivery/src/format/csv_kinds.rs), so a new kind does not compile without its CSV text.
+# Every other row runs once: it names one test and claims only what it asserts. The expected text is written by hand or read back by DuckDB or the `csv` crate, never rendered
+# by the writer under test. The CDC sink builds its CSV parts through the same `Format::create_writer` as the batch sink, so it has no rows of its own rendering.
 
+axis: CsvPromise
 engines: [no_silent_loss, no_corruption_on_escape]
 
 scenarios:
+  - id: type_bool
+    what: "a value read as `bool` is its exact text in its own field, and a NULL is the bare empty field"
+    reads: bool
+    no_silent_loss: { test: a_value_of_every_common_kind_is_its_exact_text_and_a_null_the_bare_empty_field, oracle: independent }
+    no_corruption_on_escape: { test: a_value_of_every_common_kind_leaves_its_neighbours_in_place, oracle: independent }
+
+  - id: type_int16
+    what: "a value read as `int16` is its exact text in its own field, and a NULL is the bare empty field"
+    reads: int16
+    no_silent_loss: { test: a_value_of_every_common_kind_is_its_exact_text_and_a_null_the_bare_empty_field, oracle: independent }
+    no_corruption_on_escape: { test: a_value_of_every_common_kind_leaves_its_neighbours_in_place, oracle: independent }
+
+  - id: type_int32
+    what: "a value read as `int32` is its exact text in its own field, and a NULL is the bare empty field"
+    reads: int32
+    no_silent_loss: { test: a_value_of_every_common_kind_is_its_exact_text_and_a_null_the_bare_empty_field, oracle: independent }
+    no_corruption_on_escape: { test: a_value_of_every_common_kind_leaves_its_neighbours_in_place, oracle: independent }
+
+  - id: type_int64
+    what: "a value read as `int64` is its exact text in its own field, and a NULL is the bare empty field"
+    reads: int64
+    no_silent_loss: { test: a_value_of_every_common_kind_is_its_exact_text_and_a_null_the_bare_empty_field, oracle: independent }
+    no_corruption_on_escape: { test: a_value_of_every_common_kind_leaves_its_neighbours_in_place, oracle: independent }
+
+  - id: type_float32
+    what: "a value read as `float32` is its exact text in its own field, and a NULL is the bare empty field"
+    reads: float32
+    no_silent_loss: { test: a_value_of_every_common_kind_is_its_exact_text_and_a_null_the_bare_empty_field, oracle: independent }
+    no_corruption_on_escape: { test: a_value_of_every_common_kind_leaves_its_neighbours_in_place, oracle: independent }
+
+  - id: type_float64
+    what: "a value read as `float64` is its exact text in its own field, and a NULL is the bare empty field"
+    reads: float64
+    no_silent_loss: { test: a_value_of_every_common_kind_is_its_exact_text_and_a_null_the_bare_empty_field, oracle: independent }
+    no_corruption_on_escape: { test: a_value_of_every_common_kind_leaves_its_neighbours_in_place, oracle: independent }
+
+  - id: type_decimal
+    what: "a value read as `decimal` is its exact text in its own field, and a NULL is the bare empty field"
+    reads: decimal
+    no_silent_loss: { test: a_value_of_every_common_kind_is_its_exact_text_and_a_null_the_bare_empty_field, oracle: independent }
+    no_corruption_on_escape: { test: a_value_of_every_common_kind_leaves_its_neighbours_in_place, oracle: independent }
+
+  - id: type_date
+    what: "a value read as `date` is its exact text in its own field, and a NULL is the bare empty field"
+    reads: date
+    no_silent_loss: { test: a_value_of_every_common_kind_is_its_exact_text_and_a_null_the_bare_empty_field, oracle: independent }
+    no_corruption_on_escape: { test: a_value_of_every_common_kind_leaves_its_neighbours_in_place, oracle: independent }
+
+  - id: type_timestamp
+    what: "a value read as `timestamp` is its exact text in its own field, and a NULL is the bare empty field"
+    reads: timestamp
+    no_silent_loss: { test: a_value_of_every_common_kind_is_its_exact_text_and_a_null_the_bare_empty_field, oracle: independent }
+    no_corruption_on_escape: { test: a_value_of_every_common_kind_leaves_its_neighbours_in_place, oracle: independent }
+
+  - id: type_timestamp_tz
+    what: "a value read as `timestamp_tz` is its exact text in its own field, and a NULL is the bare empty field"
+    reads: timestamp_tz
+    no_silent_loss: { test: a_value_of_every_common_kind_is_its_exact_text_and_a_null_the_bare_empty_field, oracle: independent }
+    no_corruption_on_escape: { test: a_value_of_every_common_kind_leaves_its_neighbours_in_place, oracle: independent }
+
+  - id: type_text
+    what: "a value read as `text` is its exact text in its own field, and a NULL is the bare empty field"
+    reads: text
+    no_silent_loss: { test: a_value_of_every_common_kind_is_its_exact_text_and_a_null_the_bare_empty_field, oracle: independent }
+    no_corruption_on_escape: { test: a_value_of_every_common_kind_leaves_its_neighbours_in_place, oracle: independent }
+
+  - id: type_binary
+    what: "a value read as `binary` is its exact text in its own field, and a NULL is the bare empty field"
+    reads: binary
+    no_silent_loss: { test: a_value_of_every_common_kind_is_its_exact_text_and_a_null_the_bare_empty_field, oracle: independent }
+    no_corruption_on_escape: { test: a_value_of_every_common_kind_leaves_its_neighbours_in_place, oracle: independent }
+
+  - id: type_json
+    what: "a value read as `json` is its exact text in its own field, and a NULL is the bare empty field"
+    reads: json
+    no_silent_loss: { test: a_value_of_every_common_kind_is_its_exact_text_and_a_null_the_bare_empty_field, oracle: independent }
+    no_corruption_on_escape: { test: a_value_of_every_common_kind_leaves_its_neighbours_in_place, oracle: independent }
+
+  - id: type_time
+    what: "a value read as `time` is its exact text in its own field, and a NULL is the bare empty field"
+    reads: time
+    no_silent_loss: { test: a_value_of_every_common_kind_is_its_exact_text_and_a_null_the_bare_empty_field, oracle: independent }
+    no_corruption_on_escape: { test: a_value_of_every_common_kind_leaves_its_neighbours_in_place, oracle: independent }
+
+  - id: type_uuid
+    what: "a value read as `uuid` is its exact text in its own field, and a NULL is the bare empty field"
+    reads: uuid
+    no_silent_loss: { test: a_value_of_every_common_kind_is_its_exact_text_and_a_null_the_bare_empty_field, oracle: independent }
+    no_corruption_on_escape: { test: a_value_of_every_common_kind_leaves_its_neighbours_in_place, oracle: independent }
+
+  - id: type_interval
+    what: "a value read as `interval` is its exact text in its own field, and a NULL is the bare empty field"
+    reads: interval
+    no_silent_loss: { test: a_value_of_every_common_kind_is_its_exact_text_and_a_null_the_bare_empty_field, oracle: independent }
+    no_corruption_on_escape: { test: a_value_of_every_common_kind_leaves_its_neighbours_in_place, oracle: independent }
+
   - id: timestamp_pre_1970
-    what: "a pre-1970 sub-second timestamp renders its real value, never an empty cell — euclidean division so the negative sub-second remainder stays in range (round-7 HIGH; Parquet kept it, CSV dropped it). True oracle: hard-coded expected string, not the recomputed self-oracle that hid the bug."
-    no_silent_loss:          { test: pre_1970_subsecond_timestamp_is_not_dropped_to_an_empty_cell }
-    no_corruption_on_escape: { na: "an ISO-8601 timestamp is `[0-9-T:.]` — no delimiter/quote can appear, so there is nothing to escape" }
+    what: "a timestamp before 1970 with a fraction of a second is its own text, never an empty cell"
+    varies: none
+    cell: { test: pre_1970_subsecond_timestamp_is_not_dropped_to_an_empty_cell }
 
   - id: timestamp_naive_vs_instant
-    what: "a naive TIMESTAMP renders bare while an instant TIMESTAMPTZ (Timestamp(_, Some('UTC'))) gets a trailing `Z` — CSV kept the naive-vs-instant distinction rivet preserves everywhere else (Parquet isAdjustedToUTC, target types). Without the marker BOTH render identically, and a consumer loading the instant on a NON-UTC session reads the UTC wall-clock as local and shifts every value (the session-state class on the CSV encode leg). True oracle: hard-coded expected strings (bare vs `…Z`)."
-    no_silent_loss:          { test: timestamp_marks_instant_utc_but_leaves_naive_bare }
-    no_corruption_on_escape: { na: "an ISO-8601 timestamp plus `Z` is `[0-9-T:.Z]` — no delimiter/quote can appear, nothing to escape" }
+    what: "a timestamp with a time zone ends in `Z` and one without does not"
+    varies: none
+    cell: { test: timestamp_marks_instant_utc_but_leaves_naive_bare }
 
   - id: negative_time_signed_duration
-    what: "MySQL TIME is a SIGNED duration (-838:59:59..838:59:59); the batch decoder emits negative micros. The old truncating `/`+`%` put a minus on EVERY field (`-1:-30:00`, `00:00:00.-00001`) — corrupt in every reader. One leading sign + magnitude formatting; a >24h duration still prints in full. True oracle: hard-coded expected strings."
-    no_silent_loss:          { test: negative_time_renders_one_leading_sign_not_a_minus_per_field }
-    no_corruption_on_escape: { na: "an HH:MM:SS.ffffff duration (± prefix) is `[-0-9:.]` — no delimiter/quote can appear, nothing to escape" }
+    what: "a negative time, a signed duration in MySQL, has one leading sign and prints its hours past 24 in full"
+    varies: none
+    cell: { test: negative_time_renders_one_leading_sign_not_a_minus_per_field }
 
   - id: float_non_finite
-    what: "NaN / Inf / -Inf emit an explicit literal, never an empty cell that reads back as NULL."
-    no_silent_loss:          { test: float_special_values_emit_literals_not_empty }
-    no_corruption_on_escape: { na: "a float literal is `[0-9.eE+-]`/`NaN`/`inf` — no CSV metacharacter, nothing to escape" }
+    what: "NaN and the infinities are a literal, never the empty cell a reader takes for NULL"
+    varies: none
+    cell: { test: float_special_values_emit_literals_not_empty }
 
   - id: null_vs_empty
-    what: "NULL writes the bare empty field; a PRESENT empty string writes quoted \"\" (the PostgreSQL COPY CSV convention). HONESTY (round-7): until 2026-08-29 BOTH rendered as bare nothing — the collision this row claimed to pin was total, and the one test asserted only the NULL side. Consumers: DuckDB's read_csv default allow_quoted_nulls=true still folds \"\" to NULL — set it false to recover the distinction."
-    no_silent_loss:          { test: an_empty_string_is_quoted_and_distinct_from_null }
-    no_corruption_on_escape: { na: "the empty field has no content to escape" }
+    what: "an empty string is a quoted empty field and a NULL the bare empty field"
+    varies: none
+    cell: { test: an_empty_string_is_quoted_and_distinct_from_null }
 
   - id: binary_hex
-    what: "binary / bytea renders as lowercase hex (round-trippable), never lossy or as raw bytes that could contain a delimiter."
-    no_silent_loss:          { test: binary_is_written_as_hex }
-    no_corruption_on_escape: { na: "hex output is `[0-9a-f]` only — it can never contain a comma/quote/newline, so no escaping is needed" }
+    what: "a binary value is lower-case hex"
+    varies: none
+    cell: { test: binary_is_written_as_hex }
 
   - id: binary_null_vs_empty
-    what: "a PRESENT zero-length binary (Oracle EMPTY_BLOB(), PG '\\x'::bytea) writes quoted \"\" and NULL writes the bare empty field — the null_vs_empty rule applied to binary. HONESTY (round-3 hunt, 2026-09-26): until then the hex path wrote nothing for zero bytes, so an empty BLOB and a NULL were byte-identical and a unit test pinned the collision."
-    no_silent_loss:          { test: an_empty_binary_is_quoted_and_distinct_from_null }
-    no_corruption_on_escape: { na: "the empty field has no content to escape" }
+    what: "an empty binary value is a quoted empty field and a NULL the bare empty field"
+    varies: none
+    cell: { test: an_empty_binary_is_quoted_and_distinct_from_null }
 
   - id: unsupported_type_fails_loud
-    what: "a type CSV cannot represent (nested list/struct/map) FAILS LOUD at writer construction, never a silently-skipped or mangled column."
-    no_silent_loss:          { test: csv_rejects_nested_array_columns_loudly }
-    no_corruption_on_escape: { na: "the run bails before any row is written — there is no cell to escape" }
+    what: "a nested list is refused when the writer is made, naming the column"
+    varies: none
+    cell: { test: csv_rejects_nested_array_columns_loudly }
 
   - id: flat_list_json_text
-    what: "a flat array of scalars (PostgreSQL `text[]`, `int[]`, `date[]`, `uuid[]`, `bytea[]`) is one JSON array text in one quoted field: a NULL element is `null`, an empty string stays `\"\"` inside the array, an empty list is `[]` and a NULL list the bare empty field, a non-finite float the string `NaN`/`inf`. Graded against the source value of every element, not the writer's own rendering."
-    no_silent_loss:          { test: a_list_of_typed_scalars_renders_each_as_its_scalar_text }
-    no_corruption_on_escape: { test: a_list_of_text_keeps_commas_quotes_nulls_and_empty_strings_apart }
+    what: "a flat list of scalars is one JSON array whose elements have the text of their type"
+    varies: none
+    cell: { test: a_list_of_typed_scalars_renders_each_as_its_scalar_text }
+
+  - id: flat_list_escaping
+    what: "a list of text keeps commas, quotes, NULL elements and empty strings apart"
+    varies: none
+    cell: { test: a_list_of_text_keeps_commas_quotes_nulls_and_empty_strings_apart }
 
   - id: decimal256_plain_text
-    what: "a Decimal256 (precision > 38) is its exact plain decimal text, beyond i128, never a float and never a refusal that Parquet does not make."
-    no_silent_loss:          { test: decimal256_writes_exact_plain_text_beyond_i128 }
-    no_corruption_on_escape: { na: "a decimal is `[-0-9.]` only — nothing to escape" }
+    what: "a decimal of more than 38 digits is its exact plain text"
+    varies: none
+    cell: { test: decimal256_writes_exact_plain_text_beyond_i128 }
 
   - id: timestamp_nanoseconds
-    what: "a nanosecond timestamp (SQL Server `datetime2(7)`, `datetimeoffset`, Oracle `TIMESTAMP(9)` when declared `timestamp_ns`) keeps all nine fraction digits and the `Z` of an instant; the microsecond form keeps its six."
-    no_silent_loss:          { test: timestamp_nanos_write_nine_digits_and_z_only_for_an_instant }
-    no_corruption_on_escape: { na: "an ISO-8601 timestamp is `[0-9-T:.Z]` — nothing to escape" }
+    what: "a nanosecond timestamp keeps nine fraction digits, and the `Z` of an instant"
+    varies: none
+    cell: { test: timestamp_nanos_write_nine_digits_and_z_only_for_an_instant }
 
   - id: mssql_datetime_text_unchanged
-    what: "a SQL Server `datetime2(0..6)`, `datetime`, `smalldatetime`, `datetimeoffset(0..6)`, `date` and `time(6)` column keeps the six-digit text the previous release wrote, and a `datetime2(7)` / `datetimeoffset(7)` column, refused by 0.33.0, gets nine digits."
-    no_silent_loss:          { test: a_csv_export_of_a_datetime_table_keeps_the_previous_release_text_and_adds_the_seventh_digit_mssql }
-    no_corruption_on_escape: { na: "an ISO-8601 timestamp is `[0-9-T:.Z]` — nothing to escape" }
+    what: "SQL Server: the date and time columns the previous release wrote keep its text, and `datetime2(7)` and `datetimeoffset(7)` have their seventh digit"
+    varies: none
+    cell: { test: a_csv_export_of_a_datetime_table_keeps_the_previous_release_text_and_adds_the_seventh_digit_mssql }
 
   - id: temporal_out_of_chrono_range
-    what: "a Date32 or microsecond timestamp outside the years -262143..+262142 (the span chrono can name) is refused by RIVET_SOURCE_VALUE_UNREPRESENTABLE naming the column, at top level and inside a list, never written as an empty cell that reads as NULL; PostgreSQL `infinity` and years past 262142 are already refused at the source, so the writer refusal is the backstop."
-    no_silent_loss:          { test: a_date32_chrono_cannot_name_is_refused_not_written_as_an_empty_cell }
-    no_corruption_on_escape: { na: "a refused value writes no text, so there is nothing to escape" }
+    what: "a date past the years chrono can name is refused, never written as an empty cell"
+    varies: none
+    cell: { test: a_date32_chrono_cannot_name_is_refused_not_written_as_an_empty_cell }
 
   - id: data_cell_delimiters
-    what: "a comma / double-quote / LF / CR inside a text cell is RFC-4180 quoted (quotes doubled) so it never splits or shifts the row — verified end-to-end against an INDEPENDENT DuckDB re-read, not the writer's own rendering."
-    no_silent_loss:          { na: "the value is present in the cell; the risk here is column MISALIGNMENT (escaping), covered by the sibling column" }
-    no_corruption_on_escape: { test: batch_csv_export_complete_and_escaped_via_duckdb }
+    what: "commas, quotes and line breaks in the text cells of a batch export are read back by DuckDB as they were stored, with every row"
+    varies: none
+    cell: { test: batch_csv_export_complete_and_escaped_via_duckdb }
 
   - id: header_column_name
-    what: "a column NAME containing a comma/quote (a curated-query alias `AS \"Amount, USD\"`) is RFC-4180 quoted in the header exactly like a data cell — round-7 caught the header emitted as a raw join(\",\"), splitting it off the data columns."
-    no_silent_loss:          { na: "the header is metadata, not a data row; a mis-escaped header misaligns readers (corruption), it does not drop a value" }
-    no_corruption_on_escape: { test: csv_header_quotes_a_column_name_with_a_comma_or_quote }
-
-  - id: formula_injection
-    what: "a cell whose value begins with =/+/-/@ (spreadsheet formula triggers) is written verbatim — RFC-4180-faithful output."
-    no_silent_loss:          { na: "the value is written faithfully and completely — no loss" }
-    no_corruption_on_escape: { na: "faithful RFC-4180 output is CORRECT, not corruption: a leading =/+/-/@ is not injection into rivet's own SQL/command/URI surface, only a downstream-spreadsheet concern (round-7 deferred by-design; documented spreadsheet-unsafe rather than silently prefixed, which would corrupt the real data)" }
+    what: "a column name with a comma or a quote is quoted in the header"
+    varies: none
+    cell: { test: csv_header_quotes_a_column_name_with_a_comma_or_quote }
 
   - id: cdc_manifest_declares_the_real_compression
-    what: "a CDC export's manifest declares the compression the part ACTUALLY has. The writer picks None for CSV and Zstd for Parquet; `build_manifest` wrote the literal \"zstd\" for both, so a `format: csv` CDC prefix shipped plain-text parts under a manifest advertising zstd (the batch leg records `plan.compression.label()` — the truth — so the two legs described the same artifact differently). Found by the format axis of the CDC sweep; the oracle is the FILE's own bytes (a zstd frame's 28 B5 2F FD magic vs the CSV header text), never the other arm of the same match."
-    no_silent_loss:          { na: "the rows are all present and readable — the defect is in the SIDECAR's description of the file, not in the file" }
-    no_corruption_on_escape: { test: a_cdc_manifest_declares_the_compression_the_part_actually_has }
-
-  - id: cdc_path_shares_the_writer
-    what: "the CDC sink's CSV output is the SAME writer as the batch sink's — both call `fmt.create_writer` (crates/rivet-pipeline/src/pipeline/sink/mod.rs and crates/rivet-pipeline/src/pipeline/cdc/sink.rs), so every rendering/escaping row above already covers it and re-testing them on the CDC path would grade the same code twice while reading as new coverage. What is NOT shared is the WIRING: the CDC schema carries __op/__pos/__seq beside the source columns, CSV cannot serialize every Arrow type, and `rivet cdc --output --format csv` is documented but had never been run by any test. That combination is pinned by mysql_cdc_cli_csv_output_is_wired_and_readable (it runs, writes .csv not parquet, and DuckDB reads every id back)."
-    no_silent_loss:          { na: "shared seam — the value rendering is the batch writer's, proven by the rows above; the CDC path adds no rendering of its own" }
-    no_corruption_on_escape: { na: "same shared writer, so the RFC-4180 quoting is the same code the header/cell rows already pin" }
-
+    what: "the manifest of a CDC export names the compression its CSV part has"
+    varies: none
+    cell: { test: a_cdc_manifest_declares_the_compression_the_part_actually_has }

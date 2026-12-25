@@ -403,7 +403,6 @@ fn empty_at_baseline_cycle(rig: Rig, tables: Vec<String>, bq: BqLive, src: &mut 
     // A mixed outcome: one base is dropped by hand, the other table's cycle is ordinary.
     // The command fails, names the table it refused, and still compacts the other.
     let fqtn = |t: &str| format!("{}.{}.{t}", bq.project, bq.dataset);
-    bq.exec(&format!("DROP TABLE `{}`", fqtn(full)));
     src.exec(&format!(
         "INSERT INTO {full} (id, v) VALUES ({}, 5)",
         ids(0, 5, 5)[0]
@@ -414,6 +413,7 @@ fn empty_at_baseline_cycle(rig: Rig, tables: Vec<String>, bq: BqLive, src: &mut 
     ));
     rig.run_ok();
     load_ok(&rig);
+    bq.exec(&format!("DROP TABLE `{}`", fqtn(full)));
     let out = rig.cli(&["compact"]);
     let said = format!(
         "{}{}",

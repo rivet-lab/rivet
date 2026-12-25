@@ -15,6 +15,7 @@ This document contains the help content for the `rivet` command-line program.
 * [`rivet state show`↴](#rivet-state-show)
 * [`rivet state reset`↴](#rivet-state-reset)
 * [`rivet state accept`↴](#rivet-state-accept)
+* [`rivet state move-slot`↴](#rivet-state-move-slot)
 * [`rivet state files`↴](#rivet-state-files)
 * [`rivet state reset-chunks`↴](#rivet-state-reset-chunks)
 * [`rivet state chunks`↴](#rivet-state-chunks)
@@ -222,6 +223,7 @@ Manage export state
 * `show` — Show current state for all exports
 * `reset` — Reset state for an export
 * `accept` — Keep the stored progress of an export whose query or source was edited on purpose
+* `move-slot` — Move the replication slot of a PostgreSQL `mode: cdc` export from the `test_decoding` plugin to `pgoutput`, at the position it holds: no re-baseline
 * `files` — Show file manifest (files produced by exports)
 * `reset-chunks` — Clear persisted chunk checkpoint rows (`chunk_run` / `chunk_task`)
 * `chunks` — Show chunk checkpoint status for an export
@@ -271,6 +273,19 @@ Keep the stored progress of an export whose query or source was edited on purpos
 * `-c`, `--config <CONFIG>`
 * `-e`, `--export <EXPORT>` — Export whose stored progress is kept under what it reads now
 * `-p`, `--param <KEY=VALUE>` — Query parameter: key=value (repeatable), as passed to `rivet run`
+
+
+
+## `rivet state move-slot`
+
+Move the replication slot of a PostgreSQL `mode: cdc` export from the `test_decoding` plugin to `pgoutput`, at the position it holds: no re-baseline
+
+**Usage:** `rivet state move-slot --config <CONFIG> --export <EXPORT>`
+
+###### **Options:**
+
+* `-c`, `--config <CONFIG>`
+* `-e`, `--export <EXPORT>` — Export whose slot is moved
 
 
 

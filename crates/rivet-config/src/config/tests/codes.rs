@@ -334,6 +334,64 @@ fn a_qualified_override_naming_an_uncaptured_table_is_coded_column_override_tabl
     );
 }
 
+/// A setting whose bytes or milliseconds overflow, or a `parallel` past 64 workers, is refused one past its largest value, at the source and at the export, on every engine.
+#[test]
+fn a_setting_past_what_rivet_can_compute_with_is_refused_at_load() {
+    let mb = u64::try_from(i64::MAX).unwrap() / (1024 * 1024);
+    let seconds = u64::try_from(i64::MAX).unwrap() / 1000;
+    let parquet =
+        |knob: &str, v: u64| yaml("", &format!("{QUERY}    parquet: {{ {knob}: {v} }}\n"));
+    let tuning = |knob: &str, v: u64| yaml("", &format!("{QUERY}    tuning: {{ {knob}: {v} }}\n"));
+    let shared = |knob: &str, v: u64| yaml(&format!("  tuning: {{ {knob}: {v} }}\n"), QUERY);
+    let export = |knob: &str, v: u64| {
+        let mode = "    table: users\n    mode: chunked\n    chunk_column: id\n";
+        yaml("", &format!("{mode}    {knob}: {v}\n"))
+    };
+    let fanned = |knob: &str, v: u64| yaml("", &format!("{QUERY}    {knob}: {v}\n"));
+    type Form<'a> = &'a dyn Fn(&str, u64) -> String;
+    let forms: [(Form, &str, u64); 12] = [
+        (&parquet, "target_row_group_mb", mb),
+        (&parquet, "max_row_group_mb", mb),
+        (&tuning, "batch_size_memory_mb", mb),
+        (&shared, "batch_size_memory_mb", mb),
+        (&tuning, "max_batch_memory_mb", mb),
+        (&shared, "max_batch_memory_mb", mb),
+        (&tuning, "max_value_mb", mb),
+        (&shared, "max_value_mb", mb),
+        (&tuning, "statement_timeout_s", seconds),
+        (&shared, "statement_timeout_s", seconds),
+        (&export, "chunk_size_memory_mb", mb),
+        (&fanned, "parallel", 64),
+    ];
+    let engines = [
+        ("postgres", "postgresql"),
+        ("mysql", "mysql"),
+        ("mssql", "sqlserver"),
+        ("oracle", "oracle"),
+        ("mongo", "mongodb"),
+    ];
+    for (engine, scheme) in engines {
+        for (form, knob, max) in forms {
+            if engine == "mongo" && knob == "chunk_size_memory_mb" {
+                continue;
+            }
+            let of = |v: u64| {
+                form(knob, v)
+                    .replace("type: postgres", &format!("type: {engine}"))
+                    .replace("postgresql://", &format!("{scheme}://"))
+            };
+            if let Err(e) = Config::from_yaml(&of(max)) {
+                panic!("{engine} {knob} {max}: {e:#}");
+            }
+            assert_refused(
+                &of(max + 1),
+                crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+                &format!("{knob} {} is past {max}", max + 1),
+            );
+        }
+    }
+}
+
 #[test]
 fn a_zero_batch_an_empty_or_nul_path_and_a_long_name_are_refused_at_load() {
     assert_refused(

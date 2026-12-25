@@ -4,6 +4,9 @@ pub mod seeded {
     #[cfg(feature = "seeded")]
     pub use crate::seeded::{money_through_f64, on, through_shared_probe};
 }
+pub mod console {
+    pub use crate::console::{err, finish, out, stdout};
+}
 pub mod change_order {
     pub use crate::change_order::{
         Dialect, Key, MONGO, MYSQL, ORACLE, POSTGRES, Row, SQL_SERVER, Val, binlog_ordinal,
@@ -15,13 +18,16 @@ pub mod engine {
     pub use crate::{enum_with_all, enum_with_variant_names};
 }
 pub mod error {
+    #[cfg(feature = "oracle")]
+    pub use crate::error::oracle_absent;
     pub use crate::error::{
-        Code, CodedError, ConnectHints, DataIntegrityError, ErrorKind, ExitClass, JobWaitTimeout,
-        ManifestInconsistency, PreclassifiedExit, Refused, Result, Retry, SchemaDriftError,
-        StatementDurationTimeout, TlsHandshakeFailed, UnreachableKind, UnreachableTarget,
-        categorize_source_error, classify_exit, code_of, coded, coded_driver, coded_flat, coded_io,
-        coded_over, codes_markdown, error_code, recoded, representative_failure_idx, rule_of,
-        source_error_hint, unreachable_marker_kind, values_unread_note, worst_typed_failure_idx,
+        AbsentObject, Code, CodedError, ConnectHints, DataIntegrityError, ErrorKind, ExitClass,
+        JobWaitTimeout, ManifestInconsistency, PreclassifiedExit, Refused, Result, Retry,
+        SchemaDriftError, StatementDurationTimeout, TlsHandshakeFailed, UnreachableKind,
+        UnreachableTarget, absent_object, categorize_source_error, classify_exit, code_of, coded,
+        coded_driver, coded_flat, coded_io, coded_over, codes_markdown, error_code, recoded,
+        representative_failure_idx, rule_of, source_error_hint, states_code,
+        unreachable_marker_kind, values_unread_note, worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::error::{assert_coded, test_error};
@@ -36,11 +42,12 @@ pub mod error {
             CONFIG_CDC_CONTINUOUS_UNSUPPORTED, CONFIG_CDC_RESOURCE_CONFLICT,
             CONFIG_CDC_ROLLOVER_INVALID, CONFIG_CDC_SHAPE_INVALID, CONFIG_CHUNK_BY_DAYS_INVALID,
             CONFIG_CHUNK_COLUMN_NOT_INTEGER, CONFIG_CHUNK_COUNT_INVALID,
-            CONFIG_COLUMN_OVERRIDE_TABLE_UNKNOWN, CONFIG_CSV_COMPRESSION_UNSUPPORTED,
-            CONFIG_CSV_LOAD_UNSUPPORTED, CONFIG_DESTINATION_AUTH_INVALID,
-            CONFIG_DESTINATION_ENDPOINT_UNSAFE, CONFIG_DESTINATION_SETTING_MISSING,
-            CONFIG_DUPLICATE_EXPORT, CONFIG_EXPORT_NAME_RESERVED, CONFIG_EXPORT_SOURCE_INVALID,
-            CONFIG_FILE_UNREADABLE, CONFIG_FORMAT_COLUMN_UNSUPPORTED, CONFIG_GCP_SECRET_UNREADABLE,
+            CONFIG_COLUMN_OVERRIDE_CASE, CONFIG_COLUMN_OVERRIDE_TABLE_UNKNOWN,
+            CONFIG_CSV_COMPRESSION_UNSUPPORTED, CONFIG_CSV_LOAD_UNSUPPORTED,
+            CONFIG_DESTINATION_AUTH_INVALID, CONFIG_DESTINATION_ENDPOINT_UNSAFE,
+            CONFIG_DESTINATION_SETTING_MISSING, CONFIG_DUPLICATE_EXPORT,
+            CONFIG_EXPORT_NAME_RESERVED, CONFIG_EXPORT_SOURCE_INVALID, CONFIG_FILE_UNREADABLE,
+            CONFIG_FORMAT_COLUMN_UNSUPPORTED, CONFIG_GCP_SECRET_UNREADABLE,
             CONFIG_KEYSET_KEY_UUID_OVERRIDE, CONFIG_LOAD_BLOCK_INVALID,
             CONFIG_LOAD_PARTITION_UNSUPPORTED, CONFIG_META_COLUMN_COLLISION,
             CONFIG_MODE_SETTING_INVALID, CONFIG_NO_EXPORTS, CONFIG_PATH_UNSAFE,
@@ -56,32 +63,33 @@ pub mod error {
             DEST_CREDENTIALS_INVALID, DEST_DEAD_RUN_PART_UNREMOVABLE, DEST_IO_RUNTIME_UNAVAILABLE,
             DEST_MANIFEST_MISSING, DEST_MANIFEST_NOT_WRITTEN, DEST_OBJECT_NOT_FOUND,
             DEST_PART_ROWS_MISMATCH, DEST_PREFIX_FOREIGN_EXPORT, DEST_PREFIX_MODE_MISMATCH,
-            DEST_PREFIX_UNLISTABLE, DEST_RELATIVE_PATH_MOVED, DEST_TOKEN_ENDPOINT_UNAVAILABLE,
-            DEST_UPLOAD_CORRUPTED, INIT_CDC_NAME_TAKEN, INIT_CONFIG_EXISTS, INIT_NO_TABLES,
-            INIT_NOTHING_EXPORTABLE, INIT_TABLE_NOT_FOUND, INIT_TABLE_UNREADABLE,
-            INTERNAL_DEST_INVARIANT, INTERNAL_LOAD_INVARIANT, INTERNAL_RUN_INVARIANT,
-            INTERNAL_SOURCE_INVARIANT, INTERNAL_SPILL, INTERNAL_STATE_INVARIANT,
-            INTERNAL_TYPE_BUILDER, INTERNAL_VALUE_CONVERTER, LOAD_ADOPTION_COLUMN_MISMATCH,
-            LOAD_BLOCK_MISSING, LOAD_BUFFER_NOT_COMPACTED, LOAD_CDC_POSITION_UNORDERABLE,
-            LOAD_CHANGELOG_PARTITION_CHANGED, LOAD_COLUMN_RESPELLED, LOAD_COLUMN_TYPE_UNSUPPORTED,
-            LOAD_COLUMN_UNIT_CHANGED, LOAD_COMPACT_BASE_MISSING, LOAD_COPY_COUNT_MISMATCH,
-            LOAD_COUNT_MISMATCH, LOAD_DESTINATION_TYPE_UNSUPPORTED, LOAD_EMPTY_RUN_UNSUPPORTED,
-            LOAD_FILE_LIMIT_EXCEEDED, LOAD_IDENTIFIER_UNSAFE, LOAD_KEY_COLUMN_INVALID,
-            LOAD_KEY_COLUMN_LANDS_INEXACT, LOAD_LEASE_LOST_DURING_WRITE, LOAD_LEDGER_UNREADABLE,
-            LOAD_LOOKALIKE_COLUMN, LOAD_MANIFEST_INCONSISTENT, LOAD_PARTITION_BUDGET_EXCEEDED,
-            LOAD_PRIMARY_KEY_MISSING, LOAD_REBASELINE_OVER_CHANGES, LOAD_RESERVED_COLUMN,
-            LOAD_RUN_LANDED_DURING_LOAD, LOAD_RUN_NOT_LOADABLE, LOAD_SOURCE_FILE_MISMATCH,
-            LOAD_SOURCES_SHARED, LOAD_SPEC_MISSING, LOAD_SPEC_SOURCE_UNRESOLVED,
-            LOAD_SPLIT_GENERATIONS_MIXED, LOAD_STAGING_OBJECT_UNSAFE, LOAD_STAGING_PREFIX_INVALID,
-            LOAD_TABLE_BUSY, LOAD_TARGET_COLLISION, LOAD_TARGET_NOT_RIVETS,
-            LOAD_TARGET_OBJECT_CONFLICT, LOAD_TLS_CA_INVALID, LOAD_VALUE_OUT_OF_TARGET_RANGE,
-            LOAD_WAREHOUSE_ACCESS_DENIED, LOAD_WAREHOUSE_ANSWER_UNREADABLE,
-            LOAD_WAREHOUSE_AUTH_FAILED, LOAD_WAREHOUSE_OBJECT_NOT_FOUND, LOAD_WAREHOUSE_REJECTED,
-            LOAD_WAREHOUSE_UNAVAILABLE, MCP_REQUEST_INVALID, PLAN_ARTIFACT_INVALID,
-            PLAN_ARTIFACT_NO_CREDENTIALS, PLAN_ARTIFACT_STALE, PLAN_CHUNK_KEY_NULL,
-            PLAN_CHUNK_KEY_SPARSE, PLAN_CHUNK_KEY_UNUSABLE, PLAN_CURSOR_NULLABLE,
-            PLAN_CURSOR_TYPE_UNSUPPORTED, PLAN_NOTHING_TO_PLAN, PLAN_PARTITION_TOKEN_UNEXPANDED,
-            PLAN_REJECTED, PLAN_SOURCE_UNREADABLE, RUN_RECONCILE_UNVERIFIED, RUN_UNITS_FAILED,
+            DEST_PREFIX_UNLISTABLE, DEST_RELATIVE_PATH_MOVED, DEST_SUCCESS_MARKER_NOT_WRITTEN,
+            DEST_TOKEN_ENDPOINT_UNAVAILABLE, DEST_UPLOAD_CORRUPTED, INIT_CDC_NAME_TAKEN,
+            INIT_CONFIG_EXISTS, INIT_NO_TABLES, INIT_NOTHING_EXPORTABLE, INIT_TABLE_NOT_FOUND,
+            INIT_TABLE_UNREADABLE, INTERNAL_DEST_INVARIANT, INTERNAL_LOAD_INVARIANT,
+            INTERNAL_RUN_INVARIANT, INTERNAL_SOURCE_INVARIANT, INTERNAL_SPILL,
+            INTERNAL_STATE_INVARIANT, INTERNAL_TYPE_BUILDER, INTERNAL_VALUE_CONVERTER,
+            LOAD_ADOPTION_COLUMN_MISMATCH, LOAD_BLOCK_MISSING, LOAD_BUFFER_NOT_COMPACTED,
+            LOAD_CDC_POSITION_UNORDERABLE, LOAD_CHANGELOG_PARTITION_CHANGED, LOAD_COLUMN_RESPELLED,
+            LOAD_COLUMN_TYPE_UNSUPPORTED, LOAD_COLUMN_UNIT_CHANGED, LOAD_COMPACT_BASE_MISSING,
+            LOAD_COPY_COUNT_MISMATCH, LOAD_COUNT_MISMATCH, LOAD_DESTINATION_TYPE_UNSUPPORTED,
+            LOAD_EMPTY_RUN_UNSUPPORTED, LOAD_FILE_LIMIT_EXCEEDED, LOAD_IDENTIFIER_UNSAFE,
+            LOAD_KEY_COLUMN_INVALID, LOAD_KEY_COLUMN_LANDS_INEXACT, LOAD_LEASE_LOST_DURING_WRITE,
+            LOAD_LEDGER_UNREADABLE, LOAD_LOOKALIKE_COLUMN, LOAD_MANIFEST_INCONSISTENT,
+            LOAD_PARTITION_BUDGET_EXCEEDED, LOAD_PRIMARY_KEY_MISSING, LOAD_REBASELINE_OVER_CHANGES,
+            LOAD_RESERVED_COLUMN, LOAD_RUN_LANDED_DURING_LOAD, LOAD_RUN_NOT_LOADABLE,
+            LOAD_SOURCE_FILE_MISMATCH, LOAD_SOURCES_SHARED, LOAD_SPEC_MISSING,
+            LOAD_SPEC_SOURCE_UNRESOLVED, LOAD_SPLIT_GENERATIONS_MIXED, LOAD_STAGING_OBJECT_UNSAFE,
+            LOAD_STAGING_PREFIX_INVALID, LOAD_TABLE_BUSY, LOAD_TARGET_COLLISION,
+            LOAD_TARGET_MISSING, LOAD_TARGET_NOT_RIVETS, LOAD_TARGET_OBJECT_CONFLICT,
+            LOAD_TLS_CA_INVALID, LOAD_VALUE_OUT_OF_TARGET_RANGE, LOAD_WAREHOUSE_ACCESS_DENIED,
+            LOAD_WAREHOUSE_ANSWER_UNREADABLE, LOAD_WAREHOUSE_AUTH_FAILED,
+            LOAD_WAREHOUSE_OBJECT_NOT_FOUND, LOAD_WAREHOUSE_REJECTED, LOAD_WAREHOUSE_UNAVAILABLE,
+            MCP_REQUEST_INVALID, PLAN_ARTIFACT_INVALID, PLAN_ARTIFACT_NO_CREDENTIALS,
+            PLAN_ARTIFACT_STALE, PLAN_CHUNK_KEY_NULL, PLAN_CHUNK_KEY_SPARSE,
+            PLAN_CHUNK_KEY_UNUSABLE, PLAN_CURSOR_NULLABLE, PLAN_CURSOR_TYPE_UNSUPPORTED,
+            PLAN_NOTHING_TO_PLAN, PLAN_PARTITION_TOKEN_UNEXPANDED, PLAN_REJECTED,
+            PLAN_SOURCE_UNREADABLE, RUN_RECONCILE_UNVERIFIED, RUN_UNITS_FAILED,
             SOURCE_CDC_ANCHOR_NOT_RELEASED, SOURCE_CDC_CELL_UNSUPPORTED,
             SOURCE_CDC_CHECKPOINT_INVALID, SOURCE_CDC_CHECKPOINT_SHARED,
             SOURCE_CDC_FOREIGN_CHECKPOINT, SOURCE_CDC_GRANTS_CHANGED, SOURCE_CDC_LOG_GAP,
@@ -101,12 +109,13 @@ pub mod error {
             STATE_COPY_COUNT_MISMATCH, STATE_COPY_SOURCE_EMPTY, STATE_COPY_TARGET_MISSING,
             STATE_COPY_TARGET_NOT_EMPTY, STATE_CURSOR_DESTINATION_MISMATCH,
             STATE_CURSOR_INCOMPARABLE, STATE_CURSOR_NOT_STORED, STATE_CURSOR_OWNER_MISMATCH,
-            STATE_CURSOR_PAST_MANIFEST, STATE_CURSOR_SOURCE_RESPELLED,
-            STATE_CURSOR_STREAM_MISMATCH, STATE_FILE_CORRUPT, STATE_INTERRUPTED_RUN_OWNER_MISMATCH,
-            STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED, STATE_LEASE_KEEPER_UNAVAILABLE,
-            STATE_LEASE_LOST, STATE_LOCK_TIMEOUT, STATE_MIGRATION_LOCKED, STATE_NOT_WRITABLE,
-            STATE_RUN_IN_PROGRESS, STATE_RUN_LEASE_LOST, STATE_RUN_SHAPE_CHANGED,
-            STATE_SCHEMA_NEWER, STATE_UPGRADE_BESIDE_LIVE_RUN, STATE_URL_LEAVES_STATE_BEHIND,
+            STATE_CURSOR_PAST_MANIFEST, STATE_CURSOR_PAST_SOURCE, STATE_CURSOR_SOURCE_RESPELLED,
+            STATE_CURSOR_STREAM_MISMATCH, STATE_EXPORT_RENAMED, STATE_FILE_CORRUPT,
+            STATE_INTERRUPTED_RUN_OWNER_MISMATCH, STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED,
+            STATE_LEASE_KEEPER_UNAVAILABLE, STATE_LEASE_LOST, STATE_LOCK_TIMEOUT,
+            STATE_MIGRATION_LOCKED, STATE_NOT_WRITABLE, STATE_PROGRESS_LOST, STATE_RUN_IN_PROGRESS,
+            STATE_RUN_LEASE_LOST, STATE_RUN_SHAPE_CHANGED, STATE_SCHEMA_NEWER,
+            STATE_UPGRADE_BESIDE_LIVE_RUN, STATE_URL_LEAVES_STATE_BEHIND,
             STATE_URL_SCHEME_UNSUPPORTED, STATE_URL_TLS_REQUIRED, TYPE_UNSAFE_MAPPING,
             VALIDATE_FAILED, VALIDATE_UNVERIFIED,
         };
@@ -115,9 +124,10 @@ pub mod error {
         #[cfg(feature = "oracle")]
         pub use crate::error::retry::oracle_number_class;
         pub use crate::error::retry::{
-            Attempt, MAX_TRANSIENT_RETRIES, PERMANENT, RetryClass, TRANSIENT_RECONNECT,
-            classify_error, is_transient, is_transient_status, is_value_conversion, opendal_error,
-            should_back_off, should_retry, spent, wait_before,
+            Attempt, MAX_TRANSIENT_RETRIES, PERMANENT, RetryClass, StoreVerdict,
+            TRANSIENT_RECONNECT, classify_error, is_transient, is_transient_status,
+            is_value_conversion, opendal_error, should_back_off, should_retry, spent,
+            store_verdict, wait_before,
         };
     }
 }
@@ -128,6 +138,11 @@ pub mod gcp_auth {
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::gcp_auth::{TEST_RSA_PKCS8_PEM, isolated_loader_for_test};
+}
+pub mod http {
+    #[cfg(any(test, feature = "testkit"))]
+    pub use crate::http::test_client;
+    pub use crate::http::{blocking_client, shared_client};
 }
 #[cfg(any(test, feature = "testkit"))]
 pub mod object_name {
@@ -162,11 +177,11 @@ pub mod sql {
     #[cfg(feature = "oracle")]
     pub use crate::sql::oracle_range_int_pred;
     pub use crate::sql::{
-        NamePart, aggregate_sql, alias, bare_column_source, bind_marker, bounded_count_sql,
-        count_expr, derived, first_relation, first_rows, null_key_probe_sql, oracle_catalog_name,
-        oracle_catalog_preds, outer_from_relation, page_limit, quote_ident, row_at,
-        row_estimate_sql, row_set, select_over, single_relation, strip_select_star_from,
-        strip_simple_projection_from, table_from_simple_query,
+        FoundRelation, NamePart, aggregate_sql, alias, answers_of, bare_column_source, bind_marker,
+        bounded_count_sql, count_expr, derived, first_relation, first_rows, null_key_probe_sql,
+        oracle_catalog_name, oracle_catalog_preds, outer_from_relation, page_limit, quote_ident,
+        relations_read, row_at, row_estimate_sql, row_set, select_over, single_relation,
+        strip_select_star_from, strip_simple_projection_from, table_from_simple_query,
     };
     pub mod dialect {
         pub use crate::sql::dialect::{
@@ -204,7 +219,8 @@ pub mod test_stub {
     }
     pub mod pg_wire {
         pub use crate::test_stub::pg_wire::{
-            Answer, BEGIN_PINNED, BEGIN_PINNED_TEXT, answering_server, recording_server, sent,
+            Answer, BEGIN_PINNED, BEGIN_PINNED_TEXT, Script, answering_server, recording_server,
+            sent,
         };
     }
     pub mod warn_log {
@@ -213,14 +229,14 @@ pub mod test_stub {
 }
 pub mod types {
     pub use crate::types::{
-        CdcText, ColumnOverrides, CursorState, Delivery, EngineTypes, META_TEXT_FORM,
-        MICROS_PER_DAY, NANOSECOND_RANGE, RivetType, SourceColumn, TargetOutcome, TextForm,
-        TimeUnit, TypeFidelity, TypeMapping, UnreadTypes, build_arrow_field, decimal_plain,
-        derive_fidelity, hex_bytes, is_time_of_day, is_zoned_timestamp_label, iso_timestamp_nanos,
-        iso8601_duration, mysql_datetime_text, oracle_fields_text, oracle_timestamp_text,
-        overrides_for_table, overrides_for_unit, parse_column_overrides, parse_type_str,
-        plan_columns, refuse_cursor_case_miss, refuse_override_case_miss, resolve_column,
-        rivet_type_to_arrow, text_remedy, time_beyond_day, timestamp_nanos_or_refuse, uuid36,
+        ColumnOverrides, CursorState, Delivery, EngineTypes, META_TEXT_FORM, MICROS_PER_DAY,
+        NANOSECOND_RANGE, RivetType, SourceColumn, TargetOutcome, TextForm, TimeUnit, TypeFidelity,
+        TypeMapping, UnreadTypes, build_arrow_field, decimal_plain, derive_fidelity, hex_bytes,
+        is_time_of_day, is_zoned_timestamp_label, iso_timestamp_nanos, iso8601_duration,
+        mysql_datetime_text, oracle_fields_text, oracle_timestamp_text, overrides_for_table,
+        overrides_for_unit, parse_column_overrides, parse_type_str, plan_columns,
+        refuse_cursor_case_miss, refuse_override_case_miss, resolve_column, rivet_type_to_arrow,
+        text_remedy, time_beyond_day, timestamp_nanos_or_refuse, uuid36,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub mod characterization {
@@ -228,10 +244,11 @@ pub mod types {
     }
     pub mod decimal {
         pub use crate::types::decimal::{
-            DecimalAsF64, F64_DECIMAL_DIGITS, decimal_str_to_scaled_i128,
-            decimal_str_to_scaled_i256, decimal_text_to_f64_exact, decimal_text_to_float,
-            exact_f64_of_text, scale_int_to_i256, scaled_i128_to_decimal_str,
-            scaled_i256_to_decimal_str, whole_int_text,
+            DecimalAsF64, F32_EXACT_INT_MAX, F64_DECIMAL_DIGITS, F64_EXACT_INT_MAX,
+            decimal_str_to_scaled_i128, decimal_str_to_scaled_i256, decimal_text_to_f64_exact,
+            decimal_text_to_float, exact_f32_of_int, exact_f64_of_int, exact_f64_of_text,
+            scale_int_to_i256, scaled_i128_to_decimal_str, scaled_i256_to_decimal_str,
+            whole_int_text,
         };
     }
     pub mod ident {
@@ -249,9 +266,9 @@ pub mod types {
     }
     pub mod override_table {
         pub use crate::types::override_table::{
-            CdcLeg, Kind, PG_COMPOSITE_REASON, PG_UNMAPPED_REASON, TEXTS, declares_text,
+            Kind, PG_COMPOSITE_REASON, PG_UNMAPPED_REASON, TEXTS, columns_declared_text,
             first_declared_text, is_bit_native, is_never_json_mapping, is_opaque_text_native,
-            is_xml_native, kind_of, override_is_read, refuse_cdc_text_declaration, resolve_column,
+            is_xml_native, kind_of, override_is_read, refuse_unread_stream_text, resolve_column,
             text_remedy,
         };
     }

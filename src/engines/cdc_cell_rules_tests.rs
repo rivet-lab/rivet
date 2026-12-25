@@ -110,9 +110,23 @@ fn an_oracle_or_mysql_stamp_in_a_text_column_prints_as_the_batch_prints_it() {
         }
     }
     for dt in [DataType::Utf8, DataType::LargeUtf8] {
+        for native in ["DATE", "date"] {
+            let mut want = vec![SourceType::Mysql];
+            want.extend(oracle_built.then_some(SourceType::Oracle));
+            assert_eq!(
+                engines_where(|r| prints_stamp_text(r, native, &dt)),
+                want,
+                "{native}"
+            );
+        }
+        for native in ["DATETIME", "datetime(6)"] {
+            assert_eq!(
+                engines_where(|r| prints_stamp_text(r, native, &dt)),
+                [SourceType::Mysql],
+                "{native}"
+            );
+        }
         for native in [
-            "DATE",
-            "date",
             "TIMESTAMP(9)",
             "TIMESTAMP(6) WITH TIME ZONE",
             "timestamp(9) with local time zone",
@@ -128,13 +142,7 @@ fn an_oracle_or_mysql_stamp_in_a_text_column_prints_as_the_batch_prints_it() {
                 "{native}"
             );
         }
-        for native in [
-            "VARCHAR2(30)",
-            "NUMBER(9)",
-            "CLOB",
-            "DATETIME",
-            "datetime(6)",
-        ] {
+        for native in ["VARCHAR2(30)", "NUMBER(9)", "CLOB"] {
             assert_eq!(
                 engines_where(|r| prints_stamp_text(r, native, &dt)),
                 [],
@@ -172,6 +180,7 @@ fn only_the_engine_with_wire_quirks_fixes_a_cell() {
         "datetime(6)",
         "year",
         "enum('a')",
+        "float",
     ] {
         assert_eq!(
             engines_where(|r| (r.fix)(native).is_some()),

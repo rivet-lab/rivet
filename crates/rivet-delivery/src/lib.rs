@@ -1,6 +1,6 @@
 //! Rivet's delivery layer (ADR-0044): the file formats, the storage destinations and the run manifest.
 
-#![deny(clippy::disallowed_methods)]
+#![deny(clippy::disallowed_methods, clippy::print_stdout, clippy::print_stderr)]
 
 #[macro_use]
 extern crate rivet_core;
@@ -17,6 +17,7 @@ pub(crate) use rivet_config::facade::config;
 pub(crate) use rivet_config::facade::enrich;
 pub(crate) use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::gcp_auth;
+pub(crate) use rivet_core::facade::http;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::redact;
 pub(crate) use rivet_core::facade::secret;

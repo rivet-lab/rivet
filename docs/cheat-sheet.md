@@ -120,7 +120,7 @@ destination: { type: azure, bucket: my-container, account_name: acct, account_ke
 > `.rivet_state.db` (cursors, checkpoints, run history) is created next to the
 > config. Add it to `.gitignore`.
 
-> **Oracle** (preview): the URL path is the **service name** (`oracle://user:pass@host:1521/ORCLPDB1`),
+> **Oracle**: the URL path is the **service name** (`oracle://user:pass@host:1521/ORCLPDB1`),
 > not a SID. Unquoted names are upper-case (`table: orders` reads `ORDERS`). Types, modes
 > and limits: [reference/oracle.md](reference/oracle.md).
 
@@ -143,7 +143,7 @@ Source prerequisites:
 | **MySQL** | `log_bin=ON`, `binlog_format=ROW`, `binlog_row_image=FULL`, `binlog_row_metadata=FULL` (required; MINIMAL is refused), binlog retention ≫ the run interval |
 | **SQL Server** | SQL Server Agent running; Enterprise / Standard / Developer (not Express/Web) |
 | **MongoDB** | Replica set required (`?directConnection=true` for a port-mapped single node) |
-| **Oracle** (preview) | `ARCHIVELOG` mode, minimal supplemental logging, and `ALL COLUMNS` supplemental logging on each captured table (key-only logging is refused). The URL path is the pluggable database's service name; rivet mines from `CDB$ROOT`. Archived-log retention is the DBA's: nothing pins logs for rivet |
+| **Oracle** | `ARCHIVELOG` mode, minimal supplemental logging, and `ALL COLUMNS` supplemental logging on each captured table (key-only logging is refused). The URL path is the pluggable database's service name; rivet mines from `CDB$ROOT`. Archived-log retention is the DBA's: nothing pins logs for rivet |
 
 Grants for the selected engine:
 
@@ -307,6 +307,7 @@ rivet state chunks       -c rivet.yaml -e {{NAME}}   # chunk checkpoint status
 rivet state reset-chunks -c rivet.yaml --stuck-checkpoints
 rivet state progression  -c rivet.yaml               # committed / verified boundaries
 rivet state runs         -c rivet.yaml --running     # run-status ledger
+rivet state move-slot    -c cdc.yaml -e {{NAME}}     # PostgreSQL CDC: an old slot to pgoutput, no re-baseline
 rivet state finish-run   -c rivet.yaml --run-id <id> # close a known-dead `running` row
 rivet metrics            -c rivet.yaml --last 10
 rivet journal            -c rivet.yaml -e {{NAME}}   # events, retries, quality issues
@@ -364,8 +365,9 @@ Recovery:
 
 Put a top-level `load:` block in the **same** config. The load reads column types
 from the state DB and never connects to the source. An Oracle `mode: cdc` export
-cannot feed a `load:` block yet (refused at config load). An Oracle batch export under
-`load:` is accepted, but no live test loads one into a warehouse yet.
+loads into ClickHouse and BigQuery; under a Snowflake `load:` it is refused at config
+load. An Oracle table lands as `<SCHEMA>_<TABLE>` when `table:` names the schema, its columns
+in upper case, so an explicit `pk:` is spelled `[ID]`.
 
 ```yaml
 load:
@@ -415,7 +417,7 @@ What the load does for each export `mode:`:
 
 | mode | warehouse result |
 |---|---|
-| `full` | `OVERWRITE` the table with the latest snapshot. Re-running is idempotent. Exception: a run that continues past its last key (Mongo `source.mongo.resume: true`; `chunked` with `keyset_incremental: true`) holds only the new keys, so it loads like `incremental` (`log_view`), ordered by that key. Not yet under `layout: base_buffer`: no first pass lands the base, so `rivet compact` refuses |
+| `full` | `OVERWRITE` the table with the latest snapshot. Re-running is idempotent. Exception: a run that continues past its last key (Mongo `source.mongo.resume: true`; `chunked` with `keyset_incremental: true`) holds only the new keys, so it loads like `incremental` (`log_view`), ordered by that key. Under `layout: base_buffer` the run from the first key lands `<table>` as the base and later runs go to the buffer |
 | `incremental` | `log_view` (deprecated, still works in 0.33; default on BigQuery; on Snowflake it must be written): append to `<table>__changes`, plus a current-state view deduped on `pk`. `layout: base_buffer` (the default on Snowflake): the first pass lands `<table>` as a physical base, every later delta lands in the buffer `<table>__changes`, and `rivet compact` merges it in (latest per `pk`) and drops the buffer — the cycle is `run → load → compact`. **DELETES ARE NOT CAPTURED**: a cursor read only sees rows whose cursor advanced, and a deleted row has none, so the warehouse keeps it forever (`deleted_flag` is off for non-CDC, so there is no `__is_deleted` to set). Use `mode: cdc` if deletions must reach the warehouse |
 | `cdc` | append to `<table>__changes`, plus a view keeping the latest `(__pos, __seq)` per PK with `__is_deleted` (soft delete: live rows are `WHERE NOT __is_deleted`) |
 | `cdc` with `tables:` | one `__changes` table and one view per source table |

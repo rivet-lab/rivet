@@ -492,6 +492,13 @@ fn engine_variants(src: &str) -> HashSet<String> {
 /// The seam the closure does not enter: a test reaching it has reached the leaf, and its own text names every accessor.
 const SEAM_FNS: &[&str] = &["second_database", "second_service"];
 
+/// The words a test that needs a second compose service reaches: `second_database` or the URL accessor of a row of `table`.
+fn second_words(table: &[SecondDatabase]) -> HashSet<&str> {
+    std::iter::once("second_database")
+        .chain(table.iter().map(|row| row.accessor.as_str()))
+        .collect()
+}
+
 /// The compose services a test of `module` named `test` needs beyond the base stack: a test whose reached fns, in any file, mention `second_database` needs the service of every engine any reached fn names as a `SqlEngine` or `SourceType` variant, and all of them when the test names none or any reached fn names the engine type by anything but a variant (a loop over `SourceType::ALL`).
 fn services_needed(
     tree: &Tree,
@@ -499,10 +506,16 @@ fn services_needed(
     test: &str,
     table: &[SecondDatabase],
     variants: &HashSet<String>,
+    toward: &HashSet<usize>,
 ) -> Vec<String> {
     let Some(body) = tree.body(module, test) else {
         return Vec::new();
     };
+    if mentioned_names(body).is_disjoint(&second_words(table))
+        && !tree.names_one_of(module, test, toward)
+    {
+        return Vec::new();
+    }
     let Some((own, names)) = tree.reached(module, test, SEAM_FNS) else {
         return Vec::new();
     };
@@ -555,11 +568,12 @@ fn a_live_test_needing_a_second_service_runs_only_on_a_stack_that_starts_it() {
         &std::fs::read_to_string(root().join("tests/common/sql_engine.rs")).unwrap(),
     );
     let tree = Tree::read(&root());
+    let toward = tree.leading_to(&second_words(&table), SEAM_FNS);
     let mut found = 0;
     let mut bad = Vec::new();
     for t in live_tests_checked() {
         let (module, name) = t.path.split_once("::").unwrap();
-        for service in services_needed(&tree, module, name, &table, &variants) {
+        for service in services_needed(&tree, module, name, &table, &variants, &toward) {
             found += 1;
             for (job, selected) in [
                 ("e2e", r.e2e(&t)),
@@ -694,7 +708,8 @@ fn the_filter_parsers_read_what_the_workflows_write() {
         ],
         &[],
     );
-    let need = |t: &str| services_needed(&tree, "m", t, &table, &variants);
+    let toward = tree.leading_to(&second_words(&table), SEAM_FNS);
+    let need = |t: &str| services_needed(&tree, "m", t, &table, &variants, &toward);
     assert_eq!(
         need("generic_oracle"),
         ["svc-two"],

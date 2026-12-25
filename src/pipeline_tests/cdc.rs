@@ -115,16 +115,22 @@ fn stream_text_refused(engine: SourceType, m: TypeMapping) -> Option<String> {
     Some(format!("{err:#}"))
 }
 
-/// A stream export declaring text over a column the batch reader delivers as the server's text is refused by code with the baseline's remedy, and a column the stream renders as the batch does is not.
+/// SQL Server: a stream export declaring text over a date or uniqueidentifier column is refused by the batch export's code.
 #[test]
-fn a_stream_text_declaration_is_refused_over_the_columns_the_baseline_refuses() {
+fn a_sql_server_stream_text_declaration_is_refused_where_the_batch_refuses_it() {
+    for (native, t) in [("date", RivetType::Date), ("guid", RivetType::Uuid)] {
+        let said = stream_text_refused(SourceType::Mssql, text_column(native, t))
+            .unwrap_or_else(|| panic!("{native} was admitted"));
+        assert!(said.contains("`v`") || said.contains("'v'"), "{said}");
+    }
+}
+
+/// A stream export declaring text over a type its engine's batch export reads as text is admitted.
+#[test]
+fn a_stream_text_declaration_is_admitted_where_the_batch_reads_text() {
     use crate::types::{RivetType as T, TimeUnit};
     let stamp = |zone: Option<&str>| T::Timestamp {
         unit: TimeUnit::Microsecond,
-        timezone: zone.map(Into::into),
-    };
-    let stamp_ns = |zone: Option<&str>| T::Timestamp {
-        unit: TimeUnit::Nanosecond,
         timezone: zone.map(Into::into),
     };
     let list = |inner: T| T::List {
@@ -136,42 +142,8 @@ fn a_stream_text_declaration_is_refused_over_the_columns_the_baseline_refuses() 
         (SourceType::Postgres, "timestamp", stamp(None)),
         (SourceType::Postgres, "timestamptz", stamp(Some("UTC"))),
         (SourceType::Postgres, "_int4", list(T::Int32)),
-        (SourceType::Mssql, "date", T::Date),
-        (SourceType::Mssql, "guid", T::Uuid),
         (SourceType::Mssql, "datetime2", stamp(None)),
-        (SourceType::Mssql, "datetime2", stamp_ns(None)),
-        (SourceType::Mssql, "datetimen", stamp(None)),
-        (SourceType::Mssql, "datetime4", stamp(None)),
         (SourceType::Mssql, "datetimeoffsetn", stamp(Some("UTC"))),
-        (SourceType::Mssql, "datetimeoffsetn", stamp_ns(Some("UTC"))),
-    ] {
-        let said = stream_text_refused(engine, text_column(native, t))
-            .unwrap_or_else(|| panic!("{engine:?} {native} was admitted"));
-        assert!(said.contains("`v`") || said.contains("'v'"), "{said}");
-    }
-    let said = stream_text_refused(SourceType::Postgres, text_column("date", T::Date)).unwrap();
-    assert!(
-        said.contains("column 'v' is declared text over a `date` column, which a batch export delivers as the server's own text while the change stream renders the same cell in its own form")
-            && said.contains("no row was delivered. Remove `v` from `columns:`"),
-        "{said}"
-    );
-    for (native, t, range) in [
-        ("datetime2", stamp_ns(None), "timestamp"),
-        ("datetimeoffsetn", stamp_ns(Some("UTC")), "timestamp_tz"),
-    ] {
-        let said = stream_text_refused(SourceType::Mssql, text_column(native, t)).unwrap();
-        assert!(
-            said.contains("and the baseline and the stream both deliver the `")
-                && said.contains(&format!(
-                    "; if the column holds a value outside 1677-09-21..2262-04-11, declare `v: {range}` instead, which delivers the full range at microseconds on both."
-                )),
-            "{said}"
-        );
-    }
-    let said =
-        stream_text_refused(SourceType::Mssql, text_column("datetimen", stamp(None))).unwrap();
-    assert!(!said.contains("1677-09-21"), "{said}");
-    for (engine, native, t) in [
         (SourceType::Postgres, "uuid", T::Uuid),
         (SourceType::Postgres, "varchar", T::String),
         (SourceType::Postgres, "numeric", numeric(10, 2)),

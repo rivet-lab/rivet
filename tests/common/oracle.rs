@@ -26,6 +26,10 @@ pub fn ora_conn_to(url: &str) -> oracledb::Connection {
             .set_connect_string(target),
         "config",
     );
+    #[expect(
+        deprecated,
+        reason = "one crypto provider for every engine; ring stays"
+    )]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let conn = ora(oracledb::connect(cfg), "connect");
     ora(
@@ -45,13 +49,19 @@ pub fn ora_system_conn() -> oracledb::Connection {
             .set_connect_string(target),
         "config",
     );
+    #[expect(
+        deprecated,
+        reason = "one crypto provider for every engine; ring stays"
+    )]
     let _ = rustls::crypto::ring::default_provider().install_default();
     ora(oracledb::connect(cfg), "connect as system")
 }
 
-/// Run one statement as `SYSTEM`.
+/// Run one statement as `SYSTEM` and commit.
 pub fn ora_system_exec(sql: &str) {
-    ora(ora_system_conn().execute(sql, &[]), sql);
+    let conn = ora_system_conn();
+    ora(conn.execute(sql, &[]), sql);
+    ora(conn.commit(), "commit");
 }
 
 /// Run one statement (DDL or DML) and commit.

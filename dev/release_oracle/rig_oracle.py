@@ -712,12 +712,12 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
         )
         return f"mysql_query('my', {_lit(f'SELECT {cols} FROM `{schema or db}`.`{leaf}`')})", key, native
     if engine == "mssql":
-        sch = schema or "dbo"
         if query:
             q_native = _mssql_query_native(ora, query)
             if projected := _mssql_query_projection(query, q_native, _mssql_column_renders(q_native, renders, spec.get("overrides") or {})):
                 return f"mssql_scan('ms', {_lit(projected[0])})", [], projected[1]
             return f"mssql_scan('ms', {_lit(query)})", [], native
+        sch = schema or ora.rows(f"SELECT * FROM mssql_scan('ms', {_lit(f'SELECT OBJECT_SCHEMA_NAME(OBJECT_ID({_lit(leaf)})) AS s')})")[0][0] or "dbo"
         oid = f"OBJECT_ID({_lit(sch + '.' + leaf)})"
         if spec.get("capture_instance"):
             # A CDC export captures the relation its capture instance names, as rivet resolves it.
@@ -1461,10 +1461,11 @@ def slot_exists(ora, slot: str) -> bool:
 
 
 def slot_keys(ora, slot: str, table: str, key: list[str]) -> list[tuple[str, ...]]:
-    """The key texts of `table`'s rows the slot holds changes for, from the server's own `test_decoding` text, peeked (never consumed)."""
+    """The key texts of `table`'s rows the slot holds changes for, from the server's own `test_decoding` text, peeked through a temporary copy whatever the slot's plugin (never consumed)."""
     sql = f"SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = {_lit(table)}::pg_catalog.regclass"
     rel = ora.rows(f"SELECT * FROM postgres_query('pg', {_lit(sql)})")[0]
-    peek = f"SELECT data FROM pg_logical_slot_peek_changes({_lit(slot)}, NULL, NULL)"
+    copy = f"pg_copy_logical_replication_slot({_lit(slot)}, 'rivet_peek_' || md5(random()::text || clock_timestamp()::text), true, 'test_decoding')"
+    peek = f"SELECT p.data FROM {copy} c, LATERAL pg_logical_slot_peek_changes(c.slot_name, NULL, NULL) p"
     return test_decoding_keys([r[0] for r in peek_rows(ora, f"SELECT * FROM postgres_query('pg', {_lit(peek)})")], tuple(rel), key)
 
 
@@ -2024,11 +2025,12 @@ def grade_load(spec: dict) -> dict:
                               + ([f"__pos IS NOT NULL DESC, {pos_order(engine)} DESC"] if "__pos" in have else [])) + seq
             gone = " AND NOT coalesce(__is_deleted, false)" if "__is_deleted" in have else ""
             live_op = " AND coalesce(__op, '') <> 'delete'" if "__op" in have else ""
-            folded = (f"(SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY {kl} ORDER BY {order}) AS __rn "
-                      f"FROM wh_all) WHERE __rn = 1{live_op}{gone})")
+            latest = f"(SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY {kl} ORDER BY {order}) AS __rn FROM wh_all) WHERE __rn = 1)"
+            folded = f"(SELECT * FROM {latest} WHERE true{live_op}{gone})"
             ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh AS SELECT {keep} FROM {folded}")
             notes.append("change-log layout: graded at the latest image per key")
         else:
+            latest = "wh_all"
             live = "WHERE NOT __is_deleted" if "__is_deleted" in have else ""
             ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh AS SELECT {keep} FROM wh_all {live}")
         if spec.get("delta") and not cdc and key:
@@ -2056,7 +2058,7 @@ def grade_load(spec: dict) -> dict:
                 src = f"(SELECT s.* FROM {src} s SEMI JOIN ({' UNION '.join(held)}) e ON {ek})"
                 notes.append(f"no snapshot leg: graded the keys the warehouse holds{' and every row the stream owed' if state else ''}")
             if "__is_deleted" in have:
-                gone = ora.scalar(f"SELECT count(*) FROM source_rows s SEMI JOIN (SELECT * FROM wh_all WHERE __is_deleted) w ON {on}")
+                gone = ora.scalar(f"SELECT count(*) FROM source_rows s SEMI JOIN (SELECT * FROM {latest} WHERE __is_deleted) w ON {on}")
                 if gone:
                     notes.append(f"{gone} key(s) flagged __is_deleted still exist in the source")
         bits = frozenset(c for c, n in native.items() if n.startswith("BIT")) if engine == "mysql" else frozenset()

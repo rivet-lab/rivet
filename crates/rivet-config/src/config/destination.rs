@@ -113,6 +113,30 @@ impl DestinationConfig {
         }
     }
 
+    /// This destination with the location of `uri`, one of its own [`Self::uri`]s before its placeholders were resolved.
+    pub fn written_as(&self, uri: Option<&str>) -> Self {
+        let mut written = self.clone();
+        let Some(uri) = uri else {
+            return written;
+        };
+        let bucket = self.bucket.as_deref().unwrap_or("");
+        let at = match self.destination_type {
+            DestinationType::Local => uri.strip_prefix("file://"),
+            DestinationType::S3 => uri.strip_prefix(&format!("s3://{bucket}/")),
+            DestinationType::Gcs => uri.strip_prefix(&format!("gs://{bucket}/")),
+            DestinationType::Azure => uri.strip_prefix(&format!("az://{bucket}/")),
+            DestinationType::Stdout => None,
+        };
+        let location = match self.path.is_some() {
+            true => &mut written.path,
+            false => &mut written.prefix,
+        };
+        if let Some(at) = at {
+            *location = Some(at.to_string());
+        }
+        written
+    }
+
     /// Anchor a relative local `path` (or the `prefix` a local destination uses as one) to `config_dir`, so one config names one directory from every working directory.
     pub(crate) fn anchor(&mut self, config_dir: &Path) -> Option<String> {
         if self.destination_type != DestinationType::Local {
@@ -462,6 +486,32 @@ mod tests {
         assert_eq!(at(Azure, Some("c"), Some("p/"), None), "az://c/p/");
         assert_eq!(at(Azure, Some("c"), None, None), "az://c/");
         assert_eq!(at(Stdout, Some("b"), Some("p/"), Some("/out")), "stdout");
+    }
+
+    /// A destination takes back the location its own URI names and keeps the rest of itself.
+    #[test]
+    fn a_destination_is_rebuilt_from_the_uri_it_was_written_as() {
+        use DestinationType::*;
+        for destination_type in [Local, S3, Gcs, Azure] {
+            let resolved = DestinationConfig {
+                destination_type,
+                bucket: (destination_type != Local).then(|| "b".into()),
+                prefix: Some("orders/2026-03-05".into()),
+                region: Some("eu".into()),
+                ..Default::default()
+            };
+            let written = DestinationConfig {
+                prefix: Some("orders/{date}".into()),
+                ..resolved.clone()
+            };
+            let uri = written.uri();
+            assert_eq!(resolved.written_as(Some(&uri)).uri(), uri);
+            let kept = resolved.written_as(None);
+            assert_eq!(
+                (kept.uri(), kept.region),
+                (resolved.uri(), Some("eu".into()))
+            );
+        }
     }
 
     #[test]
