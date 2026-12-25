@@ -2,7 +2,7 @@
 name = "rivet-cli-load-snowflake"
 version.workspace = true
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
 description = "Rivet's Snowflake load target: its loader, REST client, SQL dialect and type and partition rules. Internal to rivet-cli, no stable API (ADR-0044)."

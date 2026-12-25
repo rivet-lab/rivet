@@ -2,7 +2,7 @@
 name = "rivet-cli-delivery"
 version.workspace = true
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
 description = "Rivet's delivery layer: the Parquet and CSV writers, the local, S3, GCS, Azure and stdout destinations and the run manifest. Internal to rivet-cli, no stable API (ADR-0044)."

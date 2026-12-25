@@ -364,10 +364,10 @@ fn record_repair_parts_in_manifest(
         manifest.parts[i].status = PartStatus::Superseded;
     }
 
-    let mut next_id = manifest.parts.iter().map(|p| p.part_id).max().unwrap_or(0) + 1;
-    for p in repaired.iter().flat_map(|(_, parts)| parts) {
+    let next_id = manifest.parts.iter().map(|p| p.part_id).max().unwrap_or(0) + 1;
+    for (part_id, p) in (next_id..).zip(repaired.iter().flat_map(|(_, parts)| parts)) {
         manifest.parts.push(ManifestPart {
-            part_id: next_id,
+            part_id,
             path: p.path.clone(),
             rows: p.rows,
             size_bytes: p.size_bytes,
@@ -375,7 +375,6 @@ fn record_repair_parts_in_manifest(
             content_md5: p.content_md5.clone(),
             status: PartStatus::Committed,
         });
-        next_id += 1;
     }
 
     manifest.row_count = manifest.committed_rows();
@@ -1164,7 +1163,7 @@ mod tests {
         };
         record_repair_parts_in_manifest(
             &dest_cfg,
-            &[(3, vec![part(3, 7)])],
+            &[(3, vec![part(8, 3), part(9, 4)])],
             Some(run_id),
             &Default::default(),
             None,
@@ -1176,15 +1175,19 @@ mod tests {
         };
         let run_unique = read(run_unique_manifest_name(run_id));
         assert_eq!(
-            run_unique.parts.len(),
-            3,
-            "the loader-authoritative run-unique copy must list the repair part"
+            run_unique
+                .parts
+                .iter()
+                .map(|p| p.part_id)
+                .collect::<Vec<_>>(),
+            [1, 2, 3, 4],
+            "the loader-authoritative run-unique copy must list the repair parts, numbered on from its own"
         );
         assert_eq!(
             run_unique.row_count, 27,
             "run-unique row_count must reflect the recovered rows (20 + 7)"
         );
-        assert_eq!(read(MANIFEST_FILENAME.to_string()).parts.len(), 3);
+        assert_eq!(read(MANIFEST_FILENAME.to_string()).parts.len(), 4);
     }
 
     #[test]

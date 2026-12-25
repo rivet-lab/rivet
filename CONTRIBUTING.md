@@ -2,7 +2,7 @@
 
 ## Toolchain
 
-This project uses Rust **1.94** (edition 2024). The pinned toolchain is defined
+This project uses Rust **1.100** (edition 2024). The pinned toolchain is defined
 in `rust-toolchain.toml` — running `cargo build` will automatically use it if
 you have `rustup` installed.
 
