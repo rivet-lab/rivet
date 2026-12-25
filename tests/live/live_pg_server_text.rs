@@ -436,13 +436,19 @@ fn a_numeric_the_catalog_types_keeps_its_decimal_and_a_bare_one_is_server_text_p
 const NUMERIC_SCALES: &str = "(1, 1.50), (2, 2.5000000000), (3, 0.00), (4, 100), (5, 1000.000), \
      (6, -0.000001234), (7, 12345678901234567890.1200), (8, 'NaN'), (9, NULL), (10, 0.10)";
 
+/// A table of an id and a `numeric` without precision holding `rows`.
+fn bare_numeric_table(prefix: &str, rows: &str) -> (String, Box<dyn std::any::Any>) {
+    let (table, guard) = ENGINE.create(prefix, "id BIGINT PRIMARY KEY, n NUMERIC");
+    ENGINE.exec(&format!("INSERT INTO {table} VALUES {rows}"));
+    (table, guard)
+}
+
 /// A bare `numeric` under a `text` override is the server's own text, every display scale kept.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_bare_numeric_under_a_text_override_keeps_its_display_scale_postgres() {
     let _postgres = needs::<Postgres>();
-    let (table, _guard) = ENGINE.create("num_scale_text", "id BIGINT PRIMARY KEY, n NUMERIC");
-    ENGINE.exec(&format!("INSERT INTO {table} VALUES {NUMERIC_SCALES}"));
+    let (table, _guard) = bare_numeric_table("num_scale_text", NUMERIC_SCALES);
     let rig = ENGINE.rig(&table).export_line("columns: {n: text}");
     let out = rig.run();
     assert!(
@@ -460,6 +466,132 @@ fn a_bare_numeric_under_a_text_override_keeps_its_display_scale_postgres() {
             g[0], g[1], w[1]
         );
     }
+}
+
+/// Every way a `query:` or a table names a `numeric` whose precision the catalog does not tell.
+fn untyped_numeric_reads(table: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("column", format!("SELECT id, n FROM {table}")),
+        (
+            "cast",
+            format!("SELECT id, n::numeric(38,18) AS n FROM {table}"),
+        ),
+        ("expression", format!("SELECT id, n * 1 AS n FROM {table}")),
+        (
+            "join",
+            format!("SELECT a.id, a.n FROM {table} a JOIN {table} b USING (id)"),
+        ),
+        (
+            "cte",
+            format!("WITH x AS (SELECT id, n FROM {table}) SELECT * FROM x"),
+        ),
+    ]
+}
+
+/// A `numeric` of no known precision declared `decimal(p,s)` is the source's value, and a value the decimal cannot hold stops the run by code.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_untyped_numeric_declared_decimal_is_the_source_value_or_a_coded_stop() {
+    let _postgres = needs::<Postgres>();
+    let (table, _guard) = bare_numeric_table(
+        "num_decl_dec",
+        "(1, 1.50), (2, 2.500), (3, 99999999.99), (4, -0.01), (5, NULL)",
+    );
+    let want: Vec<Option<String>> = pg_connect()
+        .query(
+            &format!("SELECT n::numeric(10,2)::text FROM {table} ORDER BY id"),
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    for (shape, query) in untyped_numeric_reads(&table) {
+        let rig = ENGINE
+            .rig(&table)
+            .query(&format!("{query} ORDER BY id"))
+            .export_line("columns: {n: \"decimal(10,2)\"}");
+        let out = rig.run();
+        assert!(
+            out.status.success(),
+            "{shape}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let parts = read_all_parts(&rig.out_dir());
+        assert_eq!(parts.len(), 1, "{shape}: one batch");
+        let column = parts[0].column_by_name("n").unwrap();
+        assert_eq!(
+            column.data_type(),
+            &arrow::datatypes::DataType::Decimal128(10, 2),
+            "{shape}"
+        );
+        let got: Vec<Option<String>> = (0..column.len())
+            .map(|i| {
+                (!column.is_null(i))
+                    .then(|| arrow::util::display::array_value_to_string(column, i).unwrap())
+            })
+            .collect();
+        assert_eq!(got, want, "{shape}");
+    }
+    for unheld in ["1.005", "123456789.00", "'NaN'", "'Infinity'"] {
+        let (table, _guard) = bare_numeric_table("num_unheld", &format!("(1, {unheld})"));
+        let rig = ENGINE
+            .rig(&table)
+            .export_line("columns: {n: \"decimal(10,2)\"}");
+        assert_refused(
+            &rig.run(),
+            Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
+        );
+    }
+}
+
+/// The config `rivet init` writes for a `numeric` column without precision runs as written and delivers the source's values.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_config_init_writes_for_a_numeric_without_precision_runs() {
+    let _postgres = needs::<Postgres>();
+    let (table, _guard) = bare_numeric_table(
+        "num_init",
+        "(1, 1.50), (2, -0.000000000000000001), (3, 100)",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let env = [("SRC", POSTGRES_URL)];
+    for args in [
+        &[
+            "init",
+            "--source-env",
+            "SRC",
+            "--table",
+            &table,
+            "-o",
+            "r.yaml",
+        ][..],
+        &["check", "-c", "r.yaml"][..],
+        &["run", "-c", "r.yaml"][..],
+    ] {
+        let out = run_rivet_in_dir(dir.path(), args, &env);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let parts = read_all_parts(&dir.path().join("output").join(&table));
+    assert_eq!(parts.len(), 1, "one batch");
+    let column = parts[0].column_by_name("n").unwrap();
+    let got: Vec<String> = (0..column.len())
+        .map(|i| arrow::util::display::array_value_to_string(column, i).unwrap())
+        .collect();
+    let want: Vec<String> = pg_connect()
+        .query(
+            &format!("SELECT n::numeric(38,18)::text FROM {table} ORDER BY id"),
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(got, want);
 }
 
 /// A `numeric(p,s)` under a `text` override is the server's own text.
