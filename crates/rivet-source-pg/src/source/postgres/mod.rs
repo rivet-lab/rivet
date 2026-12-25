@@ -56,6 +56,9 @@ pub(crate) fn primary_key_sql(table: &str) -> String {
     )
 }
 
+/// The relation the name in `$1` means, found through the `search_path` as the login's own `SELECT` finds it; an absent one is the server's missing-relation error.
+pub(crate) const NAMED_RELATION: &str = "$1::pg_catalog.text::pg_catalog.regclass";
+
 pub struct PostgresSource {
     client: Client,
     /// True when two consecutive pg_backend_pid() calls returned different values, indicating a transaction-mode connection pooler (pgBouncer, Odyssey, etc.).
@@ -447,20 +450,41 @@ fn single_int_pk_of(pk_rows: &[(String, String)], qualified: &str) -> Option<Str
     None
 }
 
-fn introspect_pg_on(
-    client: &mut Client,
-    qualified_table: &str,
-) -> Result<crate::source::TableIntrospection> {
-    let (schema, table) = match qualified_table.split_once('.') {
-        Some((s, t)) => (s.to_string(), t.to_string()),
-        None => ("public".to_string(), qualified_table.to_string()),
-    };
+/// The one integer primary-key column of `table`, which an unset `chunk_column` resolves to.
+pub(crate) fn single_int_pk_on(client: &mut Client, table: &str) -> Result<Option<String>> {
+    let pk_sql = format!(
+        "SELECT a.attname::pg_catalog.text, t.typname::pg_catalog.text \
+         FROM pg_index i \
+         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
+         JOIN pg_type t ON t.oid = a.atttypid \
+         WHERE i.indrelid = {NAMED_RELATION} \
+           AND i.indisprimary"
+    );
+    let pk_sql = seeded!(
+        "pg-batch-catalog-casts-unqualified",
+        pk_sql.replace("::pg_catalog.", "::"),
+        pk_sql
+    );
+    let pk_rows = client.query(&pk_sql, &[&table])?;
+    let pk_pairs: Vec<(String, String)> = pk_rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    Ok(single_int_pk_of(&pk_pairs, table))
+}
 
+fn introspect_pg_on(client: &mut Client, table: &str) -> Result<crate::source::TableIntrospection> {
+    let table = &seeded!(
+        "bare-table-name-read-in-a-fixed-schema",
+        match table.contains('.') {
+            true => table.to_string(),
+            false => format!("public.{table}"),
+        },
+        table.to_string()
+    );
     let (row_estimate, rel_size_bytes) = match client.query_opt(
-        "SELECT c.reltuples::pg_catalog.int8, pg_relation_size(c.oid)::pg_catalog.int8 \
-         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = $1::pg_catalog.text AND c.relname = $2::pg_catalog.text",
-        &[&schema, &table],
+        &format!(
+            "SELECT c.reltuples::pg_catalog.int8, pg_relation_size(c.oid)::pg_catalog.int8 \
+             FROM pg_class c WHERE c.oid = {NAMED_RELATION}"
+        ),
+        &[&table],
     )? {
         Some(row) => {
             let rt: i64 = row.try_get(0).unwrap_or(0);
@@ -471,29 +495,18 @@ fn introspect_pg_on(
     };
     let avg_row_bytes = avg_row_bytes(row_estimate, rel_size_bytes);
 
-    const PK_SQL: &str = "SELECT a.attname::pg_catalog.text, t.typname::pg_catalog.text \
-         FROM pg_index i \
-         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
-         JOIN pg_type t ON t.oid = a.atttypid \
-         WHERE i.indrelid = (($1::pg_catalog.text || '.' || $2::pg_catalog.text)::pg_catalog.regclass) \
-           AND i.indisprimary";
-    let pk_sql = seeded!(
-        "pg-batch-catalog-casts-unqualified",
-        PK_SQL.replace("::pg_catalog.", "::"),
-        PK_SQL.to_string()
-    );
-    let pk_rows = client.query(&pk_sql, &[&schema, &table])?;
-    let pk_pairs: Vec<(String, String)> = pk_rows.iter().map(|r| (r.get(0), r.get(1))).collect();
-    let single_int_pk = single_int_pk_of(&pk_pairs, &format!("{schema}.{table}"));
+    let single_int_pk = single_int_pk_on(client, table)?;
 
     let keyset_rows = client.query(
-        "SELECT a.attname::pg_catalog.text, i.indisprimary \
-         FROM pg_index i \
-         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] \
-         WHERE i.indrelid = (($1::pg_catalog.text || '.' || $2::pg_catalog.text)::pg_catalog.regclass) \
-           AND i.indisunique AND i.indnkeyatts = 1 AND a.attnotnull \
-           AND i.indpred IS NULL AND i.indisvalid",
-        &[&schema, &table],
+        &format!(
+            "SELECT a.attname::pg_catalog.text, i.indisprimary \
+             FROM pg_index i \
+             JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] \
+             WHERE i.indrelid = {NAMED_RELATION} \
+               AND i.indisunique AND i.indnkeyatts = 1 AND a.attnotnull \
+               AND i.indpred IS NULL AND i.indisvalid"
+        ),
+        &[&table],
     )?;
     let keyset_columns: Vec<(String, bool)> = keyset_rows
         .iter()
@@ -503,12 +516,14 @@ fn introspect_pg_on(
 
     let int_columns: Vec<String> = client
         .query(
-            "SELECT a.attname::pg_catalog.text FROM pg_attribute a \
-             JOIN pg_type t ON t.oid = a.atttypid \
-             WHERE a.attrelid = (($1::pg_catalog.text || '.' || $2::pg_catalog.text)::pg_catalog.regclass) \
-               AND a.attnum > 0 AND NOT a.attisdropped \
-               AND t.typname IN ('int2', 'int4', 'int8')",
-            &[&schema, &table],
+            &format!(
+                "SELECT a.attname::pg_catalog.text FROM pg_attribute a \
+                 JOIN pg_type t ON t.oid = a.atttypid \
+                 WHERE a.attrelid = {NAMED_RELATION} \
+                   AND a.attnum > 0 AND NOT a.attisdropped \
+                   AND t.typname IN ('int2', 'int4', 'int8')"
+            ),
+            &[&table],
         )?
         .iter()
         .map(|r| r.get(0))
@@ -911,11 +926,13 @@ fn pg_fetch_numeric_catalog_hints(
     let Some(regclass_lit) = try_parse_pg_simple_from_regclass_literal(query) else {
         return Ok(None);
     };
-    let locate_sql = "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text \
+    let locate_sql = format!(
+        "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE c.oid = ($1::pg_catalog.text)::pg_catalog.regclass";
-    let row_opt = match client.query_opt(locate_sql, &[&regclass_lit]) {
+         WHERE c.oid = {NAMED_RELATION}"
+    );
+    let row_opt = match client.query_opt(&locate_sql, &[&regclass_lit]) {
         Ok(r) => r,
         Err(e) => {
             log::warn!(target: "rivet::source::postgres", "PG numeric catalog: '{regclass_lit}' regclass lookup failed: {e}");
@@ -1024,6 +1041,25 @@ fn empty_result_needs_schema(had_schema: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// The primary key is asked of the server under the name as written, and only a lone integer column is taken.
+    #[test]
+    fn the_integer_primary_key_is_read_under_the_name_as_written() {
+        use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
+        for (ty, want) in [("int8", Some("id")), ("text", None)] {
+            let (url, statements) = answering_server(Answer::Scripted(vec![Script {
+                statement: "$1::pg_catalog.text::pg_catalog.regclass",
+                params: vec![25],
+                columns: vec![25, 25],
+                rows: vec![vec![Some(b"id".to_vec()), Some(ty.as_bytes().to_vec())]],
+            }]));
+            let mut client = super::connect_client(&url, None).expect("connect to the stub");
+            let key = super::single_int_pk_on(&mut client, "orders").expect("the key is read");
+            assert_eq!(key.as_deref(), want);
+            drop(client);
+            assert_eq!(statements.recv().expect("the statements").len(), 1);
+        }
+    }
+
     #[test]
     fn an_empty_result_gets_an_empty_schema_and_a_read_one_does_not() {
         assert!(super::empty_result_needs_schema(false));

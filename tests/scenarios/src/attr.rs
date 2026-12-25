@@ -3208,6 +3208,14 @@ define_scenarios! {
             stem: "a_chunked_query_holding_non_ascii_text_delivers_its_rows",
         }),
     };
+    ChunkingBareTableNameInTheLoginsSchema => {
+        matrix: Chunking,
+        id: "bare_table_name_in_the_logins_schema",
+        what: "A `table:` without a schema is planned as the login's own SELECT finds it, though the stand's schema holds a keyed table of the same name: a repeated chunk key is refused (RIVET_PLAN_CHUNK_KEY_UNUSABLE), a nullable cursor too (RIVET_PLAN_CURSOR_NULLABLE), decimals keep their scale, and a table that only the login's schema holds is chunked. On MySQL, where the URL names the schema: a URL without a database exports a qualified table in chunks and refuses a bare one (RIVET_CONFIG_SOURCE_URL_INVALID).",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_bare_table_name.rs", body: "a_bare_table_name_is_planned_as_the_login_reads_it", stem: "a_bare_table_name_is_planned_as_the_login_reads_it" }),
+    };
     ChunkingKeysetParallelIncrementalNarrowIntKey => {
         matrix: Chunking,
         id: "keyset_parallel_incremental_narrow_int_key",
@@ -4771,6 +4779,16 @@ define_scenarios! {
         body: Body::External(External {
             file: "src/load_tests/cdc.rs",
             test: "inc_dedup_view_orders_by_cursor_and_never_tombstones_on_every_dialect",
+        }),
+    };
+    LoadIncrementalViewServesARepairedRow => {
+        matrix: LoadMode,
+        id: "incremental_view_serves_a_repaired_row",
+        what: "incremental: on every warehouse a log row with `__pos` and `__seq` set ranks at the cursor in `__pos`, so it wins over the versions up to there and loses to a later load; the ClickHouse live cell is `a_repaired_row_of_an_incremental_log_wins_until_the_next_load`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/cdc.rs",
+            test: "a_repaired_row_ranks_at_the_cursor_it_was_written_over_on_every_dialect",
         }),
     };
     LoadIncrementalViewQuotesIdentifiers => {
