@@ -598,14 +598,15 @@ exports:
 """
 
 
-def _conn_yaml(source_type: str, url_env: str, name: str, parallel: int) -> str:
+def _conn_yaml(source_type: str, url_env: str, name: str, parallel: int,
+               query: str = "SELECT id FROM users") -> str:
     """The four section-14 heredocs, which differ only in engine and `parallel`."""
     return f"""source:
   type: {source_type}
   url_env: {url_env}
 exports:
   - name: {name}
-    query: "SELECT id FROM users"
+    query: "{query}"
     mode: chunked
     chunk_column: id
     chunk_size: 100000
@@ -1000,9 +1001,43 @@ def phase_13_config_validation(ctx: Ctx) -> None:
 _CONN_WARNING = re.compile(r"meets or exceeds|check skipped", re.I)
 
 
+_SMALL_LIMIT = 50
+_SMALL_PORT = {"postgres": 5498, "mysql": 3398}
+_SMALL_RUN = {
+    "postgres": (5432, ["-e", "POSTGRES_USER=rivet", "-e", "POSTGRES_PASSWORD=rivet"],
+                 ["-c", f"max_connections={_SMALL_LIMIT}"], ["pg_isready", "-h", "127.0.0.1", "-U", "rivet"]),
+    "mysql": (3306, ["-e", "MYSQL_ROOT_PASSWORD=rivet", "-e", "MYSQL_DATABASE=rivet",
+                     "-e", "MYSQL_USER=rivet", "-e", "MYSQL_PASSWORD=rivet"],
+              ["--default-authentication-plugin=mysql_native_password", f"--max-connections={_SMALL_LIMIT}"],
+              ["mysqladmin", "ping", "-h", "127.0.0.1", "-urivet", "-privet"]),
+}
+
+
+@contextmanager
+def _small_server(service: str) -> Iterator[str]:
+    """The URL of a throwaway `service` that admits `_SMALL_LIMIT` connections, below the most `parallel` takes."""
+    inner, env, args, ready = _SMALL_RUN[service]
+    port, name = _SMALL_PORT[service], f"rivet-e2e-small-{service}"
+    image = shell.compose("config", "--images", service).check(f"image of {service}").stdout.split()[0]
+    shell.docker("rm", "-f", "-v", name)
+    try:
+        shell.docker("run", "-d", "--name", name, *env, *shell.loopback_publish(port, inner), image,
+                     *args).check(f"docker run {image}")
+        deadline = time.monotonic() + 120
+        while not shell.docker("exec", name, *ready).ok:
+            if time.monotonic() > deadline:
+                raise shell.Fail(f"{name} did not answer in 120 s")
+            time.sleep(1)
+        yield f"{'postgresql' if service == 'postgres' else service}://rivet:rivet@127.0.0.1:{port}/rivet"
+    finally:
+        shell.docker("rm", "-f", "-v", name)
+
+
 def _conn_limit_cells(ctx: Ctx, engine: str, source_type: str, url_env: str,
                       safe_name: str, high_name: str) -> None:
-    """The parallel=2 (no warning) / parallel=999 (warning + numbers) triple.
+    """The parallel=2 (no warning) / parallel=64 (warning + numbers) triple.
+
+    64 is the most `parallel` takes, so the warning is read against a server that admits fewer (`_small_server`).
 
     The PG and MySQL blocks in the bash are the same six labels with a different
     prefix, so `engine` derives all of them instead of duplicating the strings.
@@ -1024,13 +1059,15 @@ def _conn_limit_cells(ctx: Ctx, engine: str, source_type: str, url_env: str,
     else:
         t.ok(f"{engine} check: no connection warning at parallel=2")
 
-    with inline_config(_conn_yaml(source_type, url_env, high_name, 999), high_name) as cfg_path:
-        out = ctx.run("check", "--config", cfg_path).out
+    with _small_server(source_type) as os.environ["RIVET_E2E_SMALL_URL"]:
+        small = _conn_yaml(source_type, "RIVET_E2E_SMALL_URL", high_name, 64, "SELECT 1 AS id")
+        with inline_config(small, high_name) as cfg_path:
+            out = ctx.run("check", "--config", cfg_path).out
     if re.search(r"meets or exceeds", out, re.I):
-        t.ok(f"{engine} check: connection limit warning at parallel=999")
+        t.ok(f"{engine} check: connection limit warning at parallel=64")
     else:
-        t.bad(f"{engine} check: expected 'meets or exceeds' warning at parallel=999")
-    if re.search(r"max_connections", out, re.I):
+        t.bad(f"{engine} check: expected 'meets or exceeds' warning at parallel=64")
+    if f"max_connections={_SMALL_LIMIT}" in out:
         t.ok(f"{engine} check: max_connections value present in warning")
     else:
         t.bad(f"{engine} check: max_connections value missing from warning")
@@ -1040,7 +1077,7 @@ def phase_14_conn_limits(ctx: Ctx) -> None:
     section("14. Preflight — connection limit warnings")
 
     # PG: parallel well below max_connections (default 100) — no warning expected;
-    # then parallel >= max_connections (999 >> 100) — must warn with exact numbers.
+    # then parallel=64 on a server that admits 50 — must warn with exact numbers.
     _conn_limit_cells(ctx, "PG", "postgres", "RIVET_PG_URL",
                       "check_conn_safe", "check_conn_high")
 
@@ -1048,10 +1085,10 @@ def phase_14_conn_limits(ctx: Ctx) -> None:
         ctx.t.skip("MySQL check: connection limit warning (MySQL not running)")
         ctx.t.skip("MySQL check: max_connections value present")
         ctx.t.skip("MySQL check: no connection warning at parallel=2")
-        ctx.t.skip("MySQL check: max_connections value at parallel=999")
+        ctx.t.skip("MySQL check: max_connections value at parallel=64")
         return
 
-    # MySQL: below max_connections (default 151), then 999 >> 151 — must warn.
+    # MySQL: below max_connections (default 151), then 64 on a server that admits 50 — must warn.
     _conn_limit_cells(ctx, "MySQL", "mysql", "RIVET_MYSQL_URL",
                       "mysql_check_conn_safe", "mysql_check_conn_high")
 

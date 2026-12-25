@@ -3,6 +3,7 @@
 use super::ExportMode;
 use super::capability::Capability;
 use super::capability::{EngineCapabilities as _, RunnerCapabilities as _};
+use super::load::LoadTargetKind;
 use crate::engine::SourceType;
 use crate::runner::BatchRunner;
 
@@ -35,6 +36,20 @@ fn mode_setting(engine: SourceType, mode: ExportMode) -> &'static str {
     }
 }
 
+/// The connection keys a `load:` block into `target` requires.
+fn connection(target: LoadTargetKind) -> &'static str {
+    match target {
+        LoadTargetKind::Bigquery => "project: p, dataset: d",
+        LoadTargetKind::Snowflake => {
+            "account: a, user: u, private_key_path: k.p8, warehouse: w, database: d, schema: s, \
+             storage_integration: i"
+        }
+        LoadTargetKind::Clickhouse => {
+            "url: \"http://localhost:8123\", database: d, user: u, password_env: CH_PASSWORD"
+        }
+    }
+}
+
 /// The config yaml that exercises `capability` on `engine`, or `None` for a capability no config reaches.
 pub(crate) fn probe(engine: SourceType, capability: Capability) -> Option<String> {
     let label = engine.label();
@@ -53,10 +68,14 @@ pub(crate) fn probe(engine: SourceType, capability: Capability) -> Option<String
         Capability::PartitionBy => Some(
             build("full", "    partition_by: ts\n", "").replace("\"p/\"", "\"p/{partition}/\""),
         ),
-        Capability::CdcLoad => Some(build(
+        Capability::CdcLoad(target) => Some(build(
             "cdc",
-            checkpointed,
-            "load: { target: bigquery, project: p, dataset: d }\n",
+            &format!("{checkpointed}    load: {{ layout: log_view }}\n"),
+            &format!(
+                "load: {{ target: {}, {} }}\n",
+                target.label(),
+                connection(target)
+            ),
         )),
         Capability::ContinuousCdc => Some(build(
             "cdc",

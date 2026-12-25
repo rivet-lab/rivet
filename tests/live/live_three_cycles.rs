@@ -395,7 +395,7 @@ fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
     };
     let shape = |rig: Rig, pk: &str| w.shape(rig.cdc("initial: snapshot"), pk);
     let mut scn = CdcScenario::seeded(kind, "cyc_cdc", FIRST, &shape);
-    let table = scn.table.clone();
+    let table = scn.landed();
     w.adopt(&table);
     let key = scn.pk();
     scn.settle();
@@ -462,9 +462,9 @@ fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
             source.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
             "the live keys must be the source's: the deleted key gone, the new ones there"
         );
-        if key == "id" {
+        if key != "_id" {
             assert_eq!(
-                w.pairs(&scn.rig, &table, "id", "v", true, false),
+                w.pairs(&scn.rig, &table, key, scn.value(), true, false),
                 source,
                 "the live values must be the source's: the update must have landed"
             );
@@ -498,7 +498,7 @@ fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
 
 /// A row the source deleted between two baselines, with only the first in the log: the second is refused twice with nothing written, then served after a TRUNCATE.
 fn a_second_baseline_waits_for_a_truncate(w: &Warehouse, scn: &mut CdcScenario) {
-    let (table, key) = (scn.table.clone(), scn.pk());
+    let (table, key) = (scn.landed(), scn.pk());
     let serves_the_source = |scn: &mut CdcScenario, when: &str| {
         let live = w.pairs(&scn.rig, &table, key, key, true, false);
         let source = scn.id_v_pairs();
@@ -594,8 +594,7 @@ fn cdc_load_refused(target: ExportTarget, kind: SourceType) {
         );
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(
-            said.contains("loading an Oracle CDC stream is not supported yet")
-                && said.contains("ADR-0037"),
+            said.contains("loading an Oracle CDC stream into") && said.contains("ADR-0037"),
             "attempt {attempt}: the refusal names the preview and its ADR:\n{said}"
         );
     }
@@ -1317,7 +1316,7 @@ fn cdc_into_bigquery_three_cycles_mssql() {
 #[test]
 #[ignore = "live: needs Oracle + BigQuery creds"]
 fn cdc_into_bigquery_three_cycles_oracle() {
-    cdc_load_refused(ExportTarget::BigQuery, SourceType::Oracle)
+    cdc_cycles(ExportTarget::BigQuery, SourceType::Oracle)
 }
 
 #[test]
@@ -1379,7 +1378,7 @@ fn cdc_into_clickhouse_three_cycles_mssql() {
 #[test]
 #[ignore = "live: needs Oracle + ClickHouse"]
 fn cdc_into_clickhouse_three_cycles_oracle() {
-    cdc_load_refused(ExportTarget::ClickHouse, SourceType::Oracle)
+    cdc_cycles(ExportTarget::ClickHouse, SourceType::Oracle)
 }
 
 #[test]

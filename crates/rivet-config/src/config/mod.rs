@@ -533,12 +533,13 @@ impl Config {
         Ok(())
     }
 
-    /// A CDC export whose stream the `load:` target cannot take (Oracle anywhere) is refused when the config is read, before a run extracts a stream the load would then refuse.
+    /// A CDC export whose stream the `load:` target cannot take is refused when the config is read, before a run extracts a stream the load would then refuse.
     fn validate_cdc_has_a_loadable_target(&self) -> crate::error::Result<()> {
-        let refusal = self
-            .load
-            .as_ref()
-            .and_then(|_| self.source.source_type.refusal(Capability::CdcLoad));
+        let refusal = self.load.as_ref().and_then(|l| {
+            self.source
+                .source_type
+                .refusal(Capability::CdcLoad(l.target.kind()))
+        });
         let cdc = self.exports.iter().find(|e| e.mode == ExportMode::Cdc);
         match (refusal, cdc) {
             (Some(r), Some(e)) => Err(r.raise_in_export(&e.name)),
@@ -1539,32 +1540,57 @@ mod audit_csv_compression {
         );
     }
 
-    /// An Oracle `mode: cdc` export under any `load:` is refused when the config is read.
+    /// An Oracle `mode: cdc` export loads into ClickHouse and BigQuery and is refused under a Snowflake `load:` when the config is read.
     #[test]
-    fn an_oracle_cdc_export_under_a_load_is_refused_and_batch_is_not() {
-        let cfg = |mode: &str, extra: &str| {
+    fn an_oracle_cdc_export_loads_everywhere_but_snowflake_which_refuses_it() {
+        const CLICKHOUSE: &str =
+            "clickhouse, url: \"http://localhost:8123\", database: d, user: u, password_env: P";
+        const BIGQUERY: &str = "bigquery, project: p, dataset: d";
+        const SNOWFLAKE: &str = "snowflake, account: a, user: u, private_key_path: ./k.p8, \
+             warehouse: w, database: d, schema: s, storage_integration: i";
+        let cfg = |target: &str, mode: &str, extra: &str| {
             format!(
                 "source:\n  type: oracle\n  url: \"oracle://u:p@localhost:1521/FREEPDB1\"\n\
-                 load: {{ target: bigquery, project: p, dataset: d }}\n\
+                 load: {{ target: {target} }}\n\
                  exports:\n  - name: orders\n    table: orders\n    mode: {mode}\n{extra}\
                  \x20   format: parquet\n    destination: {{ type: gcs, bucket: b, prefix: \"p/\" }}\n"
             )
         };
-        let err =
-            Config::from_yaml(&cfg("cdc", "    cdc: { checkpoint: ./c.ckpt }\n")).unwrap_err();
+        let err = Config::from_yaml(&cfg(
+            SNOWFLAKE,
+            "cdc",
+            "    cdc: { checkpoint: ./c.ckpt, initial: snapshot }\n",
+        ))
+        .unwrap_err();
         assert!(
             format!("{err:#}").contains(
                 &SourceType::Oracle
-                    .refusal(Capability::CdcLoad)
-                    .expect("Oracle refuses a CDC load")
+                    .refusal(Capability::CdcLoad(load::LoadTargetKind::Snowflake))
+                    .expect("Oracle refuses a CDC load into Snowflake")
                     .why
             ),
             "{err:#}"
         );
-        assert!(
-            Config::from_yaml(&cfg("full", "")).is_ok(),
-            "a batch export loads"
-        );
+        for (target, mode, extra) in [
+            (
+                CLICKHOUSE,
+                "cdc",
+                "    cdc: { checkpoint: ./c.ckpt, initial: snapshot }\n",
+            ),
+            (
+                BIGQUERY,
+                "cdc",
+                "    cdc: { checkpoint: ./c.ckpt, initial: snapshot }\n",
+            ),
+            (CLICKHOUSE, "full", ""),
+            (BIGQUERY, "full", ""),
+            (SNOWFLAKE, "full", ""),
+        ] {
+            assert!(
+                Config::from_yaml(&cfg(target, mode, extra)).is_ok(),
+                "{mode} into {target}"
+            );
+        }
     }
 
     #[test]
