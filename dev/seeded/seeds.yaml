@@ -1883,6 +1883,23 @@ seeds:
           - stand_pool_split_keyset_recovers_a_crash_oracle
           - "lib:list_prefix_beside_removals_and_renames_lists_what_stays"
 
+  - name: uncompared-parts-unsaid
+    class: "`rivet validate` says PASSED over a part whose manifest records no fingerprint and does not say that its bytes were compared with nothing"
+    history: "2026-12-25 - found beside row 19 of the bug walk: a manifest of an older version, or of a chunked run it resumed, records none for some parts"
+    scope: source
+    switch: uncompared-parts-unsaid
+    engines:
+      postgres:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_postgres]
+      mysql:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_mysql]
+      mssql:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_mssql]
+      oracle:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_oracle]
+      mongo:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_mongo]
+
   - name: altered-part-bytes-ignored
     class: "`rivet validate` does not compare a part it read back with the fingerprint its run recorded: a changed value, footer or CSV byte is PASSED, exit 0, or crashes the reader"
     history: "bug walk of 2026-12-25, row 19 - one byte changed in a 200-row Parquet part: 17 to 23 of 80 places passed validation on every engine and some ended in exit 101"
@@ -10801,6 +10818,82 @@ seeds:
       mongo:
         na: "no replication slot: the command answers that nothing changed"
 
+  - name: source-key-password-cut-by-its-text
+    class: "the state key is cut from a URL after its passwords are masked, and the mask of a password that holds `;pwd=` swallows the `@` and the server behind it: two servers or databases share one key, cursor and interrupted run, and the second loses the rows below the first one's cursor at exit 0"
+    history: "2026-12-25 - issue #1321; rows lost with the built binary of main c72aaf02 on PostgreSQL, MySQL and SQL Server, a false stop on Oracle; also in v0.34.0"
+    scope: source
+    switch: source-key-password-cut-by-its-text
+    engines:
+      postgres:
+        cells:
+          - a_password_holding_a_property_keeps_two_servers_apart_postgres
+          - "lib:a_password_holding_a_property_leaves_the_server_in_the_key"
+      mysql:
+        cells:
+          - a_password_holding_a_property_keeps_two_servers_apart_mysql
+          - "lib:a_password_holding_a_property_leaves_the_server_in_the_key"
+      mssql:
+        cells:
+          - a_password_holding_a_property_keeps_two_servers_apart_mssql
+          - "lib:a_password_holding_a_property_leaves_the_server_in_the_key"
+      oracle:
+        cells:
+          - a_password_holding_a_property_keeps_two_servers_apart_oracle
+          - "lib:a_password_holding_a_property_leaves_the_server_in_the_key"
+      mongo:
+        cells:
+          - "lib:a_password_holding_a_property_leaves_the_server_in_the_key"
+
+  - name: progress-under-the-superseded-key-unseen
+    class: "a corrected source key makes the progress an earlier release stored under the old key invisible: the next run, or the resume of an interrupted run, reads the whole table again beside the delivered parts at exit 0"
+    history: "2026-12-25 - found by walking the upgrade from v0.34.0 while fixing #1321: an interrupted keyset run resumed by the new binary left 60 rows for 40 keys on PostgreSQL, MySQL, SQL Server and Oracle"
+    scope: source
+    switch: progress-under-the-superseded-key-unseen
+    engines:
+      postgres:
+        cells:
+          - "lib:progress_under_the_superseded_key_is_refused_then_accepted"
+      mysql:
+        cells:
+          - "lib:progress_under_the_superseded_key_is_refused_then_accepted"
+      mssql:
+        cells:
+          - "lib:progress_under_the_superseded_key_is_refused_then_accepted"
+      oracle:
+        cells:
+          - "lib:progress_under_the_superseded_key_is_refused_then_accepted"
+      mongo:
+        cells:
+          - "lib:progress_under_the_superseded_key_is_refused_then_accepted"
+
+  - name: prefix-verdict-keyed-by-export
+    class: "the prefix verdict reads the run history of its export by name alone, so another source's unfinished or failed run under the same export name makes this source's complete prefix read as partial: `--resume` exports again beside the complete parts (exit 0) where it must refuse (exit 5, RIVET_DEST_ALREADY_COMPLETE)"
+    history: "2026-12-10 - pull request 1463, taken over 2026-12-25: with the built binary of main c72aaf02 the complete export held 20 rows for 10 keys on every engine"
+    scope: source
+    switch: prefix-verdict-keyed-by-export
+    engines:
+      postgres:
+        cells:
+          - a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_postgres
+          - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
+      mysql:
+        cells:
+          - a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mysql
+          - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
+      mssql:
+        cells:
+          - a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mssql
+          - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
+      oracle:
+        cells:
+          - a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_oracle
+          - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
+      mongo:
+        cells:
+          - a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo
+          - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
+
+
   - name: pg-fetch-sized-without-rounding
     class: "a FETCH is sized by the plain row width while the server rounds each held row up to a power of two, so every FETCH outgrows `work_mem` and the source writes the table to temp files"
     history: "2026-12-25 - #1861: a 60 MB table cost PostgreSQL 55 MB of temp files at the default work_mem, v0.34.0 and main alike"
@@ -10819,3 +10912,21 @@ seeds:
         na: "the reader fetches from an open query - the server holds no fetched rows"
       mongo:
         na: "a cursor's getMore returns documents as they are read - the server holds no batch in a sort area"
+  - name: continued-key-read-says-nothing-of-late-rows
+    class: "a read continued past the last key of the run before skips a row that appears later under a lower key, and neither `check` nor `run` says so"
+    history: "2026-12-25 - MongoDB `resume: true` delivered 42 of 43 documents at exit 0 with no warning, on main and on every release since the option was added"
+    scope: source
+    switch: continued-key-read-says-nothing-of-late-rows
+    engines:
+      mongo:
+        cells:
+          - a_resume_export_warns_of_documents_written_late
+          - "lib:a_continued_mongo_key_warns_of_late_documents"
+      postgres:
+        na: "rivet gives no such warning for a SQL key yet: there is nothing to remove"
+      mysql:
+        na: "rivet gives no such warning for a SQL key yet: there is nothing to remove"
+      mssql:
+        na: "rivet gives no such warning for a SQL key yet: there is nothing to remove"
+      oracle:
+        na: "rivet gives no such warning for a SQL key yet: there is nothing to remove"
