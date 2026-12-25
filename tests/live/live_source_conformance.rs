@@ -1347,6 +1347,42 @@ fn source_type_mappings_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn source_statement_mappings_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::StatementMappings)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_statement_mappings_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::StatementMappings)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_statement_mappings_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::StatementMappings)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_statement_mappings_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::StatementMappings)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_statement_mappings_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::StatementMappings)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn source_primary_key_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_source_answers(SourceType::Postgres, SourceMethod::PrimaryKey)
