@@ -503,8 +503,9 @@ fn maps_every_column(s: &mut Noted, engine: SqlEngine, table: &str, maps: Maps) 
 /// An integer literal has the Arrow type its read hands the sink.
 fn types_a_literal_as_the_read_delivers_it(s: &mut Noted, engine: SqlEngine) {
     let query = match engine {
+        #[cfg(feature = "oracle")]
         SqlEngine::Oracle => "SELECT 1 AS a FROM dual",
-        _ => "SELECT 1 AS a",
+        SqlEngine::Pg | SqlEngine::Mysql | SqlEngine::Mssql => "SELECT 1 AS a",
     };
     let described = s
         .catalog()

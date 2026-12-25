@@ -9309,7 +9309,7 @@ seeds:
         na: "a literal has one type in the statement and in a derived table"
       mysql:
         cells:
-          - a_null_literal_column_is_refused_by_check_like_the_run_mysql
+          - a_mysql_null_literal_column_is_refused_by_check_like_the_run
           - source_statement_mappings_mysql
       mssql:
         na: "the server describes the statement itself"
@@ -9328,7 +9328,7 @@ seeds:
         na: "2026-11-24: a PostgreSQL type with no Arrow mapping is delivered as the server's text and an array is always a flat list, so no Postgres column reaches the format refusal or the unmapped refusal (measured: the declared-type cell stays green under the seed); reopens if a Postgres type or a declared override gains an Arrow type csv/parquet cannot write, or if an undeclared unmapped type stops being server text"
       mysql:
         cells:
-          - a_null_literal_column_is_refused_by_check_like_the_run_mysql
+          - a_mysql_null_literal_column_is_refused_by_check_like_the_run
       mssql:
         na: "2026-11-25: xml is now delivered as text and ColumnType::Null (a typeless NULL, never a table column) is the only SQL Server wire type left without an Arrow mapping, so no SQL Server column reaches the unmapped refusal or the format refusal; reopens if a SQL Server wire type loses its Arrow mapping"
       oracle:

@@ -574,7 +574,7 @@ fn a_declared_type_on_a_column_without_an_arrow_type_is_refused_by_check_like_th
 /// A NULL literal column is refused by `check` like the run: both read the wire type of the statement itself.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_null_literal_column_is_refused_by_check_like_the_run_mysql() {
+fn a_mysql_null_literal_column_is_refused_by_check_like_the_run() {
     let _mysql = needs::<Mysql>();
     let name = unique_name("unmapped_my");
     let out = tempfile::tempdir().unwrap();
@@ -588,7 +588,7 @@ fn a_null_literal_column_is_refused_by_check_like_the_run_mysql() {
 /// A chunked run reads its query as a derived table, where a NULL literal has a type: `check` admits it and the run delivers it.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_null_literal_read_in_chunks_is_admitted_by_check_and_delivered_mysql() {
+fn a_mysql_null_literal_read_in_chunks_is_admitted_by_check_and_delivered() {
     let _mysql = needs::<Mysql>();
     let table = MysqlTable::adopt(unique_name("null_chunk"));
     let t = table.name();

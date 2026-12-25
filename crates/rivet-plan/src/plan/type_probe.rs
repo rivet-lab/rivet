@@ -114,7 +114,10 @@ impl ReadAs {
         match export.mode {
             ExportMode::Cdc => Self::Stream,
             ExportMode::Full if export.partition_by.is_none() => Self::Statement,
-            _ => Self::Derived,
+            ExportMode::Full
+            | ExportMode::Incremental
+            | ExportMode::Chunked
+            | ExportMode::TimeWindow => Self::Derived,
         }
     }
 
@@ -122,7 +125,10 @@ impl ReadAs {
     pub fn by(strategy: &super::ExtractionStrategy) -> Self {
         match strategy {
             super::ExtractionStrategy::Snapshot => Self::Statement,
-            _ => Self::Derived,
+            super::ExtractionStrategy::Incremental(_)
+            | super::ExtractionStrategy::Chunked(_)
+            | super::ExtractionStrategy::Keyset(_)
+            | super::ExtractionStrategy::TimeWindow { .. } => Self::Derived,
         }
     }
 }
@@ -430,15 +436,9 @@ mod tests {
                 query: "q".into(),
                 relation: relation.map(str::to_string),
             };
-            super::captured_unit(
-                &mut src,
-                false,
-                &config.exports[0],
-                &ColumnOverrides::new(),
-                unit,
-            )
-            .unwrap()
-            .primary_key
+            super::captured_unit(&mut src, &config.exports[0], &ColumnOverrides::new(), unit)
+                .unwrap()
+                .primary_key
         };
         assert_eq!(capture(Some("T")), Some(vec!["T_id".to_string()]));
         assert_eq!(capture(None), None);
