@@ -39,16 +39,21 @@ const fn delivery_of(kind: CommonKind) -> Delivered {
     }
 }
 
-/// The columns of `table` that `rivet check` says are read as `kind`, each with the start of the type its file must hold; the key is left out.
-fn columns_of(table: &Rig, kind: CommonKind) -> Vec<(String, &'static str)> {
-    let Delivered(rivet_type, arrow_type, in_file) = delivery_of(kind);
+/// The columns `rivet check` reports of `table`.
+fn reported(table: &Rig) -> Vec<serde_json::Value> {
     let out = table.cli(&["check", "--type-report", "--json"]);
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "rivet check --type-report:\n{said}");
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("a JSON report");
-    let rows = report["columns"].as_array().expect("`columns`");
+    report["columns"].as_array().expect("`columns`").clone()
+}
+
+/// The columns of `table` that `rivet check` says are read as `kind`, each with the start of the type its file must hold; the key is left out.
+fn columns_of(table: &Rig, kind: CommonKind) -> Vec<(String, &'static str)> {
+    let Delivered(rivet_type, arrow_type, in_file) = delivery_of(kind);
     let text = |row: &serde_json::Value, key: &str| row[key].as_str().expect(key).to_string();
-    rows.iter()
+    reported(table)
+        .iter()
         .filter(|row| !text(row, "column").eq_ignore_ascii_case("id"))
         .filter_map(|row| {
             let reported = text(row, "rivet_type");
@@ -89,6 +94,81 @@ fn every_column_of_a_kind_is_delivered_as_the_kind(kind: SourceType, common: Com
     assert!(
         batches.iter().map(held).sum::<usize>() > 0,
         "fixture: every {common:?} column is NULL in every row"
+    );
+}
+
+/// The generated seed of `engine`.
+fn seed(engine: SourceType) -> String {
+    let seed = format!(
+        "{}/seeds/generated/{}.sql",
+        env!("CARGO_MANIFEST_DIR"),
+        engine.label()
+    );
+    std::fs::read_to_string(&seed).unwrap_or_else(|e| panic!("{seed}: {e}"))
+}
+
+/// The tables the seed creates: the golden type table, and its twin where a type has to stand alone.
+fn seeded_tables(engine: SourceType) -> Vec<String> {
+    seed(engine)
+        .lines()
+        .filter_map(|line| line.strip_suffix(" (")?.rsplit(' ').next())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The columns of the golden type table declared NOT NULL, a declaration SQL Server sends some types of under another wire type.
+fn not_null_columns(engine: SourceType) -> String {
+    seed(engine)
+        .lines()
+        .skip_while(|line| !line.ends_with(" ("))
+        .skip(1)
+        .take_while(|line| line.starts_with("    "))
+        .map(|line| line.trim_end_matches(','))
+        .map(|line| {
+            if line.contains("NOT NULL") {
+                line.to_string()
+            } else {
+                format!("{line} NOT NULL")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The native types `rivet check` names of the delivered columns of `table`, each with and without its declared size.
+fn delivered_natives(table: &Rig) -> Vec<String> {
+    reported(table)
+        .iter()
+        .filter(|row| !row["arrow_type"].is_null())
+        .map(|row| row["source_type"].as_str().expect("source_type"))
+        .flat_map(|native| [native, native.split('(').next().unwrap_or(native)])
+        .map(str::to_string)
+        .collect()
+}
+
+/// The golden type tables, generated from the type ledger, have a column of every native type the engine says it delivers; MongoDB has no typed column and names none.
+fn the_type_ledger_has_every_native_type_the_engine_delivers(kind: SourceType) {
+    let seeded: Vec<String> = match LiveSource::of(kind) {
+        LiveSource::Mongo => Vec::new(),
+        LiveSource::Sql(engine) => {
+            engine.alive();
+            let mut tables = seeded_tables(kind);
+            let not_null =
+                (kind == SourceType::Mssql).then(|| engine.create("nn", &not_null_columns(kind)));
+            tables.extend(not_null.iter().map(|(name, _)| name.clone()));
+            tables
+                .iter()
+                .flat_map(|table| delivered_natives(&engine.rig(table).mode("full")))
+                .collect()
+        }
+    };
+    let said = rivet::engines::of(kind).types().native_types();
+    let without_a_row: Vec<String> = said.into_iter().filter(|t| !seeded.contains(t)).collect();
+    assert_eq!(
+        without_a_row,
+        Vec::<String>::new(),
+        "{kind:?} delivers native types docs/type-capability-matrix.yaml has no row for: add the \
+         rows with samples and an expected delivery, then `python3 -m dev.release_oracle.typed_seed --write`"
     );
 }
 
@@ -496,6 +576,42 @@ fn type_interval_postgres() {
 fn type_interval_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     every_column_of_a_kind_is_delivered_as_the_kind(SourceType::Oracle, CommonKind::Interval)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_type_ledger_holds_every_native_type_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    the_type_ledger_has_every_native_type_the_engine_delivers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_type_ledger_holds_every_native_type_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    the_type_ledger_has_every_native_type_the_engine_delivers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_type_ledger_holds_every_native_type_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    the_type_ledger_has_every_native_type_the_engine_delivers(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_type_ledger_holds_every_native_type_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    the_type_ledger_has_every_native_type_the_engine_delivers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_type_ledger_holds_every_native_type_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    the_type_ledger_has_every_native_type_the_engine_delivers(SourceType::Mongo)
 }
 
 // @generated end

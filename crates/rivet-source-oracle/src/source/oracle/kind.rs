@@ -32,38 +32,46 @@ pub(super) enum OraKind {
 }
 }
 
+/// Every driver type rivet decides on, with its kind; any other is `OraKind::Other`.
+pub(super) const DRIVER_TYPES: [(&str, OraKind); 26] = [
+    ("DB_TYPE_NUMBER", OraKind::Number),
+    ("DB_TYPE_BINARY_FLOAT", OraKind::BinaryFloat),
+    ("DB_TYPE_BINARY_DOUBLE", OraKind::BinaryDouble),
+    ("DB_TYPE_BOOLEAN", OraKind::Boolean),
+    ("DB_TYPE_DATE", OraKind::Date),
+    ("DB_TYPE_TIMESTAMP", OraKind::Timestamp),
+    ("DB_TYPE_TIMESTAMP_TZ", OraKind::TimestampTz),
+    ("DB_TYPE_TIMESTAMP_LTZ", OraKind::TimestampLtz),
+    ("DB_TYPE_INTERVAL_DS", OraKind::IntervalDs),
+    ("DB_TYPE_INTERVAL_YM", OraKind::IntervalYm),
+    ("DB_TYPE_VARCHAR", OraKind::Text),
+    ("DB_TYPE_NVARCHAR", OraKind::Text),
+    ("DB_TYPE_CHAR", OraKind::Text),
+    ("DB_TYPE_NCHAR", OraKind::Text),
+    ("DB_TYPE_LONG", OraKind::Text),
+    ("DB_TYPE_LONG_NVARCHAR", OraKind::Text),
+    ("DB_TYPE_CLOB", OraKind::Clob),
+    ("DB_TYPE_NCLOB", OraKind::Clob),
+    ("DB_TYPE_BLOB", OraKind::Blob),
+    ("DB_TYPE_RAW", OraKind::Raw),
+    ("DB_TYPE_LONG_RAW", OraKind::Raw),
+    ("DB_TYPE_ROWID", OraKind::Rowid),
+    ("DB_TYPE_UROWID", OraKind::Rowid),
+    ("DB_TYPE_JSON", OraKind::Json),
+    ("DB_TYPE_OBJECT", OraKind::Object),
+    ("DB_TYPE_VECTOR", OraKind::Vector),
+];
+
 impl OraKind {
     pub(super) fn of(meta: &Metadata) -> Self {
         Self::from_driver_name(meta.db_type().name())
     }
 
     fn from_driver_name(name: &str) -> Self {
-        match name {
-            "DB_TYPE_NUMBER" => Self::Number,
-            "DB_TYPE_BINARY_FLOAT" => Self::BinaryFloat,
-            "DB_TYPE_BINARY_DOUBLE" => Self::BinaryDouble,
-            "DB_TYPE_BOOLEAN" => Self::Boolean,
-            "DB_TYPE_DATE" => Self::Date,
-            "DB_TYPE_TIMESTAMP" => Self::Timestamp,
-            "DB_TYPE_TIMESTAMP_TZ" => Self::TimestampTz,
-            "DB_TYPE_TIMESTAMP_LTZ" => Self::TimestampLtz,
-            "DB_TYPE_INTERVAL_DS" => Self::IntervalDs,
-            "DB_TYPE_INTERVAL_YM" => Self::IntervalYm,
-            "DB_TYPE_VARCHAR"
-            | "DB_TYPE_NVARCHAR"
-            | "DB_TYPE_CHAR"
-            | "DB_TYPE_NCHAR"
-            | "DB_TYPE_LONG"
-            | "DB_TYPE_LONG_NVARCHAR" => Self::Text,
-            "DB_TYPE_CLOB" | "DB_TYPE_NCLOB" => Self::Clob,
-            "DB_TYPE_BLOB" => Self::Blob,
-            "DB_TYPE_RAW" | "DB_TYPE_LONG_RAW" => Self::Raw,
-            "DB_TYPE_ROWID" | "DB_TYPE_UROWID" => Self::Rowid,
-            "DB_TYPE_JSON" => Self::Json,
-            "DB_TYPE_XMLTYPE" | "DB_TYPE_OBJECT" => Self::Object,
-            "DB_TYPE_VECTOR" => Self::Vector,
-            _ => Self::Other,
-        }
+        DRIVER_TYPES
+            .iter()
+            .find(|(driver, _)| *driver == name)
+            .map_or(Self::Other, |(_, kind)| *kind)
     }
 
     /// The server-side expression a column of this kind is fetched through, or `None` to fetch it as is.
@@ -95,10 +103,15 @@ impl OraKind {
 
 /// The lowercase native label (`number`, `timestamp_tz`, …) of a driver type name.
 pub(super) fn native_label(meta: &Metadata) -> String {
-    meta.db_type()
-        .name()
-        .trim_start_matches("DB_TYPE_")
-        .to_lowercase()
+    label_of(meta.db_type().name())
+}
+
+/// The lowercase native label of the driver type `name`; the driver fetches an NCLOB as `LONG_NVARCHAR`.
+pub(super) fn label_of(name: &str) -> String {
+    match name.trim_start_matches("DB_TYPE_") {
+        "LONG_NVARCHAR" => "nclob".into(),
+        described => described.to_lowercase(),
+    }
 }
 
 #[cfg(test)]
@@ -136,10 +149,18 @@ mod tests {
         assert_eq!(k("DB_TYPE_ROWID"), OraKind::Rowid);
         assert_eq!(k("DB_TYPE_UROWID"), OraKind::Rowid);
         assert_eq!(k("DB_TYPE_JSON"), OraKind::Json);
-        assert_eq!(k("DB_TYPE_XMLTYPE"), OraKind::Object);
         assert_eq!(k("DB_TYPE_OBJECT"), OraKind::Object);
         assert_eq!(k("DB_TYPE_VECTOR"), OraKind::Vector);
-        assert_eq!(k("DB_TYPE_BFILE"), OraKind::Other);
+        for t in ["BFILE", "XMLTYPE"] {
+            assert_eq!(k(&format!("DB_TYPE_{t}")), OraKind::Other, "{t}");
+        }
+    }
+
+    #[test]
+    fn a_driver_type_is_labelled_by_the_column_type_it_is_fetched_from() {
+        assert_eq!(label_of("DB_TYPE_LONG_NVARCHAR"), "nclob");
+        assert_eq!(label_of("DB_TYPE_LONG"), "long");
+        assert_eq!(label_of("DB_TYPE_TIMESTAMP_TZ"), "timestamp_tz");
     }
 
     #[test]

@@ -207,7 +207,7 @@ Facts at `origin/main` 2e48728. 35 files `docs/*-matrix.yaml` plus `docs/bench/m
 | sabotage | 71 `refusal_*` rows equal the refusal codes of `docs/reference/errors.md` (generated from `Code::ALL`); 144 hand | `SourceType`, text | 611 / 109 / 355 / 0 | semi-generated; refusal rows fully generated | 74 Mongo `na` cite the mode refusal, a capability; others say the fault does not depend on the engine |
 | scenario-artifact | hand scenarios; artifact classes hand | `SourceType`, text (`scenario_artifact_matrix_guard.rs`) | 14 rows | semi-generated | artifact classes become `ArtifactClass::ALL` |
 | source-conformance | hand (methods of `Source`) | `SourceType`, text | 63 / 1 / 1 / 0 | semi-generated | one body for every engine already |
-| type-capability | hand native types per engine; forms from `TextForm`, text (`type_capability_matrix_guard.rs`) | `SourceType` and `ExportTarget`, text | 317 rows | stays hand | it is the type ledger; ADR-0043 H12 generates the seed from it |
+| type-capability | hand native types per engine; forms from `TextForm`, text (`type_capability_matrix_guard.rs`) | `SourceType` and `ExportTarget`, text | 320 rows | stays hand, complete from code | the samples and expected deliveries are the oracle; that no native type lacks a row is derived (delivered 2026-12-24); ADR-0043 H12 generates the seed from it |
 | type-fidelity | hand (type families) | `SourceType`, text | 40 / 0 / 15 / 0 | fully generated | rows are `CommonKind` (delivered 2026-12-24) |
 | url-safety | hand | `SourceType`, text | 57 / 0 / 33 / 0 | semi-generated | `na` say the driver owns the parse, not a capability |
 | warehouse-load | hand (type families) | `ExportTarget`, text | 64 / 0 / 0 / 0 | semi-generated | rows can become `CommonKind` |
@@ -325,7 +325,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | sabotage | P | refusal rows `codes::ALL` with `ErrorKind::Refusal`; kill rows `UnitPhase::ALL` x `BatchRunner::ALL`; corrupt and edit rows by state table role (`TableRole`, `crates/rivet-state/src/state/migrations.rs:935`) and `Leftover::ALL`; beside rows by `Leaf` pairs; ddl and hostile rows as scenario rows. 2026-12-23: the hand rows moved first, as scenario rows; every code of `codes::ALL` whose kind is Refusal or Busy has a row, else the guard is RED; the derivation of the kill, corrupt, edit and beside rows from product types is still owed | `SourceType::ALL` | capability answer | none |
 | scenario-artifact | S | scenario registry | `ArtifactClass::ALL` (`tests/scenarios/src/artifact.rs`), a harness axis (decision 1) | capability answer; an engine missing from the runner's tables of stands (`driver_gap`) is not absent, it is a counted gap | none |
 | source-conformance | A | `EngineStep::ALL` (to add): the D2 steps; `Source` (`crates/rivet-source/src/source/mod.rs:310`) and `Catalog` (`catalog.rs:6`) methods map onto them | `SourceType::ALL` | none: every step is required (D2) | none |
-| type-capability | A | per-engine native type tables (to add) | `SourceType::ALL` x `ExportTarget::ALL` | outcome from `Delivery` and `TargetOutcome::of`; the pin holds the non-Exact outcomes only (decision 7) | tables move with each engine crate at step 3; does not wait |
+| type-capability | A | the rows stay hand, as the oracle; `EngineTypes::native_types`, read off each engine's type mapping, names the types that must have one, and `the_type_ledger_holds_every_native_type_<engine>` compares it with the seeded golden table | `SourceType::ALL` x `ExportTarget::ALL` | outcome from `Delivery` and `TargetOutcome::of`; the pin holds the non-Exact outcomes only (decision 7) | none |
 | type-fidelity | A | `CommonKind::ALL`, derived in `tests/scenarios/src/kind.rs`; the hand value tests and the MongoDB document tests as scenario rows | `SourceType::ALL` | no native type of that kind on the engine: `EngineTypes::common_kinds` does not list it | none |
 | url-safety | S | scenario attribute; every row names one test, and a test that covers every engine reads `SourceType::ALL` | `SourceType::ALL` | none: the "driver owns the parse" `na` cells are deleted, not moved to a capability | none |
 | warehouse-load | A | `CommonKind::ALL` (to add) | `ExportTarget::ALL` | `TargetOutcome::of`, `Refused` | none |
@@ -336,7 +336,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | Type | Crate (ADR-0044) | Replaces | Matrices |
 |---|---|---|---|
 | `CommonKind::ALL` through `enum_with_all!` on `CommonKind` (`crates/rivet-core/src/types/kind.rs:7`), done 2026-12-24, with `EngineTypes::common_kinds`, each engine's own answer read off its type mapping | `rivet-core` | the test-local `const ALL: [CommonKind; 16]` (`crates/rivet-core/src/types/kind_doc.rs:10`) and the hand map `RIVET_TYPE_ROWS` | type-fidelity, cdc-type-fidelity, warehouse-load, csv-fidelity |
-| per-engine native type table: one const list per engine of its native types, read by that engine's type mapping | `rivet-source`, `source/<engine>/`; moves to the engine crate at step 3 | the hand native-type rows of type-capability | type-capability, cdc-type-fidelity |
+| `EngineTypes::native_types`, done 2026-12-24: the names of the native types the engine's own mapping delivers, enumerated from the wire types it reads | each engine crate | the review that a new native type has a type-capability row | type-capability |
 | `PartitionForm::VARIANT_NAMES` and `Granularity::ALL`, done 2026-12-24; no `PartitionKind`, which only a test would read | `rivet-config` | the hand load-spec rows | load-spec |
 | `CdcPhase` with `ALL`, one variant per crash point | `rivet-core`, beside `test_hook` (`crates/rivet-core/src/test_hook.rs:77`) | the seven `maybe_panic_at("cdc_…")` strings (`src/pipeline/cdc/mod.rs:95`, `:100`; `src/pipeline/cdc/sink.rs:388`, `:412`, `:414`, `:416`, `:606`) | cdc-axis, durability-ordering |
 | `Runner` {batch runner, CDC}, done 2026-12-24 in the harness over the product's `BatchRunner::ALL`; no product enum, which only a test would read | `tests/scenarios` | the hand `cdc` column beside `BatchRunner::ALL` | durability-ordering, runner-coverage |
@@ -378,7 +378,7 @@ A report's guard checks that the file equals its generator's output and that eve
 | 0 | nothing; types exist | mode-transition (pair rows), resilience (crash rows), sabotage (refusal and kill rows), cross-config with behaviour, cdc-cli-surface after `CdcOption` | no |
 | 1 | scenario attribute in `tests/scenarios` | cdc (with `ChangeOp::ALL`), chunking, cli-flag, cli-surface, destination, load-mode, operator-contract, pool-split, scenario-artifact, url-safety; then the scenario rows of the group 0 and 2 matrices; fail-loud landed in this group on 2026-12-21 | no |
 | 2 | `CommonKind::ALL` | type-fidelity, warehouse-load, cdc-type-fidelity, csv-fidelity | no |
-| 3 | per-engine native type tables | type-capability | no; tables move at step 3 |
+| 3 | `EngineTypes::native_types` | type-capability | no |
 | 4 | `PartitionForm::VARIANT_NAMES`, `Granularity::ALL` | load-spec | no |
 | 5 | `CdcPhase` | cdc-axis | no |
 | 6 | `EngineStep` | source-conformance | no |

@@ -8,7 +8,7 @@ One row per delivering ledger row: the source native type, the Arrow type batch 
 
 | engine | delivering rows | matrix-only rows | rows with a defect | empty cells |
 | --- | --- | --- | --- | --- |
-| postgres | 106 | 0 | 0 | 0 |
+| postgres | 109 | 0 | 0 | 0 |
 | mysql | 89 | 0 | 0 | 0 |
 | mssql | 63 | 0 | 0 | 0 |
 | oracle | 74 | 0 | 0 | 0 |
@@ -116,6 +116,9 @@ No cell is empty.
 | postgres | `JSONB[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item JSON>>` | `ARRAY` |
 | postgres | `INTERVAL[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
 | postgres | `OID[]` | `List(Int64)` | `exact` | `Array(Nullable(Int64))` | `ARRAY<STRUCT<item INT64>>` | `ARRAY` |
+| postgres | `NAME[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
+| postgres | `INT2VECTOR` | `List(Int16)` | `exact` | `Array(Nullable(Int16))` | `ARRAY<STRUCT<item INT64>>` | `ARRAY` |
+| postgres | `OIDVECTOR` | `List(Int64)` | `exact` | `Array(Nullable(Int64))` | `ARRAY<STRUCT<item INT64>>` | `ARRAY` |
 | postgres | `rivet_status[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
 | postgres | `INET[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `MONEY[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
