@@ -9,7 +9,7 @@ pub use crate::plan::type_probe::OnUnresolvedCapture;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::type_probe::{
-    CapturedUnit, ReportUnit, SourceReach, capture_load_units, connect_source, is_stream,
+    CapturedUnit, ReadAs, ReportUnit, SourceReach, capture_load_units, connect_source, is_stream,
     probe_mappings, refuse_override_wire_mismatch_on, resolved_units, unit_overrides,
 };
 use crate::types::{ColumnOverrides, policy::TypePolicy, target::ExportTarget};
@@ -102,7 +102,7 @@ fn reports_through(
         .map(|unit| {
             let overrides = unit_overrides(export, unit.table.as_deref(), column_overrides);
             refuse_unstreamable_unit(src, stream, &unit)?;
-            let mappings = probe_mappings(src, stream, &unit.query, &overrides)?;
+            let mappings = probe_mappings(src, ReadAs::of(export), &unit.query, &overrides)?;
             Ok(report_from_mappings(
                 export,
                 unit.table,
@@ -223,9 +223,11 @@ mod tests {
             .exports_nothing()
         };
         let overrides = ColumnOverrides::new();
-        let batch = super::probe_mappings(&mut unmapped(), false, "q", &overrides).unwrap();
+        let batch =
+            super::probe_mappings(&mut unmapped(), ReadAs::Derived, "q", &overrides).unwrap();
         assert_eq!(batch[0].refusal.as_deref(), Some("no arrow type"));
-        let stream = super::probe_mappings(&mut unmapped(), true, "q", &overrides).unwrap();
+        let stream =
+            super::probe_mappings(&mut unmapped(), ReadAs::Stream, "q", &overrides).unwrap();
         assert_eq!(stream[0].refusal, None);
     }
 
@@ -287,11 +289,21 @@ mod tests {
             .exports_nothing()
         };
         let declared = |t| ColumnOverrides::from([("v".to_string(), t)]);
-        let err = super::probe_mappings(&mut table(), true, "q", &declared(RivetType::Int64))
-            .unwrap_err();
+        let err = super::probe_mappings(
+            &mut table(),
+            ReadAs::Stream,
+            "q",
+            &declared(RivetType::Int64),
+        )
+        .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
-        super::probe_mappings(&mut table(), true, "q", &declared(RivetType::String))
-            .expect("a string override is not the batch table's pair");
+        super::probe_mappings(
+            &mut table(),
+            ReadAs::Stream,
+            "q",
+            &declared(RivetType::String),
+        )
+        .expect("a string override is not the batch table's pair");
     }
 
     use super::*;
@@ -1027,11 +1039,18 @@ exports:
         let verdict = |source: &mut ScriptedSource, stream: bool, ov: &[(&str, RivetType)]| {
             let overrides: ColumnOverrides =
                 ov.iter().map(|(c, t)| (c.to_string(), t.clone())).collect();
-            probe_mappings(source, stream, "q", &overrides)
-                .unwrap()
-                .into_iter()
-                .map(|m| (m.column_name, m.fidelity, m.warnings))
-                .collect::<Vec<_>>()
+            {
+                let read = if stream {
+                    ReadAs::Stream
+                } else {
+                    ReadAs::Derived
+                };
+                probe_mappings(source, read, "q", &overrides)
+            }
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.column_name, m.fidelity, m.warnings))
+            .collect::<Vec<_>>()
         };
         for stream in [false, true] {
             let mut aliased = Described::of(&[("x", "datetime2", ns())], &["x"]);
@@ -1131,7 +1150,7 @@ exports:
         let probe = |source: &mut ScriptedSource, ov: &[(&str, RivetType)]| {
             let overrides: ColumnOverrides =
                 ov.iter().map(|(c, t)| (c.to_string(), t.clone())).collect();
-            probe_mappings(source, false, "q", &overrides).unwrap()
+            probe_mappings(source, ReadAs::Derived, "q", &overrides).unwrap()
         };
         let mut asked = Described::failing(&[("d", "datetime2", ns())], &["d"]);
         for ov in [("d", RivetType::String), ("d", ns())] {
@@ -1178,7 +1197,7 @@ exports:
         let overrides: ColumnOverrides = [("d".to_string(), timestamp(Microsecond, false))]
             .into_iter()
             .collect();
-        let got = probe_mappings(&mut stream, true, "q", &overrides).unwrap();
+        let got = probe_mappings(&mut stream, ReadAs::Stream, "q", &overrides).unwrap();
         assert_eq!(got[0].fidelity, TypeFidelity::Lossy, "stream");
         assert!(
             got[0].warnings[0].contains("To keep every digit, drop the override on SQL Server"),
@@ -1201,7 +1220,7 @@ exports:
         let overrides: ColumnOverrides = [("cut".to_string(), timestamp(Microsecond, false))]
             .into_iter()
             .collect();
-        let got = probe_mappings(&mut source, false, "q", &overrides).unwrap();
+        let got = probe_mappings(&mut source, ReadAs::Derived, "q", &overrides).unwrap();
         assert_eq!(got[0].fidelity, TypeFidelity::Exact, "{:?}", got[0]);
         assert!(got[0].warnings.is_empty(), "{:?}", got[0].warnings);
         assert_eq!(got[1].fidelity, TypeFidelity::Lossy);

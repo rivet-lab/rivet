@@ -677,6 +677,14 @@ impl Catalog for MssqlSource {
         })
     }
 
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<crate::types::TypeMapping>> {
+        self.type_mappings(query, column_overrides)
+    }
+
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         let sql = format!(
             "SELECT STRING_AGG(c.name, CHAR(31)) WITHIN GROUP (ORDER BY ic.key_ordinal) \
@@ -712,6 +720,14 @@ impl Catalog for MssqlSource {
             .query_scalar(&finer_than_microsecond_in_query_sql(query))?
             .map(|s| split_char31(&s))
             .unwrap_or_default())
+    }
+
+    fn refuse_read(
+        &mut self,
+        _query: &str,
+        _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
+    ) -> Result<()> {
+        Ok(())
     }
 
     fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {

@@ -283,19 +283,52 @@ fn type_probe_sql(query: &str, statement_timeout_s: u64) -> String {
     format!("SELECT {limit}* FROM ({query}) AS _rivet_type_probe LIMIT 0")
 }
 
-/// The delivered type of every column of `query`, read from the server's description of the statement.
+/// The columns of `query` read as a derived table, described within `statement_timeout_s` seconds.
+fn derived_columns(
+    conn: &mut mysql::PooledConn,
+    query: &str,
+    statement_timeout_s: u64,
+) -> Result<Vec<mysql::Column>> {
+    let result = conn
+        .exec_iter(type_probe_sql(query, statement_timeout_s), ())
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    Ok(result.columns().as_ref().to_vec())
+}
+
+/// The delivered type of every column of a run that reads `query` as a derived table.
 pub fn type_mappings_on(
     conn: &mut mysql::PooledConn,
     query: &str,
     column_overrides: &ColumnOverrides,
     statement_timeout_s: u64,
 ) -> Result<Vec<crate::types::TypeMapping>> {
-    let wrapped = type_probe_sql(query, statement_timeout_s);
-    let result = conn
-        .exec_iter(&wrapped, ())
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
-    let columns = result.columns().as_ref().to_vec();
-    drop(result);
+    mappings_of(
+        &derived_columns(conn, query, statement_timeout_s)?,
+        column_overrides,
+    )
+}
+
+/// The delivered type of every column of a run that sends `query` itself: a derived table stores a literal in a column of another type.
+fn statement_mappings_on(
+    conn: &mut mysql::PooledConn,
+    query: &str,
+    column_overrides: &ColumnOverrides,
+    statement_timeout_s: u64,
+) -> Result<Vec<crate::types::TypeMapping>> {
+    if seeded!("mysql-check-describes-a-derived-table", true, false) {
+        return type_mappings_on(conn, query, column_overrides, statement_timeout_s);
+    }
+    let statement = conn.prep(query).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let columns = statement.columns().to_vec();
+    conn.close(statement).or_code(&codes::SOURCE_QUERY_FAILED)?;
+    mappings_of(&columns, column_overrides)
+}
+
+/// The delivered type of each of the described `columns`.
+fn mappings_of(
+    columns: &[mysql::Column],
+    column_overrides: &ColumnOverrides,
+) -> Result<Vec<crate::types::TypeMapping>> {
     columns
         .iter()
         .map(|col| {
@@ -320,12 +353,7 @@ pub(crate) fn column_nullable_on(
     column: &str,
     statement_timeout_s: u64,
 ) -> Result<Option<bool>> {
-    let wrapped = type_probe_sql(query, statement_timeout_s);
-    let result = conn
-        .exec_iter(&wrapped, ())
-        .or_code(&codes::SOURCE_QUERY_FAILED)?;
-    let columns = result.columns().as_ref().to_vec();
-    drop(result);
+    let columns = derived_columns(conn, query, statement_timeout_s)?;
     Ok(columns.iter().find(|c| c.name_str() == column).map(|c| {
         !c.flags()
             .contains(mysql::consts::ColumnFlags::NOT_NULL_FLAG)
@@ -1038,6 +1066,16 @@ impl Catalog for MysqlSource {
         self.within_limits(|conn, seconds| type_mappings_on(conn, query, column_overrides, seconds))
     }
 
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<crate::types::TypeMapping>> {
+        self.within_limits(|conn, seconds| {
+            statement_mappings_on(conn, query, column_overrides, seconds)
+        })
+    }
+
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         let bare = table.as_written().replace('`', "");
         let (schema, name) = TableName::written(&bare).schema_and_name();
@@ -1083,6 +1121,14 @@ impl Catalog for MysqlSource {
 
     fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
         Ok(Vec::new())
+    }
+
+    fn refuse_read(
+        &mut self,
+        _query: &str,
+        _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
+    ) -> Result<()> {
+        Ok(())
     }
 
     fn native_column_types(&mut self, table: TableName<'_>) -> Result<Vec<(String, String)>> {

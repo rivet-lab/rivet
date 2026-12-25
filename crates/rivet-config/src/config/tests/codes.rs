@@ -151,6 +151,26 @@ fn a_half_configured_cloud_credential_is_coded_destination_auth_invalid() {
 }
 
 #[test]
+fn a_cloud_store_without_a_bucket_is_refused_at_load() {
+    for (store, what) in [
+        ("s3", "the s3 destination requires 'bucket'"),
+        ("gcs", "the gcs destination requires 'bucket'"),
+        (
+            "azure",
+            "the azure destination requires 'bucket' (container name)",
+        ),
+    ] {
+        assert_refused(
+            &with_destination(&format!(
+                "      type: {store}\n      allow_anonymous: true\n"
+            )),
+            crate::error::codes::CONFIG_DESTINATION_SETTING_MISSING,
+            what,
+        );
+    }
+}
+
+#[test]
 fn a_remote_custom_endpoint_is_coded_destination_endpoint_unsafe() {
     assert_refused(
         &with_destination(
