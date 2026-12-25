@@ -2092,13 +2092,7 @@ pub fn run_export_job_inner(
             config_dir,
             opts,
         );
-        let first_run = first_run.filter(|_| {
-            seeded!(
-                "validate-failed-baseline-releases-its-anchor",
-                true,
-                outcomes.iter().all(|(_, leg)| leg.validated != Some(false))
-            )
-        });
+        let first_run = first_run.and_then(|first| first.unless_a_leg_wrote_parts(&outcomes));
         let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
             let outcome = super::cdc_job::run_cdc_export(
                 config_path,
