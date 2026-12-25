@@ -1015,13 +1015,13 @@ fn catalog_numeric_to_decimal_params(precision: i32, scale: i32) -> Option<(u8, 
     Some((precision_u, scale_i))
 }
 
-/// The server ceiling of Postgres: the cursor held under `work_mem × 0.7`, a PG row read as 1.2 × its Arrow row (floored at 64 B).
+/// The server ceiling of Postgres: a FETCH held under `work_mem × 0.9`, a PG row read as 1.2 × its Arrow row and counted twice, since the server rounds each held row up to a power of two.
 #[expect(clippy::as_conversions)]
 fn pg_server_limit(work_mem: i64) -> ServerLimit {
     ServerLimit {
-        bytes: ((work_mem as f64) * 0.7) as usize,
-        width_percent: 120,
-        min_row_bytes: 64,
+        bytes: ((work_mem as f64) * 0.9) as usize,
+        width_percent: seeded!("pg-fetch-sized-without-rounding", 120, 240),
+        min_row_bytes: 144,
     }
 }
 
@@ -1218,9 +1218,9 @@ mod tests {
 
     #[test]
     fn the_fetch_cap_keeps_the_cursor_under_work_mem() {
-        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, None), Some(2446));
-        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, Some(2)), Some(2097));
-        assert_eq!(pg_cap(10, 10, 4 << 20, None), Some(45_875));
+        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, None), Some(1572));
+        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, Some(1)), Some(1048));
+        assert_eq!(pg_cap(10, 10, 4 << 20, None), Some(26_214));
         assert_eq!(pg_cap(1_000_000, 1_000, 1024, None), Some(100));
         assert_eq!(pg_cap(1_000_000_000, 10, 4 << 20, Some(1)), Some(100));
     }
