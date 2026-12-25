@@ -21,7 +21,7 @@ Read this file in full before your first tool call, after docs/dev/rules.md. You
 - A defect found on one engine is a class until proven otherwise. Whoever finds, verifies or fixes it reproduces the same input on every other engine where the path exists (sources, every target, both state backends) and reports a per-engine table: same defect / different wrong outcome / correct. "This engine only" needs that table; reading the other engines' code is not enough.
 
 ## Build and CI
-- The offline suite is green before any commit. Clippy `-D warnings` passes BOTH with default features AND with `--no-default-features --features jemalloc` (CI builds the second, and the `oracle` feature then disappears).
+- Before a commit run the tests your change affects, not the full offline suite: CI runs the full suite on every PR, and no PR is queued until it is green there. Clippy `-D warnings` passes BOTH with default features AND with `--no-default-features --features jemalloc` (CI builds the second, and the `oracle` feature then disappears).
 - `cargo mutants --in-diff` gates PRs: give every new branch a test. An equivalent mutant is excluded with ONE anchored entry per function in `.cargo/mutants.toml`, each with a witness.
 - PG migrations replay idempotently over leftover tables (`IF [NOT] EXISTS`, or guard data moves on the column's existence).
 
@@ -37,7 +37,7 @@ Read this file in full before your first tool call, after docs/dev/rules.md. You
 - Code reaches GitHub only as a `git push` of your branch plus a PR; never an API file write (it commits past the hooks) and never a push to main. A branch is brought up to date by merging `origin/main` and a plain push: no rebase of a pushed branch, no force-push.
 - Do not merge unless your role says so.
 - PR body: Why / What / Evidence table. A PR that changes src/cli, the config, source, types, destination, format or load crates has a `## Invariants` section with one line per I1..I5: touched or not applicable, which seam holds it, which property matrix cell grades it (ADR-0040 D3; the PR rules job fails without it).
-- Before opening or updating a PR, run `make pr-ready ARGS=--fast` and paste its summary into the PR body (mutants run only on CI: read the `Mutants` jobs).
+- Before opening or updating a PR, run the affected tests, quote their commands and `test result:` lines in the PR body, and link the CI run that holds the full suite. `python3 dev/pytools/pr_ready.py ci --base origin/main --body FILE` grades the PR rules alone; `make pr-ready` stays for a full local run when someone asks for one. Mutants run only on CI: read the `Mutants` jobs.
 - A ratchet pin or ceiling you RAISED goes in the FIRST lines of your reply and in the PR body under "Ratchets raised": name, old -> new, and why the code could not be written so the pin stays. It is not accepted until rivet-verifier confirms the reason and the owner approves on the PR (design rule 22).
 - Issues: a defect goes into its class's main issue as one checklist row (case, repro, engines), never a new issue. A new issue only for a class with no main issue, after a search found none; it carries a class label and the `1.0` milestone if it blocks 1.0. No batch or "follow-ups" issues. Report the issue and row you touched.
 

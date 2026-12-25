@@ -745,6 +745,7 @@ impl Walker {
                 }
                 self.says(&said, &["nothing to repair".to_string()]);
             }
+            Leaf::StateMoveSlot => self.kept_its_parts(parts.as_ref()),
             Leaf::StateVacuum => reads_only(),
             Leaf::StateCopy => {
                 reads_only();

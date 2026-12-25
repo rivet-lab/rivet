@@ -3,6 +3,7 @@ use opendal::services::Gcs;
 use std::sync::Arc;
 
 use super::cloud::{CloudBackend, CloudDestination};
+use super::transport::{GoogleIdentity, through_rivet_http};
 use crate::config::{DestinationConfig, DestinationCredential};
 use crate::error::Result;
 use crate::gcp_auth;
@@ -163,7 +164,7 @@ impl GcsStore {
     /// A store backed by a local filesystem root.
     #[cfg(any(test, feature = "testkit"))]
     pub fn open_fs(root: &str) -> Result<Self> {
-        Self::wrap(Operator::new(opendal::services::Fs::default().root(root))?.finish())
+        Self::wrap(Operator::new(opendal::services::Fs::default().root(root))?)
     }
 
     /// The runtime this store drives its operator on.
@@ -203,23 +204,22 @@ impl CloudBackend for GcsBackend {
             builder = builder.endpoint(endpoint);
         }
 
+        let mut identity = None;
         let credential = DestinationCredential::choose(config, "destination")?;
         if credential == DestinationCredential::Anonymous {
             builder = builder
-                .allow_anonymous()
+                .skip_signature()
                 .disable_vm_metadata()
                 .disable_config_load();
             log::info!(target: "rivet::destination::gcs", "GCS: allow_anonymous (emulator mode; no OAuth / service account)");
         } else if let DestinationCredential::GcsKeyFile(cred_file) = &credential {
             if seeded!("named-credential-falls-back", false, true) {
-                crate::config::credential_file::google_key(
+                let key = crate::config::credential_file::google_key(
                     "destination.credentials_file",
                     cred_file,
                 )?;
-                builder = builder
-                    .credential_path(cred_file)
-                    .disable_vm_metadata()
-                    .disable_config_load();
+                builder = builder.skip_signature();
+                identity = Some(GoogleIdentity::key(&key)?);
             } else {
                 builder = builder.credential_path(cred_file);
             }
@@ -230,9 +230,8 @@ impl CloudBackend for GcsBackend {
                 loader.credential_kind(),
                 loader.principal()
             );
-            builder = builder
-                .disable_vm_metadata()
-                .customized_token_loader(Box::new(loader));
+            builder = builder.skip_signature();
+            identity = Some(GoogleIdentity::Adc(Box::new(loader)));
         } else {
             log::info!(target: "rivet::destination::gcs",
                 "GCS: using Google default credential chain \
@@ -240,7 +239,7 @@ impl CloudBackend for GcsBackend {
             );
         }
 
-        Ok(Operator::new(builder)?.finish())
+        through_rivet_http(Operator::new(builder)?, identity)
     }
 }
 
@@ -549,11 +548,15 @@ mod tests {
 
 #[cfg(test)]
 mod token_endpoint_tests {
+    use crate::destination::transport::{GoogleIdentity, through_rivet_http};
     use crate::gcp_auth::AdcCredentials;
     use crate::test_stub::http::{
         SECRET_ECHO, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
     };
     use anyhow::Result;
+
+    /// The store's reply to an upload it took.
+    const STORED: &str = r#"{"name":"k","bucket":"b","size":"1","updated":"2026-11-06T10:00:00Z","timeCreated":"2026-11-06T10:00:00Z","etag":"e","md5Hash":"","generation":"1"}"#;
 
     /// Writes through opendal's GCS service and the production retry layer on a runtime whose clock is paused, so every backoff in the stack elapses at once.
     fn gcs_write_through_production_layers(
@@ -567,11 +570,16 @@ mod token_endpoint_tests {
             let builder = opendal::services::Gcs::default()
                 .bucket("b")
                 .endpoint(&endpoint)
-                .disable_vm_metadata()
-                .customized_token_loader(Box::new(loader));
-            let op = opendal::Operator::new(builder).unwrap().finish().layer(
-                crate::destination::cloud::retry_layer(max_times, &crate::error::retry::spent),
-            );
+                .skip_signature();
+            let op = through_rivet_http(
+                opendal::Operator::new(builder).unwrap(),
+                Some(GoogleIdentity::Adc(Box::new(loader))),
+            )
+            .unwrap()
+            .layer(crate::destination::cloud::retry_layer(
+                max_times,
+                &crate::error::retry::spent,
+            ));
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .start_paused(true)
@@ -588,12 +596,36 @@ mod token_endpoint_tests {
             if seen.path.ends_with("/token") {
                 token(nth)
             } else {
-                json(
-                    200,
-                    r#"{"name":"k","bucket":"b","size":"1","updated":"2026-11-06T10:00:00Z","timeCreated":"2026-11-06T10:00:00Z","etag":"e","md5Hash":"","generation":"1"}"#,
-                )
+                json(200, STORED)
             }
         })
+    }
+
+    /// A named key that cannot sign stops the write with its own cause, and no request leaves unsigned or under another identity.
+    #[test]
+    fn a_key_file_that_cannot_sign_sends_no_request() {
+        let stand = gcs_stand(|_| json(200, TOKEN_BODY));
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("k.json");
+        std::fs::write(&key, br#"{"client_email":"a@b.c","private_key":"no key"}"#).unwrap();
+        let cfg = crate::config::DestinationConfig {
+            destination_type: crate::config::DestinationType::Gcs,
+            bucket: Some("b".into()),
+            endpoint: Some(stand.endpoint().to_string()),
+            credentials_file: Some(key.display().to_string()),
+            ..Default::default()
+        };
+        let op = super::operator_for(&cfg).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = rt.block_on(op.write("k", vec![1u8])).unwrap_err();
+        assert!(
+            format!("{:#}", anyhow::Error::from(err)).contains("loading credential"),
+            "the cause is the credential"
+        );
+        assert_eq!(stand.asked("/"), 0);
     }
 
     fn a_refused_grant_through_opendal_stops_invalid_and_asks_once(max_times: usize) {
@@ -648,6 +680,33 @@ mod token_endpoint_tests {
         )
         .expect("the write lands after the token endpoint recovers");
         assert_eq!(stand.asked("/token"), 2);
+    }
+
+    /// The store answers 503 to the first upload and takes the second one.
+    #[test]
+    fn a_transient_store_reply_is_retried_and_the_write_lands() {
+        let uploads = std::sync::atomic::AtomicUsize::new(0);
+        let stand = Stand::start(move |seen, _| {
+            if seen.path.ends_with("/token") {
+                json(200, TOKEN_BODY)
+            } else if uploads.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                json(503, "{}")
+            } else {
+                json(200, STORED)
+            }
+        });
+        let counted = crate::destination::cloud::transient_retries_total();
+        gcs_write_through_production_layers(
+            AdcCredentials::user_at_for_test(&url_of(&stand)),
+            &stand,
+            5,
+        )
+        .expect("the write lands after the store recovers");
+        assert_eq!(stand.asked("/upload/"), 2);
+        assert!(
+            crate::destination::cloud::transient_retries_total() > counted,
+            "the run summary counts the retry"
+        );
     }
 
     #[test]

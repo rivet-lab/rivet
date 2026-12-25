@@ -22,6 +22,26 @@ fn pg_config_ssl_forced(url: &str) -> Result<postgres::Config> {
 
 /// Dial `url` honoring the TLS policy; no statement is sent, so a pooled server connection is left as it was found.
 pub fn connect_client(url: &str, tls: Option<&TlsConfig>) -> Result<Client> {
+    connect_with(url, tls, |_| {})
+}
+
+/// [`connect_client`] with `on_notice` called for every notice the server sends.
+pub fn connect_client_noticing(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    on_notice: impl Fn(postgres::error::DbError) + Send + Sync + 'static,
+) -> Result<Client> {
+    connect_with(url, tls, |config| {
+        config.notice_callback(on_notice);
+    })
+}
+
+/// Dial `url` under the TLS policy with `set` applied to the driver's configuration.
+fn connect_with(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    set: impl FnOnce(&mut postgres::Config),
+) -> Result<Client> {
     super::require_tls_or_loopback(url, tls)?;
     if seeded!("postgres-dial-runtime-unwrapped", false, true) {
         require_a_runtime(
@@ -34,11 +54,19 @@ pub fn connect_client(url: &str, tls: Option<&TlsConfig>) -> Result<Client> {
         Some(cfg) if cfg.mode.is_enforced() => {
             let connector = build_native_tls(cfg)?;
             let make_tls = postgres_native_tls::MakeTlsConnector::new(connector);
-            pg_config_ssl_forced(url)?
+            let mut config = pg_config_ssl_forced(url)?;
+            set(&mut config);
+            config
                 .connect(make_tls)
                 .map_err(|e| super::describe_connect_error(url, e.into()))
         }
-        _ => Client::connect(url, NoTls).map_err(|e| super::describe_connect_error(url, e.into())),
+        _ => url
+            .parse::<postgres::Config>()
+            .and_then(|mut config| {
+                set(&mut config);
+                config.connect(NoTls)
+            })
+            .map_err(|e| super::describe_connect_error(url, e.into())),
     }?;
     if seeded!("session-set-on-a-pooled-connection", true, false) {
         let mut client = client;

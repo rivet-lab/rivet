@@ -76,7 +76,7 @@ pub mod without_oracle {
         CdcConfig, ChangeStream, DrainMode, PeekBound, ensure_checkpoint_anchor,
     };
     use crate::source::engine_interface::{
-        CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
+        CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, SlotMove,
     };
     use crate::source::init::InitEngine;
     use crate::source::oracle_feature_missing;
@@ -212,8 +212,21 @@ pub mod without_oracle {
             Ok(false)
         }
 
+        fn cdc_slot_follows_names(
+            &self,
+            _url: &str,
+            _slot: &str,
+            _tls: Option<&TlsConfig>,
+        ) -> Result<bool> {
+            Ok(false)
+        }
+
         fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
             Ok(())
+        }
+
+        fn move_cdc_slot(&self, _at: &CdcAnchor<'_>) -> Result<SlotMove> {
+            Ok(SlotMove::NoSlot)
         }
 
         fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
@@ -797,6 +810,21 @@ mod pipeline_answer_tests {
             assert_eq!(
                 e.cdc_slot_exists(url, "s", None).is_err(),
                 slots,
+                "{engine:?}"
+            );
+            let at = crate::source::engine_interface::CdcAnchor {
+                url,
+                slot: "s",
+                publication: None,
+                tables: &tables,
+                capture_instance: None,
+                checkpoint: None,
+                tls: None,
+                prior: Default::default(),
+            };
+            assert_eq!(
+                e.move_cdc_slot(&at).ok(),
+                (!slots).then_some(crate::source::engine_interface::SlotMove::NoSlot),
                 "{engine:?}"
             );
             assert_eq!(

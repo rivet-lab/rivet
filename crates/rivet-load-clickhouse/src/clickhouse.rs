@@ -1,7 +1,8 @@
 //! ClickHouse loader (ADR-0035): rivet reads each staged Parquet part and sends it as `INSERT … FORMAT Parquet` over the HTTP interface.
 
+use std::hash::{BuildHasher, RandomState};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 
@@ -224,13 +225,8 @@ impl ClickhouseLoader {
         let resp = client
             .post(self.url.expose())
             .basic_auth(&self.user, Some(pass.expose()))
-            .query(&[
-                ("wait_end_of_query", "1"),
-                (
-                    "insert_deduplicate",
-                    seeded!("clickhouse-drops-an-equal-part", "1", "0"),
-                ),
-            ])
+            .query(&[("wait_end_of_query", "1")])
+            .query(&never_a_duplicate())
             .query(params)
             .body(body)
             .send()
@@ -878,27 +874,42 @@ fn query_id(headers: &reqwest::header::HeaderMap) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Settings under which the server keeps an insert equal to an earlier one; since 26.2 it ignores `insert_deduplicate`, so a token no other request carries sets each insert apart.
+fn never_a_duplicate() -> [(&'static str, String); 2] {
+    let token = format!(
+        "rivet-{:016x}{:016x}",
+        RandomState::new().hash_one(std::process::id()),
+        RandomState::new().hash_one(SystemTime::now())
+    );
+    let (deduplicate, token) = seeded!(
+        "clickhouse-drops-an-equal-part",
+        ("1", String::new()),
+        ("0", token)
+    );
+    [
+        ("insert_deduplicate", deduplicate.to_string()),
+        ("insert_deduplication_token", token),
+    ]
+}
+
 /// The HTTP client, trusting `ca_file`'s certificates beside the built-in roots.
 fn http_client(ca_file: Option<&str>) -> Result<reqwest::blocking::Client> {
-    let mut builder = reqwest::blocking::Client::builder()
-        .timeout(HTTP_TIMEOUT)
-        .pool_max_idle_per_host(0);
+    let mut extra = Vec::new();
     if let Some(path) = ca_file {
         let pem = std::fs::read(path)
             .with_context(|| format!("ClickHouse load: cannot read `load.ca_file` {path}"))?;
-        let certs = reqwest::Certificate::from_pem_bundle(&pem)
+        extra = reqwest::Certificate::from_pem_bundle(&pem)
             .with_context(|| format!("ClickHouse load: `load.ca_file` {path} is not PEM"))?;
-        if certs.is_empty() {
+        if extra.is_empty() {
             crate::rivet_bail!(
                 crate::error::codes::LOAD_TLS_CA_INVALID,
                 "ClickHouse load: `load.ca_file` {path} holds no PEM certificate"
             );
         }
-        for cert in certs {
-            builder = builder.add_root_certificate(cert);
-        }
     }
-    builder
+    crate::http::blocking_client(extra)?
+        .timeout(HTTP_TIMEOUT)
+        .pool_max_idle_per_host(0)
         .build()
         .context("building the ClickHouse HTTP client")
 }
@@ -1751,6 +1762,16 @@ mod tests {
             unit: crate::types::TimeUnit::Microsecond,
             timezone: Some("UTC".into()),
         }
+    }
+
+    /// Two requests ask for no deduplication and carry different tokens.
+    #[test]
+    fn no_two_requests_look_like_one_insert_to_the_server() {
+        let ([off, a], [_, b]) = (never_a_duplicate(), never_a_duplicate());
+        assert_eq!(off, ("insert_deduplicate", "0".to_string()));
+        assert_eq!(a.0, "insert_deduplication_token");
+        assert_eq!(a.1.len(), "rivet-".len() + 32, "{a:?}");
+        assert_ne!(a.1, b.1);
     }
 
     #[test]

@@ -178,10 +178,10 @@ fn partition_to_gcs_live_with_reconcile() {
     );
 }
 
-/// A partitioned `--reconcile` export through the anonymous (unsigned) GCS path stores `created_at=<day>` names. Open defect #1388: the upload name is encoded twice, so it lands as `created_at%3D<day>`.
+/// A partitioned `--reconcile` export through the anonymous (unsigned) GCS path stores `created_at=<day>` names, encoded once.
 #[test]
-#[ignore = "live+gate-only: requires docker compose postgres + fake-gcs; red until #1388"]
-fn open_defect_gcs_anonymous_partition_names() {
+#[ignore = "live: requires docker compose postgres + fake-gcs"]
+fn partition_to_gcs_anonymous_with_reconcile() {
     let (_pg, gcs) = needs::<(Postgres, FakeGcs)>();
     let (table, _guard) = seed_partition_source();
 

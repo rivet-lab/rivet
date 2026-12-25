@@ -16,6 +16,10 @@ impl EngineTypes for OracleEngine {
         super::arrow_convert::common_kinds()
     }
 
+    fn native_types(&self) -> Vec<String> {
+        super::arrow_convert::native_types()
+    }
+
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool {
         oracle_reads(native, src, tgt)
     }
@@ -118,5 +122,40 @@ mod tests {
             assert!(!OracleEngine.stream_refuses_unread_text(&src), "{src:?}");
         }
         assert!(OracleEngine.unordered_text_cursor().is_none());
+    }
+
+    /// The native types Oracle delivers, named as a mapping reports them.
+    #[test]
+    fn the_native_types_are_the_ones_a_column_is_delivered_from() {
+        assert_eq!(
+            OracleEngine.native_types(),
+            [
+                "binary_double",
+                "binary_float",
+                "blob",
+                "boolean",
+                "char",
+                "clob",
+                "date",
+                "interval_ds",
+                "interval_ym",
+                "json",
+                "long",
+                "long_raw",
+                "nchar",
+                "nclob",
+                "number",
+                "nvarchar",
+                "object",
+                "raw",
+                "rowid",
+                "timestamp",
+                "timestamp_ltz",
+                "timestamp_tz",
+                "urowid",
+                "varchar",
+                "vector",
+            ]
+        );
     }
 }

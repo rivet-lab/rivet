@@ -55,7 +55,11 @@ fn belongs_to(config: &Config, name: &str, export: &str) -> bool {
 }
 
 /// Bail if `export_name` is neither declared in `config` nor a partition child of a declared export, listing the known names.
-fn require_known_export(config: &Config, config_path: &str, export_name: &str) -> Result<()> {
+pub(super) fn require_known_export(
+    config: &Config,
+    config_path: &str,
+    export_name: &str,
+) -> Result<()> {
     if owner_of(config, export_name).is_some() {
         return Ok(());
     }
@@ -517,7 +521,7 @@ fn accept_captured_tables(
     let _held = super::chunked::claim_export_progress(&state, &export.name, &source, what)?;
     let (was, tables) =
         super::cdc_tables::CapturedNumbers::read(engines, config, export, &state, None)?;
-    match tables.accept(&was, config, export, &state, config_path)? {
+    match tables.accept(engines, &was, config, export, &state, config_path)? {
         Some(message) => journal_acceptance(&state, &export.name, message),
         None => {
             println!(

@@ -713,6 +713,14 @@ pub enum StateAction {
         #[arg(short, long = "param", value_name = "KEY=VALUE")]
         params: Vec<String>,
     },
+    /// Move the replication slot of a PostgreSQL `mode: cdc` export from the `test_decoding` plugin to `pgoutput`, at the position it holds: no re-baseline
+    MoveSlot {
+        #[arg(short, long)]
+        config: String,
+        /// Export whose slot is moved
+        #[arg(short, long)]
+        export: String,
+    },
     /// Show file manifest (files produced by exports)
     Files {
         #[arg(short, long)]

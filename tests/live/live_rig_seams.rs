@@ -128,6 +128,7 @@ fn an_initial_snapshot_stream_runs_continuously_from_a_standby() {
         panic!("fixture: the standby never held {want} rows of {tbl}");
     };
     replicated(&mut sb, 2);
+    let _published = publish_for_the_standby(&slot, &tbl);
     let rig = Rig::pg_cdc_standby(&tbl, &slot)
         .continuous()
         .cdc("initial: snapshot");

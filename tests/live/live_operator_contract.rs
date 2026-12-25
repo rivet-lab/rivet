@@ -1932,6 +1932,27 @@ fn advance_the_slot(rig: &mut Rig) {
         .expect("advance the cell's own slot");
 }
 
+/// A PostgreSQL stream not run yet, on a `test_decoding` slot, or with no slot, so its first run makes the slot and the publication.
+fn pg_on_its_own_slot(tag: &str, text: bool) -> CdcScenario {
+    let s = CdcScenario::pg_with(tag, "id BIGINT PRIMARY KEY, v BIGINT", |r, _| r);
+    if text {
+        return s.on_text_slot();
+    }
+    drop(Slot::new(slot_of(&s.rig)));
+    s
+}
+
+/// On a `pgoutput` slot `rivet state accept` is refused as the run is; then the slot is dropped, as the refusal says.
+fn drop_the_slot_accept_cannot_keep(rig: &mut Rig) {
+    let kept = rig.cli(&["state", "accept", "--export", rig.export_name()]);
+    assert_refused(&kept, TRUNCATED);
+    let slot = slot_of(rig);
+    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect postgres-cdc")
+        .execute("SELECT pg_drop_replication_slot($1)", &[&slot])
+        .expect("drop the cell's own slot");
+}
+
 /// Drops a table on the postgres-cdc stand.
 struct PgCdcTable(String);
 
@@ -3521,8 +3542,18 @@ fn a_replaced_cdc_table_is_refused_by_code(kind: SourceType) {
         let vanish = |s: &mut CdcScenario| s.replace_table(7, recreated);
         match LiveSource::of(kind) {
             LiveSource::Sql(SqlEngine::Pg) => {
-                let s = CdcScenario::pg("oc_repl", "id BIGINT PRIMARY KEY, v BIGINT");
-                rows_gone_unlogged_are_refused_by_code(s, vanish, advance_the_slot);
+                for text in [false, true] {
+                    let s = pg_on_its_own_slot("oc_repl", text);
+                    let first = if text {
+                        advance_the_slot
+                    } else {
+                        drop_the_slot_accept_cannot_keep
+                    };
+                    let said = rows_gone_unlogged_are_refused_by_code(s, vanish, first);
+                    assert_eq!(said.contains("rivet state accept"), text, "{said}");
+                    let new_slot = "First drop the slot: SELECT pg_drop_replication_slot(";
+                    assert_eq!(said.contains(new_slot), !text, "{said}");
+                }
             }
             LiveSource::Sql(SqlEngine::Mysql) => {
                 let s = CdcScenario::mysql("oc_repl", "id BIGINT PRIMARY KEY, v BIGINT");
@@ -4872,7 +4903,7 @@ const TAKEN_BY_A_BOOLEAN: LabelShift = LabelShift {
     later: "'2024-01-03'",
 };
 
-/// A domain with one change written under it before `shift`, refused on the next read: the scenario, its domains' guard and the slot.
+/// A domain with one change written under it before `shift`, refused on the next read by the text parser: the scenario, its domains' guard and the slot.
 fn a_stream_refused_under(shift: &LabelShift) -> (CdcScenario, PgDomains, String) {
     let dom = unique_name("oc_dom");
     let renamed = format!("{dom}_r");
@@ -4880,6 +4911,11 @@ fn a_stream_refused_under(shift: &LabelShift) -> (CdcScenario, PgDomains, String
     let mut s = CdcScenario::pg_with("oc_lbl", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.cdc("initial: snapshot")
     });
+    let slot = slot_of(&s.rig);
+    drop_the_slot(&slot);
+    s.sql(&format!(
+        "SELECT pg_create_logical_replication_slot('{slot}', 'test_decoding')"
+    ));
     let table = s.table.clone();
     s.sql(&format!(
         "CREATE DOMAIN {dom} AS {}; ALTER TABLE {table} ADD COLUMN b {dom}",
@@ -4893,7 +4929,6 @@ fn a_stream_refused_under(shift: &LabelShift) -> (CdcScenario, PgDomains, String
         (shift.ddl)(&dom, &renamed),
         shift.later
     ));
-    let slot = slot_of(&s.rig);
     (s, domains, slot)
 }
 
@@ -5722,7 +5757,9 @@ fn the_config_init_writes_runs_cdc_on_a_standby_postgres() {
     let _tbl = PgTable::adopt_on(PG_STANDBY_PRIMARY_URL, tbl.clone());
     std::thread::sleep(std::time::Duration::from_secs(2));
     let cfg = init_config(PG_STANDBY_URL, &tbl, "cdc");
-    let _slot = cfg.field("slot").map(|s| Slot::on(PG_STANDBY_URL, s));
+    let slot = cfg.field("slot").expect("init names a slot");
+    let _slot = Slot::on(PG_STANDBY_URL, slot.clone());
+    let _published = publish_for_the_standby(&slot, &tbl);
     generated_config_runs(&cfg);
 }
 
@@ -6862,12 +6899,13 @@ fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mongo() {
     resume_after_load_mongo();
 }
 
-/// A copy with the same rows, swapped in under the captured name, is refused until `rivet state accept` keeps the stream; then the changes made after the swap are delivered.
+/// On a `test_decoding` slot a copy with the same rows, swapped in under the captured name, is refused until `rivet state accept` keeps the stream; then the changes made after the swap are delivered.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept() {
     needs_stream::<()>(SourceType::Postgres);
-    let mut s = CdcScenario::pg("oc_copy", "id BIGINT PRIMARY KEY, v BIGINT");
+    let mut s = pg_on_its_own_slot("oc_copy", true);
+    s.rig.run_ok();
     s.insert(7);
     s.settle();
     s.rig.run_ok();

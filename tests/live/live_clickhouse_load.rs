@@ -2562,7 +2562,7 @@ impl LossyProxy {
                         let lost = n > 0
                             && saw_insert.swap(false, SeqCst)
                             && budget
-                                .fetch_update(SeqCst, SeqCst, |b| b.checked_sub(1))
+                                .try_update(SeqCst, SeqCst, |b| b.checked_sub(1))
                                 .is_ok();
                         if n == 0 || lost || c_out.write_all(&buf[..n]).is_err() {
                             break;

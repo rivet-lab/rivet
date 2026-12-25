@@ -137,6 +137,11 @@ pub mod gcp_auth {
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::gcp_auth::{TEST_RSA_PKCS8_PEM, isolated_loader_for_test};
 }
+pub mod http {
+    #[cfg(any(test, feature = "testkit"))]
+    pub use crate::http::test_client;
+    pub use crate::http::{blocking_client, shared_client};
+}
 #[cfg(any(test, feature = "testkit"))]
 pub mod object_name {
     pub use crate::object_name::unique_name;

@@ -15,6 +15,7 @@ mod engine;
 #[macro_use]
 mod error;
 mod gcp_auth;
+mod http;
 #[cfg(any(test, feature = "testkit"))]
 mod object_name;
 mod redact;

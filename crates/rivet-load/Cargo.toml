@@ -2,7 +2,7 @@
 name = "rivet-cli-load"
 version.workspace = true
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
 description = "Rivet's shared load layer: the warehouse target interface, the load driver, planning, the ledger and the type report. Internal to rivet-cli, no stable API (ADR-0044)."

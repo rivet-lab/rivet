@@ -1,5 +1,5 @@
 # Stage 0: chef — the cargo-chef toolchain, shared by the planner and builder.
-FROM rust:1.94-slim-bookworm AS chef
+FROM rust:1.100-slim-bookworm AS chef
 RUN cargo install cargo-chef --locked
 WORKDIR /src
 

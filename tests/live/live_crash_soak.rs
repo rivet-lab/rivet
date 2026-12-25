@@ -88,7 +88,7 @@ fn run_soak_case(fault: &str) {
         "[{fault}] DATA LOSS after resume: {} source id(s) absent from the destination \
          (first 20: {:?})",
         missing.len(),
-        &missing.iter().take(20).collect::<Vec<_>>()
+        missing.iter().take(20).collect::<Vec<_>>()
     );
     let physical = i64::try_from(duckdb_total_parquet_rows(out.path())).unwrap();
     assert!(

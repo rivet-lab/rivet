@@ -16,7 +16,8 @@ mod connect_error_tests {
 
     /// The client's own error for a GET of `url` that fails within `within`.
     fn failed_get_within(url: &str, within: std::time::Duration) -> reqwest::Error {
-        reqwest::blocking::Client::builder()
+        crate::http::blocking_client(Vec::new())
+            .expect("the compiled-in roots")
             .timeout(within)
             .build()
             .expect("a client")

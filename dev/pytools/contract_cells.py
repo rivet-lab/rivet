@@ -135,7 +135,8 @@ def fn_graph(text: str) -> tuple[dict[str, str], dict[str, list[str]]]:
     for k, (at, indent, name) in enumerate(heads):
         end = next((h[0] for h in heads[k + 1 :] if h[1] <= indent), len(lines))
         bodies[name] = bodies.get(name, "") + "".join(f"{line}\n" for line in lines[at:end])
-    return bodies, {n: [c for c in bodies if c in set(WORD.findall(b))] for n, b in bodies.items()}
+    words = {n: set(WORD.findall(b)) for n, b in bodies.items()}
+    return bodies, {n: [c for c in bodies if c in words[n]] for n in bodies}
 
 
 def reached(text: str, start: str) -> list[str]:
