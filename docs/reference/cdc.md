@@ -1127,7 +1127,9 @@ and the position still moves only after its COMMIT. While the MySQL adapter wait
 for that COMMIT it keeps the first portion in memory and the rest in a file under
 `.rivet-spill` beside the checkpoint (`<config dir>/.rivet/spill` without one);
 the file is readable by its owner only and is deleted when the transaction has
-been read back. Measured peaks with rows of about 550 bytes: 88 MB for a
+been read back. Every record in it carries a checksum: a record the disk changed
+stops the run (`RIVET_INTERNAL_SPILL`, exit 6) with the position unmoved, and a
+file a killed run left is deleted by the next run, never read. Measured peaks with rows of about 550 bytes: 88 MB for a
 transaction of 600,000 rows and 94 MB for 1,200,000. `RIVET_CDC_SPILL_DIR` names
 another directory for that file, and `RIVET_CDC_SPILL_DIR=0` keeps the
 transaction in memory. When the directory cannot be used, rivet warns and keeps the transaction

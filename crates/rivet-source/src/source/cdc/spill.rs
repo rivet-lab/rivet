@@ -136,6 +136,12 @@ fn flock_refusal(path: &std::path::Path, err: std::io::Error) -> anyhow::Error {
     )
 }
 
+/// The checksum a record is written with: its bytes and its place in the log.
+fn record_sum(place: usize, record: &[u8]) -> Result<[u8; 8]> {
+    let place = u64::try_from(place)?;
+    Ok(xxhash_rust::xxh3::xxh3_64_with_seed(record, place).to_be_bytes())
+}
+
 /// The spill log could not take another record.
 fn write_refusal(err: std::io::Error) -> anyhow::Error {
     crate::error::coded(
@@ -215,11 +221,13 @@ impl SpillFile {
                 "cdc spill: pushed after the log was sealed".to_string(),
             )
         })?;
+        let sum = record_sum(self.records, record)?;
         w.write_all(&len.to_be_bytes())
+            .and_then(|()| w.write_all(&sum))
             .and_then(|()| w.write_all(record))
             .map_err(write_refusal)?;
         self.records += 1;
-        self.bytes += 4 + u64::from(len);
+        self.bytes += 12 + u64::from(len);
         Ok(())
     }
 
@@ -299,16 +307,20 @@ impl SpillReader {
 
     fn read_one(&mut self, i: usize) -> Result<Vec<u8>> {
         let mut len = [0u8; 4];
-        self.reader.read_exact(&mut len).map_err(|e| {
-            anyhow::Error::new(crate::error::CodedError::new(
-                crate::error::codes::INTERNAL_SPILL,
-                format!(
-                    "cdc spill: record {i} of {} has no length prefix — the log is \
+        let mut sum = [0u8; 8];
+        let prefix = self.reader.read_exact(&mut len);
+        prefix
+            .and_then(|()| self.reader.read_exact(&mut sum))
+            .map_err(|e| {
+                anyhow::Error::new(crate::error::CodedError::new(
+                    crate::error::codes::INTERNAL_SPILL,
+                    format!(
+                        "cdc spill: record {i} of {} has no length prefix — the log is \
                  truncated, and a torn transaction is worse than none: {e}",
-                    self.total
-                ),
-            ))
-        })?;
+                        self.total
+                    ),
+                ))
+            })?;
         #[expect(clippy::as_conversions)]
         let len = u32::from_be_bytes(len) as usize;
         let mut buf = Vec::with_capacity(len.min(1 << 20));
@@ -330,6 +342,16 @@ impl SpillReader {
                 crate::error::codes::INTERNAL_SPILL,
                 "cdc spill: record {i} of {} declares {len} bytes the log does not \
                  hold — truncated at {got}",
+                self.total
+            );
+        }
+        if record_sum(i, &buf)? != sum {
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_SPILL,
+                "cdc spill: record {i} of {} is not the one that was written (its checksum \
+                 differs) — the disk changed it, so nothing of this transaction is delivered. \
+                 Run again: the transaction is read from the source once more. If it repeats, \
+                 point RIVET_CDC_SPILL_DIR at another disk.",
                 self.total
             );
         }
@@ -363,7 +385,6 @@ mod tests {
         tempfile::tempdir().expect("spill dir")
     }
 
-    /// Records come back in ORDER and byte-identical.
     /// A spill holds source rows, so only its owner may read it.
     #[cfg(unix)]
     #[test]
@@ -376,6 +397,37 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
     }
 
+    /// A byte changed anywhere in the file, or two records of one length changed places, is refused and never handed out as a row.
+    #[test]
+    fn a_record_the_disk_changed_is_refused() {
+        let d = dir();
+        let written = [b"first".to_vec(), b"other".to_vec()];
+        let frame = 12 + 5;
+        for damage in (0..2 * frame).map(Some).chain([None]) {
+            let mut s = SpillFile::create(d.path(), "bits").expect("create");
+            for r in &written {
+                s.push(r).expect("push");
+            }
+            let path = s.path.clone().unwrap();
+            let mut reader = s.into_reader().expect("seal");
+            let mut bytes = std::fs::read(&path).unwrap();
+            match damage {
+                Some(at) => bytes[at] ^= 1,
+                None => bytes.rotate_left(frame),
+            }
+            std::fs::write(&path, bytes).unwrap();
+            let read: Vec<_> = std::iter::from_fn(|| reader.next_record()).collect();
+            assert!(
+                read.iter().any(Result::is_err),
+                "damage {damage:?} went unseen"
+            );
+            for (got, want) in read.iter().zip(&written).take_while(|(g, _)| g.is_ok()) {
+                assert_eq!(got.as_ref().unwrap(), want, "damage {damage:?}");
+            }
+        }
+    }
+
+    /// Records come back in ORDER and byte-identical.
     #[test]
     fn records_round_trip_in_the_order_they_were_written() {
         let d = dir();
@@ -385,7 +437,7 @@ mod tests {
             s.push(r).expect("push");
         }
         assert_eq!(s.len(), 3);
-        assert_eq!(s.bytes(), (4 + 1) + (4 + 4) + (4 + 2));
+        assert_eq!(s.bytes(), (12 + 1) + (12 + 4) + (12 + 2));
         assert_eq!(s.drain().expect("drain"), written);
     }
 

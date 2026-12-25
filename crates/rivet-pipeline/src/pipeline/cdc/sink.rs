@@ -249,6 +249,19 @@ struct ClosedPart {
     held: PartFacts,
 }
 
+/// Names the temporary directory when the disk refused a part.
+fn unwritten_part(e: anyhow::Error) -> anyhow::Error {
+    if !e.chain().any(|c| c.is::<std::io::Error>()) {
+        return e;
+    }
+    e.context(format!(
+        "writing a CDC part in the temporary directory {} — it needs room for every part \
+         that is still open; free space there or point TMPDIR at another directory, then run \
+         again. The position has not moved",
+        std::env::temp_dir().display()
+    ))
+}
+
 impl OpenPart {
     /// An empty part under `schema`.
     fn create(schema: &SchemaRef, format: FormatType) -> Result<Self> {
@@ -588,19 +601,21 @@ impl TableSink<'_> {
         while from < batch.num_rows() {
             let mut part = match self.open.take() {
                 Some(part) => part,
-                None => OpenPart::create(&schema, format)?,
+                None => OpenPart::create(&schema, format).map_err(unwritten_part)?,
             };
             let mut fit = batch.num_rows() - from;
             if let Some((cap, buckets)) = &buckets {
                 let rest = buckets.get(from..).unwrap_or_default();
                 fit = crate::plan::rollover::rows_that_fit(&part.buckets, rest, *cap);
                 if fit == 0 {
-                    self.closed.push(part.close(budget)?);
+                    self.closed
+                        .push(part.close(budget).map_err(unwritten_part)?);
                     continue;
                 }
                 part.buckets.extend(rest.iter().take(fit));
             }
-            part.write(&batch.slice(from, fit), &out.columns)?;
+            part.write(&batch.slice(from, fit), &out.columns)
+                .map_err(unwritten_part)?;
             from += fit;
             self.open = Some(part);
         }
@@ -631,7 +646,10 @@ impl TableSink<'_> {
         self.fresh = (0, 0);
         self.moved.reset();
         if let Some(part) = self.open.take() {
-            self.closed.push(part.close(self.out.partition.as_ref())?);
+            self.closed.push(
+                part.close(self.out.partition.as_ref())
+                    .map_err(unwritten_part)?,
+            );
         }
         let closed = std::mem::take(&mut self.closed);
         warn_of_nulled_dates(&closed);
@@ -1449,6 +1467,21 @@ fn build_manifest(
 #[cfg(test)]
 mod partition_budget_tests {
     use super::unbudgetable_partition_warning;
+
+    /// A full disk names the temporary directory and keeps its cause; an error that is not the disk's stays as it was.
+    #[test]
+    fn a_part_the_disk_refused_names_the_temporary_directory() {
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        let named = format!("{:#}", super::unwritten_part(anyhow::Error::from(full)));
+        let dir = std::env::temp_dir().display().to_string();
+        assert!(
+            named.contains(&dir) && named.contains("TMPDIR"),
+            "got: {named}"
+        );
+        assert!(named.ends_with("no storage space"), "got: {named}");
+        let other = super::unwritten_part(anyhow::Error::from("x".parse::<i64>().unwrap_err()));
+        assert_eq!(format!("{other:#}"), "invalid digit found in string");
+    }
 
     #[test]
     fn each_part_checksum_is_read_from_its_own_source_column_past_the_meta_columns() {
