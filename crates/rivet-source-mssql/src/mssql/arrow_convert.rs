@@ -682,10 +682,8 @@ fn decimal_scale_from_rows(idx: usize, rows: &[Row]) -> Option<u8> {
 }
 
 /// `d` as days since the Unix epoch.
-#[expect(clippy::as_conversions, clippy::unwrap_used)]
 fn epoch_day(d: NaiveDate) -> i32 {
-    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-    (d.signed_duration_since(epoch).num_days() as i32).saturating_add(UNIX_EPOCH_DAY)
+    d.to_epoch_days().saturating_add(UNIX_EPOCH_DAY)
 }
 
 /// The wire type of column `idx`, read from the first of `rows`.

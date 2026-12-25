@@ -912,9 +912,10 @@ const MEMORY_CHUNK_MIN_ROWS: usize = 10_000;
 const MEMORY_CHUNK_MAX_ROWS: usize = 5_000_000;
 
 /// How many rows of `row_bytes` fit in `mb` megabytes, at least one.
-#[expect(clippy::as_conversions)]
 fn rows_of_memory(mb: u64, row_bytes: i64) -> i64 {
-    let budget = (mb as i64).saturating_mul(1024 * 1024);
+    let budget = i64::try_from(mb)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(1024 * 1024);
     budget.checked_div(row_bytes).unwrap_or(0).max(1)
 }
 
