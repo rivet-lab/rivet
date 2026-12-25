@@ -581,6 +581,33 @@ fn push_meta_columns(
     Ok(())
 }
 
+/// The export of `cfg` whose name a report or a plan `recorded`.
+fn recorded_export<'c>(
+    cfg: &'c crate::config::Config,
+    recorded: &str,
+) -> Result<&'c crate::config::ExportConfig> {
+    let found = cfg.exports.iter().find(|e| e.name == recorded);
+    found.ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_LOAD_INVARIANT,
+            format!("export `{recorded}` not found in config"),
+        )
+    })
+}
+
+/// The bucket the load reads the files of export `name` from.
+fn bucket_of<'d>(dest: &'d crate::config::DestinationConfig, name: &str) -> Result<&'d str> {
+    dest.bucket.as_deref().ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::CONFIG_DESTINATION_SETTING_MISSING,
+            format!(
+                "export `{name}` has no destination `bucket` — set the bucket (or Azure container) \
+                 the load reads from"
+            ),
+        )
+    })
+}
+
 /// The **pure core** of [`plan_loads`]: map the resolver's type reports onto one [`LoadPlan`] per export, given the config and the shared `load:` section.
 pub fn build_plans_keyed(
     cfg: &crate::config::Config,
@@ -593,19 +620,7 @@ pub fn build_plans_keyed(
     let mut plans = Vec::with_capacity(reports.len());
     for report in reports {
         let unit = report.table.clone();
-        let export = cfg
-            .exports
-            .iter()
-            .find(|e| e.name == report.export)
-            .ok_or_else(|| {
-                crate::error::coded(
-                    crate::error::codes::INTERNAL_LOAD_INVARIANT,
-                    format!(
-                        "rivet check reported export `{}` not found in config",
-                        report.export
-                    ),
-                )
-            })?;
+        let export = recorded_export(cfg, &report.export)?;
         let source_table = source_table_of(export, report.table.as_deref());
         let table = warehouse_table_name(&source_table, &export.name);
 
@@ -622,16 +637,7 @@ pub fn build_plans_keyed(
                 load.target.name()
             );
         }
-        let bucket = dest.bucket.as_deref().ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::CONFIG_DESTINATION_SETTING_MISSING,
-                format!(
-                    "export `{}` has no destination `bucket` — set the bucket (or Azure container) \
-                 the load reads from",
-                    export.name
-                ),
-            )
-        })?;
+        let bucket = bucket_of(dest, &export.name)?;
         let base_prefix = resolve_load_prefix(dest, &export.name, bucket)?;
         let gcs_prefix = match &report.table {
             Some(t) => table_load_prefix(&base_prefix, t)?,
@@ -922,16 +928,7 @@ pub fn retype_plan(
     spec: &crate::state::LoadSpec,
     target: crate::types::target::ExportTarget,
 ) -> Result<LoadPlan> {
-    let export = cfg
-        .exports
-        .iter()
-        .find(|e| e.name == plan.export_name)
-        .ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::INTERNAL_LOAD_INVARIANT,
-                format!("export `{}` not found in config", plan.export_name),
-            )
-        })?;
+    let export = recorded_export(cfg, &plan.export_name)?;
     let load = load_block(cfg)?;
     let mappings = spec.columns.iter().map(|c| c.to_mapping()).collect();
     let report = crate::type_report::report_from_mappings(
