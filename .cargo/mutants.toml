@@ -80,10 +80,9 @@ exclude_re = [
     "replace \\+ with [-*] in run_chunked_sequential_checkpoint$",
     "replace > with (==|<|>=) in rehydrate_manifest_parts_probed$",
     "replace print_pool_estimate with \\(\\)",
-    "replace \\+ with [-*] in print_pool_estimate$",
 
     # 2026-08-24: equivalent: with the guard off an escaped quote pair toggles `in_quotes` twice, so nothing the function returns differs.
-    "replace match guard in_quotes && qual.as_bytes\\(\\).get\\(i \\+ 1\\) == Some\\(&b'\"'\\) with false in split_qualified_ident",
+    "replace match guard in_quotes && qual.as_bytes\\(\\).get\\(i.saturating_add\\(1\\)\\) == Some\\(&b'\"'\\) with false in split_qualified_ident",
     # The two chunk-CHECKPOINT runners' whole-body stubs. Both are live-only by
     # construction (they need a real source, a destination and a state DB, so the
     # `--lib --bins` run this gate does never executes a line of them), and the
@@ -221,17 +220,8 @@ exclude_re = [
     # keyset_varchar_pk_roundtrips_full_keyset_across_pages (both RED-verified
     # 2026-08-20, then reverted). The whole live_keyset suite guards the bodies.
     "replace run_keyset ->",
-    # The page counters of the two sequential page loops name each page's part and its
-    # keyset_page row. Live-killed by hand 2026-09-29 (mutant applied, suite run,
-    # reverted): `pages *= 1` in run_keyset fails 5 crash/resume tests
-    # (stand_pool_split_keyset_recovers_a_crash_{postgres,mysql,mssql},
-    # a_sequential_keyset_crash_resumed_in_parallel_exports_every_row_once, ...);
-    # `page *= 1` in range_worker_pages fails mongo_parallel_export_records_form_b_checksum
-    # and shape_drift_warns_on_the_mongo_parallel_runner; `-=` underflows a zero usize.
     # range_worker_pages -> Ok(()) needs a MongoDB and fails 4 live tests
     # (mongo_parallel_worker_error_still_counts_the_durable_parts, ...).
-    "replace \\+= with [-*]= in run_keyset$",
-    "replace \\+= with [-*]= in range_worker_pages$",
     "replace range_worker_pages ->",
     "replace run_keyset_parallel ->",
     # introspect_mssql_on (source/mssql/mod.rs) reads sys.* over a
@@ -828,15 +818,6 @@ exclude_re = [
     # batch tests, which read export_harm back.
     "replace HarmBracket::close_on_meta -> Vec<\\(String, i64\\)>",
     "replace HarmBracket::close_on -> Vec<\\(String, i64\\)>",
-    # `same_leaf_typed_pair` (config/cdc.rs) walks `pairs.iter().skip(i + 1)`
-    # inside `enumerate()`; `skip(i * 1)` = `skip(i)` adds the (i, i) pair to
-    # every walk, and the body's `a != b` guard rejects exactly that pair — the
-    # two versions compare the same set of DISTINCT pairs on every input (the
-    # only extra pairs a smaller skip adds are pairs of an element with itself,
-    # or pairs already compared in an earlier `i`). Witness search: none exists;
-    # the guard is what makes the branch equivalent, and it stays because `pairs`
-    # is built one entry per captured table (2026-09-20).
-    "replace \\+ with \\* in same_leaf_typed_pair",
     # PostgreSQL batch cells read from a live `tokio_postgres::Row`, which no offline test can
     # build. Each stub is killed by a live test (RED-checked 2026-09-30): `pg_cell` -> Ok(None)
     # by `a_bool_override_on_an_integer_column_is_refused_by_name`; `pg_int_cell` -> Ok(None)
@@ -1021,9 +1002,8 @@ exclude_re = [
     # 2026-12-09: probe_and_synthesize reads the key span through a live source; both Ok(None) and Ok(Some(vec![])) stubs are RED by hand on chunking_stand::stand_pool_split_gappy_key_postgres (no split / no units, the oracle grade fails); its NULL-probe gate is `probes_null_keys`, unit-tested; closes never.
     "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(None\\)$",
     "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(Some\\(vec!\\[\\]\\)\\)$",
-    # 2026-12-10: the `n > 0 && seeded!(last-row-of-a-batch-written-twice, true, false)` tail of on_batch_inner is `&& false` in the shipped build, so the operator swaps on its `>` and on `n - 1` are true equivalents there; dev/seeded/recall.py grades the switch (CAUGHT) with the seeded build reading both. Anchored to the two operators in on_batch_inner; closes never.
+    # 2026-12-10: the `n > 0 && seeded!(last-row-of-a-batch-written-twice, true, false)` tail of on_batch_inner is `&& false` in the shipped build, so the operator swap on its `>` is a true equivalent there; dev/seeded/recall.py grades the switch (CAUGHT) with the seeded build reading both. Anchored to the operator in on_batch_inner; closes never.
     "replace > with .* in ExportSink::on_batch_inner$",
-    "replace - with .* in ExportSink::on_batch_inner$",
     # 2026-12-10: arm_chunk_write_fault only reaches the process-global `chunk_write` test hook, which crates/rivet-core/src/test_hook.rs (wholesale excluded) arms from RIVET_TEST_TRANSIENT_ONCE; the `Ok(())` stub is RED by hand on live_chunked_recovery::a_retried_chunk_write_does_not_count_its_rows_twice (the retry never happens, `retry 1/` is absent); closes never.
     "replace arm_chunk_write_fault -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     # 2026-12-11: MssqlChangeStream::readable_count reads the live catalog, unkillable under --lib --bins; stubs None, Some(0), Some(1) run by hand on the devbox stand are RED on live_cdc_column_grants_mssql::a_cdc_run_under_column_grants_delivers_no_hidden_value_mssql, and Some(0), Some(1) also on mssql_cdc_resume_captures_only_new_changes
@@ -1053,7 +1033,6 @@ exclude_re = [
     # 2026-12-16: the rivet-config and rivet-state items behind their `testkit` feature were `#[cfg(test)]` (never mutated); they are test helpers, not product code (ADR-0044 step 2).
     "replace sample_export -> ExportConfig with ",
     "replace RunJournal::push_test_chunk_span with \\(\\)$",
-    "in RunJournal::push_test_chunk_span$",
     "replace Governor::with_intervals -> Self with ",
     "replace QualityTracker::issues -> Vec<QualityIssue> with ",
     "replace StateStore::forget_lease_stop_mark -> Result<\\(\\)> with ",
