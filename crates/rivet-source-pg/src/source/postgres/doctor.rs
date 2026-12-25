@@ -234,7 +234,7 @@ mod tests {
             false,
         );
         assert!(!bad.ok, "2 GiB retained fails");
-        assert!(bad.hint.unwrap().contains("pg_drop_replication_slot"));
+        assert!(bad.hint.unwrap().contains("pg_drop_replication_slot('s')"));
     }
 
     #[test]

@@ -1331,6 +1331,17 @@ mod tests {
             p.client.batch_execute(&sql).unwrap();
         }
         assert_eq!(p.made_objects().0, None);
+        let made = format!("{}_made", p.db);
+        let set_role = "CREATE ROLE runs_pub_guest; SET ROLE runs_pub_guest";
+        p.client.batch_execute(set_role).unwrap();
+        let kept = publication::drop_ours(&mut p.client, &made).unwrap_err();
+        p.client
+            .batch_execute("RESET ROLE; DROP ROLE runs_pub_guest")
+            .unwrap();
+        for sql in printed(&format!("{kept:#}")) {
+            p.client.batch_execute(&sql).unwrap();
+        }
+        assert_eq!(p.made_objects(), (None, None));
     }
 
     /// Live: a new slot is a `pgoutput` one with a publication of the captured tables, and dropping the slot drops both.
