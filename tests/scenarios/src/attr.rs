@@ -6401,6 +6401,37 @@ define_scenarios! {
             stem: "a_load_serves_every_row_of_equal_parts",
         }),
     };
+    ContractReplicatedDatabaseFull => {
+        matrix: OperatorContract,
+        id: "replicated_database__full",
+        what: "a full export into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source, and a table there that keeps its rows on one server, as an earlier rivet created it, is replaced by the next load",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Full)],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_replicated_database.rs", body: "a_full_load_into_a_replicated_database", stem: "a_full_load_into_a_replicated_database" }),
+    };
+    ContractReplicatedDatabaseIncremental => {
+        matrix: OperatorContract,
+        id: "replicated_database__incremental",
+        what: "an incremental export into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_replicated_database.rs", body: "an_incremental_load_into_a_replicated_database", stem: "an_incremental_load_into_a_replicated_database" }),
+    };
+    ContractReplicatedDatabaseResume => {
+        matrix: OperatorContract,
+        id: "replicated_database__resume",
+        what: "a MongoDB `resume: true` export into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_load_replicated_database.rs", test: "a_resume_load_into_a_replicated_database" }),
+    };
+    ContractReplicatedDatabaseCdc => {
+        matrix: OperatorContract,
+        id: "replicated_database__cdc",
+        what: "a change stream into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source",
+        codes: &[],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_replicated_database.rs", body: "a_stream_load_into_a_replicated_database", stem: "a_stream_load_into_a_replicated_database" }),
+    };
     ContractReservedSourceColumnBigquery => {
         matrix: OperatorContract,
         id: "reserved_source_column_bigquery",
@@ -8027,6 +8058,29 @@ define_scenarios! {
         codes: &[],
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_stream_load_over_an_emptied_table", stem: "a_stream_load_over_an_emptied_table" }),
+    };
+    SabotageWarehouseLogOnOneReplicaIncremental => {
+        matrix: Sabotage,
+        id: "warehouse_log_on_one_replica__incremental",
+        what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the change log of an incremental export is a plain table in a `Replicated` database, as an earlier rivet created it, so the other replica holds none of its rows; two loads are refused, exit 5, and write nothing, and the log and its view dropped, `rivet state reset`, `rivet run`, then load deliver the source to both replicas",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_replicated_database.rs", body: "an_incremental_load_over_a_log_on_one_replica", stem: "an_incremental_load_over_a_log_on_one_replica" }),
+    };
+    SabotageWarehouseLogOnOneReplicaResume => {
+        matrix: Sabotage,
+        id: "warehouse_log_on_one_replica__resume",
+        what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the change log of a MongoDB `resume: true` export is a plain table in a `Replicated` database, as an earlier rivet created it, so the other replica holds none of its rows; two loads are refused, exit 5, and write nothing, and the log and its view dropped, `rivet state reset`, `rivet run`, then load deliver the source to both replicas",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        body: Body::External(External { file: "tests/live/live_load_replicated_database.rs", test: "a_resume_load_over_a_log_on_one_replica" }),
+    };
+    SabotageWarehouseLogOnOneReplicaCdc => {
+        matrix: Sabotage,
+        id: "warehouse_log_on_one_replica__cdc",
+        what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the change log of a change stream is a plain table in a `Replicated` database, as an earlier rivet created it, so the other replica holds none of its rows; two loads are refused, exit 5, and write nothing, and the log and its view dropped, a new `destination.prefix`, `rivet run`, then load deliver the source to both replicas",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_replicated_database.rs", body: "a_stream_load_over_a_log_on_one_replica", stem: "a_stream_load_over_a_log_on_one_replica" }),
     };
     SabotageRefusalLoadTargetNotRivets => {
         matrix: Sabotage,

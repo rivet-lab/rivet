@@ -17,7 +17,7 @@ pub(crate) struct Held {
 }
 
 /// Whether `m` read the whole table: an incremental run without a lower bound, or a keyset run from the first key.
-fn is_whole_pass(m: &crate::manifest::RunManifest) -> bool {
+pub(crate) fn is_whole_pass(m: &crate::manifest::RunManifest) -> bool {
     let from_first_key = m.source.extraction.as_ref().and_then(|e| e.from_first_key);
     is_first_pass(m) || from_first_key == Some(true)
 }
@@ -81,6 +81,45 @@ pub(crate) fn missing_table_refusal(
          the whole table again, {}",
         remedy(mode, export)
     )
+}
+
+/// The refusal of changes that have no base: the missing name, and how the export gets one.
+pub(crate) fn changes_without_a_base_refusal(base: &str, mode: LoadMode, export: &str) -> String {
+    let way_on = match mode {
+        LoadMode::Full | LoadMode::Incremental => {
+            format!("To deliver the whole table, {}", remedy(mode, export))
+        }
+        LoadMode::Cdc => "If a baseline of this stream is still being exported, load again once \
+             it is done. A stream without one needs `cdc.backfill:` or `cdc.initial: snapshot` to \
+             build the base: add it, set a new `destination.prefix` for this export, not one \
+             inside the old prefix, then `rivet run`, then `rivet load`. To keep only the \
+             changes, write `load.layout: log_view` and load again"
+            .to_string(),
+    };
+    format!(
+        "`{base}` does not exist in the warehouse, and none of the runs to load is known to have \
+         read the whole table: their rows would stay in the buffer with no base for `rivet \
+         compact` to merge them into. Nothing was written. {way_on}"
+    )
+}
+
+/// Refuse a load of changes alone where no base exists for `rivet compact` to merge them into.
+pub(crate) fn refuse_changes_without_a_base(
+    plan: &LoadPlan,
+    loader: &dyn TargetLoader,
+) -> Result<()> {
+    let kind = before_write(loader.object_kind(&plan.table))?;
+    if seeded!(
+        "changes-buffered-without-a-base",
+        false,
+        kind == ObjectKind::Absent
+    ) {
+        return Err(refused(
+            crate::error::codes::LOAD_TARGET_MISSING,
+            changes_without_a_base_refusal(&loader.fqtn(&plan.table), plan.mode, &plan.export_name),
+        ));
+    }
+    Ok(())
 }
 
 /// The note for a table that is there and holds no row.
