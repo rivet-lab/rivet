@@ -106,11 +106,11 @@ fn stopped_by_tls(err: &(dyn std::error::Error + 'static)) -> bool {
     if err.is::<rustls::Error>() {
         return true;
     }
-    let inner = err
-        .downcast_ref::<std::io::Error>()
-        .and_then(std::io::Error::get_ref)
-        .map(|e| e as &(dyn std::error::Error + 'static));
-    inner.or_else(|| err.source()).is_some_and(stopped_by_tls)
+    let wrapped = err.downcast_ref::<std::io::Error>();
+    match wrapped.and_then(std::io::Error::get_ref) {
+        Some(inner) => stopped_by_tls(inner),
+        None => err.source().is_some_and(stopped_by_tls),
+    }
 }
 
 /// A failed HTTP send to `url`: a connect that never reached the server reads through the connect seam, any other failure passes through as the client gave it.

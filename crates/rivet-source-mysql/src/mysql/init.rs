@@ -108,6 +108,7 @@ fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<init::Introsp
             conn,
             &init::select_all(crate::sql::dialect::SqlEngine::Mysql, &[table]),
             &ColumnOverrides::default(),
+            0,
         ),
         || Ok(Vec::new()),
     )?;
