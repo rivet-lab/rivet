@@ -93,6 +93,12 @@ pub trait EngineInterface: Sync {
     /// Ensure the change stream's resume anchor exists.
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()>;
 
+    /// Refuse a stream that cannot go on from the position its last run left, by the code `run` raises; creates and writes nothing.
+    fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()>;
+
+    /// Refuse a stream whose unread log or publication tells that a captured table was removed, by the code the run raises; `Ok` where the position or the catalog tells it. Writes nothing.
+    fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()>;
+
     /// What this engine's change stream does to a captured cell before it is built.
     fn cdc_cell_rules(&self) -> &'static CellRules;
 
@@ -318,6 +324,18 @@ impl EngineInterface for ReadsNothing {
     }
 
     fn ensure_cdc_anchor(&self, _anchor: &CdcAnchor<'_>) -> Result<()> {
+        Err(anyhow::Error::uncoded(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
+    }
+
+    fn refuse_a_lost_cdc_position(&self, _at: &CdcAnchor<'_>) -> Result<()> {
+        Err(anyhow::Error::uncoded(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
+    }
+
+    fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
         Err(anyhow::Error::uncoded(std::io::Error::other(
             "the test engine reads nothing",
         )))
