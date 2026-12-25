@@ -2200,6 +2200,8 @@ fn rivet_validate_subcommand_drives_existing_m5_semantics_passing_path() {
     ];
     for p in &mut parts {
         p.size_bytes = write_pq(&dest_dir.join(&p.path), p.rows);
+        let body = std::fs::read(dest_dir.join(&p.path)).unwrap();
+        p.content_fingerprint = format!("xxh3:{:016x}", xxhash_rust::xxh3::xxh3_64(&body));
     }
     let m = build_manifest("rivet_validate_e2e", ManifestStatus::Success, parts.clone());
     write_manifest(dest_proxy.as_writer(), &m).unwrap();
