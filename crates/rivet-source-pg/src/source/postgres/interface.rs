@@ -13,7 +13,7 @@ use crate::source::cdc::{
     with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, SlotMove,
+    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
     no_key_ranges,
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
@@ -174,34 +174,8 @@ impl EngineInterface for PostgresEngine {
         Ok(HashMap::new())
     }
 
-    fn cdc_slot_exists(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<bool> {
-        super::cdc::slot_exists(url, slot, tls)
-    }
-
-    fn cdc_slot_follows_names(
-        &self,
-        url: &str,
-        slot: &str,
-        tls: Option<&TlsConfig>,
-    ) -> Result<bool> {
-        let plugin = super::cdc::slot_plugin_on(&mut super::connect_client(url, tls)?, slot)?;
-        Ok(plugin != Some(super::cdc::SlotPlugin::Pgoutput))
-    }
-
-    fn drop_cdc_slot(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()> {
-        super::cdc::drop_slot(url, slot, tls)
-    }
-
-    fn move_cdc_slot(&self, at: &CdcAnchor<'_>) -> Result<SlotMove> {
-        super::slot_move::move_slot(
-            &mut super::connect_client(at.url, at.tls)?,
-            super::pgoutput_stream::SlotRef {
-                slot: at.slot,
-                publication: at.publication.unwrap_or(at.slot),
-                tables: at.tables,
-                export_args: at.export_args,
-            },
-        )
+    fn cdc_slots(&self) -> Option<&'static dyn CdcSlots> {
+        Some(&super::slots::PgSlots)
     }
 
     fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
