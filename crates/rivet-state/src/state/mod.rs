@@ -14,7 +14,7 @@ mod keyset_range;
 mod load_journal_store;
 mod load_lease;
 pub use cdc_snapshot_store::joins_capture;
-pub use cursor::{Accepted, Landing, ProgressClaim, ProgressKey};
+pub use cursor::{Accepted, Landing, ProgressClaim, ProgressKey, shown_source};
 pub use cursor::{FoundTable, incarnation_of_tables, population_of};
 pub use load_lease::{LoadLease, NOTHING_DONE, file_token, lock_wait_s, set_lock_wait};
 mod load_spec_store;
@@ -52,7 +52,7 @@ pub use progression::{Boundary, ExportProgression};
 #[allow(unused_imports)]
 pub use run_aggregate::{RunAggregate, RunAggregateEntry};
 pub use run_shape::{RunShape, source_table_field};
-pub use run_status_store::FinishOutcome;
+pub use run_status_store::{FinishOutcome, RunScope};
 pub use run_status_store::{OnLeaseLoss, RecordedRun};
 #[allow(unused_imports)]
 pub use schema::{

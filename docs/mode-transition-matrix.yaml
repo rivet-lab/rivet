@@ -148,6 +148,14 @@ scenarios:
     mssql: { test: incremental_source_credentials_changed_mssql }
     oracle: { test: incremental_source_credentials_changed_oracle }
 
+  - id: password_holding_a_property_two_servers
+    what: "two servers read with one password that holds `;pwd=`, one export name, one state database: the second is a source of its own and its destination holds the table whole"
+    needs: [mode_incremental]
+    postgres: { test: a_password_holding_a_property_keeps_two_servers_apart_postgres }
+    mysql: { test: a_password_holding_a_property_keeps_two_servers_apart_mysql }
+    mssql: { test: a_password_holding_a_property_keeps_two_servers_apart_mssql }
+    oracle: { test: a_password_holding_a_property_keeps_two_servers_apart_oracle }
+
   - id: incremental_source_url_moved_between_slots
     what: "the same source URL moved from `url:` to `url_file:` and then to `url_env:` between runs: each run continues from the cursor and delivers only the new rows"
     needs: [mode_incremental]

@@ -76,7 +76,7 @@ fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<init::Introsp
     let (row_estimate, total_bytes) = row_and_size.map_or((0, None), table_stats);
 
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(String, String, String, String, Option<u32>, Option<u32>)> = conn
+    let rows: Vec<(String, String, String, String, Option<u32>, Option<i32>)> = conn
         .exec(COLUMNS_SQL, (table,))
         .or_code(&codes::SOURCE_QUERY_FAILED)?;
 

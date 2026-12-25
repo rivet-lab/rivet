@@ -87,6 +87,14 @@ scenarios:
     oracle: { test: validate_does_not_pass_a_part_whose_bytes_changed_oracle }
     mongo: { test: validate_does_not_pass_a_part_whose_bytes_changed_mongo }
 
+  - id: validate_part_without_a_checksum
+    what: "`rivet validate` over a manifest that records no fingerprint for a part passes and warns by RIVET_VERIFY_CHECKSUM_NOT_RECORDED how many parts were not compared, in text and in JSON; a manifest that records them all gives no warning"
+    postgres: { test: validate_names_the_parts_without_a_recorded_checksum_postgres }
+    mysql: { test: validate_names_the_parts_without_a_recorded_checksum_mysql }
+    mssql: { test: validate_names_the_parts_without_a_recorded_checksum_mssql }
+    oracle: { test: validate_names_the_parts_without_a_recorded_checksum_oracle }
+    mongo: { test: validate_names_the_parts_without_a_recorded_checksum_mongo }
+
   - id: validate_changed_cdc_part
     what: "`rivet validate` of a CDC export with one bit changed in the baseline's part or in a change part of an earlier run exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH, and passes once the file is put back"
     postgres: { test: validate_does_not_pass_a_cdc_part_whose_bytes_changed_postgres }
@@ -301,6 +309,15 @@ scenarios:
     mssql: { test: a_wave_retry_reruns_the_export_whose_last_run_never_connected_mssql }
     oracle: { test: a_wave_retry_reruns_the_export_whose_last_run_never_connected_oracle }
     mongo: { test: a_wave_retry_reruns_the_export_whose_last_run_never_connected_mongo }
+
+  - id: resume_after_a_run_on_another_host_failed
+    what: "`--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5) and `apply --resume` skips it when the export's newest failed run read another host: the failed run belongs to that source, not to this one"
+    code: [RIVET_DEST_ALREADY_COMPLETE]
+    postgres: { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_postgres }
+    mysql: { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mysql }
+    mssql: { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mssql }
+    oracle: { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_oracle }
+    mongo: { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo }
 
   - id: resume_force_remedy
     what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, and `state reset-chunks` leaves the refusal"

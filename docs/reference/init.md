@@ -114,6 +114,8 @@ exports:
       path: ./output
 ```
 
+PostgreSQL 15+ and Oracle also accept a scale larger than the precision or below zero. `rivet init` writes the decimal that holds every value of such a column: `decimal(7,7)` for `NUMBER(5,7)`, `decimal(7,0)` for `NUMBER(5,-2)`. When that takes more than 38 digits, it writes no line and the column is exported as text.
+
 If the column is declared as plain `NUMERIC` (no precision / scale in the DDL), `rivet init` still emits **`columns:`** so exports run: it uses **`decimal(38,18)`** as a wide default (`Decimal128` in Arrow), prefixes the YAML header with a **`# NOTE:`** pointing at these lines, and adds **`# REVIEW:`** inline on each such column — plus a **`rivet: note`** line on stderr when you write **`rivet init -o <file>`**. Replace the defaults with precision/scale from your domain (or constrain the DDL) before trusting the export:
 
 ```yaml

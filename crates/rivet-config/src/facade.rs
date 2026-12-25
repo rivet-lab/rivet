@@ -12,9 +12,10 @@ pub mod config {
         QualityConfig, RowGroupStrategy, RowHash, SchemaDriftPolicy, SlackConfig, SourceConfig,
         SourceEnvironment, SourceType, SplitSynth, TimeColumnType, TlsConfig, TlsMode, VerifyMode,
         any_declares_columns, backfill_recipe_for, batch_plan_skip_reason, canonical_source_key,
-        cdc_captured_tables, declared_exports, effective_columns, generate_config_schema_pretty,
-        literal_parts, parallel_fans_out, refuse_backfill_type_conflict, resolve_backfill,
-        resolve_vars, source_state_key, unset_vars,
+        cdc_captured_tables, cdc_slot, declared_exports, effective_columns,
+        generate_config_schema_pretty, key_cut_in_a_password, literal_parts, parallel_fans_out,
+        refuse_backfill_type_conflict, resolve_backfill, resolve_vars, source_state_key,
+        unset_vars,
     };
     pub mod capability {
         pub use crate::config::capability::{

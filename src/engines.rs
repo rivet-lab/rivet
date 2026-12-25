@@ -76,7 +76,7 @@ pub mod without_oracle {
         CdcConfig, ChangeStream, DrainMode, PeekBound, ensure_checkpoint_anchor,
     };
     use crate::source::engine_interface::{
-        CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, SlotMove,
+        CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
     };
     use crate::source::init::InitEngine;
     use crate::source::oracle_feature_missing;
@@ -211,30 +211,8 @@ pub mod without_oracle {
             Ok(HashMap::new())
         }
 
-        fn cdc_slot_exists(
-            &self,
-            _url: &str,
-            _slot: &str,
-            _tls: Option<&TlsConfig>,
-        ) -> Result<bool> {
-            Ok(false)
-        }
-
-        fn cdc_slot_follows_names(
-            &self,
-            _url: &str,
-            _slot: &str,
-            _tls: Option<&TlsConfig>,
-        ) -> Result<bool> {
-            Ok(false)
-        }
-
-        fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
-            Ok(())
-        }
-
-        fn move_cdc_slot(&self, _at: &CdcAnchor<'_>) -> Result<SlotMove> {
-            Ok(SlotMove::NoSlot)
+        fn cdc_slots(&self) -> Option<&'static dyn CdcSlots> {
+            None
         }
 
         fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
@@ -326,14 +304,7 @@ mod without_oracle_tests {
             .cdc_baseline_reads(URL, None, "e", &tables, None)
             .expect("baseline");
         assert!(baseline.is_empty(), "{baseline:?}");
-        assert!(
-            !OracleFeatureMissing
-                .cdc_slot_exists(URL, "s", None)
-                .expect("slot")
-        );
-        OracleFeatureMissing
-            .drop_cdc_slot(URL, "s", None)
-            .expect("drop");
+        assert!(OracleFeatureMissing.cdc_slots().is_none());
         assert!(
             OracleFeatureMissing
                 .cdc_keyed_tables(&config, export)
@@ -838,34 +809,23 @@ mod pipeline_answer_tests {
             let (slots, collections) = asks_the_server(engine);
             let e = super::of(engine);
             let url = dead_url(engine);
-            assert_eq!(
-                e.cdc_slot_exists(url, "s", None).is_err(),
-                slots,
-                "{engine:?}"
-            );
-            let at = crate::source::engine_interface::CdcAnchor {
-                url,
-                slot: "s",
-                publication: None,
-                tables: &tables,
-                capture_instance: None,
-                checkpoint: None,
-                tls: None,
-                prior: Default::default(),
-                export_args: None,
-            };
-            assert_eq!(
-                e.move_cdc_slot(&at).ok(),
-                (!slots).then_some(crate::source::engine_interface::SlotMove::NoSlot),
-                "{engine:?}"
-            );
-            assert_eq!(
-                e.drop_cdc_slot(url, "s", None).is_err(),
-                slots,
-                "{engine:?}"
-            );
-            if !slots {
-                assert!(!e.cdc_slot_exists(url, "s", None).unwrap(), "{engine:?}");
+            assert_eq!(e.cdc_slots().is_some(), slots, "{engine:?}");
+            if let Some(kept) = e.cdc_slots() {
+                let at = crate::source::engine_interface::CdcAnchor {
+                    url,
+                    slot: "s",
+                    publication: None,
+                    tables: &tables,
+                    capture_instance: None,
+                    checkpoint: None,
+                    tls: None,
+                    prior: Default::default(),
+                    export_args: None,
+                };
+                assert!(kept.exists(url, "s", None).is_err());
+                assert!(kept.over_a_replaced_table(url, "s", None).is_err());
+                assert!(kept.move_to_new_plugin(&at).is_err());
+                assert!(kept.drop_slot(url, "s", None).is_err());
             }
             let incarnation = e.collection_incarnation(url, None, "orders");
             assert_eq!(incarnation.is_err(), collections, "{engine:?}");
