@@ -1,0 +1,13 @@
+<clickhouse>
+    <zookeeper>
+        <node>
+            <host>clickhouse</host>
+            <port>9181</port>
+        </node>
+    </zookeeper>
+    <macros>
+        <shard>s1</shard>
+        <replica from_env="RIVET_REPLICA"/>
+    </macros>
+    <interserver_http_host from_env="RIVET_REPLICA"/>
+</clickhouse>
