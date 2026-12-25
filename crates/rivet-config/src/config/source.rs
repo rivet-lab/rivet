@@ -135,7 +135,9 @@ pub struct MongoConfig {
     /// With keyset paging (`page_size`), persist the last committed `_id` and
     /// **resume** from it next run — a crashed export continues where it left
     /// off, and a re-run captures only documents inserted since (ObjectId `_id`
-    /// is time-ordered), which `rivet load` appends rather than overwrites. For
+    /// is time-ordered), which `rivet load` appends rather than overwrites. A
+    /// document that appears after a run with an `_id` below the last one read is
+    /// never exported (`check` and `run` warn); `mode: cdc` delivers it. For
     /// append-only collections: an update to a document already read is never
     /// re-read, and after a whole re-read (`rivet state reset`) the warehouse view
     /// may serve either copy of a document updated in between. Default `false`
