@@ -476,7 +476,7 @@ pub fn aggregate_load_failures(mut failures: Vec<anyhow::Error>) -> Option<anyho
         .join("; ");
     Some(primary.context(format!(
         "{} load(s) failed; representative error follows (also: {others})",
-        failures.len().saturating_add(1)
+        failures.len() + 1
     )))
 }
 
@@ -1402,10 +1402,7 @@ pub fn cdc_work(report: &load::CdcLoadReport) -> Work {
     ) {
         Some(base) => Work {
             buffer: (report.rows_appended > 0).then(|| report.changes_table.clone()),
-            ..Work::loaded(
-                base.rows_loaded.saturating_add(report.rows_appended),
-                &base.target_table,
-            )
+            ..Work::loaded(base.rows_loaded + report.rows_appended, &base.target_table)
         },
         None => Work::loaded(report.rows_appended, &report.changes_table),
     }
@@ -1940,7 +1937,7 @@ pub fn append_passes<'a>(
 ) -> Result<load::CdcLoadReport> {
     let mut landed: Option<load::CdcLoadReport> = None;
     for (nth, pass) in passes.iter().enumerate() {
-        let is_last = nth.saturating_add(1) == passes.len();
+        let is_last = nth + 1 == passes.len();
         let before = landed.map_or(0, |r| r.rows_appended);
         let mut report = land(load::Append {
             uris: &pass.uris,
@@ -1954,7 +1951,7 @@ pub fn append_passes<'a>(
             ),
             ..whole
         })?;
-        report.rows_appended = report.rows_appended.saturating_add(before);
+        report.rows_appended += before;
         landed = Some(report);
     }
     landed.context("a load of no pass over the log")
@@ -2255,7 +2252,7 @@ pub fn load_incremental_job(
                     false => load::run_load_incremental(pass, cursor, rebuild_changelog),
                 })?;
                 eprintln!("{}", cdc_done_line(&integrity, &r));
-                rows = rows.saturating_add(r.rows_appended);
+                rows += r.rows_appended;
                 report = Some(IncrementalReport::Changelog(r));
             }
             let report = report.ok_or_else(|| {

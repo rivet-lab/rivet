@@ -623,7 +623,7 @@ impl HarmBracket {
 
 /// The temp-spill the run gets CREDITED with, from the two snapshots bracketing its window.
 fn pg_temp_bytes_delta(before: i64, after: i64) -> i64 {
-    after.saturating_sub(before).max(0)
+    (after - before).max(0)
 }
 
 /// Volume above which a `temp_bytes` delta is worth a WARN (100 MB).
@@ -673,7 +673,7 @@ pub(super) fn harm_deltas(before: &[(String, i64)], after: &[(String, i64)]) -> 
         .iter()
         .filter_map(|(k, after_v)| {
             bmap.get(k.as_str())
-                .map(|b| (k.clone(), after_v.saturating_sub(*b).max(0)))
+                .map(|b| (k.clone(), (after_v - b).max(0)))
         })
         .collect()
 }
@@ -706,7 +706,7 @@ pub(super) fn spill_total(deltas: &[(String, i64)]) -> Spill {
         _ => "tmp-disk spills",
     };
     Spill {
-        total: tmp_disk.saturating_add(temp_files),
+        total: tmp_disk + temp_files,
         unit,
     }
 }

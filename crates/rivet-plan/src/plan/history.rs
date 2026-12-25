@@ -26,9 +26,9 @@ pub enum LastStatus {
 impl HistorySnapshot {
     /// Build a snapshot from the most recent `metrics` (caller decides the window; up to ~20 is typical).
     pub fn summarize(metrics: &[ExportMetric]) -> Self {
-        if metrics.is_empty() {
+        let Some(newest) = metrics.first() else {
             return Self::empty();
-        }
+        };
         let n = metrics.len();
         let successes = metrics
             .iter()
@@ -36,13 +36,8 @@ impl HistorySnapshot {
             .count();
         let total_retries: i64 = metrics.iter().map(|m| m.retries).sum();
         #[expect(clippy::as_conversions)]
-        let avg_duration_ms = metrics
-            .iter()
-            .map(|m| m.duration_ms)
-            .sum::<i64>()
-            .checked_div(n as i64)
-            .unwrap_or(0);
-        let last_status = match metrics.first().map_or("", |m| m.status.as_str()) {
+        let avg_duration_ms = metrics.iter().map(|m| m.duration_ms).sum::<i64>() / n as i64;
+        let last_status = match newest.status.as_str() {
             "completed" => Some(LastStatus::Succeeded),
             "skipped" => Some(LastStatus::Skipped),
             "failed" | "error" => Some(LastStatus::Failed),

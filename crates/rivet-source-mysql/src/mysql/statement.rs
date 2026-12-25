@@ -89,13 +89,13 @@ fn char_at(sql: &str, i: usize) -> Option<char> {
 fn quote_end(sql: &str, start: usize, quote: char, mode: SqlMode) -> (usize, bool) {
     #[expect(clippy::as_conversions)]
     let (b, q, escapes) = (sql.as_bytes(), quote as u8, mode.escapes_in(quote));
-    let mut j = start.saturating_add(1);
+    let mut j = start + 1;
     while let Some(&byte) = b.get(j) {
         match byte {
-            b'\\' if escapes => j = j.saturating_add(2),
-            c if c == q && b.get(j.saturating_add(1)) == Some(&q) => j = j.saturating_add(2),
-            c if c == q => return (j.saturating_add(1), true),
-            _ => j = j.saturating_add(char_at(sql, j).map_or(1, char::len_utf8)),
+            b'\\' if escapes => j += 2,
+            c if c == q && b.get(j + 1) == Some(&q) => j += 2,
+            c if c == q => return (j + 1, true),
+            _ => j += char_at(sql, j).map_or(1, char::len_utf8),
         }
     }
     (sql.len(), false)
@@ -127,36 +127,31 @@ pub(super) fn tokens(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
         let rest = sql.get(i..).unwrap_or_default();
         let line_end = |from: usize| {
             let tail = sql.get(from..).unwrap_or_default();
-            tail.find('\n')
-                .map_or(sql.len(), |n| from.saturating_add(n))
+            tail.find('\n').map_or(sql.len(), |n| from + n)
         };
         if c.is_whitespace() {
             let n = rest
                 .find(|ch: char| !ch.is_whitespace())
                 .unwrap_or(rest.len());
             out.push(Tok::Blank(rest.get(..n).unwrap_or(rest)));
-            i = i.saturating_add(n);
+            i += n;
         } else if rest.starts_with("/*!") {
-            executable = executable.saturating_add(1);
+            executable += 1;
             let digits = b
                 .iter()
-                .skip(i.saturating_add(3))
+                .skip(i + 3)
                 .take(VERSION_DIGITS)
                 .take_while(|d| d.is_ascii_digit())
                 .count();
             out.push(Tok::Blank(" "));
-            i = i.saturating_add(
-                (if digits == VERSION_DIGITS { digits } else { 0 }).saturating_add(3),
-            );
+            i += 3 + if digits == VERSION_DIGITS { digits } else { 0 };
         } else if let Some(body) = rest.strip_prefix("/*") {
             out.push(Tok::Blank(" "));
-            i = body
-                .find("*/")
-                .map_or(sql.len(), |n| i.saturating_add(n).saturating_add(4));
+            i = body.find("*/").map_or(sql.len(), |n| i + n + 4);
         } else if executable > 0 && rest.starts_with("*/") {
-            executable = executable.saturating_sub(1);
+            executable -= 1;
             out.push(Tok::Blank(" "));
-            i = i.saturating_add(2);
+            i += 2;
         } else if line_comment_starts(rest) {
             out.push(Tok::Blank(" "));
             i = line_end(i);
@@ -171,10 +166,10 @@ pub(super) fn tokens(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
         } else if word_char(c) {
             let n = rest.find(|ch: char| !word_char(ch)).unwrap_or(rest.len());
             out.push(Tok::Word(rest.get(..n).unwrap_or(rest)));
-            i = i.saturating_add(n);
+            i += n;
         } else {
             out.push(Tok::Punct(c));
-            i = i.saturating_add(c.len_utf8());
+            i += c.len_utf8();
         }
     }
     out

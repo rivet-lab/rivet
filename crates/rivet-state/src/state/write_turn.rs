@@ -38,7 +38,7 @@ impl Drop for Turn {
     fn drop(&mut self) {
         let mut q = self.turns.queue.lock().unwrap_or_else(|p| p.into_inner());
         match self.overdue {
-            true => q.overdue = q.overdue.saturating_sub(1),
+            true => q.overdue -= 1,
             false => q.taken = false,
         }
         drop(q);
@@ -68,10 +68,10 @@ pub(super) fn take(db: &Path, patience: Duration) -> Option<Turn> {
         return None;
     }
     let turns = turns_of(db);
-    let deadline = Instant::now().checked_add(patience);
+    let deadline = Instant::now() + patience;
     let mut q = turns.queue.lock().unwrap_or_else(|p| p.into_inner());
     let me = q.next;
-    q.next = q.next.saturating_add(1);
+    q.next += 1;
     q.waiting.push_back(me);
     loop {
         if !q.taken && q.overdue == 0 && q.waiting.front() == Some(&me) {
@@ -83,7 +83,7 @@ pub(super) fn take(db: &Path, patience: Duration) -> Option<Turn> {
                 overdue: false,
             });
         }
-        let left = deadline.map_or(patience, |d| d.saturating_duration_since(Instant::now()));
+        let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             q.waiting.retain(|t| *t != me);
             let place = seeded!(
@@ -91,7 +91,7 @@ pub(super) fn take(db: &Path, patience: Duration) -> Option<Turn> {
                 q.overdue == 0,
                 true
             ) && seeded!("sqlite-overdue-writer-loses-its-place", false, true);
-            q.overdue = q.overdue.saturating_add(usize::from(place));
+            q.overdue += usize::from(place);
             drop(q);
             turns.freed.notify_all();
             return place.then_some(Turn {

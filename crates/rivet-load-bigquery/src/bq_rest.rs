@@ -313,7 +313,12 @@ impl BigQueryApi {
         let mut body = query_job_body(sql, labels, &self.project, location, &job_id);
         body.pointer_mut("/configuration")
             .and_then(Value::as_object_mut)
-            .context("a query job body holds a configuration")?
+            .ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                    "bigquery: a query job body holds no configuration",
+                )
+            })?
             .insert("dryRun".into(), json!(true));
         let job = self.insert_job(&job_id, &body)?;
         if let JobOutcome::Failed(detail) = job_outcome(&job) {
@@ -522,7 +527,7 @@ impl BigQueryApi {
                     )
                     .into());
                 }
-                JobOutcome::Running => attempt = attempt.saturating_add(1),
+                JobOutcome::Running => attempt += 1,
             }
         }
     }

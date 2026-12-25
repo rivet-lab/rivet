@@ -90,7 +90,7 @@ pub enum ListElem {
 
 /// Canonical byte encoding of ONE list cell.
 pub(crate) fn encode_list_cell(elems: &[ListElem]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(elems.len().saturating_mul(8));
+    let mut out = Vec::with_capacity(elems.len() * 8);
     let mut put = |tag: u8, bytes: &[u8]| {
         out.push(tag);
         #[expect(clippy::as_conversions)]
@@ -429,12 +429,8 @@ pub fn reread_column_checksums(
             };
             let key_col = key_col_name.and_then(|n| batch.schema().index_of(n).ok());
             let key_arr = key_col.map(|k| batch.column(k).clone());
-            let sums: Vec<u64> = batch
-                .columns()
-                .iter()
-                .map(|c| column_xxh3_with(c.as_ref(), key_arr.as_deref(), fold))
-                .collect();
-            for (f, sum) in batch.schema().fields().iter().zip(sums) {
+            for (f, column) in batch.schema().fields().iter().zip(batch.columns()) {
+                let sum = column_xxh3_with(column.as_ref(), key_arr.as_deref(), fold);
                 let e = actual.entry(f.name().clone()).or_insert(0);
                 *e = fold.combine(*e, sum);
             }

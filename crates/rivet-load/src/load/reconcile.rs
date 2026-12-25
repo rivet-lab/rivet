@@ -270,9 +270,9 @@ pub fn gc_orphans(
             );
             continue;
         }
-        removed_bytes = removed_bytes.saturating_add(store.stat_size(&key).unwrap_or(0));
+        removed_bytes += store.stat_size(&key).unwrap_or(0);
         store.remove(&key)?;
-        removed = removed.saturating_add(1);
+        removed += 1;
     }
     for run in census.runs() {
         let dead_by_ledger = dead_marker_run_ids.contains(&run.manifest.run_id);
@@ -280,9 +280,9 @@ pub fn gc_orphans(
             && (census.superseded(run) || dead_by_ledger)
             && still_a_running_marker(store, run.key)
         {
-            removed_bytes = removed_bytes.saturating_add(store.stat_size(run.key).unwrap_or(0));
+            removed_bytes += store.stat_size(run.key).unwrap_or(0);
             store.remove(run.key)?;
-            removed = removed.saturating_add(1);
+            removed += 1;
         }
     }
     Ok((removed, removed_bytes))
@@ -541,7 +541,7 @@ pub fn reconcile(manifests: &[RunManifest], allow_source_drift: bool) -> Result<
                 m.run_id, m.row_count
             )
         })?;
-        file_rows = file_rows.saturating_add(rows);
+        file_rows += rows;
 
         if let Some(src) = m
             .source
@@ -556,7 +556,7 @@ pub fn reconcile(manifests: &[RunManifest], allow_source_drift: bool) -> Result<
                 )
             })?;
             any_source = true;
-            source_rows = source_rows.saturating_add(src);
+            source_rows += src;
             if src != rows {
                 if allow_source_drift {
                     eprintln!(

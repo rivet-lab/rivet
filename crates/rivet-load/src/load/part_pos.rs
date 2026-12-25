@@ -27,14 +27,14 @@ pub(super) struct Chunk {
 impl Length for Chunk {
     #[expect(clippy::as_conversions)]
     fn len(&self) -> u64 {
-        self.offset.saturating_add(self.bytes.len() as u64)
+        self.offset + self.bytes.len() as u64
     }
 }
 
 impl Chunk {
     #[expect(clippy::as_conversions)]
     fn holds(&self, start: u64) -> bool {
-        start >= self.offset && start.saturating_sub(self.offset) < self.bytes.len() as u64
+        start >= self.offset && start - self.offset < self.bytes.len() as u64
     }
 
     fn slice(&self, start: u64, len: Option<usize>) -> parquet::errors::Result<Bytes> {

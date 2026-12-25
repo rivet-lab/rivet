@@ -83,7 +83,7 @@ fn range_bucket(v: i64, unit: GuardUnit) -> i64 {
     } else if v >= end {
         i64::MAX
     } else {
-        v.saturating_sub(start).div_euclid(interval)
+        (v - start).div_euclid(interval)
     }
 }
 
@@ -253,14 +253,14 @@ impl MovedIn {
         mut ev: ChangeEvent,
         key: &[String],
         moved_in: bool,
-    ) {
+    ) -> Result<()> {
         if self.at.as_ref() != Some(&ev.position) {
             self.held.clear();
             self.at = Some(ev.position.clone());
         }
         let Some(names) = ev.image_names.clone() else {
             buf.push(ev);
-            return;
+            return Ok(());
         };
         let image = if ev.op == ChangeOp::Delete {
             &ev.before
@@ -269,14 +269,22 @@ impl MovedIn {
         };
         let Some(k) = image.as_ref().and_then(|img| key_text(&names, img, key)) else {
             buf.push(ev);
-            return;
+            return Ok(());
         };
         match (ev.op, self.held.remove(&k)) {
             (ChangeOp::Delete, Some(mut h)) if another_row(&h, &names, &ev) => {
-                if let Some(slot) = buf.get_mut(h.at) {
-                    std::mem::swap(&mut slot.seq, &mut ev.seq);
-                    std::mem::swap(slot, &mut ev);
-                }
+                let events = buf.len();
+                let slot = buf.get_mut(h.at).ok_or_else(|| {
+                    crate::error::coded(
+                        crate::error::codes::INTERNAL_RUN_INVARIANT,
+                        format!(
+                            "cdc: a moved row is held at event {} of an open part of {events}",
+                            h.at
+                        ),
+                    )
+                })?;
+                std::mem::swap(&mut slot.seq, &mut ev.seq);
+                std::mem::swap(slot, &mut ev);
                 h.at = buf.len();
                 self.held.insert(k, h);
                 buf.push(ev);
@@ -295,6 +303,7 @@ impl MovedIn {
                 buf.push(ev);
             }
         }
+        Ok(())
     }
 }
 
@@ -889,10 +898,10 @@ mod tests {
             {
                 Some((delete, mut insert)) => {
                     insert.seq = seq.next(&insert.position);
-                    moved.push(&mut buf, delete, &key, false);
-                    moved.push(&mut buf, insert, &key, true);
+                    moved.push(&mut buf, delete, &key, false).unwrap();
+                    moved.push(&mut buf, insert, &key, true).unwrap();
                 }
-                None => moved.push(&mut buf, ev, &key, false),
+                None => moved.push(&mut buf, ev, &key, false).unwrap(),
             }
         }
         let seqs: Vec<u64> = buf.iter().map(|e| e.seq).collect();
@@ -1012,24 +1021,26 @@ mod tests {
             ..row(&["id", "v"], None, vec![2, 10])
         };
         assert_eq!(moved.settled(3), 3, "nothing is held");
-        moved.push(&mut buf, ev("a"), &key, false);
-        moved.push(&mut buf, ev("a"), &key, true);
+        moved.push(&mut buf, ev("a"), &key, false).unwrap();
+        moved.push(&mut buf, ev("a"), &key, true).unwrap();
         assert_eq!(moved.held.len(), 1);
         assert_eq!(moved.settled(2), 1, "the row before the moved-in one");
         moved.written(1);
         assert_eq!(moved.settled(1), 0, "it is now the first of the buffer");
         moved.reset();
         assert!(moved.held.is_empty(), "a written part");
-        moved.push(&mut buf, ev("a"), &key, true);
-        moved.push(
-            &mut buf,
-            ChangeEvent {
-                op: ChangeOp::Update,
-                ..ev("b")
-            },
-            &key,
-            false,
-        );
+        moved.push(&mut buf, ev("a"), &key, true).unwrap();
+        moved
+            .push(
+                &mut buf,
+                ChangeEvent {
+                    op: ChangeOp::Update,
+                    ..ev("b")
+                },
+                &key,
+                false,
+            )
+            .unwrap();
         assert!(moved.held.is_empty(), "a new transaction");
     }
 

@@ -47,7 +47,7 @@ pub(crate) fn pg_foreign_slots_warning(
         return None;
     }
     let mut sorted: Vec<&(String, i64, String)> = foreign.iter().collect();
-    sorted.sort_by_key(|(_, b, _)| (*b).saturating_neg());
+    sorted.sort_by_key(|(_, b, _)| -*b);
     let listing = sorted
         .iter()
         .take(10)

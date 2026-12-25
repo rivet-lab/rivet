@@ -38,11 +38,9 @@ pub(crate) const ADAPTIVE_MIN_BATCH: usize = 500;
 /// a live database.
 pub fn next_adaptive_batch_size(current: usize, base: usize, under_pressure: bool) -> usize {
     if under_pressure {
-        (current.saturating_mul(3) / 4)
-            .max(ADAPTIVE_MIN_BATCH)
-            .min(current)
+        (current * 3 / 4).max(ADAPTIVE_MIN_BATCH).min(current)
     } else {
-        (current.saturating_mul(5) / 4).min(base)
+        (current * 5 / 4).min(base)
     }
 }
 
@@ -75,7 +73,7 @@ pub(crate) fn next_parallel(current: usize, min: usize, max: usize, under_pressu
     if under_pressure {
         cur.saturating_sub(1).max(lo)
     } else {
-        cur.saturating_add(1).min(hi)
+        (cur + 1).min(hi)
     }
 }
 
@@ -255,7 +253,7 @@ impl GovernorState {
                 rising
             }
             None => {
-                self.blind = self.blind.saturating_add(1);
+                self.blind += 1;
                 if self.blind < GOVERNOR_BLIND_SAMPLES {
                     // Transient miss: hold flat, keep the baseline so a later
                     // reading is still compared against the last real one.

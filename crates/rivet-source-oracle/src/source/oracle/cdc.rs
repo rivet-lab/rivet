@@ -182,10 +182,7 @@ pub(crate) fn decode(kind: ColKind, text: &str) -> std::result::Result<RivetValu
             let (wall, offset) = text.trim().rsplit_once(' ').ok_or_else(bad)?;
             let wall = parse_datetime(wall).ok_or_else(bad)?;
             let secs = parse_offset(offset).ok_or_else(bad)?;
-            RivetValue::DateTime(
-                wall.checked_sub_signed(chrono::Duration::seconds(secs))
-                    .ok_or_else(bad)?,
-            )
+            RivetValue::DateTime(wall - chrono::Duration::seconds(secs))
         }
         ColKind::Text => RivetValue::Bytes(text.as_bytes().to_vec()),
         ColKind::Raw => RivetValue::Bytes(decode_hex(text.trim()).ok_or_else(bad)?),
@@ -233,13 +230,10 @@ fn stamp_fields(text: &str) -> Option<StampFields> {
     }
     let year = i32::try_from(year).ok()?;
     Some(StampFields {
-        year: if bc { year.saturating_neg() } else { year },
+        year: if bc { -year } else { year },
         month,
         day,
-        second_of_day: i64::from(h)
-            .saturating_mul(3600)
-            .saturating_add(i64::from(mi).saturating_mul(60))
-            .saturating_add(i64::from(s)),
+        second_of_day: i64::from(h) * 3600 + i64::from(mi) * 60 + i64::from(s),
         nanos: format!("{:0<9}", frac.get(..9).unwrap_or(frac))
             .parse()
             .ok()?,
@@ -249,13 +243,8 @@ fn stamp_fields(text: &str) -> Option<StampFields> {
 impl StampFields {
     /// The text a batch export delivers for these fields.
     fn text(self) -> RivetValue {
-        let clock = |unit: i64, of: i64| {
-            let count = self.second_of_day.checked_div(unit);
-            let shown = count.and_then(|n| n.checked_rem(of));
-            shown
-                .and_then(|n| u32::try_from(n).ok())
-                .unwrap_or_default()
-        };
+        let clock =
+            |unit: i64, of: i64| u32::try_from(self.second_of_day / unit % of).unwrap_or_default();
         RivetValue::Bytes(
             crate::types::oracle_fields_text(
                 self.year,
@@ -274,7 +263,7 @@ impl StampFields {
 
     /// These fields `secs` earlier, a time-zone offset of less than one day.
     fn minus_seconds(self, secs: i64) -> Self {
-        let moved = self.second_of_day.saturating_sub(secs);
+        let moved = self.second_of_day - secs;
         let day = match moved.div_euclid(86_400) {
             0 => self,
             ..0 => self.day_before(),
@@ -292,9 +281,9 @@ impl StampFields {
         let (year, month, day) = match (year, month, day) {
             (1582, 10, 4) => (1582, 10, 15),
             (-1, 12, 31) => (1, 1, 1),
-            (y, 12, 31) => (y.saturating_add(1), 1, 1),
-            (y, m, d) if d >= days_in_month(y, m) => (y, m.saturating_add(1), 1),
-            (y, m, d) => (y, m, d.saturating_add(1)),
+            (y, 12, 31) => (y + 1, 1, 1),
+            (y, m, d) if d >= days_in_month(y, m) => (y, m + 1, 1),
+            (y, m, d) => (y, m, d + 1),
         };
         Self {
             year,
@@ -309,12 +298,9 @@ impl StampFields {
         let (year, month, day) = match (self.year, self.month, self.day) {
             (1582, 10, 15) => (1582, 10, 4),
             (1, 1, 1) => (-1, 12, 31),
-            (y, 1, 1) => (y.saturating_sub(1), 12, 31),
-            (y, m, 1) => {
-                let before = m.saturating_sub(1);
-                (y, before, days_in_month(y, before))
-            }
-            (y, m, d) => (y, m, d.saturating_sub(1)),
+            (y, 1, 1) => (y - 1, 12, 31),
+            (y, m, 1) => (y, m - 1, days_in_month(y, m - 1)),
+            (y, m, d) => (y, m, d - 1),
         };
         Self {
             year,
@@ -351,7 +337,7 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
     }
     (0..text.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(text.get(i..i.saturating_add(2))?, 16).ok())
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
         .collect()
 }
 
@@ -374,7 +360,7 @@ pub(crate) fn canonical_number(text: &str) -> Option<String> {
     }
     let digits = format!("{int}{frac}");
     #[expect(clippy::as_conversions)]
-    let point = (int.len() as i64).saturating_add(exp);
+    let point = int.len() as i64 + exp;
     #[expect(clippy::as_conversions)]
     let (whole, fraction) = if point <= 0 {
         (
@@ -383,10 +369,7 @@ pub(crate) fn canonical_number(text: &str) -> Option<String> {
         )
     } else if point as usize >= digits.len() {
         (
-            format!(
-                "{digits}{}",
-                "0".repeat((point as usize).saturating_sub(digits.len()))
-            ),
+            format!("{digits}{}", "0".repeat(point as usize - digits.len())),
             String::new(),
         )
     } else {
@@ -428,9 +411,7 @@ pub(crate) fn parse_datetime(text: &str) -> Option<NaiveDateTime> {
         .parse()
         .ok()?;
     let dt = if bc {
-        dt.with_year(super::arrow_convert::chrono_year(
-            dt.year().saturating_neg(),
-        ))?
+        dt.with_year(super::arrow_convert::chrono_year(-dt.year()))?
     } else {
         dt
     };
@@ -444,14 +425,7 @@ fn parse_offset(text: &str) -> Option<i64> {
         None => (1, text.strip_prefix('+')?),
     };
     let (h, m) = rest.split_once(':')?;
-    Some(
-        sign.saturating_mul(
-            h.parse::<i64>()
-                .ok()?
-                .saturating_mul(3600)
-                .saturating_add(m.parse::<i64>().ok()?.saturating_mul(60)),
-        ),
-    )
+    Some(sign * (h.parse::<i64>().ok()? * 3600 + m.parse::<i64>().ok()? * 60))
 }
 
 /// The database a checkpoint belongs to; the container fields are empty on a non-CDB.
@@ -664,9 +638,12 @@ pub(crate) fn plan_logs(
     }
     let mut out = Vec::new();
     for (thread, files) in threads {
-        let Some(oldest) = files.first() else {
-            continue;
-        };
+        let oldest = files.first().ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                format!("oracle cdc: thread {thread} was listed with no redo log"),
+            )
+        })?;
         if oldest.first > start {
             return Err(log_gap(format!(
                 "oracle cdc: the oldest redo log still available for thread {thread} starts at SCN \
@@ -677,11 +654,11 @@ pub(crate) fn plan_logs(
             )));
         }
         for [older, newer] in files.array_windows() {
-            if newer.sequence != older.sequence.saturating_add(1) {
+            if newer.sequence != older.sequence + 1 {
                 return Err(log_gap(format!(
                     "oracle cdc: redo sequence {} of thread {thread} is missing (have {} then {}) — \
                      the changes it held are LOST to this stream. Restore the archived log, or: {}",
-                    older.sequence.saturating_add(1),
+                    older.sequence + 1,
                     older.sequence,
                     newer.sequence,
                     crate::source::cdc::checkpoint_identity::RECOVER
@@ -716,12 +693,7 @@ pub(crate) fn names_a_log_set_change(rendered: &str) -> bool {
     !rendered.contains("oracle cdc:")
         && rendered
             .match_indices("ORA-")
-            .filter_map(|(i, _)| {
-                rendered
-                    .get(i.saturating_add(4)..i.saturating_add(9))?
-                    .parse()
-                    .ok()
-            })
+            .filter_map(|(i, _)| rendered.get(i + 4..i + 9)?.parse().ok())
             .any(log_set_changed)
 }
 
@@ -781,7 +753,7 @@ pub(crate) fn spend_remine(spent: &mut u32, e: anyhow::Error) -> Result<std::tim
     let Some(wait) = remine_backoff(&e, *spent) else {
         return Err(log_set_changed_error(e));
     };
-    *spent = spent.saturating_add(1);
+    *spent += 1;
     log::warn!(target: "rivet::source::oracle::cdc",
         "oracle cdc: re-planning the redo logs in {wait:?} (attempt {spent} of \
          {REMINE_ATTEMPTS}) after: {e:#}"
@@ -999,11 +971,15 @@ fn refuse_unmineable_rows(
     rows: &[Vec<Option<String>>],
     major: u32,
 ) -> Result<(String, String, Vec<CatalogColumn>)> {
-    let cell = |i: usize| rows.first()?.get(i)?.clone();
-    let (owner, table) = (cell(0).unwrap_or_default(), cell(1).unwrap_or_default());
+    let [Some(owner), Some(table), ..] = rows.first().map_or(&[][..], Vec::as_slice) else {
+        crate::rivet_bail!(
+            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+            "oracle cdc: the catalog answered no owner and table name for a captured table"
+        );
+    };
     let catalog: Vec<CatalogColumn> = rows.iter().map(|r| catalog_column(r)).collect();
-    refuse_unmineable(&owner, &table, &catalog, major)?;
-    Ok((owner, table, catalog))
+    refuse_unmineable(owner, table, &catalog, major)?;
+    Ok((owner.clone(), table.clone(), catalog))
 }
 
 /// Refuse `configured` when LogMiner cannot capture it whole, asked through the catalog reads of `read`; a table the catalog does not show is left to the run.
@@ -1437,15 +1413,16 @@ const ROWLESS_OPERATIONS: &str = "'INTERNAL', 'SELECT_FOR_UPDATE'";
 
 /// Select-list index of column `j`'s `COLUMN_PRESENT` bits.
 fn presence_slot(j: usize) -> usize {
-    FIXED_COLUMNS.len().saturating_add(j.saturating_mul(3))
+    FIXED_COLUMNS.len() + 3 * j
 }
 
 /// Select-list index of column `j`'s mined value from `side`.
 fn value_slot(j: usize, side: Side) -> usize {
-    presence_slot(j).saturating_add(match side {
-        Side::Redo => 1,
-        Side::Undo => 2,
-    })
+    presence_slot(j)
+        + match side {
+            Side::Redo => 1,
+            Side::Undo => 2,
+        }
 }
 
 /// The column name `DBMS_LOGMNR` takes, quoted so that it matches the catalog's own spelling.
@@ -1477,7 +1454,7 @@ fn contents_select(tables: &[Captured]) -> Vec<String> {
             .collect();
         format!("CASE{arms} END")
     };
-    let mut select: Vec<String> = FIXED_COLUMNS.iter().map(|c| c.to_string()).collect();
+    let mut select: Vec<String> = FIXED_COLUMNS.map(String::from).into();
     for j in 0..slots {
         select.push(per_slot(j, &|s| {
             format!(
@@ -2194,13 +2171,13 @@ pub(crate) fn commit_group_order(rows: &[(&str, u64)]) -> Vec<usize> {
     let mut held = None;
     for (xid, seq) in rows {
         if held.replace(xid).is_some_and(|before| before != xid) {
-            run = run.saturating_add(1);
+            run += 1;
         }
         keys.push((run, *seq));
     }
-    let mut idx: Vec<usize> = (0..rows.len()).collect();
-    idx.sort_by_key(|&i| keys.get(i));
-    idx
+    let mut order: Vec<_> = keys.into_iter().enumerate().collect();
+    order.sort_by_key(|(_, key)| *key);
+    order.into_iter().map(|(i, _)| i).collect()
 }
 
 impl Drop for OracleChangeStream {

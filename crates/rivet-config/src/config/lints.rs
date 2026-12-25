@@ -127,14 +127,11 @@ fn levenshtein(a: &str, b: &str) -> usize {
     }
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     for (i, &ai) in a.iter().enumerate() {
-        let mut left = i.saturating_add(1);
+        let mut left = i + 1;
         let mut curr = vec![left];
         for (&bj, &[diagonal, above]) in b.iter().zip(prev.array_windows()) {
             let cost = if ai == bj { 0 } else { 1 };
-            left = left
-                .saturating_add(1)
-                .min(above.saturating_add(1))
-                .min(diagonal.saturating_add(cost));
+            left = (left + 1).min(above + 1).min(diagonal + cost);
             curr.push(left);
         }
         prev = curr;

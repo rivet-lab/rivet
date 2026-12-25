@@ -226,8 +226,8 @@ impl SpillFile {
             .and_then(|()| w.write_all(&sum))
             .and_then(|()| w.write_all(record))
             .map_err(write_refusal)?;
-        self.records = self.records.saturating_add(1);
-        self.bytes = self.bytes.saturating_add(u64::from(len).saturating_add(12));
+        self.records += 1;
+        self.bytes += 12 + u64::from(len);
         Ok(())
     }
 
@@ -292,7 +292,7 @@ impl SpillReader {
 
     /// Records not yet handed out.
     pub(crate) fn remaining(&self) -> usize {
-        self.total.saturating_sub(self.read)
+        self.total - self.read
     }
 
     /// The next record, or `None` once all `len()` of them have been read.
@@ -301,7 +301,7 @@ impl SpillReader {
             return None;
         }
         let i = self.read;
-        self.read = self.read.saturating_add(1);
+        self.read += 1;
         Some(self.read_one(i))
     }
 
@@ -1019,7 +1019,7 @@ impl SpooledTx {
             self.at,
             self.reader.len(),
         );
-        self.at = self.at.saturating_add(1);
+        self.at += 1;
         Ok(Some(ev))
     }
 }
@@ -1080,9 +1080,7 @@ impl SpooledGroups {
 
     /// Rows not yet handed out — the peeked one plus whatever is still on disk.
     pub(crate) fn remaining(&self) -> usize {
-        self.reader
-            .remaining()
-            .saturating_add(usize::from(self.peeked.is_some()))
+        self.reader.remaining() + usize::from(self.peeked.is_some())
     }
 }
 
@@ -1141,7 +1139,13 @@ impl<'a> Cur<'a> {
     }
 
     fn u8(&mut self) -> Result<u8> {
-        Ok(self.take(1)?.first().copied().unwrap_or_default())
+        let [byte] = self.take(1)? else {
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_SPILL,
+                "cdc spill: a read of one byte returned another length"
+            );
+        };
+        Ok(*byte)
     }
 
     fn len(&mut self) -> Result<usize> {
@@ -1272,7 +1276,7 @@ fn get_value_at(c: &mut Cur<'_>, depth: u32) -> Result<RivetValue> {
             let n = c.len()?;
             let mut items = Vec::with_capacity(n.min(4096));
             for _ in 0..n {
-                items.push(get_value_at(c, depth.saturating_add(1))?);
+                items.push(get_value_at(c, depth + 1)?);
             }
             RivetValue::Array(items)
         }
@@ -1453,7 +1457,7 @@ pub fn decode_event(rec: &[u8]) -> Result<ChangeEvent> {
             crate::error::codes::INTERNAL_SPILL,
             "cdc spill: {} trailing byte(s) after a complete event — the frame and \
              this build disagree about the layout",
-            rec.len().saturating_sub(c.at)
+            rec.len() - c.at
         );
     }
     Ok(ChangeEvent {

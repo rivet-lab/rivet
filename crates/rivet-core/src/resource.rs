@@ -98,7 +98,7 @@ fn linux_rss_mb() -> usize {
     std::fs::read_to_string("/proc/self/statm")
         .ok()
         .and_then(|s| s.split_whitespace().nth(1)?.parse::<usize>().ok())
-        .map(|pages| pages.saturating_mul(4096) / (1024 * 1024))
+        .map(|pages| pages * 4096 / (1024 * 1024))
         .unwrap_or(0)
 }
 
@@ -147,7 +147,7 @@ impl Semaphore {
                 .wait(st)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
-        st.count = st.count.saturating_add(1);
+        st.count += 1;
     }
 
     /// Whether a permit is held besides the caller's own.
@@ -166,7 +166,7 @@ impl Semaphore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         debug_assert!(st.count > 0, "release without matching acquire");
-        st.count = st.count.saturating_sub(1);
+        st.count -= 1;
         self.cond.notify_one();
     }
 

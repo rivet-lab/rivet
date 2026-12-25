@@ -17,9 +17,12 @@ impl NulledCells {
     /// Adds `n` cells to `column`.
     pub fn add(&self, column: &str, n: u64) {
         if n > 0 {
-            let mut cells = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            let nulled = cells.entry(column.to_string()).or_default();
-            *nulled = nulled.saturating_add(n);
+            *self
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(column.to_string())
+                .or_default() += n;
         }
     }
 

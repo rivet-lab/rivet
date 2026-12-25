@@ -43,7 +43,7 @@ impl super::Format for CsvFormat {
             .collect::<Vec<String>>()
             .join(",");
         #[expect(clippy::as_conversions)]
-        let header_bytes = (header.len() as u64).saturating_add(1);
+        let header_bytes = header.len() as u64 + 1;
         writeln!(writer, "{}", header)?;
         Ok(Box::new(CsvFormatWriter {
             writer,
@@ -58,12 +58,7 @@ impl super::Format for CsvFormat {
 
 impl super::FormatWriter for CsvFormatWriter {
     fn write_batch(&mut self, batch: &RecordBatch) -> Result<()> {
-        let mut buf = Vec::with_capacity(
-            batch
-                .num_rows()
-                .saturating_mul(batch.num_columns())
-                .saturating_mul(8),
-        );
+        let mut buf = Vec::with_capacity(batch.num_rows() * batch.num_columns() * 8);
         for row_idx in 0..batch.num_rows() {
             for col_idx in 0..batch.num_columns() {
                 if col_idx > 0 {
@@ -76,7 +71,7 @@ impl super::FormatWriter for CsvFormatWriter {
         }
         #[expect(clippy::as_conversions)]
         let written = buf.len() as u64;
-        self.bytes_written = self.bytes_written.saturating_add(written);
+        self.bytes_written += written;
         self.writer.write_all(&buf)?;
         Ok(())
     }
@@ -153,11 +148,10 @@ fn scalar_serializable(dt: &DataType) -> bool {
 
 /// Lowercase hex-encode `bytes` into `writer`.
 fn write_lower_hex(writer: &mut dyn Write, bytes: &[u8]) -> Result<()> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digit = |nibble: u8| HEX.get(usize::from(nibble)).copied().unwrap_or(b'0');
+    let digit = |nibble: u8| nibble + if nibble < 10 { b'0' } else { b'a' - 10 };
     let mut chunk = [0u8; 1024];
     for slab in bytes.chunks(chunk.len() / 2) {
-        let (text, _) = chunk.split_at_mut(slab.len().saturating_mul(2));
+        let (text, _) = chunk.split_at_mut(slab.len() * 2);
         for (pair, &b) in text.as_chunks_mut::<2>().0.iter_mut().zip(slab) {
             *pair = [digit(b >> 4), digit(b & 0x0f)];
         }
@@ -187,7 +181,7 @@ fn write_time64(
         ),
     };
     let abs = value.unsigned_abs();
-    let secs = abs.checked_div(per_second).unwrap_or(0);
+    let secs = abs / per_second;
     write!(
         writer,
         "{}{:02}:{:02}:{:02}.{:0digits$}",
@@ -195,7 +189,7 @@ fn write_time64(
         secs / 3600,
         (secs % 3600) / 60,
         secs % 60,
-        abs.checked_rem(per_second).unwrap_or(0)
+        abs % per_second
     )?;
     Ok(())
 }
@@ -242,7 +236,7 @@ fn write_text_field(writer: &mut dyn Write, val: &[u8]) -> Result<()> {
 /// A list cell: the elements as one JSON array text in a single field.
 fn write_list_cell(writer: &mut dyn Write, list: &ListArray, idx: usize) -> Result<()> {
     let items = list.value(idx);
-    let mut json = Vec::with_capacity(items.len().saturating_mul(8).saturating_add(2));
+    let mut json = Vec::with_capacity(items.len() * 8 + 2);
     json.push(b'[');
     for i in 0..items.len() {
         if i > 0 {
@@ -392,10 +386,10 @@ fn write_timestamp(
     nanos_per_unit: i64,
     is_instant: bool,
 ) -> Result<()> {
-    let per_second = 1_000_000_000i64.checked_div(nanos_per_unit).unwrap_or(1);
+    let per_second = 1_000_000_000 / nanos_per_unit;
     let secs = value.div_euclid(per_second);
     #[expect(clippy::as_conversions)]
-    let nsecs = value.rem_euclid(per_second).saturating_mul(nanos_per_unit) as u32;
+    let nsecs = (value.rem_euclid(per_second) * nanos_per_unit) as u32;
     let Some(dt) = chrono::DateTime::from_timestamp(secs, nsecs) else {
         if seeded!("csv-temporal-out-of-range-written-empty", true, false) {
             return Ok(());
@@ -452,7 +446,7 @@ pub fn count_csv_records(path: &Path) -> Result<usize> {
                     pending = true;
                 }
                 b'\n' if !in_quotes => {
-                    records = records.saturating_add(1);
+                    records += 1;
                     pending = false;
                 }
                 _ => pending = true,
@@ -461,7 +455,7 @@ pub fn count_csv_records(path: &Path) -> Result<usize> {
         reader.consume(len);
     }
     if pending {
-        records = records.saturating_add(1);
+        records += 1;
     }
     Ok(records)
 }

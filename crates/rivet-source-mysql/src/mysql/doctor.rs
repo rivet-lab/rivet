@@ -155,10 +155,7 @@ fn mysql_ckpt_verdict(export: &str, ckpt: MysqlCkpt, logs: &[(String, u64)]) -> 
                     )),
                 );
             };
-            let lag: i64 = own
-                .saturating_sub(pos.cast_signed())
-                .max(0)
-                .saturating_add(newer.iter().sum::<i64>());
+            let lag: i64 = (own - pos.cast_signed()).max(0) + newer.iter().sum::<i64>();
             DoctorCheck::new(
                 name,
                 true,

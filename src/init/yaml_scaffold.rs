@@ -345,7 +345,7 @@ fn wrap_comments(yaml: &str) -> String {
         let nl = line.ends_with('\n');
         let content = line.strip_suffix('\n').unwrap_or(line);
         let body = content.trim_start();
-        let indent = content.len().saturating_sub(body.len());
+        let indent = content.len() - body.len();
         if in_query && indent > 4 {
             out.push_str(line);
             continue;
@@ -384,13 +384,10 @@ fn comment_split(line: &str) -> Option<(&str, &str)> {
             b'\'' if !in_d && !in_bt => in_s = !in_s,
             b'"' if !in_s && !in_bt => in_d = !in_d,
             b'`' if !in_s && !in_d => in_bt = !in_bt,
-            b'[' if !in_s && !in_d && !in_bt => brackets = brackets.saturating_add(1),
+            b'[' if !in_s && !in_d && !in_bt => brackets += 1,
             b']' if !in_s && !in_d && !in_bt => brackets = brackets.saturating_sub(1),
             b'#' if !quoted && line.get(..i).is_some_and(|head| head.ends_with(' ')) => {
-                return Some((
-                    line.get(..i)?,
-                    line.get(i.saturating_add(1)..)?.trim_start(),
-                ));
+                return Some((line.get(..i)?, line.get(i + 1..)?.trim_start()));
             }
             _ => {}
         }
@@ -404,8 +401,8 @@ fn wrap_comment(prefix: &str, indent: &str, comment: &str) -> String {
     let mut cur = format!("{prefix}# ");
     let mut has_word = false;
     for word in comment.split_whitespace() {
-        let extra = usize::from(has_word).saturating_add(word.chars().count());
-        if has_word && cur.chars().count().saturating_add(extra) > COMMENT_WRAP_WIDTH {
+        let extra = usize::from(has_word) + word.chars().count();
+        if has_word && cur.chars().count() + extra > COMMENT_WRAP_WIDTH {
             lines.push(cur);
             cur = format!("{indent}# {word}");
         } else {
@@ -613,7 +610,7 @@ fn needs_yaml_quoting(v: &str) -> bool {
             return true;
         }
         if *c == ':' {
-            let next = bytes.get(i.saturating_add(1));
+            let next = bytes.get(i + 1);
             if next.is_none() || next.is_some_and(|n| n.is_whitespace()) {
                 return true;
             }
@@ -623,7 +620,7 @@ fn needs_yaml_quoting(v: &str) -> bool {
 }
 
 fn yaml_double_quote(v: &str) -> String {
-    let mut s = String::with_capacity(v.len().saturating_add(2));
+    let mut s = String::with_capacity(v.len() + 2);
     s.push('"');
     for c in v.chars() {
         match c {
@@ -1561,14 +1558,13 @@ fn slot_name(stem: Option<&str>, ident: &str) -> String {
 fn server_id(stem: Option<&str>, ordinal: usize) -> u32 {
     let first = match stem {
         #[expect(clippy::as_conversions)]
-        Some(s) => SERVER_ID_BASE.saturating_add(
-            xxhash_rust::xxh3::xxh3_64(s.as_bytes())
-                .checked_rem(u64::from(SERVER_ID_SPAN))
-                .unwrap_or(0) as u32,
-        ),
+        Some(s) => {
+            SERVER_ID_BASE
+                + (xxhash_rust::xxh3::xxh3_64(s.as_bytes()) % u64::from(SERVER_ID_SPAN)) as u32
+        }
         None => SERVER_ID_DEFAULT,
     };
-    first.saturating_add(ordinal as u32)
+    first + ordinal as u32
 }
 
 /// `, <ONE_PER_CLUSTER>` for a scaffold without an `-o` stem, else nothing.
@@ -1716,12 +1712,9 @@ pub(crate) struct ParallelChoice {
 /// Largest worker count whose predicted peak RSS stays within `budget_mb` (never below 1).
 fn memory_capped_parallel(suggested: usize, avg_row_bytes: i64, budget_mb: u64) -> usize {
     const PROCESS_BASE_MB: u64 = 16;
-    let left = budget_mb.saturating_sub(PROCESS_BASE_MB);
+    let per_worker = per_worker_rss_mb(avg_row_bytes).max(1);
     #[expect(clippy::as_conversions)]
-    let max_by_mem = left
-        .checked_div(per_worker_rss_mb(avg_row_bytes))
-        .unwrap_or(left)
-        .max(1) as usize;
+    let max_by_mem = (budget_mb.saturating_sub(PROCESS_BASE_MB) / per_worker).max(1) as usize;
     suggested.min(max_by_mem)
 }
 

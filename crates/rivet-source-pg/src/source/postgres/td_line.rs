@@ -131,7 +131,7 @@ fn closing_quote(s: &str) -> Option<usize> {
         if skip {
             skip = false;
         } else if c == b'"' {
-            if b.get(i.saturating_add(1)) == Some(&b'"') {
+            if b.get(i + 1) == Some(&b'"') {
                 skip = true;
             } else {
                 return Some(i);
@@ -152,9 +152,9 @@ fn type_end(s: &str) -> Option<usize> {
             continue;
         }
         match c {
-            b'"' if in_quotes && b.get(i.saturating_add(1)) == Some(&b'"') => skip = true,
+            b'"' if in_quotes && b.get(i + 1) == Some(&b'"') => skip = true,
             b'"' => in_quotes = !in_quotes,
-            b']' if !in_quotes && b.get(i.saturating_add(1)) == Some(&b':') => return Some(i),
+            b']' if !in_quotes && b.get(i + 1) == Some(&b':') => return Some(i),
             _ => {}
         }
     }
@@ -172,16 +172,16 @@ fn parse_value(s: &str) -> (String, bool, usize) {
     let mut i = 1;
     while let Some(&c) = b.get(i) {
         if c == b'\'' {
-            if b.get(i.saturating_add(1)) == Some(&b'\'') {
+            if b.get(i + 1) == Some(&b'\'') {
                 v.push('\'');
-                i = i.saturating_add(2);
+                i += 2;
             } else {
-                return (v, true, i.saturating_add(1));
+                return (v, true, i + 1);
             }
         } else {
             let n = utf8_len(c);
-            v.push_str(s.get(i..i.saturating_add(n)).unwrap_or_default());
-            i = i.saturating_add(n);
+            v.push_str(s.get(i..i + n).unwrap_or_default());
+            i += n;
         }
     }
     (v, true, i)
@@ -206,41 +206,41 @@ pub(crate) fn find_outside_quotes(haystack: &str, needle: &str) -> Option<usize>
         Ident,
     }
     let (b, nb) = (haystack.as_bytes(), needle.as_bytes());
-    let mut i = 0usize;
+    let mut i = 0;
     let mut state = In::Nothing;
     while let Some(&c) = b.get(i) {
         match state {
             In::Literal => {
                 if c == b'\'' {
-                    if b.get(i.saturating_add(1)) == Some(&b'\'') {
-                        i = i.saturating_add(2);
+                    if b.get(i + 1) == Some(&b'\'') {
+                        i += 2;
                         continue;
                     }
                     state = In::Nothing;
                 }
-                i = i.saturating_add(1);
+                i += 1;
             }
             In::Ident => {
                 if c == b'"' {
-                    if b.get(i.saturating_add(1)) == Some(&b'"') {
-                        i = i.saturating_add(2);
+                    if b.get(i + 1) == Some(&b'"') {
+                        i += 2;
                         continue;
                     }
                     state = In::Nothing;
                 }
-                i = i.saturating_add(1);
+                i += 1;
             }
             In::Nothing => {
                 if c == b'\'' {
                     state = In::Literal;
-                    i = i.saturating_add(1);
+                    i += 1;
                 } else if c == b'"' {
                     state = In::Ident;
-                    i = i.saturating_add(1);
+                    i += 1;
                 } else if b.get(i..).is_some_and(|tail| tail.starts_with(nb)) {
                     return Some(i);
                 } else {
-                    i = i.saturating_add(1);
+                    i += 1;
                 }
             }
         }
@@ -268,7 +268,7 @@ pub(crate) fn split_qualified_ident(qual: &str) -> (String, String) {
             continue;
         }
         match b {
-            b'"' if in_quotes && qual.as_bytes().get(i.saturating_add(1)) == Some(&b'"') => {
+            b'"' if in_quotes && qual.as_bytes().get(i + 1) == Some(&b'"') => {
                 escaped = true;
             }
             b'"' => in_quotes = !in_quotes,
@@ -279,7 +279,7 @@ pub(crate) fn split_qualified_ident(qual: &str) -> (String, String) {
             _ => {}
         }
     }
-    match split_at.and_then(|dot| Some((qual.get(..dot)?, qual.get(dot.saturating_add(1)..)?))) {
+    match split_at.and_then(|dot| Some((qual.get(..dot)?, qual.get(dot + 1..)?))) {
         Some((schema, table)) => (unquote_ident(schema), unquote_ident(table)),
         None => (String::new(), unquote_ident(qual)),
     }
@@ -298,11 +298,11 @@ pub(crate) fn split_top_level_commas(list: &str) -> Vec<&str> {
             continue;
         }
         match c {
-            b'"' if in_quotes && b.get(i.saturating_add(1)) == Some(&b'"') => escaped = true,
+            b'"' if in_quotes && b.get(i + 1) == Some(&b'"') => escaped = true,
             b'"' => in_quotes = !in_quotes,
             b',' if !in_quotes => {
                 out.extend(list.get(start..i));
-                start = i.saturating_add(1);
+                start = i + 1;
             }
             _ => {}
         }

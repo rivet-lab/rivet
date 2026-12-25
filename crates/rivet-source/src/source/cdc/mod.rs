@@ -270,7 +270,7 @@ impl TxnSeq {
     /// Ordinal for a change at commit `position`.
     pub fn next(&mut self, position: &Position) -> u64 {
         if self.prev.as_ref() == Some(position) {
-            self.counter = self.counter.saturating_add(1);
+            self.counter += 1;
         } else {
             self.counter = 0;
             self.prev = Some(position.clone());
@@ -300,7 +300,7 @@ impl TxnFramer {
         let n = events.len();
         for (i, ev) in events.iter_mut().enumerate() {
             ev.position = commit.clone();
-            ev.committed = tail_len == 0 && i.saturating_add(1) == n;
+            ev.committed = tail_len == 0 && i + 1 == n;
         }
     }
 
@@ -312,7 +312,7 @@ impl TxnFramer {
         tail_len: usize,
     ) {
         event.position = commit.clone();
-        event.committed = at.saturating_add(1) == tail_len;
+        event.committed = at + 1 == tail_len;
     }
 
     /// Mark a stand-alone event as its own commit boundary (#158 — a NAMED decision, not a divergence).
@@ -329,22 +329,18 @@ fn json_resident_bytes(v: &serde_json::Value) -> usize {
     match v {
         Value::Null | Value::Bool(_) | Value::Number(_) => 0,
         Value::String(s) => s.len(),
-        Value::Array(a) => a
-            .capacity()
-            .saturating_mul(std::mem::size_of::<Value>())
-            .saturating_add(a.iter().map(json_resident_bytes).sum::<usize>()),
+        Value::Array(a) => {
+            a.capacity() * std::mem::size_of::<Value>()
+                + a.iter().map(json_resident_bytes).sum::<usize>()
+        }
         Value::Object(m) if m.is_empty() => 0,
-        Value::Object(m) => JSON_OBJECT_NODE_BYTES.saturating_add(
-            m.iter()
-                .map(|(k, val)| k.len().saturating_add(json_resident_bytes(val)))
-                .sum::<usize>(),
-        ),
+        Value::Object(m) => {
+            JSON_OBJECT_NODE_BYTES
+                + m.iter()
+                    .map(|(k, val)| k.len() + json_resident_bytes(val))
+                    .sum::<usize>()
+        }
     }
-}
-
-/// One holder's part of `bytes` that `holders` share.
-fn share(bytes: usize, holders: usize) -> usize {
-    bytes.checked_div(holders).unwrap_or(bytes)
 }
 
 impl ChangeEvent {
@@ -354,28 +350,21 @@ impl ChangeEvent {
             v.as_ref()
                 .map_or(0, |vs| vs.iter().map(RivetValue::payload_bytes).sum())
         };
-        self.schema
-            .len()
-            .saturating_add(self.table.len())
-            .saturating_add(img(&self.before))
-            .saturating_add(img(&self.after))
+        self.schema.len() + self.table.len() + img(&self.before) + img(&self.after)
     }
 
     pub fn estimated_bytes(&self) -> usize {
         let img = |v: &Option<Vec<RivetValue>>| {
             v.as_ref().map_or(0, |vs| {
-                vs.capacity()
-                    .saturating_mul(std::mem::size_of::<RivetValue>())
-                    .saturating_add(vs.iter().map(RivetValue::estimated_bytes).sum::<usize>())
+                vs.capacity() * std::mem::size_of::<RivetValue>()
+                    + vs.iter().map(RivetValue::estimated_bytes).sum::<usize>()
             })
         };
         let strings = |of: &Option<std::sync::Arc<[String]>>| {
             of.as_ref().map_or(0, |a| {
-                let own: usize = a
-                    .len()
-                    .saturating_mul(std::mem::size_of::<String>())
-                    .saturating_add(a.iter().map(String::len).sum::<usize>());
-                share(own, std::sync::Arc::strong_count(a))
+                let own: usize = a.len() * std::mem::size_of::<String>()
+                    + a.iter().map(String::len).sum::<usize>();
+                own / std::sync::Arc::strong_count(a).max(1)
             })
         };
         let labels = self.image_labels.as_ref().map_or(0, |a| {
@@ -383,29 +372,28 @@ impl ChangeEvent {
                 .iter()
                 .map(|w| {
                     std::mem::size_of::<value::WireLabels>()
-                        .saturating_add(w.column.len())
-                        .saturating_add(w.labels.as_ref().map_or(0, |l| {
-                            l.len()
-                                .saturating_mul(std::mem::size_of::<String>())
-                                .saturating_add(l.iter().map(String::len).sum::<usize>())
-                        }))
+                        + w.column.len()
+                        + w.labels.as_ref().map_or(0, |l| {
+                            l.len() * std::mem::size_of::<String>()
+                                + l.iter().map(String::len).sum::<usize>()
+                        })
                 })
                 .sum();
-            share(own, std::sync::Arc::strong_count(a))
+            own / std::sync::Arc::strong_count(a).max(1)
         });
         let text = |s: &Option<String>| s.as_ref().map_or(0, String::len);
         std::mem::size_of::<Self>()
-            .saturating_add(self.schema.len())
-            .saturating_add(self.table.len())
-            .saturating_add(text(&self.poison))
-            .saturating_add(text(&self.before_poison))
-            .saturating_add(text(&self.row_id))
-            .saturating_add(strings(&self.image_names))
-            .saturating_add(strings(&self.before_names))
-            .saturating_add(strings(&self.image_types))
-            .saturating_add(labels)
-            .saturating_add(img(&self.before))
-            .saturating_add(img(&self.after))
+            + self.schema.len()
+            + self.table.len()
+            + text(&self.poison)
+            + text(&self.before_poison)
+            + text(&self.row_id)
+            + strings(&self.image_names)
+            + strings(&self.before_names)
+            + strings(&self.image_types)
+            + labels
+            + img(&self.before)
+            + img(&self.after)
     }
 
     /// Surface this event's DEFERRED decode error ([`poison`](Self::poison)) if it carries one.
@@ -626,7 +614,7 @@ fn emit_ndjson(
             return Err(partial_image_refusal(&ev.schema, &ev.table, n, names));
         }
         println!("{}", ndjson_line(&ev));
-        emitted = emitted.saturating_add(1);
+        emitted += 1;
         if committed {
             if let Some(p) = checkpoint {
                 stream.checkpoint_of(&ev.position).save(p)?;

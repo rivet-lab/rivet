@@ -313,7 +313,7 @@ impl ServiceAccountKey {
             scope: scope.to_string(),
             aud: self.token_uri.clone(),
             iat: now_unix,
-            exp: now_unix.saturating_add(SA_ASSERTION_TTL_SECS),
+            exp: now_unix + SA_ASSERTION_TTL_SECS,
         }
     }
 
@@ -590,7 +590,7 @@ impl ProvideCredential for AdcUserTokenLoader {
             Duration::from_secs(minted.expires_in_secs).saturating_sub(minted.minted_at.elapsed());
         Ok(Some(GoogleCredential::with_token(GoogleToken {
             access_token: minted.token.expose().to_string(),
-            expires_at: Some(reqsign::time::Timestamp::now().saturating_add(left)),
+            expires_at: Some(reqsign::time::Timestamp::now() + left),
         })))
     }
 }
@@ -669,10 +669,10 @@ fn after_failed_attempt(attempt: u32, url: &str, failure: GrantFailure) -> Resul
                 "{}",
                 crate::redact::redact_secrets(&format!(
                     "Google's token endpoint {url} failed (retry {} of {MAX_TRANSIENT_RETRIES}): {last:#}",
-                    attempt.saturating_add(1)
+                    attempt + 1
                 ))
             );
-            Ok(attempt.saturating_add(1))
+            Ok(attempt + 1)
         }
     }
 }

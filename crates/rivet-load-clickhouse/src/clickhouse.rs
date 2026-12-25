@@ -206,7 +206,7 @@ impl ClickhouseLoader {
                     attempt,
                     0,
                 )));
-                attempt = attempt.saturating_add(1);
+                attempt += 1;
                 continue;
             }
             return Err(err.context(format!(
@@ -1325,7 +1325,7 @@ fn uuid_depth(t: &ChType) -> Option<usize> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         ChType::Uuid => Some(0),
-        ChType::Array(inner) => uuid_depth(inner).map(|d| d.saturating_add(1)),
+        ChType::Array(inner) => uuid_depth(inner).map(|d| d + 1),
         _ => None,
     }
 }
@@ -1338,7 +1338,7 @@ fn uuid_from_bytes(expr: &str, depth: usize) -> String {
     let item = format!("x{depth}");
     format!(
         "arrayMap({item} -> {}, {expr})",
-        uuid_from_bytes(&item, depth.saturating_sub(1))
+        uuid_from_bytes(&item, depth - 1)
     )
 }
 
@@ -1557,10 +1557,10 @@ fn parquet_footer(file: &[u8]) -> Result<parquet::file::metadata::ParquetMetaDat
     let len = FooterTail::try_new(&tail)?.metadata_length();
     let start = file
         .len()
-        .checked_sub(TAIL.saturating_add(len))
+        .checked_sub(TAIL + len)
         .context("the Parquet footer is longer than the file")?;
     let footer = file
-        .get(start..file.len().saturating_sub(TAIL))
+        .get(start..file.len() - TAIL)
         .context("the Parquet footer is longer than the file")?;
     Ok(ParquetMetaDataReader::decode_metadata(footer)?)
 }

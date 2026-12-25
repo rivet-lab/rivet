@@ -122,11 +122,11 @@ fn past_group(toks: &[Tok<'_>], at: usize) -> Option<usize> {
     let mut depth = 0usize;
     for (i, tok) in toks.iter().enumerate().skip(at) {
         if *tok == Tok::Punct('(') {
-            depth = depth.saturating_add(1);
+            depth += 1;
         } else if *tok == Tok::Punct(')') {
             depth = depth.saturating_sub(1);
             if depth == 0 {
-                return i.checked_add(1);
+                return Some(i + 1);
             }
         }
     }
@@ -142,9 +142,9 @@ fn specs<'t, 's>(toks: &'t [Tok<'s>]) -> Option<Vec<&'t [Tok<'s>]>> {
         }
         if *tok == Tok::Punct(',') {
             out.push(toks.get(from..at)?);
-            from = at.saturating_add(1);
+            from = at + 1;
         }
-        at = past_group(toks, at)?.max(at.saturating_add(1));
+        at = past_group(toks, at)?.max(at + 1);
     }
     out.push(toks.get(from..)?);
     Some(out)
@@ -180,14 +180,14 @@ fn adds_index(spec: &[Tok<'_>]) -> bool {
 
 /// `ADD [COLUMN]` of a nullable column without a default: every row the table holds reads NULL in it.
 fn adds_null_column(spec: &[Tok<'_>]) -> bool {
-    let name = if word_is(spec, 1, "column") { 2 } else { 1 };
+    let name = 1 + usize::from(word_is(spec, 1, "column"));
     if !word_is(spec, 0, "add")
         || !is_name(spec, name)
-        || !is_one_of(spec, name.saturating_add(1), &NULL_BY_DEFAULT)
+        || !is_one_of(spec, name + 1, &NULL_BY_DEFAULT)
     {
         return false;
     }
-    let Some(mut at) = past_group(spec, name.saturating_add(2)) else {
+    let Some(mut at) = past_group(spec, name + 2) else {
         return false;
     };
     let single = [
@@ -199,22 +199,21 @@ fn adds_null_column(spec: &[Tok<'_>]) -> bool {
         "first",
     ];
     while at < spec.len() {
-        at = at.saturating_add(if is_one_of(spec, at, &single) {
+        at += if is_one_of(spec, at, &single) {
             1
-        } else if (word_is(spec, at, "default") && word_is(spec, at.saturating_add(1), "null"))
-            || (is_one_of(spec, at, &["charset", "collate", "after"])
-                && is_name(spec, at.saturating_add(1)))
-            || (word_is(spec, at, "comment") && is_text(spec, at.saturating_add(1)))
+        } else if (word_is(spec, at, "default") && word_is(spec, at + 1, "null"))
+            || (is_one_of(spec, at, &["charset", "collate", "after"]) && is_name(spec, at + 1))
+            || (word_is(spec, at, "comment") && is_text(spec, at + 1))
         {
             2
         } else if word_is(spec, at, "character")
-            && word_is(spec, at.saturating_add(1), "set")
-            && is_name(spec, at.saturating_add(2))
+            && word_is(spec, at + 1, "set")
+            && is_name(spec, at + 2)
         {
             3
         } else {
             return false;
-        });
+        };
     }
     true
 }
@@ -253,11 +252,11 @@ fn changes_index(spec: &[Tok<'_>]) -> bool {
 
 /// `ALTER [COLUMN] c SET DEFAULT v`, or `ALTER [COLUMN] c DROP DEFAULT`: only rows written later differ, and the log carries them whole.
 fn changes_default(spec: &[Tok<'_>]) -> bool {
-    let name = if word_is(spec, 1, "column") { 2 } else { 1 };
+    let name = 1 + usize::from(word_is(spec, 1, "column"));
     word_is(spec, 0, "alter")
         && is_name(spec, name)
-        && is_one_of(spec, name.saturating_add(1), &["set", "drop"])
-        && word_is(spec, name.saturating_add(2), "default")
+        && is_one_of(spec, name + 1, &["set", "drop"])
+        && word_is(spec, name + 2, "default")
 }
 
 /// A run of table options, each read in full; an engine change only to InnoDB.
@@ -267,8 +266,7 @@ fn sets_options(spec: &[Tok<'_>]) -> bool {
     }
     let mut at = 0;
     while at < spec.len() {
-        let next = at.saturating_add(1);
-        let value = next.saturating_add(usize::from(spec.get(next) == Some(&Tok::Punct('='))));
+        let value = at + 1 + usize::from(spec.get(at + 1) == Some(&Tok::Punct('=')));
         let harmless = if word_is(spec, at, "engine") {
             word_is(spec, value, "innodb")
         } else {
@@ -278,19 +276,15 @@ fn sets_options(spec: &[Tok<'_>]) -> bool {
         if !harmless {
             return false;
         }
-        at = value.saturating_add(1);
+        at = value + 1;
     }
     !spec.is_empty()
 }
 
 /// `CREATE [UNIQUE | FULLTEXT | SPATIAL] INDEX`.
 fn creates_index(toks: &[Tok<'_>]) -> bool {
-    let index = if is_one_of(toks, 1, &["unique", "fulltext", "spatial"]) {
-        2
-    } else {
-        1
-    };
-    word_is(toks, 0, "create") && word_is(toks, index, "index")
+    let kind = usize::from(is_one_of(toks, 1, &["unique", "fulltext", "spatial"]));
+    word_is(toks, 0, "create") && word_is(toks, 1 + kind, "index")
 }
 
 /// `DROP INDEX name ON table`; not of the primary key.
@@ -300,15 +294,11 @@ fn drops_index(toks: &[Tok<'_>]) -> bool {
 
 /// `ANALYZE TABLE` or `OPTIMIZE TABLE` with nothing but table names after it.
 fn maintains_tables(toks: &[Tok<'_>]) -> bool {
-    let table = if is_one_of(toks, 1, &["local", "no_write_to_binlog"]) {
-        2
-    } else {
-        1
-    };
+    let table = 1 + usize::from(is_one_of(toks, 1, &["local", "no_write_to_binlog"]));
     if !is_one_of(toks, 0, &["analyze", "optimize"]) || !word_is(toks, table, "table") {
         return false;
     }
-    let mut at = table.saturating_add(1);
+    let mut at = table + 1;
     while let Some((_, _, end)) = table_name_at(toks, at) {
         if end == toks.len() {
             return true;
@@ -316,7 +306,7 @@ fn maintains_tables(toks: &[Tok<'_>]) -> bool {
         if toks.get(end) != Some(&Tok::Punct(',')) {
             return false;
         }
-        at = end.saturating_add(1);
+        at = end + 1;
     }
     false
 }

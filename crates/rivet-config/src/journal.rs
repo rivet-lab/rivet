@@ -193,10 +193,7 @@ impl RunJournal {
                 }
                 RunEvent::ChunkCompleted { chunk_index, .. } => {
                     if let Some(start) = started.get(chunk_index) {
-                        let ms = e
-                            .recorded_at
-                            .signed_duration_since(*start)
-                            .num_milliseconds();
+                        let ms = (e.recorded_at - *start).num_milliseconds();
                         if ms >= 0 {
                             max_ms = Some(max_ms.map_or(ms, |m| m.max(ms)));
                         }
@@ -260,9 +257,7 @@ impl RunJournal {
             },
         });
         self.entries.push(JournalEntry {
-            recorded_at: base
-                .checked_add_signed(chrono::Duration::milliseconds(dur_ms))
-                .unwrap_or(base),
+            recorded_at: base + chrono::Duration::milliseconds(dur_ms),
             event: RunEvent::ChunkCompleted {
                 chunk_index,
                 rows: 1,

@@ -242,9 +242,7 @@ impl TableStrategy for TableInfo {
             )
         );
         match self.total_bytes {
-            Some(b) if self.row_estimate > 0 && !probe_corrected => {
-                b.checked_div(self.row_estimate)
-            }
+            Some(b) if self.row_estimate > 0 && !probe_corrected => Some(b / self.row_estimate),
             _ => None,
         }
     }
@@ -1280,7 +1278,7 @@ fn record_source_keys(
             Ok(Some(key)) => {
                 for (place, name) in key.iter().enumerate() {
                     if let Some(c) = info.columns.iter_mut().find(|c| &c.name == name) {
-                        c.key_position = u32::try_from(place.saturating_add(1)).ok();
+                        c.key_position = u32::try_from(place + 1).ok();
                     }
                 }
             }

@@ -93,7 +93,7 @@ pub fn answering_server(answer: Answer) -> (String, std::sync::mpsc::Receiver<Ve
 fn message(tag: u8, body: &[u8]) -> Vec<u8> {
     let mut out = vec![tag];
     out.extend(
-        u32::try_from(body.len().saturating_add(4))
+        u32::try_from(body.len() + 4)
             .unwrap_or_else(|e| test_panic!("{e:?}"))
             .to_be_bytes(),
     );
@@ -205,7 +205,7 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                 0u8;
                 usize::try_from(u32::from_be_bytes(len))
                     .unwrap_or_else(|e| test_panic!("{e:?}"))
-                    .saturating_sub(4)
+                    - 4
             ];
             conn.read_exact(&mut body).ok()?;
             Some(body)
@@ -315,7 +315,7 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                 }
                 (b'E', Some(Answer::Pids(pids))) => {
                     let pid = pids.get(executed).or(pids.last()).copied().unwrap_or(0);
-                    executed = executed.saturating_add(1);
+                    executed += 1;
                     let mut body = 1u16.to_be_bytes().to_vec();
                     body.extend(4i32.to_be_bytes());
                     body.extend(pid.to_be_bytes());

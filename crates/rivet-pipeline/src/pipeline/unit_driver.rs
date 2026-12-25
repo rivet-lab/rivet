@@ -580,9 +580,7 @@ pub(crate) fn commit_page_debris(
 
 /// The page's high-water key rides only on its LAST part: the point the whole page is committed.
 fn page_part_cursor(pi: usize, n_parts: usize, high_water: &Option<String>) -> Option<String> {
-    (pi.saturating_add(1) == n_parts)
-        .then(|| high_water.clone())
-        .flatten()
+    (pi + 1 == n_parts).then(|| high_water.clone()).flatten()
 }
 
 /// A row count as the `i64` the state store and the progress bar carry; a count past `i64::MAX` is refused by code.

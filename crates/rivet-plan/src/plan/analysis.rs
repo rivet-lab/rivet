@@ -75,10 +75,10 @@ pub(crate) fn choose_row_estimate(
 ) -> (Option<i64>, String) {
     match (catalog, measured) {
         (_, Some((rows, at))) => {
-            let stale = now.signed_duration_since(at).num_days() > ACTUALS_STALE_DAYS;
+            let stale = (now - at).num_days() > ACTUALS_STALE_DAYS;
             let diverges = catalog.is_some_and(|c| {
                 let (lo, hi) = (rows.min(c), rows.max(c));
-                lo > 0 && hi.checked_div(lo) >= Some(2) || (lo == 0 && hi > 0)
+                lo > 0 && hi / lo >= 2 || (lo == 0 && hi > 0)
             });
             if stale && diverges {
                 (
@@ -333,8 +333,7 @@ pub(crate) fn check_oversized_chunk(
 
     let suggested = Knob::saturating_i64(export.chunk_size)
         .saturating_mul(MAX_CHUNK_SCAN_BYTES)
-        .checked_div(bytes_per_chunk)
-        .unwrap_or(0)
+        .saturating_div(bytes_per_chunk)
         .max(1);
     let mb = |b: i64| b / (1024 * 1024);
     Some(format!(

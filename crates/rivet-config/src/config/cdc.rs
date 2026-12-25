@@ -380,7 +380,7 @@ pub fn declared_exports(
 /// Two captured tables that share a LEAF name (`sales.orders`, `archive.orders`) while a recipe of either declares `columns:`.
 pub(crate) fn same_leaf_typed_pair(pairs: &[(String, &ExportConfig)]) -> Option<(String, String)> {
     for (i, (a, ra)) in pairs.iter().enumerate() {
-        for (b, rb) in pairs.iter().skip(i.saturating_add(1)) {
+        for (b, rb) in pairs.iter().skip(i + 1) {
             if a != b && bare(a) == bare(b) && !(ra.columns.is_empty() && rb.columns.is_empty()) {
                 return Some((a.clone(), b.clone()));
             }

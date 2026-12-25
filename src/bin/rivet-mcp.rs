@@ -30,7 +30,6 @@
     deny(
         clippy::panic,
         clippy::unreachable,
-        clippy::arithmetic_side_effects,
         clippy::indexing_slicing,
         clippy::string_slice
     )

@@ -151,7 +151,7 @@ fn asked_until_answered(
         }) {
             break Err(super::attach_connect_hint(error, &plan.source));
         }
-        attempt = attempt.saturating_add(1);
+        attempt += 1;
         let backoff_ms = super::retry::retry_backoff_ms(
             plan.tuning.retry_backoff_ms,
             attempt,

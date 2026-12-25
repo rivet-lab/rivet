@@ -141,13 +141,13 @@ fn cast_sql(value: &str, cast: &Cast) -> String {
 fn cast_statement(casts: &[Cast], chunk: &[Asked], form: Form) -> String {
     let cells: Vec<String> = chunk
         .iter()
-        .zip(1usize..)
-        .filter_map(|((cast, as_text, _), n)| {
+        .enumerate()
+        .filter_map(|(i, (cast, as_text, _))| {
             let cast = casts.get(*cast)?;
             let value = if *as_text {
-                format!("${n}::pg_catalog.text::{}", cast.from_name)
+                format!("${}::pg_catalog.text::{}", i + 1, cast.from_name)
             } else {
-                format!("${n}")
+                format!("${}", i + 1)
             };
             let now = cast_sql(&value, cast);
             Some(match form {
@@ -255,7 +255,7 @@ fn chunks(cells: Vec<Asked>) -> Vec<Vec<Asked>> {
         let size = cell.2.len();
         match out.last_mut() {
             Some(run) if run.len() < CAST_CHUNK && bytes.saturating_add(size) <= CAST_BYTES => {
-                bytes = bytes.saturating_add(size);
+                bytes += size;
                 run.push(cell);
             }
             _ => {
@@ -462,9 +462,8 @@ fn ask(cast: usize, cell: &Cell) -> Option<Asked> {
 /// The place of `cast` in `casts`, added when new.
 pub(crate) fn place(casts: &mut Vec<Cast>, cast: Cast) -> usize {
     casts.iter().position(|c| *c == cast).unwrap_or_else(|| {
-        let at = casts.len();
         casts.push(cast);
-        at
+        casts.len() - 1
     })
 }
 

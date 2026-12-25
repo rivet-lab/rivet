@@ -276,22 +276,22 @@ fn glob_match(pattern: &str, name: &str) -> bool {
     while let Some(&c) = txt.get(t) {
         let wanted = pat.get(p).copied();
         if wanted == Some('?') || wanted == Some(c) {
-            p = p.saturating_add(1);
-            t = t.saturating_add(1);
+            p += 1;
+            t += 1;
         } else if wanted == Some('*') {
             star = Some(p);
             star_t = t;
-            p = p.saturating_add(1);
+            p += 1;
         } else if let Some(sp) = star {
-            p = sp.saturating_add(1);
-            star_t = star_t.saturating_add(1);
+            p = sp + 1;
+            star_t += 1;
             t = star_t;
         } else {
             return false;
         }
     }
     while pat.get(p) == Some(&'*') {
-        p = p.saturating_add(1);
+        p += 1;
     }
     p == pat.len()
 }

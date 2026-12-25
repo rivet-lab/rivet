@@ -392,7 +392,7 @@ fn select_list(cols: &[(&str, OraKind)]) -> SelectList {
             None => exprs.push(quoted.clone()),
         }
         let flagged = k.needs_empty_flag();
-        empty_flags.push(flagged.then(|| cols.len().saturating_add(flags.len())));
+        empty_flags.push(flagged.then(|| cols.len() + flags.len()));
         if flagged {
             rewritten = true;
             let alias = unique_alias(&format!("_rivet_empty_{i}"), &names);
@@ -401,7 +401,7 @@ fn select_list(cols: &[(&str, OraKind)]) -> SelectList {
             ));
         }
     }
-    if cols.len().saturating_add(flags.len()) > MAX_SELECT_COLUMNS {
+    if cols.len() + flags.len() > MAX_SELECT_COLUMNS {
         log::warn!(target: "rivet::source::oracle",
             "oracle: {} LOB column(s) read a zero-length value as NULL: the query already \
              has {} columns and Oracle allows {MAX_SELECT_COLUMNS}, so the empty-value flags \
@@ -625,7 +625,7 @@ fn before_year_one(value: &str, key: SeekKey) -> Option<OracleTimestamp> {
         })?;
     #[expect(clippy::wildcard_enum_match_arm)]
     let year = match key {
-        SeekKey::Dated if t.year() <= 0 => t.year().saturating_sub(1),
+        SeekKey::Dated if t.year() <= 0 => t.year() - 1,
         SeekKey::DatedAsText if t.year() < 0 => t.year(),
         _ => return None,
     };
@@ -867,7 +867,7 @@ fn result_columns<M: Clone>(
     native: usize,
     empty_flags: &[Option<usize>],
 ) -> Option<(Vec<usize>, Vec<M>)> {
-    let tail = native.saturating_add(empty_flags.iter().flatten().count());
+    let tail = native + empty_flags.iter().flatten().count();
     let row_index: Vec<usize> = (0..native).chain(tail..all.len()).collect();
     let metas = row_index
         .iter()

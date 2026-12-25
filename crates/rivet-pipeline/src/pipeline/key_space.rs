@@ -63,7 +63,7 @@ impl Axis {
     pub(crate) fn after(self, at: i128) -> (&'static str, String) {
         match self {
             Axis::Int => (">", self.show(at)),
-            Axis::Uuid { .. } => (">=", self.show(at.saturating_add(1))),
+            Axis::Uuid { .. } => (">=", self.show(at + 1)),
         }
     }
 
@@ -71,7 +71,7 @@ impl Axis {
     pub(crate) fn upto(self, at: i128) -> (&'static str, String) {
         match self {
             Axis::Int => ("<=", self.show(at)),
-            Axis::Uuid { .. } => ("<", self.show(at.saturating_add(1))),
+            Axis::Uuid { .. } => ("<", self.show(at + 1)),
         }
     }
 
@@ -99,10 +99,7 @@ impl Axis {
 fn step(lo: u128, span: u128, i: usize, n: usize) -> u128 {
     #[expect(clippy::as_conversions)]
     let (i, n) = (i as u128, n as u128);
-    let part = |whole: u128| whole.checked_div(n).unwrap_or(0);
-    let rest = span.checked_rem(n).unwrap_or(0).saturating_mul(i);
-    lo.wrapping_add(part(span).saturating_mul(i))
-        .wrapping_add(part(rest))
+    lo.wrapping_add(span / n * i + span % n * i / n)
 }
 
 /// Every split point of `a..b` (an ordered pair of 128-bit ordinals), rendered by `show`.
@@ -202,7 +199,7 @@ fn show_stamp(v: i128, st: &Stamp) -> Option<String> {
         return Some(format!("{}{}", d.format("%Y-%m-%d"), st.zone));
     };
     let v = if st.whole {
-        v.saturating_sub(v.rem_euclid(1_000_000))
+        v - v.rem_euclid(1_000_000)
     } else {
         v
     };
@@ -232,12 +229,7 @@ fn stamps(lo: &str, hi: &str, parts: usize) -> Option<Vec<String>> {
     (same && a < b).then(|| {
         #[expect(clippy::as_conversions)]
         (1..parts)
-            .filter_map(|i| {
-                show_stamp(
-                    step(a as u128, b.saturating_sub(a) as u128, i, parts) as i128,
-                    &st,
-                )
-            })
+            .filter_map(|i| show_stamp(step(a as u128, (b - a) as u128, i, parts) as i128, &st))
             .collect()
     })
 }
@@ -245,13 +237,13 @@ fn stamps(lo: &str, hi: &str, parts: usize) -> Option<Vec<String>> {
 /// The digit a character counts as in [`text`]: 0 ends the string, control characters count as a space and non-ASCII as one digit above `~`.
 fn digit(c: char) -> u128 {
     #[expect(clippy::as_conversions)]
-    u128::from((c as u32).clamp(0x20, 0x7F).saturating_sub(0x1F))
+    u128::from((c as u32).clamp(0x20, 0x7F) - 0x1F)
 }
 
 /// The printable ASCII character a [`text`] digit is written as.
 fn glyph(d: u128) -> char {
     #[expect(clippy::as_conversions)]
-    char::from((d.min(0x5F) as u8).saturating_add(0x1F))
+    char::from(d.min(0x5F) as u8 + 0x1F)
 }
 
 /// Text keys: the characters after the common prefix read as digits of one number, split, and written back in printable ASCII.
@@ -265,21 +257,19 @@ fn text(lo: &str, hi: &str, parts: usize) -> Vec<String> {
     let n = prefix.chars().count();
     let (rl, rh): (Vec<char>, Vec<char>) =
         (lo.chars().skip(n).collect(), hi.chars().skip(n).collect());
-    let top = rl.iter().chain(&rh).map(|c| digit(*c)).max().unwrap_or(1);
-    let base = top.saturating_add(1);
-    let mut width = 0usize;
+    let base = rl.iter().chain(&rh).map(|c| digit(*c)).max().unwrap_or(1) + 1;
+    let mut width = 0;
     let mut cap: u128 = 1;
     while let Some(next) = cap
         .checked_mul(base)
         .filter(|_| width <= rl.len().max(rh.len()))
     {
         cap = next;
-        width = width.saturating_add(1);
+        width += 1;
     }
     let num = |r: &[char]| {
         (0..width).fold(0u128, |acc, j| {
-            acc.saturating_mul(base)
-                .saturating_add(r.get(j).map_or(0, |c| digit(*c)))
+            acc * base + r.get(j).map_or(0, |c| digit(*c))
         })
     };
     let (a, b) = (num(&rl).min(num(&rh)), num(&rl).max(num(&rh)));
@@ -289,8 +279,8 @@ fn text(lo: &str, hi: &str, parts: usize) -> Vec<String> {
     steps(a, b, parts, |mut v| {
         let mut ds = vec![0u128; width];
         for d in ds.iter_mut().rev() {
-            *d = v.checked_rem(base).unwrap_or(0);
-            v = v.checked_div(base).unwrap_or(0);
+            *d = v % base;
+            v /= base;
         }
         let tail: String = ds
             .iter()

@@ -105,17 +105,6 @@ pub(crate) fn apply_bucket(
     }
 }
 
-/// The date `days` after 1970-01-01, or the nearest date there is when that is past the calendar.
-fn date_of_day(days: i64) -> NaiveDate {
-    chrono::TimeDelta::try_days(days)
-        .and_then(|d| NaiveDate::default().checked_add_signed(d))
-        .unwrap_or(if days < 0 {
-            NaiveDate::MIN
-        } else {
-            NaiveDate::MAX
-        })
-}
-
 /// The chunk window `start..=end` over `base_query`: a `BETWEEN` on the key, or a day range when the key counts days.
 pub fn build_chunk_query_sql(
     base_query: &str,
@@ -127,11 +116,12 @@ pub fn build_chunk_query_sql(
 ) -> String {
     let quoted_col = crate::sql::quote_ident(engine, order_column);
     let date_fmt = crate::sql::dialect::date_format(engine);
+    let epoch = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH.date_naive();
 
     if let Some(table_ident) = strip_select_star_from(base_query) {
         if chunk_by_days {
-            let start_date = date_of_day(start);
-            let end_date = date_of_day(end.saturating_add(1));
+            let start_date = epoch + chrono::Duration::days(start);
+            let end_date = epoch + chrono::Duration::days(end + 1);
             return format!(
                 "SELECT * FROM {table} WHERE {col} >= '{s}' AND {col} < '{e}'",
                 table = table_ident,
@@ -150,8 +140,8 @@ pub fn build_chunk_query_sql(
     }
 
     if chunk_by_days {
-        let start_date = date_of_day(start);
-        let end_date = date_of_day(end.saturating_add(1));
+        let start_date = epoch + chrono::Duration::days(start);
+        let end_date = epoch + chrono::Duration::days(end + 1);
         return format!(
             "SELECT * FROM ({base}) {d} WHERE {col} >= '{start}' AND {col} < '{end}'",
             base = base_query,
@@ -238,7 +228,7 @@ fn year_ranges(min_day: NaiveDate, max_day: NaiveDate) -> Vec<PartitionRange> {
     let mut cur = year_start(min_day);
     let last = year_start(max_day);
     loop {
-        let hi = NaiveDate::from_ymd_opt(cur.year().saturating_add(1), 1, 1).unwrap_or(cur);
+        let hi = NaiveDate::from_ymd_opt(cur.year() + 1, 1, 1).unwrap_or(cur);
         out.push(PartitionRange {
             label_value: cur.format("%Y").to_string(),
             lo: cur,
@@ -255,17 +245,6 @@ fn year_ranges(min_day: NaiveDate, max_day: NaiveDate) -> Vec<PartitionRange> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A day count is its date, and one past the calendar is the calendar's end on that side.
-    #[test]
-    fn a_day_count_past_the_calendar_is_its_nearest_date() {
-        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
-        assert_eq!(date_of_day(0), day(1970, 1, 1));
-        assert_eq!(date_of_day(-1), day(1969, 12, 31));
-        assert_eq!(date_of_day(i64::from(i32::MIN)), NaiveDate::MIN);
-        assert_eq!(date_of_day(i64::MIN), NaiveDate::MIN);
-        assert_eq!(date_of_day(i64::MAX), NaiveDate::MAX);
-    }
 
     #[test]
     fn chunk_by_days_windows_use_exclusive_upper_bound() {

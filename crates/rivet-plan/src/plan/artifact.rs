@@ -116,9 +116,7 @@ impl PlanArtifact {
             rivet_version: env!("CARGO_PKG_VERSION").to_string(),
             plan_id: new_plan_id(),
             created_at,
-            expires_at: created_at
-                .checked_add_signed(Duration::hours(24))
-                .unwrap_or(created_at),
+            expires_at: created_at + Duration::hours(24),
             export_name,
             strategy,
             plan_fingerprint,
@@ -240,11 +238,7 @@ impl PlanArtifact {
             .map(|e| format!("~{}", format_rows(e)))
             .unwrap_or_else(|| "—".to_string());
         let name = if self.export_name.chars().count() > name_width {
-            let head: String = self
-                .export_name
-                .chars()
-                .take(name_width.saturating_sub(1))
-                .collect();
+            let head: String = self.export_name.chars().take(name_width - 1).collect();
             format!("{head}…")
         } else {
             self.export_name.clone()
@@ -481,9 +475,9 @@ fn new_plan_id() -> String {
 fn format_number(n: usize) -> String {
     let s = n.to_string();
     let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len().saturating_add(s.len() / 3));
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, &b) in bytes.iter().enumerate() {
-        if i > 0 && bytes.len().saturating_sub(i).is_multiple_of(3) {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         #[expect(clippy::as_conversions)]
@@ -496,9 +490,9 @@ fn format_number(n: usize) -> String {
 fn format_rows(n: i64) -> String {
     let s = n.to_string();
     let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len().saturating_add(s.len() / 3));
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, &b) in bytes.iter().enumerate() {
-        if i > 0 && bytes.len().saturating_sub(i).is_multiple_of(3) {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         #[expect(clippy::as_conversions)]

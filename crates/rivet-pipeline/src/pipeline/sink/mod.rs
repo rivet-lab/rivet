@@ -153,8 +153,7 @@ fn row_group_rows_for_cap(
     let Some(max) = max_file_size else {
         return rows;
     };
-    let budget = usize::try_from(max / 4).unwrap_or(usize::MAX);
-    let fit = budget.checked_div(row_bytes).unwrap_or(budget).max(1);
+    let fit = (usize::try_from(max / 4).unwrap_or(usize::MAX) / row_bytes.max(1)).max(1);
     Some(rows.map_or(fit, |r| r.min(fit)))
 }
 
@@ -173,10 +172,7 @@ fn cap_piece_rows(
 /// The `(offset, len)` pieces of an `n`-row batch cut every `step` rows; an empty batch is one empty piece.
 fn piece_ranges(n: usize, step: usize) -> Vec<(usize, usize)> {
     let step = step.max(1);
-    let mut out: Vec<(usize, usize)> = (0..n)
-        .step_by(step)
-        .map(|o| (o, step.min(n.saturating_sub(o))))
-        .collect();
+    let mut out: Vec<(usize, usize)> = (0..n).step_by(step).map(|o| (o, step.min(n - o))).collect();
     if out.is_empty() {
         out.push((0, 0));
     }
@@ -435,10 +431,7 @@ impl ExportSink {
             completed_parts: Vec::new(),
             strip_internal_column,
             column_max_bytes: std::collections::HashMap::new(),
-            max_batch_memory_bytes: plan
-                .tuning
-                .max_batch_memory_mb
-                .map(|mb| mb.saturating_mul(1024).saturating_mul(1024)),
+            max_batch_memory_bytes: plan.tuning.max_batch_memory_mb.map(|mb| mb * 1024 * 1024),
             max_value_bytes: plan.tuning.max_value_bytes(),
             batch_memory_policy: plan.tuning.on_batch_memory_exceeded,
             oversized_batch_count: 0,
@@ -550,7 +543,7 @@ impl ExportSink {
 
         log::info!(
             "file split: started part {}",
-            self.completed_parts.len().saturating_add(1)
+            self.completed_parts.len() + 1
         );
         Ok(())
     }
@@ -576,7 +569,7 @@ impl ExportSink {
                 DataType::Utf8 => col.as_any().downcast_ref::<StringArray>().and_then(|a| {
                     a.iter()
                         .flatten()
-                        .filter_map(|s| s.len().checked_div(per_byte))
+                        .map(|s| s.len() / per_byte)
                         .find(|&n| n > limit)
                 }),
                 DataType::LargeUtf8 => {
@@ -585,7 +578,7 @@ impl ExportSink {
                         .and_then(|a| {
                             a.iter()
                                 .flatten()
-                                .filter_map(|s| s.len().checked_div(per_byte))
+                                .map(|s| s.len() / per_byte)
                                 .find(|&n| n > limit)
                         })
                 }
@@ -692,7 +685,7 @@ impl ExportSink {
             self.on_piece(&dest_batch.slice(offset, len))?;
         }
         if n > 0 && seeded!("last-row-of-a-batch-written-twice", true, false) {
-            self.on_piece(&dest_batch.slice(n.saturating_sub(1), 1))?;
+            self.on_piece(&dest_batch.slice(n - 1, 1))?;
         }
         Ok(())
     }
@@ -705,16 +698,22 @@ impl ExportSink {
         if buckets.is_empty() {
             return self.write_batch_part(dest_batch);
         }
-        let mut offset = 0usize;
+        let mut offset = 0;
         while let Some(left) = buckets.get(offset..).filter(|left| !left.is_empty()) {
             let fit = crate::plan::rollover::rows_that_fit(self.partition.held(), left, cap);
             if fit == 0 {
                 self.split_now()?;
                 continue;
             }
-            self.partition.spend(left.get(..fit).unwrap_or(left));
+            let piece = left.get(..fit).ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::INTERNAL_RUN_INVARIANT,
+                    format!("a piece of {fit} rows was cut from {}", left.len()),
+                )
+            })?;
+            self.partition.spend(piece);
             self.write_batch_part(&dest_batch.slice(offset, fit))?;
-            offset = offset.saturating_add(fit);
+            offset += fit;
         }
         Ok(())
     }
@@ -728,25 +727,25 @@ impl ExportSink {
             self.part_rows == 0 && self.total_rows > 0 && rows > 1,
             false
         ) {
-            rotated = dest_batch.slice(1, rows.saturating_sub(1));
+            rotated = dest_batch.slice(1, rows - 1);
             &rotated
         } else {
             dest_batch
         };
-        self.total_rows = self.total_rows.saturating_add(dest_batch.num_rows());
+        self.total_rows += dest_batch.num_rows();
         if let Some(rp) = self.row_progress.as_mut() {
             #[expect(clippy::as_conversions)]
             let n = dest_batch.num_rows() as i64;
             let total = rp
                 .streamed
                 .fetch_add(n, std::sync::atomic::Ordering::Relaxed)
-                .saturating_add(n);
+                + n;
             if rp.last_tick.elapsed() >= std::time::Duration::from_millis(120) {
                 rp.handle.set_rows(total);
                 rp.last_tick = std::time::Instant::now();
             }
         }
-        self.part_rows = self.part_rows.saturating_add(dest_batch.num_rows());
+        self.part_rows += dest_batch.num_rows();
         self.track_quality(dest_batch)?;
         self.track_shape(dest_batch);
         self.track_checksum(dest_batch);
@@ -811,8 +810,7 @@ impl ExportSink {
                             );
                         } else {
                             let lo = dest_batch.slice(0, mid);
-                            let hi =
-                                dest_batch.slice(mid, dest_batch.num_rows().saturating_sub(mid));
+                            let hi = dest_batch.slice(mid, dest_batch.num_rows() - mid);
                             self.process_dest_batch(&lo)?;
                             self.process_dest_batch(&hi)?;
                             return Ok(());
@@ -905,7 +903,7 @@ impl BatchSink for ExportSink {
         if !skips.is_empty() {
             log::warn!(
                 "value checksum covers {}/{} columns; NOT checked: {}",
-                dest_schema.fields().len().saturating_sub(skips.len()),
+                dest_schema.fields().len() - skips.len(),
                 dest_schema.fields().len(),
                 skips
                     .iter()
@@ -943,7 +941,7 @@ impl BatchSink for ExportSink {
         if let Some(limit) = self.max_batch_memory_bytes
             && crate::tuning::SourceTuning::batch_memory_bytes(dest_batch) > limit
         {
-            self.oversized_batch_count = self.oversized_batch_count.saturating_add(1);
+            self.oversized_batch_count += 1;
         }
 
         self.process_dest_batch(dest_batch)?;

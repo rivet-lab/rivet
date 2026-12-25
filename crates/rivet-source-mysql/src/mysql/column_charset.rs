@@ -228,12 +228,9 @@ fn gb18030_plane(code: &[u8]) -> Option<char> {
     let nth = [(a, 0x90, 10), (b, 0x30, 126), (c, 0x81, 10), (d, 0x30, 1)]
         .into_iter()
         .fold(0, |n, (byte, first, next)| {
-            u32::from(byte)
-                .saturating_sub(first)
-                .saturating_add(n)
-                .saturating_mul(next)
+            (n + u32::from(byte - first)) * next
         });
-    char::from_u32(nth.saturating_add(0x1_0000))
+    char::from_u32(0x1_0000 + nth)
 }
 
 /// `row` with the text of each column `charsets` names turned into UTF-8; the position of the first that is no text of its set otherwise.

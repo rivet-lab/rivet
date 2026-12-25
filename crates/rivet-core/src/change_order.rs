@@ -217,7 +217,7 @@ fn pg_lsn(lsn: &str) -> Option<u64> {
     if lo >> 32 != 0 {
         return None;
     }
-    Some((hi << 32).saturating_add(lo))
+    Some((hi << 32) + lo)
 }
 
 /// The position's order key, matching its shape to a row; `None` when no row reads it.
@@ -407,13 +407,13 @@ pub fn clickhouse_version_expr() -> String {
     for (arm, value) in &arms {
         match arm.when {
             ChWhen::HasField(f) => {
-                cases.push_str(&format!("JSONHas(ifNull(__pos, ''), '{f}'), {value}, "));
+                cases += &format!("JSONHas(ifNull(__pos, ''), '{f}'), {value}, ");
             }
             ChWhen::Contains(f, needle) => {
-                cases.push_str(&format!(
+                cases += &format!(
                     "position(JSONExtractString(ifNull(__pos, ''), '{f}'), '{needle}') > 0, \
 {value}, "
-                ));
+                );
             }
             ChWhen::Otherwise => cases += value,
         }
@@ -437,12 +437,12 @@ pub fn clickhouse_version_expr() -> String {
     let mut legacy = String::new();
     for (arm, _) in &arms {
         if let Some(l) = arm.legacy {
-            legacy.push_str(&format!(
+            legacy += &format!(
                 " + toUInt256(throwIf(JSONHas(ifNull(__pos, ''), '{}') AND NOT JSONHas(ifNull(__pos, ''), '{}'), '{}'))",
                 l.field,
                 arm.marker(),
                 l.refusal
-            ));
+            );
         }
     }
     format!(

@@ -27,7 +27,7 @@ impl BatchSink for EdgeSink<'_> {
     }
 
     fn on_batch(&mut self, batch: &RecordBatch) -> Result<()> {
-        self.rows = self.rows.saturating_add(batch.num_rows());
+        self.rows += batch.num_rows();
         if let Some(schema) = &self.schema {
             let read = super::sink::extract_last_cursor_value;
             self.value = read(batch, self.column, schema, self.source).or(self.value.take());

@@ -191,13 +191,6 @@ pub(crate) const PARTITIONED_DAYS: (&str, &str) = ("1960-01-01", "2160-01-01");
 /// The probe's `in_lo`/`in_hi` when no value lies inside [`PARTITIONED_DAYS`].
 pub(crate) const NOTHING_INSIDE: &str = "none";
 
-/// `date` moved by `days`, or the last date there is when that is past it.
-fn days_after(date: chrono::NaiveDate, days: i64) -> chrono::NaiveDate {
-    chrono::TimeDelta::try_days(days)
-        .and_then(|d| date.checked_add_signed(d))
-        .unwrap_or(chrono::NaiveDate::MAX)
-}
-
 /// Split `[lo, hi]` (inclusive dates) into half-open day windows of at most `step_days`.
 pub(crate) fn day_windows(
     lo: chrono::NaiveDate,
@@ -206,9 +199,9 @@ pub(crate) fn day_windows(
 ) -> Vec<(chrono::NaiveDate, chrono::NaiveDate)> {
     let mut out = Vec::new();
     let mut start = lo;
-    let end = days_after(hi, 1);
+    let end = hi + chrono::Duration::days(1);
     while start < end {
-        let next = days_after(start, step_days).min(end);
+        let next = (start + chrono::Duration::days(step_days)).min(end);
         out.push((start, next));
         start = next;
     }
@@ -442,7 +435,7 @@ pub(crate) fn plan_compact_merges(
                 }
             };
             let all_lo = time_literal(ty, lo_d);
-            let past_hi = days_after(hi_d, 1);
+            let past_hi = hi_d + chrono::Duration::days(1);
             let all_hi = upper(past_hi);
             let (Ok(from_d), Ok(until_d)) = (parse(PARTITIONED_DAYS.0), parse(PARTITIONED_DAYS.1))
             else {
@@ -457,7 +450,10 @@ pub(crate) fn plan_compact_merges(
                 (Ok(a), Ok(b)) => Some((a, b)),
                 _ if probe.in_lo == NOTHING_INSIDE && probe.in_hi == NOTHING_INSIDE => None,
                 _ => {
-                    let (a, b) = (lo_d.max(from_d), hi_d.min(days_after(until_d, -1)));
+                    let (a, b) = (
+                        lo_d.max(from_d),
+                        hi_d.min(until_d - chrono::Duration::days(1)),
+                    );
                     (a <= b).then_some((a, b))
                 }
             };

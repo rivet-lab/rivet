@@ -47,15 +47,6 @@ pub type ColumnOverrides = std::collections::HashMap<String, RivetType>;
 /// Microseconds in one day: an Arrow/Parquet `Time64` holds `[0, MICROS_PER_DAY)`.
 pub const MICROS_PER_DAY: i64 = 86_400_000_000;
 
-/// A `TIME` of `days` and `[hours, minutes, seconds]` plus `micros`, in signed microseconds.
-pub fn time_micros(neg: bool, days: i64, [h, m, s]: [i64; 3], micros: i64) -> i64 {
-    let hours = days.saturating_mul(24).saturating_add(h);
-    let minutes = hours.saturating_mul(60).saturating_add(m);
-    let seconds = minutes.saturating_mul(60).saturating_add(s);
-    let total = seconds.saturating_mul(1_000_000).saturating_add(micros);
-    if neg { total.saturating_neg() } else { total }
-}
-
 /// True when `us` is a time of day an Arrow/Parquet `Time64` can hold.
 pub fn is_time_of_day(us: i64) -> bool {
     (0..MICROS_PER_DAY).contains(&us)

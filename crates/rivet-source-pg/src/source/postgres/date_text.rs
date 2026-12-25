@@ -13,7 +13,7 @@ pub(super) fn signed_year(text: &str) -> std::borrow::Cow<'_, str> {
         Some((digits, year, rest))
             if (bc || digits > 4) && seeded!("pg-cdc-far-year-refused", false, true) =>
         {
-            let year = if bc { 1_i32.saturating_sub(year) } else { year };
+            let year = if bc { 1 - year } else { year };
             format!("{year:+05}-{rest}").into()
         }
         _ => text.into(),

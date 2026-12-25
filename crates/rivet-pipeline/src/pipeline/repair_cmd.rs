@@ -217,13 +217,12 @@ pub fn execute_repair(
         );
         match outcome {
             Ok(()) => {
-                let rows = summary.total_rows.saturating_sub(rows_before);
+                let rows = summary.total_rows - rows_before;
                 let mut chunk_parts: Vec<ManifestPart> = summary
                     .manifest_parts
-                    .iter()
-                    .skip(parts_before)
-                    .cloned()
-                    .collect();
+                    .get(parts_before..)
+                    .ok_or_else(|| missing_part(parts_before, summary.manifest_parts.len()))?
+                    .to_vec();
 
                 for p in &mut chunk_parts {
                     if let Some(renamed) = relabel_repair_chunk_index(&p.path, a.chunk_index) {
@@ -364,13 +363,12 @@ fn record_repair_parts_in_manifest(
     let superseded = superseded_parts(&manifest, repaired, chunk_run_id);
     let removed = superseded_checksums(&*dest, &manifest, &superseded);
     for &i in &superseded {
-        if let Some(part) = manifest.parts.get_mut(i) {
-            part.status = PartStatus::Superseded;
-        }
+        let held = manifest.parts.len();
+        let part = manifest.parts.get_mut(i);
+        part.ok_or_else(|| missing_part(i, held))?.status = PartStatus::Superseded;
     }
 
-    let last_id = manifest.parts.iter().map(|p| p.part_id).max();
-    let next_id = last_id.unwrap_or(0).saturating_add(1);
+    let next_id = manifest.parts.iter().map(|p| p.part_id).max().unwrap_or(0) + 1;
     for (part_id, p) in (next_id..).zip(repaired.iter().flat_map(|(_, parts)| parts)) {
         manifest.parts.push(ManifestPart {
             part_id,
@@ -477,6 +475,14 @@ fn superseded_parts(
         .filter(|(_, p)| chunk_of(&p.path).is_some_and(|c| chunks.contains(&c)))
         .map(|(i, _)| i)
         .collect()
+}
+
+/// The refusal of a repair that points at the part `at` of a list of `held`.
+fn missing_part(at: usize, held: usize) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::INTERNAL_RUN_INVARIANT,
+        format!("repair: part {at} is not among the {held} parts held"),
+    )
 }
 
 /// The superseded parts' Form-B contribution, re-read with the manifest's own render and key.

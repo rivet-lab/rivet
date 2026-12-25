@@ -56,7 +56,7 @@ const RESERVED_LINES: usize = 1;
 
 /// Decide the render mode.
 fn should_render_interactive(attended: bool, term_rows: usize, n_cards: usize) -> bool {
-    attended && term_rows > n_cards.saturating_add(RESERVED_LINES)
+    attended && term_rows > n_cards + RESERVED_LINES
 }
 
 /// In-place card-stack renderer for tty stderr.
@@ -283,13 +283,13 @@ impl Renderer {
                     out.push_str("\x1b[2K");
                     out.push_str(&line);
                     out.push('\n');
-                    new_lines = new_lines.saturating_add(1);
+                    new_lines += 1;
                 }
             }
         }
 
         if self.last_drawn_lines > new_lines {
-            let extra = self.last_drawn_lines.saturating_sub(new_lines);
+            let extra = self.last_drawn_lines - new_lines;
             for _ in 0..extra {
                 out.push_str("\x1b[2K\n");
             }
@@ -501,7 +501,7 @@ fn fmt_rate(rps: f64) -> String {
 fn fmt_thousands(n: i64) -> String {
     let abs = n.unsigned_abs();
     let raw = abs.to_string();
-    let mut buf = String::with_capacity(raw.len().saturating_add(raw.len() / 3));
+    let mut buf = String::with_capacity(raw.len() + raw.len() / 3);
     for (from_end, ch) in raw.chars().rev().enumerate() {
         if from_end > 0 && from_end.is_multiple_of(3) {
             buf.push(',');

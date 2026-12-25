@@ -97,9 +97,11 @@ pub(super) fn of(
 
 /// `tme`'s ENUM and SET columns, named by `names`.
 fn enum_set_columns(tme: &TableMapEvent<'_>, names: &[String]) -> Vec<EnumSetColumn> {
-    let kinds: Vec<(usize, bool)> = (0..names.len())
-        .filter_map(|i| match tme.get_column_type(i) {
-            Ok(Some(t)) if t.is_enum_or_set_type() => Some((i, t.is_set_type())),
+    let kinds: Vec<(&String, bool)> = names
+        .iter()
+        .enumerate()
+        .filter_map(|(i, name)| match tme.get_column_type(i) {
+            Ok(Some(t)) if t.is_enum_or_set_type() => Some((name, t.is_set_type())),
             Ok(_) | Err(_) => None,
         })
         .collect();
@@ -138,16 +140,16 @@ fn enum_set_columns(tme: &TableMapEvent<'_>, names: &[String]) -> Vec<EnumSetCol
     kinds
         .iter()
         .enumerate()
-        .map(|(k, &(i, set))| {
+        .map(|(k, &(name, set))| {
             let (list, n) = if set {
                 (&sets, &mut next_set)
             } else {
                 (&enums, &mut next_enum)
             };
             let labels = list.as_ref().and_then(|l| l.get(*n)).cloned();
-            *n = n.saturating_add(1);
+            *n += 1;
             EnumSetColumn {
-                name: names.get(i).cloned().unwrap_or_default(),
+                name: name.clone(),
                 charset: charsets.get(k).copied().flatten(),
                 labels,
             }
@@ -230,7 +232,7 @@ fn wire_type_name(ty: ColumnType, meta: &[u8], collation: Option<u16>) -> String
         T::MYSQL_TYPE_DATE | T::MYSQL_TYPE_NEWDATE => "date".into(),
         T::MYSQL_TYPE_DATETIME | T::MYSQL_TYPE_DATETIME2 => format!("datetime({})", at(0)),
         T::MYSQL_TYPE_TIME | T::MYSQL_TYPE_TIME2 => format!("time({})", at(0)),
-        T::MYSQL_TYPE_BIT => format!("bit({})", at(1).saturating_mul(8).saturating_add(at(0))),
+        T::MYSQL_TYPE_BIT => format!("bit({})", at(1) * 8 + at(0)),
         T::MYSQL_TYPE_ENUM => "enum()".into(),
         T::MYSQL_TYPE_SET => "set()".into(),
         T::MYSQL_TYPE_GEOMETRY => "geometry".into(),

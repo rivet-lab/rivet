@@ -12,11 +12,11 @@ pub fn scaled_i128_to_decimal_str(value: i128, scale: i8) -> String {
     if scale_u == 0 {
         return value.to_string();
     }
-    let factor = 10u128.pow(scale_u);
+    let factor = 10i128.pow(scale_u);
     let negative = value < 0;
-    let abs = value.unsigned_abs();
-    let int_part = abs.checked_div(factor).unwrap_or(abs);
-    let frac = abs.checked_rem(factor).unwrap_or(0);
+    let abs = value.abs();
+    let int_part = abs / factor;
+    let frac = abs % factor;
     #[expect(clippy::as_conversions)]
     let width = scale_u as usize;
     format!(
@@ -48,15 +48,11 @@ pub fn decimal_str_to_scaled_i128(s: &str, scale: i8) -> Option<i128> {
         // (return None) rather than silently drop the remainder — mirrors the
         // positive-scale keep/dropped split (bug hunt 2026-08-09: decimal(5,-2)
         // over "1250" returned 12, dropping "50" — wrong money).
-        if int_val.checked_rem(divisor)? != 0 {
+        if int_val % divisor != 0 {
             return None;
         }
         let result = int_val.checked_div(divisor)?;
-        return if negative {
-            result.checked_neg()
-        } else {
-            Some(result)
-        };
+        return Some(if negative { -result } else { result });
     }
 
     #[expect(clippy::as_conversions)]
@@ -81,7 +77,7 @@ pub fn decimal_str_to_scaled_i128(s: &str, scale: i8) -> Option<i128> {
         let mut buf = String::with_capacity(scale_u as usize);
         buf.push_str(frac_part);
         #[expect(clippy::as_conversions)]
-        for _ in frac_part.len()..scale_u as usize {
+        for _ in 0..(scale_u as usize - frac_part.len()) {
             buf.push('0');
         }
         buf.parse().ok()?
@@ -100,11 +96,7 @@ pub fn decimal_str_to_scaled_i128(s: &str, scale: i8) -> Option<i128> {
     let result = int_val
         .checked_mul(scale_factor)?
         .checked_add(frac_aligned)?;
-    if negative {
-        result.checked_neg()
-    } else {
-        Some(result)
-    }
+    Some(if negative { -result } else { result })
 }
 
 /// `Decimal256` analogue of [`decimal_str_to_scaled_i128`]; `None` for empty or non-numeric text, a lossy down-scale or `i256` overflow.
@@ -123,11 +115,7 @@ pub fn decimal_str_to_scaled_i256(s: &str, scale: i8) -> Option<i256> {
         let divisor = pow10_i256(scale.unsigned_abs() as u32)?;
         let int_val = i256::from_string(s.split('.').next()?.trim())?;
         let result = int_val.checked_div(divisor)?;
-        return if negative {
-            result.checked_neg()
-        } else {
-            Some(result)
-        };
+        return Some(if negative { -result } else { result });
     }
 
     #[expect(clippy::as_conversions)]
@@ -149,7 +137,7 @@ pub fn decimal_str_to_scaled_i256(s: &str, scale: i8) -> Option<i256> {
         let mut buf = String::with_capacity(scale_u as usize);
         buf.push_str(frac_part);
         #[expect(clippy::as_conversions)]
-        for _ in frac_part.len()..scale_u as usize {
+        for _ in 0..(scale_u as usize - frac_part.len()) {
             buf.push('0');
         }
         i256::from_string(&buf)?
@@ -168,11 +156,7 @@ pub fn decimal_str_to_scaled_i256(s: &str, scale: i8) -> Option<i256> {
     let result = int_val
         .checked_mul(scale_factor)?
         .checked_add(frac_aligned)?;
-    if negative {
-        result.checked_neg()
-    } else {
-        Some(result)
-    }
+    Some(if negative { -result } else { result })
 }
 
 /// Format a scaled `Decimal256` value as exact decimal text (no float).
@@ -194,8 +178,8 @@ pub fn scaled_i256_to_decimal_str(value: i256, scale: i8) -> String {
     }
     #[expect(clippy::as_conversions)]
     let width = scale as usize;
-    let padded = format!("{digits:0>w$}", w = width.saturating_add(1));
-    let (int_part, frac) = padded.split_at(padded.len().saturating_sub(width));
+    let padded = format!("{digits:0>w$}", w = width + 1);
+    let (int_part, frac) = padded.split_at(padded.len() - width);
     format!("{sign}{int_part}.{frac}")
 }
 
@@ -254,7 +238,7 @@ fn decimal_parts(s: &str) -> Option<(bool, String, i64)> {
     if all.is_empty() || !all.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let lead = all.len().saturating_sub(all.trim_start_matches('0').len());
+    let lead = all.len() - all.trim_start_matches('0').len();
     let digits = all.trim_matches('0').to_string();
     if digits.is_empty() {
         return Some((false, digits, 0));
@@ -312,32 +296,36 @@ pub fn exact_f64_of_text(column: &str, text: &str) -> crate::error::Result<Optio
     }
 }
 
-/// The bytes of `|v|`, highest first, when it is at most `max`, the range in which a float holds every integer; `None` past it.
-fn exact_magnitude(v: i128, max: i128) -> Option<[u8; 16]> {
+/// The integer as a float when `|v|` is at most `max`, the range in which the float holds every integer; `None` past it.
+fn exact_float_of_int<T>(v: i128, max: i128) -> Option<T>
+where
+    T: From<u16>
+        + std::ops::Add<Output = T>
+        + std::ops::Mul<Output = T>
+        + std::ops::Neg<Output = T>,
+{
+    let float = |bytes: [u8; 16]| {
+        bytes.into_iter().fold(T::from(0), |sum, byte| {
+            sum * T::from(256) + T::from(u16::from(byte))
+        })
+    };
     seeded!(
         "integer-float-override-rounded",
         true,
         v.unsigned_abs() <= max.unsigned_abs()
     )
-    .then(|| v.unsigned_abs().to_be_bytes())
+    .then(|| float(v.unsigned_abs().to_be_bytes()))
+    .map(|f| if v.is_negative() { -f } else { f })
 }
 
 /// An integer as the `float8` that holds it exactly, `None` past 2^53.
 pub fn exact_f64_of_int(v: i128) -> Option<f64> {
-    let bytes = exact_magnitude(v, F64_EXACT_INT_MAX)?;
-    let f = bytes
-        .into_iter()
-        .fold(0.0, |sum, byte| sum * 256.0 + f64::from(byte));
-    Some(if v.is_negative() { -f } else { f })
+    exact_float_of_int(v, F64_EXACT_INT_MAX)
 }
 
 /// An integer as the `float4` that holds it exactly, `None` past 2^24.
 pub fn exact_f32_of_int(v: i128) -> Option<f32> {
-    let bytes = exact_magnitude(v, F32_EXACT_INT_MAX)?;
-    let f = bytes
-        .into_iter()
-        .fold(0.0, |sum, byte| sum * 256.0 + f32::from(byte));
-    Some(if v.is_negative() { -f } else { f })
+    exact_float_of_int(v, F32_EXACT_INT_MAX)
 }
 
 /// The refusal text for decimal `text` that a `float8` declared for `column` would round.

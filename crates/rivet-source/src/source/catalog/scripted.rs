@@ -199,7 +199,7 @@ impl Catalog for ScriptedCatalog {
     }
 
     fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
-        self.finer_in_query_reads = self.finer_in_query_reads.saturating_add(1);
+        self.finer_in_query_reads += 1;
         failure(&self.finer_in_query_error)?;
         Ok(self.finer_in_query.clone())
     }

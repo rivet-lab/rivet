@@ -101,20 +101,20 @@ fn fits(now: &TypeNow, text: &str) -> bool {
     let long = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
     let chars = || long(text.chars().count());
     if oid(Type::VARCHAR) || oid(Type::VARCHAR_ARRAY) {
-        return chars() <= m.saturating_sub(4);
+        return chars() <= m - 4;
     }
     if oid(Type::VARBIT) {
         return long(bits(text).len()) <= m;
     }
     if oid(Type::NUMERIC) {
-        let scale = ((m.saturating_sub(4) & 0x7ff) ^ 1024).saturating_sub(1024);
+        let scale = (((m - 4) & 0x7ff) ^ 1024) - 1024;
         return !text.ends_with(|c: char| c.is_ascii_digit()) || fraction_digits(text) == scale;
     }
     if oid(Type::TIME) || oid(Type::TIMETZ) || oid(Type::TIMESTAMP) || oid(Type::TIMESTAMPTZ) {
         return fraction_digits(text) <= m;
     }
     if oid(Type::BPCHAR) {
-        return chars() == m.saturating_sub(4);
+        return chars() == m - 4;
     }
     oid(Type::BIT) && long(bits(text).len()) == m
 }

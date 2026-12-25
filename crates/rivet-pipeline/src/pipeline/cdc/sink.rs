@@ -280,8 +280,7 @@ impl OpenPart {
     fn write(&mut self, rows: &RecordBatch, columns: &[TypeMapping]) -> Result<()> {
         self.writer.write_batch(rows)?;
         self.writer.release_past(WRITER_MEMORY)?;
-        let written = i64::try_from(rows.num_rows())?;
-        self.held.rows = self.held.rows.saturating_add(written);
+        self.held.rows += i64::try_from(rows.num_rows())?;
         for (name, sum) in slice_column_sums(rows, columns) {
             let e = self.held.sums.entry(name).or_insert(0);
             *e = e.wrapping_add(sum);
@@ -313,7 +312,7 @@ fn warn_of_nulled_dates(parts: &[ClosedPart]) {
     let mut nulled = std::collections::BTreeMap::<&str, u64>::new();
     for (name, n) in parts.iter().flat_map(|p| &p.held.nulled) {
         let held = nulled.entry(name).or_insert(0);
-        *held = held.saturating_add(*n);
+        *held += *n;
     }
     for (name, n) in nulled {
         if seeded!("mysql-zero-date-null-without-warn", false, true) {
@@ -534,13 +533,12 @@ impl TableSink<'_> {
     }
 
     /// Buffer one routed change of `bytes` resident bytes.
-    fn buffer(&mut self, ev: ChangeEvent, moved_in: bool, bytes: usize) {
-        self.moved.push(&mut self.buf, ev, &self.out.key, moved_in);
+    fn buffer(&mut self, ev: ChangeEvent, moved_in: bool, bytes: usize) -> Result<()> {
+        self.moved
+            .push(&mut self.buf, ev, &self.out.key, moved_in)?;
         self.buf_bytes = self.buf_bytes.saturating_add(bytes);
-        self.fresh = (
-            self.fresh.0.saturating_add(1),
-            self.fresh.1.saturating_add(bytes),
-        );
+        self.fresh = (self.fresh.0 + 1, self.fresh.1.saturating_add(bytes));
+        Ok(())
     }
 
     /// Buffer the changes one event was routed to, adding their bytes to `total`, and count them.
@@ -548,14 +546,14 @@ impl TableSink<'_> {
         &mut self,
         routed: Vec<(ChangeEvent, bool)>,
         total: &mut ResidentBytes,
-    ) -> usize {
+    ) -> Result<usize> {
         let added = routed.len();
         for (ev, moved_in) in routed {
             let before = total.bytes();
             total.add(&ev);
-            self.buffer(ev, moved_in, total.bytes().saturating_sub(before));
+            self.buffer(ev, moved_in, total.bytes().saturating_sub(before))?;
         }
-        added
+        Ok(added)
     }
 
     /// Encode the buffered changes into the open part once they are a portion, keeping those a later change of the transaction may still reorder.
@@ -607,13 +605,13 @@ impl TableSink<'_> {
         let budget = out.partition.as_ref();
         let buckets = budget
             .and_then(|r| crate::pipeline::batch_partition_buckets(&batch, r).map(|b| (r.cap, b)));
-        let mut from = 0usize;
+        let mut from = 0;
         while from < batch.num_rows() {
             let mut part = match self.open.take() {
                 Some(part) => part,
                 None => OpenPart::create(&schema, format).map_err(unwritten_part)?,
             };
-            let mut fit = batch.num_rows().saturating_sub(from);
+            let mut fit = batch.num_rows() - from;
             if let Some((cap, buckets)) = &buckets {
                 let rest = buckets.get(from..).unwrap_or_default();
                 fit = crate::plan::rollover::rows_that_fit(&part.buckets, rest, *cap);
@@ -626,13 +624,13 @@ impl TableSink<'_> {
             }
             part.write(&batch.slice(from, fit), &out.columns)
                 .map_err(unwritten_part)?;
-            from = from.saturating_add(fit);
+            from += fit;
             self.open = Some(part);
         }
         if let Some(part) = &mut self.open {
             for (name, n) in nulled {
                 let held = part.held.nulled.entry(name).or_insert(0);
-                *held = held.saturating_add(n);
+                *held += n;
             }
         }
         Ok(())
@@ -665,11 +663,7 @@ impl TableSink<'_> {
         let closed = std::mem::take(&mut self.closed);
         warn_of_nulled_dates(&closed);
         for (k, ClosedPart { tmp, held }) in closed.into_iter().enumerate() {
-            let file_name = format!(
-                "cdc-{run_token}-{:06}.{}",
-                self.seq.saturating_add(k),
-                format.label()
-            );
+            let file_name = format!("cdc-{run_token}-{:06}.{}", self.seq + k, format.label());
             let sent = std::sync::atomic::AtomicU64::new(0);
             let part = write_part_file(self.out.dest, tmp.path(), held.rows, file_name, &sent)?;
             landed.push((part, held));
@@ -691,7 +685,7 @@ impl TableSink<'_> {
         }
         for (name, n) in held.nulled {
             let nulled = self.nulled.entry(name).or_insert(0);
-            *nulled = nulled.saturating_add(n);
+            *nulled += n;
         }
         let ledger_name = ledger_part_name(&self.out.table, &part.file_name);
         #[expect(clippy::as_conversions)]
@@ -714,7 +708,7 @@ impl TableSink<'_> {
             );
         }
         self.parts.push(part);
-        self.seq = self.seq.saturating_add(1);
+        self.seq += 1;
     }
 }
 
@@ -864,7 +858,7 @@ pub(crate) fn run_to_files(
             let mut yielded_this_pass = 0usize;
             while let Some(ev) = stream.next_change() {
                 let mut ev = ev?;
-                yielded_this_pass |= seeded!("cdc-drain-pass-count-pinned-at-zero", 0, 1);
+                yielded_this_pass += seeded!("cdc-drain-pass-count-pinned-at-zero", 0, 1);
                 txn_seq.stamp(&mut ev);
                 let committed = ev.committed;
                 let commit_at = committed.then(|| ev.position.clone());
@@ -924,9 +918,9 @@ pub(crate) fn run_to_files(
                         }
                         None => vec![(ev, false)],
                     };
-                    let added = sink.buffer_routed(routed, &mut total_bytes);
-                    total_rows = total_rows.saturating_add(added);
-                    emitted = emitted.saturating_add(added);
+                    let added = sink.buffer_routed(routed, &mut total_bytes)?;
+                    total_rows += added;
+                    emitted += added;
                     if !policy.should_roll(total_rows, total_bytes.bytes(), committed) {
                         sink.take_portion(&run)?;
                     }
@@ -1351,9 +1345,7 @@ fn slice_column_sums(part: &RecordBatch, columns: &[TypeMapping]) -> Vec<(String
         .iter()
         .enumerate()
         .map(|(i, m)| {
-            let sum = crate::source::value_checksum::array_checksum(
-                part.column(i.saturating_add(3)).as_ref(),
-            );
+            let sum = crate::source::value_checksum::array_checksum(part.column(3 + i).as_ref());
             (m.column_name.clone(), sum)
         })
         .collect()
@@ -1456,7 +1448,7 @@ fn build_manifest(
             .enumerate()
             .map(|(i, p)| ManifestPart {
                 #[expect(clippy::as_conversions)]
-                part_id: i.saturating_add(1) as u32,
+                part_id: (i + 1) as u32,
                 path: p.file_name.clone(),
                 rows: p.rows,
                 size_bytes: p.bytes,
@@ -3352,7 +3344,7 @@ mod tests {
             let mut sink = TableSink::new(sc.outputs.remove(0));
             for i in 1..=rows {
                 assert_eq!(sink.buf.len(), i - 1, "no portion is due yet");
-                sink.buffer(insert(1), false, bytes);
+                sink.buffer(insert(1), false, bytes).unwrap();
                 sink.take_portion(&run).unwrap();
             }
             assert!(sink.buf.is_empty());
@@ -3439,7 +3431,7 @@ mod tests {
                 let mut ev = in_one_transaction(i64::try_from(i).unwrap());
                 ev.seq = u64::try_from(i).unwrap();
                 ev.row_id = Some(format!("row {i}"));
-                sink.buffer(ev, i == 10, 1);
+                sink.buffer(ev, i == 10, 1).unwrap();
                 sink.take_portion(&sink_run(caps))?;
             }
             Ok(())
@@ -3456,7 +3448,7 @@ mod tests {
             seq: u64::try_from(PORTION.0).unwrap(),
             ..in_one_transaction(10)
         };
-        sink.buffer(delete, false, 1);
+        sink.buffer(delete, false, 1).unwrap();
         let (first, last) = (sink.buf.first().unwrap(), sink.buf.last().unwrap());
         assert_eq!((first.op, first.seq), (ChangeOp::Delete, 10));
         assert_eq!(last.row_id.as_deref(), Some("row 10"));

@@ -7,7 +7,7 @@ use crate::error::Result;
 /// Current schema version — always the last entry in `MIGRATIONS`.
 const SCHEMA_VERSION: i64 = match MIGRATIONS.last() {
     Some(&(version, _)) => version,
-    None => 0,
+    None => panic!("rivet has no state migration"),
 };
 
 /// Each entry is `(version, sql)`.
@@ -1089,7 +1089,7 @@ fn wait_while_a_lease_is_held(
             );
             noted = Some(std::time::Instant::now());
         }
-        std::thread::sleep(WAIT_POLL.min(wait.saturating_sub(waited)));
+        std::thread::sleep(WAIT_POLL.min(wait - waited));
     }
     Ok(())
 }
@@ -1111,7 +1111,7 @@ fn created_table_names(sql: &str) -> std::collections::BTreeSet<String> {
     lower
         .match_indices("create table")
         .filter_map(|(i, kw)| {
-            let after = lower.get(i.saturating_add(kw.len())..)?.trim_start();
+            let after = lower.get(i + kw.len()..)?.trim_start();
             let after = after
                 .strip_prefix("if not exists")
                 .map_or(after, str::trim_start);
@@ -1144,7 +1144,7 @@ fn pg_state_table_names() -> Vec<String> {
         let lower = sql.to_lowercase();
         for (i, kw) in lower.match_indices("rename to ") {
             let name: String = lower
-                .get(i.saturating_add(kw.len())..)
+                .get(i + kw.len()..)
                 .unwrap_or_default()
                 .trim_start()
                 .chars()

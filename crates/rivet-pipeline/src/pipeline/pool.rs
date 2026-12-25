@@ -129,7 +129,7 @@ pub(crate) fn repartitioned_unit_prediction(
         return None;
     }
     let cohort = newest_generation(prior);
-    let prior_n = cohort.iter().map(|u| u.ordinal.saturating_add(1)).max()?;
+    let prior_n = cohort.iter().map(|u| u.ordinal + 1).max()?;
     if prior_n <= realized {
         return None;
     }
@@ -169,8 +169,8 @@ fn newest_generation(prior: &[UnitHistory]) -> Vec<&UnitHistory> {
     let mut seen: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     for (taken, u) in by_recency.iter().enumerate() {
         seen.insert(u.ordinal);
-        if seen.last() == Some(&seen.len().saturating_sub(1)) {
-            return by_recency.get(..=taken).unwrap_or_default().to_vec();
+        if seen.last() == Some(&(seen.len() - 1)) {
+            return by_recency.iter().take(taken + 1).copied().collect();
         }
     }
     by_recency
@@ -188,7 +188,7 @@ fn split_history_census(
         let (from, _, recorded_at) = predict_history(state, &format!("{giant}#{i}"));
         if matches!(from, PredictedFrom::Placeholder(_)) {
             if i >= realized {
-                misses = misses.saturating_add(1);
+                misses += 1;
                 if misses >= SPLIT_CENSUS_LOOKAHEAD {
                     break;
                 }
@@ -210,11 +210,9 @@ pub(crate) fn classification_counts(fs: &[PredictedFrom]) -> (usize, usize, usiz
     let (mut measured, mut attempt, mut placeholder) = (0usize, 0usize, 0usize);
     for f in fs {
         match f {
-            PredictedFrom::Measured(_) | PredictedFrom::SeededSplit(_) => {
-                measured = measured.saturating_add(1)
-            }
-            PredictedFrom::FailedAttemptFloor(_) => attempt = attempt.saturating_add(1),
-            PredictedFrom::Placeholder(_) => placeholder = placeholder.saturating_add(1),
+            PredictedFrom::Measured(_) | PredictedFrom::SeededSplit(_) => measured += 1,
+            PredictedFrom::FailedAttemptFloor(_) => attempt += 1,
+            PredictedFrom::Placeholder(_) => placeholder += 1,
         }
     }
     (measured, attempt, placeholder)
@@ -222,7 +220,7 @@ pub(crate) fn classification_counts(fs: &[PredictedFrom]) -> (usize, usize, usiz
 
 /// The "prediction is a LOWER BOUND" line — or `None` when every prediction in the schedule rests on a real success.
 pub(crate) fn lower_bound_hedge(attempt_n: usize, placeholder_n: usize) -> Option<String> {
-    let unmeasured = attempt_n.saturating_add(placeholder_n);
+    let unmeasured = attempt_n + placeholder_n;
     #[expect(clippy::as_conversions)]
     (unmeasured > 0).then(|| {
         format!(
@@ -244,8 +242,7 @@ pub(crate) fn predict_items<'a>(
         std::collections::BTreeMap::new();
     for name in split_seeds.keys() {
         if let Some((giant, _)) = split_unit_name(name) {
-            let units = realized_of.entry(giant).or_default();
-            *units = units.saturating_add(1);
+            *realized_of.entry(giant).or_default() += 1;
         }
     }
     let recut: std::collections::HashMap<&str, PredictedFrom> = realized_of
@@ -343,6 +340,9 @@ pub(crate) fn split_factor(
 
 /// Rewrite the item set with the single dominating export split into N equal sub-units (`<name>#0..<name>#N-1`, each `predicted/N`), summing to the original.
 pub(crate) fn split_dominating(items: &[PoolItem], r: f64, max_split: usize) -> Vec<PoolItem> {
+    if items.len() < 2 {
+        return items.to_vec();
+    }
     let mut sorted: Vec<&PoolItem> = items.iter().collect();
     sorted.sort_by(|a, b| b.predicted_secs.total_cmp(&a.predicted_secs));
     let [longest, second, ..] = sorted.as_slice() else {

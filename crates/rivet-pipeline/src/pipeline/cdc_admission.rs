@@ -286,11 +286,24 @@ impl Baselines {
                 .captured_tables(&capture, &export.destination.state_key())?
                 .unwrap_or_else(|| tables.clone())
         );
-        let rejoined = rejoins_over_a_baseline(&captured, &tables, &self.done())
-            .and_then(|i| self.targets.get(i));
-        let Some(target) = rejoined else {
+        let done = self.done();
+        let no_flag = |i: usize| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                format!(
+                    "cdc: captured table {i} of {} has no baseline flag or target ({} flags)",
+                    tables.len(),
+                    done.len()
+                ),
+            )
+        };
+        if done.len() != tables.len() {
+            return Err(no_flag(done.len()));
+        }
+        let Some(i) = rejoins_over_a_baseline(&captured, &tables, &done) else {
             return Ok(());
         };
+        let target = self.targets.get(i).ok_or_else(|| no_flag(i))?;
         let t = &target.label;
         let snap = super::finalize::destination_uri_for_manifest(&target.dcfg);
         let snap = snap.trim_end_matches('/');

@@ -132,7 +132,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
         match chunk_result {
             Ok(landed) => {
                 let rows = landed.rows();
-                pb.inc(summary.total_rows.saturating_add(rows));
+                pb.inc(summary.total_rows + rows);
                 let fname = landed.parts().first().map(|p| p.file_name.clone());
                 landed.commit(plan, summary, Some(state), chunk_index, |_| {
                     crate::test_hook::maybe_panic_at_chunk("after_chunk_file", chunk_index);

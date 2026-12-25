@@ -214,7 +214,7 @@ pub(super) fn run_exports_as_child_processes(
                                     Err(p) => p.into_inner(),
                                 };
                                 if guard.0.len() >= CHILD_STDERR_LINE_CAP {
-                                    guard.1 = guard.1.saturating_add(1);
+                                    guard.1 += 1;
                                 } else {
                                     guard.0.push(line);
                                 }
@@ -394,7 +394,7 @@ pub(super) fn representative_error(
             continue;
         }
         let e = counts.entry(error_class(m)).or_insert((0, m.to_string()));
-        e.0 = e.0.saturating_add(1);
+        e.0 += 1;
     }
     let (n, sample) = counts.into_values().max_by_key(|(n, _)| *n)?;
     if n < threshold {

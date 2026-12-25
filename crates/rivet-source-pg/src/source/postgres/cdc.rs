@@ -339,13 +339,13 @@ fn retry_drop<E>(
     mut note: impl FnMut(&E),
     mut pause: impl FnMut(),
 ) -> std::result::Result<(), E> {
-    let mut tries = 0u32;
+    let mut tries = 0;
     loop {
         match attempt() {
             Ok(()) => return Ok(()),
             Err(e) if tries < DROP_SLOT_RETRIES => {
                 note(&e);
-                tries = tries.saturating_add(1);
+                tries += 1;
                 pause();
             }
             Err(e) => return Err(e),
@@ -1624,7 +1624,7 @@ pub(crate) fn parse_lsn(lsn: &str) -> Option<u64> {
 
 /// Frame one raw `test_decoding` wire row — `(lsn, data)` — as spill bytes.
 fn encode_wire_row(lsn: &str, data: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(lsn.len().saturating_add(4).saturating_add(data.len()));
+    let mut out = Vec::with_capacity(4 + lsn.len() + data.len());
     #[expect(clippy::as_conversions)]
     out.extend_from_slice(&(lsn.len() as u32).to_be_bytes());
     out.extend_from_slice(lsn.as_bytes());
@@ -3059,23 +3059,21 @@ fn parse_pg_array_literal(inner_type: &str, val: &str) -> Option<Vec<RivetValue>
     }
     let b = body.as_bytes();
     let mut out = Vec::new();
-    let mut i = 0usize;
+    let mut i = 0;
     while i <= b.len() {
         if b.get(i) == Some(&b'"') {
             let mut elem = String::new();
-            i = i.saturating_add(1);
+            i += 1;
             while let Some(&c) = b.get(i).filter(|c| **c != b'"') {
-                let escaped = b.get(i.saturating_add(1)).filter(|_| c == b'\\');
-                let start = i.saturating_add(usize::from(escaped.is_some()));
-                i = start
-                    .saturating_add(utf8_len(*escaped.unwrap_or(&c)))
-                    .min(b.len());
+                let escaped = b.get(i + 1).filter(|_| c == b'\\');
+                let start = i + usize::from(escaped.is_some());
+                i = (start + utf8_len(*escaped.unwrap_or(&c))).min(b.len());
                 elem.push_str(body.get(start..i)?);
             }
-            i = i.saturating_add(1);
+            i += 1;
             out.push(map_pg_value(inner_type, &elem, true)?);
             if b.get(i) == Some(&b',') {
-                i = i.saturating_add(1);
+                i += 1;
             } else {
                 break;
             }
@@ -3084,7 +3082,7 @@ fn parse_pg_array_literal(inner_type: &str, val: &str) -> Option<Vec<RivetValue>
         } else {
             let rest = body.get(i..)?;
             let tok = rest.split(',').next().unwrap_or(rest);
-            let end = i.saturating_add(tok.len());
+            let end = i + tok.len();
             out.push(if tok == "NULL" {
                 RivetValue::Null
             } else {
@@ -3093,7 +3091,7 @@ fn parse_pg_array_literal(inner_type: &str, val: &str) -> Option<Vec<RivetValue>
             if end == body.len() {
                 break;
             }
-            i = end.saturating_add(1);
+            i = end + 1;
         }
     }
     Some(out)
@@ -3121,13 +3119,7 @@ fn parse_pg_time_micros(val: &str) -> Option<i64> {
     } else {
         format!("{frac:0<6}").get(..6)?.parse().ok()?
     };
-    Some(
-        h.saturating_mul(3600)
-            .saturating_add(m.saturating_mul(60))
-            .saturating_add(s)
-            .saturating_mul(1_000_000)
-            .saturating_add(us),
-    )
+    Some((h * 3600 + m * 60 + s) * 1_000_000 + us)
 }
 
 /// Parse PostgreSQL's `postgres`-style interval text rendering.
@@ -3187,7 +3179,7 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
     }
     (0..s.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(s.get(i..i.saturating_add(2))?, 16).ok())
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
         .collect()
 }
 

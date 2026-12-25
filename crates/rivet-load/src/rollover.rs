@@ -65,7 +65,7 @@ pub fn rows_that_fit(held: &HashSet<i64>, buckets: &[i64], cap: usize) -> usize 
         if held.contains(bucket) || added.contains(bucket) {
             continue;
         }
-        if held.len().saturating_add(added.len()) >= cap {
+        if held.len() + added.len() >= cap {
             return row;
         }
         added.insert(*bucket);

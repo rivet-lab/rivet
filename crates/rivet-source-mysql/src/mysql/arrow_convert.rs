@@ -83,7 +83,7 @@ pub(super) fn mysql_native_type_name(col: &mysql::Column) -> String {
 fn derive_decimal_ps(column_length: u32, scale: u8, signed: bool) -> Option<(u8, i8)> {
     let point = u32::from(scale > 0);
     let sign = u32::from(signed);
-    let precision = column_length.checked_sub(point)?.checked_sub(sign)?;
+    let precision = column_length.checked_sub(point + sign)?;
     if !(1..=65).contains(&precision) {
         return None;
     }
@@ -430,7 +430,7 @@ fn is_time_wire(cols: Option<&[mysql::Column]>, col: usize) -> bool {
 
 /// A `TIME` column as `[-]hh:mm:ss.ffffff` text: the whole signed duration, no range refusal.
 fn build_time_text(col_idx: usize, rows: &[mysql::Row]) -> Result<Arc<dyn Array>> {
-    let mut b = StringBuilder::with_capacity(rows.len(), rows.len().saturating_mul(17));
+    let mut b = StringBuilder::with_capacity(rows.len(), rows.len() * 17);
     for row in rows {
         match mysql_time_micros(row.as_ref(col_idx))? {
             Some(us) => b.append_value(crate::types::time_beyond_day(us)),
@@ -447,7 +447,7 @@ fn build_wkb_text(
     column: &str,
     max_value_bytes: Option<usize>,
 ) -> Result<Arc<dyn Array>> {
-    let mut b = StringBuilder::with_capacity(rows.len(), rows.len().saturating_mul(42));
+    let mut b = StringBuilder::with_capacity(rows.len(), rows.len() * 42);
     for row in rows {
         match row.as_ref(col_idx) {
             None | Some(Value::NULL) => b.append_null(),
@@ -639,7 +639,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
         #[expect(clippy::unwrap_used)]
         let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
         #[expect(clippy::as_conversions)]
-        Some(d.signed_duration_since(epoch).num_days() as i32)
+        Some((d - epoch).num_days() as i32)
     }
     fn ts_micros(&self, col: usize, row: usize) -> Option<i64> {
         let dt = match self.rows.get(row)?.as_ref(col) {
@@ -773,8 +773,10 @@ fn mysql_time_micros(v: Option<&Value>) -> Result<Option<i64>> {
         None | Some(Value::NULL) => return Ok(None),
         Some(Value::Time(neg, days, h, m, s, us)) => {
             #[expect(clippy::as_conversions)]
-            let (days, us) = (*days as i64, *us as i64);
-            crate::types::time_micros(*neg, days, [*h, *m, *s].map(i64::from), us)
+            let total = (*days as i64 * 86_400 + *h as i64 * 3_600 + *m as i64 * 60 + *s as i64)
+                * 1_000_000
+                + *us as i64;
+            if *neg { -total } else { total }
         }
         Some(Value::Bytes(bv)) => match bytes_to_str(bv).and_then(parse_time_str_to_micros) {
             Some(us) => us,
@@ -827,8 +829,8 @@ fn parse_time_str_to_micros(s: &str) -> Option<i64> {
         let us_digits = us_str.len().min(6);
         let us = us_str.get(..us_digits)?.parse::<i64>().ok()?;
         #[expect(clippy::as_conversions)]
-        let scale = 10i64.pow(6usize.saturating_sub(us_digits) as u32);
-        (hms, us.checked_mul(scale)?)
+        let scale = 10i64.pow((6 - us_digits) as u32);
+        (hms, us * scale)
     } else {
         (rest, 0i64)
     };
@@ -836,7 +838,8 @@ fn parse_time_str_to_micros(s: &str) -> Option<i64> {
     let h: i64 = parts.next()?.parse().ok()?;
     let m: i64 = parts.next()?.parse().ok()?;
     let s: i64 = parts.next()?.parse().ok()?;
-    Some(crate::types::time_micros(neg, 0, [h, m, s], us_part))
+    let total = (h * 3_600 + m * 60 + s) * 1_000_000 + us_part;
+    Some(if neg { -total } else { total })
 }
 
 /// The refusal of a MySQL integer a `float4`/`float8` override cannot hold exactly.
@@ -963,8 +966,7 @@ fn flag_int(v: &Value, is_bit: bool) -> Option<i128> {
         Value::UInt(n) => Some(i128::from(*n)),
         Value::Bytes(bv) if is_bit => Some(i128::from(bit_bytes_to_u64(bv))),
         Value::Bytes(bv) => match bv.as_slice() {
-            [b'0'] => Some(0),
-            [b'1'] => Some(1),
+            [d @ (b'0' | b'1')] => Some(i128::from(d - b'0')),
             [..] => None,
         },
         Value::NULL | Value::Float(_) | Value::Double(_) | Value::Date(..) | Value::Time(..) => {
@@ -1175,7 +1177,7 @@ fn build_array(
             Ok(Arc::new(b.finish()))
         }
         DataType::Utf8 => {
-            let mut b = StringBuilder::with_capacity(rows.len(), rows.len().saturating_mul(32));
+            let mut b = StringBuilder::with_capacity(rows.len(), rows.len() * 32);
             for row in rows {
                 match row.as_ref(col_idx) {
                     Some(Value::Bytes(bv)) => {
@@ -1198,7 +1200,7 @@ fn build_array(
             Ok(Arc::new(b.finish()))
         }
         DataType::Binary => {
-            let mut b = BinaryBuilder::with_capacity(rows.len(), rows.len().saturating_mul(64));
+            let mut b = BinaryBuilder::with_capacity(rows.len(), rows.len() * 64);
             for row in rows {
                 match row.as_ref(col_idx) {
                     Some(Value::Bytes(bv)) => {
@@ -1288,7 +1290,7 @@ fn build_array(
                         let epoch =
                             chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
                         #[expect(clippy::as_conversions)]
-                        b.append_value(date.signed_duration_since(epoch).num_days() as i32);
+                        b.append_value((date - epoch).num_days() as i32);
                     }
                     None => b.append_null(),
                 }

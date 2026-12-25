@@ -218,7 +218,12 @@ pub(crate) fn compute_part_checksums(path: &Path) -> Result<(String, String)> {
         if n == 0 {
             break;
         }
-        let read = buf.get(..n).unwrap_or(&buf);
+        let read = buf.get(..n).ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                format!("a read of a part file returned {n} bytes into a smaller buffer"),
+            )
+        })?;
         xxh.update(read);
         md5.update(read);
     }
@@ -279,7 +284,7 @@ pub(crate) fn record_committed_part_with_fingerprint(
         .iter()
         .map(|p| p.part_id)
         .max()
-        .map(|m| m.saturating_add(1))
+        .map(|m| m + 1)
         .unwrap_or(1);
     summary.manifest_parts.push(ManifestPart {
         part_id,

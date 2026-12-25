@@ -21,11 +21,11 @@ pub fn recommend_export(
 
     match inputs.strategy {
         PrioritizationStrategyKind::Snapshot => {
-            score = score.saturating_add(5);
+            score += 5;
         }
         PrioritizationStrategyKind::Incremental => match inputs.cursor_quality {
             CursorQuality::StrongMonotonic => {
-                score = score.saturating_add(18);
+                score += 18;
                 reasons.push(RecommendationReason {
                     kind: RecommendationReasonKind::StrongCursor,
                     message: "Incremental export with indexed cursor — reliable continuation."
@@ -33,21 +33,21 @@ pub fn recommend_export(
                 });
             }
             CursorQuality::WeakTime | CursorQuality::WeakMultiCandidate => {
-                score = score.saturating_sub(8);
+                score -= 8;
                 reasons.push(RecommendationReason {
                     kind: RecommendationReasonKind::WeakCursor,
                     message: "Weaker cursor signal — treat ordering as advisory.".into(),
                 });
             }
             CursorQuality::FallbackOnly => {
-                score = score.saturating_sub(14);
+                score -= 14;
                 reasons.push(RecommendationReason {
                     kind: RecommendationReasonKind::WeakCursor,
                     message: "Fallback cursor quality — higher reconcile and ordering risk.".into(),
                 });
             }
             CursorQuality::None => {
-                score = score.saturating_sub(12);
+                score -= 12;
                 reasons.push(RecommendationReason {
                     kind: RecommendationReasonKind::WeakCursor,
                     message:
@@ -59,7 +59,7 @@ pub fn recommend_export(
         PrioritizationStrategyKind::Chunked => {
             let chunks = inputs.chunk_count.unwrap_or(0);
             if chunks > 1 || inputs.estimated_rows.unwrap_or(0) > 1_000_000 {
-                score = score.saturating_sub(10);
+                score -= 10;
                 reasons.push(RecommendationReason {
                     kind: RecommendationReasonKind::ChunkingHeavy,
                     message: format!(
@@ -84,7 +84,7 @@ pub fn recommend_export(
     }
 
     if inputs.sparse_range_risk {
-        score = score.saturating_sub(18);
+        score -= 18;
         reasons.push(RecommendationReason {
             kind: RecommendationReasonKind::SparseRangeRisk,
             message: "Sparse key range detected — many empty chunks possible; defer relative to dense exports."
@@ -93,7 +93,7 @@ pub fn recommend_export(
     }
 
     if inputs.reconcile_required {
-        score = score.saturating_sub(12);
+        score -= 12;
         reasons.push(RecommendationReason {
             kind: RecommendationReasonKind::ReconcileRequired,
             message: "Reconcile enabled — extra source read; schedule after cheaper exports unless critical."
@@ -105,7 +105,7 @@ pub fn recommend_export(
         inputs.source_freshness_hint,
         Some(SourceFreshnessHint::Recent)
     ) {
-        score = score.saturating_add(6);
+        score += 6;
         reasons.push(RecommendationReason {
             kind: RecommendationReasonKind::FreshnessHintRecent,
             message:
@@ -115,11 +115,11 @@ pub fn recommend_export(
     }
 
     if verdict.contains("unsafe") {
-        score = score.saturating_sub(25);
+        score -= 25;
     } else if verdict.contains("degraded") {
-        score = score.saturating_sub(12);
+        score -= 12;
     } else if verdict.contains("efficient") {
-        score = score.saturating_add(8);
+        score += 8;
     }
 
     apply_history_signals(inputs, &mut score, &mut reasons);
@@ -150,7 +150,7 @@ fn classify_cost(
     let rows = inputs.estimated_rows;
     match rows {
         Some(r) if r < 100_000 => {
-            *score = score.saturating_add(12);
+            *score += 12;
             reasons.push(RecommendationReason {
                 kind: RecommendationReasonKind::SmallTable,
                 message: format!("Smaller estimated row count (~{r}) — lower extraction cost."),
@@ -165,7 +165,7 @@ fn classify_cost(
             CostClass::Medium
         }
         Some(r) => {
-            *score = score.saturating_sub(15);
+            *score -= 15;
             reasons.push(RecommendationReason {
                 kind: RecommendationReasonKind::HugeTable,
                 message: format!(
@@ -182,7 +182,7 @@ fn classify_cost(
             }
         }
         None => {
-            *score = score.saturating_sub(3);
+            *score -= 3;
             reasons.push(RecommendationReason {
                 kind: RecommendationReasonKind::LowConfidenceMetadata,
                 message: "No row estimate — assume medium cost until preflight succeeds.".into(),
@@ -205,7 +205,7 @@ fn classify_risk(
         return RiskClass::High;
     }
     if verdict.contains("degraded") || diagnostics.warnings.len() > 3 {
-        *score = score.saturating_sub(4);
+        *score -= 4;
         RiskClass::Medium
     } else {
         RiskClass::Low
@@ -222,7 +222,7 @@ fn apply_history_signals(
     };
 
     if h.last_run_failed() {
-        *score = score.saturating_sub(8);
+        *score -= 8;
         reasons.push(RecommendationReason {
             kind: RecommendationReasonKind::RecentFailureHistory,
             message:
@@ -232,7 +232,7 @@ fn apply_history_signals(
     }
 
     if h.retry_rate_is_high() {
-        *score = score.saturating_sub(5);
+        *score -= 5;
         reasons.push(RecommendationReason {
             kind: RecommendationReasonKind::HighRetryRateHistory,
             message: format!(
@@ -243,7 +243,7 @@ fn apply_history_signals(
     }
 
     if h.is_slow_historically() {
-        *score = score.saturating_sub(4);
+        *score -= 4;
         reasons.push(RecommendationReason {
             kind: RecommendationReasonKind::SlowHistory,
             message: format!(

@@ -73,7 +73,7 @@ pub fn split_host_port(hosts: &str, default_port: u16) -> Result<(&str, u16), &s
         .filter(|_| seeded!("url-part-read-raw", false, true))
     {
         Some((v6, tail)) => (
-            hosts.get(..v6.len().saturating_add(2)).unwrap_or(hosts),
+            hosts.get(..v6.len() + 2).unwrap_or(hosts),
             tail.strip_prefix(':'),
         ),
         None => match hosts.rsplit_once(':') {
@@ -128,7 +128,7 @@ fn password_span(word: &str) -> Option<(usize, usize)> {
     let at = word.rfind('@')?;
     let last_colon = word.get(..at)?.rfind(':')?;
     word.match_indices("://")
-        .map(|(scheme_end, _)| (scheme_end, scheme_end.saturating_add(3)))
+        .map(|(scheme_end, _)| (scheme_end, scheme_end + 3))
         .take_while(|(_, userinfo)| *userinfo <= last_colon)
         .find(|(scheme_end, _)| {
             word.bytes()
@@ -148,10 +148,10 @@ fn is_scheme_byte(b: u8) -> bool {
 /// The userinfo of a `scheme://` URL as (userinfo start, its `@`): the LAST `@` ends it when it sits in the authority or a `:` precedes it.
 fn any_userinfo_span(raw: &str) -> Option<(usize, usize)> {
     let (_, rest) = raw.split_once("://")?;
-    let scheme = raw.len().saturating_sub(rest.len());
+    let scheme = raw.len() - rest.len();
     let (before, _) = rest.rsplit_once('@')?;
     (!before.contains(['/', '?', '#']) || before.contains(':'))
-        .then_some((scheme, scheme.saturating_add(before.len())))
+        .then_some((scheme, scheme + before.len()))
 }
 
 /// The text of a URL after its userinfo (the host list and path, query included): the RFC 3986 authority decides it, and a host list that is no host list falls back to the credential reading.
@@ -160,13 +160,13 @@ pub fn server_and_path(url: &str) -> &str {
         return url;
     };
     let strict_ok = a.userinfo.is_some() || is_host_list(a.hosts);
-    let rest_start = url.len().saturating_sub(a.rest.len());
+    let rest_start = url.len() - a.rest.len();
     if strict_ok {
-        let hosts_start = rest_start.saturating_sub(a.hosts.len());
+        let hosts_start = rest_start - a.hosts.len();
         return url.get(hosts_start..).unwrap_or_default();
     }
     match any_userinfo_span(url) {
-        Some((_, at)) => url.get(at.saturating_add(1)..).unwrap_or_default(),
+        Some((_, at)) => url.get(at + 1..).unwrap_or_default(),
         None => url.split_once("://").map_or(url, |(_, rest)| rest),
     }
 }

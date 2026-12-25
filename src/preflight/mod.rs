@@ -93,13 +93,11 @@ impl TargetFailTally {
                 && report.has_target_fail()
             {
                 self.any_fatal = true;
-                self.columns = self.columns.saturating_add(
-                    report
-                        .columns
-                        .iter()
-                        .filter(|c| c.target_status == Some(TargetStatus::Fail))
-                        .count(),
-                );
+                self.columns += report
+                    .columns
+                    .iter()
+                    .filter(|c| c.target_status == Some(TargetStatus::Fail))
+                    .count();
                 self.label.get_or_insert(t.label());
             }
         }
@@ -450,7 +448,7 @@ fn warn_unbuilt_report(
         return Err(err);
     }
     log::warn!("type report for '{name}' failed: {err:#}");
-    *failed = failed.saturating_add(1);
+    *failed += 1;
     write_unbuilt_diagnostic(&mut rivet_core::facade::console::stdout(), by_export, name)
 }
 

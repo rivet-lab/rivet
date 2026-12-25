@@ -118,18 +118,18 @@ impl RepairReport {
         repair_run_id: String,
         results: Vec<(RepairAction, RepairOutcome)>,
     ) -> Self {
-        let mut executed = 0usize;
-        let mut skipped = 0usize;
-        let mut failed = 0usize;
+        let mut executed = 0;
+        let mut skipped = 0;
+        let mut failed = 0;
         let mut rows_written: i64 = 0;
         for (_, out) in &results {
             match out {
                 RepairOutcome::Executed { rows_written: n } => {
-                    executed = executed.saturating_add(1);
-                    rows_written = rows_written.saturating_add(*n);
+                    executed += 1;
+                    rows_written += *n;
                 }
-                RepairOutcome::Skipped { .. } => skipped = skipped.saturating_add(1),
-                RepairOutcome::Failed { .. } => failed = failed.saturating_add(1),
+                RepairOutcome::Skipped { .. } => skipped += 1,
+                RepairOutcome::Failed { .. } => failed += 1,
             }
         }
         let summary = RepairSummary {

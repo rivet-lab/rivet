@@ -279,9 +279,9 @@ fn head_group_continues_on_disk(
 /// Close each run of rows sharing a position at its last row; the last run stays open when the tail starts in it.
 fn close_runs(evs: &mut [ChangeEvent], tail_first: Option<&Position>) {
     let n = evs.len();
-    let mut seen = 0usize;
+    let mut seen = 0;
     for group in evs.chunk_by_mut(|a, b| a.position == b.position) {
-        seen = seen.saturating_add(group.len());
+        seen += group.len();
         let Some(commit) = group.first().map(|ev| ev.position.clone()) else {
             continue;
         };

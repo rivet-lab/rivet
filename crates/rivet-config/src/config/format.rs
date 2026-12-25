@@ -135,10 +135,10 @@ impl ParquetConfig {
                     .target_row_group_mb
                     .unwrap_or(Self::DEFAULT_TARGET_ROW_GROUP_MB);
                 let row_bytes = crate::tuning::estimate_row_bytes(schema).max(1);
-                let rows = crate::tuning::rows_within(target_mb, row_bytes);
+                let rows = (target_mb * 1024 * 1024) / row_bytes;
                 let rows = rows.clamp(1_000, 10_000_000);
                 let rows = if let Some(max_mb) = self.max_row_group_mb {
-                    let max_rows = crate::tuning::rows_within(max_mb, row_bytes).max(1_000);
+                    let max_rows = ((max_mb * 1024 * 1024) / row_bytes).max(1_000);
                     rows.min(max_rows)
                 } else {
                     rows

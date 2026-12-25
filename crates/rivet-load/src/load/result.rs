@@ -74,9 +74,9 @@ impl DmlCounts {
     /// The sum of two jobs' counts.
     pub fn plus(self, other: DmlCounts) -> DmlCounts {
         DmlCounts {
-            inserted: self.inserted.saturating_add(other.inserted),
-            updated: self.updated.saturating_add(other.updated),
-            deleted: self.deleted.saturating_add(other.deleted),
+            inserted: self.inserted + other.inserted,
+            updated: self.updated + other.updated,
+            deleted: self.deleted + other.deleted,
         }
     }
 }
@@ -158,9 +158,7 @@ impl JobJournal {
 
 /// The sum of the values the jobs reported, or `None` when none reported one.
 fn sum_reported(jobs: &[WarehouseJob], field: fn(&WarehouseJob) -> Option<u64>) -> Option<u64> {
-    jobs.iter()
-        .filter_map(field)
-        .reduce(|a, b| a.saturating_add(b))
+    jobs.iter().filter_map(field).reduce(|a, b| a + b)
 }
 
 /// The warehouse objects a table's command works on, named by its loader's own `fqtn`.

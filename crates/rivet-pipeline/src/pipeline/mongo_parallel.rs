@@ -162,7 +162,7 @@ fn range_worker_pages(
             page,
             &format!("export '{}': parallel worker {worker}", plan.export_name),
         )?;
-        page = page.saturating_add(1);
+        page += 1;
         match next {
             Some(v) => last = Some(v),
             None => break,

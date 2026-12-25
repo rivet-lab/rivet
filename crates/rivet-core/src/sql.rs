@@ -104,11 +104,7 @@ pub fn strip_simple_projection_from(base_query: &str) -> Option<&str> {
     if !is_plain_column_list(projection) {
         return None;
     }
-    parse_bare_table_ident(
-        after_select
-            .get(from_at.saturating_add("from".len())..)?
-            .trim_start(),
-    )
+    parse_bare_table_ident(after_select.get(from_at + "from".len()..)?.trim_start())
 }
 
 /// Byte offset of the first whitespace/boundary-delimited `from` keyword
@@ -117,22 +113,20 @@ pub fn strip_simple_projection_from(base_query: &str) -> Option<&str> {
 /// is matched on bytes, so the offset and the byte after the keyword are char boundaries.
 fn find_from_keyword(s: &str) -> Option<usize> {
     let bytes = s.as_bytes();
-    let mut i = 0usize;
-    while i.saturating_add(4) <= bytes.len() {
+    let mut i = 0;
+    while i + 4 <= bytes.len() {
         if seeded!(
             "projection-scan-cut-mid-character",
             s.split_at(i).1.split_at(4).0.eq_ignore_ascii_case("from"),
             bytes
-                .get(i..i.saturating_add(4))
+                .get(i..(i + 4))
                 .is_some_and(|word| word.eq_ignore_ascii_case(b"from"))
         ) && byte_before(bytes, i).is_none_or(|b| b.is_ascii_whitespace())
-            && bytes
-                .get(i.saturating_add(4))
-                .is_none_or(u8::is_ascii_whitespace)
+            && bytes.get(i + 4).is_none_or(u8::is_ascii_whitespace)
         {
             return Some(i);
         }
-        i = i.saturating_add(1);
+        i += 1;
     }
     None
 }
@@ -354,13 +348,13 @@ fn comment_len(rest: &[u8]) -> usize {
     while i < rest.len() && open > 0 {
         let tail = rest.get(i..).unwrap_or_default();
         if tail.starts_with(b"*/") {
-            open = open.saturating_sub(1);
-            i = i.saturating_add(2);
+            open -= 1;
+            i += 2;
         } else if tail.starts_with(b"/*") {
-            open = open.saturating_add(1);
-            i = i.saturating_add(2);
+            open += 1;
+            i += 2;
         } else {
-            i = i.saturating_add(1);
+            i += 1;
         }
     }
     i
@@ -384,25 +378,25 @@ fn outer_keyword(query: &str, keyword: &str) -> Option<usize> {
     while let Some(&c) = b.get(i) {
         if let Some(end) = quote {
             quote = Some(end).filter(|&e| e != c);
-            i = i.saturating_add(1);
+            i += 1;
             continue;
         }
         let tail = b.get(i..).unwrap_or_default();
         let comment = comment_len(tail);
         if comment > 0 {
-            i = i.saturating_add(comment);
+            i += comment;
             continue;
         }
         quote = quote_closer(c);
         match c {
-            b'(' => depth = depth.saturating_add(1),
+            b'(' => depth += 1,
             b')' => depth = depth.saturating_sub(1),
             _ => {}
         }
         if depth == 0 && keyword_at(tail, kw) && !byte_before(b, i).is_some_and(ident_byte) {
             return Some(i);
         }
-        i = i.saturating_add(1);
+        i += 1;
     }
     None
 }
@@ -488,7 +482,7 @@ fn ends_relation(rest: &str) -> bool {
 /// The relation the outermost `FROM` of `query` names first, part by part, and the text after that name; comments count as whitespace, and `only` skips PostgreSQL's `ONLY` before the name.
 fn outer_name(query: &str, only: bool) -> Option<(Vec<NamePart>, &str)> {
     let from = outer_keyword(query, "from")?;
-    let mut rest = skip_blank(query.get(from.saturating_add(4)..)?);
+    let mut rest = skip_blank(query.get(from + 4..)?);
     if only && keyword_at(rest.as_bytes(), b"only") {
         rest = skip_blank(rest.get(4..)?);
     }
@@ -694,9 +688,9 @@ pub fn outer_from_relation(query: &str) -> Option<String> {
 /// [`outer_from_relation`] with the bytes of `query` that spell the relation.
 fn outer_relation(query: &str) -> Option<(String, std::ops::Range<usize>)> {
     let (ident, closer) = (ident_byte, quote_closer);
-    let after_from = outer_keyword(query, "from")?.saturating_add(4);
+    let after_from = outer_keyword(query, "from")? + 4;
     let mut rest = skip_blank(query.get(after_from..)?);
-    let start = query.len().saturating_sub(rest.len());
+    let start = query.len() - rest.len();
     let mut parts: Vec<&str> = Vec::new();
     loop {
         let first = *rest.as_bytes().first()?;
@@ -713,12 +707,7 @@ fn outer_relation(query: &str) -> Option<(String, std::ops::Range<usize>)> {
         parts.push(part);
         match tail.strip_prefix('.') {
             Some(next) => rest = next,
-            None => {
-                return Some((
-                    parts.join("."),
-                    start..query.len().saturating_sub(tail.len()),
-                ));
-            }
+            None => return Some((parts.join("."), start..query.len() - tail.len())),
         }
     }
 }
@@ -742,15 +731,15 @@ fn split_select_list(list: &str) -> Vec<&str> {
         if let Some(end) = quote {
             quote = Some(end).filter(|&e| e != c);
         } else if let n @ 1.. = comment_len(b.get(i..).unwrap_or_default()) {
-            resume = i.saturating_add(n);
+            resume = i + n;
         } else {
             quote = quote_closer(c);
             match c {
-                b'(' => depth = depth.saturating_add(1),
+                b'(' => depth += 1,
                 b')' => depth = depth.saturating_sub(1),
                 b',' if depth == 0 => {
                     items.extend(list.get(start..i));
-                    start = i.saturating_add(1);
+                    start = i + 1;
                 }
                 _ => {}
             }
@@ -793,8 +782,8 @@ fn select_item(item: &str) -> SelectItem {
             let Some(at) = item.get(from..).and_then(|t| outer_keyword(t, "as")) else {
                 break;
             };
-            last = Some(from.saturating_add(at).saturating_add(2));
-            from = from.saturating_add(at.saturating_add(2));
+            last = Some(from + at + 2);
+            from += at + 2;
         }
         SelectItem::Expression {
             alias: last.and_then(|at| alias_only(item.get(at..)?)),
@@ -831,7 +820,7 @@ pub fn bare_column_source(query: &str, column: &str) -> Option<NamePart> {
     let query = query.trim_matches(|c: char| c.is_whitespace() || c == ';');
     let select = outer_keyword(query, "select")?;
     let from = outer_keyword(query, "from").filter(|&f| f > select)?;
-    let list = skip_blank(query.get(select.saturating_add(6)..from)?);
+    let list = skip_blank(query.get(select + 6..from)?);
     if ["distinct", "all", "unique", "top"]
         .iter()
         .any(|kw| keyword_at(list.as_bytes(), kw.as_bytes()))

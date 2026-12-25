@@ -305,14 +305,13 @@ impl Retyped {
             }
             Step::Bits(bits) => {
                 let bits = u32::try_from(*bits).ok()?;
-                stands(u64::BITS.saturating_sub(word(v)?.leading_zeros()) <= bits)
+                stands(u64::BITS - word(v)?.leading_zeros() <= bits)
             }
             Step::Digits(bits) => {
                 let digits = utf8(v).filter(|t| t.bytes().all(|b| b.is_ascii_digit()))?;
                 let number: u64 = digits.parse().ok()?;
                 let bits = u32::try_from(*bits).ok()?;
-                (u64::BITS.saturating_sub(number.leading_zeros()) <= bits)
-                    .then_some(RivetValue::UInt(number))
+                (u64::BITS - number.leading_zeros() <= bits).then_some(RivetValue::UInt(number))
             }
             Step::Label(labels) => stands(labels.iter().any(|l| l == utf8(v).unwrap_or("\0"))),
             Step::Members(labels) => stands(is_member_list(utf8(v)?, labels)),
@@ -387,7 +386,7 @@ fn fraction_fits(v: &RivetValue, digits: usize) -> Option<bool> {
         return Some(fraction.trim_end_matches('0').len() <= digits);
     };
     let kept = u32::try_from(digits.min(6)).ok()?;
-    Some(micros.is_multiple_of(10u64.pow(6u32.saturating_sub(kept))))
+    Some(micros % 10u64.pow(6 - kept) == 0)
 }
 
 /// Whether `text` lists `labels` in their declared order, each once.
@@ -440,7 +439,7 @@ fn printed(kind: Kind, digits: usize, v: &RivetValue) -> Option<String> {
         let text = if (secs, micros) == (0, 0) {
             "0000-00-00 00:00:00.000000".to_string()
         } else {
-            stamp(chrono::DateTime::from_timestamp(secs, micros.saturating_mul(1_000))?.naive_utc())
+            stamp(chrono::DateTime::from_timestamp(secs, micros * 1_000)?.naive_utc())
         };
         return cut_fraction(&text, digits);
     }
@@ -526,8 +525,7 @@ fn numbers_are_exact(json: &str) -> bool {
             let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
             exp.parse::<i64>().is_ok_and(|exp| {
                 digits.trim_start_matches('0').len() <= 15
-                    && i64::try_from(fraction)
-                        .is_ok_and(|f| exp.saturating_sub(f).unsigned_abs() <= 22)
+                    && i64::try_from(fraction).is_ok_and(|f| (exp - f).unsigned_abs() <= 22)
             })
         })
 }

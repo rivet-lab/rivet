@@ -98,7 +98,7 @@ impl KeyPairSigner {
             iss: self.issuer.clone(),
             sub: self.subject.clone(),
             iat: now,
-            exp: now.saturating_add(JWT_LIFETIME_SECS),
+            exp: now + JWT_LIFETIME_SECS,
         }
     }
 
@@ -124,9 +124,7 @@ impl KeyPairSigner {
         let token = Secret::new(signed);
         *cached = Some(CachedToken {
             token: token.clone(),
-            refresh_at: now
-                .saturating_add(JWT_LIFETIME_SECS)
-                .saturating_sub(JWT_REFRESH_MARGIN_SECS),
+            refresh_at: now + JWT_LIFETIME_SECS - JWT_REFRESH_MARGIN_SECS,
         });
         Ok(token)
     }
@@ -339,7 +337,7 @@ impl SnowflakeApi {
                         .into());
                     }
                     wait_before(attempt);
-                    attempt = attempt.saturating_add(1);
+                    attempt += 1;
                     reply = self.get_statement(&handle, None)?;
                 }
                 status => return Err(statement_error(status, &reply.body)),
@@ -397,7 +395,7 @@ impl SnowflakeApi {
                         anyhow::Error::new(e).context(format!("Snowflake {what} request failed"));
                 }
             }
-            attempt = attempt.saturating_add(1);
+            attempt += 1;
         }
         Err(last).context(crate::error::CodedError::new(
             codes::LOAD_WAREHOUSE_UNAVAILABLE,

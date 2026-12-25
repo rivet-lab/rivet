@@ -18,7 +18,7 @@ const HANG_GUARD: Duration = Duration::from_secs(300);
 /// `ceiling` widened by the instrumentation factor when `instrumented`.
 fn scaled(ceiling: Duration, instrumented: bool) -> Duration {
     if instrumented {
-        ceiling.saturating_mul(INSTRUMENTED_FACTOR)
+        ceiling * INSTRUMENTED_FACTOR
     } else {
         ceiling
     }
@@ -57,7 +57,7 @@ fn resident_now() -> u64 {
         .trim()
         .parse()
         .unwrap_or_else(|e| test_panic!("ps prints this process's resident KiB: {e:?}"));
-    kib.saturating_mul(1024)
+    kib * 1024
 }
 
 /// The most CPU time a large run may use for a small run's cost: `SCALE` times, with `LINEAR_SLACK`, never under the floor.
@@ -71,7 +71,7 @@ fn linear_allowance(small: Duration) -> Duration {
 fn costed<I, R>(run: &impl Fn(&I) -> R, input: &I) -> (Duration, R) {
     let before = thread_cpu();
     let out = run(input);
-    (thread_cpu().saturating_sub(before), out)
+    (thread_cpu() - before, out)
 }
 
 /// `work` on its own thread; a hang or a panic fails the test, and a hang is never the verdict of a cost.

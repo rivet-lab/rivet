@@ -866,8 +866,7 @@ fn rename_note(
     (file, latin): (&str, &str),
 ) -> String {
     let recovery = crate::source::cdc::checkpoint_identity::RECOVER;
-    let remedy = source.rename_column_remedy(table, file, latin, recovery);
-    format!("{remedy}{}", config_keys_note(export, file))
+    source.rename_column_remedy(table, file, latin, recovery) + &config_keys_note(export, file)
 }
 
 /// Drops renamed columns from an automatic clustering, returning the ones dropped.

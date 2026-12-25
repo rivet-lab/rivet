@@ -57,8 +57,8 @@ fn tokens(sql: &str) -> Vec<Token> {
 fn words_at(tokens: &[Token], at: usize, words: &[&str]) -> bool {
     words
         .iter()
-        .zip(at..)
-        .all(|(w, i)| matches!(tokens.get(i), Some(Token::Word(t)) if t == w))
+        .enumerate()
+        .all(|(i, w)| matches!(tokens.get(at + i), Some(Token::Word(t)) if t == w))
 }
 
 /// A table a statement names: its schema when spelled, and its name.
@@ -71,8 +71,8 @@ pub(crate) struct Named {
 /// The table name that starts at `at`.
 fn named_at(tokens: &[Token], at: usize) -> Option<Named> {
     let first = tokens.get(at)?.name()?.to_string();
-    let second = match tokens.get(at.saturating_add(1)) {
-        Some(Token::Mark('.')) => tokens.get(at.saturating_add(2)).and_then(Token::name),
+    let second = match tokens.get(at + 1) {
+        Some(Token::Mark('.')) => tokens.get(at + 2).and_then(Token::name),
         Some(_) | None => None,
     };
     Some(match second {
@@ -138,9 +138,8 @@ pub(crate) fn row_move(sql: &str) -> Option<RowMove> {
             .any(|p| words_at(&t, i, &[p]))
     };
     let find = |words: &[&str]| (0..t.len()).find(|&i| words_at(&t, i, words));
-    let on_partition = |word: &str| {
-        (0..t.len()).any(|i| words_at(&t, i, &[word]) && partition(i.saturating_add(1)))
-    };
+    let on_partition =
+        |word: &str| (0..t.len()).any(|i| words_at(&t, i, &[word]) && partition(i + 1));
     let made = |at: usize, other: Option<usize>, reaches_children: bool, truncate: bool| {
         Some(RowMove {
             tables: [Some(at), other]
@@ -157,12 +156,12 @@ pub(crate) fn row_move(sql: &str) -> Option<RowMove> {
         return made(2, None, true, true);
     }
     if words_at(&t, 0, &["DROP", "TABLE"]) {
-        let named = if words_at(&t, 2, &["IF", "EXISTS"]) {
-            4
-        } else {
-            2
-        };
-        return made(named, None, false, false);
+        return made(
+            2 + 2 * usize::from(words_at(&t, 2, &["IF", "EXISTS"])),
+            None,
+            false,
+            false,
+        );
     }
     if drops_cluster(&t) {
         return made(2, None, true, false);
@@ -185,17 +184,12 @@ pub(crate) fn row_move(sql: &str) -> Option<RowMove> {
         return made(2, None, true, false);
     }
     if on_partition("EXCHANGE") {
-        return made(
-            2,
-            find(&["WITH", "TABLE"]).map(|i| i.saturating_add(2)),
-            true,
-            false,
-        );
+        return made(2, find(&["WITH", "TABLE"]).map(|i| i + 2), true, false);
     }
     if find(&["INCLUDING", "ROWS"]).is_some() {
         return made(2, None, true, false);
     }
-    let renamed = find(&["RENAME", "TO"]).filter(|&i| !to_recycle_bin(i.saturating_add(2)));
+    let renamed = find(&["RENAME", "TO"]).filter(|&i| !to_recycle_bin(i + 2));
     renamed.and_then(|_| made(2, None, false, false))
 }
 

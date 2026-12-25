@@ -422,8 +422,10 @@ fn mysql_row_stats(rows: i64, avg: i64, data_len: i64) -> (i64, Option<i64>) {
     let row_count = rows.max(0);
     let raw_per_row = if avg > 0 {
         Some(avg)
+    } else if row_count > 0 {
+        Some(data_len / row_count)
     } else {
-        data_len.checked_div(row_count)
+        None
     };
     let per_row = raw_per_row.map(correct_innodb_avg_row_length);
     (row_count, per_row.filter(|b| *b > 0))
@@ -918,7 +920,7 @@ fn mysql_run_export(
         row_buf.push(row);
 
         if row_buf.len() >= ctl.target() {
-            total_rows = total_rows.saturating_add(row_buf.len());
+            total_rows += row_buf.len();
             let batch =
                 rows_to_record_batch_typed(&schema, &arrow_types, &row_buf, max_value_bytes)?;
             for (column, n) in nulled_dates(&schema, &arrow_types, &row_buf) {
@@ -961,7 +963,7 @@ fn mysql_run_export(
     }
 
     if !row_buf.is_empty() {
-        total_rows = total_rows.saturating_add(row_buf.len());
+        total_rows += row_buf.len();
         let batch = rows_to_record_batch_typed(&schema, &arrow_types, &row_buf, max_value_bytes)?;
         for (column, n) in nulled_dates(&schema, &arrow_types, &row_buf) {
             sink.note_nulled(&column, n);

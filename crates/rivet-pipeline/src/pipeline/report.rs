@@ -452,7 +452,7 @@ pub(super) fn shell_quote(s: &str) -> String {
     {
         return s.to_string();
     }
-    let mut out = String::with_capacity(s.len().saturating_add(2));
+    let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');
     for c in s.chars() {
         if c == '\'' {

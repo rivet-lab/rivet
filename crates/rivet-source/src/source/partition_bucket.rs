@@ -9,11 +9,9 @@ pub fn bucket_of(secs: i64, granularity: Granularity) -> i64 {
     match granularity {
         Granularity::Hour => secs.div_euclid(3_600),
         Granularity::Day => secs.div_euclid(86_400),
-        Granularity::Month => civil(secs).map_or(0, |t| {
-            i64::from(t.year())
-                .saturating_mul(12)
-                .saturating_add(i64::from(t.month0()))
-        }),
+        Granularity::Month => {
+            civil(secs).map_or(0, |t| i64::from(t.year()) * 12 + i64::from(t.month0()))
+        }
         Granularity::Year => civil(secs).map_or(0, |t| i64::from(t.year())),
     }
 }

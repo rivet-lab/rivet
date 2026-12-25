@@ -252,7 +252,7 @@ impl StateStore {
                      VALUES (?1, ?2, ?3, ?4, 'pending', 0, ?5)",
                     &[
                         run_id.into(),
-                        first.saturating_add(i as i64).into(),
+                        (first + i as i64).into(),
                         start.to_string().into(),
                         end.to_string().into(),
                         now.as_str().into(),
@@ -541,16 +541,16 @@ impl StateStore {
             .map(|(run_id, _)| run_id)
             .collect();
         self.transaction(|| {
-            let mut removed = 0usize;
+            let mut removed = 0;
             for rid in &run_ids {
                 self.execute(
                     "DELETE FROM chunk_task WHERE run_id = ?1",
                     &[rid.as_str().into()],
                 )?;
-                removed = removed.saturating_add(self.execute(
+                removed += self.execute(
                     "DELETE FROM chunk_run WHERE run_id = ?1",
                     &[rid.as_str().into()],
-                )?);
+                )?;
                 self.forget_run_shape(rid)?;
             }
             self.execute(

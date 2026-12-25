@@ -341,7 +341,7 @@ fn escape_mssql_literal(s: &str) -> String {
 
 /// Quote `s` as a MySQL `'…'` string literal, escaping `\` and `'` the MySQL default way (`\\`, `\'`).
 fn escape_mysql_literal(s: &str) -> String {
-    let mut out = String::with_capacity(s.len().saturating_add(2));
+    let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');
     for c in s.chars() {
         match c {
@@ -370,7 +370,7 @@ fn mssql_cursor_literal(value: &str, base_query: &str, key_expr: &str) -> String
         .duration_round(chrono::TimeDelta::nanoseconds(100))
         .map_or(iso, |r| {
             let mut s = r.format("%Y-%m-%dT%H:%M:%S%.9f").to_string();
-            s.truncate(s.len().saturating_sub(2));
+            s.truncate(s.len() - 2);
             s
         });
     format!("CAST({} AS DATETIME2(7))", escape_mssql_literal(&fitted))

@@ -63,7 +63,7 @@ pub fn time_outside_day(us: i64) -> String {
 /// `[-]H:MM:SS.ffffff` for a message.
 fn fmt_micros_as_time(us: i64) -> String {
     let (sign, a) = if us.is_negative() {
-        ("-", us.saturating_neg())
+        ("-", -us)
     } else {
         ("", us)
     };

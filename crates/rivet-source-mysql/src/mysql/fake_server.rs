@@ -118,9 +118,9 @@ fn try_write_row(s: &mut TcpStream, cells: &[Option<&str>]) -> io::Result<()> {
         }
         try_write_packet(s, seq, &column_definition("c", 33, 255, 0xfd, 0, 0))?;
     }
-    try_write_packet(s, count.saturating_add(2), &EOF)?;
-    try_write_packet(s, count.saturating_add(3), &row)?;
-    try_write_packet(s, count.saturating_add(4), &EOF)
+    try_write_packet(s, count + 2, &EOF)?;
+    try_write_packet(s, count + 3, &row)?;
+    try_write_packet(s, count + 4, &EOF)
 }
 
 /// Serve one connection: every query holding `asked` answers the one cell `answer`, every other command is OK.
