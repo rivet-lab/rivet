@@ -627,6 +627,7 @@ mod tests {
         let readable = crate::source::cdc::ReadableColumns {
             columns: vec!["id".to_string()],
             select: String::new(),
+            unreadable: Vec::new(),
         };
         let resolved = Arc::new(HashMap::from([("public.t".to_string(), readable)]));
         let configured = ["public.t".to_string()];

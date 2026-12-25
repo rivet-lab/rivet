@@ -484,6 +484,7 @@ source:
 |---|---|
 | Readable set | Each column is judged by `has_column_privilege(.., 'SELECT')`, read once before the anchor and shared by the snapshot legs, the stream open and every batch read |
 | Hidden column | Never in a Parquet part or its schema |
+| Column added later | Not delivered until a grant covers it. Each run warns with the names of the columns it leaves out; values written before the grant are not delivered later |
 | Grant change during a run | The readable set is read again at each batch of the slot, after the batch is peeked and before any of its rows is processed. A captured table whose readable set changed (a `REVOKE`, a `GRANT`, an `ALTER TABLE` under a table-level grant) is refused with `RIVET_SOURCE_CDC_GRANTS_CHANGED` (exit 2), nothing of that batch delivered and the checkpoint kept; a re-run reads the grants as they are now and resumes. A `REVOKE` that is undone before the next read is not seen |
 | Grant change since the read | The same refusal when the stream opens, before the slot is created |
 | Update of hidden columns only | Under `REPLICA IDENTITY FULL` (both images in the slot) the update is not delivered and the checkpoint advances over it. Under the default identity the slot carries no old image, so it cannot be told from an update of a readable column: it is delivered with the readable columns |
@@ -702,6 +703,7 @@ exports:
 |---|---|
 | Readable set | One query per table at run start: every column of `sys.columns` with the server's `SELECT` verdict, in `column_id` order |
 | Hidden column | Never in a Parquet part, a schema, the spill or the load plan: batch and snapshot select the readable list, the stream reads an instance made of exactly it |
+| Column added later | Not delivered until a grant covers it and an instance captures it. Each run warns with the names of the columns it leaves out |
 | Instance captures a column the login may not read | Refused with `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1) naming the columns and the `sys.sp_cdc_enable_table ... @captured_column_list` statement over the readable ones. Create that instance and point `cdc.capture_instance` at it |
 | Instance leaves out a readable column | Refused the same way: every change would miss a column the baseline carries |
 | Instance equal to the readable set (a subset of the table) | Read as a whole image |

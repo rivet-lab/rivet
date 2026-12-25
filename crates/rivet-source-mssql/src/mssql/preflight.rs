@@ -255,6 +255,7 @@ mod tests {
                 ReadableColumns {
                     columns: vec!["id".into()],
                     select: select.into(),
+                    unreadable: Vec::new(),
                 },
             ),
             None => ScriptedCatalog::default(),

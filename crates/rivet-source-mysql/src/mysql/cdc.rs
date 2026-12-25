@@ -6513,6 +6513,7 @@ mod quiet_end_tests {
         let readable = ReadableColumns {
             columns: vec!["id".into()],
             select: String::new(),
+            unreadable: Vec::new(),
         };
         stream.readable = Some([("t".to_string(), readable)].into());
         assert!(stream.refuse_changed_grants().is_ok(), "no change met");

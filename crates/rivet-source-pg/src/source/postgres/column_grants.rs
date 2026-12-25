@@ -40,18 +40,18 @@ pub(crate) fn denied_by_server(err: &anyhow::Error) -> Option<String> {
         })
 }
 
-/// The relation a configured name means and the columns of it the account may `SELECT`, in table order, each judged by the server; `None` when it may read none or there is no such table.
+/// The relation a configured name means and its columns in table order, split by the server into those the account may `SELECT` and the rest; `None` when it may read none or there is no such table.
 fn read_columns(
     client: &mut Client,
     configured: &str,
 ) -> Result<Option<(String, String, ReadableColumns)>> {
     let rows = client.query(
-        "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, a.attname::pg_catalog.text \
+        "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, a.attname::pg_catalog.text, \
+                has_column_privilege(c.oid, a.attnum, 'SELECT') \
          FROM pg_class c \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
          JOIN pg_attribute a ON a.attrelid = c.oid \
          WHERE c.oid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped \
-           AND has_column_privilege(c.oid, a.attnum, 'SELECT') \
          ORDER BY a.attnum",
         &[&configured],
     )?;
@@ -59,14 +59,28 @@ fn read_columns(
         return Ok(None);
     };
     let (schema, table): (String, String) = (first.get(0), first.get(1));
-    let columns: Vec<String> = rows.iter().map(|r| r.get(2)).collect();
+    let named = |may: bool| -> Vec<String> {
+        rows.iter()
+            .filter(|r| r.get::<_, bool>(3) == may)
+            .map(|r| r.get(2))
+            .collect()
+    };
+    let (columns, unreadable) = (named(true), named(false));
+    if columns.is_empty() {
+        return Ok(None);
+    }
     let select = projection_sql(
         crate::sql::dialect::SqlEngine::Postgres,
         Some(&schema),
         &table,
         &columns,
     );
-    Ok(Some((schema, table, ReadableColumns { columns, select })))
+    let readable = ReadableColumns {
+        columns,
+        select,
+        unreadable,
+    };
+    Ok(Some((schema, table, readable)))
 }
 
 /// The relation a configured name means and the columns of it the account may `SELECT`; refused when it may read none.
@@ -234,6 +248,7 @@ mod tests {
         ReadableColumns {
             columns: names(cols),
             select: String::new(),
+            unreadable: Vec::new(),
         }
     }
 

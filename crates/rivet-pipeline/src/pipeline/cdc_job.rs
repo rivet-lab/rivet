@@ -384,18 +384,20 @@ pub fn resolve_grants(
         })
         .collect();
     let secret = config.source.resolve_url()?;
-    (engines.of)(config.source.source_type)
-        .resolve_column_grants(
-            secret.expose(),
-            config.source.tls.as_ref(),
-            &tables,
-            &declared,
-            export
-                .cdc
-                .as_ref()
-                .and_then(|c| c.capture_instance.as_deref()),
-        )
-        .map(Some)
+    let grants = (engines.of)(config.source.source_type).resolve_column_grants(
+        secret.expose(),
+        config.source.tls.as_ref(),
+        &tables,
+        &declared,
+        export
+            .cdc
+            .as_ref()
+            .and_then(|c| c.capture_instance.as_deref()),
+    )?;
+    for said in tables.iter().filter_map(|t| grants.get(t)?.left_out(t)) {
+        log::warn!("{said}");
+    }
+    Ok(Some(grants))
 }
 
 /// One captured table's baseline leg before its state is read: the label, the relation its read names, its destination.
