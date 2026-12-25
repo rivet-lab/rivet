@@ -92,6 +92,22 @@ fn derive_decimal_ps(column_length: u32, scale: u8, signed: bool) -> Option<(u8,
 /// The widest `BIT(n)` whose every value fits a signed 64-bit integer; `BIT(64)` is delivered unsigned.
 const BIT_INT64_MAX_WIDTH: u32 = 63;
 
+/// The common kinds the columns the mapper tells apart are read as: every wire type, signed and not, one wide and wider, binary and text.
+pub(super) fn common_kinds() -> Vec<CommonKind> {
+    let columns = (0..=u8::MAX)
+        .filter_map(|n| ColumnType::try_from(n).ok())
+        .flat_map(|t| [ColumnFlags::empty(), ColumnFlags::UNSIGNED_FLAG].map(|f| (t, f)))
+        .flat_map(|(t, f)| [1, 11].map(|length| (t, f, length)))
+        .flat_map(|(t, f, length)| [63, 33].map(|c| (t, f, length, c)))
+        .map(|(t, flags, length, charset)| {
+            mysql::Column::new(t)
+                .with_flags(flags)
+                .with_column_length(length)
+                .with_character_set(charset)
+        });
+    CommonKind::each_once(columns.filter_map(|c| mysql_common_kind(&c)))
+}
+
 /// The common kind a MySQL column is read as, or `None` for a type this engine alone carries.
 fn mysql_common_kind(col: &mysql::Column) -> Option<CommonKind> {
     use mysql::consts::ColumnType::*;

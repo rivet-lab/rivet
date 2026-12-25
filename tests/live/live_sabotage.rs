@@ -1948,6 +1948,106 @@ fn query_column_added_then_removed(e: SqlEngine) {
     );
 }
 
+/// `rig` loads into `w`, then twice over: `change` gives every source row another value under its old cursor value, `state reset` has the next run read the table again, and the view of `table` serves the values `source` holds, before and after ClickHouse merges the log, and after a further delta that `grow` adds.
+fn equal_cursor_serves_the_newest(
+    w: &Warehouse,
+    rig: &Rig,
+    (table, key, value): (&str, &str, &str),
+    change: &dyn Fn(i64),
+    grow: &dyn Fn(),
+    source: &dyn Fn() -> Vec<(i64, i64)>,
+) {
+    let serves_the_source = |when: &str| {
+        w.load(rig);
+        let held = || w.loaded_pairs(table, key, value, true);
+        assert_eq!(held(), source(), "{when}");
+        w.merge_change_log(table);
+        assert_eq!(held(), source(), "{when}, once ClickHouse merged the log");
+    };
+    let reads_the_table_again = |version: i64| {
+        change(version);
+        ok(rig.cli(&["state", "reset", "--export", rig.export_name()]));
+        rig.run_ok();
+    };
+    rig.run_ok();
+    w.load(rig);
+    reads_the_table_again(1);
+    serves_the_source("after a whole pass over the log");
+    reads_the_table_again(2);
+    reads_the_table_again(3);
+    serves_the_source("after two whole passes landed by one load");
+    grow();
+    rig.run_ok();
+    serves_the_source("after a delta that follows the whole passes");
+}
+
+/// The sabotage row `equal_cursor_versions_clickhouse` on the source `kind`.
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(kind: SourceType) {
+    WarehouseKind::ClickHouse.needs_source::<()>(kind);
+    let w = Warehouse::of(WarehouseKind::ClickHouse, "sabtie").expect("the stand's ClickHouse");
+    match LiveSource::of(kind) {
+        LiveSource::Sql(e) => {
+            for (mode, lines) in [
+                ("incremental", &["cursor_column: id"][..]),
+                ("chunked", KEYSET_INCREMENTAL),
+            ] {
+                let (id, v) = (e.col("id"), e.col("v"));
+                let columns = format!("{id} {} PRIMARY KEY, {v} {}", e.int64(), e.int64());
+                let (table, _guard) = e.create("sab_tie", &columns);
+                add_rows(e, &table, 1..=10, "");
+                let rig = w.shape(e.rig(&table).restage(mode, lines), "id");
+                equal_cursor_serves_the_newest(
+                    &w,
+                    &rig,
+                    (&table, "id", "v"),
+                    &|_| e.exec(&format!("UPDATE {table} SET {v} = {v} + 100")),
+                    &|| add_rows(e, &table, 11..=13, ""),
+                    &|| e.id_v_pairs(&table),
+                );
+            }
+        }
+        LiveSource::Mongo => {
+            let db = unique_name("sab_tie");
+            let m = MongoTest::connect(MONGO_PORT, &db);
+            m.seed_string_id("t", 10);
+            let rig = Rig::mongo_batch("t")
+                .source_url(&MongoTest::url(MONGO_PORT, &db))
+                .mongo("page_size: 3, resume: true");
+            let value = std::cell::Cell::new(0);
+            let write = |q: mongodb::bson::Document, v: i64| {
+                let update = mongodb::bson::doc! {
+                    "q": q, "u": { "$set": { "v": v } }, "multi": true, "upsert": true
+                };
+                m.run_command_on(
+                    &db,
+                    mongodb::bson::doc! { "update": "t", "updates": [update] },
+                )
+                .expect("another value in the documents");
+            };
+            equal_cursor_serves_the_newest(
+                &w,
+                &w.shape(rig, "_id"),
+                (
+                    "t",
+                    "toInt64(substring(_id, 5))",
+                    "JSONExtractInt(toString(document), 'v')",
+                ),
+                &|version| {
+                    write(mongodb::bson::doc! {}, version * 100);
+                    value.set(version * 100);
+                },
+                &|| write(mongodb::bson::doc! { "_id": "sku-00011" }, 11),
+                &|| {
+                    let served = |g| if value.get() == 0 { g } else { value.get() };
+                    let grown = (m.count("t") > 10).then_some((11, 11));
+                    (1..=10).map(|g| (g, served(g))).chain(grown).collect()
+                },
+            );
+            m.drop_database();
+        }
+    }
+}
+
 /// An incremental export into ClickHouse whose source column is widened from 32 to 64 bits: the load is refused by code on every attempt, `rivet validate` leaves the refusal, and the `ALTER TABLE` the refusal prints, run as printed, lets the load deliver the source.
 fn source_column_widened(e: SqlEngine) {
     let Some((table, _guard, w, mut rig)) = logged_in_the_warehouse(e, e.int32()) else {
@@ -2189,6 +2289,80 @@ fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walk
     let (_forward, url) = respelled_source(&source.url);
     let mut rig = source.rig.source_url(&url);
     walks_out_of_a_respelled_source(&mut rig);
+}
+
+/// Refuse `rig`'s run twice with RIVET_STATE_EXPORT_RENAMED, then walk out: `state accept` continues from the moved progress, the old name `old` put back continues, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, and neither `state reset` nor `state reset-chunks` lifts the refusal.
+fn walks_out_of_a_rename(rig: &mut Rig, old: &str) {
+    let export = rig.export_name().to_string();
+    let refused = Refused::by_code("RIVET_STATE_EXPORT_RENAMED", 5);
+    let fresh = tempfile::tempdir().unwrap();
+    rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            Remedy::new("moves the progress from", Then::DeliversTheSource, |r| {
+                state(r, "accept", &export)
+            }),
+            Remedy::new(
+                "or put the old name back",
+                Then::DeliversTheSource,
+                |r| r.rebuilt(|r| r.export_named(old)),
+            ),
+            Remedy::new(
+                &format!(
+                    "`rivet state accept` followed by `rivet state reset -c <config> --export {export}`"
+                ),
+                Then::DeliversTheSource,
+                |r| {
+                    state(r, "accept", &export);
+                    state(r, "reset", &export);
+                    std::fs::remove_dir_all(r.out_dir()).expect("empty the destination");
+                    std::fs::create_dir_all(r.out_dir()).expect("the destination directory");
+                },
+            ),
+            Remedy::new(
+                "give it a destination of its own",
+                Then::DeliversTheSource,
+                |r| r.rebuilt(|r| r.dest_path(fresh.path().to_path_buf())),
+            ),
+            Remedy::wrong(
+                "runs `rivet state reset`, which clears only the progress of the new name",
+                Then::Refuses(refused),
+                |r| state(r, "reset", &export),
+            ),
+            Remedy::wrong(
+                "runs `rivet state reset-chunks`, the sibling of the command the text names",
+                Then::Refuses(refused),
+                |r| state(r, "reset-chunks", &export),
+            ),
+        ],
+    );
+}
+
+/// RIVET_STATE_EXPORT_RENAMED: an export of the source `kind` that ran once, then only its name edited and three more source rows; on a SQL engine a `keyset_incremental` export is refused the same way.
+fn a_renamed_export_is_refused_and_walked_out(kind: SourceType) {
+    let source = continuing(kind, "sab_rename");
+    source.rig.run_ok();
+    (source.grow)(N + 1..=N + 3);
+    let old = source.rig.export_name().to_string();
+    let mut rig = source.rig.export_named(&format!("{old}_v2"));
+    walks_out_of_a_rename(&mut rig, &old);
+    if kind == SourceType::Mongo {
+        return;
+    }
+    let engine = sql(kind);
+    let (table, _guard) = seeded(engine, "sab_rename_ks");
+    let rig = engine.staged(engine.rig(&table), "chunked", KEYSET_INCREMENTAL);
+    rig.run_ok();
+    engine.insert(&table, N + 1..=N + 3, 170, Some(10));
+    let renamed = format!("{}_v2", rig.export_name());
+    let rig = rig.export_named(&renamed);
+    let refused = Refused::by_code("RIVET_STATE_EXPORT_RENAMED", 5);
+    assert_refused(&rig.run(), refused);
+    state(&rig, "accept", &renamed);
+    rig.run_ok();
+    plan_and_apply_of_a_renamed_export_are_refused_until_the_progress_is_accepted(engine);
 }
 
 /// The state database file of `rig`.
@@ -4117,6 +4291,43 @@ fn plan_and_apply_under_another_host_spelling_are_refused_postgres() {
     );
 }
 
+/// The sibling entry points: `rivet plan` and `rivet apply` of a plan sealed before the old name ran are refused with RIVET_STATE_EXPORT_RENAMED under a new export name, write nothing, and a plan sealed after `state accept` applies.
+fn plan_and_apply_of_a_renamed_export_are_refused_until_the_progress_is_accepted(
+    engine: SqlEngine,
+) {
+    let (table, _guard) = seeded(engine, "sab_rename_plan");
+    let rig = Shape::Incremental
+        .staged(engine, engine.rig(&table))
+        .source_url_env("DATABASE_URL");
+    let env = [("DATABASE_URL", engine.url())];
+    let (old, plan) = (
+        rig.export_name().to_string(),
+        rig.out_dir().with_file_name("renamed-plan.json"),
+    );
+    let renamed = format!("{old}_v2");
+    let rig = rig.export_named(&renamed);
+    ok(rig.plan_json_env(&plan, &[], &env));
+    let rig = rig.export_named(&old);
+    ok(rig.run_args_env(&[], &env));
+    engine.insert(&table, N + 1..=N + 3, 170, Some(10));
+    let rig = rig.export_named(&renamed);
+    let parts = std::fs::read_dir(rig.out_dir()).unwrap().count();
+    let refused = Refused::by_code("RIVET_STATE_EXPORT_RENAMED", 5);
+    let late = plan.with_file_name("renamed-plan-2.json");
+    assert_refused(&rig.plan_json_env(&late, &[], &env), refused);
+    assert!(!late.exists(), "a refused plan writes no artifact");
+    assert_refused(&rig.apply_env(&plan, &[], &env), refused);
+    assert_eq!(
+        std::fs::read_dir(rig.out_dir()).unwrap().count(),
+        parts,
+        "neither refusal wrote a part"
+    );
+    ok(rig.cli_env(&["state", "accept", "--export", &renamed], &env));
+    ok(rig.plan_json_env(&late, &[], &env));
+    ok(rig.apply_env(&late, &[], &env));
+    ok(rig.run_args_env(&[], &env));
+}
+
 /// Upgrade: a cursor the previous release wrote under `127.0.0.1` is refused by this build under another loopback port of the same server, and `state accept` continues it; the cell skips without `RIVET_PREV_RELEASE_BIN`.
 #[test]
 #[ignore = "live: requires docker compose postgres and RIVET_PREV_RELEASE_BIN"]
@@ -4994,6 +5205,42 @@ fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walk
     an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out(
         SourceType::Mongo,
     )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_renamed_export_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_renamed_export_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_renamed_export_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_renamed_export_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_renamed_export_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_renamed_export_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_renamed_export_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_renamed_export_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_renamed_export_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_renamed_export_is_refused_and_walked_out(SourceType::Mongo)
 }
 
 #[test]
@@ -7597,6 +7844,42 @@ fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mssql
 fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(SourceType::Mongo)
 }
 
 #[test]
