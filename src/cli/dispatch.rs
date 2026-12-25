@@ -1653,7 +1653,7 @@ mod subcommand_error_tests {
         assert_eq!(names(&asked), ["s"]);
     }
 
-    /// `rivet check` ends in an error for a config the planner refuses, before any connection is made.
+    /// `rivet check` ends with the refusal of `run` for a config the planner refuses, before any connection is made.
     #[test]
     fn check_fails_on_a_config_the_planner_refuses() {
         let dir = tempfile::tempdir().unwrap();
@@ -1669,9 +1669,28 @@ mod subcommand_error_tests {
         let path = cfg.to_str().unwrap().to_string();
         let err = super::dispatch_check(path, None, vec![], false, false, false, None)
             .expect_err("a config the planner refuses must fail `check`");
-        assert!(
-            format!("{err:#}").contains("1 export(s) cannot be planned"),
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some(crate::error::codes::CONFIG_MODE_SETTING_INVALID.id),
             "{err:#}"
+        );
+    }
+
+    /// A failed probe gives way to a coded refusal of `run` alone.
+    #[test]
+    fn a_failed_probe_gives_way_to_a_coded_refusal_only() {
+        use crate::error::codes;
+        let probe = || crate::error::coded(codes::CLI_PREFLIGHT_FAILED, "the probe");
+        let stop = |refusal: Option<anyhow::Error>| {
+            let plans = refusal.map(|e| ("orders".to_string(), Err(e)));
+            crate::error::error_code(&super::stop_of(probe(), plans.into_iter().collect()))
+        };
+        let own = Some(codes::CLI_PREFLIGHT_FAILED.id);
+        assert_eq!(stop(None), own);
+        assert_eq!(stop(Some(std::io::Error::other("no code").into())), own);
+        assert_eq!(
+            stop(Some(crate::error::coded(codes::CONFIG_YAML_INVALID, "no"))),
+            Some(codes::CONFIG_YAML_INVALID.id)
         );
     }
 
