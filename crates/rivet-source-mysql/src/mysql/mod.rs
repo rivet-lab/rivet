@@ -153,7 +153,7 @@ impl MysqlSource {
         if limits == crate::tuning::StatementLimits::default() {
             return read(&mut conn, 0);
         }
-        let lock = self.session.lock_limit();
+        let lock = self.session.limits_within(0);
         let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, lock)?;
         read(guard.conn(), limits.statement_timeout_s)
             .map_err(|e| timed_out(e, limits.statement_timeout_s))
@@ -162,10 +162,7 @@ impl MysqlSource {
     /// The first cell of `sql`'s first row under `max_execution_time` of `statement_timeout_s` seconds (0 = the server's).
     fn scalar_within(&mut self, sql: &str, statement_timeout_s: u64) -> Result<Option<String>> {
         let mut conn = self.pool.get_conn()?;
-        let limits = crate::tuning::StatementLimits {
-            statement_timeout_s,
-            ..self.session.lock_limit()
-        };
+        let limits = self.session.limits_within(statement_timeout_s);
         let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, limits)?;
         let row: Option<mysql::Row> = guard
             .conn()
@@ -572,10 +569,10 @@ impl SessionPlan {
         *self.limits.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// [`SessionPlan::limits`] without the statement limit, which only some reads want.
-    fn lock_limit(&self) -> crate::tuning::StatementLimits {
+    /// [`SessionPlan::limits`] with `statement_timeout_s` as the statement limit (0 = the server's).
+    fn limits_within(&self, statement_timeout_s: u64) -> crate::tuning::StatementLimits {
         crate::tuning::StatementLimits {
-            statement_timeout_s: 0,
+            statement_timeout_s,
             ..self.limits()
         }
     }
@@ -1003,7 +1000,7 @@ impl Catalog for MysqlSource {
         );
         let mut conn = self.pool.get_conn()?;
         let mut guard =
-            MysqlSessionGuard::apply(&mut conn, &self.session, self.session.lock_limit())?;
+            MysqlSessionGuard::apply(&mut conn, &self.session, self.session.limits_within(0))?;
         let cols: Vec<String> = guard.conn().query(sql)?;
         Ok(crate::source::split_key_list(Some(cols.join("\u{1f}"))))
     }
@@ -1176,7 +1173,7 @@ impl super::Source for MysqlSource {
         let rows: Vec<(String, String)> = (|| -> Result<Vec<(String, String)>> {
             let mut conn = self.pool.get_conn()?;
             let mut guard =
-                MysqlSessionGuard::apply(&mut conn, &self.session, self.session.lock_limit())?;
+                MysqlSessionGuard::apply(&mut conn, &self.session, self.session.limits_within(0))?;
             Ok(guard.conn().query(
                 "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('version', 'max_execution_time', \
                  'sql_mode', 'time_zone', 'wait_timeout', 'max_connections')",
@@ -1210,6 +1207,28 @@ fn read_no_rows(total_rows: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A read takes the lock limit of the export and the statement limit it names itself.
+    #[test]
+    fn a_read_keeps_the_exports_lock_limit_under_its_own_statement_limit() {
+        use crate::tuning::StatementLimits;
+        let told = StatementLimits {
+            statement_timeout_s: 7,
+            lock_timeout_s: 3,
+        };
+        let plan = super::SessionPlan {
+            limits: std::sync::Mutex::new(told),
+            ..Default::default()
+        };
+        assert_eq!(plan.limits(), told);
+        for statement_timeout_s in [0, 5] {
+            let own = StatementLimits {
+                statement_timeout_s,
+                ..told
+            };
+            assert_eq!(plan.limits_within(statement_timeout_s), own);
+        }
+    }
+
     #[test]
     fn a_read_of_no_rows_gets_an_empty_schema_and_a_read_of_one_does_not() {
         assert!(super::read_no_rows(0));
