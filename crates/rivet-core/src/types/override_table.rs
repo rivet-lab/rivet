@@ -546,6 +546,10 @@ mod tests {
             Vec::new()
         }
 
+        fn cdc_common_kinds(&self) -> Vec<CommonKind> {
+            vec![]
+        }
+
         fn reads(&self, _native: &str, _src: Kind, _tgt: Kind) -> bool {
             true
         }
@@ -607,6 +611,10 @@ mod tests {
 
         fn native_types(&self) -> Vec<String> {
             Vec::new()
+        }
+
+        fn cdc_common_kinds(&self) -> Vec<CommonKind> {
+            vec![]
         }
 
         fn reads(&self, native: &str, _src: Kind, _tgt: Kind) -> bool {

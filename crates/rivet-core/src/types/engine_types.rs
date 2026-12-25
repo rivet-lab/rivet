@@ -17,9 +17,7 @@ pub trait EngineTypes: Sync {
     fn native_types(&self) -> Vec<String>;
 
     /// The common kinds a column the change stream captures is read as; every kind of the engine unless its stream refuses some column types.
-    fn cdc_common_kinds(&self) -> Vec<CommonKind> {
-        self.common_kinds()
-    }
+    fn cdc_common_kinds(&self) -> Vec<CommonKind>;
 
     /// Whether the batch converter turns a column of kind `src`, declared `native`, into kind `tgt`.
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool;
@@ -70,6 +68,10 @@ impl EngineTypes for UnreadTypes {
     }
 
     fn native_types(&self) -> Vec<String> {
+        vec![]
+    }
+
+    fn cdc_common_kinds(&self) -> Vec<CommonKind> {
         vec![]
     }
 

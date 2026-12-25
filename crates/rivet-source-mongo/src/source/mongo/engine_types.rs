@@ -20,6 +20,10 @@ impl EngineTypes for MongoEngine {
         vec![]
     }
 
+    fn cdc_common_kinds(&self) -> Vec<CommonKind> {
+        vec![]
+    }
+
     fn reads(&self, _native: &str, src: Kind, tgt: Kind) -> bool {
         src == Kind::Json && tgt == Kind::Text
     }
