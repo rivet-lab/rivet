@@ -2395,7 +2395,7 @@ fn a_skewed_uniqueidentifier_keyset_keeps_row_percentiles_mssql() {
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
 }
 
-/// `chunk_by_key` with `parallel: 4` delivers every key of `1..=3000` exactly once and fans out to at least two range workers.
+/// `chunk_by_key` with `parallel: 4` delivers every key of `1..=3000` exactly once over more ranges than source connections: one per worker, the runner's and the planner's.
 fn parallel_keyset_fans_out_and_reads_every_key(kind: SourceType) {
     let e = sql(kind);
     let _duckdb = e.alive_with::<DuckDb>();
@@ -2403,8 +2403,10 @@ fn parallel_keyset_fans_out_and_reads_every_key(kind: SourceType) {
     let (table, _guard) = e.create("pk_par", &columns);
     e.insert_rows(&table, "id, payload", 1..=3000, |i| format!("({i}, {i})"));
     let lines = ["chunk_by_key: id", "parallel: 4", "chunk_size: 500"];
-    let rig = e.staged(e.rig(&table), "chunked", &lines);
+    let (forward, via) = respelled_source(e.url());
+    let rig = e.staged(e.rig(&table).source_url(&via), "chunked", &lines);
     rig.run_ok();
+    let opened = forward.accepted();
     let out = rig.out_dir();
     assert_eq!(
         duckdb_total_parquet_rows(&out),
@@ -2416,10 +2418,14 @@ fn parallel_keyset_fans_out_and_reads_every_key(kind: SourceType) {
         (1..=3000).collect::<BTreeSet<i64>>(),
         "the union of all workers' keys must equal 1..=n"
     );
-    let workers = worker_fanout(&out);
+    let ranges = worker_fanout(&out);
     assert!(
-        workers >= 2,
-        "parallel keyset must fan out to ≥2 workers, got {workers} — the boundary probe collapsed"
+        ranges > 6,
+        "{ranges} ranges: the boundary probe collapsed, or a connection per range would fit too"
+    );
+    assert!(
+        opened <= 6,
+        "{opened} source connections for 4 workers over {ranges} ranges"
     );
 }
 

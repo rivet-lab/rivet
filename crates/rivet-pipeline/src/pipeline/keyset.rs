@@ -1156,6 +1156,7 @@ pub(crate) fn run_keyset_parallel(
     let slots = crate::resource::Semaphore::new(parallel.max(1));
     let governor = crate::pipeline::governor::GovernorHarness::arm(engines, plan, parallel);
 
+    let idle = super::chunked::IdleSources::new(engines);
     std::thread::scope(|scope| {
         governor.spawn_into(
             scope,
@@ -1169,14 +1170,15 @@ pub(crate) fn run_keyset_parallel(
             let dest = std::sync::Arc::clone(&dest);
             let (plan_r, key_plan_r, ext_r, tag_r, key_r) =
                 (plan, &key_plan, &ext, run_tag.as_str(), key.as_str());
-            let (fan_r, rfirst_r, rmax_r) = (&fan, &range_first, &range_max);
+            let (fan_r, rfirst_r, rmax_r, idle_r) = (&fan, &range_first, &range_max, &idle);
             let (sref_r, rid_r, sem_r, slots_r) = (&state_ref, run_id.as_str(), &semaphore, &slots);
             #[expect(clippy::as_conversions)]
-            let unit = super::commit::UnitId::Range(ridx as i64);
+            let nth = ridx as i64;
+            let unit = super::commit::UnitId::Range(nth);
             fan.spawn(scope, format!("range {ridx}"), move || {
                 let _slot = crate::pipeline::governor::TaskPermit::acquire(slots_r);
-                let mut wsrc = engines
-                    .create_source(&plan_r.source)
+                let mut wsrc = idle_r
+                    .take(&plan_r.source)
                     .map_err(|e| super::single::attach_connect_hint(e, &plan_r.source))?;
                 let mut cursor = lo;
                 let mut pages = 0usize;
@@ -1185,13 +1187,11 @@ pub(crate) fn run_keyset_parallel(
                 let mut local_checks: Vec<super::commit::UnitChecksums> = Vec::new();
                 loop {
                     let _permit = crate::pipeline::governor::TaskPermit::acquire(sem_r);
-                    #[expect(clippy::as_conversions)]
-                    crate::test_hook::maybe_error_at_index("keyset_parallel_worker", ridx as i64)?;
+                    crate::test_hook::maybe_error_at_index("keyset_parallel_worker", nth)?;
                     if pages > 0 {
-                        #[expect(clippy::as_conversions)]
                         crate::test_hook::maybe_error_at_index(
                             "keyset_parallel_worker_midrange",
-                            ridx as i64,
+                            nth,
                         )?;
                     }
                     let base = format!(
@@ -1251,6 +1251,9 @@ pub(crate) fn run_keyset_parallel(
                         None => break,
                     }
                 }
+                if seeded!("keyset-connection-per-range", false, true) {
+                    idle_r.give(wsrc);
+                }
                 if let Some(sref) = sref_r {
                     commit_range_checkpoint(
                         sref,
@@ -1261,11 +1264,7 @@ pub(crate) fn run_keyset_parallel(
                         &range_parts,
                     )?;
                 }
-                #[expect(clippy::as_conversions)]
-                crate::test_hook::maybe_exit_at_index(
-                    "keyset_parallel_range_committed",
-                    ridx as i64,
-                );
+                crate::test_hook::maybe_exit_at_index("keyset_parallel_range_committed", nth);
                 rmax_r.lock().unwrap_or_else(|e| e.into_inner())[ridx] = rmax;
                 for c in local_checks {
                     fan_r.contribute(unit, c);
