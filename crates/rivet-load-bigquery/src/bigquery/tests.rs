@@ -1842,9 +1842,9 @@ fn a_rebuild_whose_copy_lost_rows_swaps_nothing() {
 fn a_bad_clustering_list_is_refused_and_the_partition_expression_is_the_plans() {
     let mut loader = BigQueryLoader::new("p", "d");
     assert_eq!(loader.partition_expr(), None);
-    loader.check_cluster_by().unwrap();
+    loader.check_adoption("t", &[], &[], &[]).unwrap();
     loader.clustering = Clustering::Written(vec!["a; DROP".into()]);
-    assert!(loader.check_cluster_by().is_err());
+    assert!(loader.check_adoption("t", &[], &[], &[]).is_err());
     let part = TablePartition {
         key: crate::load::plan::PartitionKey::Time {
             column: Some("ts".into()),
