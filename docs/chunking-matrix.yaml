@@ -476,6 +476,14 @@ scenarios:
     mssql: { test: a_stale_low_estimate_does_not_run_chunked_as_one_pass_mssql }
     oracle: { test: a_stale_low_estimate_does_not_run_chunked_as_one_pass_oracle }
 
+  - id: range_parallel_over_memory_threshold_ends
+    what: "`memory_threshold_mb` below what the process itself needs: a parallel chunked run without a chunk checkpoint ends and delivers the table, instead of waiting for memory that nothing frees."
+    needs: [mode_chunked]
+    postgres: { test: a_parallel_chunked_run_over_its_memory_threshold_ends_postgres }
+    mysql: { test: a_parallel_chunked_run_over_its_memory_threshold_ends_mysql }
+    mssql: { test: a_parallel_chunked_run_over_its_memory_threshold_ends_mssql }
+    oracle: { test: a_parallel_chunked_run_over_its_memory_threshold_ends_oracle }
+
   - id: range_query_aliases_chunk_column
     what: "`query:` renames another column to the chunk column's name: the windows come from the query's own output and its rows are delivered."
     needs: [mode_chunked]

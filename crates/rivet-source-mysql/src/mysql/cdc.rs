@@ -105,12 +105,15 @@ fn cached_table_map(
     (std::sync::Arc::new(tme), names, labels, types)
 }
 
+/// The column names of a row image and, when the table map tells them, the column types.
+type NamesAndTypes = (std::sync::Arc<[String]>, Option<std::sync::Arc<[String]>>);
+
 /// The `names` and the `types` at the positions `keep`; all of them when there is no projection.
 fn kept_of(
     names: std::sync::Arc<[String]>,
     types: Option<std::sync::Arc<[String]>>,
     keep: Option<&[usize]>,
-) -> Result<(std::sync::Arc<[String]>, Option<std::sync::Arc<[String]>>)> {
+) -> Result<NamesAndTypes> {
     let Some(keep) = keep else {
         return Ok((names, types));
     };

@@ -37,6 +37,15 @@ pub struct ApplyContext {
     pub force_bypassed: Vec<String>,
 }
 
+/// What failed a run whose rows are all at the destination, so nothing is left to resume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailedAfterDelivery {
+    /// `--reconcile` counted another number of rows at the source, or could not count.
+    Reconcile,
+    /// Only the `_SUCCESS` marker is missing.
+    Marker,
+}
+
 /// Accumulates operational data during a pipeline run for summary and metrics.
 #[derive(Debug, Clone, Default)]
 pub struct RunSummary {
@@ -119,10 +128,8 @@ pub struct RunSummary {
     pub source_count: Option<i64>,
     /// Whether reconciliation passed (Some(true) = match, Some(false) = mismatch, None = skipped).
     pub reconciled: Option<bool>,
-    /// Whether `--reconcile` alone failed this run: every row it read is at the destination.
-    pub failed_by_reconcile: bool,
-    /// Whether the run delivered and only its `_SUCCESS` is missing, so its exit fails while its rows are done.
-    pub delivered_unmarked: bool,
+    /// What failed this run once every row it read was at the destination; `None` when it did not fail, or failed before that.
+    pub failed_after_delivery: Option<FailedAfterDelivery>,
     /// Committed parts accumulated during the run, in commit order.
     pub manifest_parts: Vec<ManifestPart>,
     /// xxh3 fingerprint of the dest-facing column schema for this run, in the canonical `xxh3:<16-hex>` form produced by [`crate::state::schema_fingerprint`].
@@ -265,8 +272,7 @@ impl RunSummary {
             skip_reason: None,
             source_count: None,
             reconciled: None,
-            failed_by_reconcile: false,
-            delivered_unmarked: false,
+            failed_after_delivery: None,
             manifest_parts: Vec::new(),
             schema_fingerprint: None,
             manifest_verification: None,
@@ -333,8 +339,7 @@ impl RunSummary {
             skip_reason: None,
             source_count: None,
             reconciled: None,
-            failed_by_reconcile: false,
-            delivered_unmarked: false,
+            failed_after_delivery: None,
             manifest_parts: Vec::new(),
             schema_fingerprint: None,
             manifest_verification: None,
