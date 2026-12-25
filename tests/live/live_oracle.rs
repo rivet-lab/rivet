@@ -1707,19 +1707,22 @@ fn check_reports_the_catalog_facts_of_an_oracle_table() {
     assert_eq!(facts("NAME"), (Some(10), true, Some(false)));
 }
 
-/// `rivet check` warns when `parallel:` reaches the session limit the Oracle server states.
+/// `rivet check` reads the session limit of the Oracle server, which the largest `parallel:` rivet takes cannot reach, so it warns of neither.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn check_warns_when_parallel_reaches_the_oracle_process_limit() {
+fn check_reads_the_oracle_process_limit_that_the_largest_parallel_stays_below() {
     let _oracle = needs::<Oracle>();
     let t = seed_oracle_numeric_table(10);
-    let limit = ora_text_rows("SELECT value FROM v$parameter WHERE name = 'processes'")[0][0]
-        .clone()
+    let limit: u32 = ora_text_rows("SELECT value FROM v$parameter WHERE name = 'processes'")[0][0]
+        .as_deref()
+        .unwrap()
+        .parse()
         .unwrap();
+    assert!(limit > 64, "fixture: processes = {limit}");
     let check = Rig::oracle_batch(t.name())
         .mode("chunked")
-        .export_line("chunk_column: ID")
-        .export_line(&format!("parallel: {limit}"))
+        .export_line("chunk_by_key: ID")
+        .export_line("parallel: 64")
         .run_after(&["check"], &[], Pairing::SameRefusal)
         .preflight;
     let text = format!(
@@ -1727,10 +1730,8 @@ fn check_warns_when_parallel_reaches_the_oracle_process_limit() {
         String::from_utf8_lossy(&check.stdout),
         String::from_utf8_lossy(&check.stderr)
     );
-    assert!(
-        text.contains(&format!("exceeds DB max_connections={limit}")),
-        "{text}"
-    );
+    assert!(check.status.success(), "{text}");
+    assert!(!text.contains("max_connections"), "{text}");
 }
 
 /// `rivet init <init_args> -o rivet.yaml` then `rivet run`, both asserted green; returns the dir and the scaffold.

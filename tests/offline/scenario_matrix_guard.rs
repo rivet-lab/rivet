@@ -7,6 +7,7 @@ use rivet::config::load::{LoadTargetKind, PartitionForm};
 use rivet::config::{DestinationType, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
 use rivet::types::kind::CommonKind;
+use rivet::types::target::ExportTarget;
 use rivet_scenarios::artifact::{ArtifactClass, HEADER, SCENARIOS};
 use rivet_scenarios::attr::{
     Axis, Body, Column, Decl, External, ExternalPerSource, Matrix, Ran, Scenario,
@@ -102,6 +103,7 @@ type KindCells = fn(CommonKind) -> (String, Vec<serde_json::Value>);
 const KIND_MATRICES: &[(Matrix, KindCells)] = &[
     (Matrix::TypeFidelity, fidelity_cells),
     (Matrix::CdcTypeFidelity, cdc_cells),
+    (Matrix::WarehouseLoad, warehouse_cells),
     (Matrix::CsvFidelity, csv_cells),
 ];
 
@@ -144,6 +146,13 @@ fn csv_cells(k: CommonKind) -> (String, Vec<serde_json::Value>) {
         kind::what_a_csv_cell_holds(k),
         CsvPromise::ALL.into_iter().map(cell).collect(),
     )
+}
+
+/// What a warehouse must read of a column of `k`, and the load test of each warehouse that holds one.
+fn warehouse_cells(k: CommonKind) -> (String, Vec<serde_json::Value>) {
+    let cell = |t: ExportTarget| serde_json::json!({ "column": t.label(), "test": kind::load_test(t), "wrapper": null, "live": null });
+    let cells = kind::targets(k).into_iter().map(cell).collect();
+    (kind::what_a_target_reads(k), cells)
 }
 
 /// The derived crash rows of the resilience matrix as the generator reads them; none for another matrix.

@@ -2389,6 +2389,17 @@ impl Drop for ThrowawayReplicaSet {
     }
 }
 
+/// One run of `files` and one `rivet cdc` to stdout of `printed`, a second reader of the same stream with a checkpoint of its own, which prints `changes` changes.
+fn both_outputs_drain(files: &Rig, printed: &Rig, changes: usize) {
+    files.run_ok();
+    let lines = printed.cli_cdc_ndjson(true);
+    assert_eq!(
+        lines.len(),
+        changes,
+        "`rivet cdc` to stdout printed {lines:?}"
+    );
+}
+
 /// MongoDB: the oplog rolled past the resume token is refused as a log gap; rolled past an older token, with a run in between, it is not. Server-wide, hence on a replica set of the cell's own.
 fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     let rs = ThrowawayReplicaSet::start();
@@ -2399,10 +2410,12 @@ fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     s.insert(1);
     s.rig.run_ok();
     if after_a_changes_run {
+        let printed = Rig::mongo_cdc(s.rig.cdc_table()).source_url(s.rig.cdc_source_url());
+        both_outputs_drain(&s.rig, &printed, 0);
         s.insert(2);
-        s.rig.run_ok();
-        rs.roll_the_oplog(&|| s.rig.run_ok());
-        s.rig.run_ok();
+        both_outputs_drain(&s.rig, &printed, 1);
+        rs.roll_the_oplog(&|| both_outputs_drain(&s.rig, &printed, 0));
+        both_outputs_drain(&s.rig, &printed, 0);
     }
     s.update(1);
     s.insert(3);
@@ -2489,10 +2502,13 @@ fn mysql_binlogs_purged_past_the_checkpoint(after_a_changes_run: bool) {
             .unwrap();
     };
     if after_a_changes_run {
+        let printed = Rig::mysql_cdc(&table).source_url(REPLICA_RIVET);
+        let drain = |changes| both_outputs_drain(&rig, &printed, changes);
+        drain(0);
         write(&mut p, &mut r, 2);
-        rig.run_ok();
-        purge(&mut r, &|| rig.run_ok());
-        rig.run_ok();
+        drain(1);
+        purge(&mut r, &|| drain(0));
+        drain(0);
     }
     write(&mut p, &mut r, 3);
     purge(&mut r, &|| ());
@@ -2637,6 +2653,32 @@ fn a_stale_low_estimate_does_not_run_chunked_as_one_pass(kind: SourceType) {
     assert_eq!(
         chunk_parts, 8,
         "the run writes one part per chunk of five, whatever the catalog estimated\n{check}"
+    );
+}
+
+/// The chunking row `range_parallel_over_memory_threshold_ends` on the source `kind`: a threshold no process fits in slows a plain parallel chunked run, never stops it.
+fn a_parallel_chunked_run_over_its_memory_threshold_ends(kind: SourceType) {
+    let engine = sql(kind);
+    let (table, _guard) = keyed_table_with_stale_estimate(engine, "oc_memwait", ROWS, ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("chunked")
+        .source_line("tuning: { memory_threshold_mb: 1 }")
+        .export_line("chunk_size: 20")
+        .export_line("parallel: 2");
+    let run = rig
+        .run_with_envs_bounded(&[], std::time::Duration::from_secs(90))
+        .expect("the run waits without end for memory that nothing frees");
+    let said = text(&run);
+    assert!(run.status.success(), "the run delivers the table\n{said}");
+    assert!(
+        said.contains("memory threshold exceeded, waiting before chunk"),
+        "fixture: the run is over its threshold on the plain parallel runner\n{said}"
+    );
+    assert_eq!(
+        parquet_rows(&rig.out_dir()),
+        usize::try_from(ROWS).unwrap(),
+        "every row is delivered\n{said}"
     );
 }
 
@@ -7266,6 +7308,35 @@ fn a_stale_low_estimate_does_not_run_chunked_as_one_pass_mssql() {
 fn a_stale_low_estimate_does_not_run_chunked_as_one_pass_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_stale_low_estimate_does_not_run_chunked_as_one_pass(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parallel_chunked_run_over_its_memory_threshold_ends_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parallel_chunked_run_over_its_memory_threshold_ends_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parallel_chunked_run_over_its_memory_threshold_ends_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parallel_chunked_run_over_its_memory_threshold_ends_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_parallel_chunked_run_over_its_memory_threshold_ends(SourceType::Oracle)
 }
 
 #[test]

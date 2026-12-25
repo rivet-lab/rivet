@@ -3093,7 +3093,7 @@ impl Ddl {
     }
 }
 
-/// `ddl` on the table of a live range-checkpoint run once it has committed a part, the statement back before the run ends: the run delivers or fails loudly; a dropped table fails every run loudly until it is there again with the rows it held; then a run delivers the source as it is now.
+/// `ddl` on the table of a live range-checkpoint run once it has committed a part, the statement back before the run ends: the run delivers or fails loudly; a dropped table fails every run loudly until it is there again with the rows it held, and where the catalog numbers a table the interrupted run is then refused until `rivet state reset-chunks`; then a run delivers the source as it is now.
 fn table_changed_under_it(engine: SqlEngine, ddl: Ddl) {
     let (table, rig, _guard) = live(engine, "sab_ddl", Shape::RangeCheckpoint);
     let (copy, _copy_guard) = engine.range_table("sab_ddl_copy");
@@ -3107,7 +3107,35 @@ fn table_changed_under_it(engine: SqlEngine, ddl: Ddl) {
         fails_loudly_twice(&rig, "a run of a dropped table");
         engine.range_table_again(&table);
         engine.exec(&format!("INSERT INTO {table} SELECT * FROM {copy}"));
+        if engine.numbers_a_new_table() {
+            return refused_over_a_new_table_until_its_run_is_abandoned(rig);
+        }
     }
+    recovers(&rig, &[]);
+}
+
+/// The interrupted range-checkpoint run of `rig`, whose table was created again, is refused twice by a text that names the way out, and that way out delivers the source.
+fn refused_over_a_new_table_until_its_run_is_abandoned(mut rig: Rig) {
+    let export = rig.export_name().to_string();
+    let refused = Refused::by_code("RIVET_STATE_RUN_SHAPE_CHANGED", 5);
+    let said = rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            Remedy::wrong(
+                "runs `rivet state accept`, which answers the same event under a stored cursor",
+                Then::Refuses(refused),
+                |r| state(r, "accept", &export),
+            ),
+            Remedy::new(
+                "and the next run reads the new table from the start",
+                Then::DeliversTheSource,
+                |r| state(r, "reset-chunks", &export),
+            ),
+        ],
+    );
+    assert!(said.contains("was dropped and created again"), "{said}");
     recovers(&rig, &[]);
 }
 

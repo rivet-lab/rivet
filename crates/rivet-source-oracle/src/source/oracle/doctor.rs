@@ -19,7 +19,7 @@ impl EngineDoctor for super::OracleEngine {
 
     fn harm_permission_note(&self) -> Option<HarmNote> {
         Some(HarmNote {
-            sample: super::OracleSource::sample_harm_views,
+            sample: |url, tls| super::OracleSource::sample_harm_views(url, tls).ok(),
             text: "[note] This Oracle user cannot read V$SYSSTAT / V$SYSTEM_EVENT, so source-harm \
                    metrics and governor pressure will be absent. Data extraction is unaffected. \
                    Grant with: GRANT SELECT_CATALOG_ROLE TO your_user; (or SELECT on V_$SYSSTAT and \
