@@ -170,6 +170,76 @@ pub fn server_and_path(url: &str) -> &str {
     }
 }
 
+/// Where the credentials of a connection URL end.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CredentialsEnd<'a> {
+    /// The text the driver reads as the server and the path.
+    Server(&'a str),
+    /// The text carries no raw separator that decides it; the masked URL is cut.
+    Undisputed,
+    /// A raw separator lets the text be read as two different servers.
+    Disputed,
+}
+
+/// Read where the credentials of `url` end as the driver that dials it does, or say that its raw separators leave two readings.
+pub fn credentials_end(url: &str) -> CredentialsEnd<'_> {
+    use CredentialsEnd::{Disputed, Server, Undisputed};
+    let Some(a) = authority(url) else {
+        return Undisputed;
+    };
+    let path = a.rest.split(['?', '#']).next().unwrap_or(a.rest);
+    let Some(userinfo) = a.userinfo else {
+        return match is_host_list(a.hosts) {
+            true => Undisputed,
+            false => raw_password_end(url),
+        };
+    };
+    let raw_at_in_path = path
+        .rsplit_once('@')
+        .is_some_and(|(_, after)| a.hosts.is_empty() || after.contains('/'));
+    if raw_at_in_path || a.hosts.contains(';') {
+        return Disputed;
+    }
+    match crate::redact::has_keyword_password(userinfo) {
+        false => Undisputed,
+        true if opens_a_property_list(userinfo) => Disputed,
+        true => Server(server_and_path(url)),
+    }
+}
+
+/// Whether `credentials` could be the head of a `host:port;key=value` list instead of a user and a password.
+fn opens_a_property_list(credentials: &str) -> bool {
+    is_host_list(credentials.split(';').next().unwrap_or(credentials))
+}
+
+/// [`credentials_end`] of a URL whose raw password holds a `/`, `?` or `#`: its first `@`, unless a later one could end the password too.
+fn raw_password_end(url: &str) -> CredentialsEnd<'_> {
+    use CredentialsEnd::{Disputed, Server, Undisputed};
+    let after_scheme = url.split_once("://").map_or(url, |(_, after)| after);
+    let Some((credentials, server)) = after_scheme.split_once('@') else {
+        return Undisputed;
+    };
+    if crate::redact::has_keyword_password(credentials) && opens_a_property_list(credentials) {
+        return Disputed;
+    }
+    match server.contains('@') && !names_a_database(server) {
+        true => Disputed,
+        false => Server(server),
+    }
+}
+
+/// Whether `server` reads as `hosts/database?key=…` up to its first `@`, so that `@` belongs to a query value.
+fn names_a_database(server: &str) -> bool {
+    server.split_once('?').is_some_and(|(at_host, query)| {
+        let named = at_host
+            .split_once('/')
+            .is_some_and(|(hosts, db)| !hosts.is_empty() && is_host_list(hosts) && !db.is_empty());
+        named
+            && !at_host.contains(['@', '#'])
+            && query.split('@').next().is_some_and(|q| q.contains('='))
+    })
+}
+
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod corpus {
     /// Every `scheme://userinfo host tail` shape: each userinfo form, host list, path and query/fragment with an `@`.
@@ -327,5 +397,21 @@ mod authority_tests {
             .unwrap();
         assert_eq!(mongo.default_database.as_deref(), Some("sales_db"));
         assert_eq!(mongo.hosts[0].to_string(), "::1:27017");
+    }
+
+    /// Where the credentials end is found in time linear in the URL, whatever separators the password repeats.
+    #[test]
+    fn the_end_of_a_long_password_is_found_in_linear_time() {
+        use crate::test_budget::{SCALE, SMALL, linear_cost};
+        for unit in ["p;pwd=y ", "p/w?a=b", "@;/?#=", "pwd = "] {
+            let url = move |bytes: usize| {
+                let password = unit.repeat(bytes / unit.len());
+                format!("postgresql://u:{password}@h/db?a=b@c")
+            };
+            let (small, large) = linear_cost(unit, url(SMALL), url(SMALL * SCALE), |url| {
+                credentials_end(url) == CredentialsEnd::Disputed
+            });
+            assert_eq!(small, large, "{unit}: the length decides nothing");
+        }
     }
 }

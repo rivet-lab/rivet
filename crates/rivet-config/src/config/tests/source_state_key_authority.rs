@@ -31,7 +31,7 @@ fn a_state_key_is_the_legacy_key_wherever_no_at_follows_the_authority() {
 }
 
 #[test]
-fn a_state_key_changes_only_where_an_at_follows_a_well_formed_authority() {
+fn a_state_key_changes_only_where_an_at_follows_the_authority() {
     let mut changed = 0;
     for (engine, scheme) in SOURCES {
         for url in urls(scheme) {
@@ -40,10 +40,7 @@ fn a_state_key_changes_only_where_an_at_follows_a_well_formed_authority() {
                 continue;
             }
             let a = authority(&url).unwrap();
-            assert!(
-                a.rest.contains('@') && (a.userinfo.is_some() || is_host_list(a.hosts)),
-                "{url}: {old} -> {new}"
-            );
+            assert!(a.rest.contains('@'), "{url}: {old} -> {new}");
             assert!(!new.contains("corp") && !new.contains("@"), "{url}: {new}");
             changed += 1;
         }
@@ -81,5 +78,98 @@ fn a_raw_slash_password_stays_out_of_the_state_key() {
             !key.contains("ss") && !key.contains("Tz8") && !key.contains('@'),
             "{key}"
         );
+    }
+}
+
+/// Every engine with a URL of it for the credentials `userinfo`, the server `host` and a query.
+fn dialled(userinfo: &str, host: &str) -> Vec<(SourceType, String)> {
+    SOURCES
+        .iter()
+        .map(|(engine, scheme)| (*engine, format!("{scheme}://{userinfo}@{host}/db")))
+        .collect()
+}
+
+/// A `SourceConfig` of `engine` at `url`.
+fn source(engine: SourceType, url: &str) -> crate::config::SourceConfig {
+    let fields = serde_json::json!({ "type": engine.key_name(), "url": url });
+    serde_json::from_value(fields).expect("a source of a type and a url")
+}
+
+/// #1321: a password that holds a `pwd=` property does not hide the server from the key, on any engine.
+#[test]
+fn a_password_holding_a_property_leaves_the_server_in_the_key() {
+    for password in [
+        "p;pwd=Hidden7",
+        "p;password=Hidden7",
+        "p pwd=Hidden7",
+        "pwd=Hidden7",
+    ] {
+        for (engine, url) in dialled(&format!("u:{password}"), "h1:7000") {
+            let key = source_state_key(engine, &url);
+            assert_eq!(
+                key,
+                format!("{}://h1:7000/db", engine.key_name()),
+                "{password}"
+            );
+            assert_eq!(
+                source(engine, &url).try_state_key().unwrap(),
+                key,
+                "{password}"
+            );
+        }
+    }
+}
+
+/// #1321: PostgreSQL ends the credentials at the first `@`, so a raw `/` password and an `@` in the query leave the server in the key.
+#[test]
+fn a_raw_slash_password_and_an_at_in_the_query_leave_the_server_in_the_key() {
+    for password in ["p/w", "p?w", "p#w"] {
+        let url = format!("postgresql://u:{password}@h1:7000/db?application_name=svc@corp");
+        assert_eq!(
+            source_state_key(SourceType::Postgres, &url),
+            "postgres://h1:7000/db"
+        );
+    }
+}
+
+/// #1315: a URL its raw separators let be read as two servers is refused by code, names the encoding, and prints no credential.
+#[test]
+fn a_url_read_as_two_servers_is_refused() {
+    let azure = "sqlserver://srv.example:1433;database=db1;user=u@srv;password=Hidden7";
+    for (engine, url) in [
+        (SourceType::Mssql, azure.to_string()),
+        (
+            SourceType::Postgres,
+            "postgresql://u:Hid/den7@h1/db@h2/db".to_string(),
+        ),
+    ] {
+        let said = source(engine, &url)
+            .try_state_key()
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("two different servers"), "{said}");
+        assert!(said.contains("%40"), "{said}");
+        assert!(
+            !said.contains("Hidden7") && !said.contains("den7"),
+            "{said}"
+        );
+    }
+    for (engine, url) in dialled("u%40srv:p%3Bpwd%3Dy", "h1") {
+        source(engine, &url).try_state_key().unwrap();
+    }
+}
+
+/// The superseded key is named only where the key of the same URL changed.
+#[test]
+fn a_superseded_key_is_the_one_an_earlier_release_stored() {
+    for (engine, url) in dialled("u:p;pwd=Hidden7", "h1:7000") {
+        let was = source(engine, &url)
+            .superseded_state_key()
+            .expect("a changed key");
+        assert_eq!(was, legacy_key(engine, &url));
+        assert!(!was.contains("Hidden7") && !was.contains("h1"), "{was}");
+    }
+    for (engine, url) in dialled("u:p", "h1:7000") {
+        assert_eq!(source(engine, &url).superseded_state_key(), None);
     }
 }
