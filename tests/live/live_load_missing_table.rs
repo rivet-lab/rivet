@@ -198,6 +198,14 @@ impl Served {
         }
     }
 
+    /// The table's name in the warehouse.
+    pub(crate) fn landed(&self) -> String {
+        match &self.feed {
+            Feed::Batch(..) | Feed::Resume(..) => self.table.clone(),
+            Feed::Stream(scn) => scn.landed(),
+        }
+    }
+
     /// The keys the database `db` serves from the table, sorted, a key served twice standing twice.
     pub(crate) fn served_by(&self, db: &str) -> Vec<String> {
         self.served_at(CLICKHOUSE_HTTP_URL.get(), db)
@@ -212,7 +220,7 @@ impl Served {
         };
         let sql = format!(
             "SELECT toString({key}) AS k FROM {db}.{} {filter} ORDER BY length(k), k",
-            self.table
+            self.landed()
         );
         clickhouse_run_sql_json_at(url, &sql)
             .iter()
@@ -420,7 +428,7 @@ fn an_emptied_table_is_loaded_with_a_warning(served: Option<Served>) {
     let Some(mut s) = served else { return };
     s.two_rounds_loaded();
     let (db, earlier) = (s.w.database().to_string(), s.last);
-    clickhouse_run_sql_json(&format!("TRUNCATE TABLE {db}.{}__changes", s.table));
+    clickhouse_run_sql_json(&format!("TRUNCATE TABLE {db}.{}__changes", s.landed()));
     if matches!(s.feed, Feed::Stream(_)) {
         s.delete_at_the_source(earlier);
         s.export_a_round();
@@ -449,7 +457,7 @@ fn a_second_baseline_waits_for_an_emptied_log(kind: SourceType) {
         return;
     };
     let db = s.w.database().to_string();
-    let log = format!("{db}.{}__changes", s.table);
+    let log = format!("{db}.{}__changes", s.landed());
     let held = |filter: &str| -> u64 {
         clickhouse_run_sql_json(&format!(
             "SELECT toString(count()) AS n FROM {log} {filter}"
@@ -472,7 +480,7 @@ fn a_second_baseline_waits_for_an_emptied_log(kind: SourceType) {
     let envs = s.w.load_envs();
     let dies = [&envs[..], &[("RIVET_TEST_PANIC_AT", "load_after_append")]].concat();
     let empty_the_log = || clickhouse_run_sql_json(&format!("TRUNCATE TABLE {log}"));
-    let printed = format!("TRUNCATE TABLE `{db}`.`{}__changes`", s.table);
+    let printed = format!("TRUNCATE TABLE `{db}`.`{}__changes`", s.landed());
     s.export_rig_mut().refuses_twice_and_walks_out(
         &["load"],
         &envs,
@@ -674,6 +682,14 @@ fn a_stream_load_over_a_dropped_table_mssql() {
     a_stream_load_over_a_dropped_table(SourceType::Mssql)
 }
 
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_a_dropped_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_load_over_a_dropped_table(SourceType::Oracle)
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_stream_load_over_a_dropped_table_mongo() {
@@ -729,6 +745,14 @@ fn a_stream_load_into_another_database_mysql() {
 fn a_stream_load_into_another_database_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_stream_load_into_another_database(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_into_another_database_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_load_into_another_database(SourceType::Oracle)
 }
 
 #[test]
@@ -788,6 +812,14 @@ fn a_stream_load_over_an_emptied_table_mssql() {
     a_stream_load_over_an_emptied_table(SourceType::Mssql)
 }
 
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_an_emptied_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_load_over_an_emptied_table(SourceType::Oracle)
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_stream_load_over_an_emptied_table_mongo() {
@@ -814,6 +846,14 @@ fn a_second_baseline_waits_for_an_emptied_log_mysql() {
 fn a_second_baseline_waits_for_an_emptied_log_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_second_baseline_waits_for_an_emptied_log(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_baseline_waits_for_an_emptied_log_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_second_baseline_waits_for_an_emptied_log(SourceType::Oracle)
 }
 
 #[test]

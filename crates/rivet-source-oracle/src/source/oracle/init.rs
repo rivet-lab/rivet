@@ -558,6 +558,15 @@ mod tests {
         let ts = column_info(&row(["UPDATED_AT", "TIMESTAMP(6)", "0", "1", "N", "", "6"])).unwrap();
         assert!(ts.is_indexed && !ts.is_primary_key);
         assert_eq!(ts.data_type, "timestamp(6)");
+        let amount = column_info(&row(["AMOUNT", "NUMBER", "0", "0", "Y", "12", "2"])).unwrap();
+        assert_eq!(
+            (
+                amount.name.as_str(),
+                amount.numeric_precision,
+                amount.numeric_scale
+            ),
+            ("AMOUNT", Some(12), Some(2))
+        );
         assert!(column_info(&row(["X", "NUMBER", "0", "0", "Y", "", ""])[..6]).is_none());
     }
 

@@ -20,9 +20,10 @@ from urllib.parse import urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
+from dev.pytools import registry  # noqa: E402
 from dev.pytools.shell import loopback_publish  # noqa: E402
 # The sink must join the SAME network as the source, or Debezium cannot resolve it.
-NETS = {"postgres": "rivet_default", "mysql": "rivet_default", "mssql": "rivet_default"}
+NET = "rivet_default"
 PG_HOST_IN_NET = os.environ.get("CDC_ORACLE_PG_HOST", "postgres-cdc")
 PG_URL = os.environ.get("POSTGRES_CDC_URL", "postgresql://rivet:rivet@127.0.0.1:5434/rivet")
 PG_EXEC = ["docker", "exec", os.environ.get("CDC_ORACLE_PG_CONTAINER", "rivet-postgres-cdc-1"),
@@ -46,6 +47,7 @@ MYSQL_FRESH_PORT = 13317
 MYSQL_IMAGE = "mysql:8.0.46@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b"
 SINK_IMAGE = "python:3.12.13-slim@sha256:423ed6ab25b1921a477529254bfeeabf5855151dc2c3141699a1bfc852199fbf"
 DEBEZIUM_IMAGE = "quay.io/debezium/server:3.0.0.Final@sha256:11a759a438270574ff3a5f1aea3c781e8a5e11bf944765e2853df2273679ac6c"
+DEBEZIUM_ORACLE_IMAGE = "quay.io/debezium/server:3.7.1.Final@sha256:bda5a6fea92ef89efb08186511fb99f5f60977fee19baf0d73634db88a163090"
 
 
 def fresh_mysql_source(net: str) -> None:
@@ -118,6 +120,66 @@ def _network_of(container: str, fallback: str) -> str:
     return out[0] if out else fallback
 
 
+ORACLE = registry.stand_source("oracle")
+ORACLE_URL = os.environ.get("ORACLE_CDC_URL", ORACLE["url"].replace("//rivet:", "//c%23%23rivetcdc:"))
+ORACLE_CONTAINER = os.environ.get("CDC_ORACLE_ORACLE_CONTAINER", ORACLE["container"])
+ORACLE_HOST_IN_NET = os.environ.get("CDC_ORACLE_ORACLE_HOST", "oracle")
+ORACLE_REDO_SCENARIOS = ("trailing-null", "long-row", "log-switch", "rollback")
+#: The engines whose reference must deliver a probe row before a scenario starts.
+PROBED = ("mysql", "mongo", "oracle")
+
+
+def oracle(sql: str, login: str = "rivet/rivet@localhost/FREEPDB1") -> str:
+    """Run `;`-separated SQL*Plus lines in one session, committed at its end; the first error stops it."""
+    r = subprocess.run(["docker", "exec", "-i", ORACLE_CONTAINER, "sqlplus", "-s", "-L", *login.split()],
+                       input=f"WHENEVER SQLERROR EXIT FAILURE\nSET HEADING OFF FEEDBACK OFF PAGESIZE 0\n{sql};\nEXIT\n",
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit(f"sqlplus failed: {(r.stdout + r.stderr).strip()}\n  sql: {sql}")
+    return r.stdout.strip()
+
+
+def create(t: str, v: str = "varchar(50)", key: str = "int") -> str:
+    """The two-column table every scenario writes."""
+    return f"CREATE TABLE {t} (id {key} PRIMARY KEY, v {v})"
+
+
+def insert(t: str, *rows: str) -> str:
+    """One statement inserting `rows`, each written as `(id, v)`."""
+    return f"INSERT INTO {t} VALUES {', '.join(rows)}"
+
+
+def drop(*tables: str) -> str:
+    """Drop the tables that exist."""
+    return f"DROP TABLE IF EXISTS {', '.join(tables)}"
+
+
+def run_redo_scenario(name: str, t: str) -> None:
+    """The change patterns only Oracle's redo has a shape of its own for."""
+    switch = "HOST printf 'ALTER SYSTEM SWITCH LOGFILE;\\n' | sqlplus -s / as sysdba"
+    script = {
+        "trailing-null": [
+            insert(t, "(1, NULL)", "(2, 'b')"), "COMMIT",
+            f"UPDATE {t} SET v = NULL WHERE id = 1", "COMMIT",
+            f"UPDATE {t} SET v = NULL WHERE id = 2", "COMMIT",
+            f"UPDATE {t} SET v = 'back' WHERE id = 1"],
+        "long-row": [
+            insert(t, "(1, RPAD('a', 4000, 'bc'))", "(2, RPAD('it''s ', 4000, 'a''b'))"), "COMMIT",
+            f"UPDATE {t} SET v = RPAD('d', 4000, 'ef') WHERE id = 1", "COMMIT",
+            f"DELETE FROM {t} WHERE id = 2"],
+        "log-switch": [
+            insert(t, "(1, 'a')", "(2, 'b')"), switch,
+            f"UPDATE {t} SET v = 'B' WHERE id = 2", switch,
+            f"DELETE FROM {t} WHERE id = 1"],
+        "rollback": [
+            insert(t, "(1, 'kept')"), "SAVEPOINT s",
+            insert(t, "(2, 'undone')"), f"UPDATE {t} SET v = 'undone' WHERE id = 1", "ROLLBACK TO s",
+            insert(t, "(3, 'kept')"), "COMMIT",
+            insert(t, "(4, 'undone')"), "ROLLBACK"],
+    }[name]
+    oracle("\n".join(line if line == switch else f"{line};" for line in script).removesuffix(";"))
+
+
 def mongo(js: str) -> str:
     r = subprocess.run(MONGO_EXEC + [js], capture_output=True, text=True)
     if r.returncode != 0:
@@ -164,7 +226,7 @@ def _value_cols(a) -> list:
     rather than the values. The op/key comparison plus the per-column null-profile
     check in the live suite covers that engine; a value diff here would be noise.
     """
-    return ["v"]
+    return ["V"] if a.engine == "oracle" else ["v"]
 
 
 def _rivet_json_column(a) -> list:
@@ -183,7 +245,7 @@ def run_scenario(name: str, sql, t: str) -> None:
     disagree about, which is the only reason to run it through a differential
     harness rather than a plain assertion."""
     if name == "crud":
-        sql(f"INSERT INTO {t} VALUES (1,'a'),(2,'b')")
+        sql(insert(t, "(1,'a')", "(2,'b')"))
         sql(f"UPDATE {t} SET v='B' WHERE id=2")
         sql(f"DELETE FROM {t} WHERE id=1")
     elif name == "key-update":
@@ -192,15 +254,14 @@ def run_scenario(name: str, sql, t: str) -> None:
         # it (finding #42); Debezium emits before/after. Whether the two agree on
         # which key the event belongs to is exactly the kind of question this
         # harness answers and a self-comparison cannot.
-        sql(f"INSERT INTO {t} VALUES (1,'a')")
+        sql(insert(t, "(1,'a')"))
         sql(f"UPDATE {t} SET id=9 WHERE id=1")
     elif name == "wide-txn":
         # Many rows in ONE transaction. rivet buffers a transaction whole and never
         # splits it across parts; the reference has no such constraint. A rollover
         # boundary landing inside the transaction is where an at-least-once break
         # would show up as a difference rather than as a count mismatch.
-        vals = ", ".join(f"({i},'v{i}')" for i in range(1, 51))
-        sql(f"INSERT INTO {t} VALUES {vals}")
+        sql(insert(t, *(f"({i},'v{i}')" for i in range(1, 51))))
         sql(f"UPDATE {t} SET v='x' WHERE id <= 25")
     elif name == "mid-stream-table":
         # A table created AFTER both cursors were pinned — Airbyte's
@@ -209,9 +270,9 @@ def run_scenario(name: str, sql, t: str) -> None:
         # it is that traffic on a table it does NOT capture must not disturb what it
         # does. The reference sees only its own include-list too, so agreement here
         # means both ignored the newcomer the same way.
-        sql(f"CREATE TABLE {t}_late (id int PRIMARY KEY, v text)")
-        sql(f"INSERT INTO {t}_late VALUES (1,'late')")
-        sql(f"INSERT INTO {t} VALUES (1,'a'),(2,'b')")
+        sql(create(f"{t}_late"))
+        sql(insert(f"{t}_late", "(1,'late')"))
+        sql(insert(t, "(1,'a')", "(2,'b')"))
         sql(f"UPDATE {t} SET v='B' WHERE id=2")
     else:
         raise SystemExit(f"unknown scenario {name}")
@@ -258,6 +319,9 @@ def _write_cfg(work, a, t, ckpt, out) -> str:
     elif a.engine == "mssql":
         src, tbl = f'{{ type: mssql, url: "{MSSQL_URL}" }}', f"dbo.{t}"
         cdc_opts = f"{{ capture_instance: dbo_{t}, until_current: true, checkpoint: {ckpt} }}"
+    elif a.engine == "oracle":
+        src, tbl = f'{{ type: oracle, url: "{ORACLE_URL}" }}', f"RIVET.{t.upper()}"
+        cdc_opts = f"{{ until_current: true, checkpoint: {ckpt} }}"
     else:
         src, tbl = f'{{ type: mysql, url: "{MYSQL_URL}" }}', f"rivet.{t}"
         cdc_opts = f"{{ server_id: 9912, until_current: true, checkpoint: {ckpt} }}"
@@ -286,14 +350,16 @@ def _fresh_work(path: str) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--engine", default="postgres",
-                    choices=["postgres", "mysql", "mssql", "mongo"])
+                    choices=["postgres", "mysql", "mssql", "mongo", "oracle"])
     ap.add_argument("--table", default="oracle_t")
     ap.add_argument("--scenario", default="crud",
-                    choices=["crud", "mid-stream-table", "key-update", "wide-txn"],
+                    choices=["crud", "mid-stream-table", "key-update", "wide-txn", *ORACLE_REDO_SCENARIOS],
                     help="which change pattern to drive through both tools")
     ap.add_argument("--work", default="/tmp/cdc-oracle")
     ap.add_argument("--keep", action="store_true", help="leave the stand fixtures in place")
     a = ap.parse_args()
+    if a.scenario in ORACLE_REDO_SCENARIOS and a.engine != "oracle":
+        ap.error(f"--scenario {a.scenario} is an Oracle redo shape")
 
     t = a.table
     work = _fresh_work(os.path.join(a.work, a.engine, a.table, a.scenario))
@@ -314,13 +380,13 @@ def main() -> int:
     for c in (sink, srv):
         subprocess.run(["docker", "rm", "-f", c], capture_output=True)
 
-    net = os.environ.get("CDC_ORACLE_NET") or (_network_of(MONGO_CONTAINER, "rivet_default") if a.engine == "mongo" else NETS[a.engine])
+    net = os.environ.get("CDC_ORACLE_NET") or (_network_of(MONGO_CONTAINER, NET) if a.engine == "mongo" else NET)
     ckpt = os.path.join(work, "rivet.ckpt")
 
     def cleanup():
         sh("docker", "rm", "-f", sink, srv, check=False)
         if a.engine == "postgres":
-            psql(f"DROP TABLE IF EXISTS {t}, {t}_late; DROP PUBLICATION IF EXISTS {pub}")
+            psql(f"{drop(t, t + '_late')}; DROP PUBLICATION IF EXISTS {pub}")
             psql(f"SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots "
                  f"WHERE slot_name IN ('{dbz_slot}','{riv_slot}')")
         elif a.engine == "mongo":
@@ -331,6 +397,10 @@ def main() -> int:
                       f"EXEC sys.sp_cdc_disable_table @source_schema='dbo', @source_name='{tt}', "
                       f"@capture_instance='dbo_{tt}'")
                 mssql(f"IF OBJECT_ID('dbo.{tt}') IS NOT NULL DROP TABLE dbo.{tt}")
+        elif a.engine == "oracle":
+            for tt in (t, f"{t}_late", f"{t}_probe"):
+                oracle(drop(tt))
+            oracle(drop("log_mining_flush"), "system/rivet@localhost/FREEPDB1")
         elif MYSQL_FRESH:
             # The whole dedicated server dies with the run — dropping tables
             # through it first is not just pointless, it EXECS INTO A REMOVED
@@ -343,7 +413,7 @@ def main() -> int:
             # the SHARED server and its fixed key made the second run die on a
             # duplicate — the documented escape hatch was single-use, and the
             # harness littered the very server whose litter it fled.
-            mysql(f"DROP TABLE IF EXISTS {t}, {t}_late, {t}_probe")
+            mysql(drop(t, f"{t}_late", f"{t}_probe"))
         subprocess.run(["rm", "-f", ckpt, ckpt + ".owner"], check=False)
 
     cleanup()
@@ -364,7 +434,7 @@ def main() -> int:
         # is the same guarantee reached by the other of the two documented anchor
         # models (see the process rules on per-engine anchors).
         if a.engine == "postgres":
-            psql(f"CREATE TABLE {t} (id int PRIMARY KEY, v text)")
+            psql(create(t, "text"))
             psql(f"CREATE PUBLICATION {pub} FOR TABLE {t}")
             psql(f"SELECT pg_create_logical_replication_slot('{riv_slot}','test_decoding')")
         elif a.engine == "mongo":
@@ -378,7 +448,7 @@ def main() -> int:
             # "enabled" is not "ready", the trap the process rules records for this engine.
             mssql("IF (SELECT is_cdc_enabled FROM sys.databases WHERE name='rivet') = 0 "
                   "EXEC sys.sp_cdc_enable_db")
-            mssql(f"CREATE TABLE dbo.{t} (id int PRIMARY KEY, v varchar(50))")
+            mssql(create(f"dbo.{t}"))
             mssql(f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', "
                   f"@role_name=NULL, @capture_instance='dbo_{t}'")
             for _ in range(40):
@@ -387,8 +457,13 @@ def main() -> int:
                 time.sleep(2)
             else:
                 raise SystemExit("capture instance never became readable")
+        elif a.engine == "oracle":
+            for tt in (t, f"{t}_probe"):
+                oracle(create(tt, "varchar2(4000)", "number(18)"))
+                oracle(f"ALTER TABLE {tt} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS")
+            oracle(f"GRANT SELECT ON {t} TO c##rivetcdc")
         else:
-            mysql(f"CREATE TABLE {t} (id int PRIMARY KEY, v text)")
+            mysql(create(t, "text"))
 
         # 3. sink inside the stand's network: host.docker.internal did not carry
         #    the traffic, addressing the receiver by container name does.
@@ -446,6 +521,19 @@ debezium.source.topic.prefix=oracle
 debezium.source.schema.history.internal=io.debezium.storage.file.history.FileSchemaHistory
 debezium.source.schema.history.internal.file.filename=/data/schema-history.dat
 debezium.source.table.include.list=dbo.{t}"""
+        elif a.engine == "oracle":
+            connector_block = f"""debezium.source.connector.class=io.debezium.connector.oracle.OracleConnector
+debezium.source.database.url=jdbc:oracle:thin:@//{ORACLE_HOST_IN_NET}/FREE
+debezium.source.database.user=system
+debezium.source.database.password=rivet
+debezium.source.database.dbname=FREE
+debezium.source.database.pdb.name=FREEPDB1
+debezium.source.topic.prefix=oracle
+debezium.source.log.mining.strategy=online_catalog
+debezium.source.schema.history.internal.store.only.captured.tables.ddl=true
+debezium.source.schema.history.internal=io.debezium.storage.file.history.FileSchemaHistory
+debezium.source.schema.history.internal.file.filename=/data/schema-history.dat
+debezium.source.table.include.list=RIVET.{t.upper()},RIVET.{t.upper()}_PROBE"""
         else:
             connector_block = f"""debezium.source.connector.class=io.debezium.connector.mysql.MySqlConnector
 debezium.source.database.hostname={MYSQL_HOST_IN_NET}
@@ -474,7 +562,7 @@ quarkus.log.level=WARN
             f.write(props)
         started_ms = int(mongo("Date.now()")) if a.engine == "mongo" else 0
         sh("docker", "create", "--name", srv, "--network", net,
-           "-v", f"{work}:/data", DEBEZIUM_IMAGE)
+           "-v", f"{work}:/data", DEBEZIUM_ORACLE_IMAGE if a.engine == "oracle" else DEBEZIUM_IMAGE)
         sh("docker", "cp", os.path.join(work, "application.properties"),
            f"{srv}:/debezium/config/application.properties")
         sh("docker", "start", srv)
@@ -506,7 +594,7 @@ quarkus.log.level=WARN
                             f"'cursor.createdDate':{{$gte:new Date({started_ms})}}}}}}]).toArray().length")
                 if cur.strip().isdigit() and int(cur.strip()) > 0:
                     break
-            elif a.engine == "mssql":
+            elif a.engine in ("mssql", "oracle"):
                 # No slot and no dump thread to ask about. The connector's progress
                 # IS its offsets file, so wait for it to appear rather than for the
                 # container to be up — the same distinction the other engines make
@@ -536,14 +624,16 @@ quarkus.log.level=WARN
         # tail). A probe row through a SEPARATE included table (excluded from
         # the comparison by compare.py's `%_probe` filter) proves the pipe
         # delivers DATA before the scenario is allowed to start.
-        if a.engine in ("mysql", "mongo"):
+        if a.engine in PROBED:
             # A per-run key, so a leaked probe table from an interrupted run
             # cannot make the next INSERT a duplicate-key failure (which
             # mysql() turns into SystemExit -> a SKIPPED gate cell).
             probe_key = int(time.time() * 1000)
             if a.engine == "mysql":
-                mysql(f"CREATE TABLE IF NOT EXISTS {t}_probe (id bigint PRIMARY KEY)")
-                mysql(f"INSERT INTO {t}_probe VALUES ({probe_key})")
+                mysql(create(f"IF NOT EXISTS {t}_probe", key="bigint"))
+                mysql(insert(f"{t}_probe", f"({probe_key},'probe')"))
+            elif a.engine == "oracle":
+                oracle(insert(f"{t}_probe", f"({probe_key},'probe')"))
             else:
                 mongo(f"db.{t}_probe.insertOne({{_id: {probe_key}}})")
             probe_jsonl = os.path.join(work, "debezium.jsonl")
@@ -557,7 +647,7 @@ quarkus.log.level=WARN
             # minutes); on the dedicated one the probe lands in seconds, and a
             # long ceiling would just turn a broken stand into a 5-minute hang
             # inside a 900s gate cell.
-            for _ in range(30 if MYSQL_FRESH or a.engine == "mongo" else 150):
+            for _ in range(30 if MYSQL_FRESH or a.engine != "mysql" else 150):
                 if os.path.exists(probe_jsonl):
                     with open(probe_jsonl) as fh:
                         # Mongo's flattened events carry the op as `__op`.
@@ -596,7 +686,7 @@ quarkus.log.level=WARN
 
         # 5. the scenario — applied through the engine's own client
         binary = os.environ.get("RIVET_BIN", "./target/debug/rivet")
-        if a.engine in ("mysql", "mssql", "mongo"):
+        if a.engine != "postgres":
             # MySQL has no server-side anchor: the checkpoint file IS the cursor,
             # and it is written by a run. Anchor BEFORE the scenario so both tools
             # start from the same point.
@@ -605,8 +695,10 @@ quarkus.log.level=WARN
                            capture_output=True, text=True)
         if a.engine == "mongo":
             run_scenario_mongo(a.scenario, t)
+        elif a.scenario in ORACLE_REDO_SCENARIOS:
+            run_redo_scenario(a.scenario, t)
         else:
-            exec_sql = {"postgres": psql, "mysql": mysql, "mssql": mssql}[a.engine]
+            exec_sql = {"postgres": psql, "mysql": mysql, "mssql": mssql, "oracle": oracle}[a.engine]
             run_scenario(a.scenario, exec_sql, t)
         # Wait for the SOURCE to have made the changes readable, then let the
         # reference flush. A fixed sleep produced an intermittent false
@@ -657,12 +749,12 @@ quarkus.log.level=WARN
                                # The liveness probe's own table, by EXACT name:
                                # its events are harness plumbing on the
                                # reference side and must not read as a finding.
-                               *(["--exclude-table", f"{t}_probe"]
-                                 if a.engine in ("mysql", "mongo") else []),
+                               *(["--exclude-table", f"{t}_probe".upper() if a.engine == "oracle" else f"{t}_probe"]
+                                 if a.engine in PROBED else []),
                                # MongoDB's key is `_id` on both sides — rivet writes
                                # it under that name and Debezium's after-document
                                # carries it likewise.
-                               "--key", "_id" if a.engine == "mongo" else "id",
+                               "--key", {"mongo": "_id", "oracle": "ID"}.get(a.engine, "id"),
                                # Compare the VALUE too — ON by default as of
                                # 2026-08-25. Without it the harness is blind to cell
                                # corruption: a parquet with 100% of a column NULLed
@@ -697,7 +789,7 @@ quarkus.log.level=WARN
         # Positive control: with the probe NOT excluded the reference holds one row
         # rivet never saw, so the same comparison must DISAGREE — an oracle that
         # cannot is blind, and its AGREE above means nothing.
-        if rc == 0 and a.engine in ("mysql", "mongo"):
+        if rc == 0 and a.engine in PROBED:
             ex = argv.index("--exclude-table")
             ctl = subprocess.run(argv[:ex] + argv[ex + 2:], capture_output=True, text=True)
             if ctl.returncode == 0:

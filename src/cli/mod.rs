@@ -16,6 +16,10 @@ pub(crate) const LOG_ROUTE: crate::redact::LogRoute = crate::pipeline::ipc::rout
 pub fn run_binary() {
     crate::redact::install_logger(LOG_ROUTE);
     #[cfg(feature = "oracle")]
+    #[expect(
+        deprecated,
+        reason = "one crypto provider for every engine; ring stays"
+    )]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let cli = parse_cli();
     let json_errors = cli.json_errors;

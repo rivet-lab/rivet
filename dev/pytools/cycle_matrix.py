@@ -124,7 +124,7 @@ def cells(root: Path, axes: dict, stand: dict[str, dict] | None = None) -> list[
                 if (key, need) in refused:
                     continue
                 stream = mode == STREAM_MODE
-                fail_loud = stream and target in axes["load_targets"] and (key, "cdc_load") in refused
+                fail_loud = stream and target in axes["load_targets"] and (key, f"cdc_load_{target}") in refused
                 body, args = ("batch_cycles", [f"ExportMode::{mode_v}"])
                 if stream:
                     body, args = ("cdc_load_refused" if fail_loud else "cdc_cycles", [])
@@ -233,7 +233,7 @@ FIXTURE_AXES = {
     "targets": ["bigquery", "duckdb"],
     "load_targets": ["bigquery"],
     "engines": ["postgres", "oracle"],
-    "refused": [{"engine": "oracle", "capability": "cdc_load"}, {"engine": "oracle", "capability": "mode_full"}],
+    "refused": [{"engine": "oracle", "capability": "cdc_load_bigquery"}, {"engine": "oracle", "capability": "mode_full"}],
     "stand_needs": [["Postgres", "postgres"], ["PostgresCdc", "postgres-cdc"], ["Oracle", "oracle"], ["DuckDb", "duckdb"]],
 }
 FIXTURE_RS = "use crate::common::*;\n\n/// A body.\nfn batch_cycles(m: ExportMode, t: ExportTarget, k: SourceType) {}\n"
@@ -298,7 +298,7 @@ def self_test() -> None:
         (root / MATRIX).write_text((root / MATRIX).read_text().replace(", oracle: fail_loud", ""))
         assert stale(root, FIXTURE_AXES)[0].startswith(f"{MATRIX}:"), "a hand edit of the matrix is stale"
         write(root, FIXTURE_AXES)
-        grown = dict(FIXTURE_AXES, refused=[{"engine": "oracle", "capability": "cdc_load"}])
+        grown = dict(FIXTURE_AXES, refused=[{"engine": "oracle", "capability": "cdc_load_bigquery"}])
         assert any("full_into_bigquery_three_cycles_oracle" in s for s in stale(root, grown)), "an engine the seam stops refusing gains its cells"
     refused = {
         "a mode with no label arm": dict(FIXTURE_AXES, modes=["full", "chunked"]),

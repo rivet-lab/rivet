@@ -1,6 +1,7 @@
 //! What each lifecycle scenario leaves behind, in the state database, under the destination prefix and beside the config: the rows of docs/scenario-artifact-matrix.yaml, run by dev/pytools/scenario_artifacts.py.
 
 use rivet::config::capability::{Capability, EngineCapabilities as _};
+use rivet::config::load::LoadTargetKind;
 use rivet::config::{ExportMode, SourceType};
 
 /// The head of the generated matrix.
@@ -114,8 +115,11 @@ impl ArtifactScenario {
 const CHUNKED: &[Capability] = &[Capability::Mode(ExportMode::Chunked)];
 /// What a change-stream scenario needs.
 const CDC: &[Capability] = &[Capability::Mode(ExportMode::Cdc)];
-/// What a scenario that loads a change stream needs.
-const CDC_LOADED: &[Capability] = &[Capability::Mode(ExportMode::Cdc), Capability::CdcLoad];
+/// What a scenario that loads a change stream into BigQuery needs.
+const CDC_LOADED: &[Capability] = &[
+    Capability::Mode(ExportMode::Cdc),
+    Capability::CdcLoad(LoadTargetKind::Bigquery),
+];
 
 /// Every scenario, in matrix order.
 pub const SCENARIOS: &[ArtifactScenario] = &[

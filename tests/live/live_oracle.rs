@@ -160,6 +160,13 @@ fn ts_fmt(col: &str) -> String {
     format!("TO_CHAR({col}, 'SYYYY-MM-DD\"T\"HH24:MI:SS.FF6')")
 }
 
+/// The rows under `dir` and the distinct values of `key` in them, read by DuckDB: equal when no row was read twice.
+fn rows_and_keys(dir: &std::path::Path, key: &str) -> (i64, i64) {
+    let rows = i64::try_from(duckdb_total_parquet_rows(dir)).unwrap();
+    let keys = duckdb_dir_scalar(dir, &format!("count(DISTINCT \"{key}\")"), None);
+    (rows, keys)
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_full_export_matches_the_databases_own_rendering_for_every_type() {
@@ -327,14 +334,9 @@ fn keyset_over_a_bare_number_pk_reads_every_row_once() {
         .parse()
         .unwrap();
     assert_eq!(
-        i64::try_from(duckdb_total_parquet_rows(out.path())).unwrap(),
-        source,
-        "every row"
-    );
-    assert_eq!(
-        duckdb_dir_scalar(out.path(), "count(DISTINCT \"ID\")", None),
-        source,
-        "no row read twice"
+        rows_and_keys(out.path(), "ID"),
+        (source, source),
+        "every row once"
     );
 }
 
@@ -526,11 +528,10 @@ fn an_init_generated_config_keysets_a_number_19_key_past_i64() {
         String::from_utf8_lossy(&run.stderr)
     );
     let out = dir.path().join("output").join(t.name());
-    assert_eq!(duckdb_total_parquet_rows(&out), 150_001, "every row");
     assert_eq!(
-        duckdb_dir_scalar(&out, "count(DISTINCT \"ID\")", None),
-        150_001,
-        "no row read twice"
+        rows_and_keys(&out, "ID"),
+        (150_001, 150_001),
+        "every row once"
     );
 }
 
@@ -631,14 +632,9 @@ fn keyset_over_a_wide_table_survives_many_page_reexecutions() {
         .parse()
         .unwrap();
     assert_eq!(
-        i64::try_from(duckdb_total_parquet_rows(out.path())).unwrap(),
-        source,
-        "every row"
-    );
-    assert_eq!(
-        duckdb_dir_scalar(out.path(), "count(DISTINCT \"ID\")", None),
-        source,
-        "no row twice"
+        rows_and_keys(out.path(), "ID"),
+        (source, source),
+        "every row once"
     );
 }
 
@@ -752,11 +748,10 @@ fn a_linguistic_session_default_does_not_lose_keyset_rows() {
         "stderr:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(duckdb_total_parquet_rows(out.path()), 1200, "every row");
     assert_eq!(
-        duckdb_dir_scalar(out.path(), "count(DISTINCT \"K\")", None),
-        1200,
-        "no row twice"
+        rows_and_keys(out.path(), "K"),
+        (1200, 1200),
+        "every row once"
     );
 }
 
@@ -857,11 +852,10 @@ fn chunk_by_days_over_a_region_named_tstz_reads_every_row() {
         "stderr:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(duckdb_total_parquet_rows(out.path()), 100, "every row");
     assert_eq!(
-        duckdb_dir_scalar(out.path(), "count(DISTINCT \"ID\")", None),
-        100,
-        "no row twice"
+        rows_and_keys(out.path(), "ID"),
+        (100, 100),
+        "every row once"
     );
 }
 
@@ -892,16 +886,7 @@ fn assert_every_row_once(out: &Path, table: &str, ctx: &str) {
         .unwrap()
         .parse()
         .unwrap();
-    assert_eq!(
-        i64::try_from(duckdb_total_parquet_rows(out)).unwrap(),
-        source,
-        "{ctx}: every row"
-    );
-    assert_eq!(
-        duckdb_dir_scalar(out, "count(DISTINCT \"ID\")", None),
-        source,
-        "{ctx}: no row read twice"
-    );
+    assert_eq!(rows_and_keys(out, "ID"), (source, source), "{ctx}");
 }
 
 fn assert_ok(run: &std::process::Output, ctx: &str) {
@@ -1112,14 +1097,9 @@ fn a_session_killed_mid_export_is_retried_and_delivers_every_row() {
         .unwrap();
     assert_eq!(source, 40_000);
     assert_eq!(
-        i64::try_from(duckdb_total_parquet_rows(out.path())).unwrap(),
-        source,
-        "every row"
-    );
-    assert_eq!(
-        duckdb_dir_scalar(out.path(), "count(DISTINCT \"ID\")", None),
-        source,
-        "no row twice"
+        rows_and_keys(out.path(), "ID"),
+        (source, source),
+        "every row once"
     );
 }
 
@@ -1278,6 +1258,25 @@ fn a_statement_timeout_stops_a_long_query_on_the_server() {
     );
 }
 
+/// A query the server fails while its rows are being read ends in the server's own error.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_that_fails_mid_read_reports_the_server_error() {
+    let _oracle = needs::<Oracle>();
+    let failing = "1/(5000-LEVEL) AS b FROM dual CONNECT BY LEVEL < 9000";
+    for query in [
+        format!("SELECT {failing}"),
+        format!("SELECT LEVEL AS a, {failing}"),
+    ] {
+        let out = tempfile::tempdir().unwrap();
+        let err = Rig::oracle_batch("ORDERS")
+            .query(&query)
+            .dest_path(out.path().to_path_buf())
+            .run_expect_fail();
+        assert!(err.contains("oracle: ORA-01476"), "{query}\n{err}");
+    }
+}
+
 /// Schema-wide `rivet init` on Oracle discovers a table and scaffolds an Oracle source.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -1293,6 +1292,32 @@ fn init_oracle_schema_wide_discovers_seeded_table() {
     let yaml = String::from_utf8_lossy(&out.stdout);
     assert!(yaml.contains("type: oracle"), "{yaml}");
     assert!(yaml.contains(&format!("- name: {}", t.name())), "{yaml}");
+}
+
+/// With no primary key `rivet init` pages by the single-column UNIQUE key, never by a column of a composite one.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn init_pages_an_oracle_table_by_its_single_column_unique_key() {
+    let oracle = needs::<Oracle>();
+    let t = seed_oracle_numeric_table(300);
+    for change in [
+        "DROP PRIMARY KEY",
+        "MODIFY (id NOT NULL)",
+        "ADD UNIQUE (name, amount)",
+        "ADD UNIQUE (id)",
+    ] {
+        ora_exec(&format!("ALTER TABLE {} {change}", t.name()));
+    }
+    let cfg = InitConfig::generate(&oracle.url(), &["--table", t.name(), "--mode", "chunked"]);
+    assert_eq!(cfg.field("chunk_by_key").as_deref(), Some("ID"));
+    let c = cfg.run_after(&["check"], &[], Pairing::SameRefusal);
+    assert!(
+        c.green && c.run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&c.run.stderr)
+    );
+    let out = cfg.dir().join("output").join(t.name());
+    assert_eq!(rows_and_keys(&out, "ID"), (300, 300), "every row once");
 }
 
 /// `rivet init --discover --table` names the Oracle table by its catalog owner and name.
@@ -1654,6 +1679,60 @@ fn check_reads_a_query_cursor_range_from_the_query() {
     );
 }
 
+/// `rivet check` reports the row count, row width and key index the Oracle catalog holds.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_reports_the_catalog_facts_of_an_oracle_table() {
+    let _oracle = needs::<Oracle>();
+    let t = seed_oracle_numeric_table(10);
+    ora_exec(&format!(
+        "BEGIN DBMS_STATS.GATHER_TABLE_STATS(USER, '{}'); END;",
+        t.name()
+    ));
+    let facts = |column: &str| {
+        let check = Rig::oracle_batch(t.name())
+            .mode("incremental")
+            .export_line(&format!("cursor_column: {column}"))
+            .run_after(&["check", "--json"], &[], Pairing::SameRefusal)
+            .preflight;
+        let d: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+        let d = &d["diagnostic"];
+        (
+            d["row_estimate"].as_i64(),
+            d["avg_row_bytes"].as_i64().is_some_and(|n| n > 0),
+            d["uses_index"].as_bool(),
+        )
+    };
+    assert_eq!(facts("ID"), (Some(10), true, Some(true)));
+    assert_eq!(facts("NAME"), (Some(10), true, Some(false)));
+}
+
+/// `rivet check` warns when `parallel:` reaches the session limit the Oracle server states.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_warns_when_parallel_reaches_the_oracle_process_limit() {
+    let _oracle = needs::<Oracle>();
+    let t = seed_oracle_numeric_table(10);
+    let limit = ora_text_rows("SELECT value FROM v$parameter WHERE name = 'processes'")[0][0]
+        .clone()
+        .unwrap();
+    let check = Rig::oracle_batch(t.name())
+        .mode("chunked")
+        .export_line("chunk_column: ID")
+        .export_line(&format!("parallel: {limit}"))
+        .run_after(&["check"], &[], Pairing::SameRefusal)
+        .preflight;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+    assert!(
+        text.contains(&format!("exceeds DB max_connections={limit}")),
+        "{text}"
+    );
+}
+
 /// `rivet init <init_args> -o rivet.yaml` then `rivet run`, both asserted green; returns the dir and the scaffold.
 fn init_and_run(init_args: &[&str]) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
@@ -1852,11 +1931,10 @@ fn parallel_keyset_over_a_date_key_reads_every_row_once() {
         "stderr:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(duckdb_total_parquet_rows(out.path()), 3000, "every row");
     assert_eq!(
-        duckdb_dir_scalar(out.path(), "count(DISTINCT \"ID\")", None),
-        3000,
-        "no row twice"
+        rows_and_keys(out.path(), "ID"),
+        (3000, 3000),
+        "every row once"
     );
 }
 

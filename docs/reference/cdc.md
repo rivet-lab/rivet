@@ -237,9 +237,9 @@ A qualified key naming a table the export does not capture is a **config
 error** (a typo must fail at load, never silently miss its target).
 
 **Whole-database CDC across engines — and why the config shape differs.**
-`tables:` multiplexing is **PostgreSQL/MySQL only**, and that is a property of the
-*engine*, not a rivet or driver limit. MySQL exposes one server-wide binlog and
-PostgreSQL one logical slot — a single stream carrying every table's changes, so
+`tables:` multiplexing is for **PostgreSQL, MySQL and Oracle**, and that is a property of the
+*engine*, not a rivet or driver limit. MySQL exposes one server-wide binlog,
+PostgreSQL one logical slot and Oracle one redo log per database — a single stream carrying every table's changes, so
 rivet reads it once and routes by table (and two exports sharing the
 slot/`server_id` would collide — exactly the scarce resource the one-stream form
 conserves). SQL Server has no such stream: CDC is enabled **per table**
@@ -295,7 +295,7 @@ Rivet normalises four different source mechanisms behind one `ChangeStream`:
 | **PostgreSQL** | logical replication slot (`pgoutput`; `test_decoding` on 12 and 13) | poll the slot via `pg_logical_slot_peek_binary_changes()` or `pg_logical_slot_peek_changes()` |
 | **SQL Server** | `cdc.*` change tables the capture Agent extracts | poll the change function by LSN window |
 | **MongoDB** | whole-database change stream (`db.watch()` over the oplog) | tailable stream; the resume token checkpoints the position (JSON-blob image — see [mongodb.md](mongodb.md)) |
-| **Oracle** (preview) | LogMiner over the redo logs, mined from `CDB$ROOT` | poll: each run mines `[checkpoint, SCN at open]` with `COMMITTED_DATA_ONLY` ([ADR-0037](../adr/0037-oracle-cdc-logminer.md)) |
+| **Oracle** | LogMiner over the redo logs, mined from `CDB$ROOT` | poll: each run mines `[checkpoint, SCN at open]` with `COMMITTED_DATA_ONLY` ([ADR-0037](../adr/0037-oracle-cdc-logminer.md)) |
 
 MySQL and PostgreSQL expose the log to the client; SQL Server does not — there a
 server-side Agent extracts the log into change tables that rivet polls.
@@ -718,7 +718,7 @@ Limits:
 - A grant change while a run is open is seen when rivet reads each batch of the change table, not when it happens: the run is refused with `RIVET_SOURCE_CDC_GRANTS_CHANGED` (exit 2) naming what changed, nothing of that batch is delivered, and the next run reads the grants as they are then (a revoked column makes the instance wider than the grants and that run is refused as above). A `REVOKE` undone before the next batch read is not seen. A denied read inside a run ends with the server's error (`RIVET_SOURCE_QUERY_FAILED`).
 - `rivet check` needs `VIEW DATABASE PERFORMANCE STATE` for its row-size probe on any account, with or without the policy.
 
-### Oracle — LogMiner (preview)
+### Oracle — LogMiner
 
 Oracle CDC reads the redo logs through LogMiner, which ships with every edition
 (Free included) and needs no GoldenGate licence. rivet never sets
@@ -732,7 +732,8 @@ CREATE USER c##rivetcdc IDENTIFIED BY … CONTAINER = ALL;
 GRANT CREATE SESSION, SET CONTAINER, LOGMINING TO c##rivetcdc CONTAINER = ALL;
 GRANT EXECUTE_CATALOG_ROLE TO c##rivetcdc CONTAINER = ALL;
 GRANT SELECT ON v_$database TO c##rivetcdc CONTAINER = ALL;   -- and the same for
---   v_$archived_log, v_$log, v_$logfile, v_$logmnr_contents, v_$logmnr_logs, v_$transaction
+--   v_$archived_log, v_$log, v_$logfile, v_$logmnr_contents, v_$logmnr_logs, v_$transaction,
+--   v_$pdb_incarnation
 
 -- PER CAPTURED TABLE (its owner or a DBA), in the pluggable database:
 ALTER TABLE app.orders ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;
@@ -747,14 +748,19 @@ Notes:
 - **ALL COLUMNS logging, not PRIMARY KEY.** With key logging an UPDATE's redo
   carries only the changed columns, so the change cannot represent the row; rivet
   refuses such a table and prints the statement above.
-- **Tables the preview refuses by name:** a column of type LOB, LONG, XMLTYPE, JSON,
+- **Tables rivet refuses by name:** a column of type LOB, LONG, XMLTYPE, JSON,
   INTERVAL, BOOLEAN, VECTOR, ROWID or an object type; a name over 30 bytes; and,
   before 23ai, an identity column (LogMiner ignores those tables entirely).
+- **Each run commits one empty transaction** (no table is written) and waits for the
+  log writer, so commits made with `COMMIT WRITE NOWAIT` are on disk before they are mined.
+  It calls `DBMS_TRANSACTION`, which Oracle grants to `PUBLIC`.
 - **Retention is the DBA's**, as with the binlog: nothing pins archived logs for
   rivet. If the checkpoint needs a log that was deleted, the run fails with a
   data-loss error (see *Failure modes*).
-- **Loading** an Oracle stream with `rivet load` is not supported in the preview: a
-  `mode: cdc` Oracle export under a `load:` block is refused when the config is read.
+- **Loading** an Oracle stream with `rivet load` works into ClickHouse and BigQuery: a
+  `mode: cdc` Oracle export under a Snowflake `load:` block is refused when the
+  config is read. The table lands as `<SCHEMA>_<TABLE>` with upper-case columns, so an
+  explicit `pk:` is spelled as Oracle stores it (`pk: [ID]`).
 
 #### Oracle — column grants (`source.columns_from: grants`)
 
@@ -903,7 +909,8 @@ moved into it, and rivet orders it before that row's insert. It tells the two
 rows apart by LogMiner's `ROW_ID`, so rows whose other columns are equal (a
 junction table) keep every row. On a heap table without row movement, a change
 whose `ROW_ID` is missing is refused (`RIVET_SOURCE_CDC_UNDECODABLE`) rather than
-guessed.
+guessed. An UPDATE that changed no value (NULL written over a trailing NULL) has no
+`ROW_ID` either; it moves no key and is delivered.
 
 What this does not handle:
 
@@ -1253,6 +1260,11 @@ A checkpoint written against another database (a different `DBID`, a `RESETLOGS`
 since, or another pluggable database) is refused the same way: an SCN means nothing
 outside the database that issued it.
 
+So is a checkpoint written before the pluggable database was rewound (flashback or
+point-in-time recovery): the destination holds changes the database no longer has.
+Without `SELECT` on `v_$pdb_incarnation` rivet cannot see the rewind; every run and
+`rivet doctor` then print the missing grant.
+
 ### Another table under a captured name
 
 A stream reads the tables its config names. When `t` is renamed away or dropped and another table takes
@@ -1265,7 +1277,7 @@ and the message ends with the [re-baseline](cdc-failure-modes.md#the-shape-of-ev
 | MySQL | the `RENAME TABLE`, `ALTER TABLE ... RENAME` or `DROP TABLE` in the binlog | the cut-over of gh-ost (`_t_gho`) and pt-online-schema-change (`_t_new`, with up to ten leading underscores): one `RENAME TABLE` that takes `t` away and gives its name to the copy in the same database |
 | MongoDB | the `rename` or `drop` event in the change stream | nothing |
 | PostgreSQL | the table's `oid` differs from the one the last run recorded in the state DB | the table after `rivet state accept`, on a `test_decoding` slot; nothing on a `pgoutput` slot |
-| Oracle | the table's `OBJECT_ID` differs from the one the last run recorded in the state DB | nothing: LogMiner names an old change by the table's name of today, so the changes of the two tables cannot be told apart |
+| Oracle | the table's `OBJECT_ID` differs from the one the last run recorded in the state DB, or the redo log holds the `DROP TABLE`, `RENAME` or `ALTER TABLE ... RENAME TO` | nothing: LogMiner names an old change by the table's name of today, so the changes of the two tables cannot be told apart |
 | SQL Server | the capture instance follows the old table (`RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH`, or `RIVET_SOURCE_CDC_PREREQUISITE` when it was dropped with the table, both exit 1) | nothing |
 
 `TRUNCATE`, `VACUUM FULL`, `CLUSTER`, a type change, `ALTER TABLE ... MOVE` and index changes keep the
@@ -1281,7 +1293,7 @@ to the copy after the swap. Do not use it when the new table holds other rows: t
 delivered. The re-baseline there starts by moving the slot past the old table's changes, and the message
 prints the statement.
 
-Not noticed on PostgreSQL and Oracle, where the numbers are compared between runs:
+Not noticed on PostgreSQL, where only the numbers are compared, between runs:
 
 - a swap made before the first run of a release that records the numbers: that run records the table it finds;
 - a swap that is undone before the next run;
