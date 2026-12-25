@@ -1462,6 +1462,15 @@ scenarios:
     mssql: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mssql }
     oracle: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_oracle }
 
+  - id: source_column_widened_keyset_clickhouse
+    what: "a source column widened from 32 to 64 bits between two loaded runs of a `keyset_incremental` export into ClickHouse, whose change log sorts by nothing: the load is refused on every attempt (RIVET_LOAD_TARGET_OBJECT_CONFLICT, exit 5) with the warehouse untouched, `rivet validate` leaves the refusal, and the `ALTER TABLE ... MODIFY COLUMN` the refusal prints, run as printed, lets the load deliver the source, a value past 32 bits included"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    needs: [mode_chunked]
+    postgres: { test: a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_postgres }
+    mysql: { test: a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_mysql }
+    mssql: { test: a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_mssql }
+    oracle: { test: a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_oracle }
+
   - id: equal_cursor_versions_clickhouse
     what: "every row changed at the source under its old cursor value (the cursor is the key: `cursor_column`, `keyset_incremental`, a MongoDB `resume` export), then `state reset` and a whole pass loaded into the ClickHouse log that already holds the rows, twice: the view serves the source's values after the load and after ClickHouse merges the log's parts, and a later delta is added to them"
     postgres: { test: a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_postgres }
