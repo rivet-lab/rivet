@@ -1253,7 +1253,7 @@ fn resumed_slot(
     match slot_action(at.slot, existing.is_some(), prior) {
         SlotAction::Reuse => {
             refuse_a_foreign_slot_plugin(at.slot, existing.clone())?;
-            open_verdict_of(client, at.slot, checkpoint)?;
+            refuse_a_slot_another_reader_advanced(client, at.slot, checkpoint)?;
             Ok(existing)
         }
         SlotAction::Refuse(why) => Err(crate::source::cdc::checkpoint_identity::log_gap(why)),
@@ -1276,6 +1276,15 @@ pub(crate) fn refuse_a_lost_position(
         }
         _ => Ok(()),
     }
+}
+
+/// Refuse a slot another reader advanced past the last position rivet confirmed for this export.
+fn refuse_a_slot_another_reader_advanced(
+    client: &mut postgres::Client,
+    slot: &str,
+    checkpoint: Option<&std::path::Path>,
+) -> Result<()> {
+    open_verdict_of(client, slot, checkpoint).map(drop)
 }
 
 /// The checkpoint of a reused slot and what its open does with it, `None` when it saved no position; refused when another reader advanced the slot past it.

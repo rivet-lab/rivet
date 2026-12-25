@@ -104,12 +104,7 @@ pub(super) fn run_cdc_export(
     let started = std::time::Instant::now();
     let run_id = super::summary::fresh_run_id(&export.name);
 
-    let expanded_export = {
-        let ctx = crate::destination::placeholder::PlaceholderContext::for_today(&export.name);
-        let mut e = export.clone();
-        e.destination = crate::destination::placeholder::expand_destination(e.destination, &ctx);
-        e
-    };
+    let expanded_export = expanded(export);
     let marked = super::finalize::mark_before_a_run(state, &export.name, &export.destination);
     let export = &expanded_export;
 
@@ -205,10 +200,6 @@ pub(super) fn run_cdc_export(
         log::warn!("{line}");
     }
 
-    if let Err(e) = state.finish_run(&run_id, &summary.status, &chrono::Utc::now().to_rfc3339()) {
-        log::warn!("cdc: run-status finish failed for '{}': {e:#}", export.name);
-    }
-
     for (i, part) in manifests.iter().flat_map(|m| &m.parts).enumerate() {
         summary
             .journal
@@ -219,12 +210,39 @@ pub(super) fn run_cdc_export(
                 part_index: i,
             });
     }
+    publish_run(
+        config_path,
+        config,
+        export,
+        state,
+        &mut summary,
+        is_unmarked(&outcome),
+    );
+    (outcome, summary)
+}
+
+/// Write the end of the run `summary` tells: its status, journal, metric row, report and notification.
+fn publish_run(
+    config_path: &str,
+    config: &Config,
+    export: &ExportConfig,
+    state: &StateStore,
+    summary: &mut RunSummary,
+    unmarked: bool,
+) {
+    if let Err(e) = state.finish_run(
+        &summary.run_id,
+        &summary.status,
+        &chrono::Utc::now().to_rfc3339(),
+    ) {
+        log::warn!("cdc: run-status finish failed for '{}': {e:#}", export.name);
+    }
     summary
         .journal
         .record(crate::journal::RunEvent::RunCompleted {
             status: summary.status.clone(),
             error_message: summary.error_message.clone(),
-            duration_ms,
+            duration_ms: summary.duration_ms,
         });
     if let Err(e) = state.store_journal(&summary.journal) {
         log::warn!(
@@ -234,11 +252,48 @@ pub(super) fn run_cdc_export(
         );
     }
 
-    record_metric(state, config, export, &summary);
-    super::job::report_an_unmarked_delivery_failed(&mut summary, is_unmarked(&outcome));
-    finalize_run_report(config_path, &summary, "cdc");
-    crate::notify::maybe_send(config.notifications.as_ref(), &summary);
-    (outcome, summary)
+    record_metric(state, config, export, summary);
+    super::job::report_an_unmarked_delivery_failed(summary, unmarked);
+    finalize_run_report(config_path, summary, "cdc");
+    crate::notify::maybe_send(config.notifications.as_ref(), summary);
+}
+
+/// The failed run of a stream refused with `stopped` before it began, recorded as any other failed run is.
+pub(super) fn refused_run(
+    stream: super::cdc_admission::Stream<'_>,
+    state: &StateStore,
+    stopped: &anyhow::Error,
+) -> RunSummary {
+    let super::cdc_admission::Stream {
+        config,
+        export,
+        config_path,
+        ..
+    } = stream;
+    let run_id = super::summary::fresh_run_id(&export.name);
+    let export = &expanded(export);
+    if let Err(e) = super::job::ledger_begin_run(
+        state,
+        &export.name,
+        &config.source.state_key(),
+        &export.destination,
+        &run_id,
+    ) {
+        log::warn!("{e:#}");
+    }
+    let why = Some(crate::redact::redact_error(stopped));
+    let mut summary = cdc_summary(&run_id, export, "failed", 0, 0, 0, 0, 0, why);
+    publish_run(config_path, config, export, state, &mut summary, false);
+    summary
+}
+
+/// `export` with the placeholders of its destination filled in for today.
+fn expanded(export: &ExportConfig) -> ExportConfig {
+    let ctx = crate::destination::placeholder::PlaceholderContext::for_today(&export.name);
+    let mut expanded = export.clone();
+    expanded.destination =
+        crate::destination::placeholder::expand_destination(expanded.destination, &ctx);
+    expanded
 }
 
 /// The export's `cdc.checkpoint` and the stream it belongs to under the config at `config_path`, `None` without one.
@@ -1126,6 +1181,34 @@ mod tests {
         assert!(super::refuse_lost_file_anchor(&config, &export, &state, &path).is_err());
         export.cdc.as_mut().unwrap().initial = Some(crate::config::CdcInitialMode::Snapshot);
         super::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
+    }
+
+    /// A stream refused before it began leaves one failed run with its reason and no row.
+    #[test]
+    fn a_refused_stream_is_recorded_as_a_failed_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, config, export) = anchored(dir.path(), "mysql", "\"./out/{date}\"");
+        let state = StateStore::open_in_memory().unwrap();
+        let stopped = crate::error::coded(crate::error::codes::SOURCE_CDC_LOG_GAP, "gone");
+        let stream = super::super::cdc_admission::Stream {
+            engines: crate::pipeline::TEST_ENGINES,
+            config: &config,
+            export: &export,
+            config_path: &path,
+        };
+        let summary = super::refused_run(stream, &state, &stopped);
+        assert_eq!((summary.status.as_str(), summary.total_rows), ("failed", 0));
+        let recorded = state.get_metric_by_run_id(&summary.run_id).unwrap();
+        let recorded = recorded.expect("the run has its metric row");
+        assert_eq!(
+            (recorded.status.as_str(), recorded.total_rows),
+            ("failed", 0)
+        );
+        assert!(
+            recorded
+                .error_message
+                .is_some_and(|why| why.contains("gone"))
+        );
     }
 
     /// A run records its checkpoint only when the file exists.

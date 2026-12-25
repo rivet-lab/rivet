@@ -1966,20 +1966,19 @@ fn run_snapshot_legs(
     }
 }
 
-/// A stop before the baseline legs: releases a first run's anchor, notifies and fails the export.
+/// A stop before the baseline legs: releases a first run's anchor and records the failed run.
 fn stop_around_baseline(
-    config: &Config,
-    export: &ExportConfig,
+    stream: Stream<'_>,
     state: &StateStore,
     first_run: Option<super::cdc_release::FirstRun>,
     e: anyhow::Error,
 ) -> (Result<()>, RunSummary) {
-    let summary = synthetic_failed_summary(&export.name, &e);
+    let summary = super::cdc_job::refused_run(stream, state, &e);
     let stopped = Err(e);
     if let Some(first) = first_run {
-        first.release_after(config, state, &stopped);
+        first.release_after(stream.config, state, &stopped);
     }
-    crate::notify::maybe_send(config.notifications.as_ref(), &summary);
+    summary.emit_finished();
     (stopped, summary)
 }
 
@@ -2036,7 +2035,7 @@ pub fn run_export_job_inner(
             .and_then(|admitted| admitted.begin(state).map(|pending| (admitted, pending)));
         let (admitted, pending) = match admitted {
             Ok(admitted) => admitted,
-            Err(e) => return stop_around_baseline(config, export, state, first_run, e),
+            Err(e) => return stop_around_baseline(stream, state, first_run, e),
         };
         let meta = if pending.is_empty() { meta } else { None };
         let outcomes = run_snapshot_legs(

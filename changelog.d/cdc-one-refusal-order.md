@@ -5,7 +5,8 @@
   (`RIVET_STATE_CDC_TABLE_REJOINED`), a source table dropped and created again, a checkpoint or slot that is
   gone. And they refused a stream the run goes on with: one whose baseline was taken before its
   `chunk_column` was changed. **Now** there is one list in one order, `run` cannot start a stream that did not
-  pass it, and all four commands stop with the same code. `check` and `doctor` still write nothing, on the
+  pass it, and all four commands stop with the same code. A refused run is always a failed run in `rivet metrics`
+  and the run report; one refused over its checkpoint or baseline used to leave no row. `check` and `doctor` still write nothing, on the
   server or in the checkpoint; on MySQL and MongoDB they also read the part of the log the next run will read,
   for the removal of a captured table (at most 256 MB of binlog on MySQL, 60 seconds on MongoDB). **What to do:**
   a scheduled `check` or `doctor` that was green over such a stream now exits as the run does; follow the
