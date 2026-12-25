@@ -716,6 +716,9 @@ const REVIEWED_OUTCOMES: &[&str] = &[
     "oracle TIMESTAMP(9) WITH LOCAL TIME ZONE: text:iso_timestamp_nanos",
     "oracle TIMESTAMP(9) WITH TIME ZONE: text:iso_timestamp_nanos",
     "oracle TIMESTAMP(9): text:iso_timestamp_nanos",
+    "postgres INT2VECTOR: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres NAME[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres OIDVECTOR: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
     "postgres \"char\": text:server_text",
     "postgres BIGINT[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
     "postgres BIT VARYING(16): text:server_text",
@@ -1566,7 +1569,7 @@ fn every_list_wide_decimal_and_nanosecond_row_of_the_ledger_carries_its_csv_deci
         }
     }
     assert_eq!(
-        deciding, 27,
-        "twenty-two PostgreSQL rows, three MySQL wide decimals, DATETIME2, DATETIMEOFFSET"
+        deciding, 30,
+        "twenty-five PostgreSQL rows, three MySQL wide decimals, DATETIME2, DATETIMEOFFSET"
     );
 }

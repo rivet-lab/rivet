@@ -20,22 +20,24 @@ csv = "1"
 futures-util = "0.3"
 libc = "0.2"
 log = "0.4"
-opendal = { version = "0.55", features = ["blocking", "services-fs", "services-s3", "services-gcs", "services-azblob"] }
+http = "1"
+opendal = { version = "0.60", default-features = false, features = ["blocking", "layers-concurrent-limit", "layers-retry", "services-fs", "services-s3", "services-gcs", "services-azblob"] }
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
-reqsign = "0.16"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+opendal-executor-tokio = "0.60"
+opendal-http-transport-reqwest = { version = "0.60", default-features = false, features = ["rustls-no-provider"] }
+reqsign = { version = "0.21", default-features = false, features = ["aws-v4", "default-crypto", "google"] }
 rivet-config = { workspace = true }
 rivet-core = { workspace = true }
 rivet-env = { workspace = true }
 rivet-state = { workspace = true }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-tempfile = "3"
 tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time"] }
 uuid = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 
 [dev-dependencies]
+tempfile = "3"
 rivet-config = { workspace = true, features = ["testkit"] }
 rivet-core = { workspace = true, features = ["testkit"] }
 rivet-env = { workspace = true, features = ["testkit"] }

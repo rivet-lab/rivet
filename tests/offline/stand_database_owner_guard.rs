@@ -4,8 +4,9 @@ use super::stand::{
     ComposeService, compose_files, read_services, repo_files, stand, tracked_paths,
 };
 use regex::Regex;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// A compose service whose init hook creates databases: its name, its seed files and the databases they create.
 struct Owner {
@@ -101,6 +102,22 @@ fn owners_of(compose: &[(PathBuf, Vec<ComposeService>)]) -> Vec<Owner> {
         .collect()
 }
 
+/// The pattern that finds `spelling` as a whole service name, compiled once per spelling.
+fn spelling_regex(spelling: &str) -> Arc<Regex> {
+    static SEEN: LazyLock<Mutex<HashMap<String, Arc<Regex>>>> = LazyLock::new(Mutex::default);
+    SEEN.lock()
+        .expect("regex cache")
+        .entry(spelling.to_string())
+        .or_insert_with(|| {
+            let pattern = format!(
+                r"(?:^|[^A-Za-z0-9_-])(?:[A-Za-z0-9_]+-)?{}(?:-[0-9]+)?(?:$|[^A-Za-z0-9_-])",
+                regex::escape(spelling)
+            );
+            Arc::new(Regex::new(&pattern).expect("service regex"))
+        })
+        .clone()
+}
+
 /// Whether a text names the service by its compose name, its container name, its registry key or its `LiveService` variant.
 fn mentions(text: &str, service: &str) -> bool {
     let variant: String = service
@@ -114,14 +131,7 @@ fn mentions(text: &str, service: &str) -> bool {
         .collect();
     [service.to_string(), service.replace('-', "_"), variant]
         .iter()
-        .any(|spelling| {
-            Regex::new(&format!(
-                r"(?:^|[^A-Za-z0-9_-])(?:[A-Za-z0-9_]+-)?{}(?:-[0-9]+)?(?:$|[^A-Za-z0-9_-])",
-                regex::escape(spelling)
-            ))
-            .expect("service regex")
-            .is_match(text)
-        })
+        .any(|spelling| spelling_regex(spelling).is_match(text))
 }
 
 /// The statements of a text with the line each starts on: a line joined with the lines its trailing backslashes continue.
