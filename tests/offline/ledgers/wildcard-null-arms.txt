@@ -16,7 +16,6 @@ crates/rivet-source-mssql/src/mssql/arrow_convert.rs::ts_micros: Err(_) => None	
 crates/rivet-source-mssql/src/mssql/arrow_convert.rs::utf8: _ => None	2026-11-10 goes when the I2 compatibility table decides the pair before the read (ADR 0040)
 crates/rivet-source-mssql/src/mssql/arrow_convert.rs::uuid_cell: _ => Ok(None)	2026-11-10 goes when the I2 compatibility table decides the pair before the read (ADR 0040)
 crates/rivet-source-mssql/src/mssql/cdc.rs::map_op: _ => None	2026-11-10 goes when the I2 compatibility table decides the pair before the read (ADR 0040)
-crates/rivet-source-mssql/src/mssql/mod.rs::parse_mssql_simple_from_table: _ => None	2026-11-10 goes when the I2 compatibility table decides the pair before the read (ADR 0040)
 crates/rivet-source-mssql/src/mssql/proxy.rs::detect_mssql_proxy_kind: _ => None	2026-11-10 goes when the I2 compatibility table decides the pair before the read (ADR 0040)
 crates/rivet-source-mysql/src/mysql/arrow_convert.rs::binary: _ => None	2026-11-10 goes when the I2 compatibility table decides the pair before the read (ADR 0040)
 crates/rivet-source-mysql/src/mysql/arrow_convert.rs::date32: _ => None	2026-11-10 goes when the I2 compatibility table decides the pair before the read (ADR 0040)

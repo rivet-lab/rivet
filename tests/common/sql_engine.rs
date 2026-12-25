@@ -1077,9 +1077,14 @@ impl OwnSchema {
         }
     }
 
+    /// Drop the table of this schema.
+    fn drop_table(&self) {
+        self.exec(&format!("DROP TABLE {}", self.table));
+    }
+
     /// Create the table of this schema again, empty, with integer columns of type `int`: with the keys of the stand's table, or with a repeatable `id` and a nullable `ext_id`.
     pub fn create_again(&self, int: &str, keys: bool) {
-        self.exec(&format!("DROP TABLE {}", self.table));
+        self.drop_table();
         let columns = self.engine.standard_columns(int);
         self.create(&match keys {
             true => columns,
@@ -1110,8 +1115,11 @@ impl Drop for OwnSchema {
         if !matches!(self.engine, SqlEngine::Mssql) {
             return;
         }
-        let drop = format!("DROP TABLE {}; DROP SCHEMA {}", self.table, self.name);
-        if std::panic::catch_unwind(|| self.engine.exec(&drop)).is_err() {
+        let drop = || {
+            self.drop_table();
+            self.exec(&format!("DROP SCHEMA {}", self.name));
+        };
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(drop)).is_err() {
             eprintln!("could not drop the schema {}", self.name);
         }
     }

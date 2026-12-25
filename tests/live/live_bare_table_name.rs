@@ -5,6 +5,7 @@
 use super::live_mode_transition::delivered_ids;
 use crate::common::*;
 use arrow::datatypes::DataType;
+use rivet::config::SourceType;
 
 const KEY_UNUSABLE: Refused = Refused::by_code("RIVET_PLAN_CHUNK_KEY_UNUSABLE", 1);
 const CURSOR_NULLABLE: Refused = Refused::by_code("RIVET_PLAN_CURSOR_NULLABLE", 5);
@@ -53,7 +54,8 @@ fn amount_scales(rig: &Rig) -> Vec<Option<i8>> {
 }
 
 /// The stand's schema holds a keyed table and the login's own schema one of the same name whose key repeats: the export is judged by the second, which it reads.
-fn a_bare_table_name_is_planned_as_the_login_reads_it(e: SqlEngine) {
+fn a_bare_table_name_is_planned_as_the_login_reads_it(kind: SourceType) {
+    let e = sql(kind);
     e.alive();
     let (table, _guard) = e.table("bare_name");
     e.insert(&table, 1..=10, 180, Some(10));
@@ -99,27 +101,35 @@ fn a_url_without_a_database_reads_a_qualified_table(e: SqlEngine, table: &str) {
     }
 }
 
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_bare_table_name_is_planned_as_the_login_reads_it_postgres() {
-    a_bare_table_name_is_planned_as_the_login_reads_it(SqlEngine::Pg);
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_bare_table_name_is_planned_as_the_login_reads_it(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_bare_table_name_is_planned_as_the_login_reads_it_mysql() {
-    a_bare_table_name_is_planned_as_the_login_reads_it(SqlEngine::Mysql);
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_bare_table_name_is_planned_as_the_login_reads_it(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_bare_table_name_is_planned_as_the_login_reads_it_mssql() {
-    a_bare_table_name_is_planned_as_the_login_reads_it(SqlEngine::Mssql);
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_bare_table_name_is_planned_as_the_login_reads_it(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_bare_table_name_is_planned_as_the_login_reads_it_oracle() {
-    a_bare_table_name_is_planned_as_the_login_reads_it(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_bare_table_name_is_planned_as_the_login_reads_it(SourceType::Oracle)
 }
+
+// @generated end
