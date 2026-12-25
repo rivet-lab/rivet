@@ -434,6 +434,15 @@ impl ManifestVerification {
         self.recompute_passed();
     }
 
+    /// Grade a run without the earlier runs' manifest copies the store did not return.
+    pub(crate) fn disregard_unread_run_copies(&mut self) {
+        if self.manifest_found {
+            self.failures
+                .retain(|f| !matches!(f, Failure::ManifestReadError { .. }));
+            self.recompute_passed();
+        }
+    }
+
     /// Apply the "a manifest must exist here" policy (finding #20).
     pub fn require_manifest_present(&mut self, prefix: &str) {
         self.require_manifest_with(Failure::ManifestRequiredButAbsent {

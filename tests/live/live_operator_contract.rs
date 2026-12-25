@@ -339,7 +339,7 @@ fn run_validate_over_an_unread_manifest(table: &str, fresh: impl Fn() -> Rig) {
     });
 }
 
-/// RESULTS 2: `rivet validate` of an incremental prefix in S3, GCS and Azure that do not return the manifest copy of an earlier run is not a pass, after a run without rows and after one with `more`; once they answer, it passes.
+/// RESULTS 2: `rivet validate` of an incremental prefix in S3, GCS and Azure that do not return the manifest copy of an earlier run is not a pass, after a run without rows and after one with `more`; once they answer, it passes. `run --validate` delivers `more` and passes all the while.
 fn validate_over_an_unread_run_copy(table: &str, fresh: impl Fn() -> Rig, more: &dyn Fn(i64)) {
     let next = std::cell::Cell::new(ROWS + 1);
     each_fronted_store(table, "manifest-", fresh, |front, rig, names| {
@@ -373,6 +373,16 @@ fn validate_over_an_unread_run_copy(table: &str, fresh: impl Fn() -> Rig, more: 
             front.withhold_reads();
             validated(1, "FAILED", true);
             assert!(front.refused() > 0, "fixture: the read was refused");
+            more(next.replace(next.get() + 1));
+            let out = rig.cli_env(&["run", "--validate"], &STORE_KEYS);
+            let said = text(&out);
+            assert!(
+                out.status.success()
+                    && said.contains("validated: pass")
+                    && names().iter().any(|n| n.ends_with("_SUCCESS")),
+                "`run --validate` grades its own rows\n{said}\n{:?}",
+                names()
+            );
             front.allow_reads();
             validated(0, "PASSED", false);
         }
