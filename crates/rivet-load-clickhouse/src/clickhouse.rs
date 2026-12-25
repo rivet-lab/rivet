@@ -3113,7 +3113,7 @@ J10BsZgn5wxFlM4=
                 crate::config::DestinationConfig::default(),
             );
             let specs = [spec("id", RivetType::Int64)];
-            let got = loader.append_changelog("t", &specs, &[], &["id".to_string()]);
+            let got = loader.append_changelog("t", &specs, &[], &["id".to_string()], None);
             let sent: Vec<String> = stand.seen().into_iter().map(|r| r.text).collect();
             let case = format!("{held} sorted by {sorted:?}: {sent:#?}");
             assert_eq!(got.is_err(), refused, "{case}");
