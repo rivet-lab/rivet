@@ -10,7 +10,7 @@ use crate::common::*;
 use mysql::prelude::Queryable;
 
 pub(crate) const BUCKET: &str = "rivet-qa-clickhouse-load";
-const PASSWORD_ENV: &str = "RIVET_TEST_CH_PASSWORD";
+pub(crate) const PASSWORD_ENV: &str = "RIVET_TEST_CH_PASSWORD";
 
 fn conn() -> mysql::PooledConn {
     mysql::Pool::new(mysql_cdc_url())
@@ -1888,14 +1888,14 @@ fn staged_cdc_cycle(
     clickhouse_rows_match_source(&view, source_rows(&tbl), "2");
 }
 
-const MINIO_ENV: [(&str, &str); 2] = [
+pub(crate) const MINIO_ENV: [(&str, &str); 2] = [
     ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
     ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
 ];
-const S3_BUCKET: &str = "rivet-qa-clickhouse-load-s3";
+pub(crate) const S3_BUCKET: &str = "rivet-qa-clickhouse-load-s3";
 const AZ_CONTAINER: &str = "rivet-qa-clickhouse-load-az";
 
-fn on_s3(rig: Rig) -> Rig {
+pub(crate) fn on_s3(rig: Rig) -> Rig {
     rig.dest_s3(S3_BUCKET, &unique_name("chload"), MINIO_ENDPOINT)
 }
 

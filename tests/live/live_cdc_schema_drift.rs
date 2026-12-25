@@ -5,7 +5,9 @@
 
 use crate::common::need::*;
 use crate::common::*;
-use crate::live_clickhouse_load::{BUCKET, Db, ch, into_clickhouse, load};
+use crate::live_clickhouse_load::{
+    BUCKET, Db, MINIO_ENV, PASSWORD_ENV, S3_BUCKET, ch, into_clickhouse, load, load_line, on_s3,
+};
 use mysql::prelude::Queryable as _;
 use rivet::config::SourceType;
 
@@ -1541,7 +1543,7 @@ fn accept_null_in_the_earlier_rows(rig: &mut Rig) {
     );
 }
 
-/// A column added with a default reaches the rows not changed since, those changed before it was added included (Oracle cannot mine a change made before the ALTER): `check` and `doctor` pass, and ClickHouse holds the rows `source` reads.
+/// A column added with a default reaches the rows not changed since, those changed before it was added included (Oracle cannot mine a change made before the ALTER): `check` and `doctor` pass, and ClickHouse, reading the parts from the store itself, holds the rows `source` reads.
 fn a_default_reaches_the_earlier_rows(
     mut scn: CdcScenario,
     db: &Db,
@@ -1554,8 +1556,15 @@ fn a_default_reaches_the_earlier_rows(
         true => (format!("RIVET_{t}"), ["ID", "C", "D"]),
         false => (t.clone(), ["id", "c", "d"]),
     };
+    let mut loading = MINIO_ENV.to_vec();
+    loading.push((PASSWORD_ENV, CLICKHOUSE_PASSWORD.get()));
+    let run = |scn: &CdcScenario| {
+        let out = scn.rig.run_args_env(&[], &MINIO_ENV);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+    };
     let same = |scn: &CdcScenario| {
-        load(&scn.rig);
+        scn.rig.load_ok(&[], &loading);
         let held = ch(&format!(
             "SELECT concat_ws(' ', toString({id}), ifNull(toString({c}), 'NULL'), ifNull(toString({d}), 'NULL')) \
              FROM {}.{view} ORDER BY {id} FORMAT TSVRaw",
@@ -1566,31 +1575,31 @@ fn a_default_reaches_the_earlier_rows(
     for id in 1..=3 {
         scn.insert(id);
     }
-    scn.rig.run_ok();
-    load(&scn.rig);
+    run(&scn);
+    scn.rig.load_ok(&[], &loading);
     exec(&format!("ALTER TABLE {t} {}", add("c", false)));
     scn.insert(4);
-    scn.rig.run_ok();
+    run(&scn);
     if view == t {
         scn.update(1);
     }
     exec(&format!("ALTER TABLE {t} {}", add("d", true)));
     scn.insert(5);
     exec(&format!("UPDATE {t} SET d = NULL WHERE id = 2"));
-    let check = scn.rig.cli(&["check"]);
+    let check = scn.rig.cli_env(&["check"], &MINIO_ENV);
     assert!(
         check.status.success(),
         "{}",
         String::from_utf8_lossy(&check.stderr)
     );
-    let doctor = scn.rig.cli(&["doctor"]);
+    let doctor = scn.rig.cli_env(&["doctor"], &MINIO_ENV);
     let said = [doctor.stdout, doctor.stderr].concat();
     assert!(!String::from_utf8_lossy(&said).contains("RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED"));
-    scn.rig.run_ok();
+    run(&scn);
     same(&scn);
     scn.update(3);
     exec(&format!("UPDATE {t} SET d = 9 WHERE id = 4"));
-    scn.rig.run_ok();
+    run(&scn);
     same(&scn);
 }
 
@@ -1674,11 +1683,17 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
         let default = if filled { " DEFAULT 7" } else { "" };
         format!("ADD COLUMN {name} INT{default}")
     };
-    needs_stream::<(ClickHouse, FakeGcs)>(kind);
+    needs_stream::<(ClickHouse, FakeGcs, Minio)>(kind);
     ensure_gcs_bucket(BUCKET);
+    ensure_minio_bucket(S3_BUCKET);
     let db = Db::new("rivet_added");
+    let line = load_line(
+        CLICKHOUSE_HTTP_URL.get(),
+        &db,
+        ", named_collection: rivet_stand_minio",
+    );
     let baselined = |r: Rig, _: &str| r.cdc("initial: snapshot").export_line(DRIFT_WARN);
-    let loaded = |r: Rig, _: &str| into_clickhouse(r, &db);
+    let loaded = |r: Rig, _: &str| on_s3(r.cdc("initial: snapshot")).top_line(&line);
     let open = |r: Rig, _: &str| into_clickhouse(equal_arity_shape(r), &db);
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
@@ -1747,7 +1762,6 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 ));
                 rows.into_iter().flatten().flatten().collect()
             };
-            let line = crate::live_clickhouse_load::load_line(CLICKHOUSE_HTTP_URL.get(), &db, "");
             let loaded = |r: Rig, t: &str| {
                 let mut rig = loaded(r, t);
                 rig.set_top_line(&line.replace("pk: [id]", "pk: auto"));
