@@ -266,10 +266,46 @@ pub fn answers_of(joined: &str) -> Vec<Option<FoundRelation>> {
         .collect()
 }
 
+/// A table name as it is written, whose schema only the methods here tell; a bare name has none, so no caller can assume `public` or `dbo` for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableName<'a>(&'a str);
+
+impl<'a> TableName<'a> {
+    /// The name `written` in a config, a query or a catalog answer.
+    pub fn written(written: &'a str) -> Self {
+        Self(written)
+    }
+
+    /// The whole name, for a server that resolves it itself.
+    pub fn as_written(self) -> &'a str {
+        self.0
+    }
+
+    /// The schema the name states, `None` when the server's session decides it, and the name inside it.
+    pub fn schema_and_name(self) -> (Option<&'a str>, &'a str) {
+        match self.0.split_once('.') {
+            Some((schema, name)) => (Some(schema), name),
+            None => (None, self.0),
+        }
+    }
+
+    /// The read of the whole table.
+    pub fn select_all(self) -> String {
+        format!("SELECT * FROM {}", self.0)
+    }
+}
+
+impl std::fmt::Display for TableName<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
 /// `(owner, table)` catalog literals for an Oracle `[owner.]table`: an unquoted
 /// part folds upper-case as Oracle resolves it, a double-quoted part stays verbatim.
-pub fn oracle_catalog_preds(qualified: &str) -> (String, String) {
+pub fn oracle_catalog_preds(qualified: TableName<'_>) -> (String, String) {
     let lit = |part: &str| format!("'{}'", oracle_catalog_name(part).replace('\'', "''"));
+    let qualified = qualified.as_written();
     match qualified.rsplit_once('.') {
         Some((owner, table)) => (lit(owner), lit(table)),
         None => (
@@ -942,14 +978,31 @@ mod tests {
     }
 
     #[test]
+    fn a_table_name_tells_no_schema_for_a_bare_name_and_reads_as_written() {
+        let bare = TableName::written("ord");
+        assert_eq!(bare.schema_and_name(), (None, "ord"));
+        assert_eq!(bare.select_all(), "SELECT * FROM ord");
+        let stated = TableName::written("app.ord");
+        assert_eq!(stated.schema_and_name(), (Some("app"), "ord"));
+        assert_eq!(stated.select_all(), "SELECT * FROM app.ord");
+        assert_eq!(
+            (stated.as_written(), stated.to_string()),
+            ("app.ord", "app.ord".to_string())
+        );
+    }
+
+    #[test]
     fn oracle_catalog_names_fold_unquoted_parts_only() {
-        let (o, t) = oracle_catalog_preds("rivet.orders");
+        let (o, t) = oracle_catalog_preds(TableName::written("rivet.orders"));
         assert_eq!((o.as_str(), t.as_str()), ("'RIVET'", "'ORDERS'"));
-        let (o, t) = oracle_catalog_preds("orders");
+        let (o, t) = oracle_catalog_preds(TableName::written("orders"));
         assert_eq!(o, "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')");
         assert_eq!(t, "'ORDERS'");
-        assert_eq!(oracle_catalog_preds("\"Mixed\"").1, "'Mixed'");
-        assert_eq!(oracle_catalog_preds("o'x").1, "'O''X'");
+        assert_eq!(
+            oracle_catalog_preds(TableName::written("\"Mixed\"")).1,
+            "'Mixed'"
+        );
+        assert_eq!(oracle_catalog_preds(TableName::written("o'x")).1, "'O''X'");
     }
     use super::*;
 

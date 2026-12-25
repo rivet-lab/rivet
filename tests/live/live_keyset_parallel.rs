@@ -1714,6 +1714,18 @@ fn a_bounded_scalar_read_is_cancelled_at_its_budget_mysql() {
     let _ = c.query_drop(format!("DROP TABLE IF EXISTS {table}"));
 }
 
+/// SQL Server: the bounded scalar read of `source` is stopped at its budget by the setting's code, and the next read answers its own question.
+pub(crate) fn assert_tds_scalar_within_obeys_its_budget(source: &mut dyn rivet::source::Source) {
+    assert_scalar_within_obeys_its_budget(
+        source,
+        &format!(
+            "SELECT COUNT(*) FROM (SELECT TOP {TIMEOUT_ROWS} ROW_NUMBER() OVER (ORDER BY (SELECT 1)) l FROM sys.all_columns) t \
+             WHERE (SELECT COUNT(*) FROM sys.all_columns a CROSS JOIN (SELECT TOP 2 name FROM sys.all_columns) b WHERE CHECKSUM(a.name, b.name, t.l) <> 0) > 1"
+        ),
+        "SELECT 41 + 1",
+    );
+}
+
 /// Oracle: the bounded scalar read is cancelled by the call timeout and leaves the connection usable; the caller holds the stand.
 #[cfg(feature = "oracle")]
 pub(crate) fn assert_oracle_scalar_within_obeys_its_budget() {

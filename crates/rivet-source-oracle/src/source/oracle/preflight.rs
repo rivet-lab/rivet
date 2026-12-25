@@ -93,14 +93,14 @@ fn facts_oracle(
     }
 
     let auto_pk: Option<String> = auto_pk_probe_target(export, base_table).and_then(|t| {
-        crate::source::Source::introspect_for_chunking(conn, t)
+        crate::source::Source::introspect_for_chunking(conn, crate::sql::TableName::written(t))
             .ok()
             .and_then(|i| i.single_int_pk)
     });
     let range_col = preflight_range_col_resolved(export, auto_pk.as_deref());
 
     let row_estimate = unfiltered_table.and_then(|t| {
-        let (owner, table) = crate::sql::oracle_catalog_preds(t);
+        let (owner, table) = crate::sql::oracle_catalog_preds(crate::sql::TableName::written(t));
         scalar_i64(
             conn,
             &format!(
@@ -111,7 +111,7 @@ fn facts_oracle(
         .map(|n| n.max(0))
     });
     let avg_row_bytes = unfiltered_table.and_then(|t| {
-        let (owner, table) = crate::sql::oracle_catalog_preds(t);
+        let (owner, table) = crate::sql::oracle_catalog_preds(crate::sql::TableName::written(t));
         scalar_i64(
             conn,
             &format!(
@@ -239,7 +239,7 @@ fn key_column_fail_oracle(
 
 /// The table's column spelled like `col` in any case: `(real name, invisible)`.
 fn catalog_column(conn: &mut OracleSource, table: &str, col: &str) -> Option<(String, bool)> {
-    let (owner, name) = crate::sql::oracle_catalog_preds(table);
+    let (owner, name) = crate::sql::oracle_catalog_preds(crate::sql::TableName::written(table));
     let sql = format!(
         "SELECT column_name, hidden_column FROM all_tab_cols WHERE owner = {owner} \
          AND table_name = {name} AND UPPER(column_name) = UPPER('{}') AND user_generated = 'YES'",
@@ -298,7 +298,8 @@ fn column_has_index_oracle(conn: &mut OracleSource, qualified: &str, column: &st
 
 /// Count of indexes led by `column` on `qualified`, both names folded as Oracle resolves them.
 fn index_probe_sql(qualified: &str, column: &str) -> String {
-    let (owner, table) = crate::sql::oracle_catalog_preds(qualified);
+    let (owner, table) =
+        crate::sql::oracle_catalog_preds(crate::sql::TableName::written(qualified));
     let col = crate::sql::oracle_catalog_name(column).replace('\'', "''");
     format!(
         "SELECT COUNT(*) FROM all_ind_columns WHERE table_owner = {owner} \

@@ -4326,6 +4326,23 @@ seeds:
       oracle:
         cells:
         - keyset_run_records_the_cursor_it_started_and_ended_at_oracle
+  - name: pause-inside-the-read
+    class: "`tuning.throttle_ms` is waited while a chunk's read is open, so the source holds the transaction or the query for the sum of the pauses and a limit of its own on open reads stops the export"
+    history: "2026-12-25 - #1839: a chunk of 1 M rows took 7 s against 2 s on PostgreSQL, and under `profile: safe` it hit its own statement timeout on MySQL, SQL Server and Oracle; v0.34.0 and main alike"
+    scope: source
+    switch: pause-inside-the-read
+    engines:
+      postgres:
+        cells: [pause_after_the_read_postgres]
+      mysql:
+        cells: [pause_after_the_read_mysql]
+      mssql:
+        cells: [pause_after_the_read_mssql]
+      oracle:
+        cells: [pause_after_the_read_oracle]
+      mongo:
+        na: "its reader never slept inside a read: the runner's pause after a page is the only one"
+
   - name: keyset-high-water-forgotten
     class: the keyset page reports no high-water key, so the runner takes the first page for the last and stops
     history: 2026-10-14 - survived `cargo mutants -- --lib --bins --tests` (no live cell ran) on 74e71a31
@@ -10661,19 +10678,21 @@ seeds:
       mongo:
         na: "no replication slot: the command answers that nothing changed"
 
-  - name: pause-inside-the-read
-    class: "`tuning.throttle_ms` is waited while a chunk's read is open, so the source holds the transaction or the query for the sum of the pauses and a limit of its own on open reads stops the export"
-    history: "2026-12-25 - #1839: a chunk of 1 M rows took 7 s against 2 s on PostgreSQL, and under `profile: safe` it hit its own statement timeout on MySQL, SQL Server and Oracle; v0.34.0 and main alike"
+  - name: pg-fetch-sized-without-rounding
+    class: "a FETCH is sized by the plain row width while the server rounds each held row up to a power of two, so every FETCH outgrows `work_mem` and the source writes the table to temp files"
+    history: "2026-12-25 - #1861: a 60 MB table cost PostgreSQL 55 MB of temp files at the default work_mem, v0.34.0 and main alike"
     scope: source
-    switch: pause-inside-the-read
+    switch: pg-fetch-sized-without-rounding
     engines:
       postgres:
-        cells: [pause_after_the_read_postgres]
+        cells:
+          - a_chunked_run_writes_no_temp_files_on_the_source
+          - "lib:the_fetch_cap_keeps_the_cursor_under_work_mem"
       mysql:
-        cells: [pause_after_the_read_mysql]
+        na: "the reader streams one SELECT - no FETCH is held by the server"
       mssql:
-        cells: [pause_after_the_read_mssql]
+        na: "the reader streams one SELECT - no FETCH is held by the server"
       oracle:
-        cells: [pause_after_the_read_oracle]
+        na: "the reader fetches from an open query - the server holds no fetched rows"
       mongo:
-        na: "its reader never slept inside a read: the runner's pause after a page is the only one"
+        na: "a cursor's getMore returns documents as they are read - the server holds no batch in a sort area"

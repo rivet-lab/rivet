@@ -502,7 +502,7 @@ fn apply_rejects_expired_plan_without_force() {
     );
     let stderr = String::from_utf8_lossy(&apply_out.stderr);
     assert!(
-        stderr.contains("old") || stderr.contains("stale") || stderr.contains("24"),
+        stderr.contains("days old (created 2020-01-01) (limit: 24 h)"),
         "error message must mention staleness; got:\n{stderr}"
     );
 }
@@ -617,7 +617,7 @@ fn plan_param_flag_substitutes_in_query() {
 
     // The param must be embedded in the artifact.
     assert!(
-        plan_json.contains("max_id") || plan_json.contains("19"),
+        plan_json.contains("id <= 19"),
         "plan artifact must embed the param value; snippet:\n{}",
         &plan_json[..plan_json.len().min(500)]
     );
