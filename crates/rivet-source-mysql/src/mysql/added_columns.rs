@@ -18,6 +18,17 @@ const NO_DEFAULT_FOR_FIELD: u16 = 1364;
 /// `ER_SPECIFIC_ACCESS_DENIED_ERROR` and `ER_UNKNOWN_TABLE`: InnoDB's own column list needs PROCESS, and a server before 8.0 has none.
 const NO_INNODB_COLUMNS: [u16; 2] = [1227, 1109];
 
+/// The types InnoDB and the binlog both keep as the bytes themselves.
+const AS_BYTES: [&str; 7] = [
+    "bit",
+    "binary",
+    "varbinary",
+    "tinyblob",
+    "blob",
+    "mediumblob",
+    "longblob",
+];
+
 /// The columns among `added` of `table` that earlier rows hold a value of: InnoDB's stored value where it kept one, else no value for a column that is NOT NULL, generated or has a default now, or had one that was dropped.
 pub(super) fn filled_without_a_change(
     conn: &mut mysql::Conn,
@@ -84,7 +95,12 @@ fn columns_of(conn: &mut mysql::Conn, table: TableName<'_>) -> Result<Vec<Declar
 fn cell_of<T: mysql::prelude::FromValue>(row: &mut mysql::Row, name: &str) -> Result<T> {
     row.take_opt(name)
         .and_then(std::result::Result::ok)
-        .ok_or_else(|| anyhow::anyhow!("mysql: the catalog's `{name}` of a column is unreadable"))
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                format!("mysql: the catalog's `{name}` of a column is unreadable"),
+            )
+        })
 }
 
 /// One value as InnoDB keeps it for the rows written before its column was added.
@@ -136,8 +152,7 @@ fn file_name(name: &str) -> Option<String> {
     name.chars()
         .map(|c| match c {
             '0'..='9' | 'A'..='Z' | 'a'..='z' | '_' => Some(c.to_string()),
-            c if c.is_ascii() => Some(format!("@{:04x}", u32::from(c))),
-            _ => None,
+            c => c.is_ascii().then(|| format!("@{:04x}", u32::from(c))),
         })
         .collect()
 }
@@ -263,10 +278,9 @@ impl Declared {
             }
             "enum" => i64::try_from(big_endian(raw)?).ok().map(RivetValue::Int),
             "set" => Some(RivetValue::Bytes(raw.iter().rev().copied().collect())),
-            "bit" | "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" => {
-                Some(RivetValue::Bytes(raw.to_vec()))
-            }
-            _ => None,
+            kind => AS_BYTES
+                .contains(&kind)
+                .then(|| RivetValue::Bytes(raw.to_vec())),
         }
     }
 }

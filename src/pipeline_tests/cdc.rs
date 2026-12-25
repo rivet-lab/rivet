@@ -68,7 +68,7 @@ fn a_denial_any_server_raised_is_coded_on_every_source_type() {
                 crate::engines::ENGINES,
                 CaptureMeta::Lent(&mut src),
                 (crate::engines::ENGINES.of)(t),
-                "",
+                &crate::secret::Secret::new(""),
                 None,
             )
             .and_then(|mut r| {

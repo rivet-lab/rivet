@@ -4,7 +4,9 @@ use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::pipeline::cdc::CaptureMeta;
 use crate::pipeline::cdc_job::{cdc_drift_key, cdc_tables, resolve_grants, snapshot_targets};
-use crate::pipeline::schema_drift::{AbsentColumns, delivered_columns, migrate_baseline};
+use crate::pipeline::schema_drift::{
+    AbsentColumns, check_from_cdc_mappings, delivered_columns, migrate_baseline,
+};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::value::RivetValue;
 use crate::source::engine_interface::Engines;
@@ -30,6 +32,22 @@ pub(super) struct Settled {
 }
 
 impl Asked<'_> {
+    /// The judge of a run's columns: refuse values nobody can tell, check the drift of `table` recorded under `key`, and answer with the cells its earlier rows hold.
+    pub(super) fn judge(
+        &self,
+        (state, held): (&StateStore, &mut PendingBaselines),
+        (export, table, key): (&ExportConfig, &str, &str),
+        mappings: &[TypeMapping],
+        catalog: &mut dyn Catalog,
+    ) -> Result<Held> {
+        let known = Known::of(state, held, key, &export.name, table, mappings)?;
+        let settled = self.settle(catalog, &known, mappings)?;
+        settled.refuse_unlogged(&export.name, table)?;
+        let columns = &settled.columns;
+        check_from_cdc_mappings(state, key, mappings, columns, export.on_schema_drift, held)?;
+        settled.held()
+    }
+
     /// Settle what the rows older than each column of `mappings` hold: what `known` recorded, and for a new column the one value the source kept for them.
     pub(super) fn settle(
         &self,
@@ -232,8 +250,7 @@ fn look_ahead(
     let open = (engines.of)(config.source.source_type);
     let tls = config.source.tls.as_ref();
     let meta = CaptureMeta::Open(open);
-    let mut resolver =
-        crate::pipeline::cdc::schema_resolver(engines, meta, open, url.expose(), tls)?;
+    let mut resolver = crate::pipeline::cdc::schema_resolver(engines, meta, open, &url, tls)?;
     let mut held = PendingBaselines::default();
     for (_, target) in (0..).zip(targets).filter(|(i, _)| !pending.contains(i)) {
         let readable = grants.as_ref().and_then(|g| g.get(&target.label));

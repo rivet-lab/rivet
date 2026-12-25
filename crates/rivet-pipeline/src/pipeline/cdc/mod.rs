@@ -68,14 +68,31 @@ pub fn schema_resolver<'s>(
     engines: crate::source::engine_interface::Engines,
     meta: CaptureMeta<'s>,
     open: &'static dyn crate::source::engine_interface::EngineInterface,
-    url: &str,
+    url: &crate::secret::Secret,
     tls: Option<&crate::config::TlsConfig>,
 ) -> Result<CdcSchemaResolver<'s>> {
     let all = (engines.all)();
     match meta {
         CaptureMeta::Lent(src) => Ok(CdcSchemaResolver::lent(open, all, src)),
-        CaptureMeta::Open(interface) => CdcSchemaResolver::connect_as(interface, all, url, tls),
+        CaptureMeta::Open(interface) => {
+            CdcSchemaResolver::connect_as(interface, all, url.expose(), tls)
+        }
     }
+}
+
+/// The value the earlier rows hold in each added column of a table, named as captured and as read, once `gate` lets the stream read its `columns`.
+fn settled_fills(
+    gate: Option<&SchemaGate<'_>>,
+    (table, probe): (&str, &str),
+    columns: &[crate::types::TypeMapping],
+    resolver: &mut CdcSchemaResolver<'_>,
+    open: &'static dyn crate::source::engine_interface::EngineInterface,
+    overridden: &std::collections::HashSet<String>,
+) -> Result<sink::Fills> {
+    let held = gate.map_or(Ok(Vec::new()), |gate| {
+        gate(table, probe, columns, resolver.source().catalog())
+    })?;
+    sink::Fills::of(columns, held, open.cdc_cell_rules(), overridden)
 }
 
 /// A table's probe query, its `columns:` overrides and its `columns_from: grants` readable set.
@@ -84,6 +101,29 @@ type Probe = (
     std::collections::HashMap<String, crate::types::RivetType>,
     Option<crate::source::cdc::ReadableColumns>,
 );
+
+/// Refuse a stream whose row images lack columns, and warn of what its log leaves out or may drop.
+fn admit_row_image(
+    stream: &mut dyn crate::source::cdc::ChangeStream,
+    tables: &[String],
+    engine: crate::config::SourceType,
+) -> Result<()> {
+    match stream.row_image(tables) {
+        RowImage::Whole => {}
+        RowImage::KeyOnlyDeletes { why } => log::warn!(
+            "{} cdc: {why}. Counts still reconcile, but a per-row hash over deletes will differ \
+             from the same table's batch export.",
+            engine.label()
+        ),
+        RowImage::Partial { why } => {
+            return Err(crate::source::cdc::open_partial_image_refusal(engine, &why));
+        }
+    }
+    for why in stream.retention_warnings() {
+        log::warn!("{} cdc: {why}.", engine.label());
+    }
+    Ok(())
+}
 
 /// Open the change stream (with the engine's permission/TLS gate), resolve each table's typed schema, and drive the commit-seam file sink.
 pub fn run_capture(
@@ -107,26 +147,10 @@ pub fn run_capture(
     let mut outputs = Vec::with_capacity(cap.outputs.len());
     let mut probes: std::collections::HashMap<String, Probe> = std::collections::HashMap::new();
     crate::test_hook::maybe_panic_at("cdc_before_resolve");
-    let image = stream.row_image(&cap_tables);
-    match image {
-        RowImage::Whole => {}
-        RowImage::KeyOnlyDeletes { why } => log::warn!(
-            "{} cdc: {why}. Counts still reconcile, but a per-row hash over deletes will differ \
-             from the same table's batch export.",
-            engine.label()
-        ),
-        RowImage::Partial { why } => {
-            return (
-                Vec::new(),
-                Err(crate::source::cdc::open_partial_image_refusal(engine, &why)),
-            );
-        }
+    if let Err(e) = admit_row_image(stream.as_mut(), &cap_tables, engine) {
+        return (Vec::new(), Err(e));
     }
-    let retention = stream.retention_warnings();
-    for why in retention {
-        log::warn!("{} cdc: {why}.", engine.label());
-    }
-    let mut resolver = match schema_resolver(engines, cap.meta, open, url.expose(), tls.as_ref()) {
+    let mut resolver = match schema_resolver(engines, cap.meta, open, &url, tls.as_ref()) {
         Ok(r) => r,
         Err(e) => return (Vec::new(), Err(e)),
     };
@@ -148,13 +172,10 @@ pub fn run_capture(
             Ok(c) => c,
             Err(e) => return (Vec::new(), Err(e)),
         };
-        let judged = cap.schema_gate.map_or(Ok(Vec::new()), |gate| {
-            gate(&o.table, &probe, &columns, resolver.source().catalog())
-        });
-        let overridden: std::collections::HashSet<String> = o.overrides.keys().cloned().collect();
-        let judged = judged
-            .and_then(|held| sink::Fills::of(&columns, held, open.cdc_cell_rules(), &overridden));
-        let fills = match judged {
+        let overridden = o.overrides.keys().cloned().collect();
+        let named = (o.table.as_str(), probe.as_str());
+        let gate = cap.schema_gate;
+        let fills = match settled_fills(gate, named, &columns, &mut resolver, open, &overridden) {
             Ok(fills) => fills,
             Err(e) => return (Vec::new(), Err(e)),
         };
@@ -215,11 +236,16 @@ pub fn run_capture(
         let columns = resolver
             .resolve(probe, overrides, readable.as_ref())
             .and_then(|c| crate::types::plan_columns(c, policy, &subject))?;
-        let held = schema_gate.map_or(Ok(Vec::new()), |gate| {
-            gate(table, probe, &columns, resolver.source().catalog())
-        })?;
         let overridden = overrides.keys().cloned().collect();
-        let fills = sink::Fills::of(&columns, held, open.cdc_cell_rules(), &overridden)?;
+        let named = (table, probe.as_str());
+        let fills = settled_fills(
+            schema_gate,
+            named,
+            &columns,
+            &mut resolver,
+            open,
+            &overridden,
+        )?;
         Ok((columns, fills))
     });
     let sink_cfg = sink::SinkConfig {

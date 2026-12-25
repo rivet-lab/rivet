@@ -787,18 +787,9 @@ fn run_cdc_inner(
         Err(e) => return (Vec::new(), Err(e)),
     };
     let cdc = export.cdc.clone().unwrap_or_default();
-    let (tables, multi) = match (&export.tables, &export.table) {
-        (Some(ts), _) => (ts.clone(), true),
-        (None, Some(t)) => (vec![t.clone()], false),
-        (None, None) => {
-            return (
-                Vec::new(),
-                Err(crate::error::coded(
-                    crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                    format!("export '{}': cdc mode requires `table:`", export.name),
-                )),
-            );
-        }
+    let (tables, multi) = match cdc_tables(export) {
+        Ok(named) => named,
+        Err(e) => return (Vec::new(), Err(e)),
     };
     let mut wired: Vec<(String, Box<dyn crate::destination::Destination>, String)> =
         Vec::with_capacity(tables.len());
@@ -873,23 +864,12 @@ fn run_cdc_inner(
                        catalog: &mut dyn crate::source::catalog::Catalog| {
         let key = cdc_drift_key(&export.name, table, multi);
         let mut held = pending.lock().unwrap_or_else(|p| p.into_inner());
-        let known = super::cdc_added::Known::of(state, &mut held, &key, &export.name, table, cols)?;
         let asked = crate::pipeline::cdc_added::Asked {
             config,
             relation,
             overrides: &crate::types::overrides_for_unit(&all_overrides, Some(table)),
         };
-        let settled = asked.settle(catalog, &known, cols)?;
-        settled.refuse_unlogged(&export.name, table)?;
-        super::schema_drift::check_from_cdc_mappings(
-            state,
-            &key,
-            cols,
-            &settled.columns,
-            export.on_schema_drift,
-            &mut held,
-        )?;
-        settled.held()
+        asked.judge((state, &mut held), (export, table, &key), cols, catalog)
     };
     let captured = run_capture(
         engines,

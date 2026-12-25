@@ -1392,10 +1392,7 @@ fn fill_sql(fill: &FillValue, t: &ChType) -> String {
         }
         (FillValue::Hex(hex), _) => cast(format!("unhex({})", literal(hex))),
         (FillValue::List(items), _) => {
-            let item = match t {
-                ChType::Array(item) => item,
-                _ => t,
-            };
+            let item = if let ChType::Array(item) = t { item } else { t };
             let items: Vec<String> = items.iter().map(|i| fill_sql(i, item)).collect();
             cast(format!("[{}]", items.join(", ")))
         }

@@ -134,7 +134,13 @@ pub(crate) struct SinkConfig<'a> {
 }
 
 /// Re-resolve one captured table's columns (and gate them by `on_schema_drift`) mid-run.
-pub(crate) type Reschema<'a> = Box<dyn FnMut(&str) -> Result<(Vec<TypeMapping>, Fills)> + 'a>;
+pub(crate) type Reschema<'a> = Box<dyn FnMut(&str) -> Result<Reread> + 'a>;
+
+/// The columns of a table read again, and the values its earlier rows hold in them.
+pub(crate) type Reread = (Vec<TypeMapping>, Fills);
+
+/// The column names of a row image.
+type Names = Arc<[String]>;
 
 /// The columns `ev` names that `columns` does not have and that are not in `gone` (names the table's catalog no longer has).
 fn columns_the_schema_lacks(
@@ -405,7 +411,7 @@ struct TableSink<'a> {
     /// The types its columns were last seen written under.
     written: WrittenTypes,
     /// The names of the last image that lacked a filled column, and the same with it.
-    completed: Option<(Arc<[String]>, Arc<[String]>)>,
+    completed: Option<(Names, Names)>,
 }
 
 /// The facts one sink run shares across every table and every roll: who it is, how it writes, where it records.
@@ -456,7 +462,7 @@ impl TableSink<'_> {
         lacking: &[String],
         reschema: &mut Option<Reschema<'_>>,
         settled: bool,
-    ) -> Result<Option<((Vec<TypeMapping>, Fills), String)>> {
+    ) -> Result<Option<(Reread, String)>> {
         let table = self.out.table.clone();
         if !lacking.is_empty() {
             let fresh = match reschema.as_mut() {
@@ -516,7 +522,7 @@ impl TableSink<'_> {
     }
 
     /// Reads the rest of the stream under `columns`.
-    fn continue_under(&mut self, (columns, fills): (Vec<TypeMapping>, Fills)) {
+    fn continue_under(&mut self, (columns, fills): Reread) {
         self.out.columns = columns;
         self.out.fills = fills;
         self.schema = None;
@@ -544,7 +550,7 @@ impl TableSink<'_> {
             Some((short, whole)) if Arc::ptr_eq(short, names) => whole.clone(),
             Some(_) | None => {
                 let added = missing.iter().map(|(column, _)| column.clone());
-                let whole: Arc<[String]> = names.iter().cloned().chain(added).collect();
+                let whole: Names = names.iter().cloned().chain(added).collect();
                 self.completed = Some((names.clone(), whole.clone()));
                 whole
             }

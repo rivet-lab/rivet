@@ -126,14 +126,9 @@ fn stamp_text(raw: &[u8]) -> Option<String> {
         Some(n) => u32::from_be_bytes(n.try_into().ok()?),
         None => 0,
     };
-    Some(format!(
-        "{year:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{nanos:09}",
-        at(2, 0)?,
-        at(3, 0)?,
-        at(4, 1)?,
-        at(5, 1)?,
-        at(6, 1)?
-    ))
+    let day = chrono::NaiveDate::from_ymd_opt(year.try_into().ok()?, at(2, 0)?, at(3, 0)?)?;
+    let stamp = day.and_hms_nano_opt(at(4, 1)?, at(5, 1)?, at(6, 1)?, nanos)?;
+    Some(crate::types::iso_timestamp_nanos(stamp, false))
 }
 
 /// A BINARY_DOUBLE as Oracle keeps it, its bits turned so that the bytes sort.
