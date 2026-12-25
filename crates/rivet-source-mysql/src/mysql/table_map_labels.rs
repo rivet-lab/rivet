@@ -8,6 +8,7 @@ use mysql::consts::ColumnType;
 
 use super::column_charset::{BINARY_COLLATION, Charset};
 use super::folded_name::Spelling;
+use crate::source::cdc::mysql_retype::LOCAL_ZONE;
 use crate::source::cdc::value::WireLabels;
 
 /// One ENUM or SET column as its table map describes it.
@@ -155,7 +156,7 @@ fn enum_set_columns(tme: &TableMapEvent<'_>, names: &[String]) -> Vec<EnumSetCol
 }
 
 /// The type of each of `tme`'s `n` columns as the catalog spells it, as far as a cell's encoding depends on it.
-pub(super) fn types(tme: &TableMapEvent<'_>, n: usize) -> Arc<[String]> {
+pub(super) fn types(tme: &TableMapEvent<'_>, n: usize, utc: bool) -> Arc<[String]> {
     let meta = OptionalMetaExtractor::new(tme.iter_optional_meta()).ok();
     let mut unsigned = meta.iter().flat_map(|m| m.iter_signedness());
     let mut charsets = meta.iter().flat_map(|m| m.iter_charset());
@@ -165,12 +166,15 @@ pub(super) fn types(tme: &TableMapEvent<'_>, n: usize) -> Arc<[String]> {
                 return String::new();
             };
             let unsigned = ty.is_numeric_type() && unsigned.next().unwrap_or(false);
-            let binary = ty.is_character_type()
-                && charsets
-                    .next()
-                    .and_then(Result::ok)
-                    .is_some_and(|c| c == BINARY_COLLATION);
-            let native = wire_type_name(ty, tme.get_column_metadata(i).unwrap_or_default(), binary);
+            let collation = ty
+                .is_character_type()
+                .then(|| charsets.next().and_then(Result::ok))
+                .flatten();
+            let meta = tme.get_column_metadata(i).unwrap_or_default();
+            let mut native = wire_type_name(ty, meta, collation);
+            if !utc && turns_into_a_timestamp(&native) {
+                native.push_str(LOCAL_ZONE);
+            }
             if unsigned && ty != ColumnType::MYSQL_TYPE_YEAR {
                 format!("{native} unsigned")
             } else {
@@ -180,9 +184,37 @@ pub(super) fn types(tme: &TableMapEvent<'_>, n: usize) -> Arc<[String]> {
         .collect()
 }
 
+/// Whether a column of the type `native` is a TIMESTAMP, or a value of it may become one by the server's time zone.
+fn turns_into_a_timestamp(native: &str) -> bool {
+    ["timestamp", "date", "char", "varchar"]
+        .iter()
+        .any(|t| native.starts_with(t))
+        || native.ends_with("text")
+}
+
+/// The prefix of a BLOB or TEXT whose length takes `bytes` bytes.
+fn large(bytes: u32) -> &'static str {
+    match bytes {
+        1 => "tiny",
+        3 => "medium",
+        4 => "long",
+        _ => "",
+    }
+}
+
+/// The characters a column of `bytes` bytes is declared for; the bytes themselves in a character set other than UTF-8.
+fn characters(bytes: u32, collation: Option<u16>) -> u32 {
+    match collation {
+        Some(45 | 46 | 224..=247 | 255..=330) => bytes / 4,
+        Some(33 | 76 | 83 | 192..=215 | 223) => bytes / 3,
+        _ => bytes,
+    }
+}
+
 /// The catalog's spelling of a table map column type.
-fn wire_type_name(ty: ColumnType, meta: &[u8], binary: bool) -> String {
+fn wire_type_name(ty: ColumnType, meta: &[u8], collation: Option<u16>) -> String {
     use ColumnType as T;
+    let binary = collation == Some(BINARY_COLLATION);
     let at = |i: usize| meta.get(i).copied().map_or(0, u32::from);
     match ty {
         T::MYSQL_TYPE_TINY => "tinyint".into(),
@@ -194,21 +226,28 @@ fn wire_type_name(ty: ColumnType, meta: &[u8], binary: bool) -> String {
         T::MYSQL_TYPE_DOUBLE => "double".into(),
         T::MYSQL_TYPE_NEWDECIMAL => format!("decimal({},{})", at(0), at(1)),
         T::MYSQL_TYPE_YEAR => "year".into(),
-        T::MYSQL_TYPE_TIMESTAMP | T::MYSQL_TYPE_TIMESTAMP2 => "timestamp".into(),
+        T::MYSQL_TYPE_TIMESTAMP | T::MYSQL_TYPE_TIMESTAMP2 => format!("timestamp({})", at(0)),
         T::MYSQL_TYPE_DATE | T::MYSQL_TYPE_NEWDATE => "date".into(),
-        T::MYSQL_TYPE_DATETIME | T::MYSQL_TYPE_DATETIME2 => "datetime".into(),
-        T::MYSQL_TYPE_TIME | T::MYSQL_TYPE_TIME2 => "time".into(),
+        T::MYSQL_TYPE_DATETIME | T::MYSQL_TYPE_DATETIME2 => format!("datetime({})", at(0)),
+        T::MYSQL_TYPE_TIME | T::MYSQL_TYPE_TIME2 => format!("time({})", at(0)),
         T::MYSQL_TYPE_BIT => format!("bit({})", at(1) * 8 + at(0)),
         T::MYSQL_TYPE_ENUM => "enum()".into(),
         T::MYSQL_TYPE_SET => "set()".into(),
         T::MYSQL_TYPE_GEOMETRY => "geometry".into(),
         T::MYSQL_TYPE_JSON => "json".into(),
         T::MYSQL_TYPE_STRING if binary => format!("binary({})", at(1)),
-        T::MYSQL_TYPE_STRING => "char".into(),
-        T::MYSQL_TYPE_VARCHAR | T::MYSQL_TYPE_VAR_STRING if binary => "varbinary".into(),
-        T::MYSQL_TYPE_VARCHAR | T::MYSQL_TYPE_VAR_STRING => "varchar".into(),
-        T::MYSQL_TYPE_BLOB if binary => "blob".into(),
-        T::MYSQL_TYPE_BLOB => "text".into(),
+        T::MYSQL_TYPE_STRING => {
+            let bytes = (((at(0) & 0x30) ^ 0x30) << 4) | at(1);
+            format!("char({})", characters(bytes, collation))
+        }
+        T::MYSQL_TYPE_VARCHAR | T::MYSQL_TYPE_VAR_STRING if binary => {
+            format!("varbinary({})", at(0) | (at(1) << 8))
+        }
+        T::MYSQL_TYPE_VARCHAR | T::MYSQL_TYPE_VAR_STRING => {
+            format!("varchar({})", characters(at(0) | (at(1) << 8), collation))
+        }
+        T::MYSQL_TYPE_BLOB if binary => format!("{}blob", large(at(0))),
+        T::MYSQL_TYPE_BLOB => format!("{}text", large(at(0))),
         T::MYSQL_TYPE_DECIMAL
         | T::MYSQL_TYPE_NULL
         | T::MYSQL_TYPE_TYPED_ARRAY
@@ -481,35 +520,44 @@ pub(super) mod tests {
     #[test]
     fn a_wire_type_is_spelled_as_the_catalog_spells_it() {
         use ColumnType as T;
-        for (ty, meta, binary, want) in [
-            (T::MYSQL_TYPE_TINY, &[][..], false, "tinyint"),
-            (T::MYSQL_TYPE_SHORT, &[], false, "smallint"),
-            (T::MYSQL_TYPE_INT24, &[], false, "mediumint"),
-            (T::MYSQL_TYPE_LONG, &[], false, "int"),
-            (T::MYSQL_TYPE_LONGLONG, &[], false, "bigint"),
-            (T::MYSQL_TYPE_FLOAT, &[4], false, "float"),
-            (T::MYSQL_TYPE_DOUBLE, &[8], false, "double"),
-            (T::MYSQL_TYPE_NEWDECIMAL, &[10, 2], false, "decimal(10,2)"),
-            (T::MYSQL_TYPE_YEAR, &[], false, "year"),
-            (T::MYSQL_TYPE_TIMESTAMP2, &[6], false, "timestamp"),
-            (T::MYSQL_TYPE_DATE, &[], false, "date"),
-            (T::MYSQL_TYPE_DATETIME2, &[0], false, "datetime"),
-            (T::MYSQL_TYPE_TIME2, &[0], false, "time"),
-            (T::MYSQL_TYPE_BIT, &[1, 0], false, "bit(1)"),
-            (T::MYSQL_TYPE_BIT, &[3, 2], false, "bit(19)"),
-            (T::MYSQL_TYPE_ENUM, &[247, 1], false, "enum()"),
-            (T::MYSQL_TYPE_SET, &[248, 1], false, "set()"),
-            (T::MYSQL_TYPE_GEOMETRY, &[4], false, "geometry"),
-            (T::MYSQL_TYPE_JSON, &[4], false, "json"),
-            (T::MYSQL_TYPE_STRING, &[254, 4], true, "binary(4)"),
-            (T::MYSQL_TYPE_STRING, &[254, 4], false, "char"),
-            (T::MYSQL_TYPE_VARCHAR, &[8, 0], true, "varbinary"),
-            (T::MYSQL_TYPE_VARCHAR, &[8, 0], false, "varchar"),
-            (T::MYSQL_TYPE_BLOB, &[2], true, "blob"),
-            (T::MYSQL_TYPE_BLOB, &[2], false, "text"),
-            (T::MYSQL_TYPE_NULL, &[], false, "MYSQL_TYPE_NULL"),
+        const BINARY: Option<u16> = Some(BINARY_COLLATION);
+        for (ty, meta, collation, want) in [
+            (T::MYSQL_TYPE_TINY, &[][..], None, "tinyint"),
+            (T::MYSQL_TYPE_SHORT, &[], None, "smallint"),
+            (T::MYSQL_TYPE_INT24, &[], None, "mediumint"),
+            (T::MYSQL_TYPE_LONG, &[], None, "int"),
+            (T::MYSQL_TYPE_LONGLONG, &[], None, "bigint"),
+            (T::MYSQL_TYPE_FLOAT, &[4], None, "float"),
+            (T::MYSQL_TYPE_DOUBLE, &[8], None, "double"),
+            (T::MYSQL_TYPE_NEWDECIMAL, &[10, 2], None, "decimal(10,2)"),
+            (T::MYSQL_TYPE_YEAR, &[], None, "year"),
+            (T::MYSQL_TYPE_TIMESTAMP2, &[6], None, "timestamp(6)"),
+            (T::MYSQL_TYPE_DATE, &[], None, "date"),
+            (T::MYSQL_TYPE_DATETIME2, &[0], None, "datetime(0)"),
+            (T::MYSQL_TYPE_TIME2, &[0], None, "time(0)"),
+            (T::MYSQL_TYPE_BIT, &[1, 0], None, "bit(1)"),
+            (T::MYSQL_TYPE_BIT, &[3, 2], None, "bit(19)"),
+            (T::MYSQL_TYPE_ENUM, &[247, 1], None, "enum()"),
+            (T::MYSQL_TYPE_SET, &[248, 1], None, "set()"),
+            (T::MYSQL_TYPE_GEOMETRY, &[4], None, "geometry"),
+            (T::MYSQL_TYPE_JSON, &[4], None, "json"),
+            (T::MYSQL_TYPE_STRING, &[254, 4], BINARY, "binary(4)"),
+            (T::MYSQL_TYPE_STRING, &[254, 4], None, "char(4)"),
+            (T::MYSQL_TYPE_STRING, &[254, 24], Some(33), "char(8)"),
+            (T::MYSQL_TYPE_STRING, &[238, 252], Some(255), "char(127)"),
+            (T::MYSQL_TYPE_VARCHAR, &[8, 1], BINARY, "varbinary(264)"),
+            (T::MYSQL_TYPE_VARCHAR, &[8, 1], Some(8), "varchar(264)"),
+            (T::MYSQL_TYPE_VARCHAR, &[32, 0], Some(45), "varchar(8)"),
+            (T::MYSQL_TYPE_VARCHAR, &[32, 0], Some(305), "varchar(8)"),
+            (T::MYSQL_TYPE_VARCHAR, &[24, 0], Some(223), "varchar(8)"),
+            (T::MYSQL_TYPE_BLOB, &[2], BINARY, "blob"),
+            (T::MYSQL_TYPE_BLOB, &[2], None, "text"),
+            (T::MYSQL_TYPE_BLOB, &[1], None, "tinytext"),
+            (T::MYSQL_TYPE_BLOB, &[3], BINARY, "mediumblob"),
+            (T::MYSQL_TYPE_BLOB, &[4], None, "longtext"),
+            (T::MYSQL_TYPE_NULL, &[], None, "MYSQL_TYPE_NULL"),
         ] {
-            assert_eq!(wire_type_name(ty, meta, binary), want);
+            assert_eq!(wire_type_name(ty, meta, collation), want);
         }
     }
 
@@ -518,12 +566,26 @@ pub(super) mod tests {
     fn the_types_of_a_table_map_take_their_sign_and_charset_in_column_order() {
         let tme = table_map(
             "ivyibv",
-            [tlv(1, vec![0b1110_0000]), tlv(3, vec![63, 63, 255])].concat(),
+            [tlv(1, vec![0b1110_0000]), tlv(3, vec![63, 63, 252, 255, 0])].concat(),
         );
-        let got = types(&tme, 6);
+        let abroad = types(&tme, 6, false);
+        assert_eq!(abroad.last().map(String::as_str), Some("varchar(2) local"));
+        assert_eq!(abroad.first().map(String::as_str), Some("int unsigned"));
+        for (native, zoned) in [
+            ("date", true),
+            ("datetime(3)", true),
+            ("timestamp(0)", true),
+            ("char(4)", true),
+            ("longtext", true),
+            ("time(0)", false),
+            ("varbinary(4)", false),
+        ] {
+            assert_eq!(turns_into_a_timestamp(native), zoned, "{native}");
+        }
+        let got = types(&tme, 6, true);
         assert_eq!(
             got.join(" | "),
-            "int unsigned | varbinary | year | int unsigned | blob | varchar"
+            "int unsigned | varbinary(8) | year | int unsigned | blob | varchar(2)"
         );
     }
 

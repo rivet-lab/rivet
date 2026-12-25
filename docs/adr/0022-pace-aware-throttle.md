@@ -2,6 +2,7 @@
 
 **Status**: Accepted
 **Date**: 2026-06-22
+**Amended**: 2026-12-25 (where the pause falls, see the end)
 
 ---
 
@@ -86,3 +87,14 @@ is a one-line semantic change at the point of use.
 
 - [`docs/bench/report.html`](../bench/report.html) — the cross-tool harness that re-measures the throttle's cost.
 - ADR-0019 — the governor (adaptive *concurrency*); this is the per-batch *pacing* knob, a separate lever.
+
+## Amendment 2026-12-25: a chunk's pause falls after its read
+
+The row-proportional pause still slept inside the open read, so a chunk of 1 M
+rows held its transaction for the sum of its pauses (issue 1839: about 7 s
+against 2 s on PostgreSQL), and `safe` ran a chunk of `rivet init`'s size into
+its own statement timeout on MySQL, SQL Server and Oracle. A chunked or keyset
+read now runs without pauses, and the runner sleeps the same row-proportional
+time after it, before the next one. The batch that the formula divides by is the
+one `batch_size_memory_mb` gives for the schema, on every engine. An unpaged
+read keeps the pause between its batches: it has no gap to sleep in.

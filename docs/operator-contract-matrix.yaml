@@ -186,6 +186,14 @@ scenarios:
     mssql: { test: run_validate_failure_holds_the_parallel_keyset_cursor_mssql }
     oracle: { test: run_validate_failure_holds_the_parallel_keyset_cursor_oracle }
 
+  - id: cursor_run_keeps_its_prefix
+    what: "issue 1350: a run that reads past its stored cursor (incremental, keyset_incremental, MongoDB resume) is not told to clear the prefix that holds the rows of its earlier runs"
+    postgres: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_postgres }
+    mysql: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mysql }
+    mssql: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mssql }
+    oracle: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_oracle }
+    mongo: { test: a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mongo }
+
   - id: read_only_state
     what: "RESULTS 3: a run over a state it cannot write is refused before it exports (RIVET_STATE_NOT_WRITABLE, exit 1), and runs once the state is writable"
     postgres: { test: a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_postgres }

@@ -1,6 +1,7 @@
 //! **Layer: Execution** — MSSQL / SQL Server source engine.
 
 mod arrow_convert;
+mod capture_lag;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
 mod doctor;

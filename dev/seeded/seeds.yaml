@@ -69,6 +69,23 @@ seeds:
       mongo:
         na: "a MongoDB source has no SQL to count with; `--depth source` reports RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE (the_readback_covers_only_a_whole_query_parquet_export)"
 
+  - name: pause-inside-the-read
+    class: "`tuning.throttle_ms` is waited while a chunk's read is open, so the source holds the transaction or the query for the sum of the pauses and a limit of its own on open reads stops the export"
+    history: "2026-12-25 - #1839: a chunk of 1 M rows took 7 s against 2 s on PostgreSQL, and under `profile: safe` it hit its own statement timeout on MySQL, SQL Server and Oracle; v0.34.0 and main alike"
+    scope: source
+    switch: pause-inside-the-read
+    engines:
+      postgres:
+        cells: [pause_after_the_read_postgres]
+      mysql:
+        cells: [pause_after_the_read_mysql]
+      mssql:
+        cells: [pause_after_the_read_mssql]
+      oracle:
+        cells: [pause_after_the_read_oracle]
+      mongo:
+        na: "its reader never slept inside a read: the runner's pause after a page is the only one"
+
   - name: reclaimed-chunk-failure-fails-the-run
     class: "a checkpointed chunk whose attempt failed and that a re-claim in the same run completed still fails the run: every chunk is completed, the exit is RIVET_RUN_UNITS_FAILED and no manifest is written"
     history: "issue #1092: incomplete_run_check returned the failure recorded before the re-claim once no chunk was pending; RED on release/0.34.1 2026-12-04 (PostgreSQL, a connection cut at the existing pg_after_snapshot_open pause, parallel 1 and 2)"
@@ -136,6 +153,23 @@ seeds:
         na: "a MongoDB change lands the whole document in its one `document` column, each value under its own field name (a_cdc_column_replaced_after_the_write_never_takes_its_value_mongo)"
       oracle:
         na: "LogMiner decodes only the table's current shape: a change older than the DDL is refused as RIVET_SOURCE_CDC_UNDECODABLE before a value is read (a_cdc_column_replaced_after_the_write_never_takes_its_value_oracle)"
+
+  - name: cdc-retyped-cell-lands-as-written
+    class: "a change written before an ALTER of its column's type is delivered as its log form read by the new type, not as the value the server converts it to: raw bytes for a uuid, a timestamptz without its offset, a rounded or cut number, exit 0"
+    history: "found 2026-12-25 while every pair of types was run against a batch export of the altered table; RED on main 2026-12-25 (106 of 256 PostgreSQL pairs, 69 MySQL ones; SQL Server between the ALTER and the capture job's own)"
+    scope: source
+    switch: cdc-retyped-cell-lands-as-written
+    engines:
+      postgres:
+        cells: [a_value_written_before_a_type_change_lands_as_written_postgres]
+      mysql:
+        cells: [a_value_written_before_a_type_change_lands_as_written_mysql]
+      mssql:
+        cells: [a_value_written_before_a_type_change_lands_as_written_mssql]
+      mongo:
+        na: "a MongoDB change carries BSON values, each with its own type (a_value_written_before_a_type_change_lands_as_written_mongo)"
+      oracle:
+        na: "LogMiner decodes only the table's current shape: a change older than the DDL is refused as RIVET_SOURCE_CDC_UNDECODABLE (a_value_written_before_a_type_change_lands_as_written_oracle)"
 
   - name: mysql-cdc-cell-read-by-the-catalog-type
     class: "a MySQL binlog cell is decoded by the type its column has now, not the one it was written under: an ENUM index, a BIT byte, an unsigned MEDIUMINT or an epoch lands as the value, exit 0"
@@ -305,6 +339,23 @@ seeds:
         cells:
           - "lib:a_coded_refusal_in_one_worker_decides_the_runs_exit_and_code"
           - "lib:the_most_stop_worthy_coded_unit_failure_decides"
+
+  - name: keyset-connection-per-range
+    class: "a parallel `chunk_by_key` run opens a new source connection for every key range (16 ranges per worker) instead of one per worker, so `parallel: 4` costs the server 66 connections"
+    history: "2026-12-25 #1531: 66 connections at `parallel: 4` on PostgreSQL, MySQL, SQL Server and Oracle, on 0.34.0 and on main; the chunked runner already kept its connections"
+    scope: source
+    switch: keyset-connection-per-range
+    engines:
+      postgres:
+        cells: [keyset_parallel_fanout_postgres]
+      mysql:
+        cells: [keyset_parallel_fanout_mysql]
+      mssql:
+        cells: [keyset_parallel_fanout_mssql]
+      oracle:
+        cells: [keyset_parallel_fanout_oracle]
+      mongo:
+        na: "no `chunk_by_key`: a parallel `mode: full` reads its `_id` ranges through its own runner, 6 connections at `parallel: 1` and at 4"
 
   - name: keyset-anchor-kept-without-a-part
     class: a keyset run that stops before its first part keeps its resume anchor, so the run of another mode the refusal names as the remedy is refused as continuing an interrupted run
@@ -2112,6 +2163,23 @@ seeds:
         na: "the patch removes the chunk runner's run-as-a-plain-run arm (crashed_chunk_run_action); a MongoDB export is never range-chunked, and its `--resume --force` goes past the gate without that arm"
       oracle:
         cells: [a_forced_resume_over_a_complete_prefix_lands_beside_it_oracle]
+
+  - name: a-cursor-run-is-told-to-clear-its-prefix
+    class: a run that continues from its stored cursor warns that its prefix holds a completed run and says to clear it, which deletes the rows no later run reads
+    history: "2026-12-25, checking issue 1350 - `mode: incremental` on PostgreSQL and `mongo.resume: true` on main 0717d8d97: the advice followed before the load left 1 row of 102 at the destination, exit 0"
+    scope: source
+    switch: a-cursor-run-is-told-to-clear-its-prefix
+    engines:
+      postgres:
+        cells: [a_run_past_its_cursor_is_not_told_to_clear_its_prefix_postgres]
+      mysql:
+        cells: [a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mysql]
+      mssql:
+        cells: [a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mssql]
+      mongo:
+        cells: [a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mongo]
+      oracle:
+        cells: [a_run_past_its_cursor_is_not_told_to_clear_its_prefix_oracle]
 
   - name: unwritable-state-run-exports
     class: a run whose state store does not take its first write (the run-status row) exports anyway
@@ -5937,7 +6005,24 @@ seeds:
     engines:
       mysql:
         switch: column-grants-statement-name-match-dropped
-        cells: [an_add_index_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql, an_add_column_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql, "lib:a_statement_mentions_a_captured_table_by_its_bare_name_in_any_case_and_any_place"]
+        cells: [a_column_retyped_or_added_with_a_default_is_refused_naming_the_table_and_the_remedy_mysql, "lib:a_statement_mentions_a_captured_table_by_its_bare_name_in_any_case_and_any_place"]
+      postgres:
+        na: "the defect is in another engine's reader; the PostgreSQL projection is seeded by its own rows (the column-grants-pg-* rows)"
+      mssql:
+        na: "the mechanism is MySQL binlog handling (statement text, row image or checkpoint of the binlog); SQL Server's change function is enforced by the server and there is no such stream to read"
+      oracle:
+        na: "the mechanism is MySQL binlog handling (statement text, row image or checkpoint of the binlog); Oracle reads LogMiner rows by column name and has no such stream"
+      mongo:
+        na: "a MySQL mechanic (the grant reader, the binlog statement and row image): MongoDB reads a role-granted view, graded by live_cdc_column_grants_mongo.rs"
+
+  - name: column-grants-one-harmless-spec-passes-the-statement
+    class: "under `columns_from: grants` an ALTER TABLE is read past as soon as one of its specifications is harmless: `ADD INDEX ix (name), DROP COLUMN pass` is taken for an index change, and the rows after a dropped, retyped or defaulted column are read through the columns granted today at exit 0"
+    history: "2026-12-25, with the change that reads harmless DDL past; RED from this patch: the invocation ends with success (exit 0), expected RIVET_SOURCE_CDC_UNDECODABLE (exit 5)"
+    scope: source
+    engines:
+      mysql:
+        switch: column-grants-one-harmless-spec-passes-the-statement
+        cells: [only_a_statement_that_changes_no_column_and_no_row_is_read_past_under_the_policy_mysql, "lib:a_statement_that_can_change_a_column_a_row_or_the_key_is_not_harmless"]
       postgres:
         na: "the defect is in another engine's reader; the PostgreSQL projection is seeded by its own rows (the column-grants-pg-* rows)"
       mssql:
@@ -7552,8 +7637,8 @@ seeds:
         na: "tls_to_mongo hands ca_file to the driver as its whole root store; mongo_system_store_is_not_a_second_anchor holds it, and no rivet line adds the system roots to seed"
 
   - name: connection-cut-mid-row-not-retried
-    class: "a source connection cut while a row is being read exits 1 with no retry: the driver reports the peer closing inside a packet as a codec error (MySQL) or a connection error whose source is an io error (PostgreSQL), and the retry classifier read neither as a lost connection"
-    history: "2026-11-06 - toxiproxy cut at +3 s and +6 s into a 2M-row MySQL export: exit 1, CodecError bytes remaining on stream, retries 0, rows 0; a cut at +1 s between queries retried; RED on main for MySQL and PostgreSQL with a 60 KB-row table"
+    class: "a source connection cut while a row is being read exits 1 with no retry: the driver reports the peer closing inside a packet as a codec error (MySQL), a connection error whose source is an io error (PostgreSQL) or an invalid reply (MongoDB, driver 3.10), and the retry classifier read none of them as a lost connection"
+    history: "2026-11-06 - toxiproxy cut at +3 s and +6 s into a 2M-row MySQL export: exit 1, CodecError bytes remaining on stream, retries 0, rows 0; a cut at +1 s between queries retried; RED on main for MySQL and PostgreSQL with a 60 KB-row table; 2026-12-25 - Nightly Live 51774038147: the MongoDB cell RED on 4.4 to 8.0 after the driver moved from 3.9.1 to 3.10.2"
     scope: source
     switch: connection-cut-mid-row-not-retried
     engines:
@@ -7568,7 +7653,9 @@ seeds:
       mssql:
         na: "the SQL Server source lifts a tiberius streaming error into text before the classifier sees it; the same cut is not reproduced live (docs/resilience-matrix.yaml source_connection_cut_mid_row_retried carries the gap)"
       mongo:
-        na: "a MongoDB cut is classified from the typed driver error (classify_mongo_error), a different arm from the one this seed removes"
+        cells:
+          - mongo_export_recovers_after_mid_stream_connection_cut_with_retries
+          - "lib:a_mongo_reply_cut_inside_its_document_is_retried_and_an_undecodable_one_is_not"
       oracle:
         na: "the Oracle source lifts oracledb errors into text read by is_oracle_lost_session, a different arm from the one this seed removes"
 
@@ -10771,6 +10858,7 @@ seeds:
         cells:
           - a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo
           - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
+
 
   - name: pg-fetch-sized-without-rounding
     class: "a FETCH is sized by the plain row width while the server rounds each held row up to a power of two, so every FETCH outgrows `work_mem` and the source writes the table to temp files"
