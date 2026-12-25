@@ -200,6 +200,8 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                                     compression: Some(comp_label_w),
                                     mode: mode_label_w,
                                     cursor_high: None,
+                                    content_fingerprint: "",
+                                    content_md5: "",
                                 },
                                 landed.parts(),
                             );
@@ -235,6 +237,8 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                                         compression: Some(comp_label_w),
                                         mode: mode_label_w,
                                         cursor_high: None,
+                                        content_fingerprint: "",
+                                        content_md5: "",
                                     },
                                     &debris,
                                 );
@@ -308,6 +312,8 @@ fn record_durable_parts(
             file_name: &rec.file_name,
             rows: rec.rows,
             bytes: rec.bytes as i64,
+            content_fingerprint: &rec.fingerprint,
+            content_md5: &rec.md5,
             ..template
         }) {
             log::warn!(
@@ -347,6 +353,8 @@ mod tests {
                 compression: None,
                 mode: "chunked",
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             },
             &[part("a.parquet", 3), part("b.parquet", 4)],
         );

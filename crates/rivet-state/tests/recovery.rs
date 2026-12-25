@@ -58,6 +58,8 @@ fn record_file(state: &StateStore, run_id: &str, export: &str, file: &str, rows:
             format: "parquet",
             compression: Some("zstd"),
             cursor_high: None,
+            content_fingerprint: "",
+            content_md5: "",
         })
         .unwrap();
 }

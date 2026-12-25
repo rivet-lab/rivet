@@ -1216,6 +1216,8 @@ pub(crate) fn run_keyset_parallel(
                             file_name: p.file_name.clone(),
                             rows: p.rows,
                             bytes: p.bytes as i64,
+                            content_fingerprint: p.fingerprint.clone(),
+                            content_md5: p.md5.clone(),
                         });
                         fan_r.part(unit, p);
                     }
@@ -1650,6 +1652,8 @@ mod tests {
             format: "parquet",
             compression: None,
             cursor_high: Some("3"),
+            content_fingerprint: "",
+            content_md5: "",
         })
         .unwrap();
         let plan = crate::pipeline::chunked::m8_plan(dir.path());
@@ -1683,6 +1687,8 @@ mod tests {
             file_name: "p0.parquet".into(),
             rows: 3,
             bytes: 7,
+            content_fingerprint: String::new(),
+            content_md5: String::new(),
         };
         commit_range_checkpoint(st.state_ref(), "r1", &plan, 0, Some("9"), &[part]).unwrap();
         let ranges = st
@@ -2007,6 +2013,8 @@ mod tests {
             file_name: name.into(),
             rows: 5,
             bytes: 50,
+            content_fingerprint: String::new(),
+            content_md5: String::new(),
         };
         let opened = |top: Option<&str>| {
             let st = StateStore::open_in_memory().unwrap();

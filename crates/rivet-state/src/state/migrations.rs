@@ -481,6 +481,11 @@ const MIGRATIONS: &[(i64, &str)] = &[
         40,
         "ALTER TABLE run_status ADD COLUMN stops_on_lost_lease INTEGER;",
     ),
+    (
+        41,
+        "ALTER TABLE file_log ADD COLUMN content_fingerprint TEXT;
+        ALTER TABLE file_log ADD COLUMN content_md5 TEXT;",
+    ),
 ];
 
 /// PostgreSQL-compatible DDL.
@@ -927,6 +932,11 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
     (
         40,
         "ALTER TABLE run_status ADD COLUMN IF NOT EXISTS stops_on_lost_lease INTEGER;",
+    ),
+    (
+        41,
+        "ALTER TABLE file_log ADD COLUMN IF NOT EXISTS content_fingerprint TEXT;
+        ALTER TABLE file_log ADD COLUMN IF NOT EXISTS content_md5 TEXT;",
     ),
 ];
 

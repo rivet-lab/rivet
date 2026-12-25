@@ -1779,6 +1779,23 @@ seeds:
       oracle:
         cells: [validate_does_not_pass_over_a_run_copy_the_store_withholds_oracle, "lib:an_unread_run_copy_is_could_not_verify"]
 
+  - name: resumed-part-declared-without-its-checksum
+    class: "a run continued after a crash declares the parts written before it with an empty content_md5 and content_fingerprint, so a changed part of the right size passes `rivet validate`"
+    history: "see #1349 and #1471 - the state's file_log kept only name, rows and size; range chunks and keyset with `chunk_checkpoint: true` and MongoDB with `resume: true`, every destination"
+    scope: source
+    switch: resumed-part-declared-without-its-checksum
+    engines:
+      postgres:
+        cells: [a_range_checkpoint_run_killed_at_each_point_recovers_postgres, a_keyset_checkpoint_run_killed_at_each_point_recovers_postgres, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_postgres, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+      mysql:
+        cells: [a_range_checkpoint_run_killed_at_each_point_recovers_mysql, a_keyset_checkpoint_run_killed_at_each_point_recovers_mysql, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_mysql, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+      mssql:
+        cells: [a_range_checkpoint_run_killed_at_each_point_recovers_mssql, a_keyset_checkpoint_run_killed_at_each_point_recovers_mssql, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_mssql, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+      mongo:
+        cells: [mongo_resume_crash_after_keyset_page_recovers_manifest_driven, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+      oracle:
+        cells: [a_range_checkpoint_run_killed_at_each_point_recovers_oracle, a_keyset_checkpoint_run_killed_at_each_point_recovers_oracle, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_oracle, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+
   - name: success-marker-precedes-validate-verdict
     class: "`run --validate` writes `_SUCCESS` before its verdict, so a CDC snapshot that failed it is skipped by every later run"
     history: "see #1337 - a table added to a CDC stream fails `--validate` on its snapshot and loses its parts: the next plain run exits 0 and never takes it again; a failed first snapshot leaves every later run refused; PG, MySQL, MSSQL, MongoDB, Oracle"

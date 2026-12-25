@@ -152,16 +152,8 @@ fn logged_delivery(
         return Ok(None);
     }
     let parts = (0u32..)
-        .zip(files.iter())
-        .map(|(part_id, f)| crate::manifest::ManifestPart {
-            part_id,
-            path: f.file_name.clone(),
-            rows: f.row_count,
-            size_bytes: u64::try_from(f.bytes).unwrap_or_default(),
-            content_fingerprint: String::new(),
-            content_md5: String::new(),
-            status: crate::manifest::PartStatus::Committed,
-        })
+        .zip(files)
+        .map(|(part_id, f)| super::commit::logged_part(part_id, f))
         .collect();
     Ok(Some(RunManifest {
         run_id: run.to_string(),

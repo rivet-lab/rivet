@@ -14,6 +14,10 @@ pub struct FileRecord {
     pub format: String,
     pub compression: Option<String>,
     pub created_at: String,
+    /// v41: the fingerprint of the body as rivet wrote it; empty on a row an older release wrote.
+    pub content_fingerprint: String,
+    /// v41: the MD5 of the body as rivet wrote it; empty on a row an older release wrote.
+    pub content_md5: String,
 }
 
 /// File log store — reads and writes `file_log`.
@@ -27,6 +31,10 @@ pub struct FilePart<'a> {
     pub compression: Option<&'a str>,
     /// v25: page high-water key (keyset cursor-atomic checkpoint); `None` for non-keyset parts.
     pub cursor_high: Option<&'a str>,
+    /// The fingerprint of the body as rivet wrote it; empty where none was computed.
+    pub content_fingerprint: &'a str,
+    /// The MD5 of the body as rivet wrote it; empty where none was computed.
+    pub content_md5: &'a str,
 }
 
 /// One part of one run, as it lands.
@@ -42,6 +50,10 @@ pub struct DurablePart<'a> {
     pub mode: &'a str,
     /// v25: the page's high-water key, for the keyset checkpoint's cursor-atomic resume.
     pub cursor_high: Option<&'a str>,
+    /// The fingerprint of the body as rivet wrote it; empty where none was computed.
+    pub content_fingerprint: &'a str,
+    /// The MD5 of the body as rivet wrote it; empty where none was computed.
+    pub content_md5: &'a str,
 }
 
 impl StateStore {
@@ -57,6 +69,8 @@ impl StateStore {
             compression,
             mode,
             cursor_high,
+            content_fingerprint,
+            content_md5,
         } = p;
         self.forget_part(run_id, file_name)?;
         self.record_file(FilePart {
@@ -68,6 +82,8 @@ impl StateStore {
             format,
             compression,
             cursor_high,
+            content_fingerprint,
+            content_md5,
         })?;
         self.project_running_aggregate(run_id, export_name, mode, format)
     }
@@ -91,10 +107,12 @@ impl StateStore {
             format,
             compression,
             cursor_high,
+            content_fingerprint,
+            content_md5,
         } = p;
         self.execute(
-            "INSERT INTO file_log (run_id, export_name, file_name, row_count, bytes, format, compression, created_at, cursor_high) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO file_log (run_id, export_name, file_name, row_count, bytes, format, compression, created_at, cursor_high, content_fingerprint, content_md5) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             &[
                 run_id.into(),
                 export_name.into(),
@@ -105,26 +123,26 @@ impl StateStore {
                 compression.into(),
                 chrono::Utc::now().to_rfc3339().into(),
                 cursor_high.into(),
+                recorded(content_fingerprint).into(),
+                recorded(content_md5).into(),
             ],
         )?;
         Ok(())
     }
 
     pub fn get_files(&self, export_name: Option<&str>, limit: usize) -> Result<Vec<FileRecord>> {
-        let cols =
-            "run_id, export_name, file_name, row_count, bytes, format, compression, created_at";
         match export_name {
             #[expect(clippy::as_conversions)]
             Some(name) => self.query(
                 &format!(
-                    "SELECT {cols} FROM file_log WHERE export_name = ?1 ORDER BY id DESC LIMIT ?2"
+                    "SELECT {FILE_RECORD_COLUMNS} FROM file_log WHERE export_name = ?1 ORDER BY id DESC LIMIT ?2"
                 ),
                 &[name.into(), (limit as i64).into()],
                 file_record,
             ),
             #[expect(clippy::as_conversions)]
             None => self.query(
-                &format!("SELECT {cols} FROM file_log ORDER BY id DESC LIMIT ?1"),
+                &format!("SELECT {FILE_RECORD_COLUMNS} FROM file_log ORDER BY id DESC LIMIT ?1"),
                 &[(limit as i64).into()],
                 file_record,
             ),
@@ -133,10 +151,10 @@ impl StateStore {
 
     /// Every `file_log` row for one `run_id`, in write order.
     pub fn list_files_for_run(&self, run_id: &str) -> Result<Vec<FileRecord>> {
-        let cols =
-            "run_id, export_name, file_name, row_count, bytes, format, compression, created_at";
         self.query(
-            &format!("SELECT {cols} FROM file_log WHERE run_id = ?1 ORDER BY id ASC"),
+            &format!(
+                "SELECT {FILE_RECORD_COLUMNS} FROM file_log WHERE run_id = ?1 ORDER BY id ASC"
+            ),
             &[run_id.into()],
             file_record,
         )
@@ -211,6 +229,14 @@ impl StateStore {
     }
 }
 
+/// The columns `file_record` reads, in its order.
+const FILE_RECORD_COLUMNS: &str = "run_id, export_name, file_name, row_count, bytes, format, compression, created_at, content_fingerprint, content_md5";
+
+/// A checksum as its column holds it: NULL where none was computed.
+pub(super) fn recorded(checksum: &str) -> Option<&str> {
+    Some(checksum).filter(|c| !c.is_empty())
+}
+
 /// The `FileRecord` projection, written once for both backends.
 fn file_record(r: &dyn super::row::StateRow) -> FileRecord {
     FileRecord {
@@ -222,6 +248,8 @@ fn file_record(r: &dyn super::row::StateRow) -> FileRecord {
         format: r.text(5),
         compression: r.opt_text(6),
         created_at: r.text(7),
+        content_fingerprint: r.opt_text(8).unwrap_or_default(),
+        content_md5: r.opt_text(9).unwrap_or_default(),
     }
 }
 
@@ -243,6 +271,8 @@ mod tests {
                 compression: Some("zstd"),
                 mode: "chunked",
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .expect("record");
         }
@@ -272,6 +302,8 @@ mod tests {
             compression: Some("zstd"),
             mode: "chunked",
             cursor_high: None,
+            content_fingerprint: "",
+            content_md5: "",
         })
         .expect("re-record");
         let again = s.get_metrics(Some("orders"), 10).expect("metrics");
@@ -299,6 +331,8 @@ mod tests {
                 compression: None,
                 mode: "chunked",
                 cursor_high: high,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .expect("record");
         };
@@ -346,6 +380,8 @@ mod tests {
                 format,
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         };
@@ -382,6 +418,8 @@ mod tests {
             format: "parquet",
             compression: Some("zstd"),
             cursor_high: None,
+            content_fingerprint: "",
+            content_md5: "",
         })
         .unwrap();
         s.record_file(FilePart {
@@ -393,6 +431,8 @@ mod tests {
             format: "parquet",
             compression: Some("zstd"),
             cursor_high: None,
+            content_fingerprint: "",
+            content_md5: "",
         })
         .unwrap();
         s.record_file(FilePart {
@@ -404,6 +444,8 @@ mod tests {
             format: "csv",
             compression: None,
             cursor_high: None,
+            content_fingerprint: "",
+            content_md5: "",
         })
         .unwrap();
 
@@ -429,6 +471,8 @@ mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         }

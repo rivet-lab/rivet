@@ -240,6 +240,32 @@ impl Rig {
         parts
     }
 
+    /// Panic unless `manifest.json` records, for every part it names, an MD5 and the xxh3 of the bytes the part holds.
+    pub fn assert_every_part_records_its_checksums(&self, context: &str) {
+        let out = self.out_dir();
+        let doc: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(out.join("manifest.json")).expect("fixture: manifest.json"),
+        )
+        .expect("fixture: a JSON manifest");
+        let wrong: Vec<String> = doc["parts"]
+            .as_array()
+            .expect("fixture: manifest parts")
+            .iter()
+            .filter(|p| {
+                let body = std::fs::read(out.join(p["path"].as_str().unwrap_or_default()));
+                let held = body.map(|b| format!("xxh3:{:016x}", xxhash_rust::xxh3::xxh3_64(&b)));
+                held.ok().as_deref() != p["content_fingerprint"].as_str()
+                    || p["content_md5"].as_str().unwrap_or_default().is_empty()
+            })
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "{context}: part(s) the manifest declares without the checksums of their bytes:\n{}",
+            wrong.join("\n")
+        );
+    }
+
     /// Damage `file`; panics unless it was there and is different afterwards.
     pub fn damage(&self, file: &Path, how: Damage) {
         let before = std::fs::read(file)

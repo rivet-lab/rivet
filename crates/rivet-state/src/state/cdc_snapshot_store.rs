@@ -351,6 +351,8 @@ mod tests {
             format: "parquet",
             compression: None,
             cursor_high: None,
+            content_fingerprint: "",
+            content_md5: "",
         })
         .unwrap();
         assert!(t.cdc_delivery_recorded("e").unwrap());

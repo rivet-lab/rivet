@@ -74,4 +74,5 @@ fn mongo_resume_crash_after_keyset_page_recovers_manifest_driven() {
         5000,
         "the manifests must declare every document once, page 0 included"
     );
+    rig.assert_every_part_records_its_checksums("after a kill at after_keyset_page:0");
 }

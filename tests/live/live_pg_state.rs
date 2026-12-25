@@ -121,6 +121,8 @@ fn pg_keyset_range_round_trips_and_commits() {
                 file_name: "pk_w1_0.parquet".to_string(),
                 rows: 7,
                 bytes: 70,
+                content_fingerprint: String::new(),
+                content_md5: String::new(),
             }],
             "parquet",
             None,

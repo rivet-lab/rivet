@@ -210,20 +210,8 @@ pub(crate) fn rehydrate_manifest_parts_probed(
             }
         }
         next_id += 1;
-        #[expect(clippy::as_conversions)]
-        let (rows, bytes) = (f.row_count, f.bytes.max(0) as u64);
-        let adopted = super::super::commit::adopt_part(
-            summary,
-            crate::manifest::ManifestPart {
-                part_id: next_id,
-                path: f.file_name,
-                rows,
-                size_bytes: bytes,
-                content_fingerprint: String::new(),
-                content_md5: String::new(),
-                status: crate::manifest::PartStatus::Committed,
-            },
-        );
+        let part = super::super::commit::logged_part(next_id, f);
+        let adopted = super::super::commit::adopt_part(summary, part);
         if adopted {
             rehydrated += 1;
         }
@@ -812,6 +800,8 @@ pub(crate) mod tests {
                     format: "parquet",
                     compression: None,
                     cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
                 })
                 .unwrap();
         }
@@ -853,6 +843,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         state
@@ -865,6 +857,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         let mut summary =
@@ -968,6 +962,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         state
@@ -980,6 +976,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         let mut summary =
@@ -1042,6 +1040,8 @@ pub(crate) mod tests {
                     format: "parquet",
                     compression: None,
                     cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
                 })
                 .unwrap();
         }
@@ -1111,6 +1111,8 @@ pub(crate) mod tests {
                     format: "parquet",
                     compression: None,
                     cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
                 })
                 .unwrap();
         }
@@ -1169,6 +1171,8 @@ pub(crate) mod tests {
                     format: "parquet",
                     compression: None,
                     cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
                 })
                 .unwrap();
         }
@@ -1227,6 +1231,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         state
@@ -1239,6 +1245,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
 
@@ -1467,6 +1475,8 @@ pub(crate) mod tests {
                     format: "parquet",
                     compression: Some("zstd"),
                     cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
                 })
                 .unwrap();
         }
@@ -1528,6 +1538,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: Some("zstd"),
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         state
@@ -1540,6 +1552,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: Some("zstd"),
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
 
@@ -1685,6 +1699,8 @@ pub(crate) mod tests {
                     format: "parquet",
                     compression: None,
                     cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
                 })
                 .unwrap();
         }
@@ -1776,6 +1792,8 @@ pub(crate) mod tests {
                     format: "parquet",
                     compression: None,
                     cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
                 })
                 .unwrap();
         }
@@ -1991,6 +2009,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         let plan = m8_plan(dir.path());
