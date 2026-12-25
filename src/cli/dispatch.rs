@@ -677,11 +677,12 @@ fn plan_report(plans: Vec<BatchPlan>, json_output: bool) -> (Vec<String>, Option
     (lines, refused)
 }
 
-/// The first refusal `run` would raise over `plans`; a probe of `check` that failed on the same config gives way to it.
+/// The first refusal `run` would raise over `plans`; a probe of `check` that failed on the same config gives way to it when it carries a code.
 fn refusal_of_run(plans: Vec<BatchPlan>) -> Option<anyhow::Error> {
     plans
         .into_iter()
         .find_map(|(_, plan)| plan.err())
+        .filter(|refusal| crate::error::error_code(refusal).is_some())
         .filter(|_| seeded!("check-probe-hides-the-refusal", false, true))
 }
 
