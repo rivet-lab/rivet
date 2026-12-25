@@ -10277,6 +10277,25 @@ seeds:
       oracle:
         cells: [an_incremental_load_over_a_dropped_table_oracle]
 
+  - name: later-pass-refuses-its-own-table
+    class: "a first load that lands in several appends refuses the table its own first append created, so the load can never finish"
+    history: "2026-12-25 - after #1794 cut a load into passes: a_resume_load_into_another_database red on main df612fd9, RIVET_LOAD_TARGET_NOT_RIVETS on the second pass"
+    scope: source
+    switch: later-pass-refuses-its-own-table
+    engines:
+      mongo:
+        cells: [a_resume_load_into_another_database]
+      postgres:
+        na: "the load driver never reads the source engine: one code path, graded by the mongo cell and the lib cell"
+      mysql:
+        na: "the load driver never reads the source engine: one code path, graded by the mongo cell and the lib cell"
+      mssql:
+        na: "the load driver never reads the source engine: one code path, graded by the mongo cell and the lib cell"
+      oracle:
+        na: "the load driver never reads the source engine: one code path, graded by the mongo cell and the lib cell"
+      lib:
+        cells: ["lib:passes_land_in_order_and_each_reread_outranks_what_landed_before"]
+
   - name: rebaseline-over-a-first-baseline
     class: "a second CDC baseline is appended to a change log that holds only the first one, so a row deleted at the source between the two stays live in the view, exit 0"
     history: "2026-12-24 - the remedy walk of the lost-part fix: 10 rows served for 9 on PostgreSQL, MySQL, SQL Server and MongoDB into ClickHouse, on main 746411b9 and on 0.34.0; the guard asked the log only for rows with an `__op`"
