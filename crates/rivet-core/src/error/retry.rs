@@ -116,15 +116,18 @@ pub(crate) fn socket_kind(e: &(dyn std::error::Error + 'static)) -> Option<std::
     {
         return Some(io.kind());
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match e.downcast_ref::<mysql::Error>()? {
-        mysql::Error::IoError(io) => Some(io.kind()),
-        mysql::Error::DriverError(DriverError::ConnectTimeout | DriverError::Timeout) => {
-            Some(std::io::ErrorKind::TimedOut)
-        }
-        mysql::Error::DriverError(DriverError::CouldNotConnect(Some((_, _, kind)))) => Some(*kind),
-        _ => None,
+    let my = e.downcast_ref::<mysql::Error>()?;
+    if let mysql::Error::IoError(io) = my {
+        return Some(io.kind());
     }
+    if let mysql::Error::DriverError(DriverError::CouldNotConnect(Some((_, _, kind)))) = my {
+        return Some(*kind);
+    }
+    matches!(
+        my,
+        mysql::Error::DriverError(DriverError::ConnectTimeout | DriverError::Timeout)
+    )
+    .then_some(std::io::ErrorKind::TimedOut)
 }
 
 /// Whether the socket under `err` says nothing listens at the address or no route leads to it.
