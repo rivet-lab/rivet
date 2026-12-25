@@ -104,8 +104,7 @@ mod transient_tests {
 }
 
 /// What `run` would plan for every batch export and the stream of every CDC export of a config, one verdict per export; supplied by the caller above the preflight layer.
-pub type RunPlanProbe<'a> =
-    &'a dyn Fn(&Config, &std::path::Path) -> Result<Vec<(String, Result<()>)>>;
+pub type RunPlanProbe<'a> = &'a dyn Fn(&Config, &str) -> Result<Vec<(String, Result<()>)>>;
 
 /// Emit one check that carries no hint.
 fn emit_named(
@@ -127,7 +126,7 @@ fn emit_named(
 /// One `Run plan <export>` check per verdict the probe returns, and the first refusal among them.
 fn run_plan_checks(
     config: &Config,
-    config_dir: &std::path::Path,
+    config_path: &str,
     run_plan: RunPlanProbe<'_>,
     json: bool,
     checks: &mut Vec<DoctorCheck>,
@@ -137,7 +136,7 @@ fn run_plan_checks(
     }
     let mut refusal: Option<anyhow::Error> = None;
     let planned =
-        run_plan(config, config_dir).unwrap_or_else(|e| vec![("config".to_string(), Err(e))]);
+        run_plan(config, config_path).unwrap_or_else(|e| vec![("config".to_string(), Err(e))]);
     for (name, verdict) in planned {
         let (ok, detail) = match verdict {
             Ok(()) => (true, None),
@@ -268,7 +267,7 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
     }
 
     let run_refusal = source_ok
-        .then(|| run_plan_checks(&config, config_dir, run_plan, json, &mut checks))
+        .then(|| run_plan_checks(&config, config_path, run_plan, json, &mut checks))
         .flatten();
     all_ok &= run_refusal.is_none();
 
@@ -696,8 +695,7 @@ mod tests {
              \x20   destination: { type: local, path: ./out }\n",
         )
         .expect("the fixture config loads");
-        let dir = std::path::Path::new(".");
-        let mixed = |_: &Config, _: &std::path::Path| -> Result<Vec<(String, Result<()>)>> {
+        let mixed = |_: &Config, _: &str| -> Result<Vec<(String, Result<()>)>> {
             Ok(vec![
                 ("a".to_string(), Ok(())),
                 ("b".to_string(), Err(test_anyhow!("first refusal"))),
@@ -705,7 +703,7 @@ mod tests {
             ])
         };
         let mut checks = Vec::new();
-        let refusal = run_plan_checks(&config, dir, &mixed, true, &mut checks)
+        let refusal = run_plan_checks(&config, "rivet.yaml", &mixed, true, &mut checks)
             .expect("the first refusal is returned");
         assert_eq!(format!("{refusal:#}"), "first refusal");
         let seen: Vec<_> = checks
@@ -728,19 +726,19 @@ mod tests {
             ]
         );
 
-        let clean = |_: &Config, _: &std::path::Path| -> Result<Vec<(String, Result<()>)>> {
+        let clean = |_: &Config, _: &str| -> Result<Vec<(String, Result<()>)>> {
             Ok(vec![("a".to_string(), Ok(()))])
         };
         let mut checks = Vec::new();
-        assert!(run_plan_checks(&config, dir, &clean, true, &mut checks).is_none());
+        assert!(run_plan_checks(&config, "rivet.yaml", &clean, true, &mut checks).is_none());
         assert_eq!(checks.len(), 1);
         assert!(checks[0].ok);
 
-        let broken = |_: &Config, _: &std::path::Path| -> Result<Vec<(String, Result<()>)>> {
+        let broken = |_: &Config, _: &str| -> Result<Vec<(String, Result<()>)>> {
             Err(test_anyhow!("probe failed"))
         };
         let mut checks = Vec::new();
-        let refusal = run_plan_checks(&config, dir, &broken, true, &mut checks)
+        let refusal = run_plan_checks(&config, "rivet.yaml", &broken, true, &mut checks)
             .expect("a failed probe is a refusal");
         assert_eq!(format!("{refusal:#}"), "probe failed");
         assert_eq!(checks.len(), 1);

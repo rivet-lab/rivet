@@ -252,6 +252,37 @@ pub(crate) struct MysqlChangeStream {
     captured_databases: Vec<String>,
 }
 
+/// The most unread binary log a check reads through for a removed table.
+const UNREAD_LOOK: u64 = 256 * 1024 * 1024;
+
+/// The replica id a check reads the binary log under, apart from the one a running stream holds.
+fn look_id() -> u32 {
+    4_000_000_000 | (std::process::id() & 0x00FF_FFFF)
+}
+
+/// How many bytes the `logs` of a server hold after `pos` of `file`.
+fn unread_bytes(logs: &[(String, u64)], file: &str, pos: u64) -> u64 {
+    let after = logs.iter().skip_while(|(name, _)| name != file);
+    after.map(|(_, size)| size).sum::<u64>().saturating_sub(pos)
+}
+
+/// When the file the checkpoint `pos` names was started, for a checkpoint that recorded it.
+fn file_started(pos: &Position) -> Option<u32> {
+    let started = pos.0.get(FILE_STARTED).and_then(Json::as_u64)?;
+    u32::try_from(started).ok()
+}
+
+/// Whether a refusal of this `code` is about the position the stream reads from, not about one change after it.
+fn tells_of_the_position(code: Option<&str>) -> bool {
+    use crate::error::codes;
+    let of_the_position = [
+        codes::SOURCE_CDC_TRUNCATED,
+        codes::SOURCE_CDC_LOG_GAP,
+        codes::SOURCE_CDC_FOREIGN_CHECKPOINT,
+    ];
+    of_the_position.iter().any(|c| code == Some(c.id))
+}
+
 impl MysqlChangeStream {
     /// A checkpoint position at `log_pos` in the current file, carrying the server identity.
     fn position_at(&self, log_pos: u64) -> Position {
@@ -1114,6 +1145,88 @@ impl MysqlChangeStream {
         Ok((file, pos))
     }
 
+    /// Refuse the checkpoint `pos` when another server or a renumbered log wrote it, else the identity of this server.
+    fn refuse_a_foreign_position(
+        conn: &mut mysql::Conn,
+        pos: &Position,
+        (file, p): (&str, u64),
+    ) -> Result<(String, String)> {
+        let ckpt_uuid = pos.0.get("server_uuid").and_then(Json::as_str);
+        let ckpt_gtid = pos.0.get("gtid_executed").and_then(Json::as_str);
+        let (server_uuid, server_gtid) = Self::server_identity(conn)?;
+        let contained = ckpt_gtid
+            .filter(|g| !g.is_empty())
+            .map(|g| Self::gtid_is_contained(conn, g, &server_gtid))
+            .transpose()?
+            .flatten();
+        let verdict = Self::checkpoint_identity_verdict(
+            ckpt_uuid,
+            ckpt_gtid,
+            &server_uuid,
+            Some(server_gtid.as_str()),
+            contained,
+        );
+        verdict.verdict().enforce()?;
+        let found = Self::event_at(conn, file, pos.0.get("commit"))?;
+        commit_verdict(file, p, pos.0.get("commit"), found)
+            .verdict()
+            .enforce()?;
+        Ok((server_uuid, server_gtid))
+    }
+
+    /// Refuse a checkpoint this server did not write, as the open of the stream does; writes nothing.
+    pub(crate) fn refuse_a_lost_position(
+        url: &str,
+        tls: Option<&TlsConfig>,
+        pos: &Position,
+        ckpt: &Path,
+    ) -> Result<()> {
+        match Self::resume_from_checkpoint(Some(pos), &ckpt.display().to_string())? {
+            Some((file, p)) => {
+                Self::refuse_a_foreign_position(&mut connect_conn(url, tls)?, pos, (&file, p))
+                    .map(drop)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Refuse a checkpoint after which the binary log tells that a captured table was dropped, replaced or emptied; reads the unread log up to now when it is at most [`UNREAD_LOOK`] bytes.
+    pub(crate) fn refuse_a_removed_capture(
+        url: &str,
+        tls: Option<&TlsConfig>,
+        ckpt: &Path,
+        tables: &[String],
+    ) -> Result<()> {
+        let saved = Position::load(ckpt)?;
+        let Some((file, pos)) =
+            Self::resume_from_checkpoint(saved.as_ref(), &ckpt.display().to_string())?
+        else {
+            return Ok(());
+        };
+        let logs: Vec<mysql::Row> = connect_conn(url, tls)?.query("SHOW BINARY LOGS")?;
+        let logs = logs.iter().filter_map(|r| Some((r.get(0)?, r.get(1)?)));
+        let unread = unread_bytes(&logs.collect::<Vec<_>>(), &file, pos);
+        if unread > UNREAD_LOOK {
+            log::warn!(target: "rivet::source::mysql::cdc",
+                "mysql cdc: {} MB of the binary log are not read yet, too much to look through here, \
+                 so a captured table dropped since the last run may be unnoticed; the run refuses it",
+                unread / (1024 * 1024)
+            );
+            return Ok(());
+        }
+        let mode = DrainMode::BoundedAtOpen;
+        let mut stream = Self::open(url, look_id(), file, pos, mode, tls, tables.to_vec())?;
+        stream.quiet.expected_started = saved.as_ref().and_then(file_started);
+        for change in stream {
+            match change {
+                Ok(_) => {}
+                Err(e) if tells_of_the_position(crate::error::error_code(&e)) => return Err(e),
+                Err(_) => return Ok(()),
+            }
+        }
+        Ok(())
+    }
+
     /// Persist the source's CURRENT position to `ckpt`.
     pub(crate) fn pin_checkpoint_at_current(
         url: &str,
@@ -1195,27 +1308,7 @@ impl MysqlChangeStream {
             && let Some((file, p)) =
                 Self::resume_from_checkpoint(Some(&pos), &path.display().to_string())?
         {
-            let ckpt_uuid = pos.0.get("server_uuid").and_then(Json::as_str);
-            let ckpt_gtid = pos.0.get("gtid_executed").and_then(Json::as_str);
-            let (server_uuid, server_gtid) = Self::server_identity(&mut conn)?;
-            let contained = ckpt_gtid
-                .filter(|g| !g.is_empty())
-                .map(|g| Self::gtid_is_contained(&mut conn, g, &server_gtid))
-                .transpose()?
-                .flatten();
-            let verdict = Self::checkpoint_identity_verdict(
-                ckpt_uuid,
-                ckpt_gtid,
-                &server_uuid,
-                Some(server_gtid.as_str()),
-                contained,
-            );
-            verdict.verdict().enforce()?;
-            let found = Self::event_at(&mut conn, &file, pos.0.get("commit"))?;
-            commit_verdict(&file, p, pos.0.get("commit"), found)
-                .verdict()
-                .enforce()?;
-            let identity = (server_uuid, server_gtid);
+            let identity = Self::refuse_a_foreign_position(&mut conn, &pos, (&file, p))?;
             let mut stream = Self::open_on(
                 conn,
                 (url.to_string(), tls.cloned()),
@@ -1226,11 +1319,7 @@ impl MysqlChangeStream {
                 configured_tables,
             )
             .map(with_dir)?;
-            stream.quiet.expected_started = pos
-                .0
-                .get(FILE_STARTED)
-                .and_then(Json::as_u64)
-                .and_then(|t| u32::try_from(t).ok());
+            stream.quiet.expected_started = file_started(&pos);
             return Ok(stream);
         }
         if !projecting && seeded!("cdc-anchor-written-before-the-refusal", false, true) {
@@ -3142,6 +3231,43 @@ impl ChangeStream for MysqlChangeStream {
 
 #[cfg(test)]
 mod tests {
+    /// What a server holds past a position is the rest of its file and every later file.
+    #[test]
+    fn unread_bytes_count_from_the_position_to_the_last_file() {
+        let logs = [("b.1", 100), ("b.2", 50), ("b.3", 7)].map(|(n, s)| (n.to_string(), s));
+        assert_eq!(super::unread_bytes(&logs, "b.2", 20), 37);
+        assert_eq!(super::unread_bytes(&logs, "b.1", 0), 157);
+        assert_eq!(super::unread_bytes(&logs, "b.3", 7), 0);
+        assert_eq!(super::unread_bytes(&logs, "gone", 3), 0);
+    }
+
+    /// A refusal of the position is told; one of a single value is left to the run.
+    #[test]
+    fn a_look_tells_what_the_position_is_refused_for() {
+        for told in ["TRUNCATED", "LOG_GAP", "FOREIGN_CHECKPOINT"] {
+            let code = format!("RIVET_SOURCE_CDC_{told}");
+            assert!(super::tells_of_the_position(Some(&code)), "{told}");
+        }
+        assert!(!super::tells_of_the_position(Some(
+            "RIVET_SOURCE_CDC_UNDECODABLE"
+        )));
+        assert!(!super::tells_of_the_position(None));
+    }
+
+    /// A checkpoint names its file's start time only when it recorded one.
+    #[test]
+    fn a_checkpoint_tells_when_its_file_started() {
+        let at = |v| super::file_started(&Position::new(v));
+        assert_eq!(at(serde_json::json!({ "file_started": 7 })), Some(7));
+        assert_eq!(at(serde_json::json!({ "file": "b.1" })), None);
+    }
+
+    /// The id a check reads the log under is not the one a stream takes by default.
+    #[test]
+    fn a_look_reads_under_an_id_of_its_own() {
+        assert!(super::look_id() >= 4_000_000_000);
+    }
+
     /// An image with fewer values than its table has columns is refused, whichever of the two it is.
     #[test]
     fn a_row_image_that_lacks_a_column_is_refused() {
