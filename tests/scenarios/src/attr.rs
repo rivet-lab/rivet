@@ -7630,7 +7630,7 @@ define_scenarios! {
             ),
             (
                 SourceType::Mongo,
-                "no live mid-stream cut cell: live_mongo_retry_and_faults covers latency only; retries were never observed on a Mongo cut even with retry disabled; not reproduced on 2026-11-06",
+                "graded under a name this row does not read: mongo_export_recovers_after_mid_stream_connection_cut_with_retries (tests/live/live_mongo_retry_and_faults.rs) cuts a MongoDB reply and requires a retry and every document once",
             ),
             (
                 SourceType::Oracle,
