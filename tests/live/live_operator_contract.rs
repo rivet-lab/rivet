@@ -844,7 +844,7 @@ fn mongo_cursor_run_keeps_its_prefix() {
     let next = std::cell::Cell::new(ROWS + 1);
     cursor_run_keeps_its_prefix(&rig, &|| {
         let id = next.replace(next.get() + 1);
-        m.insert_many("t", vec![mongodb::bson::doc! { "_id": id, "v": id }]);
+        m.append_int_id("t", id, 1);
     });
 }
 
