@@ -47,9 +47,9 @@ pub mod source {
         };
         pub mod checkpoint_identity {
             pub use crate::source::cdc::checkpoint_identity::{
-                CheckpointOwner, IdentityVerdict, RECOVER, canonical_place, checkpoint_invalid,
-                claim_checkpoint, log_gap, lost_file_anchor, owner_of, refuse_a_shared_checkpoint,
-                truncated, undecodable,
+                ALTER_BACK, CheckpointOwner, IdentityVerdict, RECOVER, canonical_place,
+                checkpoint_invalid, claim_checkpoint, log_gap, lost_file_anchor, owner_of,
+                refuse_a_shared_checkpoint, truncated, undecodable,
             };
         }
         pub mod identity {
@@ -57,6 +57,9 @@ pub mod source {
                 CapturedTable, CatalogMatch, resolve_captured_table, split_configured,
                 table_matches,
             };
+        }
+        pub mod mysql_retype {
+            pub use crate::source::cdc::mysql_retype::{LOCAL_ZONE, Retyped, retyped};
         }
         pub mod partition_guard {
             pub use crate::source::cdc::partition_guard::{

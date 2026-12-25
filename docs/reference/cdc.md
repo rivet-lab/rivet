@@ -1181,9 +1181,25 @@ same. rivet never maps a binlog image by position: a server at `MINIMAL` is
 refused at open, and an event written under `MINIMAL` is refused when it is
 read. DDL *between* runs is always fine, because each run resolves the schema
 fresh. A value written before a TYPE change is decoded by the type it was
-written under and lands in the type the column has now; MySQL's `ENUM` and `SET`
-labels are the ones the column had at the write. A MySQL text column retyped to a
-binary one, or back, delivers what the server's own conversion makes of the value.
+written under and lands as the value the server itself makes of it for the type the
+column has now, so a run after an `ALTER` and a batch export of the table agree:
+
+- **PostgreSQL**: the server casts the value, by the same cast `ALTER COLUMN ... TYPE` uses
+  when it has no `USING` of its own. A custom `USING` expression is not in the log, so the
+  values it computed are not either. A text the server prints by the session's settings
+  (`TimeZone`, `DateStyle`) is printed in UTC and ISO.
+- **MySQL**: rivet makes the conversions it can reproduce exactly (`ENUM` and `SET` labels
+  are the ones the column had at the write; a date, a time, a `FLOAT` or a `DOUBLE` turned
+  into text is MySQL's own text of it) and refuses the others, such as a number turned into
+  a `TIME`, a value that would be rounded, or a `TIMESTAMP` turned into another type on a
+  server whose time zone is not UTC.
+- **SQL Server**: the capture job alters the change table after the table, and the server
+  converts the changes it holds. A run that comes between the two waits up to a minute for
+  the job, then stops with `RIVET_SOURCE_CDC_PREREQUISITE`; start the job and run again.
+
+A stop over such a value carries `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` and loses nothing:
+alter the column back to the type it was written as, run until the stream has caught up,
+then alter it again.
 A value the new type cannot hold is refused by code, never altered. The rewrite an
 `ALTER` makes of rows already stored is in no change log: run a migration that
 changes stored values, and its backfill, through a re-baseline.

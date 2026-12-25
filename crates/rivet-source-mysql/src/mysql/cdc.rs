@@ -44,6 +44,7 @@ pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
         reprints: is_date_type,
         text: batch_text,
         text_is_utf8: true,
+        retyped: crate::source::cdc::mysql_retype::retyped,
     };
 
 /// Whether the native type is a DATE or a DATETIME, which a text column takes without a cell fix.
@@ -95,6 +96,7 @@ type CachedTableMap = (
 fn cached_table_map(
     tme: TableMapEvent<'static>,
     charsets: &HashMap<u16, std::sync::Arc<Charset>>,
+    utc: bool,
 ) -> CachedTableMap {
     let names = super::table_map_labels::column_names(&tme);
     let labels = names
@@ -102,7 +104,7 @@ fn cached_table_map(
         .and_then(|n| super::table_map_labels::of(&tme, n, charsets));
     let types = names
         .as_deref()
-        .map(|n| super::table_map_labels::types(&tme, n.len()));
+        .map(|n| super::table_map_labels::types(&tme, n.len(), utc));
     (std::sync::Arc::new(tme), names, labels, types)
 }
 
@@ -238,6 +240,8 @@ pub(crate) struct MysqlChangeStream {
     foreign_text: HashMap<u64, ColumnCharsets>,
     /// What the text and binary columns of a captured table are now, by the id of the table map.
     held_now: HashMap<u64, HashMap<String, HeldNow>>,
+    /// The server's time zone is UTC.
+    utc: bool,
     /// `(file, position)` of the first privilege statement not yet answered by a re-read.
     grants_pending: Option<(String, u64)>,
     /// Whether the binlog is between a `BEGIN` and the commit that closes it: no privilege statement can sit inside.
@@ -787,7 +791,10 @@ impl MysqlChangeStream {
     /// Keeps `tme` for the rows that follow under its id, with the character sets they read by.
     fn keep_table_map(&mut self, tme: TableMapEvent<'static>) -> Result<()> {
         self.note_foreign_text(&tme)?;
-        let map = (tme.table_id(), cached_table_map(tme, &self.charsets));
+        let map = (
+            tme.table_id(),
+            cached_table_map(tme, &self.charsets, self.utc),
+        );
         self.tables.extend([map]);
         Ok(())
     }
@@ -983,6 +990,7 @@ impl MysqlChangeStream {
             .unwrap_or_default();
         let bare_db = Self::bare_name_databases(&mut conn, &own_db, &configured_tables);
         let fold_names = Self::folds_names_on(&mut conn)?;
+        let utc = Self::keeps_utc(&mut conn)?;
         let captured_databases = captured_databases(&configured_tables, &bare_db, &own_db);
         conn.query_drop(format!(
             "SET SESSION net_write_timeout = {DUMP_WRITE_TIMEOUT_SECS}"
@@ -1029,11 +1037,22 @@ impl MysqlChangeStream {
             charsets: HashMap::new(),
             foreign_text: HashMap::new(),
             held_now: HashMap::new(),
+            utc,
             grants_pending: None,
             in_transaction: false,
             fold_names,
             captured_databases,
         })
+    }
+
+    /// Whether the server's time zone is UTC, so a TIMESTAMP turned into another type reads as rivet reads it.
+    fn keeps_utc(conn: &mut mysql::Conn) -> Result<bool> {
+        let zones: Option<(String, String)> =
+            conn.query_first("SELECT @@global.time_zone, @@global.system_time_zone")?;
+        Ok(zones.is_some_and(|(zone, system)| {
+            let of = if zone == "SYSTEM" { system } else { zone };
+            ["UTC", "Etc/UTC", "+00:00"].contains(&of.as_str())
+        }))
     }
 
     /// Whether the server folds identifier case: `lower_case_table_names` other than 0.

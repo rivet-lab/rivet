@@ -1348,9 +1348,23 @@ fn plan_rejection_error(export_name: &str, rejected: &[String]) -> Option<anyhow
     ))
 }
 
-/// Whether a fresh run warns about a used prefix: never under `--resume` or `--force`.
-fn rerun_warning_applies(resume: bool, force: bool) -> bool {
-    !resume && !force
+/// Whether a fresh run warns about a used prefix: never under `--resume` or `--force`, nor when it reads only what lies past its stored cursor.
+fn rerun_warning_applies(resume: bool, force: bool, reads_past_a_cursor: bool) -> bool {
+    !resume
+        && !force
+        && !seeded!(
+            "a-cursor-run-is-told-to-clear-its-prefix",
+            false,
+            reads_past_a_cursor
+        )
+}
+
+/// Whether this run of `plan` continues from a cursor `state` holds; false where the state cannot be read.
+fn reads_past_a_cursor(state: &StateStore, plan: &ResolvedRunPlan) -> bool {
+    plan.strategy.continues_stored_cursor()
+        && state
+            .get(&plan.export_name, &plan.source.state_key())
+            .is_ok_and(|stored| stored.last_cursor_value.is_some())
 }
 
 /// May a successful run promote its status to `success`?
@@ -2120,7 +2134,7 @@ pub fn run_export_job_inner(
         return (Err(e), summary);
     }
 
-    if rerun_warning_applies(opts.resume, opts.force) {
+    if rerun_warning_applies(opts.resume, opts.force, reads_past_a_cursor(state, &plan)) {
         warn_if_prefix_has_completed_run(&plan);
     }
 
@@ -3262,6 +3276,23 @@ mod tests {
         plan
     }
 
+    /// A run reads past a cursor only when its mode continues one and the state holds it.
+    #[test]
+    fn a_run_reads_past_a_cursor_only_when_the_state_holds_one_for_its_mode() {
+        let st = StateStore::open_in_memory().unwrap();
+        let plan = cursor_plan();
+        assert!(!super::reads_past_a_cursor(&st, &plan), "the first run");
+        st.update_with_column(&plan.progress_key(), "2026-05-30T12:00:00Z")
+            .unwrap();
+        assert!(super::reads_past_a_cursor(&st, &plan));
+        let mut full = plan;
+        full.strategy = crate::plan::ExtractionStrategy::Snapshot;
+        assert!(
+            !super::reads_past_a_cursor(&st, &full),
+            "a full run reads all"
+        );
+    }
+
     /// The incremental cursor moves only for a successful run whose manifest landed, and a failed store stops the run.
     #[test]
     fn settle_incremental_cursor_advances_only_a_run_that_succeeded_with_its_manifest() {
@@ -3405,12 +3436,13 @@ mod tests {
 
     /// The rerun warning applies only to a plain run.
     #[test]
-    fn rerun_warning_applies_only_without_resume_and_force() {
+    fn rerun_warning_applies_only_without_resume_force_and_a_stored_cursor() {
         use super::rerun_warning_applies;
-        assert!(rerun_warning_applies(false, false));
-        assert!(!rerun_warning_applies(true, false));
-        assert!(!rerun_warning_applies(false, true));
-        assert!(!rerun_warning_applies(true, true));
+        assert!(rerun_warning_applies(false, false, false));
+        assert!(!rerun_warning_applies(true, false, false));
+        assert!(!rerun_warning_applies(false, true, false));
+        assert!(!rerun_warning_applies(true, true, false));
+        assert!(!rerun_warning_applies(false, false, true));
     }
 
     /// The CDC dispatch fork.
