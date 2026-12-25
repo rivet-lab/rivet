@@ -778,14 +778,15 @@ fn validate_run_gate(summary: &RunSummary) -> crate::error::Result<()> {
 
 /// The failure of a run whose rows and manifest are durable and whose incremental cursor was not stored.
 fn cursor_not_stored(kind: &str, export_name: &str, cause: &anyhow::Error) -> anyhow::Error {
-    anyhow::Error::new(crate::error::CodedError::new(
+    crate::error::coded_over(
         crate::error::codes::STATE_CURSOR_NOT_STORED,
         format!(
             "{kind} '{export_name}': the rows are delivered and the manifest is written, but \
              the incremental cursor could not be stored ({cause:#}), so the next run delivers \
              the same rows again. Repair the state database before the next run."
         ),
-    ))
+        cause,
+    )
 }
 
 fn reconcile_run_gate(
@@ -1245,7 +1246,7 @@ fn cdc_run_lease<'s>(
 
 /// The refusal of a run whose state store did not take its first write.
 fn state_not_writable(export_name: &str, cause: &anyhow::Error) -> anyhow::Error {
-    anyhow::Error::new(crate::error::CodedError::new(
+    crate::error::coded_over(
         crate::error::codes::STATE_NOT_WRITABLE,
         format!(
             "export '{export_name}': the state database did not take this run's first write \
@@ -1253,7 +1254,8 @@ fn state_not_writable(export_name: &str, cause: &anyhow::Error) -> anyhow::Error
              the next run, so the export did not start and nothing was written to the \
              destination. Make the state database writable and run again."
         ),
-    ))
+        cause,
+    )
 }
 
 /// Transition a run to its terminal status in the run-status ledger at finalize.

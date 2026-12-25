@@ -68,13 +68,14 @@ pub fn should_retry(a: Attempt<'_>) -> bool {
     a.attempt < a.max_retries && classify_error(a.error).is_transient()
 }
 
-/// The retry class an `io::ErrorKind` proves; `None` leaves the decision to the text.
-fn classify_io_kind(kind: std::io::ErrorKind) -> Option<RetryClass> {
+/// The retry class an `io::ErrorKind` proves; `None` when the kind names no known failure.
+pub(crate) fn classify_io_kind(kind: std::io::ErrorKind) -> Option<RetryClass> {
     use std::io::ErrorKind::*;
     #[expect(clippy::wildcard_enum_match_arm)]
     match kind {
         ConnectionReset | ConnectionAborted | ConnectionRefused | NotConnected | BrokenPipe
-        | TimedOut | UnexpectedEof | Interrupted | WouldBlock => Some(TRANSIENT_RECONNECT),
+        | HostUnreachable | NetworkUnreachable | NetworkDown | TimedOut | UnexpectedEof
+        | Interrupted | WouldBlock => Some(TRANSIENT_RECONNECT),
         NotFound | PermissionDenied | AlreadyExists | NotADirectory | IsADirectory
         | DirectoryNotEmpty | ReadOnlyFilesystem | StorageFull | FileTooLarge | InvalidInput
         | InvalidData | InvalidFilename | Unsupported => {
@@ -101,7 +102,40 @@ fn classify_wire_io(err: &(dyn std::error::Error + 'static)) -> Option<RetryClas
         })
 }
 
-/// The class a typed marker on the error fixes: a deterministic wait or TLS failure is permanent, a host that does not resolve reconnects.
+/// The `io::ErrorKind` one link of an error chain gives for its socket, as each driver keeps it.
+pub(crate) fn socket_kind(e: &(dyn std::error::Error + 'static)) -> Option<std::io::ErrorKind> {
+    use mysql::error::DriverError;
+    if let Some(io) = e.downcast_ref::<std::io::Error>() {
+        return Some(io.kind());
+    }
+    if let Some(tiberius::error::Error::Io { kind, .. }) = e.downcast_ref() {
+        return Some(*kind);
+    }
+    if let Some(mongo) = e.downcast_ref::<mongodb::error::Error>()
+        && let mongodb::error::ErrorKind::Io(io) = &*mongo.kind
+    {
+        return Some(io.kind());
+    }
+    #[expect(clippy::wildcard_enum_match_arm)]
+    match e.downcast_ref::<mysql::Error>()? {
+        mysql::Error::IoError(io) => Some(io.kind()),
+        mysql::Error::DriverError(DriverError::ConnectTimeout | DriverError::Timeout) => {
+            Some(std::io::ErrorKind::TimedOut)
+        }
+        mysql::Error::DriverError(DriverError::CouldNotConnect(Some((_, _, kind)))) => Some(*kind),
+        _ => None,
+    }
+}
+
+/// Whether the socket under `err` says nothing listens at the address or no route leads to it.
+pub fn is_address_dead(err: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::{ConnectionRefused, HostUnreachable, NetworkUnreachable};
+    err.chain()
+        .find_map(socket_kind)
+        .is_some_and(|k| matches!(k, ConnectionRefused | HostUnreachable | NetworkUnreachable))
+}
+
+/// The class a typed marker on the error fixes: a deterministic wait or TLS failure is permanent, a server never reached reconnects.
 fn classify_marker(err: &anyhow::Error) -> Option<RetryClass> {
     if err
         .downcast_ref::<super::StatementDurationTimeout>()
@@ -118,239 +152,115 @@ fn classify_marker(err: &anyhow::Error) -> Option<RetryClass> {
         {
             Some(TRANSIENT_RECONNECT)
         }
-        super::UnreachableKind::Unresolvable
-        | super::UnreachableKind::Refused
-        | super::UnreachableKind::NoAnswer => None,
+        super::UnreachableKind::Unresolvable => None,
+        super::UnreachableKind::Refused | super::UnreachableKind::NoAnswer => {
+            Some(TRANSIENT_RECONNECT)
+        }
     }
 }
 
-/// Whether the error is a PostgreSQL or MySQL server's own reply, which no phrase in its text can turn into a host that was never reached.
-pub(crate) fn is_server_reply(err: &anyhow::Error) -> bool {
-    err.downcast_ref::<postgres::Error>()
-        .is_some_and(|pg| pg.as_db_error().is_some())
-        || err
-            .downcast_ref::<mysql::Error>()
-            .is_some_and(|my| matches!(my, mysql::Error::MySqlError(_)))
-}
-
-/// The retry class of an error: its typed verdict or server code first, its text only when it carries neither.
+/// The retry class of an error by its types and numbers alone: what a stop kept of its cause, a typed marker, then the first driver, store or socket error in the chain; an error that carries none is permanent.
 pub fn classify_error(err: &anyhow::Error) -> RetryClass {
     if seeded!("stop-class", false, true)
         && let Some(kept) = crate::error::kept_verdict(err)
     {
         return kept;
     }
-    // A typed stop (drift, integrity, a non-environment code) is permanent, whatever its text says.
     if crate::error::stop_class(err).is_some() {
         return PERMANENT;
     }
     if let Some(class) = classify_marker(err) {
         return class;
     }
-
-    // --- Postgres: check SQLSTATE via the `postgres::Error` downcasted type ---
-    if let Some(pg) = err.downcast_ref::<postgres::Error>() {
-        if let Some(db) = pg.as_db_error() {
-            return classify_pg_sqlstate(db.code());
-        }
-        // Connection-level (non-DB) postgres errors → reconnect
-        if pg.is_closed() {
-            return TRANSIENT_RECONNECT;
-        }
-        if let Some(class) = classify_wire_io(pg) {
-            return class;
-        }
+    match err.chain().find_map(classify_link) {
+        Some(class) => class,
+        None if seeded_words_say_retry!(err) => TRANSIENT_RECONNECT,
+        None => PERMANENT,
     }
-
-    // --- MySQL: check numeric error code ---
-    if let Some(result) = err
-        .downcast_ref::<mysql::Error>()
-        .and_then(classify_mysql_error)
-    {
-        return result;
-    }
-
-    // --- SQL Server: the server's own number, before any word of its text ---
-    if let Some(class) = err
-        .chain()
-        .find_map(|e| e.downcast_ref::<tiberius::error::Error>())
-        .and_then(classify_mssql_error)
-    {
-        return class;
-    }
-
-    // --- MongoDB: network / server-selection / retryable-read command codes ---
-    if let Some(result) = err
-        .downcast_ref::<mongodb::error::Error>()
-        .and_then(classify_mongo_error)
-    {
-        return result;
-    }
-
-    // --- Object store: opendal's own verdict, before any text scan ---
-    // The store's answer is final by TYPE: a 404 whose response headers happen to
-    // carry `keep-alive: timeout=5` (Azurite) must not read as a timeout.
-    if let Some(class) = err.chain().find_map(opendal_error).map(classify_opendal)
-        && seeded!("missing-container-retried-as-timeout", false, true)
-    {
-        return class;
-    }
-
-    // --- A filesystem or socket error: its kind decides, before a path in the text can ---
-    // The text names paths and tables an operator chose; a temp dir named `.tmprDnsA7` read
-    // as a `dns` failure and turned a missing directory into a retry (exit 2 for 1).
-    if let Some(class) = err
-        .chain()
-        .find_map(|e| e.downcast_ref::<std::io::Error>())
-        .and_then(|io| classify_io_kind(io.kind()))
-    {
-        return class;
-    }
-
-    // --- Fallback: string-based classification ---
-    let msg = format!("{:#}", err).to_lowercase();
-
-    if is_oracle_lost_session(&msg) {
-        return TRANSIENT_RECONNECT;
-    }
-
-    // Auth / credential errors are never transient — fix config, not retry
-    if msg.contains("loading credential")
-        || msg.contains("loadcredential")
-        || msg.contains("metadata.google.internal")
-        || msg.contains("permission denied")
-        || msg.contains("access denied")
-        || msg.contains("invalid_grant")
-        || msg.contains("token has been expired or revoked")
-    {
-        return PERMANENT;
-    }
-
-    // OpenDAL self-classified transient errors: when the underlying service
-    // (GCS, S3, ...) returns a retryable failure OpenDAL renders the error
-    // with the `(temporary)` qualifier — e.g.:
-    //   "Unexpected (temporary) at write, context: { … } => send http request,
-    //    source: error sending request: client error (SendRequest):
-    //    dispatch task is gone: runtime dropped the dispatch task"
-    // These are exactly what the chunk retry loop is designed to ride out;
-    // before this branch was added, hyper/h2 task drops on long uploads
-    // surfaced as permanent errors and aborted the chunk after a single try.
-    if msg.contains("(temporary)")
-        || msg.contains("dispatch task is gone")
-        || msg.contains("runtime dropped the dispatch task")
-        || (msg.contains("client error (sendrequest)") && msg.contains("send http request"))
-    {
-        // Treat as a brief network blip — no reconnect of a SQL session is
-        // needed (this is the destination side) and a small extra delay
-        // gives the http client time to reset its connection pool.
-        return transient(false, 500);
-    }
-
-    // Network errors -- need reconnect
-    if msg.contains("connection reset")
-        || msg.contains("broken pipe")
-        || msg.contains("connection refused")
-        || msg.contains("no route to host")
-        || msg.contains("network is unreachable")
-        || seeded_resolver_text_arm!(&msg)
-        || msg.contains("ssl handshake")
-        || msg.contains("i/o timeout")
-        || msg.contains("unexpected eof")
-        || msg.contains("closed the connection unexpectedly")
-        || msg.contains("got an error reading communication packets")
-    {
-        return TRANSIENT_RECONNECT;
-    }
-
-    // MySQL specific -- need reconnect
-    if msg.contains("gone away")
-        || msg.contains("lost connection")
-        || msg.contains("the server closed the connection")
-        || msg.contains("can't connect to mysql server")
-    {
-        return TRANSIENT_RECONNECT;
-    }
-
-    // Statement-DURATION timeout: the query exceeded its own time budget
-    // (PG `statement_timeout`, MySQL `max_execution_time`, MSSQL's client-side
-    // cap). This is *deterministic* on an unchunked scan — the identical query
-    // re-times-out, so a retry just burns another full budget for nothing.
-    // Measured: MSSQL full-mode over 2 M wide rows retried 3×300 s = 20 min to
-    // fail with 0 rows (REPORT_full_vs_parallel.md). Treat as permanent; the
-    // error message carries the actionable fix (split with `mode: chunked`, or
-    // raise the budget). Distinct from a *lock-wait* timeout (the lock releases)
-    // and a network i/o timeout (a blip) — both stay transient just below.
-    if msg.contains("statement timeout after")      // rivet MSSQL message
-        || msg.contains("due to statement timeout")  // PG statement_timeout
-        || msg.contains("execution time exceeded")   // MySQL max_execution_time
-        || msg.contains("max_execution_time")
-    {
-        return PERMANENT;
-    }
-
-    // Lock-wait / network timeout errors -- genuinely transient (the condition
-    // clears: a held lock releases, a network blip passes). Retry on same conn.
-    if msg.contains("timed out")
-        || msg.contains("timeout")
-        || msg.contains("canceling statement")
-        || msg.contains("lock wait timeout")
-    {
-        return TRANSIENT_SAME_CONN;
-    }
-
-    // Capacity errors -- retry with longer delay
-    if msg.contains("too many connections")
-        // 53300's OTHER renderings — the max_connections cap says "sorry, too
-        // many clients already" / "remaining connection slots are reserved";
-        // "too many connections" is only the per-role/per-DB CONNECTION LIMIT
-        // arm. Same gap, same fix as the doctor's categorizer.
-        || msg.contains("too many clients")
-        || msg.contains("connection slots are reserved")
-        || msg.contains("the database system is starting up")
-        || msg.contains("the database system is shutting down")
-        || is_oracle_capacity(&msg)
-    {
-        return transient(true, 15_000);
-    }
-
-    // Deadlock/serialization -- retry once, same connection
-    if msg.contains("deadlock") || msg.contains("could not serialize access") {
-        return transient(false, 1_000);
-    }
-
-    // Not transient
-    PERMANENT
 }
 
-/// The class of a SQL Server error number: 1205 (deadlock victim) and 1222 (lock request time out) clear on their own, the numbers that name a missing or forbidden object or column are final; any other number is left to the text.
+/// [`classify_error`] for a driver's error on its own, before it is wrapped.
+pub fn classify_driver(err: &(dyn std::error::Error + 'static)) -> RetryClass {
+    std::iter::successors(Some(err), |e| e.source())
+        .find_map(classify_link)
+        .unwrap_or(PERMANENT)
+}
+
+/// The class one link of an error chain fixes by its type; `None` for a link that is no driver's, store's or socket's error.
+fn classify_link(e: &(dyn std::error::Error + 'static)) -> Option<RetryClass> {
+    if let Some(pg) = e.downcast_ref::<postgres::Error>() {
+        return classify_pg_error(pg);
+    }
+    if let Some(my) = e.downcast_ref::<mysql::Error>() {
+        return classify_mysql_error(my);
+    }
+    if let Some(ms) = e.downcast_ref::<tiberius::error::Error>() {
+        return classify_mssql_error(ms);
+    }
+    if let Some(mongo) = e.downcast_ref::<mongodb::error::Error>() {
+        return classify_mongo_error(mongo);
+    }
+    if let Some(store) = opendal_error(e) {
+        return seeded!(
+            "missing-container-retried-as-timeout",
+            None,
+            Some(classify_opendal(store))
+        );
+    }
+    if e.downcast_ref::<reqwest::Error>()
+        .is_some_and(reqwest::Error::is_timeout)
+    {
+        return Some(TRANSIENT_SAME_CONN);
+    }
+    e.downcast_ref::<std::io::Error>()
+        .and_then(|io| classify_io_kind(io.kind()))
+}
+
+/// The class of a PostgreSQL driver error: the server's SQLSTATE, else the state of its connection.
+fn classify_pg_error(pg: &postgres::Error) -> Option<RetryClass> {
+    if let Some(db) = pg.as_db_error() {
+        return Some(classify_pg_sqlstate(db.code()));
+    }
+    if pg.is_closed() {
+        return Some(TRANSIENT_RECONNECT);
+    }
+    classify_wire_io(pg)
+}
+
+/// The class of a SQL Server error number: a deadlock victim (1205), a lock request (1222) and a wait for query memory (8645) that timed out clear on their own; any other number is final.
 fn mssql_number_class(code: u32) -> Option<RetryClass> {
     match code {
-        1205 | 1222 => Some(TRANSIENT_SAME_CONN),
-        102 | 156 | 207 | 208 | 229 | 230 if seeded!("stop-class-number", false, true) => {
-            Some(PERMANENT)
-        }
-        _ => None,
+        1205 | 1222 | 8645 => Some(TRANSIENT_SAME_CONN),
+        _ => seeded!("stop-class-number", None, Some(PERMANENT)),
     }
 }
 
-/// The class of a SQL Server driver error by the server's own number.
+/// The class of a SQL Server driver error: the server's own number, else the kind of the socket's error, where an unknown kind is a lost connection.
 fn classify_mssql_error(err: &tiberius::error::Error) -> Option<RetryClass> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match err {
         tiberius::error::Error::Server(token) => mssql_number_class(token.code()),
+        tiberius::error::Error::Io { kind, .. } => seeded!(
+            "connection-cut-mid-row-not-retried",
+            None,
+            classify_io_kind(*kind).or(Some(TRANSIENT_RECONNECT))
+        ),
         _ => None,
     }
 }
 
-/// The class of an Oracle server number the driver reports: the numbers that name an invalid statement, identifier, object or privilege are final; any other is left to the text.
+/// The class of an Oracle number: a lost or killed session reconnects, a session or process cap waits, a lock or resource wait that timed out and a deadlock clear on their own; any other number is final.
 #[cfg(feature = "oracle")]
-pub fn oracle_number_class(code: usize) -> Option<RetryClass> {
-    seeded!(
-        "stop-class-number",
-        matches!(code, 0),
-        matches!(code, 900 | 904 | 933 | 936 | 942 | 1031)
-    )
-    .then_some(PERMANENT)
+pub fn oracle_number_class(code: usize) -> RetryClass {
+    match code {
+        28 | 3113 | 3114 | 3135 | 12170 | 12535 | 12537 | 12541 | 12606 | 12608 | 12609 => {
+            TRANSIENT_RECONNECT
+        }
+        18 | 20 | 2391 | 12516 | 12519 | 12520 => transient(true, 15_000),
+        51 | 54 | 2049 | 30006 => TRANSIENT_SAME_CONN,
+        60 => transient(false, 1_000),
+        _ => seeded!("stop-class-number", TRANSIENT_RECONNECT, PERMANENT),
+    }
 }
 
 /// The opendal error one link of an error chain is, or the one an `io::Error` from opendal's std writer wraps.
@@ -371,7 +281,7 @@ pub enum StoreVerdict {
     NotFound,
 }
 
-/// The setup verdict of the first object-store error in the chain that carries one; `None` leaves the question to the text.
+/// The setup verdict of the first object-store error in the chain that carries one; `None` when it names neither.
 pub fn store_verdict(err: &anyhow::Error) -> Option<StoreVerdict> {
     let e = err.chain().find_map(opendal_error)?;
     if e.kind() == opendal::ErrorKind::PermissionDenied {
@@ -464,65 +374,45 @@ fn classify_pg_sqlstate(code: &postgres::error::SqlState) -> RetryClass {
     PERMANENT
 }
 
-/// Oracle refused a session for capacity: a per-user or server session/process cap, or a listener with no free handler.
-fn is_oracle_capacity(msg: &str) -> bool {
-    const CODES: &[&str] = &[
-        "ora-02391", // exceeded simultaneous SESSIONS_PER_USER limit
-        "ora-00018", // maximum number of sessions exceeded
-        "ora-00020", // maximum number of processes exceeded
-        "ora-12516", // TNS:listener could not find available handler
-        "ora-12519", // TNS:no appropriate service handler found
-        "ora-12520", // TNS:listener could not find available handler for requested type
-    ];
-    CODES.iter().any(|c| msg.contains(c))
-}
-
-/// Is `err` the source refusing to convert a value to a column's type (22P02 and kin, SQL Server 8114/245/241/8115, ORA-01722 and kin)?
+/// Is `err` the source refusing to convert a value to a column's type, by the server's own code or what a coded stop kept of it?
 pub fn is_value_conversion(err: &anyhow::Error) -> bool {
+    err.chain().any(refuses_a_value)
+}
+
+/// Whether one link of an error chain is a server's refusal to convert a value.
+fn refuses_a_value(e: &(dyn std::error::Error + 'static)) -> bool {
     use postgres::error::SqlState;
-    let pg = err
-        .chain()
-        .find_map(|e| e.downcast_ref::<postgres::Error>())
-        .and_then(postgres::Error::as_db_error);
-    if let Some(db) = pg {
-        return [
-            SqlState::INVALID_TEXT_REPRESENTATION,
-            SqlState::INVALID_DATETIME_FORMAT,
-            SqlState::DATETIME_FIELD_OVERFLOW,
-            SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
-        ]
-        .contains(db.code());
+    if let Some(coded) = e.downcast_ref::<super::CodedError>() {
+        return coded.refuses_value();
     }
-    let msg = format!("{err:#}").to_lowercase();
-    const CODES: &[&str] = &[
-        "(code: 8114,", // error converting data type
-        "(code: 245,",  // conversion failed converting a value
-        "(code: 241,",  // conversion failed converting date/time
-        "(code: 8115,", // arithmetic overflow converting
-        "ora-01722",    // invalid number
-        "ora-01858",    // a non-numeric character where a numeric was expected
-        "ora-01861",    // literal does not match format string
-        "ora-01841",    // year out of range
-    ];
-    CODES.iter().any(|c| msg.contains(c))
+    if let Some(pg) = e.downcast_ref::<postgres::Error>() {
+        return pg.code().is_some_and(|code| {
+            [
+                SqlState::INVALID_TEXT_REPRESENTATION,
+                SqlState::INVALID_DATETIME_FORMAT,
+                SqlState::DATETIME_FIELD_OVERFLOW,
+                SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+            ]
+            .contains(code)
+        });
+    }
+    e.downcast_ref::<tiberius::error::Error>()
+        .and_then(tiberius::error::Error::code)
+        .is_some_and(mssql_refuses_a_value)
 }
 
-/// A lost or killed Oracle session: the thin driver's dead-connection wording or an ORA code.
-fn is_oracle_lost_session(msg: &str) -> bool {
-    const CODES: &[&str] = &[
-        "ora-00028", // your session has been killed
-        "ora-03113", // end-of-file on communication channel
-        "ora-03114", // not connected to ORACLE
-        "ora-03135", // connection lost contact
-        "ora-12537", // TNS:connection closed
-        "ora-12170", // TNS:connect timeout occurred
-        "ora-12541", // TNS:no listener
-    ];
-    msg.contains("the database or network closed the connection")
-        || CODES.iter().any(|c| msg.contains(c))
+/// Whether a SQL Server number refuses a value: 8114 (data type), 245 (value), 241 (date or time), 8115 (overflow).
+fn mssql_refuses_a_value(code: u32) -> bool {
+    matches!(code, 241 | 245 | 8114 | 8115)
 }
 
-/// Classify a MySQL error by numeric code (<https://dev.mysql.com/doc/mysql-errors/8.0/en/server-error-reference.html>).
+/// Whether an Oracle number refuses a value: ORA-01722 (number), ORA-01858 and ORA-01861 (date format), ORA-01841 (year).
+#[cfg(feature = "oracle")]
+pub fn oracle_refuses_a_value(code: usize) -> bool {
+    matches!(code, 1722 | 1841 | 1858 | 1861)
+}
+
+/// Classify a MySQL error by numeric code (<https://dev.mysql.com/doc/mysql-errors/8.0/en/server-error-reference.html>), else by the state of its connection.
 fn classify_mysql_error(err: &mysql::Error) -> Option<RetryClass> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match err {
@@ -531,18 +421,17 @@ fn classify_mysql_error(err: &mysql::Error) -> Option<RetryClass> {
             1213 => Some(transient(false, 1_000)),
             // ER_LOCK_WAIT_TIMEOUT
             1205 => Some(TRANSIENT_SAME_CONN),
-            // ER_QUERY_TIMEOUT
-            3024 => Some(PERMANENT),
             // ER_CON_COUNT_ERROR, ER_SERVER_SHUTDOWN
             1040 | 1053 => Some(transient(true, 15_000)),
-            1045 | 1044 | 1049 | 1146 | 1064 => Some(PERMANENT),
-            1051 | 1052 | 1054 | 1142 | 1143 if seeded!("stop-class-number", false, true) => {
-                Some(PERMANENT)
-            }
-            _ => None,
+            // ER_NET_READ_ERROR .. ER_NET_WRITE_INTERRUPTED, ER_CLIENT_INTERACTION_TIMEOUT
+            1158..=1161 | 4031 => Some(TRANSIENT_RECONNECT),
+            _ => seeded!("stop-class-number", None, Some(PERMANENT)),
         },
         mysql::Error::IoError(_) => Some(TRANSIENT_RECONNECT),
         mysql::Error::CodecError(codec) => classify_wire_io(codec),
+        mysql::Error::DriverError(_) => {
+            socket_kind(err).map(|kind| classify_io_kind(kind).unwrap_or(TRANSIENT_RECONNECT))
+        }
         _ => None,
     }
 }
@@ -578,6 +467,8 @@ fn classify_mongo_error(err: &mongodb::error::Error) -> Option<RetryClass> {
         ErrorKind::Command(ce) if RETRYABLE_READ_CODES.contains(&ce.code) => {
             Some(TRANSIENT_RECONNECT)
         }
+        // LockTimeout
+        ErrorKind::Command(ce) if ce.code == 24 => Some(TRANSIENT_SAME_CONN),
         ErrorKind::Authentication { .. } => Some(PERMANENT),
         _ => None,
     }

@@ -321,35 +321,6 @@ impl std::fmt::Display for UnreachableTarget {
     }
 }
 
-/// Whether lowercase driver text says the host name did not resolve, by any resolver's words.
-pub(crate) fn names_unresolved_host(text: &str) -> bool {
-    [
-        "failed to lookup address",
-        "nodename nor servname",
-        "name or service not known",
-        "could not translate host",
-        "no such host",
-        "name resolution",
-        "dns resolution",
-        "dns error",
-    ]
-    .iter()
-    .any(|p| text.contains(p))
-}
-
-/// Why the lowercase driver text of a failed connect says the server was never reached, if it does.
-pub(crate) fn unreachable_kind(text: &str) -> Option<UnreachableKind> {
-    if names_unresolved_host(text) {
-        Some(UnreachableKind::Unresolvable)
-    } else if text.contains("connection refused") {
-        Some(UnreachableKind::Refused)
-    } else if text.contains("timed out") || text.contains("timeout") {
-        Some(UnreachableKind::NoAnswer)
-    } else {
-        None
-    }
-}
-
 /// A warehouse job rivet stopped WAITING for, having waited out its budget.
 ///
 /// Deliberately NOT a [`Refused`]: that one means "stopped before touching the
@@ -497,6 +468,7 @@ pub struct CodedError {
     message: String,
     cause: Option<retry::RetryClass>,
     absent: Option<AbsentObject>,
+    value_refused: bool,
     rule: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
@@ -508,6 +480,7 @@ impl CodedError {
             message: message.into(),
             cause: None,
             absent: None,
+            value_refused: false,
             rule: None,
         }
     }
@@ -533,6 +506,17 @@ impl CodedError {
     pub fn naming(mut self, absent: Option<AbsentObject>) -> Self {
         self.absent = absent;
         self
+    }
+
+    /// This stop over a cause that is (`refused`) the server's refusal to convert a value.
+    pub fn refusing_value(mut self, refused: bool) -> Self {
+        self.value_refused = refused;
+        self
+    }
+
+    /// Whether the cause of this stop is the server's refusal to convert a value.
+    pub(crate) fn refuses_value(&self) -> bool {
+        self.value_refused
     }
 
     /// The object the cause of this stop named as absent, when the site that raised it kept one.
@@ -588,8 +572,18 @@ pub fn coded_over(code: Code, message: impl Into<String>, cause: &anyhow::Error)
     anyhow::Error::new(
         CodedError::new(code, message)
             .over(retry::classify_error(cause))
-            .naming(absent_object(cause)),
+            .naming(absent_object(cause))
+            .refusing_value(retry::is_value_conversion(cause)),
     )
+}
+
+/// [`coded`] over the borrowed driver error `cause`, whose typed verdict the stop keeps.
+pub fn coded_from(
+    code: Code,
+    message: impl Into<String>,
+    cause: &(dyn std::error::Error + 'static),
+) -> anyhow::Error {
+    anyhow::Error::new(CodedError::new(code, message).over(retry::classify_driver(cause)))
 }
 
 /// [`coded_over`] a driver error `cause`, the message `what: cause`.

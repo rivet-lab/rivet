@@ -186,19 +186,18 @@ pub(crate) async fn dial(config: Config, at: &str) -> Result<MssqlClient> {
     let tcp = TcpStream::connect(config.get_addr()).await.map_err(|e| {
         crate::source::describe_connect_error(
             at,
-            crate::error::coded(
-                crate::error::codes::SOURCE_CONNECT_FAILED,
-                format!("mssql: TCP connect failed: {e}"),
-            ),
+            anyhow::Error::surfaced(&crate::error::codes::SOURCE_CONNECT_FAILED, e)
+                .context("mssql: TCP connect failed"),
         )
     })?;
     tcp.set_nodelay(true).ok();
     Client::connect(config, tcp.compat_write())
         .await
         .map_err(|e| {
-            crate::error::coded(
+            crate::error::coded_driver(
                 crate::error::codes::SOURCE_CONNECT_FAILED,
-                format!("mssql: login failed: {e}"),
+                "mssql: login failed",
+                e,
             )
         })
 }

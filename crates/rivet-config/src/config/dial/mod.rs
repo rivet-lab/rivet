@@ -9,6 +9,18 @@ use crate::error::Result;
 use crate::unreachable::{Surface, describe_unreachable};
 use crate::url_text::host_port_span;
 
+/// [`describe_connect_error`] for a driver that tells what its dial met apart from the error it returns.
+pub fn describe_connect_met(
+    url: &str,
+    err: anyhow::Error,
+    met: Option<crate::unreachable::DialFailure>,
+) -> anyhow::Error {
+    crate::error::coded_flat(
+        crate::error::codes::SOURCE_CONNECT_FAILED,
+        crate::unreachable::describe_met(url, Surface::Source, err, met),
+    )
+}
+
 /// Name the `url:` host and port when a connection failed before the server answered; other errors pass through unchanged.
 pub fn describe_connect_error(url: &str, err: anyhow::Error) -> anyhow::Error {
     crate::error::coded_flat(

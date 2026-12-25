@@ -466,12 +466,13 @@ fn resume_sequences(
 
 /// A PostgreSQL failure during the copy; nothing was committed.
 fn pg_failed(what: &str, e: &postgres::Error) -> anyhow::Error {
-    crate::error::coded(
+    crate::error::coded_from(
         crate::error::codes::STATE_BACKEND_FAILED,
         format!(
             "state copy: {what}: {}; nothing was committed",
             super::pg_detail(e)
         ),
+        e,
     )
 }
 

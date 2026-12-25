@@ -1,11 +1,14 @@
 //! The host a failed connect never reached: the verdict seam every dial reads once, drivers and HTTP clients alike.
 
-use crate::error::{Code, TlsHandshakeFailed, UnreachableKind, UnreachableTarget, codes};
+use crate::error::{Code, TlsHandshakeFailed, UnreachableKind, UnreachableTarget, codes, retry};
 use crate::url_text::host_port_span;
 
-/// True when a rendered driver error names a failed TLS handshake or an untrusted certificate.
-pub fn is_tls_handshake_failure(text: &str) -> bool {
-    let t = text.to_ascii_lowercase();
+/// Whether `err` is a failed TLS handshake or an untrusted certificate: a failure its type calls final, told from the other final ones by its words.
+pub fn is_tls_handshake_failure(err: &anyhow::Error) -> bool {
+    if !is_final(err) {
+        return false;
+    }
+    let t = format!("{err:#}").to_ascii_lowercase();
     [
         "tls handshake",
         "tlserror",
@@ -15,6 +18,41 @@ pub fn is_tls_handshake_failure(text: &str) -> bool {
     ]
     .iter()
     .any(|p| t.contains(p))
+}
+
+/// Whether the type of a failed connect's error says no retry can mend it; the socket's own kind speaks before the driver around it.
+fn is_final(err: &anyhow::Error) -> bool {
+    match err.chain().find_map(retry::socket_kind) {
+        Some(kind) => retry::classify_io_kind(kind) == Some(retry::PERMANENT),
+        None => !retry::classify_error(err).is_transient(),
+    }
+}
+
+/// Why the connect to `host` never reached the server, by the type of the socket's error; `None` when it was reached or the type does not say.
+fn unreachable_kind(host: &str, err: &anyhow::Error) -> Option<UnreachableKind> {
+    use std::io::ErrorKind;
+    if err.chain().any(is_failed_lookup) {
+        return Some(UnreachableKind::Unresolvable);
+    }
+    let kind = err.chain().find_map(retry::socket_kind)?;
+    match retry::classify_io_kind(kind) {
+        Some(_) if kind == ErrorKind::ConnectionRefused => Some(UnreachableKind::Refused),
+        Some(_) if kind == ErrorKind::TimedOut => Some(UnreachableKind::NoAnswer),
+        Some(_) => None,
+        None => (!resolves(host)).then_some(UnreachableKind::Unresolvable),
+    }
+}
+
+/// Whether one link of an error chain is a driver's own failed DNS lookup.
+fn is_failed_lookup(e: &(dyn std::error::Error + 'static)) -> bool {
+    e.downcast_ref::<mongodb::error::Error>()
+        .is_some_and(|m| matches!(&*m.kind, mongodb::error::ErrorKind::DnsResolve { .. }))
+}
+
+/// Whether this machine resolves `host` now: std gives a failed lookup no kind of its own, so the seam asks again.
+fn resolves(host: &str) -> bool {
+    use std::net::ToSocketAddrs as _;
+    (host, 0).to_socket_addrs().is_ok()
 }
 
 /// Who can correct the address a failed connect never reached.
@@ -115,23 +153,52 @@ pub fn describe_http_error(url: &str, surface: Surface, err: reqwest::Error) -> 
 
 /// The error with its unreachable-host hint and the code of the surface that dialled, before any connect code of a caller is put on it.
 pub fn describe_unreachable(url: &str, surface: Surface, err: anyhow::Error) -> anyhow::Error {
-    let text = format!("{err:#}").to_ascii_lowercase();
+    let met = met_at_dial(url, &err);
+    describe_met(url, surface, err, met)
+}
+
+/// What the type of a failed dial's error says of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialFailure {
+    /// The TLS handshake failed or the certificate is not trusted.
+    Tls,
+    /// The server was never reached.
+    Unreachable(UnreachableKind),
+}
+
+/// What the type of `err`, the failed dial of `url`, says of it; `None` when the server was reached or the type does not say.
+pub fn met_at_dial(url: &str, err: &anyhow::Error) -> Option<DialFailure> {
+    if is_tls_handshake_failure(err) {
+        return Some(DialFailure::Tls);
+    }
+    unreachable_kind(&url_host_port(url).0, err).map(DialFailure::Unreachable)
+}
+
+/// `err` under the hint and the marker `met` names, or as it is when `met` names none.
+pub fn describe_met(
+    url: &str,
+    surface: Surface,
+    err: anyhow::Error,
+    met: Option<DialFailure>,
+) -> anyhow::Error {
     let (host, port) = url_host_port(url);
     let at = if port.is_empty() {
         host.clone()
     } else {
         format!("{host}:{port}")
     };
-    if is_tls_handshake_failure(&text) {
-        return tls_handshake_failed(err, Some(&at), surface);
-    }
-    if seeded!("connect-server-reply-marked-unreachable", false, true)
-        && crate::error::retry::is_server_reply(&err)
-    {
-        return err;
-    }
-    let Some(kind) = crate::error::unreachable_kind(&text) else {
-        return err;
+    let kind = match met {
+        Some(DialFailure::Tls) => return tls_handshake_failed(err, Some(&at), surface),
+        Some(DialFailure::Unreachable(kind)) => kind,
+        None if seeded!(
+            "connect-server-reply-marked-unreachable",
+            crate::seeded::names_unresolved_host(&format!("{err:#}").to_lowercase()),
+            false
+        ) =>
+        {
+            UnreachableKind::Unresolvable
+        }
+        None => return err,
     };
     let hint = match (kind, surface.address()) {
         (UnreachableKind::Unresolvable, Address::UrlSetting) => {

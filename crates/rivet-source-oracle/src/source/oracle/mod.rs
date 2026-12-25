@@ -43,7 +43,14 @@ pub(crate) trait Ora<T> {
 
 impl<T> Ora<T> for std::result::Result<T, oracledb::Error> {
     fn ora(self) -> Result<T> {
-        self.map_err(|e| driver_failure(with_causes(&e), server_number(&e)))
+        self.map_err(|e| {
+            let number = server_number(&e);
+            let class = number.map_or_else(
+                || crate::error::retry::classify_driver(&e),
+                crate::error::retry::oracle_number_class,
+            );
+            failure_of_class(with_causes(&e), number, class)
+        })
     }
 }
 
@@ -71,25 +78,25 @@ fn server_number(e: &oracledb::Error) -> Option<usize> {
     }
 }
 
-/// The coded failure of a driver error `msg` whose server number is `number`, with a hint where rivet has measured the cause.
-fn driver_failure(msg: String, number: Option<usize>) -> anyhow::Error {
+/// The coded failure of a driver error `msg` of retry class `class` whose server number is `number`, with a hint where rivet has measured the cause.
+fn failure_of_class(
+    msg: String,
+    number: Option<usize>,
+    class: crate::error::retry::RetryClass,
+) -> anyhow::Error {
     let code = driver_failure_code(&msg, number);
     let text = match known_failure_hint(&msg) {
         Some(hint) => format!("oracle: {msg}\n  hint: {hint}"),
         None => format!("oracle: {msg}"),
     };
     let stop = crate::error::CodedError::new(code, text)
-        .naming(number.and_then(crate::error::oracle_absent));
-    let stop = match number {
+        .over(class)
+        .naming(number.and_then(crate::error::oracle_absent))
+        .refusing_value(number.is_some_and(crate::error::retry::oracle_refuses_a_value));
+    anyhow::Error::new(match number {
         Some(number) => stop.ruled(OraNumber(number)),
         None => stop,
-    };
-    anyhow::Error::new(
-        match number.and_then(crate::error::retry::oracle_number_class) {
-            Some(class) => stop.over(class),
-            None => stop,
-        },
-    )
+    })
 }
 
 /// Connect-time failures (listener, credentials, a connection closed during setup) against statement-time ones.

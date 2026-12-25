@@ -168,6 +168,12 @@ pub(super) fn pg_detail(e: &dyn std::error::Error) -> String {
     }
 }
 
+/// `RIVET_STATE_BACKEND_FAILED` for the PostgreSQL state statement `what`, over the server's own verdict.
+pub(super) fn pg_failed(what: &str, e: &postgres::Error) -> anyhow::Error {
+    let message = format!("{what}: {}", pg_detail(e));
+    crate::error::coded_from(crate::error::codes::STATE_BACKEND_FAILED, message, e)
+}
+
 pub(crate) const SQLITE_BUSY_TIMEOUT_MS: i64 = 10_000;
 
 pub(crate) fn open_connection(db_path: &std::path::Path) -> Result<Connection> {
@@ -418,13 +424,12 @@ impl StateStore {
         {
             let mut client = connect_pg(url)?;
             client.simple_query("SELECT 1").map_err(|e| {
-                crate::error::coded(
-                    crate::error::codes::STATE_BACKEND_FAILED,
-                    format!(
-                        "state(pg): '{}' took the connection and not `SELECT 1`: {}",
-                        crate::redact::redact_secrets(url),
-                        pg_detail(&e)
+                pg_failed(
+                    &format!(
+                        "state(pg): '{}' took the connection and not `SELECT 1`",
+                        crate::redact::redact_secrets(url)
                     ),
+                    &e,
                 )
             })?;
             return Ok(format!(

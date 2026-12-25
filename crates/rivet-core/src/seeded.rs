@@ -66,26 +66,54 @@ pub fn through_shared_probe<T>(
     out
 }
 
-/// `seeded_resolver_text_arm!(text)` is true only in a seeded build whose active defect reads a failed host out of `text`.
-macro_rules! seeded_resolver_text_arm {
-    ($text:expr) => {
-        $crate::seeded::resolver_text_arm($text)
+/// `seeded_words_say_retry!(err)` is true only in a seeded build whose active defect decides the retry by the words of `err`.
+macro_rules! seeded_words_say_retry {
+    ($err:expr) => {
+        $crate::seeded::words_say_retry($err)
     };
 }
 
-/// The seeded defects that read a failed host name out of any error's text: the bare token `dns`, or a resolver's phrase.
+/// The seeded defects that read a retry out of an error's text: a bare `dns`, a resolver's phrase, or any network, lock or timeout word.
 #[cfg(feature = "seeded")]
-pub(crate) fn resolver_text_arm(text: &str) -> bool {
-    seeded!("retry-dns-bare-substring", text.contains("dns"), false)
+pub(crate) fn words_say_retry(err: &anyhow::Error) -> bool {
+    let text = format!("{err:#}").to_lowercase();
+    let any = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    let network = [
+        "dns",
+        "timeout",
+        "timed out",
+        "deadlock",
+        "connection reset",
+    ];
+    seeded!("retry-dns-bare-substring", any(&["dns"]), false)
         || seeded!(
             "retry-resolver-phrase-in-text-arm",
-            crate::error::names_unresolved_host(text),
+            names_unresolved_host(&text),
             false
         )
+        || seeded!("io-error-classified-by-its-path-text", any(&network), false)
+        || seeded!("missing-container-retried-as-timeout", any(&network), false)
+        || seeded!("stop-class", any(&network), false)
+        || seeded!("stop-class-number", any(&network), false)
 }
 
-/// The text arm reads no failed host name, so only the seeded build above does.
+/// The seeded defects read an unresolved host by any resolver's words.
+#[cfg(feature = "seeded")]
+pub(crate) fn names_unresolved_host(text: &str) -> bool {
+    [
+        "failed to lookup address",
+        "nodename nor servname",
+        "name or service not known",
+        "no such host",
+        "name resolution",
+        "dns error",
+    ]
+    .iter()
+    .any(|p| text.contains(p))
+}
+
+/// No words decide a retry; only the seeded build above reads any.
 #[cfg(not(feature = "seeded"))]
-pub(crate) fn resolver_text_arm(_text: &str) -> bool {
+pub(crate) fn words_say_retry(_err: &anyhow::Error) -> bool {
     false
 }

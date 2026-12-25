@@ -144,7 +144,7 @@ pub(crate) fn select_exports(
 /// The engine assembly and the shared source connection (or why it failed) one export is planned and admitted against.
 pub struct Probe<'a> {
     pub engines: crate::source::engine_interface::Engines,
-    pub src: &'a mut std::result::Result<Box<dyn Source>, String>,
+    pub src: &'a mut std::result::Result<Box<dyn Source>, anyhow::Error>,
 }
 
 /// One batch export, or one baseline leg of a CDC export, planned and then admitted against the shared source connection.
@@ -182,12 +182,13 @@ pub fn plan_and_admit(
         {
             Ok(p)
         }
-        Err(cause) => Err(crate::error::coded(
+        Err(cause) => Err(crate::error::coded_over(
             crate::error::codes::SOURCE_CONNECT_FAILED,
             format!(
-                "export '{}' was not admitted: the source could not be reached, so its `columns:` overrides were not checked against the catalog: {cause}",
+                "export '{}' was not admitted: the source could not be reached, so its `columns:` overrides were not checked against the catalog: {cause:#}",
                 export.name
             ),
+            cause,
         )),
     })
 }
@@ -263,7 +264,7 @@ pub fn plan_run(
         Err(e) if config.source.columns_from_grants() => {
             return Err(super::attach_connect_hint(e, &config.source));
         }
-        Err(e) => Err(format!("{e:#}")),
+        Err(e) => Err(e),
     };
     let mut planned = Vec::new();
     for export in &exports {

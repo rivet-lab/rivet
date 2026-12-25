@@ -75,6 +75,8 @@ impl MongoSession {
                 .enable_all()
                 .build(),
         )?;
+        let failed_heartbeat = Arc::new(std::sync::Mutex::new(None));
+        let heartbeat = Arc::clone(&failed_heartbeat);
         let (client, db) = rt
             .block_on(async {
                 let mut opts = ClientOptions::parse(url)
@@ -84,6 +86,7 @@ impl MongoSession {
                 if let Some(cfg) = tls {
                     opts.tls = Some(tls_to_mongo(cfg));
                 }
+                opts.sdam_event_handler = Some(keep_failed_heartbeat(heartbeat));
                 let db = opts.default_database.clone().ok_or_else(|| {
                     crate::error::coded(
                         crate::error::codes::CONFIG_SOURCE_URL_INVALID,
@@ -99,7 +102,17 @@ impl MongoSession {
                     .or_code(&codes::SOURCE_QUERY_FAILED)?;
                 Ok::<_, anyhow::Error>((client, db))
             })
-            .map_err(|e| crate::source::describe_connect_error(url, e))?;
+            .map_err(|e| {
+                let seen = failed_heartbeat
+                    .lock()
+                    .ok()
+                    .and_then(|mut kept| kept.take());
+                let met = match seen {
+                    Some(cause) => met_by_heartbeat(url, is_tls_on(tls), cause),
+                    None => crate::unreachable::met_at_dial(url, &e),
+                };
+                crate::source::describe_connect_met(url, e, met)
+            })?;
         Ok(Self { rt, client, db })
     }
 
@@ -113,6 +126,44 @@ impl MongoSession {
     pub fn block_on<T>(&self, fut: impl std::future::Future<Output = T>) -> T {
         self.rt.block_on(fut)
     }
+}
+
+/// The last heartbeat the driver could not complete: server selection reports it as text only.
+type FailedHeartbeat = Arc<std::sync::Mutex<Option<mongodb::error::Error>>>;
+
+/// A handler that keeps the driver's error of the last failed heartbeat in `slot`.
+fn keep_failed_heartbeat(
+    slot: FailedHeartbeat,
+) -> mongodb::event::EventHandler<mongodb::event::sdam::SdamEvent> {
+    mongodb::event::EventHandler::callback(move |event| {
+        if let mongodb::event::sdam::SdamEvent::ServerHeartbeatFailed(failed) = event
+            && let Ok(mut kept) = slot.lock()
+        {
+            *kept = Some(failed.failure);
+        }
+    })
+}
+
+/// Whether the session's connections are opened under TLS.
+fn is_tls_on(tls: Option<&TlsConfig>) -> bool {
+    tls.is_some_and(|cfg| matches!(tls_to_mongo(cfg), mongodb::options::Tls::Enabled(_)))
+}
+
+/// What the dial met, by the driver's error of its failed heartbeat: under TLS a peer that closes before its first answer failed the handshake.
+fn met_by_heartbeat(
+    url: &str,
+    tls: bool,
+    cause: mongodb::error::Error,
+) -> Option<crate::unreachable::DialFailure> {
+    use std::io::ErrorKind::{InvalidData, UnexpectedEof};
+    if tls
+        && let mongodb::error::ErrorKind::Io(io) = &*cause.kind
+        && matches!(io.kind(), InvalidData | UnexpectedEof)
+    {
+        return Some(crate::unreachable::DialFailure::Tls);
+    }
+    let cause = anyhow::Error::surfaced(&codes::SOURCE_CONNECT_FAILED, cause);
+    crate::unreachable::met_at_dial(url, &cause)
 }
 
 /// Cap server selection at 10 s unless the URL sets `serverSelectionTimeoutMS` (the driver's 30 s default made an unreachable or TLS-refusing server take ~90 s to fail).

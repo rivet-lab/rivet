@@ -765,14 +765,17 @@ pub fn prepare_load(
         Some(s) => match s.loaded_source_run_ids(target_fqtn) {
             Ok(set) => set,
             Err(e) if load::reconcile::ledger_read_failure_is_fatal(plan.mode) => {
-                crate::rivet_bail!(
+                return Err(crate::error::coded_over(
                     crate::error::codes::LOAD_LEDGER_UNREADABLE,
-                    "`{}`: cannot read which extraction runs are already loaded ({e:#}) — \
+                    format!(
+                        "`{}`: cannot read which extraction runs are already loaded ({e:#}) — \
                      refusing an append load rather than re-consuming every run the target \
                      may already hold. Fix the state backend and re-run; a `full` load is \
                      unaffected because it overwrites.",
-                    plan.table
-                );
+                        plan.table
+                    ),
+                    &e,
+                ));
             }
             Err(e) => {
                 log::warn!(

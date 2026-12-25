@@ -282,7 +282,7 @@ pub(crate) fn reconstruct_units_from_prefix(
     giant: &ExportConfig,
 ) -> anyhow::Result<Option<Vec<ExportConfig>>> {
     let keyed = list_split_prefix(dest_config, family).map_err(|e| {
-        crate::error::coded(
+        crate::error::coded_over(
             crate::error::codes::DEST_PREFIX_UNLISTABLE,
             format!(
                 "apply --pool --split --resume: cannot LIST the split prefix to reconstruct \
@@ -290,6 +290,7 @@ pub(crate) fn reconstruct_units_from_prefix(
              unreadable prefix (that is how a resume silently gaps). Retry when the \
              destination is reachable."
             ),
+            &e,
         )
     })?;
     let manifests = keyed.into_iter().map(|(_, m)| m).collect();

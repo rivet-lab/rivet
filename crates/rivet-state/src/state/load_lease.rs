@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
 
-use crate::error::{CodedError, Result, codes};
+use crate::error::{Result, codes};
 
 use super::{StateRef, StateStore};
 
@@ -281,7 +281,7 @@ fn keeper_for(url: &str, ttl: u64) -> Result<Arc<Keeper>> {
 
 /// The refusal of a lease whose keeper could not be started.
 fn keeper_unavailable(key: &str, cause: &anyhow::Error) -> anyhow::Error {
-    anyhow::Error::new(CodedError::new(
+    crate::error::coded_over(
         codes::STATE_LEASE_KEEPER_UNAVAILABLE,
         format!(
             "cannot take the lease on `{key}`: the connection that keeps this process's leases \
@@ -290,7 +290,8 @@ fn keeper_unavailable(key: &str, cause: &anyhow::Error) -> anyhow::Error {
              state database (or raise its `max_connections`), raise the open-file limit \
              (`ulimit -n`), or lower `--pool`, then run again."
         ),
-    ))
+        cause,
+    )
 }
 
 /// Seconds a Postgres lease outlives its last renewal (`RIVET_STATE_LEASE_TTL_S`, default 30).
