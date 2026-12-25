@@ -570,10 +570,10 @@ fn a_declared_type_on_a_column_without_an_arrow_type_is_refused_by_check_like_th
     );
 }
 
-/// A NULL literal column is refused by `check` like the run. Open defect: check reads its wire type as binary and exits 0.
+/// A NULL literal column is refused by `check` like the run: both read the wire type of the statement itself.
 #[test]
-#[ignore = "live+gate-only: mysql"]
-fn open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run() {
+#[ignore = "live: requires docker compose stand"]
+fn a_mysql_null_literal_column_is_refused_by_check_like_the_run() {
     let _mysql = needs::<Mysql>();
     let name = unique_name("unmapped_my");
     let out = tempfile::tempdir().unwrap();
@@ -582,6 +582,28 @@ fn open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run() {
         .mode("full")
         .dest_path(out.path().to_path_buf());
     unmapped_column_is_refused_like_the_run(rig, &name, "g");
+}
+
+/// A chunked run reads its query as a derived table, where a NULL literal has a type: `check` admits it and the run delivers it.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_mysql_null_literal_read_in_chunks_is_admitted_by_check_and_delivered() {
+    let _mysql = needs::<Mysql>();
+    let table = seed_mysql_numeric_table(3);
+    let t = table.name();
+    let out = tempfile::tempdir().unwrap();
+    let rig = Rig::mysql_batch(t)
+        .query(&format!("SELECT DISTINCT id, NULL AS g FROM {t}"))
+        .mode("chunked")
+        .export_line("chunk_column: id")
+        .export_line("chunk_size: 2")
+        .dest_path(out.path().to_path_buf());
+    for args in [&["check", "--export", t][..], &["run", "--export", t][..]] {
+        let o = rig.cli(args);
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {said}");
+    }
+    assert_eq!(duckdb_total_parquet_rows(out.path()), 3);
 }
 
 #[test]
