@@ -197,8 +197,8 @@ pub fn create_current_view<L: TargetLoader + ?Sized>(
         cdc::CompactOrder::Cdc(engine) => {
             cdc::dedup_view_sql(loader.warehouse(), &view, &changes, pk, *engine)
         }
-        cdc::CompactOrder::Cursor(column) => {
-            cdc::inc_dedup_view_sql(loader.warehouse(), &view, &changes, pk, column)
+        cdc::CompactOrder::Cursor(cursor) => {
+            cdc::inc_dedup_view_sql(loader.warehouse(), &view, &changes, pk, cursor)
         }
     };
     loader.create_view(table, &sql)
@@ -590,7 +590,16 @@ pub enum Ownership {
 }
 
 /// Refuse to touch a table rivet did not load; without a ledger, proceed with a note.
-fn ensure_own(fqtn: &str, ownership: Ownership, verb: &str) -> Result<()> {
+fn ensure_own(fqtn: &str, ownership: Ownership, verb: &str, kind: ObjectKind) -> Result<()> {
+    let way_on = match kind {
+        ObjectKind::View => format!(
+            "It is a view and holds no rows of its own: drop it, do not rename it, and then drop \
+             or rename its change log `{fqtn}__changes` when there is one. Or load into another table"
+        ),
+        ObjectKind::Absent | ObjectKind::Table | ObjectKind::Other => {
+            "Drop or rename it, or load into another table".to_string()
+        }
+    };
     match ownership {
         Ownership::Own => Ok(()),
         Ownership::Foreign => crate::rivet_bail!(
@@ -598,8 +607,7 @@ fn ensure_own(fqtn: &str, ownership: Ownership, verb: &str) -> Result<()> {
             "refusing to {verb} `{fqtn}`: it exists, and this state DB's load ledger has no \
              record of a successful rivet load into it — it may hold someone else's data, or \
              what a first rivet load that never completed left behind (such a load consumed no \
-             run, so the next load delivers its rows again). Drop or rename it, or load into \
-             another table"
+             run, so the next load delivers its rows again). {way_on}"
         ),
         Ownership::Unreadable => crate::rivet_bail!(
             crate::error::codes::LOAD_LEDGER_UNREADABLE,
@@ -636,8 +644,9 @@ pub fn ensure_target_own(
     let names = std::iter::once((table.to_string(), at_table))
         .chain(log.into_iter().map(|name| (name, "append to")));
     for (name, verb) in names {
-        if loader.object_kind(&name)? != ObjectKind::Absent {
-            ensure_own(&loader.fqtn(&name), ownership, verb)?;
+        let kind = loader.object_kind(&name)?;
+        if kind != ObjectKind::Absent {
+            ensure_own(&loader.fqtn(&name), ownership, verb, kind)?;
         }
     }
     Ok(())
@@ -649,7 +658,7 @@ fn ensure_overwritable(loader: &dyn TargetLoader, table: &str, ownership: Owners
     match loader.object_kind(table)? {
         ObjectKind::Absent => Ok(()),
         ObjectKind::Table => {
-            ensure_own(&fqtn, ownership, "overwrite")?;
+            ensure_own(&fqtn, ownership, "overwrite", ObjectKind::Table)?;
             let Some(shape) = loader.shape() else {
                 eprintln!("{}", loader.warehouse().shape_unverified_note(&fqtn));
                 return Ok(());
@@ -1056,7 +1065,12 @@ pub fn adoptable(
             loader.fqtn(&changes)
         );
     }
-    ensure_own(&loader.fqtn(table), ownership, "turn into a change log")?;
+    ensure_own(
+        &loader.fqtn(table),
+        ownership,
+        "turn into a change log",
+        ObjectKind::Table,
+    )?;
     let names: Vec<&str> = specs
         .iter()
         .map(|s| s.column_name.as_str())
@@ -1146,13 +1160,10 @@ pub fn run_load_incremental(
     let pk = a.pk;
     let table = a.table;
     before_write(cursor_preflight(table, a.specs, cursor_column))?;
+    let cursor = cdc::CursorKey::of(cursor_column, a.specs);
     append_and_view(a, rebuild_changelog, "incremental", |l| {
         let pk_refs: Vec<&str> = pk.iter().map(String::as_str).collect();
-        l.create_current_view(
-            table,
-            &pk_refs,
-            &cdc::CompactOrder::Cursor(cursor_column.to_string()),
-        )
+        l.create_current_view(table, &pk_refs, &cdc::CompactOrder::Cursor(cursor.clone()))
     })
 }
 

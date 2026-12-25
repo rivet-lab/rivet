@@ -1,6 +1,6 @@
 //! Wiring pin for `memory_threshold_mb` — the RSS throttle exists ONLY in the
 //! chunked runner family, with three deliberately different semantics
-//! (sequential: pause-5s-once; plain-parallel: block-until-below;
+//! (sequential: pause-5s-once; plain-parallel: hold back while another chunk runs;
 //! checkpoint variants: pause-once), and `docs/reference/tuning.md` documents
 //! exactly that. Round-4 found the claim guarded by NOTHING: the next edit to
 //! any runner could silently un-wire the throttle (or wire it into a runner the
@@ -23,7 +23,7 @@ const CALL: &str = "check_memory(plan.tuning.memory_threshold_mb)";
 #[test]
 fn the_memory_throttle_is_wired_into_every_chunked_variant() {
     // exec.rs holds BOTH plain runners: sequential (pause-once) and parallel
-    // (block-until-below); each hands its check to a closure seam.
+    // (hold back while another chunk runs); each hands its check to a closure seam.
     let exec = src("crates/rivet-pipeline/src/pipeline/chunked/exec.rs");
     assert!(
         exec.matches(CALL).count() >= 2,

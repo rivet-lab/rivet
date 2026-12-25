@@ -160,6 +160,8 @@ mod live_continued_key_load;
 #[path = "live/live_crash_recovery.rs"]
 mod live_crash_recovery;
 
+#[path = "live/live_bare_table_name.rs"]
+mod live_bare_table_name;
 #[path = "live/live_crash_soak.rs"]
 mod live_crash_soak;
 #[path = "live/live_cross_config.rs"]

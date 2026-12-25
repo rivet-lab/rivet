@@ -46,24 +46,43 @@ impl<T> Ora<T> for std::result::Result<T, oracledb::Error> {
     }
 }
 
-/// The server's own number in `e`, `None` when it is not a database error.
+/// The number the server or its listener gave a failure, carried by the coded stop built from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OraNumber(usize);
+
+/// Whether the stop `err` was built from a server failure with one of `numbers`.
+pub(crate) fn server_said(err: &anyhow::Error, numbers: &[usize]) -> bool {
+    crate::error::rule_of::<OraNumber>(err).is_some_and(|n| numbers.contains(&n.0))
+}
+
+/// ORA-00904: the statement names a column the result does not have.
+const INVALID_IDENTIFIER: usize = 904;
+
+/// The number the server or its listener gave `e`, `None` when the driver raised it alone.
 fn server_number(e: &oracledb::Error) -> Option<usize> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match e.kind() {
         oracledb::ErrorKind::DbError(db) => Some(db.code()),
+        oracledb::ErrorKind::ListenerRefusedConnection(_, _, _, number) => Some(*number),
+        oracledb::ErrorKind::InvalidServiceName(..) => Some(12514),
+        oracledb::ErrorKind::InvalidSid(..) => Some(12505),
         _ => None,
     }
 }
 
 /// The coded failure of a driver error `msg` whose server number is `number`, with a hint where rivet has measured the cause.
 fn driver_failure(msg: String, number: Option<usize>) -> anyhow::Error {
-    let code = driver_failure_code(&msg);
+    let code = driver_failure_code(&msg, number);
     let text = match known_failure_hint(&msg) {
         Some(hint) => format!("oracle: {msg}\n  hint: {hint}"),
         None => format!("oracle: {msg}"),
     };
     let stop = crate::error::CodedError::new(code, text)
         .naming(number.and_then(crate::error::oracle_absent));
+    let stop = match number {
+        Some(number) => stop.ruled(OraNumber(number)),
+        None => stop,
+    };
     anyhow::Error::new(
         match number.and_then(crate::error::retry::oracle_number_class) {
             Some(class) => stop.over(class),
@@ -73,8 +92,9 @@ fn driver_failure(msg: String, number: Option<usize>) -> anyhow::Error {
 }
 
 /// Connect-time failures (listener, credentials, a connection closed during setup) against statement-time ones.
-fn driver_failure_code(msg: &str) -> crate::error::Code {
-    if msg.contains("ORA-12") || msg.contains("ORA-01017") || msg.contains("unexpected end of file")
+fn driver_failure_code(msg: &str, number: Option<usize>) -> crate::error::Code {
+    if number.is_some_and(|n| n == 1017 || (12000..13000).contains(&n))
+        || msg.contains("unexpected end of file")
     {
         crate::error::codes::SOURCE_CONNECT_FAILED
     } else {
@@ -252,8 +272,21 @@ fn probe_rows(has_lob: bool, target: usize) -> usize {
 }
 
 /// A missing view or privilege (ORA-00942 / ORA-01031), as opposed to a failure that says nothing about grants.
-fn privilege_denied(msg: &str) -> bool {
-    msg.contains("ORA-00942") || msg.contains("ORA-01031")
+fn privilege_denied(err: &anyhow::Error) -> bool {
+    server_said(err, &[942, 1031])
+}
+
+/// Whether `parse` accepts a read of both harm views; a denial is `false`, any other failure is returned.
+fn harm_views_readable(parse: impl Fn(&str) -> Result<()>) -> Result<bool> {
+    let mut readable = true;
+    for view in ["v$sysstat", "v$system_event"] {
+        match parse(&format!("SELECT 1 FROM {view}")) {
+            Ok(()) => {}
+            Err(e) if privilege_denied(&e) => readable = false,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(readable)
 }
 
 /// Whether a statement has used its whole time budget.
@@ -416,17 +449,9 @@ impl OracleSource {
     }
 
     /// Can this user read V$SYSSTAT and V$SYSTEM_EVENT, the harm and governor probes' views?
-    pub fn sample_harm_views(url: &str, tls: Option<&TlsConfig>) -> Option<bool> {
-        let src = Self::connect_with_tls(url, tls).ok()?;
-        let mut readable = true;
-        for view in ["v$sysstat", "v$system_event"] {
-            match src.parses(&format!("SELECT 1 FROM {view}")) {
-                Ok(()) => {}
-                Err(e) if privilege_denied(&format!("{e:#}")) => readable = false,
-                Err(_) => return None,
-            }
-        }
-        Some(readable)
+    pub fn sample_harm_views(url: &str, tls: Option<&TlsConfig>) -> Result<bool> {
+        let src = Self::connect_with_tls(url, tls)?;
+        harm_views_readable(|sql| src.parses(sql))
     }
 
     /// Parse `sql` on the server without executing it; a missing table or column fails here.
@@ -510,7 +535,7 @@ impl OracleSource {
         if !objects.is_empty()
             && let Err(e) = self.describe(&sql)
         {
-            if format!("{e:#}").contains("ORA-00932") {
+            if server_said(&e, &[932]) {
                 return Err(object_columns_refused(&objects));
             }
             return Err(e);
@@ -1553,6 +1578,28 @@ mod tests {
         vec![packet(2, false, &accept), packet(6, true, &error)]
     }
 
+    /// A listener that refuses the connect message with the error `number`.
+    fn listener_refusal(number: usize) -> Vec<Vec<u8>> {
+        let said = format!("(DESCRIPTION=(ERR={number}))");
+        let len = u16::try_from(said.len()).unwrap().to_be_bytes();
+        let body = [&[0, 0], &len[..], said.as_bytes()].concat();
+        vec![packet(4, false, &body)]
+    }
+
+    /// The number a listener refuses with reaches the stop, whichever error the driver makes of it.
+    #[test]
+    fn a_listener_refusal_of_the_driver_gives_the_stop_its_number() {
+        for number in [12505, 12514, 12528] {
+            let err = refused_by(listener_refusal(number));
+            assert!(server_said(&err, &[number]), "{number}: {err:#}");
+            assert_eq!(
+                crate::error::code_of(&err),
+                Some(crate::error::codes::SOURCE_CONNECT_FAILED),
+                "{number}: {err:#}"
+            );
+        }
+    }
+
     /// The number a real driver error carries reaches the stop, so the missing table is told by it.
     #[test]
     fn a_database_error_of_the_driver_gives_the_stop_its_number() {
@@ -1573,15 +1620,11 @@ mod tests {
 
     #[test]
     fn only_a_missing_view_or_privilege_reads_as_denied() {
-        assert!(privilege_denied(
-            "oracle: ORA-00942: table or view \"V$SYSSTAT\" does not exist"
-        ));
-        assert!(privilege_denied(
-            "oracle: ORA-01031: insufficient privileges"
-        ));
-        assert!(!privilege_denied(
-            "oracle: the database or network closed the connection"
-        ));
+        let denied = |number, text: &str| privilege_denied(&driver_failure(text.into(), number));
+        assert!(denied(Some(942), "ORA-00942: table or view does not exist"));
+        assert!(denied(Some(1031), "ORA-01031: insufficient privileges"));
+        assert!(!denied(Some(904), "ORA-00904: \"ORA-01031\": invalid"));
+        assert!(!denied(None, "the server quoted ORA-01031"));
     }
 
     #[test]
@@ -1865,14 +1908,32 @@ mod error_code_tests {
         }
     }
 
+    /// The harm views read as readable, denied on either one, or not told by a failure that is no denial.
+    #[test]
+    fn harm_views_tell_a_denial_from_a_failure() {
+        let answer = |view: &'static str, number| {
+            harm_views_readable(move |sql| match sql.ends_with(view) {
+                true => Err(driver_failure(format!("ORA-{number:05}: no"), Some(number))),
+                false => Ok(()),
+            })
+        };
+        assert!(harm_views_readable(|_| Ok(())).unwrap());
+        assert!(!answer("v$sysstat", 942).unwrap());
+        assert!(!answer("v$system_event", 1031).unwrap());
+        assert!(answer("v$sysstat", 1013).is_err());
+        assert!(OracleSource::sample_harm_views("oracle://u:p@127.0.0.1:1/X", None).is_err());
+    }
+
     /// A malformed URL (usage), the driver's failures by phase (environment), an alias-less re-read column (usage) and an unsupported `tls.ca_file` (usage) carry their codes.
     #[test]
     fn oracle_url_driver_alias_and_tls_refusals_carry_their_codes() {
         let err = parse_oracle_url("oracle://h:1521/svc").unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CONFIG_SOURCE_URL_INVALID", 1);
-        let err = driver_failure("ORA-12541: TNS:no listener".into(), None);
+        let err = driver_failure("ORA-12541: TNS:no listener".into(), Some(12541));
         crate::error::assert_coded(&err, "RIVET_SOURCE_CONNECT_FAILED", 2);
-        let err = driver_failure("ORA-00942: table or view does not exist".into(), None);
+        let err = driver_failure("ORA-01017: invalid credential".into(), Some(1017));
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CONNECT_FAILED", 1);
+        let err = driver_failure("ORA-00942: table or view does not exist".into(), Some(942));
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
         let err = driver_failure("unexpected end of file".into(), None);
         crate::error::assert_coded(&err, "RIVET_SOURCE_CONNECT_FAILED", 2);

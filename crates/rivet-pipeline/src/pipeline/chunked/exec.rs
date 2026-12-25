@@ -29,18 +29,33 @@ fn pause_when_memory_is_over(
     true
 }
 
-/// Wait, one pause per look, until memory is within its threshold; the number of pauses taken.
-fn wait_until_memory_fits(chunk_index: i64, fits: impl Fn() -> bool, pause: impl Fn()) -> usize {
+/// Hold a chunk back while memory is over its threshold and another chunk still runs, which may free some; the number of pauses taken, at least one.
+fn wait_until_memory_fits(
+    chunk_index: i64,
+    fits: impl Fn() -> bool,
+    another_runs: impl Fn() -> bool,
+    pause: impl Fn(),
+) -> usize {
     if fits() {
         return 0;
     }
     log::warn!("memory threshold exceeded, waiting before chunk {chunk_index}");
     let mut pauses = 0;
-    while !fits() {
+    loop {
         pause();
         pauses += 1;
+        let may_fall = seeded!("memory-wait-without-end", true, another_runs());
+        if fits() {
+            return pauses;
+        }
+        if !may_fall {
+            log::warn!(
+                "memory is still over the threshold and no other chunk is running to free any, \
+                 starting chunk {chunk_index}"
+            );
+            return pauses;
+        }
     }
-    pauses
 }
 
 /// Count one more finished chunk and return how many have finished, this one included.
@@ -188,6 +203,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
             wait_until_memory_fits(
                 chunk_index,
                 || resource::check_memory(plan.tuning.memory_threshold_mb),
+                || semaphore.another_is_held(),
                 || std::thread::sleep(Duration::from_secs(2)),
             );
 
@@ -451,30 +467,31 @@ mod tests {
         assert_eq!(paused.get(), 1, "over the threshold the run pauses once");
     }
 
-    /// A parallel run waits while memory is over its threshold, one pause per look, and never while it is within it.
+    /// A parallel run waits while memory is over its threshold and another chunk runs, never while memory fits, and starts the chunk after one more pause once it is alone.
     #[test]
-    fn parallel_waits_until_memory_fits_and_never_while_it_does() {
-        let pauses = std::cell::Cell::new(0_usize);
-        let bounded_pause = || {
-            pauses.set(pauses.get() + 1);
-            assert!(pauses.get() < 50, "waited with memory within the threshold");
+    fn parallel_waits_for_memory_only_while_another_chunk_may_free_some() {
+        let waits = |fits_from_look: usize, alone_from_pause: usize| {
+            let (looks, pauses) = (std::cell::Cell::new(0_usize), std::cell::Cell::new(0_usize));
+            let taken = wait_until_memory_fits(
+                0,
+                || {
+                    looks.set(looks.get() + 1);
+                    looks.get() >= fits_from_look
+                },
+                || pauses.get() < alone_from_pause,
+                || {
+                    pauses.set(pauses.get() + 1);
+                    assert!(pauses.get() < 50, "waited without end");
+                },
+            );
+            assert_eq!(taken, pauses.get());
+            taken
         };
-        assert_eq!(wait_until_memory_fits(0, || true, bounded_pause), 0);
-        assert_eq!(pauses.get(), 0, "within the threshold nothing waits");
-        let looks = std::cell::Cell::new(0_usize);
-        let fits_on_the_fourth_look = || {
-            looks.set(looks.get() + 1);
-            looks.get() >= 4
-        };
-        assert_eq!(
-            wait_until_memory_fits(0, fits_on_the_fourth_look, bounded_pause),
-            2
-        );
-        assert_eq!(
-            pauses.get(),
-            2,
-            "the first look decides to wait, the second and third wait"
-        );
+        const NEVER: usize = usize::MAX;
+        assert_eq!(waits(1, NEVER), 0, "within the threshold nothing waits");
+        assert_eq!(waits(4, NEVER), 3, "one pause per look until memory fits");
+        assert_eq!(waits(NEVER, 0), 1, "alone, it pauses once and starts");
+        assert_eq!(waits(NEVER, 5), 5, "it waits as long as another chunk runs");
     }
 
     #[test]
