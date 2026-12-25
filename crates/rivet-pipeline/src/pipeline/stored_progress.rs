@@ -129,7 +129,7 @@ fn refuse_unresumable(
     config_path: &str,
 ) -> Result<()> {
     match &plan.strategy {
-        ExtractionStrategy::Chunked(cp) if cp.checkpoint => match progress.chunk_run()? {
+        ExtractionStrategy::Chunked(cp) => match progress.chunk_run()? {
             Some((rid, hash)) => {
                 super::chunked::refuse_unresumable_run(state, plan, cp, (&rid, &hash), config_path)
             }
@@ -138,9 +138,46 @@ fn refuse_unresumable(
         ExtractionStrategy::Keyset(_) => {
             super::keyset::refuse_unresumable_anchor(state, plan, progress)
         }
-        ExtractionStrategy::Chunked(_)
-        | ExtractionStrategy::Snapshot
+        ExtractionStrategy::Snapshot
         | ExtractionStrategy::Incremental(_)
         | ExtractionStrategy::TimeWindow { .. } => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::ChunkedPlan;
+    use crate::plan::test_support::test_plan;
+
+    /// A chunked run is refused over the interrupted run of another plan and admitted where none is stored.
+    #[test]
+    fn a_chunked_run_meets_the_interrupted_run_of_another_plan() {
+        let verdict = |interrupted: bool| {
+            let plan = ResolvedRunPlan {
+                strategy: ExtractionStrategy::Chunked(ChunkedPlan {
+                    column: "id".into(),
+                    chunk_size: 100,
+                    chunk_count: None,
+                    parallel: 1,
+                    by_days: None,
+                    checkpoint: true,
+                    max_attempts: 3,
+                }),
+                ..test_plan()
+            };
+            let state = StateStore::open_in_memory().unwrap();
+            if interrupted {
+                state
+                    .create_chunk_run("run_1", &plan.export_name, "another plan", 3)
+                    .unwrap();
+            }
+            state.rehearse_a_claim(plan.progress_key(), |progress| {
+                refuse_unresumable(&state, &plan, progress, "rivet.yaml")
+            })
+        };
+        let err = verdict(true).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_STATE_CHUNK_PLAN_CHANGED", 5);
+        verdict(false).expect("no interrupted run is stored");
     }
 }

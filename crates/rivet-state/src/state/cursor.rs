@@ -1651,6 +1651,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_state_that_takes_no_write_says_so() {
+        let s = store();
+        s.refuses_a_write().expect("a writable state");
+        s.execute("ALTER TABLE run_status RENAME TO gone", &[])
+            .unwrap();
+        s.refuses_a_write().unwrap_err();
+    }
+
     fn put(
         s: &StateStore,
         export: &str,

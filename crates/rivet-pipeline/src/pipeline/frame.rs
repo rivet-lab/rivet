@@ -129,6 +129,20 @@ mod tests {
         );
     }
 
+    /// The rehearsal refuses the prefix of the other export shape and passes its own, an empty one and a store that cannot be opened.
+    #[test]
+    fn the_rehearsal_refuses_only_the_prefix_of_another_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut dest = local_plan(dir.path()).destination;
+        RunnerFrame::rehearse_cross_shape_prefix(&dest, "batch").expect("an empty prefix");
+        std::fs::write(dir.path().join("manifest.json"), r#"{"mode": "cdc"}"#).unwrap();
+        RunnerFrame::rehearse_cross_shape_prefix(&dest, "cdc").expect("its own shape");
+        let err = RunnerFrame::rehearse_cross_shape_prefix(&dest, "batch").unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_DEST_PREFIX_MODE_MISMATCH", 5);
+        dest.destination_type = crate::config::DestinationType::S3;
+        RunnerFrame::rehearse_cross_shape_prefix(&dest, "batch").expect("no bucket to ask");
+    }
+
     /// The frame's whole reason to exist: a destination obtained through it has ALREADY passed the cross-shape guard.
     #[test]
     fn open_refuses_a_cdc_prefix_before_any_part() {

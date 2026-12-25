@@ -3731,6 +3731,21 @@ mod tests {
         );
     }
 
+    /// The rehearsal of a run's first write refuses a state that takes none, by code, and passes a writable one.
+    #[test]
+    fn a_state_that_takes_no_write_is_refused_before_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("s.db");
+        let state = crate::state::StateStore::open_at_path(&db).expect("a state DB");
+        refuse_an_unwritable_state(&state, "orders").expect("a writable state");
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch("ALTER TABLE run_status RENAME TO gone")
+            .unwrap();
+        let err = refuse_an_unwritable_state(&state, "orders").unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_STATE_NOT_WRITABLE", 1);
+    }
+
     #[test]
     fn a_state_that_refuses_the_first_write_refuses_the_run_before_the_ledger_row() {
         let dir = tempfile::tempdir().unwrap();
