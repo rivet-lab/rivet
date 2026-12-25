@@ -169,7 +169,7 @@ Check:
   the others: each prints its own `COMPACT OK` / `COMPACT FAILED` line and gets its
   own ledger row, and the command exits 1 when at least one table failed, naming it.
 
-- On **ClickHouse** (preview) there is no compaction either: the change log is a
+- On **ClickHouse** there is no compaction either: the change log is a
   `ReplacingMergeTree` that collapses versions per key by itself, and the view reads
   it with `FINAL`. The cycle is `rivet run` + `rivet load`; see
   [the ClickHouse recipe](recipes/clickhouse-load.md).

@@ -12,6 +12,7 @@ use rivet::config::SourceType;
 use rivet::source::{BatchSink, ExportRequest, Source};
 use rivet::tuning::SourceTuning;
 use rivet_core::facade::error::Result;
+use rivet_core::facade::sql::TableName;
 
 const ROWS: i64 = 40;
 const MONGO_PORT: u16 = 27017;
@@ -233,17 +234,26 @@ fn conforms(engine: SqlEngine) {
 
     // primary_key: the key columns in KEY order, none for a table without a key.
     assert_eq!(
-        s.catalog().primary_key(&table).unwrap(),
+        s.catalog().primary_key(TableName::written(&table)).unwrap(),
         Some(cols(&["id"]))
     );
     assert_eq!(
-        s.catalog().primary_key(&two_key).unwrap(),
+        s.catalog()
+            .primary_key(TableName::written(&two_key))
+            .unwrap(),
         Some(cols(&["b", "a"]))
     );
-    assert_eq!(s.catalog().primary_key(&keyless).unwrap(), None);
+    assert_eq!(
+        s.catalog()
+            .primary_key(TableName::written(&keyless))
+            .unwrap(),
+        None
+    );
 
     // introspect_for_chunking: the integer key, the keyset keys with the primary key first, the row count.
-    let seen = s.introspect_for_chunking(&table).expect("introspect");
+    let seen = s
+        .introspect_for_chunking(TableName::written(&table))
+        .expect("introspect");
     assert_eq!(seen.single_int_pk, Some(col("id")));
     assert_eq!(seen.keyset_keys, cols(&["id", "ext_id"]));
     assert_eq!(seen.row_estimate, ROWS);
@@ -259,7 +269,7 @@ fn conforms(engine: SqlEngine) {
     };
     assert_eq!(ints, cols(want_ints).into_iter().collect());
     let bare = s
-        .introspect_for_chunking(&keyless)
+        .introspect_for_chunking(TableName::written(&keyless))
         .expect("introspect a keyless table");
     assert_eq!(
         (bare.single_int_pk, bare.keyset_keys, bare.row_estimate),
@@ -287,7 +297,7 @@ fn conforms(engine: SqlEngine) {
     // native_column_types: full types where the wire lacks them, nothing elsewhere.
     let native = s
         .catalog()
-        .native_column_types(&table)
+        .native_column_types(TableName::written(&table))
         .expect("native_column_types");
     match way.adds_native_types {
         true => assert!(
@@ -300,7 +310,7 @@ fn conforms(engine: SqlEngine) {
 
     let readable = s
         .catalog()
-        .readable_columns(&table)
+        .readable_columns(TableName::written(&table))
         .expect("readable_columns")
         .expect("the engine says which columns are readable");
     assert_eq!(readable.columns, cols(&COLUMNS));
@@ -319,7 +329,9 @@ fn conforms(engine: SqlEngine) {
     assert_eq!(nullable(s, "no_such_column"), None);
 
     assert_eq!(
-        s.catalog().finer_than_microsecond_columns(&table).unwrap(),
+        s.catalog()
+            .finer_than_microsecond_columns(TableName::written(&table))
+            .unwrap(),
         Vec::<String>::new()
     );
     assert_eq!(
@@ -329,7 +341,9 @@ fn conforms(engine: SqlEngine) {
     if let Some((ddl, wide)) = way.finer_ddl {
         let (finer, _finer_guard) = engine.create("conf_ns", ddl);
         assert_eq!(
-            s.catalog().finer_than_microsecond_columns(&finer).unwrap(),
+            s.catalog()
+                .finer_than_microsecond_columns(TableName::written(&finer))
+                .unwrap(),
             cols(&[wide])
         );
         assert_eq!(
@@ -432,10 +446,10 @@ fn oracle_answers_its_own_way() {
     let (plain, _plain) = SqlEngine::Oracle.create("conf_flat", "id INT PRIMARY KEY");
     let (lob, _lob) = SqlEngine::Oracle.create("conf_lob", "id INT PRIMARY KEY, doc CLOB");
     source
-        .refuse_unstreamable(&plain)
+        .refuse_unstreamable(TableName::written(&plain))
         .expect("a flat table streams");
     let refused = source
-        .refuse_unstreamable(&lob)
+        .refuse_unstreamable(TableName::written(&lob))
         .expect_err("LogMiner does not give a CLOB");
     assert!(format!("{refused:#}").contains("DOC"), "{refused:#}");
 }
@@ -480,10 +494,12 @@ fn a_source_answers_every_method_mongo() {
     assert_eq!(s.query_scalar(count).unwrap().as_deref(), Some("40"));
     assert_eq!(s.query_scalar("SELECT MIN(_id) FROM t").unwrap(), None);
     assert_eq!(
-        s.catalog().primary_key("t").unwrap(),
+        s.catalog().primary_key(TableName::written("t")).unwrap(),
         Some(vec!["_id".to_string()])
     );
-    let refused = s.introspect_for_chunking("t").expect_err("no chunked mode");
+    let refused = s
+        .introspect_for_chunking(TableName::written("t"))
+        .expect_err("no chunked mode");
     assert!(
         format!("{refused:#}").contains("chunked mode is not supported"),
         "{refused:#}"
@@ -496,12 +512,14 @@ fn a_source_answers_every_method_mongo() {
     assert_eq!(names, ["_id", "document"]);
     assert!(types.iter().all(|t| t.arrow_type == Some(DataType::Utf8)));
     assert_eq!(
-        s.catalog().native_column_types("t").unwrap(),
+        s.catalog()
+            .native_column_types(TableName::written("t"))
+            .unwrap(),
         Vec::<(String, String)>::new()
     );
     let unreadable = s
         .catalog()
-        .readable_columns("t")
+        .readable_columns(TableName::written("t"))
         .expect_err("a collection with no column-grant view is refused");
     assert_eq!(
         rivet_core::facade::error::error_code(&unreadable),
@@ -510,7 +528,9 @@ fn a_source_answers_every_method_mongo() {
     );
     assert_eq!(s.catalog().column_nullable("t", "_id").unwrap(), None);
     assert_eq!(
-        s.catalog().finer_than_microsecond_columns("t").unwrap(),
+        s.catalog()
+            .finer_than_microsecond_columns(TableName::written("t"))
+            .unwrap(),
         Vec::<String>::new()
     );
     assert_eq!(

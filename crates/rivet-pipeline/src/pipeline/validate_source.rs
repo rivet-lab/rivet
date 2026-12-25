@@ -217,7 +217,10 @@ pub(crate) fn grade_export(
     let units = latest_split_generation(split_unit_manifests(dest, "", canonical)?)?;
     let mut tmps = Vec::new();
     for unit in &units {
-        tmps.extend(materialize_committed_parts(dest, "", unit)?);
+        match materialize_committed_parts(dest, "", unit)? {
+            Ok(parts) => tmps.extend(parts),
+            Err(altered) => return Ok(vec![altered.into()]),
+        }
     }
     let paths: Vec<PathBuf> = tmps.iter().map(|t| t.path().to_path_buf()).collect();
     let file = match file_counts(&paths)? {

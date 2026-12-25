@@ -97,6 +97,8 @@ fn stage_dataset(prefix: &Path, m: &RunManifest) {
     let mut m2 = m.clone();
     for p in &mut m2.parts {
         p.size_bytes = size;
+        let body = std::fs::read(prefix.join(&p.path)).unwrap();
+        p.content_fingerprint = format!("xxh3:{:016x}", xxhash_rust::xxh3::xxh3_64(&body));
     }
     let m = &m2;
     let dest = rivet::destination_for_tests::create_destination(&DestinationConfig {

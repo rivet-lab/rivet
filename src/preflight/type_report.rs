@@ -122,7 +122,9 @@ fn refuse_unstreamable_unit(
     unit: &ReportUnit,
 ) -> Result<()> {
     match unit.relation.as_deref() {
-        Some(relation) if stream => src.refuse_unstreamable(relation),
+        Some(relation) if stream => {
+            src.refuse_unstreamable(crate::sql::TableName::written(relation))
+        }
         _ => Ok(()),
     }
 }
