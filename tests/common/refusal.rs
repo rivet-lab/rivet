@@ -431,7 +431,7 @@ fn run_pids(text: &str) -> BTreeSet<u32> {
         .collect()
 }
 
-/// Whether `pid` is a rivet process running right now; panics when `/bin/ps` cannot be run, since another run's rows would then be graded as this one's.
+/// Whether `pid` runs rivet right now, under that name or the one of the binary the tests run; panics when `/bin/ps` cannot be run, since a live run's rows would then be graded as another's.
 pub(crate) fn live_rivet(pid: u32) -> bool {
     let out = std::process::Command::new("/bin/ps")
         .args(["-p", &pid.to_string(), "-o", "comm="])
@@ -439,7 +439,17 @@ pub(crate) fn live_rivet(pid: u32) -> bool {
         .unwrap_or_else(|why| {
             panic!("harness: cannot ask /bin/ps whether pid {pid} is a live rivet run (Debian/Ubuntu: install procps): {why}")
         });
-    String::from_utf8_lossy(&out.stdout).contains("rivet")
+    names_rivet(
+        &String::from_utf8_lossy(&out.stdout),
+        super::runner::rivet_bin(),
+    )
+}
+
+/// Whether the command name `ps` printed is rivet's or `bin`'s own file name (Linux cuts it to 15 bytes, macOS prints the path).
+fn names_rivet(comm: &str, bin: &str) -> bool {
+    let file = |p: &str| p.trim().rsplit('/').next().unwrap_or_default().to_string();
+    let (comm, bin) = (file(comm), file(bin));
+    comm.contains("rivet") || comm == bin || (comm.len() == 15 && bin.starts_with(&comm))
 }
 
 /// Drop what carries only run ids of processes other than `pid` that are `live` now: another run is writing it while this invocation was refused. A run id of a process that has exited (a resumed run's, a load's source run) stays this invocation's. Returns those pids with how much each wrote; with no `pid` nothing is dropped.
@@ -1414,5 +1424,22 @@ mod tests {
             found
         );
         assert!(!live_rivet(u32::MAX - 1));
+    }
+
+    #[test]
+    fn a_live_run_is_known_by_the_name_of_the_binary_the_tests_run() {
+        let long = "/tmp/w/release-under-comparison";
+        for (comm, bin, live) in [
+            ("rivet\n", "/t/debug/rivet", true),
+            ("/t/debug/rivet\n", "/t/debug/rivet", true),
+            ("rivet\n", "/tmp/w/bin-live", true),
+            ("bin-live\n", "/tmp/w/bin-live", true),
+            ("release-under-c\n", long, true),
+            ("release\n", long, false),
+            ("bash\n", "/tmp/w/bin-live", false),
+            ("", "/tmp/w/bin-live", false),
+        ] {
+            assert_eq!(names_rivet(comm, bin), live, "{comm:?} beside {bin}");
+        }
     }
 }
