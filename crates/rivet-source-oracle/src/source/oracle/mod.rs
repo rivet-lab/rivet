@@ -1511,6 +1511,56 @@ mod tests {
     }
     use super::*;
 
+    /// One packet of the Oracle network protocol; after the accept its length takes four bytes.
+    fn packet(kind: u8, accepted: bool, body: &[u8]) -> Vec<u8> {
+        let len = u32::try_from(body.len() + 8).unwrap();
+        let size = if accepted { len } else { len << 16 };
+        [&size.to_be_bytes(), &[kind, 0, 0, 0], body].concat()
+    }
+
+    /// The error [`connect`] returns from a server that answers the client's messages with `replies`, one each.
+    fn refused_by(replies: Vec<Vec<u8>>) -> anyhow::Error {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            let mut asked = [0; 16384];
+            for reply in replies {
+                assert!(client.read(&mut asked).unwrap() > 0, "the client hung up");
+                client.write_all(&reply).unwrap();
+            }
+        });
+        let err = connect(&format!("oracle://u:p@127.0.0.1:{port}/svc"), None).map(drop);
+        server.join().unwrap();
+        err.expect_err("the server refused")
+    }
+
+    /// A listener's accept, then the server's answer to the login: the database error `number`.
+    fn database_error(number: u16) -> Vec<Vec<u8>> {
+        let mut accept = [0; 41];
+        accept[..2].copy_from_slice(&318u16.to_be_bytes());
+        accept[24..28].copy_from_slice(&8192u32.to_be_bytes());
+        accept[33..37].copy_from_slice(&0x1000_0000u32.to_be_bytes());
+        let text = format!("ORA-{number:05}: said by the server");
+        let mut error = vec![0, 0, 4];
+        error.extend([0; 28]);
+        error.push(2);
+        error.extend(number.to_be_bytes());
+        error.extend([0; 3]);
+        error.push(u8::try_from(text.len()).unwrap());
+        error.extend(text.as_bytes());
+        vec![packet(2, false, &accept), packet(6, true, &error)]
+    }
+
+    /// The number a real driver error carries reaches the stop, so the missing table is told by it.
+    #[test]
+    fn a_database_error_of_the_driver_gives_the_stop_its_number() {
+        let absent = |number| crate::error::absent_object(&refused_by(database_error(number)));
+        assert_eq!(absent(942), Some(crate::error::AbsentObject::Relation));
+        assert_eq!(absent(1031), None);
+    }
+
     #[test]
     fn a_protocol_desync_carries_the_driver_hint_and_nothing_else_does() {
         let hint = known_failure_hint("internal error: unknown TTC message type 1 at packet 1");
