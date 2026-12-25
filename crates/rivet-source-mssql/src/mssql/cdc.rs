@@ -242,13 +242,8 @@ fn poll_floor(ci: &str, from_expr: &str) -> String {
 /// The T-SQL that stops a poll from below the lowest position the capture instance holds.
 fn refuse_below_floor() -> String {
     let recover = crate::source::cdc::checkpoint_identity::RECOVER.replace('\'', "''");
-    let lift = seeded!(
-        "position-below-log-start-moved-up",
-        "IF @from IS NOT NULL AND @min IS NOT NULL AND @from < @min SET @from = @min; ",
-        ""
-    );
     format!(
-        "{lift}IF @from IS NOT NULL AND @min IS NOT NULL AND @from < @min \
+        "IF @from IS NOT NULL AND @min IS NOT NULL AND @from < @min \
             THROW {RETENTION_GAP_ERROR}, 'rivet cdc: the resume position is older than the SQL Server \
 CDC change-table retention (the cleanup job removed it). Resuming would silently skip changes. {recover}', 1;"
     )
@@ -276,9 +271,14 @@ fn fill_sql(p: Poll<'_>) -> String {
     };
     let floor = poll_floor(ci, from_expr);
     let refuse = refuse_below_floor();
+    let lift = seeded!(
+        "position-below-log-start-moved-up",
+        "IF @from IS NOT NULL AND @min IS NOT NULL AND @from < @min SET @from = @min; ",
+        ""
+    );
     format!(
         "{floor} DECLARE @max binary(10) = {max_expr}; \
-         {refuse} \
+         {lift}{refuse} \
          DECLARE @to binary(10) = NULL; \
          IF @from IS NOT NULL AND @max IS NOT NULL AND @from <= @max \
             SELECT @to = MAX(s) FROM (SELECT TOP ({batch}) __$start_lsn AS s \
