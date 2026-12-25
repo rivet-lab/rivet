@@ -740,6 +740,14 @@ impl Catalog for PostgresSource {
         self.within_limits(|client| type_mappings_on(client, query, column_overrides))
     }
 
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<crate::types::TypeMapping>> {
+        self.type_mappings(query, column_overrides)
+    }
+
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         let joined = super::Source::query_scalar(self, &primary_key_sql(table))?;
         Ok(crate::source::split_key_list(joined))
@@ -761,6 +769,14 @@ impl Catalog for PostgresSource {
 
     fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
         Ok(Vec::new())
+    }
+
+    fn refuse_read(
+        &mut self,
+        _query: &str,
+        _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
+    ) -> Result<()> {
+        Ok(())
     }
 
     fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {

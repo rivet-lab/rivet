@@ -351,7 +351,7 @@ mod tests {
         let url = "mongodb+srv://no-such-host.example.invalid/db";
         let parsed = runtime.block_on(async { mongodb::options::ClientOptions::parse(url).await });
         let met = met_by_driver(
-            "mongodb://127.0.0.1:1/db",
+            "mongodb://127.0.0.1:1/db?serverSelectionTimeoutMS=300",
             &parsed.expect_err("no such name"),
         );
         let unresolvable = DialFailure::Unreachable(UnreachableKind::Unresolvable);

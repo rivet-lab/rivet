@@ -523,10 +523,6 @@ KNOWN_RED: tuple[KnownRed, ...] = (
     KnownRed(RedKey(Stage.PERF, Engine.MSSQL, "incremental", "mssql_logical_reads <"), Cause.PRODUCT,
              "2026-12-06: accepted by the owner for 0.34.0; mssql_logical_reads 126 < 1359/4 (run 47638128909 on 007aa0ae); first reading of a cell added by #1377; closes with #1408",
              _EXPIRES, _dt.date(2026, 12, 6)),
-    _open("check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run",
-          "refusal contract: the invocation ended with success (exit 0), expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]",
-          Code.RIVET_TYPE_UNSAFE_MAPPING, Cause.PRODUCT, _dt.date(2026, 11, 24),
-          "2026-11-24: `SELECT NULL AS g` reads as binary through check's derived-table probe and as wire type NULL through the run, which refuses RIVET_TYPE_UNSAFE_MAPPING; closes when check reads the wire type the run reads; found in the MySQL spatial change, not fixed there; the ledger horizon is shared, so the entry is renewed with it; reviewed 2026-11-28 on main cfefd496: make open-defects on the live stand ran the cell and printed this symptom, still red; re-keyed 2026-12-18 to the refusal token remedy.rs now prints for the expected refusal (`refusal`), derived from the cell's code, not re-run on the stand; " + RENEWED),
 )
 
 
@@ -840,7 +836,11 @@ def _typo_and_stale_keys_fail_loudly() -> None:
         except (AttributeError, ValueError):
             continue
         raise AssertionError("a misspelled key part is accepted")
-    typo = replace(KNOWN_RED[-1], key=replace(KNOWN_RED[-1].key, cell=KNOWN_RED[-1].key.cell + "_x"))
+    live = _open("check_override_wire::check_still_accepts_a_csv_decimal128_export_and_a_declared_cidr_postgres",
+                 "refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]",
+                 Code.RIVET_TYPE_UNSAFE_MAPPING, Cause.PRODUCT, _dt.date(2026, 12, 25), "2026-12-25: a live cell by its exact name")
+    assert not stale_cells((live,)), "a live cell that exists is called stale"
+    typo = replace(live, key=replace(live.key, cell=live.key.cell + "_x"))
     assert stale_cells((typo,)), "a misspelled live cell is accepted"
     engine_typo = replace(KNOWN_RED[0], key=held(KNOWN_RED[0].key.recorded.text.replace("[oracle/", "[oracel/"), Code.RIVET_LOAD_BLOCK_MISSING), alt=())
     assert engine_typo.key.engine is None and stale_cells((engine_typo,)), "a misspelled engine in a stage that prints engines first is accepted"
@@ -1068,6 +1068,12 @@ _SIDED = _entry(held("m::open_defect_sided — batch and the stream disagree on 
                 "2026-12-24: a line that names which of two legs refused", _EXPIRES)
 
 
+_SPLIT = _open("m::open_defect_split",
+               "refusal contract: the invocation ended with success (exit 0), expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]",
+               Code.RIVET_TYPE_UNSAFE_MAPPING, Cause.PRODUCT, _dt.date(2026, 12, 25),
+               "2026-12-25: a line that names the success of a command whose refusal was expected")
+
+
 def _drift_in_numbers_and_paths_stays_known() -> None:
     """A red line that differs from its recorded line only by a gate class's count and digest, a perf reading, a live frame, or a token of the kind and at the place the recorded line has one, is KNOWN; a token where the recorded line has none is FAIL."""
     from . import known_red as kr
@@ -1089,7 +1095,7 @@ def _drift_in_numbers_and_paths_stays_known() -> None:
         "m::open_defect_drift — refused[RIVET_Y exit 1] at src/a.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml (12.4s)",
         "m::open_defect_drift — refused[RIVET_X exit 1] at src/a.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml",
     )
-    with mock.patch.object(kr, "KNOWN_RED", (*KNOWN_RED, _DRIFTED, _SIDED)):
+    with mock.patch.object(kr, "KNOWN_RED", (*KNOWN_RED, _DRIFTED, _SIDED, _SPLIT)):
         for line in known + blocked:
             led = Ledger(colour=False)
             led._buf = []
@@ -1146,13 +1152,13 @@ PROBE = (
     "ab-diff[keyset_parallel]: DIFFERS from the previous release in exit — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression)",
     "byte-identical[mssql/full_as_init_writes_it]: schema lost columns (TIMESTAMP_NS present)",
     "upgrade[oracle/cdc-load]: cycle4/load: THIS exit 1 [RIVET_LOAD_BLOCK_MISSING]",
-    "check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run — ended with [RIVET_SOURCE_CONNECT_FAILED] (exit 3), expected [RIVET_TYPE_UNSAFE_MAPPING]",
+    "m::open_defect_split — ended with [RIVET_SOURCE_CONNECT_FAILED] (exit 3), expected [RIVET_TYPE_UNSAFE_MAPPING]",
     "no_silent_null_cdc[mssql]: SILENT_NULL over 2 pairs #ab (was CHECK_RUN_SPLIT)",
 )
 
 
 _SIDED_CELL = "m::open_defect_sided — "
-_CHECK = "check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run — refusal contract: the invocation ended with "
+_CHECK = "m::open_defect_split — refusal contract: the invocation ended with "
 
 
 REJECTED = (
@@ -1198,7 +1204,7 @@ REJECTED = (
         "success (exit 0), expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 5]",
         "success (exit 0), expected refused[uncoded exit 1], a known defect (RIVET_TYPE_UNSAFE_MAPPING)",
     )),
-    "check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run — refusal contract: "
+    "m::open_defect_split — refusal contract: "
     "known defect now passes: cycle 1 ended with refused[RIVET_TYPE_UNSAFE_MAPPING exit 5]; expect the refusal by code",
 )
 
@@ -1226,7 +1232,7 @@ def _no_entry_accepts_what_the_recorded_lines_reject() -> None:
     from dev.seeded.recall import PLATFORMS
 
     day = _dt.date(2026, 12, 16)
-    entries = (*KNOWN_RED, _DRIFTED, _SIDED)
+    entries = (*KNOWN_RED, _DRIFTED, _SIDED, _SPLIT)
     keys = [key for k in entries for key in (k.key, *k.alt)]
     recorded = {key.recorded.text for key in keys}
     lines = {replace(c.recorded, detail=d.recorded.detail).text for c in keys for d in keys} | set(PROBE) | set(REJECTED)
@@ -1249,7 +1255,7 @@ def _the_side_is_part_of_the_key() -> None:
     stream, batch = (RedKey.parse(f"{_SIDED_CELL}{d}") for d in (entry.key.recorded.detail, f"BATCH refused[{wire}] (batch regressed)"))
     assert (code_of(stream).side, code_of(batch).side) == (Side.STREAM, Side.NONE), (code_of(stream), code_of(batch))
     assert not holds(batch, entry.key) and holds(stream, entry.key), "the batch regression is refused by the stream entry, the stream red is held"
-    with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (*KNOWN_RED, _DRIFTED, _SIDED)):
+    with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (*KNOWN_RED, _DRIFTED, _SIDED, _SPLIT)):
         assert match(batch.text, day)[0] is None and match(stream.text, day)[0] is entry, "match reads the same key as holds"
         assert all(match(line, day)[0] is not None for line in BENIGN), "an appended location, timing, temp path or word stays held"
     for slug, form in SIDE_FORMS.items():
@@ -1303,7 +1309,7 @@ def _other_cause_in_a_held_cell_blocks() -> None:
 
     for this in PLATFORMS:
         known = []
-        with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (*KNOWN_RED, _DRIFTED, _SIDED)), mock.patch.object(sys.modules[__name__], "host", lambda: this):
+        with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (*KNOWN_RED, _DRIFTED, _SIDED, _SPLIT)), mock.patch.object(sys.modules[__name__], "host", lambda: this):
             for line in PROBE + REJECTED:
                 led = Ledger(colour=False)
                 led._buf = []

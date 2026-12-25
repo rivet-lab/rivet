@@ -161,7 +161,8 @@ pub mod source {
     }
     pub mod query {
         pub use crate::source::query::{
-            BuiltQuery, KeyOf, build_export_query, inline_literal, wrap_key_range,
+            BuiltQuery, KeyOf, build_export_query, incremental_rows_query, inline_literal,
+            wrap_key_range,
         };
     }
     #[cfg(any(test, feature = "testkit"))]

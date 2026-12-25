@@ -2903,19 +2903,12 @@ fn mysql_cdc_log_gone_before_the_first_changes_run_is_refused() {
 #[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_checkpoint_past_the_end_of_the_binlog_is_a_log_gap() {
     let _mysql_cdc = needs::<MysqlCdc>();
-    let tbl = unique_name("cdc_past");
-    let mut c = conn();
-    c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
-        .unwrap();
-    let _guard = Table(tbl.clone());
-    let rig = Rig::mysql_cdc(&tbl);
+    let rig = Rig::mysql_cdc("users");
     rig.run_ok();
     let saved = std::fs::read_to_string(rig.checkpoint()).unwrap();
     let mut at: serde_json::Value = serde_json::from_str(&saved).unwrap();
     at["pos"] = serde_json::json!(4_000_000_000_u64);
     std::fs::write(rig.checkpoint(), at.to_string()).unwrap();
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (1, 10)"))
-        .unwrap();
     let out = rig.run();
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_LOG_GAP", 5));
     let kept = std::fs::read_to_string(rig.checkpoint()).unwrap();
@@ -2927,14 +2920,9 @@ fn mysql_cdc_checkpoint_past_the_end_of_the_binlog_is_a_log_gap() {
 #[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_stream_that_loses_its_server_id_names_the_setting() {
     let _mysql_cdc = needs::<MysqlCdc>();
-    let tbl = unique_name("cdc_same_id");
-    let mut c = conn();
-    c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
-        .unwrap();
-    let _guard = Table(tbl.clone());
-    let mut first = Rig::mysql_cdc(&tbl);
+    let mut first = Rig::mysql_cdc("users");
     first.replace_cdc_line("until_current", "until_current: false");
-    let second = Rig::mysql_cdc(&tbl);
+    let second = Rig::mysql_cdc("users");
     let mut stream = first.spawn_args_env(&[], &[]);
     let begun = std::time::Instant::now();
     while stream.try_wait().expect("poll the stream").is_none() {

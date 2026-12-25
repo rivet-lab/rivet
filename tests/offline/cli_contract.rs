@@ -905,3 +905,27 @@ fn every_command_with_a_last_flag_tells_zero_rows_from_an_empty_state() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// Every command that reads the config refuses a cloud store that names no bucket, by one code, before any connection.
+#[test]
+fn every_command_refuses_a_cloud_store_without_a_bucket() {
+    let mut wrong = Vec::new();
+    for store in ["s3", "gcs", "azure"] {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("r.yaml");
+        std::fs::write(
+            &cfg,
+            format!(
+                "source: {{ type: postgres, url: 'postgresql://u:p@127.0.0.1:1/d' }}\nexports:\n  - {{ name: orders, table: orders, mode: full, format: parquet, destination: {{ type: {store}, allow_anonymous: true }} }}\n"
+            ),
+        )
+        .unwrap();
+        for command in ["check", "doctor", "plan", "run"] {
+            let (code, out, err) = run(&[command, "-c", cfg.to_str().unwrap()]);
+            if code != 1 || !err.contains("[RIVET_CONFIG_DESTINATION_SETTING_MISSING]") {
+                wrong.push(format!("{command} {store}: exit {code}\n{out}{err}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
