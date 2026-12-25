@@ -23,7 +23,8 @@ const DENIED: [usize; 4] = [1031, 942, 904, 41900];
 
 /// One table's columns in table order, as the catalog lists them for the account.
 fn catalog_sql(configured: &str) -> String {
-    let (owner, table) = crate::sql::oracle_catalog_preds(configured);
+    let (owner, table) =
+        crate::sql::oracle_catalog_preds(crate::sql::TableName::written(configured));
     let hidden = seeded!(
         "column-grants-invisible-columns-read",
         "",
@@ -142,7 +143,10 @@ pub(crate) fn resolve_grants(
         let (key, from) = match declared.get(cfg) {
             Some(k) => (k.clone(), "the `load.pk` of this export"),
             None => (
-                crate::source::catalog::primary_key_or_empty(&mut src, cfg)?,
+                crate::source::catalog::primary_key_or_empty(
+                    &mut src,
+                    crate::sql::TableName::written(cfg),
+                )?,
                 "the primary key",
             ),
         };

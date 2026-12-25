@@ -1215,7 +1215,10 @@ fn record_primary_keys(
     let mut failed: Vec<&str> = Vec::new();
     for s in snapshots {
         let relation = relation_for_key(kind, s.source_schema.as_deref(), &s.source_table);
-        match src.catalog().primary_key(&relation) {
+        match src
+            .catalog()
+            .primary_key(crate::sql::TableName::written(&relation))
+        {
             Ok(Some(pk)) => {
                 if let Err(e) = store.record_primary_key(&s.export_name, None, &source_key, &pk) {
                     log::debug!(
@@ -1319,7 +1322,11 @@ fn read_source_keys(
     let unread = record_source_keys(infos, mode_override, |info| {
         let schema = (!info.schema.is_empty()).then_some(info.schema.as_str());
         src.catalog()
-            .primary_key(&relation_for_key(kind, schema, &info.table))
+            .primary_key(crate::sql::TableName::written(&relation_for_key(
+                kind,
+                schema,
+                &info.table,
+            )))
     });
     if let Some(notice) = unread_keys_notice(&unread) {
         log::warn!("{notice}");

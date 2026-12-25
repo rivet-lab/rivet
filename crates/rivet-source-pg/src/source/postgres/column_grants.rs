@@ -126,7 +126,10 @@ impl KeyCatalog for PgKeys<'_> {
     fn primary_key(&mut self, configured: &str) -> Result<Vec<String>> {
         let joined: Option<String> = self
             .client
-            .query_one(&super::primary_key_sql(configured), &[])?
+            .query_one(
+                &super::primary_key_sql(crate::sql::TableName::written(configured)),
+                &[],
+            )?
             .get(0);
         Ok(crate::source::split_key_list(joined).unwrap_or_default())
     }
