@@ -99,7 +99,7 @@ fn an_unreachable_postgres_baseline_leg_with_an_override_is_refused_as_not_admit
         None,
         &config,
         &leg,
-        Path::new("."),
+        "rivet.yaml",
         PlanFlags::default(),
         None,
     )
@@ -249,7 +249,7 @@ fn cursor_verdict(
         None,
         &config,
         &config.exports[0],
-        Path::new("."),
+        "rivet.yaml",
         PlanFlags::default(),
         None,
     )
