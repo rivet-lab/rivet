@@ -119,6 +119,10 @@ define_matrix! {
         slug: "source-conformance",
         header: "# Source conformance matrix: every method of the `Source` and `Catalog` traits, called directly on a live source, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `SourceMethod::ALL` of tests/scenarios/src/source_method.rs).\n#\n# Columns = `SourceType::ALL`. A row is a method; `Source::catalog` lends the `Catalog` whose methods have rows of their own. The live cells call through a source that implements both\n# traits from the same list and records each call (tests/live/live_source_conformance.rs): a method added to a trait, which has no default body, does not compile there before it has\n# a row, and a cell that never calls its method is red. What an engine answers in its own way is an arm of the shared body.\n\n"
     };
+    Fuzz => {
+        slug: "fuzz",
+        header: "# Fuzz matrix: the parsers of untrusted input rivet owns, each mapped to the cargo-fuzz target that feeds it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `FuzzTarget::ALL` and `UNFUZZED` of tests/scenarios/src/fuzz.rs).\n#\n# Columns = `SourceType::ALL`. A target reads bytes and never a server, so every row runs once and opens with the engines whose input it is. A `test:` names the entry fn of src/fuzz.rs,\n# which is also the binary of fuzz/fuzz_targets the nightly job runs (.github/workflows/fuzz.yml); an entry fn, a binary or a job without a row is red. A parser named with no target is a gap.\n# Input a driver crate decodes, or a JSON field read through a checked getter, has no row: no parser of rivet reads it.\n\n"
+    };
 }
 
 /// What a row varies over, read off its body: nothing, or the columns of a product enum.
@@ -251,7 +255,8 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         | Matrix::CrossConfig
         | Matrix::TypeFidelity
         | Matrix::CdcTypeFidelity
-        | Matrix::SourceConformance => ("SourceType", Axis::Source.columns()),
+        | Matrix::SourceConformance
+        | Matrix::Fuzz => ("SourceType", Axis::Source.columns()),
     }
 }
 

@@ -9,6 +9,7 @@ pub mod artifact;
 pub mod attr;
 pub mod crash;
 pub mod csv;
+pub mod fuzz;
 pub mod kind;
 pub mod leftover;
 pub mod partition;

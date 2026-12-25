@@ -313,7 +313,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | destination | S | scenario attribute | `DestinationType::ALL` (`crates/rivet-config/src/config/destination.rs:71`) | none | none |
 | durability-ordering | S | the rows of `tests/scenarios/src/runner.rs`; the crash-order rows by phase are the resilience matrix's | `Runner::all()`: `BatchRunner::ALL`, then the change stream; a harness axis (decision 1) | `Reach`, derived from what a runner is (how it cuts the source, parallel, resumes); a runner carried by a `Seam` has no cell of its own | none |
 | fail-loud | S | scenario rows, each a condition its body triggers through the product and declares the codes it must raise; completeness is read from `codes::ALL` (`crates/rivet-core/src/error.rs:762`): every code whose `ErrorKind` (`error.rs:459`) is Refusal, Integrity or Internal has at least one row, else the guard is RED | `SourceType::ALL` for a body that takes a `SourceType`; a row whose bodies live in other crates or on a stand lists them as external cells | capability answer; a code no engine can reach is a finding, not a cell | none |
-| fuzz | A | `FuzzTarget::ALL` (to add), one variant per entry fn of `src/fuzz.rs` (six today, from `:16`); `fuzz_outbound_url_gate` has no entry fn and is deleted | `FuzzTarget::engine()` (to add): one engine or none | none | waits for step 6 (`fuzz.rs` moves to `rivet-pipeline`) |
+| fuzz | A | `FuzzTarget::ALL` (`tests/scenarios/src/fuzz.rs`), a harness axis (decision 1): one variant per entry fn of `src/fuzz.rs`; `every_fuzz_matrix_target_is_fully_wired` holds it equal to the entry fns, the binaries of the fuzz crate and the nightly jobs. A parser no target feeds is a row with a gap; `fuzz_outbound_url_gate` had no entry fn and is deleted | none: a target reads bytes, so every row runs once and names its engines in its text | none | none |
 | guarantee | R | the owner's sentence list; each test names its guarantee id in its scenario attribute | none | none | none |
 | load-mode | S | scenario attribute; every row names one test and says which load modes it is about, because most modes have their own write contract | `LoadMode::ALL` (`crates/rivet-load/src/load_settings.rs:11`) | none: every row runs once; the old `na` cells said that a mode has another contract or passes the same shared seam, which is now the row's text | none |
 | load-spec | A | `PartitionBy::ALL` (`tests/scenarios/src/partition.rs`, held to `PartitionForm::VARIANT_NAMES`), the column form over `CommonKind::ALL`; `Granularity::ALL` and `LoadMode::ALL` swept in the body; the hand tests as scenario rows | `LoadTargetKind::ALL` | none: a form a warehouse lacks is a cell that asserts its coded refusal | none |
@@ -345,7 +345,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | `ChangeOp::ALL` through `enum_with_all!` | `rivet-source` | hand op rows | cdc |
 | `CdcOption` with `ALL` and `owner() -> Option<SourceType>` | `rivet-config`, beside `CdcExportConfig` | the hand engine column of engine-owned `cdc` flags (`--slot`, `--server-id`, `--capture-instance`) | cdc-cli-surface |
 | `SourceMethod` with `ALL`, done 2026-12-25 in the harness; no product `EngineStep`, which only a test would read | `tests/scenarios` | the hand method rows | source-conformance |
-| `FuzzTarget` with `ALL` and `engine()` | `rivet-pipeline` behind feature `fuzzing`, with `fuzz.rs` (step 6) | the hand fuzz rows | fuzz |
+| `FuzzTarget` with `ALL`, done 2026-12-25 in the harness; no product enum, which only a test would read | `tests/scenarios` | the hand fuzz rows | fuzz |
 | a connection-URL capability | `rivet-config`, `Capability` | hand "driver owns the parse" `na` | none yet: the url-safety rows need no engine column (2026-12-22); it is added with its first product reader (decision 2) |
 | `StateBackend` with `ALL`, from `StateRef` (`crates/rivet-state/src/state/mod.rs:157`) | `rivet-state` (decision 6) | `tests/common/state_db.rs:26` | the state cells of every matrix with a backend axis |
 | scenario attribute: each body declares its matrix, row id and axis; the registry has `ALL` | `tests/scenarios` (harness, rule 18) | every hand row of the S matrices | the 13 S matrices and the scenario rows of behaviour, cdc-axis, csv-fidelity, mode-transition, resilience, sabotage |
@@ -385,7 +385,7 @@ A report's guard checks that the file equals its generator's output and that eve
 | 5 | `CdcPhase` | cdc-axis | no |
 | 6 | `SourceMethod`, in `tests/scenarios` | source-conformance | no |
 | 7 | `Runner`, in `tests/scenarios` | durability-ordering, runner-coverage | no |
-| 8 | `FuzzTarget` | fuzz | yes: step 6 |
+| 8 | `FuzzTarget`, in `tests/scenarios` | fuzz | no |
 | 9 | typed gate-check id (ADR-0043 H10) | release-gate | no |
 | 10 | none | attestation, guarantee, perf, bench, cdc-evidence | no |
 
