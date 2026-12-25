@@ -795,9 +795,7 @@ impl PgChangeStream {
         }
         let existing = slot_plugin_on(&mut client, slot)?;
         let created = existing.is_none();
-        if created {
-            super::slot_move::refuse_an_interrupted_move(&mut client, slot)?;
-        }
+        super::slot_move::check_for_an_interrupted_move(&mut client, slot, existing.is_some())?;
         let plugin = match slot_action(slot, existing.is_some(), prior) {
             SlotAction::Reuse => {
                 refuse_a_foreign_slot_plugin(slot, existing.clone())?;
@@ -1697,18 +1695,6 @@ fn search_path_schema(client: &mut Client, cfg: &str) -> Result<Option<String>> 
         .map(|r| r.get(0)))
 }
 
-/// The `oid` of the relation routing elects for `cfg`; a TRUNCATE or a rewrite of the table keeps it.
-pub(crate) fn table_number(client: &mut Client, cfg: &str) -> Result<Option<String>> {
-    let Some((schema, table)) = PgChangeStream::elect_relation(client, cfg, false)? else {
-        return Ok(None);
-    };
-    let row = client.query_one(
-        "SELECT to_regclass(format('%I.%I', $1::pg_catalog.text, $2::pg_catalog.text))::pg_catalog.oid::pg_catalog.text",
-        &[&schema, &table],
-    )?;
-    Ok(row.get(0))
-}
-
 /// The type labels of a captured table's change that the session has not met, in the order they appear.
 fn unmet_labels<'a>(
     line: &'a td_line::Line<'_>,
@@ -2091,8 +2077,8 @@ fn rebaseline_steps(slot: &str) -> String {
          those rows again first."
     );
     format!(
-        "Re-baseline the stream in this order: {drop_slot}move every file out of the export's \
-         destination, delete the export's `cdc_snapshot` rows, {truncate}give it \
+        "Re-baseline the stream in this order: {drop_slot}delete the checkpoint file \
+         if there is one, move every file out of the export's destination, delete the export's `cdc_snapshot` rows, {truncate}give it \
          `cdc.initial: snapshot`, and re-run. The new baseline reads the table as it is now, \
          under the column's current type.{late}"
     )
@@ -3710,8 +3696,8 @@ mod tests {
             order: first drop its slot (`SELECT pg_drop_replication_slot('the_slot')` on the \
             source): a PostgreSQL stream resumes from its slot, not from a checkpoint file, and a \
             re-baseline that keeps the slot reads the same log from the same position and \
-            refuses again; then move every file out of the export's destination, delete the \
-            export's `cdc_snapshot` rows, truncate its `<table>__changes` table if a warehouse \
+            refuses again; then delete the checkpoint file if there is one, move every file out \
+            of the export's destination, delete the export's `cdc_snapshot` rows, truncate its `<table>__changes` table if a warehouse \
             load consumes the stream, give it `cdc.initial: snapshot`, and re-run. The new \
             baseline reads the table as it is now, under the column's current type. If a \
             re-baseline already ran before the slot was dropped, it wrote a snapshot into the \
@@ -4849,7 +4835,10 @@ mod tests {
                     "first drop its slot (`SELECT pg_drop_replication_slot('s1')` on the source)"
                 )
                 && why.contains("resumes from its slot, not from a checkpoint file")
-                && why.contains("move every file out of the export's destination")
+                && why.contains(
+                    "refuses again; then delete the checkpoint file if there is one, move every \
+                     file out of the export's destination"
+                )
                 && why.contains("delete the export's `cdc_snapshot` rows")
                 && why.contains(
                     "delete the export's `cdc_snapshot` rows, truncate its `<table>__changes` table \
@@ -4857,8 +4846,7 @@ mod tests {
                 )
                 && why.contains("`cdc.initial: snapshot`")
                 && why.contains("If a re-baseline already ran before the slot was dropped")
-                && why.contains("RIVET_SOURCE_CDC_LOG_GAP")
-                && !why.contains("delete the checkpoint"),
+                && why.contains("RIVET_SOURCE_CDC_LOG_GAP"),
             "{why}"
         );
         assert_eq!(ev.after.unwrap()[0], RivetValue::Int(1));
@@ -5455,17 +5443,9 @@ mod tests {
                         vec![]
                     },
                 },
-                Script {
-                    statement: "to_regclass(format(",
-                    params: vec![Type::TEXT.oid(), Type::TEXT.oid()],
-                    columns: vec![Type::TEXT.oid()],
-                    rows: vec![vec![text("16385")]],
-                },
             ]);
             let elected = PgChangeStream::elect_relation(&mut stream.client, "t", false).unwrap();
             assert_eq!(elected, held.then(|| ("public".into(), "t".into())));
-            let number = table_number(&mut stream.client, "t").unwrap();
-            assert_eq!(number.as_deref(), held.then_some("16385"));
         }
     }
 

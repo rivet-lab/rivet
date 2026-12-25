@@ -3781,6 +3781,22 @@ seeds:
         na: "the database is part of the MongoDB URL; the collection is bound to its incarnation instead"
       oracle:
         cells: [incremental_login_picks_another_schema_oracle]
+  - name: recreated-table-read-on
+    class: "the stored cursor of a SQL export is not bound to the table it was written reading, so after that table is dropped and created again under its name the run goes on from the old position, skips the new rows below it and ends exit 0"
+    history: "2026-12-24 - the case left by the refilled-source refusal: a table created again whose rows already reach past the cursor; the number the catalog gives a table (PostgreSQL oid, SQL Server object_id, Oracle object_id) is now part of the stored population and of the run shape; this seed compares no number of a stored cursor"
+    scope: source
+    switch: recreated-table-read-on
+    engines:
+      postgres:
+        cells: [incremental_table_dropped_and_created_again_postgres]
+      mysql:
+        na: "the MySQL catalog shows a login no number of a table that survives an ALTER, so nothing there is compared"
+      mssql:
+        cells: [incremental_table_dropped_and_created_again_mssql]
+      mongo:
+        na: "a collection is bound to its UUID by mongo-progress-not-bound-to-incarnation"
+      oracle:
+        cells: [incremental_table_dropped_and_created_again_oracle]
   - name: dropped-source-table-uncoded
     class: "a verdict every engine types (the relation the export reads does not exist) is recognised by no path, so each path ends with the raw driver error or a generic query-failed code instead of the one refusal"
     history: "2026-10-16 - found by hand on the pilot client's shape (MySQL -> GCS -> BigQuery, cron): an export whose source table was dropped failed as `MySqlError { ERROR 1146 (42S02): Table 'rivet.drop_probe_b' doesn't exist }` with no RIVET_* code (PostgreSQL too), RIVET_SOURCE_QUERY_FAILED on SQL Server and Oracle, through 0.31.0; fixed by one `names_a_missing_relation` / `code_a_missing_relation` on every path that reads the table"
@@ -6968,6 +6984,22 @@ seeds:
         na: "a SQL Server CLR type is delivered as hex, not refused with this text"
       mongo:
         na: "a document source has no declared object column type"
+  - name: oracle-xmltype-refused
+    class: "a type name the source driver starts to report is absent from the engine's type table, so a column rivet delivered is refused with RIVET_TYPE_UNSAFE_MAPPING"
+    history: "2026-12-25: oracledb beta.7 names XMLTYPE, beta.4 described it as OBJECT; the entry left the table with one change and the driver moved with another, so every batch export of an XMLTYPE column stopped"
+    scope: source
+    engines:
+      oracle:
+        switch: oracle-xmltype-refused
+        cells: [edge_oracle_types_export_losslessly]
+      postgres:
+        na: "a PostgreSQL type without a table entry is delivered as the server's text, not refused"
+      mysql:
+        na: "XMLTYPE is Oracle's; MySQL has no XML column type"
+      mssql:
+        na: "XMLTYPE is Oracle's; the SQL Server table reads `xml` by its wire number, not by a name the driver spells"
+      mongo:
+        na: "a document source has no declared column wire type"
   - name: mssql-text-over-datetime-refused
     class: "a SQL Server `datetime2`, `datetimeoffset`, `datetime` or `smalldatetime` column declared `text` under `columns:` is refused with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH, so a value past 1677..2262 that the refusal says to deliver as text has no remedy"
     history: "ADR-0038 CP1, owner rule 2026-11-24: a value the native type cannot hold is delivered as its server text; the SQL Server override table read no text for a temporal"
@@ -10479,3 +10511,20 @@ seeds:
           - a_second_baseline_waits_for_an_emptied_log_mssql
           - a_second_baseline_waits_for_an_emptied_log_mongo
           - a_second_baseline_waits_for_an_emptied_log_oracle
+
+  - name: move-slot-takes-another-databases-slot
+    class: "`rivet state move-slot` acts on a replication slot by its name alone, though names are shared by every database of a server, so it moves a slot of another database into its own at exit 0 and the owner's stream stops"
+    history: "2026-12-25 - a walk of the command's cases with the built binary of main b7338af9 on PostgreSQL 16; the command was in no release"
+    scope: source
+    switch: move-slot-takes-another-databases-slot
+    engines:
+      postgres:
+        cells: ["lib:live_a_slot_of_another_database_is_not_taken"]
+      mysql:
+        na: "a binlog position is a checkpoint of rivet's own: the server keeps no slot, and the command answers that nothing changed"
+      mssql:
+        na: "no replication slot: the command answers that nothing changed"
+      oracle:
+        na: "no replication slot: the command answers that nothing changed"
+      mongo:
+        na: "no replication slot: the command answers that nothing changed"

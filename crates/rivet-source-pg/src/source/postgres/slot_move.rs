@@ -1,6 +1,7 @@
 //! Moving a `test_decoding` slot to `pgoutput` at the position it holds, with no re-baseline.
 
 use postgres::Client;
+use postgres::error::SqlState;
 
 use super::cdc::{SlotPlugin, slot_exists_on, slot_plugin_on, slot_plugin_refusal};
 use super::pgoutput_stream::{SlotRef, sends_binary};
@@ -44,18 +45,61 @@ fn next(slot: Option<SlotPlugin>, held: bool) -> Next {
     }
 }
 
-/// A refusal of the move, which leaves the stream as it was.
-fn refused(why: &str) -> anyhow::Error {
-    crate::error::coded(
-        crate::error::codes::SOURCE_CDC_PREREQUISITE,
-        format!("pg cdc: {why} Nothing was moved, and the stream reads its slot as before."),
+/// What a refusal says when the old slot is still in place.
+const UNTOUCHED: &str = "Nothing was moved, and the stream reads its slot as before.";
+
+/// What a failure says once the old slot is dropped and its position is in `held` only.
+fn halfway(slot: &str, held: &str) -> String {
+    format!(
+        "The move is not finished: slot '{slot}' is dropped, its position is kept by slot '{held}', and the \
+         export does not run until this command is repeated and succeeds."
     )
 }
 
-/// The refusal of a stream opened while only the holding slot has its position, or `Ok` when no move was interrupted.
-pub(crate) fn refuse_an_interrupted_move(client: &mut Client, slot: &str) -> Result<()> {
+/// A refusal of the move, which leaves the stream as it was.
+fn refused(why: &str) -> anyhow::Error {
+    refused_leaving(why, UNTOUCHED)
+}
+
+/// A refusal of the move, with `left`: what is on the server now.
+fn refused_leaving(why: &str, left: &str) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        format!("pg cdc: {why} {left}"),
+    )
+}
+
+/// The server's error on a step over `slot`, with its remedy when the server is full or the slot is busy, and `left`.
+pub(super) fn step_failed(e: postgres::Error, slot: &str, left: &str) -> anyhow::Error {
+    let why = match e.code() {
+        Some(c) if *c == SqlState::CONFIGURATION_LIMIT_EXCEEDED => format!(
+            "the server has no free replication slot for a copy of slot '{slot}'. Raise `max_replication_slots` \
+             or drop a slot that nothing needs, then repeat this command."
+        ),
+        Some(c) if *c == SqlState::OBJECT_IN_USE => format!(
+            "slot '{slot}' is being read by another process. Stop that reader, then repeat this command."
+        ),
+        _ => return anyhow::Error::new(e).context(left.trim_end_matches('.').to_string()),
+    };
+    refused_leaving(&why, left)
+}
+
+/// Refuse a stream whose position only the holding slot has; warn when the holding slot is left beside a slot that `exists`.
+pub(crate) fn check_for_an_interrupted_move(
+    client: &mut Client,
+    slot: &str,
+    exists: bool,
+) -> Result<()> {
     let held = holding_slot(slot);
-    if slot_exists_on(client, &held)? {
+    if !slot_exists_on(client, &held)? {
+        return Ok(());
+    }
+    if exists {
+        log::warn!(target: "rivet::source::postgres::cdc",
+            "pg cdc: slot '{held}' was left by an interrupted `rivet state move-slot` and makes the server keep WAL. \
+             This run reads slot '{slot}' and is not affected; run that command for this export again to finish it."
+        );
+    } else {
         crate::rivet_bail!(
             crate::error::codes::SOURCE_CDC_PREREQUISITE,
             "pg cdc: slot '{slot}' is missing because `rivet state move-slot` was interrupted; its position \
@@ -69,26 +113,24 @@ pub(crate) fn refuse_an_interrupted_move(client: &mut Client, slot: &str) -> Res
 pub(crate) fn move_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotMove> {
     let slot = at.slot;
     let held = holding_slot(slot);
+    refuse_a_slot_of_another_database(client, slot, &held)?;
     match next(
         slot_plugin_on(client, slot)?,
         slot_exists_on(client, &held)?,
     ) {
         Next::Start { leftover } => {
             if leftover {
-                drop_one(client, &held)?;
+                drop_one(client, &held, UNTOUCHED)?;
             }
             refuse_an_unmovable_slot(client, at)?;
             publication::publish_for_a_new_slot(client, at)?;
             publication::wait_for_older_writers(client, at.publication, publication::WRITER_WAIT)?;
             refuse_changes_older_than_the_publication(client, at)?;
-            copy(client, slot, &held)?;
-            if let Err(e) = drop_one(client, slot) {
-                drop_one(client, &held)?;
-                return Err(e);
-            }
-            copy(client, &held, slot)?;
+            copy(client, slot, &held, UNTOUCHED)?;
+            drop_the_old_slot(client, slot, &held)?;
+            copy(client, &held, slot, &halfway(slot, &held))?;
         }
-        Next::Resume => copy(client, &held, slot)?,
+        Next::Resume => copy(client, &held, slot, &halfway(slot, &held))?,
         Next::Finish => {}
         Next::Already => return Ok(SlotMove::Already),
         Next::Missing => {
@@ -100,8 +142,30 @@ pub(crate) fn move_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotMove
             return Err(refused(&slot_plugin_refusal(slot, &plugin)));
         }
     }
-    drop_one(client, &held)?;
+    let left = format!(
+        "Slot '{slot}' is moved and the export can run; repeat this command to drop slot '{held}', which is left over."
+    );
+    drop_one(client, &held, &left)?;
     Ok(SlotMove::Moved)
+}
+
+/// Refuse a slot, or its holding slot, that another database of the server owns: a copy would take it from there.
+fn refuse_a_slot_of_another_database(client: &mut Client, slot: &str, held: &str) -> Result<()> {
+    let other = client.query_opt(
+        "SELECT slot_name::pg_catalog.text, database::pg_catalog.text, current_database()::pg_catalog.text \
+           FROM pg_replication_slots \
+          WHERE slot_name IN ($1, $2) AND database <> current_database() LIMIT 1",
+        &[&slot, &held],
+    )?;
+    let Some(row) = seeded!("move-slot-takes-another-databases-slot", None, other) else {
+        return Ok(());
+    };
+    let [name, owner, here]: [String; 3] = [row.get(0), row.get(1), row.get(2)];
+    Err(refused(&format!(
+        "slot '{name}' belongs to database '{owner}', and this source reads database '{here}'. Slot names are \
+         shared by all databases of a server: give this export a `cdc.slot` of its own, or run the command with \
+         the config that reads '{owner}'."
+    )))
 }
 
 /// Refuse a slot that `pgoutput` cannot serve, or whose copy would lose a setting.
@@ -153,30 +217,51 @@ fn refuse_changes_older_than_the_publication(client: &mut Client, at: SlotRef<'_
     )))
 }
 
-/// Copy the logical slot `from` as a `pgoutput` slot named `to`, at the same position.
-fn copy(client: &mut Client, from: &str, to: &str) -> Result<()> {
-    client.execute(
-        "SELECT pg_copy_logical_replication_slot($1, $2, false, 'pgoutput')",
-        &[&from, &to],
-    )?;
+/// Drop the old slot once `held` has its position; when the server kept the old slot, `held` goes instead.
+fn drop_the_old_slot(client: &mut Client, slot: &str, held: &str) -> Result<()> {
+    let Err(e) = client.execute("SELECT pg_drop_replication_slot($1)", &[&slot]) else {
+        return Ok(());
+    };
+    if slot_exists_on(client, slot).unwrap_or(false) {
+        drop_one(client, held, UNTOUCHED)?;
+        return Err(step_failed(e, slot, UNTOUCHED));
+    }
+    let unknown = format!(
+        "It is not known whether slot '{slot}' was dropped; no change is lost, and this command repeated goes on from either state."
+    );
+    Err(step_failed(e, slot, &unknown))
+}
+
+/// Copy the logical slot `from` as a `pgoutput` slot named `to`, at the same position; a failure says what is `left`.
+fn copy(client: &mut Client, from: &str, to: &str, left: &str) -> Result<()> {
+    client
+        .execute(
+            "SELECT pg_copy_logical_replication_slot($1, $2, false, 'pgoutput')",
+            &[&from, &to],
+        )
+        .map_err(|e| step_failed(e, from, left))?;
     let same: bool = client
         .query_one(
             "SELECT count(DISTINCT confirmed_flush_lsn) = 1 AND count(*) = 2 FROM pg_replication_slots WHERE slot_name IN ($1, $2)",
             &[&from, &to],
-        )?
+        )
+        .map_err(|e| step_failed(e, from, left))?
         .get(0);
     if same {
         return Ok(());
     }
-    drop_one(client, to)?;
-    Err(refused(&format!(
-        "slot '{from}' moved while it was copied, so another reader uses it."
-    )))
+    drop_one(client, to, left)?;
+    Err(refused_leaving(
+        &format!("slot '{from}' moved while it was copied, so another reader uses it."),
+        left,
+    ))
 }
 
-/// Drop one slot by name.
-fn drop_one(client: &mut Client, slot: &str) -> Result<()> {
-    client.execute("SELECT pg_drop_replication_slot($1)", &[&slot])?;
+/// Drop one slot by name; a failure says what is `left`.
+fn drop_one(client: &mut Client, slot: &str, left: &str) -> Result<()> {
+    client
+        .execute("SELECT pg_drop_replication_slot($1)", &[&slot])
+        .map_err(|e| step_failed(e, slot, left))?;
     Ok(())
 }
 

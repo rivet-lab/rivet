@@ -5,7 +5,8 @@ use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::plan::ResolvedRunPlan;
 use crate::source::Source;
-use crate::sql::NamePart;
+use crate::sql::{FoundRelation, NamePart};
+use crate::state::FoundTable;
 
 /// How many names of one query are looked up.
 const NAMES_ASKED: usize = 24;
@@ -42,17 +43,14 @@ pub(crate) fn bound_to_schemas(
         return Ok(None);
     }
     let schemas = src.catalog().schemas_of(&tables)?;
-    let found_tables = tables
-        .iter()
-        .zip(schemas)
-        .filter_map(|(name, schema)| {
-            let (table, written) = name.split_last()?;
-            let written = written.last().map(|part| part.name.as_str());
-            Some(crate::state::found_table(&schema?, written, &table.name))
-        })
-        .collect();
+    let found_tables = tables.iter().zip(schemas).filter_map(|(name, found)| {
+        let ((table, written), found) = (name.split_last()?, found?);
+        let written = written.last().map(|part| part.name.as_str());
+        let FoundRelation { schema, number } = found;
+        Some(FoundTable::new(&schema, written, &table.name, number))
+    });
     Ok(Some(ResolvedRunPlan {
-        found_tables,
+        found_tables: found_tables.collect(),
         ..plan.clone()
     }))
 }
@@ -370,9 +368,12 @@ mod tests {
     #[test]
     fn the_schemas_found_are_carried_by_the_plan() {
         let plan = sql_plan(crate::config::SourceType::Postgres, keyset(true, true));
-        let mut found = ScriptedSource::over(ScriptedCatalog::default().schemas(&["mta", "S"]));
+        let mut found =
+            ScriptedSource::over(ScriptedCatalog::default().schemas(&["mta\u{1e}7", "S"]));
         let bound = bound_to_schemas(&plan, &mut found).unwrap().unwrap();
-        assert_eq!(bound.found_tables, ["mta.t", "=S.u"]);
+        let mta = FoundTable::new("mta", None, "t", Some("7".into()));
+        let written = FoundTable::new("S", Some("S"), "u", None);
+        assert_eq!(bound.found_tables, [mta, written]);
         assert_ne!(
             bound.progress_key().population,
             plan.progress_key().population
@@ -450,7 +451,7 @@ mod tests {
         let held = ScriptedSource::over(ScriptedCatalog::default().schemas(&["", "ref"]));
         let mut meta = MetaConn::holding(&plan.source, held);
         let bound = bound_over_the_run(&plan, &mut meta, "c.yaml").plan;
-        assert_eq!(bound.unwrap().found_tables, ["ref.u"]);
+        assert_eq!(bound.unwrap().found_tables[0].name(), "ref.u");
         let mut none = MetaConn::empty(&plan.source);
         let unasked = bound_over_the_run(&plan, &mut none, "c.yaml");
         assert!(unasked.plan.is_none() && unasked.asked.error.is_some());

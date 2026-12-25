@@ -25,7 +25,7 @@ pub(super) enum OraKind {
     /// ROWID / UROWID.
     Rowid,
     Json,
-    /// XMLTYPE, which the driver describes as an object type, or any other object type.
+    /// XMLTYPE or an object type, which older drivers describe alike.
     Object,
     Vector,
     Other,
@@ -33,7 +33,7 @@ pub(super) enum OraKind {
 }
 
 /// Every driver type rivet decides on, with its kind; any other is `OraKind::Other`.
-pub(super) const DRIVER_TYPES: [(&str, OraKind); 26] = [
+pub(super) const DRIVER_TYPES: [(&str, OraKind); 27] = [
     ("DB_TYPE_NUMBER", OraKind::Number),
     ("DB_TYPE_BINARY_FLOAT", OraKind::BinaryFloat),
     ("DB_TYPE_BINARY_DOUBLE", OraKind::BinaryDouble),
@@ -59,6 +59,7 @@ pub(super) const DRIVER_TYPES: [(&str, OraKind); 26] = [
     ("DB_TYPE_UROWID", OraKind::Rowid),
     ("DB_TYPE_JSON", OraKind::Json),
     ("DB_TYPE_OBJECT", OraKind::Object),
+    ("DB_TYPE_XMLTYPE", OraKind::Object),
     ("DB_TYPE_VECTOR", OraKind::Vector),
 ];
 
@@ -71,6 +72,7 @@ impl OraKind {
         DRIVER_TYPES
             .iter()
             .find(|(driver, _)| *driver == name)
+            .filter(|_| seeded!("oracle-xmltype-refused", name != "DB_TYPE_XMLTYPE", true))
             .map_or(Self::Other, |(_, kind)| *kind)
     }
 
@@ -106,10 +108,11 @@ pub(super) fn native_label(meta: &Metadata) -> String {
     label_of(meta.db_type().name())
 }
 
-/// The lowercase native label of the driver type `name`; the driver fetches an NCLOB as `LONG_NVARCHAR`.
+/// The lowercase native label of the driver type `name`: an NCLOB is fetched as `LONG_NVARCHAR`, an XMLTYPE keeps the label `object`.
 pub(super) fn label_of(name: &str) -> String {
     match name.trim_start_matches("DB_TYPE_") {
         "LONG_NVARCHAR" => "nclob".into(),
+        "XMLTYPE" => "object".into(),
         described => described.to_lowercase(),
     }
 }
@@ -150,15 +153,15 @@ mod tests {
         assert_eq!(k("DB_TYPE_UROWID"), OraKind::Rowid);
         assert_eq!(k("DB_TYPE_JSON"), OraKind::Json);
         assert_eq!(k("DB_TYPE_OBJECT"), OraKind::Object);
+        assert_eq!(k("DB_TYPE_XMLTYPE"), OraKind::Object);
         assert_eq!(k("DB_TYPE_VECTOR"), OraKind::Vector);
-        for t in ["BFILE", "XMLTYPE"] {
-            assert_eq!(k(&format!("DB_TYPE_{t}")), OraKind::Other, "{t}");
-        }
+        assert_eq!(k("DB_TYPE_BFILE"), OraKind::Other);
     }
 
     #[test]
     fn a_driver_type_is_labelled_by_the_column_type_it_is_fetched_from() {
         assert_eq!(label_of("DB_TYPE_LONG_NVARCHAR"), "nclob");
+        assert_eq!(label_of("DB_TYPE_XMLTYPE"), "object");
         assert_eq!(label_of("DB_TYPE_LONG"), "long");
         assert_eq!(label_of("DB_TYPE_TIMESTAMP_TZ"), "timestamp_tz");
     }

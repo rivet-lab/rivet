@@ -5997,7 +5997,7 @@ define_scenarios! {
     ContractCdcValueUnderATypeNoCatalogBearsRemedyIntoAWarehouse => {
         matrix: OperatorContract,
         id: "cdc_value_under_a_type_no_catalog_bears_remedy_into_a_warehouse",
-        what: "a PostgreSQL CDC stream loaded into ClickHouse and refused for a value under a type no catalog type bears: the printed remedy followed in order (slot dropped, destination emptied, `cdc_snapshot` rows deleted, re-run) is refused by the load as RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) until the printed `<table>__changes` truncate is done, then the load ends exit 0 with the rows equal to the source. PostgreSQL only, as row `cdc_value_under_a_type_no_catalog_bears` says",
+        what: "a PostgreSQL CDC stream loaded into ClickHouse and refused for a value under a type no catalog type bears: the printed remedy followed in order (slot dropped, checkpoint file deleted, destination emptied, `cdc_snapshot` rows deleted, re-run) is refused by the load as RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) until the printed `<table>__changes` truncate is done, then the load ends exit 0 with the rows equal to the source. PostgreSQL only, as row `cdc_value_under_a_type_no_catalog_bears` says",
         codes: &[],
         needs: &[],
         body: Body::External(External {
@@ -7010,6 +7010,30 @@ define_scenarios! {
             file: "tests/live/live_mode_transition.rs",
             body: "an_interrupted_run_login_picks_another_schema",
             stem: "an_interrupted_run_login_picks_another_schema",
+        }),
+    };
+    TransitionIncrementalTableCreatedAgain => {
+        matrix: ModeTransition,
+        id: "incremental_table_dropped_and_created_again",
+        what: "MT8 — the source table is dropped and created again under its name, with the rows it held and three more: another stream, told by the number the catalog gives a table, refused twice by `run` and once by `check` and `plan`; `state accept` continues from the cursor, `state reset` and an export of its own deliver the table in full; on MySQL, whose catalog shows a login no such number, the run continues from the cursor",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_table_dropped_and_created_again",
+            stem: "incremental_table_dropped_and_created_again",
+        }),
+    };
+    TransitionInterruptedRunTableCreatedAgain => {
+        matrix: ModeTransition,
+        id: "interrupted_run_table_dropped_and_created_again",
+        what: "an interrupted range-chunk run resumed after its table was dropped and created again: refused twice (RIVET_STATE_RUN_SHAPE_CHANGED), `state reset-chunks` starts a full pass; on MySQL, whose catalog shows a login no number of a table, the resume finishes the run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "an_interrupted_run_table_created_again",
+            stem: "an_interrupted_run_table_created_again",
         }),
     };
     TransitionIncrementalRepointedAtAnotherTable => {
