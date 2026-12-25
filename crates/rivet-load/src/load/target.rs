@@ -23,6 +23,9 @@ pub trait Warehouse: Send + Sync + std::fmt::Debug {
     /// The `ORDER BY` expressions of a change log's position from `engine`, most significant first.
     fn position_order(&self, engine: crate::config::SourceType) -> Vec<String>;
 
+    /// `text` read as a value of type `ty`, NULL when it is none; `None` for a type with no text form here.
+    fn parse_text(&self, text: &str, ty: &TargetType) -> Option<String>;
+
     /// Whether `ORDER BY … DESC` puts NULL first.
     fn sorts_null_first_descending(&self) -> bool;
 

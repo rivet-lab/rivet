@@ -987,7 +987,7 @@ fn a_compact_or_rebaseline_flag_on_a_warehouse_that_never_compacts_is_an_interna
         plan.load.target = target;
         let loader = crate::targets::build_loader(&plan, "run", &Default::default());
         let pk = ["id".to_string()];
-        let order = cdc::CompactOrder::Cursor("ts".into());
+        let order = cdc::CompactOrder::Cursor(cdc::CursorKey::of("ts", &[]));
         for err in [
             loader.compact("t", &spec_ok(), &pk, order).map(|_| ()),
             loader
