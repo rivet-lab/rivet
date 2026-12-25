@@ -33,7 +33,7 @@ seeds:
       oracle:
         na: "init always writes the owner of an Oracle table"
       mongo:
-        na: "no schemas"
+        na: "no schemas: a collection is named in the one database the URL opened"
 
   - name: mysql-no-database-read-as-text
     class: "a MySQL URL that names no database makes SELECT DATABASE() NULL, read as text: `check` and `run` of a chunked export panic, exit 101, a schema-qualified `table:` included"
