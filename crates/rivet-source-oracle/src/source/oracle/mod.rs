@@ -56,12 +56,12 @@ fn coded_failure(e: &oracledb::Error) -> anyhow::Error {
 
 /// The class of a failure the driver raised itself: a closed or silent connection reconnects, a socket error follows its kind, anything else is final.
 fn driver_class(e: &oracledb::Error) -> crate::error::retry::RetryClass {
-    use crate::error::retry::{PERMANENT, TRANSIENT_RECONNECT, classify_driver};
+    use crate::error::retry::{TRANSIENT_RECONNECT, classify_driver};
     use oracledb::ErrorKind::{CallTimeoutExceeded, DeadConnection, NotConnected};
     if matches!(e.kind(), DeadConnection) {
         return seeded!(
             "connection-cut-mid-row-not-retried",
-            PERMANENT,
+            crate::error::retry::PERMANENT,
             TRANSIENT_RECONNECT
         );
     }
