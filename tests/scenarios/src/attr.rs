@@ -5982,7 +5982,7 @@ define_scenarios! {
     ContractCdcValueUnderATypeNoCatalogBearsRemedyIntoAWarehouse => {
         matrix: OperatorContract,
         id: "cdc_value_under_a_type_no_catalog_bears_remedy_into_a_warehouse",
-        what: "a PostgreSQL CDC stream loaded into ClickHouse and refused for a value under a type no catalog type bears: the printed remedy followed in order (slot dropped, destination emptied, `cdc_snapshot` rows deleted, re-run) is refused by the load as RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) until the printed `<table>__changes` truncate is done, then the load ends exit 0 with the rows equal to the source. PostgreSQL only, as row `cdc_value_under_a_type_no_catalog_bears` says",
+        what: "a PostgreSQL CDC stream loaded into ClickHouse and refused for a value under a type no catalog type bears: the printed remedy followed in order (slot dropped, checkpoint file deleted, destination emptied, `cdc_snapshot` rows deleted, re-run) is refused by the load as RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) until the printed `<table>__changes` truncate is done, then the load ends exit 0 with the rows equal to the source. PostgreSQL only, as row `cdc_value_under_a_type_no_catalog_bears` says",
         codes: &[],
         needs: &[],
         body: Body::External(External {

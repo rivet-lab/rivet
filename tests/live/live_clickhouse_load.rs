@@ -4940,12 +4940,22 @@ fn a_postgres_re_baseline_after_a_dropped_slot_loads_only_after_the_printed_trun
     );
 }
 
-/// A PostgreSQL unresolved-label refusal on a warehouse-loaded stream: the printed remedy followed literally, truncate included, loads the source; without the truncate the load is refused.
+/// A PostgreSQL unresolved-label refusal on a warehouse-loaded stream: the printed remedy followed literally, truncate included, loads the source; without the truncate the load is refused. Over both slot kinds.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate() {
     let (_clickhouse, gcs, _pg_cdc) = needs::<(ClickHouse, FakeGcs, PostgresCdc)>();
     ensure_gcs_bucket(BUCKET);
+    for make_slot in SLOT_KINDS {
+        an_unresolved_label_remedy_loads_after_the_changes_truncate(make_slot, &gcs.url());
+    }
+}
+
+/// The body of the cell above on a stream whose slot `make_slot` makes.
+fn an_unresolved_label_remedy_loads_after_the_changes_truncate(
+    make_slot: fn(&mut postgres::Client, &str, &[&str]),
+    gcs: &str,
+) {
     let tbl = unique_name("rivet_ch_pglabel");
     let slot = unique_name("rivet_ch_label_slot");
     let dom = unique_name("rivet_ch_dom");
@@ -4959,9 +4969,13 @@ fn a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate()
     ))
     .expect("seed");
     let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    make_slot(&mut pg(), &slot, &[&tbl]);
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("chlabel");
-    let rig = into_clickhouse(Rig::pg_cdc(&tbl, &slot), &db).dest_gcs(BUCKET, &prefix, &gcs.url());
+    let ckpts = tempfile::tempdir().expect("checkpoint dir");
+    let ckpt = ckpts.path().join("cdc.ckpt");
+    let rig = into_clickhouse(Rig::pg_cdc(&tbl, &slot).checkpoint_path(ckpt.clone()), &db)
+        .dest_gcs(BUCKET, &prefix, gcs);
     let view = format!("{}.{tbl}", db.0);
     rig.run_ok();
     load(&rig);
@@ -4974,23 +4988,26 @@ fn a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate()
 
     pg().batch_execute(&format!(
         "INSERT INTO {tbl} VALUES (4, 4, ARRAY['b']); \
-         ALTER DOMAIN {dom} RENAME TO {dom}_renamed; \
+         ALTER TABLE {tbl} ALTER m TYPE text[]; DROP DOMAIN {dom}; \
          INSERT INTO {tbl} VALUES (5, 5, ARRAY['c'])"
     ))
-    .expect("rename under the open slot");
+    .expect("drop the type under the open slot");
     let refused = rig.run();
     let said = String::from_utf8_lossy(&refused.stderr).to_string();
     assert_eq!(refused.status.code(), Some(5), "{said}");
     assert!(
         said.contains("RIVET_SOURCE_CDC_CELL_UNSUPPORTED")
-            && said.contains(
-                "truncate its `<table>__changes` table if a warehouse load consumes the stream"
-            ),
+            && said.contains("truncate its `<table>__changes` table"),
         "the refusal names the changes truncate: {said}"
     );
 
     pg().execute("SELECT pg_drop_replication_slot($1)", &[&slot])
         .expect("remedy 1: drop the slot");
+    assert!(
+        said.contains("delete the checkpoint file if there is one"),
+        "the refusal names the checkpoint file: {said}"
+    );
+    std::fs::remove_file(&ckpt).expect("the checkpoint file");
     assert!(
         rig.empty_fake_gcs_destination() > 0,
         "remedy 2: the destination files"
