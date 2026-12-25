@@ -722,6 +722,22 @@ mod tests {
         .unwrap();
     }
 
+    /// Only the newest successful run of this source says which plan moved its cursor last.
+    #[test]
+    fn a_cursor_is_last_moved_by_the_plan_of_this_sources_newest_success() {
+        let (a, b) = ("pg://a/db", "pg://b/db");
+        let s = StateStore::open_in_memory().unwrap();
+        let moved = |plan: &str| s.cursor_last_moved_by_plan("orders", a, plan).unwrap();
+        assert!(!moved("p1"), "no run yet");
+        seed_run(&s, "a1", Some(a), "success", "2026-01-01T00:00:00Z");
+        assert!(s.record_applied_plan("a1", "p1").unwrap());
+        seed_run(&s, "a2", Some(a), "failed", "2026-01-02T00:00:00Z");
+        seed_run(&s, "b1", Some(b), "success", "2026-01-03T00:00:00Z");
+        assert!(moved("p1") && !moved("p2"));
+        seed_run(&s, "a3", Some(a), "success", "2026-01-04T00:00:00Z");
+        assert!(!moved("p1"), "a later run without the plan");
+    }
+
     /// Another source's newer unfinished or failed run is not this source's newest run, its failure, or its success; its own history, a row of no recorded source and a single source read as before.
     #[test]
     fn a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source() {
