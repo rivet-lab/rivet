@@ -1,17 +1,8 @@
 //! CDC current-state view: the latest change per key by `(__pos, __seq)`, a deleted row kept with `__is_deleted`.
 
 use crate::config::SourceType;
-use crate::config::capability::{Capability, EngineCapabilities as _};
 use crate::load::target::Warehouse;
 use crate::types::target::{TargetColumnSpec, TargetStatus, TargetType};
-
-/// The engine whose change log a stream loads from; the engine's own `CdcLoad` answer refuses the one with none, coded.
-pub(crate) fn loadable_engine(source: SourceType) -> anyhow::Result<SourceType> {
-    match source.refusal(Capability::CdcLoad) {
-        Some(refusal) => Err(refusal.raise()),
-        None => Ok(source),
-    }
-}
 
 /// The meta column that ranks rows of one position, or of one cursor value.
 pub const SEQ_COLUMN: &str = "__seq";
@@ -316,25 +307,4 @@ pub fn merge_inputs<'a>(
     let pk_refs = pk.iter().map(String::as_str).collect();
     let deleted_flag = specs.iter().any(|s| s.column_name == DELETE_FLAG_COLUMN);
     (columns, pk_refs, deleted_flag)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every engine loads from its own change log, and Oracle's preview stream is refused with its coded message.
-    #[test]
-    fn every_engine_loads_its_own_change_log_and_oracle_is_refused_coded() {
-        for source in SourceType::ALL {
-            match source.refusal(Capability::CdcLoad) {
-                None => assert_eq!(loadable_engine(source).unwrap(), source),
-                Some(refusal) => {
-                    let err = loadable_engine(source).unwrap_err();
-                    crate::error::assert_coded(&err, "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED", 1);
-                    assert_eq!(err.to_string(), refusal.why);
-                }
-            }
-        }
-        assert!(loadable_engine(SourceType::Oracle).is_err());
-    }
 }

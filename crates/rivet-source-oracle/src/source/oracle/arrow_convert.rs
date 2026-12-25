@@ -48,10 +48,18 @@ pub(super) fn oracle_type_to_rivet(
     })
 }
 
+/// The precision and scale of a `NUMBER` of each kind a declared one is read as.
+const NUMBERS: [(u8, i8); 3] = [(9, 0), (18, 0), (38, 0)];
+
+/// The common kinds a `NUMBER` column is read as.
+pub(super) fn number_kinds() -> Vec<CommonKind> {
+    NUMBERS.map(|(p, s)| number_kind(p, s)).to_vec()
+}
+
 /// The common kinds the columns the mapper tells apart are read as: every driver kind, the natives read by name and a `NUMBER` of each kind.
 pub(super) fn common_kinds() -> Vec<CommonKind> {
     let by_name = ["timestamp_tz", "interval", "json"].map(|n| (OraKind::Text, n, 0, 0));
-    let numbers = [(9, 0), (18, 0), (38, 0)].map(|(p, s)| (OraKind::Number, "number", p, s));
+    let numbers = NUMBERS.map(|(p, s)| (OraKind::Number, "number", p, s));
     let by_kind = OraKind::ALL.map(|kind| (kind, "", 0, 0));
     let columns = by_name.into_iter().chain(numbers).chain(by_kind);
     CommonKind::each_once(
@@ -348,25 +356,57 @@ pub(super) fn chrono_year(oracle: i32) -> i32 {
     }
 }
 
+/// A timestamp's fields as the driver decoded them; it can hold a year Oracle stored past its own range, which the driver's constructors refuse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Stamp {
+    year: i16,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    nanoseconds: u32,
+}
+
+impl Stamp {
+    /// The fields of a fetched value.
+    pub(super) fn of(t: &OracleTimestamp) -> Self {
+        Self {
+            year: t.year(),
+            month: t.month(),
+            day: t.day(),
+            hour: t.hour(),
+            minute: t.minute(),
+            second: t.second(),
+            nanoseconds: t.nanoseconds(),
+        }
+    }
+}
+
+impl std::fmt::Display for Stamp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&timestamp_text(self))
+    }
+}
+
 /// An Oracle timestamp's fields as a proleptic-Gregorian date-time, read as UTC.
-fn timestamp_datetime(t: &OracleTimestamp) -> Result<chrono::NaiveDateTime> {
+fn timestamp_datetime(t: &Stamp) -> Result<chrono::NaiveDateTime> {
     #[expect(clippy::as_conversions)]
-    let year = chrono_year(t.year() as i32);
+    let year = chrono_year(t.year as i32);
     #[expect(clippy::as_conversions)]
-    let date = chrono::NaiveDate::from_ymd_opt(year, t.month() as u32, t.day() as u32).ok_or_else(
-        || {
+    let date =
+        chrono::NaiveDate::from_ymd_opt(year, t.month as u32, t.day as u32).ok_or_else(|| {
             crate::error::coded(
                 crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
                 format!("oracle: invalid date {t}"),
             )
-        },
-    )?;
+        })?;
     #[expect(clippy::as_conversions)]
     let time = chrono::NaiveTime::from_hms_nano_opt(
-        t.hour() as u32,
-        t.minute() as u32,
-        t.second() as u32,
-        t.nanoseconds(),
+        t.hour as u32,
+        t.minute as u32,
+        t.second as u32,
+        t.nanoseconds,
     )
     .ok_or_else(|| {
         crate::error::coded(
@@ -378,13 +418,13 @@ fn timestamp_datetime(t: &OracleTimestamp) -> Result<chrono::NaiveDateTime> {
 }
 
 /// True for a stored year-10000 value that is a real instant: 1 January before 16:00, where a zoned value up to 9999-12-31 23:59:59.999999 with a negative offset lands.
-fn is_instant_past_the_ceiling(t: &OracleTimestamp) -> bool {
-    t.year() == 10000 && t.month() == 1 && t.day() == 1 && t.hour() < 16
+fn is_instant_past_the_ceiling(t: &Stamp) -> bool {
+    t.year == 10000 && t.month == 1 && t.day == 1 && t.hour < 16
 }
 
 /// The coded refusal for a timestamp Oracle stored or computed a year past its 9999 ceiling, whatever type the column reports, and, for an LTZ column, before its 4712 BC floor; a real instant just past the ceiling is delivered.
-fn timestamp_within_range(t: &OracleTimestamp, name: &str, ltz: bool) -> Result<()> {
-    let outside = (t.year() > 9999 && !is_instant_past_the_ceiling(t)) || (ltz && t.year() < -4712);
+fn timestamp_within_range(t: &Stamp, name: &str, ltz: bool) -> Result<()> {
+    let outside = (t.year > 9999 && !is_instant_past_the_ceiling(t)) || (ltz && t.year < -4712);
     if seeded!("oracle-ltz-year-past-ceiling-delivered", false, outside) {
         crate::rivet_bail!(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
@@ -403,12 +443,12 @@ fn timestamp_within_range(t: &OracleTimestamp, name: &str, ltz: bool) -> Result<
 }
 
 /// Microseconds since the Unix epoch for an Oracle timestamp's fields, read as UTC.
-pub(super) fn timestamp_micros(t: &OracleTimestamp) -> Result<i64> {
+pub(super) fn timestamp_micros(t: &Stamp) -> Result<i64> {
     Ok(timestamp_datetime(t)?.and_utc().timestamp_micros())
 }
 
 /// Nanoseconds since the Unix epoch, or the coded refusal naming `name` outside Arrow's 1677..2262 range.
-fn timestamp_nanos(t: &OracleTimestamp, name: &str) -> Result<i64> {
+fn timestamp_nanos(t: &Stamp, name: &str) -> Result<i64> {
     crate::types::timestamp_nanos_or_refuse(timestamp_datetime(t)?, "oracle", "", name)
 }
 
@@ -432,7 +472,7 @@ fn append_raw_of_width(
 }
 
 /// Days since the Unix epoch, or an error naming `name` when the value has a time of day.
-fn date_days(t: &OracleTimestamp, name: &str) -> Result<i32> {
+fn date_days(t: &Stamp, name: &str) -> Result<i32> {
     let dt = timestamp_datetime(t)?;
     if dt.time() != chrono::NaiveTime::MIN {
         crate::rivet_bail!(
@@ -445,11 +485,11 @@ fn date_days(t: &OracleTimestamp, name: &str) -> Result<i32> {
 }
 
 /// Oracle's own `SYYYY-MM-DD"T"HH24:MI:SS.FF` text of a timestamp: 6 fractional digits, 9 when finer.
-fn timestamp_text(t: &OracleTimestamp) -> String {
+fn timestamp_text(t: &Stamp) -> String {
     crate::types::oracle_fields_text(
-        i32::from(t.year()),
-        [t.month(), t.day(), t.hour(), t.minute(), t.second()].map(u32::from),
-        t.nanoseconds(),
+        i32::from(t.year),
+        [t.month, t.day, t.hour, t.minute, t.second].map(u32::from),
+        t.nanoseconds,
     )
 }
 
@@ -525,11 +565,7 @@ fn integer<T: std::str::FromStr>(column: &str, text: &str) -> Result<T> {
 }
 
 /// The timestamp as fetched, or the coded refusal when it lies outside Oracle's own range.
-fn checked_timestamp(
-    t: Option<OracleTimestamp>,
-    name: &str,
-    ltz: bool,
-) -> Result<Option<OracleTimestamp>> {
+fn checked_timestamp(t: Option<Stamp>, name: &str, ltz: bool) -> Result<Option<Stamp>> {
     if let Some(t) = &t {
         timestamp_within_range(t, name, ltz)?;
     }
@@ -544,8 +580,15 @@ fn is_ltz(native: &[String], i: usize) -> bool {
 }
 
 /// The timestamp cell at `idx`; every column type that reads a timestamp goes through here.
-fn timestamp_cell(r: &Row, idx: usize, name: &str, ltz: bool) -> Result<Option<OracleTimestamp>> {
-    checked_timestamp(r.get::<Option<OracleTimestamp>>(idx).ora()?, name, ltz)
+fn timestamp_cell(r: &Row, idx: usize, name: &str, ltz: bool) -> Result<Option<Stamp>> {
+    checked_timestamp(
+        r.get::<Option<OracleTimestamp>>(idx)
+            .ora()?
+            .as_ref()
+            .map(Stamp::of),
+        name,
+        ltz,
+    )
 }
 
 /// One microsecond timestamp column.
@@ -567,7 +610,7 @@ fn timestamp_micros_column(
 }
 
 /// The `iso_timestamp_nanos` text of an Oracle timestamp: nine fraction digits whatever the year, `Z` for a zoned value read as UTC.
-fn timestamp_iso_nanos(t: &OracleTimestamp, zoned: bool) -> Result<String> {
+fn timestamp_iso_nanos(t: &Stamp, zoned: bool) -> Result<String> {
     Ok(crate::types::iso_timestamp_nanos(
         timestamp_datetime(t)?,
         zoned,
@@ -825,6 +868,34 @@ mod type_table;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Stamp {
+        /// A value with every field given.
+        pub(super) fn new(
+            year: i16,
+            month: u8,
+            day: u8,
+            hour: u8,
+            minute: u8,
+            second: u8,
+            nanos: u32,
+        ) -> Self {
+            Self {
+                year,
+                month,
+                day,
+                hour,
+                minute,
+                second,
+                nanoseconds: nanos,
+            }
+        }
+
+        /// Midnight of a day.
+        pub(super) fn date(year: i16, month: u8, day: u8) -> Self {
+            Self::new(year, month, day, 0, 0, 0, 0)
+        }
+    }
     use crate::types::TimeUnit;
 
     /// What the Oracle mapper lands a catalog type as is what a load key or order is admitted by.
@@ -1106,13 +1177,13 @@ mod tests {
 
     #[test]
     fn timestamp_fields_become_utc_micros_across_the_whole_oracle_range() {
-        let t = OracleTimestamp::new_timestamp(2024, 2, 29, 13, 14, 15, 123_456_789);
+        let t = Stamp::new(2024, 2, 29, 13, 14, 15, 123_456_789);
         assert_eq!(timestamp_micros(&t).unwrap(), 1_709_212_455_123_456);
-        let bc = OracleTimestamp::new_date(-4712, 1, 1);
+        let bc = Stamp::date(-4712, 1, 1);
         assert!(timestamp_micros(&bc).unwrap() < 0);
-        let one_bc = OracleTimestamp::new_date(-1, 6, 15);
+        let one_bc = Stamp::date(-1, 6, 15);
         assert_eq!(timestamp_micros(&one_bc).unwrap(), -62_152_876_800_000_000);
-        let max = OracleTimestamp::new_timestamp(9999, 12, 31, 23, 59, 59, 999_999_999);
+        let max = Stamp::new(9999, 12, 31, 23, 59, 59, 999_999_999);
         assert_eq!(timestamp_micros(&max).unwrap(), 253_402_300_799_999_999);
     }
 
@@ -1200,13 +1271,13 @@ mod tests {
     #[test]
     fn every_timestamp_cell_passes_the_range_check_and_only_an_ltz_column_is_checked_at_the_floor()
     {
-        let shifted = OracleTimestamp::new_timestamp(10000, 12, 31, 0, 0, 0, 0);
+        let shifted = Stamp::new(10000, 12, 31, 0, 0, 0, 0);
         let err = checked_timestamp(Some(shifted), "L", true).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
         assert!(err.to_string().contains("column L"), "{err}");
         let err = checked_timestamp(Some(shifted), "TZ", false).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
-        let day = OracleTimestamp::new_timestamp(9999, 12, 31, 23, 59, 59, 0);
+        let day = Stamp::new(9999, 12, 31, 23, 59, 59, 0);
         assert_eq!(checked_timestamp(Some(day), "L", true).unwrap(), Some(day));
         assert_eq!(checked_timestamp(None, "L", true).unwrap(), None);
         let native: Vec<String> = [
@@ -1223,22 +1294,22 @@ mod tests {
 
     #[test]
     fn timestamp_text_is_oracles_signed_iso_rendering() {
-        let t = OracleTimestamp::new_timestamp(2024, 2, 29, 13, 14, 15, 123_456_000);
+        let t = Stamp::new(2024, 2, 29, 13, 14, 15, 123_456_000);
         assert_eq!(timestamp_text(&t), "2024-02-29T13:14:15.123456");
-        let ns = OracleTimestamp::new_timestamp(2024, 2, 29, 13, 14, 15, 1);
+        let ns = Stamp::new(2024, 2, 29, 13, 14, 15, 1);
         assert_eq!(timestamp_text(&ns), "2024-02-29T13:14:15.000000001");
-        let bc = OracleTimestamp::new_date(-1, 6, 15);
+        let bc = Stamp::date(-1, 6, 15);
         assert_eq!(timestamp_text(&bc), "-0001-06-15T00:00:00.000000");
-        let one = OracleTimestamp::new_date(1, 1, 1);
+        let one = Stamp::date(1, 1, 1);
         assert_eq!(timestamp_text(&one), "0001-01-01T00:00:00.000000");
     }
 
     #[test]
     fn an_ltz_value_outside_the_4712_bc_to_9999_range_is_refused_by_code_and_a_zoned_one_is_delivered()
      {
-        let ceiling = OracleTimestamp::new_timestamp(9999, 12, 31, 23, 59, 59, 999_999_999);
+        let ceiling = Stamp::new(9999, 12, 31, 23, 59, 59, 999_999_999);
         timestamp_within_range(&ceiling, "L", true).unwrap();
-        let shifted = OracleTimestamp::new_timestamp(10000, 12, 31, 23, 59, 59, 0);
+        let shifted = Stamp::new(10000, 12, 31, 23, 59, 59, 0);
         let err = timestamp_within_range(&shifted, "L", true).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
         let text = err.to_string();
@@ -1255,26 +1326,26 @@ mod tests {
             let err = timestamp_within_range(&shifted, "TZ", kind_is_ltz).unwrap_err();
             crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
         }
-        let real = OracleTimestamp::new_timestamp(10000, 1, 1, 3, 0, 0, 0);
+        let real = Stamp::new(10000, 1, 1, 3, 0, 0, 0);
         timestamp_within_range(&real, "L", true).unwrap();
         timestamp_within_range(&real, "TZ", false).unwrap();
         assert_eq!(timestamp_micros(&real).unwrap(), 253_402_311_600_000_000);
-        let last = OracleTimestamp::new_timestamp(10000, 1, 1, 15, 59, 59, 999_999_000);
+        let last = Stamp::new(10000, 1, 1, 15, 59, 59, 999_999_000);
         timestamp_within_range(&last, "L", true).unwrap();
         for stored in [
-            OracleTimestamp::new_timestamp(10000, 1, 1, 16, 0, 0, 0),
-            OracleTimestamp::new_timestamp(10000, 1, 2, 3, 0, 0, 0),
-            OracleTimestamp::new_timestamp(10000, 12, 31, 10, 0, 0, 0),
-            OracleTimestamp::new_timestamp(10001, 1, 1, 3, 0, 0, 0),
+            Stamp::new(10000, 1, 1, 16, 0, 0, 0),
+            Stamp::new(10000, 1, 2, 3, 0, 0, 0),
+            Stamp::new(10000, 12, 31, 10, 0, 0, 0),
+            Stamp::new(10001, 1, 1, 3, 0, 0, 0),
         ] {
             for kind_is_ltz in [false, true] {
                 let err = timestamp_within_range(&stored, "L", kind_is_ltz).unwrap_err();
                 crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
             }
         }
-        let first = OracleTimestamp::new_timestamp(-4712, 1, 1, 0, 0, 0, 0);
+        let first = Stamp::new(-4712, 1, 1, 0, 0, 0, 0);
         timestamp_within_range(&first, "L", true).unwrap();
-        let before = OracleTimestamp::new_timestamp(-4713, 8, 3, 0, 0, 0, 0);
+        let before = Stamp::new(-4713, 8, 3, 0, 0, 0, 0);
         let err = timestamp_within_range(&before, "L", true).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
         timestamp_within_range(&before, "TZ", false).unwrap();
@@ -1283,15 +1354,9 @@ mod tests {
 
     #[test]
     fn a_date_is_whole_days_and_a_time_of_day_is_refused_by_name() {
-        assert_eq!(
-            date_days(&OracleTimestamp::new_date(1970, 1, 2), "D").unwrap(),
-            1
-        );
-        assert_eq!(
-            date_days(&OracleTimestamp::new_date(1969, 12, 31), "D").unwrap(),
-            -1
-        );
-        let noon = OracleTimestamp::new_timestamp(1970, 1, 2, 12, 0, 0, 0);
+        assert_eq!(date_days(&Stamp::date(1970, 1, 2), "D").unwrap(), 1);
+        assert_eq!(date_days(&Stamp::date(1969, 12, 31), "D").unwrap(), -1);
+        let noon = Stamp::new(1970, 1, 2, 12, 0, 0, 0);
         crate::error::assert_coded(
             &date_days(&noon, "DT").unwrap_err(),
             "RIVET_SOURCE_VALUE_UNREPRESENTABLE",
@@ -1302,7 +1367,7 @@ mod tests {
             err.contains("column DT = ") && err.contains("time of day"),
             "{err}"
         );
-        let ns = OracleTimestamp::new_timestamp(1970, 1, 2, 0, 0, 0, 1);
+        let ns = Stamp::new(1970, 1, 2, 0, 0, 0, 1);
         assert!(
             date_days(&ns, "DT").is_err(),
             "a nanosecond is a time of day"
@@ -1327,9 +1392,9 @@ mod tests {
 
     #[test]
     fn nanosecond_timestamps_keep_every_digit_and_refuse_past_arrows_range() {
-        let t = OracleTimestamp::new_timestamp(1970, 1, 1, 0, 0, 1, 123_456_789);
+        let t = Stamp::new(1970, 1, 1, 0, 0, 1, 123_456_789);
         assert_eq!(timestamp_nanos(&t, "T").unwrap(), 1_123_456_789);
-        let far = OracleTimestamp::new_date(9999, 12, 31);
+        let far = Stamp::date(9999, 12, 31);
         let err = timestamp_nanos(&far, "T").unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
         assert_eq!(
@@ -1456,9 +1521,9 @@ mod tests {
 
 #[cfg(test)]
 mod renderer_twins {
+    use super::Stamp;
     use super::{interval_ym_iso, timestamp_datetime, timestamp_text, upper_hex};
     use crate::types::{hex_bytes, iso_timestamp_nanos, iso8601_duration};
-    use oracledb::OracleTimestamp;
 
     /// Byte strings every hex twin is fed.
     fn byte_cases() -> Vec<Vec<u8>> {
@@ -1473,7 +1538,7 @@ mod renderer_twins {
             (2500, true, "2500-06-07T08:09:10.123456789Z"),
             (9999, true, "9999-06-07T08:09:10.123456789Z"),
         ] {
-            let t = OracleTimestamp::new_timestamp(y, 6, 7, 8, 9, 10, 123_456_789);
+            let t = Stamp::new(y, 6, 7, 8, 9, 10, 123_456_789);
             assert_eq!(super::timestamp_iso_nanos(&t, zoned).expect("text"), want);
         }
     }
@@ -1519,9 +1584,9 @@ mod renderer_twins {
     #[test]
     fn timestamp_text_matches_iso_timestamp_nanos_at_nanosecond_precision() {
         for t in [
-            OracleTimestamp::new_timestamp(2024, 2, 29, 13, 14, 15, 1),
-            OracleTimestamp::new_timestamp(9999, 12, 31, 23, 59, 59, 999_999_999),
-            OracleTimestamp::new_timestamp(1, 1, 1, 0, 0, 0, 123_456_789),
+            Stamp::new(2024, 2, 29, 13, 14, 15, 1),
+            Stamp::new(9999, 12, 31, 23, 59, 59, 999_999_999),
+            Stamp::new(1, 1, 1, 0, 0, 0, 123_456_789),
         ] {
             let canonical = iso_timestamp_nanos(timestamp_datetime(&t).unwrap(), false);
             assert_eq!(timestamp_text(&t), canonical, "{t}");
@@ -1533,9 +1598,9 @@ mod renderer_twins {
     #[should_panic(expected = "assertion")]
     fn timestamp_text_matches_iso_timestamp_nanos() {
         for t in [
-            OracleTimestamp::new_timestamp(2024, 2, 29, 13, 14, 15, 123_456_000),
-            OracleTimestamp::new_date(1970, 1, 1),
-            OracleTimestamp::new_date(-1, 6, 15),
+            Stamp::new(2024, 2, 29, 13, 14, 15, 123_456_000),
+            Stamp::date(1970, 1, 1),
+            Stamp::date(-1, 6, 15),
         ] {
             let canonical = iso_timestamp_nanos(timestamp_datetime(&t).unwrap(), false);
             assert_eq!(timestamp_text(&t), canonical, "{t}");

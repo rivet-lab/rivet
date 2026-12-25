@@ -8,7 +8,11 @@ use rivet::config::SourceType;
 
 /// A `RIVET` table the capture user can read, logged with ALL columns (a whole row per change).
 pub(crate) fn cdc_table(prefix: &str, columns: &str) -> OracleTable {
-    let t = OracleTable::create(prefix, columns);
+    logged(OracleTable::create(prefix, columns))
+}
+
+/// `t`, logged with ALL columns and readable by the capture user.
+fn logged(t: OracleTable) -> OracleTable {
     ora_exec(&format!(
         "ALTER TABLE {} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS",
         t.name()
@@ -22,6 +26,22 @@ fn rig(t: &OracleTable, ckpt: &Path, out: &Path) -> Rig {
     Rig::oracle_cdc(t.name())
         .checkpoint_path(ckpt.to_path_buf())
         .dest_path(out.to_path_buf())
+}
+
+/// A captured table of `cols` whose every clean run DuckDB compares with the source.
+fn graded(label: &str, cols: &str) -> CdcScenario {
+    CdcScenario::oracle_cols_with(label, cols, |rig, _| rig.duckdb_oracle())
+}
+
+/// Run `rig`, then require `ids` distinct ids over all its runs.
+fn run_and_assert_complete(rig: &Rig, ids: i64, why: &str) {
+    rig.run_ok();
+    rig.assert_complete("ID", ids, why);
+}
+
+/// Commit the row `(id, v)` into `table`.
+fn put(table: &str, id: i64, v: i64) {
+    ora_exec(&format!("INSERT INTO {table} VALUES ({id}, {v})"));
 }
 
 /// Run several statements in ONE transaction on one connection.
@@ -153,6 +173,11 @@ fn oracle_cdc_state_reset_lifts_a_lost_checkpoint_refusal() {
     assert_state_reset_lifts_a_lost_checkpoint_refusal(&mut s);
 }
 
+/// The checkpoint file as JSON.
+fn checkpoint(path: &std::path::Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_resume_captures_only_new_changes() {
@@ -160,12 +185,24 @@ fn oracle_cdc_resume_captures_only_new_changes() {
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cres", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
+    let low_water = || {
+        checkpoint(&ckpt)["low_water"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
     rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
+    let anchored = low_water();
+    put(t.name(), 1, 10);
     ora_exec(&format!("INSERT INTO {} VALUES (2, 20)", t.name()));
     let out1 = d.path().join("out1");
     rig(&t, &ckpt, &out1).run_ok();
     assert_eq!(cdc_id_ops(&out1), ops(&[(1, "insert"), (2, "insert")]));
+    assert!(
+        low_water() > anchored,
+        "a run that delivered changes moves the redo it reads next forward"
+    );
 
     ora_exec(&format!("INSERT INTO {} VALUES (3, 30)", t.name()));
     ora_exec(&format!("UPDATE {} SET v = 11 WHERE id = 1", t.name()));
@@ -193,7 +230,7 @@ fn oracle_cdc_idle_first_run_then_change_is_captured() {
     );
     assert!(ckpt.exists(), "the idle first run leaves an anchor");
 
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
+    put(t.name(), 1, 10);
     let out2 = d.path().join("out2");
     rig(&t, &ckpt, &out2).run_ok();
     assert_eq!(
@@ -316,6 +353,51 @@ fn oracle_cdc_a_primary_key_update_is_a_delete_then_an_insert() {
     assert_eq!(
         deduped_current_sum(keyed, SourceType::Oracle),
         source,
+        "deduped by (__pos, __seq), the capture holds exactly the source's rows"
+    );
+}
+
+/// NULL written over a trailing NULL: the redo names no row, and the change is delivered, alone and between two key moves of its row.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_an_update_that_changes_nothing_does_not_stop_the_stream() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded(
+        "ora_noop",
+        "id NUMBER(18) PRIMARY KEY, v NUMBER(18), bd BINARY_DOUBLE DEFAULT BINARY_DOUBLE_NAN, \
+         note NVARCHAR2(20)",
+    );
+    let name = s.table.clone();
+    (1..=3).for_each(|id| s.insert(id));
+    s.rig.run_ok();
+    s.sql(&format!("UPDATE {name} SET note = NULL WHERE id = 2"));
+    ora_exec(&format!(
+        "BEGIN UPDATE {name} SET id = id + 10; UPDATE {name} SET note = NULL WHERE id = 12; \
+         UPDATE {name} SET id = 23 - id; END;"
+    ));
+    s.rig.run_ok();
+    s.rig.assert_complete(
+        "(__pos, __seq)",
+        14,
+        "every change once: 2 updates that change nothing and 6 key moves of two rows each",
+    );
+    let changes = read_cdc_changes(&s.rig.out_dir());
+    let unmoved: Vec<_> = changes
+        .iter()
+        .filter(|c| c.op == "update")
+        .map(|c| (c.id, c.v))
+        .collect();
+    assert_eq!(unmoved, vec![(2, 2), (12, 2)], "{changes:?}");
+    let keyed: Vec<CdcChange> = changes
+        .into_iter()
+        .map(|c| CdcChange {
+            v: c.v * 1000 + c.id,
+            ..c
+        })
+        .collect();
+    assert_eq!(
+        deduped_current_sum(keyed, SourceType::Oracle),
+        1_012 + 2_011 + 3_010,
         "deduped by (__pos, __seq), the capture holds exactly the source's rows"
     );
 }
@@ -571,12 +653,20 @@ fn oracle_cdc_a_0_30_low_water_zero_checkpoint_is_refused_precisely_not_as_lost(
     let t = cdc_table("ora_clw0", "id NUMBER(18) PRIMARY KEY");
     let ckpt = d.path().join("cdc.ckpt");
     rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
-    let mut v: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&ckpt).unwrap()).unwrap();
-    v["low_water"] = "0".into();
-    std::fs::write(&ckpt, v.to_string()).unwrap();
+    rewrite_checkpoint(&ckpt, |v| v["low_water"] = "0".into());
     ora_exec(&format!("INSERT INTO {} VALUES (1)", t.name()));
-    let err = rig(&t, &ckpt, &d.path().join("out")).run_expect_fail();
+    let rig = rig(&t, &ckpt, &d.path().join("out"));
+    let doctor = rig.cli(&["doctor"]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&doctor.stdout),
+        String::from_utf8_lossy(&doctor.stderr)
+    );
+    assert!(
+        !doctor.status.success() && said.contains("records a low-water SCN of 0"),
+        "doctor names the unusable checkpoint before a run does: {said}"
+    );
+    let err = rig.run_expect_fail();
     assert!(err.contains("records a low-water SCN of 0"), "{err}");
     assert!(err.contains(REBASELINE_REMEDY), "{err}");
     assert!(!err.contains("LOST"), "{err}");
@@ -622,7 +712,7 @@ fn oracle_cdc_update_and_delete_carry_the_row() {
 }
 
 /// The types the preview captures, with edge values.
-fn type_table() -> OracleTable {
+pub(crate) fn type_table() -> OracleTable {
     cdc_table(
         "ora_ctypes",
         "id NUMBER(10) PRIMARY KEY, n_bare NUMBER, n_dec NUMBER(38,10), n_int NUMBER(9), \
@@ -633,7 +723,7 @@ fn type_table() -> OracleTable {
     )
 }
 
-fn seed_types(table: &str) {
+pub(crate) fn seed_types(table: &str) {
     for row in [
         "1, 123.45, 1.5, 42, 9007199254740993, 1.5, 2.25, \
          TO_DATE('2024-02-29 13:14:15','YYYY-MM-DD HH24:MI:SS'), \
@@ -923,6 +1013,38 @@ fn oracle_cdc_two_tables_share_one_window_and_resume() {
     );
 }
 
+/// One block that inserts row `id` and ends it with `commit`.
+fn committed_row(table: &str, id: &str, commit: &str) -> String {
+    format!("BEGIN INSERT INTO {table} VALUES ({id}, {id}); {commit}; END;")
+}
+
+/// Commits whose redo is still in the server's memory at a run's bound are delivered, not skipped; the trickle keeps the server from flushing it on its own.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_commits_not_yet_on_disk_at_the_bound_are_delivered() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded("ora_nowait", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    s.rig.run_ok();
+    let table = s.table.clone();
+    let mut writer = BgWriter::spawn(move |stop| {
+        let conn = ora_conn();
+        let mut id = 0;
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            id += 1;
+            let row = committed_row(&table, &id.to_string(), "COMMIT WRITE BATCH NOWAIT");
+            conn.execute(&row, &[]).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    });
+    for _ in 0..8 {
+        s.rig.run_ok();
+    }
+    writer.stop();
+    let committed = s.count();
+    assert!(committed > 100, "fixture: the writer committed");
+    run_and_assert_complete(&s.rig, committed, "every commit is delivered once");
+}
+
 /// A writer commits through run 1.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -941,9 +1063,8 @@ fn oracle_cdc_until_current_open_bound_two_runs_lose_nothing() {
         let conn = ora_conn();
         let mut i = 10_000i64;
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-            conn.execute(&format!("INSERT INTO {table} VALUES ({i}, {i})"), &[])
+            conn.execute(&committed_row(&table, &i.to_string(), "COMMIT"), &[])
                 .unwrap();
-            conn.commit().unwrap();
             i += 1;
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -1072,6 +1193,144 @@ fn oracle_cdc_refuses_a_truncate_of_a_captured_table_on_every_rerun() {
         cdc_id_ops(&out2).is_empty() && cdc_id_ops(&out3).is_empty(),
         "nothing past the truncate is delivered"
     );
+}
+
+/// Rows written past the buffer cache (`APPEND`) reach the stream as inserts, long and multi-table ones included.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_direct_path_insert_is_delivered() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded(
+        "ora_direct",
+        "id NUMBER(18) PRIMARY KEY, v NUMBER(18), note VARCHAR2(4000)",
+    );
+    let t = s.table.clone();
+    s.insert(1);
+    s.rig.run_ok();
+    for write in [
+        format!(
+            "INSERT /*+ APPEND */ INTO {t} SELECT 10 + level, 10 + level, 'd' FROM dual CONNECT BY level <= 5"
+        ),
+        format!("INSERT /*+ APPEND */ INTO {t} SELECT 20, 20, RPAD('d', 4000, 'd') FROM dual"),
+        format!(
+            "MERGE /*+ APPEND */ INTO {t} t USING (SELECT level + 14 id FROM dual CONNECT BY level <= 3) s \
+             ON (t.id = s.id) WHEN MATCHED THEN UPDATE SET v = 1500 \
+             WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.id, 'm')"
+        ),
+    ] {
+        ora_exec(&write);
+    }
+    s.insert(30);
+    s.rig.run_ok();
+    s.rig.assert_complete(
+        "(__pos, __seq)",
+        10,
+        "1 plain insert, 8 direct ones and the update of the merge",
+    );
+    let count = |op: &str| {
+        read_cdc_changes(&s.rig.out_dir())
+            .iter()
+            .filter(|c| c.op == op)
+            .count()
+    };
+    assert_eq!(
+        (count("insert"), count("update"), count("delete")),
+        (9, 1, 0)
+    );
+}
+
+/// Every DDL that takes rows out of a captured table, or swaps others in, without row changes stops the stream on every run.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    const COLS: &str = "id NUMBER(18) NOT NULL, v NUMBER(18) NOT NULL";
+    const PARTS: &str = "PARTITION BY RANGE (v) (PARTITION p1 VALUES LESS THAN (10), \
+                         PARTITION p2 VALUES LESS THAN (MAXVALUE))";
+    let plain = OracleTable::create("ora_rm_x", COLS);
+    let parted = OracleTable::create("ora_rm_p", COLS);
+    let parent = OracleTable::create("ora_rm_up", "id NUMBER(18) PRIMARY KEY");
+    ora_exec(&format!("ALTER TABLE {} MODIFY {PARTS}", parted.name()));
+    ora_exec(&format!("INSERT INTO {} VALUES (1)", parent.name()));
+    let (x, p, up) = (plain.name(), parted.name(), parent.name());
+    let cases: [(&str, bool, String); 7] = [
+        (
+            "rename and back",
+            false,
+            "ALTER TABLE {t} RENAME TO {t}_away; ALTER TABLE {t}_away RENAME TO {t}".into(),
+        ),
+        (
+            "drop partition",
+            true,
+            "ALTER TABLE {t} DROP PARTITION p1".into(),
+        ),
+        (
+            "exchange",
+            true,
+            format!("ALTER TABLE {{t}} EXCHANGE PARTITION p1 WITH TABLE {x}"),
+        ),
+        (
+            "exchange from the other side",
+            false,
+            format!("ALTER TABLE {p} EXCHANGE PARTITION p1 WITH TABLE {{t}}"),
+        ),
+        (
+            "move including rows",
+            false,
+            "ALTER TABLE {t} MOVE INCLUDING ROWS WHERE id > 1".into(),
+        ),
+        (
+            "truncate of a parent",
+            false,
+            format!("TRUNCATE TABLE {up} CASCADE"),
+        ),
+        ("drop and create", false, String::new()),
+    ];
+    for (what, partitioned, ddl) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let t = cdc_table("ora_rm", COLS);
+        let name = t.name().to_string();
+        if partitioned {
+            ora_exec(&format!("ALTER TABLE {name} MODIFY {PARTS}"));
+        }
+        if what == "truncate of a parent" {
+            ora_exec(&format!(
+                "ALTER TABLE {name} ADD FOREIGN KEY (id) REFERENCES {up} (id) ON DELETE CASCADE"
+            ));
+        }
+        let ckpt = d.path().join("cdc.ckpt");
+        rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
+        put(&name, 1, 1);
+        let out1 = d.path().join("out1");
+        let before = rig(&t, &ckpt, &out1).duckdb_oracle();
+        run_and_assert_complete(&before, 1, what);
+        let _guard = if ddl.is_empty() {
+            drop(t);
+            Some(logged(OracleTable::create_exact(&name, COLS)))
+        } else {
+            for one in ddl.replace("{t}", &name).split("; ") {
+                ora_exec(one);
+            }
+            Some(t)
+        };
+        let t = OracleTable::adopt(name.clone());
+        for run in ["run 2", "run 3"] {
+            let out = d.path().join(run);
+            let r = rig(&t, &ckpt, &out).run_args(&[]);
+            let err = String::from_utf8_lossy(&r.stderr);
+            assert_eq!(r.status.code(), Some(5), "{what}, {run}: {err}");
+            assert!(
+                err.contains("RIVET_SOURCE_CDC_TRUNCATED")
+                    && err.contains(&format!("oracle cdc: `RIVET.{name}`"))
+                    && err.contains(REBASELINE_REMEDY),
+                "{what}, {run}: {err}"
+            );
+            assert!(
+                cdc_id_ops(&out).is_empty(),
+                "{what}, {run}: nothing is delivered"
+            );
+        }
+    }
 }
 
 /// A truncate after its rows went out as change parts.
@@ -1248,6 +1507,36 @@ fn oracle_cdc_checkpoint_from_another_database_is_refused() {
     assert!(err.contains("written against another database"), "{err}");
 }
 
+/// The capture account reads the PDB's incarnation, as doctor reports, and a checkpoint from an earlier one is refused.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_checkpoint_from_before_a_pdb_rewind_is_refused() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded("ora_rewind", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    s.rig.run_ok();
+    let doctor = s.rig.cli(&["doctor"]);
+    let said = String::from_utf8_lossy(&doctor.stdout);
+    for line in [
+        "[OK]  CDC tables — 1 table(s) capturable",
+        "[OK]  CDC supplemental logging — ALL COLUMNS logging on every captured table",
+        "[OK]  CDC redo mining — ARCHIVELOG + minimal supplemental logging (DBID ",
+    ] {
+        assert!(said.contains(line), "{line}\n{said}");
+    }
+    assert!(!said.contains("cannot see a flashback"), "{said}");
+    s.insert(1);
+    s.rig.run_ok();
+    s.insert(2);
+    rewrite_checkpoint(&s.rig.checkpoint(), |v| {
+        let at: u64 = v["pdb_incarnation"].as_str().unwrap().parse().unwrap();
+        v["pdb_incarnation"] = (at + 1).to_string().into();
+    });
+    let err = s.rig.run_expect_fail();
+    assert!(err.contains("was rewound"), "{err}");
+    s.rig
+        .assert_complete("ID", 1, "the refused run delivers nothing");
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_table_without_all_column_logging_is_refused() {
@@ -1279,13 +1568,45 @@ fn oracle_cdc_initial_snapshot_is_refused_before_any_write() {
     assert_refused_before_any_write(&out, &ckpt);
 }
 
+/// A NUMBER infinity in the stream stops the run by code and names its column, on a retry too.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_number_infinity_is_refused_by_code() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded(
+        "ora_inf",
+        "id NUMBER(18) PRIMARY KEY, v NUMBER(18), f FLOAT",
+    );
+    s.rig.run_ok();
+    s.insert(1);
+    s.rig.run_ok();
+    let (t, infinity) = (s.table.clone(), "UTL_RAW.CAST_TO_NUMBER('FF65')");
+    s.sql(&format!("UPDATE {t} SET f = {infinity} WHERE id = 1"));
+    for _ in 0..2 {
+        let err = s.rig.run_expect_fail();
+        assert!(
+            err.contains("RIVET_SOURCE_VALUE_UNREPRESENTABLE") && err.contains("`.F holds"),
+            "{err}"
+        );
+    }
+    s.rig
+        .assert_complete("ID", 1, "only the finite row is delivered");
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_lob_column_is_refused_by_name() {
     let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_clob", "id NUMBER(18) PRIMARY KEY, body CLOB");
-    let err = rig(&t, &d.path().join("cdc.ckpt"), &d.path().join("out")).run_expect_fail();
+    let rig = rig(&t, &d.path().join("cdc.ckpt"), &d.path().join("out"));
+    let checked = rig.cli(&["check"]);
+    let said = String::from_utf8_lossy(&checked.stderr);
+    assert!(
+        !checked.status.success() && said.contains("BODY CLOB"),
+        "check names the column before a run does: {said}"
+    );
+    let err = rig.run_expect_fail();
     assert!(err.contains("BODY CLOB"), "{err}");
 }
 
@@ -1356,8 +1677,11 @@ fn oracle_cdc_cli_writes_csv_parts_and_stops_at_the_cap_on_a_commit() {
         run_rivet_args_bounded_env(&refs, &[], std::time::Duration::from_secs(90))
     };
     assert!(run(&[]).is_some(), "the anchoring run did not terminate");
-    for id in 1..=3 {
-        ora_exec(&format!("INSERT INTO {} VALUES ({id}, {id})", t.name()));
+    for ids in ["1", "2, 3", "4"] {
+        ora_exec(&format!(
+            "INSERT INTO {} SELECT COLUMN_VALUE, COLUMN_VALUE FROM TABLE(SYS.ODCINUMBERLIST({ids}))",
+            t.name()
+        ));
     }
     let a = args(&["--stream"]);
     let refs: Vec<&str> = a.iter().map(String::as_str).collect();
@@ -1383,7 +1707,11 @@ fn oracle_cdc_cli_writes_csv_parts_and_stops_at_the_cap_on_a_commit() {
             .map(|r| r[0].as_str().unwrap().parse().unwrap())
             .collect()
     };
-    assert_eq!(ids(()), vec![1, 2], "the cap stops after two commits");
+    assert_eq!(
+        ids(()),
+        vec![1, 2, 3],
+        "a cap reached inside a transaction stops after its commit"
+    );
     assert!(
         files_with_extension(&host, "csv").len() >= 2,
         "--rollover 1 cuts a part per commit"
@@ -1391,7 +1719,7 @@ fn oracle_cdc_cli_writes_csv_parts_and_stops_at_the_cap_on_a_commit() {
     assert!(run(&[]).is_some(), "the resuming run did not terminate");
     assert_eq!(
         ids(()),
-        vec![1, 2, 3],
+        vec![1, 2, 3, 4],
         "the capped-off commit arrives on the next run"
     );
 }
@@ -1562,6 +1890,81 @@ fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
         unmet.is_empty(),
         "runs (index, (read seen, switched)) that met no changed log set, so they proved \
          nothing: {unmet:?}"
+    );
+}
+
+/// A stream whose rows were all read before its online logs were reused mines them again, delivers each row once, and names the columns it was granted.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_read() {
+    use rivet::source::cdc::{CdcConfig, CdcOpts, DrainMode, PeekBound, create_change_stream};
+    use rivet_core::facade::test_stub::warn_log::{
+        captured_warnings_mentioning, install_warn_capture,
+    };
+    install_warn_capture();
+    let (oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let d = tempfile::tempdir().unwrap();
+    let s = graded("ora_reused", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    s.rig.run_ok();
+    let ckpt = d.path().join("cdc.ckpt");
+    std::fs::copy(s.rig.checkpoint(), &ckpt).unwrap();
+    for id in 1..=3 {
+        put(&s.table, id, id);
+    }
+    let name = format!("RIVET.{}", s.table);
+    let engine = rivet::engines::of(SourceType::Oracle);
+    let url = oracle_cdc_url().to_string();
+    let mut opts = CdcOpts::of(SourceType::Oracle, vec![name.clone()]);
+    let granted = engine
+        .resolve_column_grants(
+            &url,
+            None,
+            std::slice::from_ref(&name),
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+    opts.resolved_grants = Some(granted);
+    let cfg = CdcConfig {
+        config_dir: d.path().to_path_buf(),
+        url: url.into(),
+        checkpoint: Some(ckpt),
+        drain: DrainMode::BoundedAtOpen,
+        tls: None,
+        opts,
+    };
+    let mut stream = create_change_stream(engine, &cfg, PeekBound::Unbounded).unwrap();
+    assert_eq!(stream.retention_warnings(), Vec::<String>::new());
+    let readable = stream.readable_columns(&name).expect("the resolved grants");
+    assert_eq!(readable.columns, ["ID", "V"]);
+    let first = stream.next_change().expect("the first row").unwrap();
+    let root = oracle
+        .url()
+        .replace("rivet:rivet@", "system:rivet@")
+        .replace("/FREEPDB1", "/FREE");
+    let groups = ora_text_rows_on(&root, "SELECT TO_CHAR(group#) FROM v$log").len();
+    for _ in 0..groups {
+        ora_exec_on(&root, "ALTER SYSTEM SWITCH LOGFILE");
+    }
+    let mut seen = vec![format!("{:?}", first.after)];
+    while let Some(change) = stream.next_change() {
+        seen.push(format!("{:?}", change.unwrap().after));
+    }
+    assert_eq!(seen.len(), 3, "each row once: {seen:?}");
+    assert_eq!(
+        seen.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        3,
+        "{seen:?}"
+    );
+    let said = captured_warnings_mentioning("was reused while LogMiner read");
+    assert!(
+        !said.is_empty() && said.iter().all(|l| l.contains("re-planning the redo logs")),
+        "the reused logs were not mined again: {said:?}"
+    );
+    run_and_assert_complete(
+        &s.rig,
+        3,
+        "a run from the same checkpoint delivers the same rows",
     );
 }
 

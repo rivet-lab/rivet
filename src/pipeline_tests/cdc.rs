@@ -115,9 +115,19 @@ fn stream_text_refused(engine: SourceType, m: TypeMapping) -> Option<String> {
     Some(format!("{err:#}"))
 }
 
-/// A stream export declaring text over a type its engine's batch export does not read as text is refused by the batch export's code, and over every other type it is admitted.
+/// SQL Server: a stream export declaring text over a date or uniqueidentifier column is refused by the batch export's code.
 #[test]
-fn a_stream_text_declaration_is_refused_only_where_the_batch_refuses_it() {
+fn a_sql_server_stream_text_declaration_is_refused_where_the_batch_refuses_it() {
+    for (native, t) in [("date", RivetType::Date), ("guid", RivetType::Uuid)] {
+        let said = stream_text_refused(SourceType::Mssql, text_column(native, t))
+            .unwrap_or_else(|| panic!("{native} was admitted"));
+        assert!(said.contains("`v`") || said.contains("'v'"), "{said}");
+    }
+}
+
+/// A stream export declaring text over a type its engine's batch export reads as text is admitted.
+#[test]
+fn a_stream_text_declaration_is_admitted_where_the_batch_reads_text() {
     use crate::types::{RivetType as T, TimeUnit};
     let stamp = |zone: Option<&str>| T::Timestamp {
         unit: TimeUnit::Microsecond,
@@ -127,14 +137,6 @@ fn a_stream_text_declaration_is_refused_only_where_the_batch_refuses_it() {
         inner: Box::new(inner),
     };
     let numeric = |precision, scale| T::Decimal { precision, scale };
-    for (engine, native, t) in [
-        (SourceType::Mssql, "date", T::Date),
-        (SourceType::Mssql, "guid", T::Uuid),
-    ] {
-        let said = stream_text_refused(engine, text_column(native, t))
-            .unwrap_or_else(|| panic!("{engine:?} {native} was admitted"));
-        assert!(said.contains("`v`") || said.contains("'v'"), "{said}");
-    }
     for (engine, native, t) in [
         (SourceType::Postgres, "date", T::Date),
         (SourceType::Postgres, "timestamp", stamp(None)),

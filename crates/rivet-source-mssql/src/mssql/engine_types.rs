@@ -22,6 +22,10 @@ impl EngineTypes for MssqlEngine {
         super::arrow_convert::native_types()
     }
 
+    fn cdc_common_kinds(&self) -> Vec<CommonKind> {
+        self.common_kinds()
+    }
+
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool {
         if seeded!(
             "text-over-a-typed-column-refused",
