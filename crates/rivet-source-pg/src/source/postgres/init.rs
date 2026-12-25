@@ -53,6 +53,23 @@ fn hidden(client: &mut Client, schema: &str, table: &str) -> Result<bool> {
     Ok(row.get(0))
 }
 
+/// A column as `information_schema.columns` describes it: its type, `is_nullable` and `(numeric_precision, numeric_scale)`.
+fn declared_column(
+    name: String,
+    data_type: String,
+    is_nullable: &str,
+    (precision, scale): (Option<i32>, Option<i32>),
+) -> ColumnInfo {
+    ColumnInfo {
+        name,
+        data_type,
+        is_nullable: is_nullable.eq_ignore_ascii_case("YES"),
+        numeric_precision: precision.and_then(|p| u32::try_from(p).ok()),
+        numeric_scale: scale.map(declared_scale),
+        ..Default::default()
+    }
+}
+
 /// The scale of a `numeric(p,s)` as declared: PostgreSQL 15 and later report a negative one as an 11-bit value (-2 as 2046), and no declared scale exceeds 1000.
 fn declared_scale(reported: i32) -> i32 {
     match reported {
@@ -115,26 +132,14 @@ fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::In
         return Err(init::table_not_found(&format!("{schema}.{table}")));
     }
 
-    #[expect(clippy::as_conversions)]
     let mut columns: Vec<ColumnInfo> = col_rows
         .iter()
         .map(|row| {
             let name: String = row.get(0);
-            let data_type: String = row.get(1);
-            let is_nullable_str: String = row.get(2);
-            let numeric_precision: Option<i32> = row.get(3);
-            let numeric_scale: Option<i32> = row.get(4);
-            let is_primary_key = pk_cols.contains(&name);
-            let is_indexed = indexed_cols.contains(&name);
             ColumnInfo {
-                is_indexed,
-                name,
-                data_type,
-                is_primary_key,
-                is_nullable: is_nullable_str.eq_ignore_ascii_case("YES"),
-                numeric_precision: numeric_precision.map(|v| v as u32),
-                numeric_scale: numeric_scale.map(declared_scale),
-                ..Default::default()
+                is_primary_key: pk_cols.contains(&name),
+                is_indexed: indexed_cols.contains(&name),
+                ..declared_column(name, row.get(1), row.get(2), (row.get(3), row.get(4)))
             }
         })
         .collect();
@@ -314,6 +319,24 @@ pub(super) fn answers() -> init::InitEngine {
 #[cfg(test)]
 mod tests {
     use super::LEADING_BTREE_KEY_SQL;
+
+    /// A catalog row keeps its name, type, nullability and declared digits.
+    #[test]
+    fn a_catalog_row_is_the_column_it_describes() {
+        let of = |nullable, digits| {
+            super::declared_column("amount".into(), "numeric".into(), nullable, digits)
+        };
+        let c = of("YES", (Some(5), Some(2046)));
+        assert_eq!(
+            (c.name.as_str(), c.data_type.as_str()),
+            ("amount", "numeric")
+        );
+        assert_eq!((c.numeric_precision, c.numeric_scale), (Some(5), Some(-2)));
+        assert!(c.is_nullable);
+        let c = of("NO", (None, None));
+        assert_eq!((c.numeric_precision, c.numeric_scale), (None, None));
+        assert!(!c.is_nullable);
+    }
 
     /// A scale PostgreSQL reports in 11 bits is read back as the negative one it was declared with.
     #[test]
