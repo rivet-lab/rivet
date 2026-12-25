@@ -29,7 +29,7 @@ pub(super) fn captured_names(instance: &str) -> String {
 mod tests {
     use super::super::{capture_lag, cdc, column_grants};
 
-    /// No statement of a read names two of the tables the capture job writes.
+    /// Every read starts at the instance's own row, and no statement of it names two of the tables the capture job writes.
     #[test]
     fn each_catalog_statement_names_one_table() {
         let reads = [
@@ -40,6 +40,9 @@ mod tests {
             column_grants::captured_sql(),
             super::super::instance_state_sql(),
         ];
+        for sql in &reads {
+            assert!(sql.contains("FROM cdc.change_tables"), "{sql}");
+        }
         for statement in reads.iter().flat_map(|sql| sql.split(';')) {
             let named = ["cdc.change_tables", "cdc.captured_columns", "sys.columns"]
                 .iter()
