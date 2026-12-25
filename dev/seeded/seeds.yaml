@@ -11153,7 +11153,7 @@ seeds:
       oracle:
         na: "no publication: a stream over a virtual column is refused by name"
       mongo:
-        na: "no generated columns"
+        na: "a document store: the engine has no generated columns"
 
   - name: source-key-password-cut-by-its-text
     class: "the state key is cut from a URL after its passwords are masked, and the mask of a password that holds `;pwd=` swallows the `@` and the server behind it: two servers or databases share one key, cursor and interrupted run, and the second loses the rows below the first one's cursor at exit 0"
