@@ -520,6 +520,21 @@ impl TableSink<'_> {
         self.fresh = (self.fresh.0 + 1, self.fresh.1.saturating_add(bytes));
     }
 
+    /// Buffer the changes one event was routed to, adding their bytes to `total`, and count them.
+    fn buffer_routed(
+        &mut self,
+        routed: Vec<(ChangeEvent, bool)>,
+        total: &mut ResidentBytes,
+    ) -> usize {
+        let added = routed.len();
+        for (ev, moved_in) in routed {
+            let before = total.bytes();
+            total.add(&ev);
+            self.buffer(ev, moved_in, total.bytes().saturating_sub(before));
+        }
+        added
+    }
+
     /// Encode the buffered changes into the open part once they are a portion, keeping those a later change of the transaction may still reorder.
     fn take_portion(&mut self, run: &SinkRun<'_>) -> Result<()> {
         if self.fresh.0 < PORTION.0 && self.fresh.1 < PORTION.1 {
@@ -867,13 +882,9 @@ pub(crate) fn run_to_files(
                         }
                         None => vec![(ev, false)],
                     };
-                    for (ev, moved_in) in routed {
-                        let before = total_bytes.bytes();
-                        total_bytes.add(&ev);
-                        sink.buffer(ev, moved_in, total_bytes.bytes().saturating_sub(before));
-                        total_rows += 1;
-                        emitted += 1;
-                    }
+                    let added = sink.buffer_routed(routed, &mut total_bytes);
+                    total_rows += added;
+                    emitted += added;
                     if !policy.should_roll(total_rows, total_bytes.bytes(), committed) {
                         sink.take_portion(&run)?;
                     }

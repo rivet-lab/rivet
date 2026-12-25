@@ -1431,11 +1431,8 @@ impl MysqlChangeStream {
                     Some(k) => grants::project_row(r, k),
                     None => r,
                 };
-                if self.tx_captured.is_none()
-                    && undecodable_event_is_ours(Some((&schema, &table)), &self.configured_tables)
-                {
-                    self.tx_captured = Some((schema.clone(), table.clone()));
-                }
+                let first = self.tx_captured.take();
+                self.tx_captured = first_captured(first, &schema, &table, &self.configured_tables);
                 let position = self.position_at(log_pos);
                 for row in re.rows(&tme) {
                     let (before, after) = row?;
@@ -1518,6 +1515,19 @@ impl MysqlChangeStream {
         }
         Ok(true)
     }
+}
+
+/// The captured table an open transaction changed first, `first` when it is known already.
+fn first_captured(
+    first: Option<(String, String)>,
+    schema: &str,
+    table: &str,
+    configured: &[String],
+) -> Option<(String, String)> {
+    first.or_else(|| {
+        undecodable_event_is_ours(Some((schema, table)), configured)
+            .then(|| (schema.to_string(), table.to_string()))
+    })
 }
 
 /// One rendered row image: its values and the positions no decoder read.
@@ -4767,6 +4777,27 @@ mod tests {
             classify_mysql_routing("x", Some("SYSTEM VIEW")),
             MysqlRoutingVerdict::Never(_)
         ));
+    }
+
+    /// The refusal of an XA branch names the first captured table it changed, and nothing for a branch of other tables.
+    #[test]
+    fn an_open_transaction_remembers_the_first_captured_table_it_changed() {
+        let cfg = ["orders".to_string(), "users".to_string()];
+        let pair = |t: &str| Some(("rivet".to_string(), t.to_string()));
+        assert_eq!(first_captured(None, "rivet", "audit", &cfg), None);
+        assert_eq!(
+            first_captured(None, "rivet", "orders", &cfg),
+            pair("orders")
+        );
+        let first = pair("orders");
+        assert_eq!(
+            first_captured(first, "rivet", "users", &cfg),
+            pair("orders")
+        );
+        assert_eq!(
+            first_captured(pair("orders"), "rivet", "audit", &cfg),
+            pair("orders")
+        );
     }
 
     /// The refusal message IS the remediation — an operator has nothing else to go on.

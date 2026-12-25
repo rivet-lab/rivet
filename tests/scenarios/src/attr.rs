@@ -3735,7 +3735,7 @@ define_scenarios! {
     CdcOversizedTransactionBailsLoudMysql => {
         matrix: Cdc,
         id: "cdc_oversized_transaction_bails_loud_mysql",
-        what: "MySQL: a transaction over the per-transaction cap fails the run naming the cap, that it is buffered whole and RIVET_CDC_MAX_TX_ROWS, when spilling is off (RIVET_CDC_SPILL_DIR=0); with nothing said it spills and is delivered whole.",
+        what: "MySQL: a transaction over the per-transaction cap fails the run naming the cap, that it is buffered whole and RIVET_CDC_MAX_TX_ROWS, when spilling is off (RIVET_CDC_SPILL_DIR=0).",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mbt.rs",
