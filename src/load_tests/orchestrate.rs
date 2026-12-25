@@ -3101,10 +3101,17 @@ mod live_only_decisions {
         let plan = plan_at(LoadMode::Full, prefix);
         let target = "p.d.orders";
         let ownership = |state: &StateStore| {
-            prepare_load(&store, &plan, Some(state), target, false)
-                .unwrap()
-                .expect("the run is unloaded")
-                .ownership
+            prepare_load(
+                &store,
+                &plan,
+                Some(state),
+                target,
+                false,
+                &crate::load::result::JobJournal::default(),
+            )
+            .unwrap()
+            .expect("the run is unloaded")
+            .ownership
         };
         assert_eq!(ownership(&state), load::Ownership::Foreign);
 
@@ -3382,9 +3389,16 @@ mod live_only_decisions {
         let state = StateStore::open_in_memory().unwrap();
         state.exec_for_test("DROP TABLE loaded_source_run");
         let plan = plan_at(LoadMode::Full, prefix);
-        let err = prepare_load(&store, &plan, Some(&state), "p.d.orders", false)
-            .err()
-            .expect("an unreadable ledger must refuse, not skip the cross-source check");
+        let err = prepare_load(
+            &store,
+            &plan,
+            Some(&state),
+            "p.d.orders",
+            false,
+            &crate::load::result::JobJournal::default(),
+        )
+        .err()
+        .expect("an unreadable ledger must refuse, not skip the cross-source check");
         assert!(
             format!("{err:#}").contains("could not say which source last loaded"),
             "{err:#}"
@@ -3394,10 +3408,10 @@ mod live_only_decisions {
     /// The "not one is Success" note is for a prefix that holds manifests and no Success run.
     #[test]
     fn the_no_success_note_is_for_manifests_without_one_success() {
-        let note = |seen, ok| no_success_note("orders", "gs://b/p", seen, ok);
+        let note = |seen, ok| no_success_note("orders", "gs://b/p", seen, ok, false);
         let said = note(3, 0).expect("three aborted runs");
         assert!(said.contains(
-            "3 manifest(s) under gs://b/p and NOT ONE is Success — every run there aborted, \
+            "3 manifest(s) under gs://b/p and NOT ONE is Success — every run there was stopped, aborted, \
              failed `--reconcile` or is still writing, so nothing has been loaded."
         ));
         assert!(said.starts_with("  load [orders]:"));
@@ -3433,6 +3447,7 @@ mod live_only_decisions {
                 Some(&state),
                 "p.d.orders",
                 false,
+                &crate::load::result::JobJournal::default(),
             )
             .err()
             .expect("an unreadable ledger refuses the load");
@@ -3494,8 +3509,15 @@ mod live_only_decisions {
         .record(&["run-9".to_string()], 1, "success");
 
         let plan = plan_at(LoadMode::Cdc, prefix);
-        let prepared = prepare_load(&store, &plan, Some(&state), target, false)
-            .expect("a live run's marker is not another source");
+        let prepared = prepare_load(
+            &store,
+            &plan,
+            Some(&state),
+            target,
+            false,
+            &crate::load::result::JobJournal::default(),
+        )
+        .expect("a live run's marker is not another source");
         assert!(prepared.is_some(), "run-1 is unloaded and must be selected");
     }
 
@@ -3583,8 +3605,15 @@ mod live_only_decisions {
             stage_runs(&dir, runs, &[lost]);
             let mut plan = plan_at(mode, prefix);
             plan.layout = layout;
-            prepare_load(&fs_store(&dir), &plan, None, "p.d.orders", false)
-                .map(|inputs| inputs.expect("unloaded runs").uris)
+            prepare_load(
+                &fs_store(&dir),
+                &plan,
+                None,
+                "p.d.orders",
+                false,
+                &crate::load::result::JobJournal::default(),
+            )
+            .map(|inputs| inputs.expect("unloaded runs").uris)
         };
         let kept = ["delta", "whole"].map(|r| format!("gs://b/base/{r}/part.parquet"));
         for (mode, layout, runs) in [
@@ -4014,9 +4043,16 @@ mod live_only_decisions {
             .finish_run("r-done", "success", "2026-08-21T00:01:00Z")
             .unwrap();
         let plan = plan_at(LoadMode::Cdc, prefix);
-        let inputs = prepare_load(&store, &plan, Some(&state), "p.d.orders", false)
-            .unwrap()
-            .expect("two unloaded Success runs must select");
+        let inputs = prepare_load(
+            &store,
+            &plan,
+            Some(&state),
+            "p.d.orders",
+            false,
+            &crate::load::result::JobJournal::default(),
+        )
+        .unwrap()
+        .expect("two unloaded Success runs must select");
         assert_eq!(
             inputs
                 .active_at_fetch
