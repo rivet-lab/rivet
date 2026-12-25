@@ -3191,7 +3191,7 @@ fn postgres_cdc_idle_first_run_then_change_is_captured() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn postgres_cdc_crash_before_the_ack_is_reread_on_resume() {
-    let postgres_cdc = needs::<PostgresCdc>();
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pgcrash");
@@ -3229,6 +3229,13 @@ fn postgres_cdc_crash_before_the_ack_is_reread_on_resume() {
         manifest_rows(&out2),
         2,
         "the slot stayed put across the crash → resume re-reads both (no loss)"
+    );
+    let mut read_by_duckdb = duckdb_dir_parquet_ids(&out2);
+    read_by_duckdb.sort_unstable();
+    assert_eq!(
+        read_by_duckdb,
+        vec![1, 2],
+        "DuckDB reads each un-acked change once"
     );
     assert_eq!(
         cdc_id_ops(&out2),

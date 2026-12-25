@@ -321,7 +321,7 @@ fn a_second_dump_under_one_server_id_ends_the_first(d: &mut Driver) {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_cdc_cli_rollover_1_delivers_the_pending_changes() {
-    let _postgres_cdc = needs::<PostgresCdc>();
+    let (_postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     let mut s = CdcScenario::pg_with("cli_roll1", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.relative_checkpoint("cdc.ckpt")
     })
@@ -336,7 +336,9 @@ fn pg_cdc_cli_rollover_1_delivers_the_pending_changes() {
     s.rig.cli_cdc(true, None, &capped, &[]);
     assert_eq!(dir_manifest_copy_total_rows(&host), 2);
     s.rig.cli_cdc(true, None, &sink, &[]);
-    assert_eq!(dir_manifest_copy_total_rows(&host), 3);
+    let mut delivered = duckdb_dir_parquet_ids(&host);
+    delivered.sort_unstable();
+    assert_eq!(delivered, vec![1, 2, 3]);
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
