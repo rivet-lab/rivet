@@ -155,23 +155,22 @@ impl AdaptiveBatchController {
         new
     }
 
-    /// The rows of the next batch from the width of the last ones, asked again after every batch; under pressure they never grow by it.
-    pub fn refit(&mut self, last: FirstBatch, rule: &CapRule) {
-        let Some(fit) = rule.fit(last) else {
-            return;
-        };
+    /// The rows of the next batch from the width of the last ones, asked again after every batch, or `None` when they stay; under pressure they never grow by it.
+    pub fn refit(&mut self, last: FirstBatch, rule: &CapRule) -> Option<usize> {
+        let fit = rule.fit(last)?;
         let target = fit.rows.min(self.configured).max(1);
         let paced = self.effective < self.base;
         self.base = target;
-        self.effective = if paced {
+        let rows = if paced {
             self.effective.min(target)
         } else {
             target
         };
-        if !self.cap_applied {
-            self.cap_applied = true;
-            log::info!(target: "rivet::source::batch_controller", "{}", rule.describe(last, &fit, target, self.configured));
-        }
+        let changed = std::mem::replace(&mut self.effective, rows) != rows;
+        changed.then(|| {
+            log::info!(target: "rivet::source::batch_controller", "{}", rule.describe(last, &fit, rows, self.configured));
+            rows
+        })
     }
 
     fn apply_memory_cap(&mut self, memory_target: usize) -> Option<usize> {
@@ -377,13 +376,12 @@ mod tests {
         assert_eq!((two.arrow_bytes, two.rows), (1_500, 5));
         let rule = budgeted(1, Some(1));
         let mut c = AdaptiveBatchController::new(&tuning(false, 0), 5_000);
-        c.refit(first(100_000, 1_000), &rule);
+        assert_eq!(c.refit(first(100_000, 1_000), &rule), Some(5_000));
+        assert_eq!(c.refit(first(0, 0), &rule), None, "nothing was read");
         assert_eq!(c.target(), 5_000, "never past the configured rows");
-        c.refit(first(0, 0), &rule);
-        assert_eq!(c.target(), 5_000, "an empty batch says nothing");
-        c.refit(first(1_000_000, 1_000), &rule);
-        assert_eq!(c.target(), 1_048);
-        c.refit(first(500_000, 1_000), &rule);
+        assert_eq!(c.refit(first(1_000_000, 1_000), &rule), Some(1_048));
+        assert_eq!(c.refit(first(500_000, 1_000), &rule), Some(2_097));
+        assert_eq!(c.refit(first(500_000, 1_000), &rule), None, "as it was");
         assert_eq!(c.target(), 2_097);
     }
 
@@ -393,10 +391,10 @@ mod tests {
         let mut c = AdaptiveBatchController::new(&tuning(true, 0), 5_000);
         c.refit(first(500_000, 1_000), &rule);
         c.effective = 1_500;
-        c.refit(first(400_000, 1_000), &rule);
+        assert_eq!(c.refit(first(400_000, 1_000), &rule), None);
         assert_eq!((c.target(), c.base), (1_500, 2_621));
-        c.refit(first(1_000_000, 1_000), &rule);
-        assert_eq!((c.target(), c.base), (1_048, 1_048));
+        assert_eq!(c.refit(first(1_000_000, 1_000), &rule), Some(1_048));
+        assert_eq!(c.base, 1_048);
     }
 
     #[test]

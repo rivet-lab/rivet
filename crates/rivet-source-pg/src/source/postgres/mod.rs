@@ -523,8 +523,9 @@ fn escaped_string(sql: &str) -> usize {
 /// The length of the block comment, nested ones included, that `sql` starts with.
 fn block_comment(sql: &str) -> usize {
     let (mut at, mut depth) = (2, 1);
-    while depth > 0 && at < sql.len() {
+    while depth > 0 {
         match &sql.as_bytes()[at..] {
+            [] => break,
             [b'*', b'/', ..] => (at, depth) = (at + 2, depth - 1),
             [b'/', b'*', ..] => (at, depth) = (at + 2, depth + 1),
             _ => at += 1,
@@ -1185,6 +1186,22 @@ mod tests {
             assert_eq!(key.as_deref(), want);
             drop(client);
             assert_eq!(statements.recv().expect("the statements").len(), 1);
+        }
+    }
+
+    /// A nested comment ends with its outer one, and a dollar opens a string only as a whole tag.
+    #[test]
+    fn a_comment_and_a_dollar_string_are_as_long_as_the_server_reads_them() {
+        for (sql, len) in [("/* /**/ */x", 10), ("/**/x", 4), ("/* open", 7), ("/*", 2)] {
+            assert_eq!(super::block_comment(sql), len, "{sql}");
+        }
+        for (sql, len) in [
+            ("$$a$$ b", 5),
+            ("$q$ $$; $q$ tail, and more", 11),
+            ("$q$open", 7),
+            ("$1 + 1", 0),
+        ] {
+            assert_eq!(super::dollar_string(sql), len, "{sql}");
         }
     }
 
