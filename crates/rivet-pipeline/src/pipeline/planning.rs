@@ -226,10 +226,11 @@ pub fn plan_and_admit(
     state: Option<&StateStore>,
     config: &Config,
     export: &ExportConfig,
-    config_dir: &Path,
+    config_path: &str,
     flags: PlanFlags,
     params: Option<&HashMap<String, String>>,
 ) -> Result<AdmittedExport> {
+    let config_dir = super::cdc_job::dir_of(config_path);
     #[expect(clippy::as_conversions)]
     plan_batch_export(
         engines,
@@ -241,8 +242,11 @@ pub fn plan_and_admit(
         params,
     )
     .and_then(|p| {
+        if export.partition_by.is_none() && seeded!("check-skips-the-partition-token", false, true) {
+            refuse_to_seal(&p.plan)?;
+        }
         let src = src.as_deref_mut().ok().map(|s| s as &mut dyn Source);
-        super::stored_progress::Rehearsed::of(state, config, &p.plan, src).map(|r| AdmittedExport {
+        super::stored_progress::Rehearsed::of(state, config, &p.plan, src, config_path).map(|r| AdmittedExport {
             planned: p,
             _rehearsed: r,
         })
@@ -254,6 +258,7 @@ pub fn plan_and_admit(
             if cut_chunks {
                 refuse_uncuttable_chunks(s, &p.planned.plan)?;
             }
+            refuse_a_stream_prefix(&p.planned.plan)?;
             Ok(p)
         }
         Err(_)
@@ -270,6 +275,14 @@ pub fn plan_and_admit(
             ),
         )),
     })
+}
+
+/// The refusal a batch run of `plan` gives a prefix that holds a change stream's manifest.
+fn refuse_a_stream_prefix(plan: &ResolvedRunPlan) -> Result<()> {
+    if seeded!("check-skips-the-prefix-mode", true, false) {
+        return Ok(());
+    }
+    super::frame::RunnerFrame::rehearse_cross_shape_prefix(&plan.destination, "batch")
 }
 
 /// The recorded-unit refusal `run` meets, read from the state beside the config.
@@ -370,7 +383,7 @@ pub fn plan_run(
                 state.as_ref(),
                 config,
                 export,
-                config_dir,
+                config_path,
                 flags,
                 params,
             );
@@ -387,6 +400,14 @@ pub fn plan_run(
             export,
             config_path,
         };
+        if let Some(Err(e)) = state
+            .as_ref()
+            .filter(|_| seeded!("check-skips-the-state-write", false, true))
+            .map(|s| super::job::refuse_an_unwritable_state(s, &export.name))
+        {
+            planned.push((export.name.clone(), Err(e)));
+            continue;
+        }
         let admitted = AdmittedStream::of(stream, state.as_ref(), shared, false)
             .and_then(AdmittedStream::rehearse)
             .and_then(|legs| {
@@ -396,6 +417,11 @@ pub fn plan_run(
         let admitted = admitted.and_then(|legs| {
             if let Ok(s) = src.as_deref_mut() {
                 refuse_stream_columns(s, config, export, config_dir, params)?;
+            }
+            if seeded!("check-skips-the-prefix-mode", false, true) {
+                for (_, destination) in super::cdc_job::table_destinations(export)? {
+                    super::frame::RunnerFrame::rehearse_cross_shape_prefix(&destination, "cdc")?;
+                }
             }
             Ok(legs)
         });
@@ -411,7 +437,7 @@ pub fn plan_run(
                         state.as_ref(),
                         config,
                         &leg,
-                        config_dir,
+                        config_path,
                         flags,
                         params,
                     );

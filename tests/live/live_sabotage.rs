@@ -134,6 +134,11 @@ fn cursor_owner_mismatch(engine: SqlEngine) {
 /// RIVET_STATE_CURSOR_INCOMPARABLE: a stored cursor the source cannot compare with the cursor column.
 fn cursor_incomparable(engine: SqlEngine) {
     let (table, mut rig, _guard) = cursor_edited(engine, "not-a-number");
+    rig.refused_before_the_run(
+        true,
+        &[],
+        Refused::by_code("RIVET_STATE_CURSOR_INCOMPARABLE", 5),
+    );
     rig.refuses_twice_and_walks_out(
         &["run"],
         &[],
@@ -164,6 +169,11 @@ fn cursor_coerced_to_zero(engine: SqlEngine) {
 /// RIVET_STATE_CURSOR_PAST_MANIFEST: a stored cursor moved past the `cursor_high` of the destination's success manifest.
 fn cursor_past_manifest(engine: SqlEngine) {
     let (table, mut rig, _guard) = cursor_edited(engine, &(N + 2).to_string());
+    rig.refused_before_the_run(
+        true,
+        &[],
+        Refused::by_code("RIVET_STATE_CURSOR_PAST_MANIFEST", 5),
+    );
     rig.refuses_twice_and_walks_out(
         &["run"],
         &[],
@@ -310,6 +320,7 @@ fn chunk_plan_changed(engine: SqlEngine) {
         ],
     );
     let refused = Refused::by_code("RIVET_STATE_CHUNK_PLAN_CHANGED", 5);
+    rig.refused_before_the_run(true, &[], refused);
     rig.refuses_twice_and_walks_out(
         RERUN,
         &[],
@@ -344,6 +355,7 @@ fn run_shape_changed(engine: SqlEngine) {
         .collect();
     let mut rig = engine.staged(rig, "chunked", &lines);
     let refused = Refused::by_code("RIVET_STATE_RUN_SHAPE_CHANGED", 5);
+    rig.refused_before_the_run(true, &[], refused);
     rig.refuses_twice_and_walks_out(
         RERUN,
         &[],
@@ -376,6 +388,7 @@ fn chunk_windows_broken(engine: SqlEngine) {
         1,
     );
     let refused = Refused::by_code("RIVET_STATE_CHUNK_WINDOWS_BROKEN", 5);
+    rig.refused_before_the_run(true, &[], refused);
     rig.refuses_twice_and_walks_out(
         RERUN,
         &[],
@@ -411,6 +424,7 @@ fn keyset_sequential_anchor_unfinished(engine: SqlEngine) {
         .collect();
     let mut rig = engine.staged(rig, "chunked", &parallel);
     let refused = Refused::by_code("RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED", 5);
+    rig.refused_before_the_run(true, &[], refused);
     rig.refuses_twice_and_walks_out(
         &["run"],
         &[],

@@ -1105,15 +1105,21 @@ impl StateStore {
         Ok(ProgressClaim { state: self, key })
     }
 
-    /// The refusal a run of `key` meets in its claim and, when it reads a cursor, in that read; nothing is written.
-    pub fn refuse_what_a_run_refuses(&self, key: ProgressKey, reads_cursor: bool) -> Result<()> {
+    /// The error the state gives the first write of a run, asked and rolled back.
+    pub fn refuses_a_write(&self) -> Result<()> {
         self.rehearsal(|| {
-            let claim = self.claim(key)?;
-            if reads_cursor {
-                claim.cursor()?;
-            }
-            Ok(())
+            self.execute("UPDATE run_status SET status = status WHERE 1 = 0", &[])
+                .map(|_| ())
         })
+    }
+
+    /// What `asks` answers of the progress a run would claim under `key`; nothing it writes stays.
+    pub fn rehearse_a_claim<T>(
+        &self,
+        key: ProgressKey,
+        asks: impl FnOnce(&ProgressClaim<'_>) -> Result<T>,
+    ) -> Result<T> {
+        self.rehearsal(|| asks(&self.claim(key)?))
     }
 
     /// Refuse `key` while its stream holds an unfinished run this plan does not continue.

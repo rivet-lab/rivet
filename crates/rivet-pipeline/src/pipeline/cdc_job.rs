@@ -492,6 +492,21 @@ pub(super) fn cdc_tables(export: &ExportConfig) -> Result<(Vec<String>, bool)> {
     }
 }
 
+/// Each table `export` captures with the destination its changes go to.
+pub(super) fn table_destinations(
+    export: &ExportConfig,
+) -> Result<Vec<(String, crate::config::DestinationConfig)>> {
+    let (tables, multi) = cdc_tables(export)?;
+    let to = |table: String| {
+        let destination = match multi {
+            true => dest_for_table(&export.destination, &table),
+            false => export.destination.clone(),
+        };
+        (table, destination)
+    };
+    Ok(tables.into_iter().map(to).collect())
+}
+
 /// The relation each baseline leg reads and the destination it writes, resolved from the catalog as a run resolves them.
 pub(super) fn snapshot_targets(
     engines: crate::source::engine_interface::Engines,
@@ -787,27 +802,14 @@ fn run_cdc_inner(
         Err(e) => return (Vec::new(), Err(e)),
     };
     let cdc = export.cdc.clone().unwrap_or_default();
-    let (tables, multi) = match (&export.tables, &export.table) {
-        (Some(ts), _) => (ts.clone(), true),
-        (None, Some(t)) => (vec![t.clone()], false),
-        (None, None) => {
-            return (
-                Vec::new(),
-                Err(crate::error::coded(
-                    crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                    format!("export '{}': cdc mode requires `table:`", export.name),
-                )),
-            );
-        }
+    let destinations = match table_destinations(export) {
+        Ok(destinations) => destinations,
+        Err(e) => return (Vec::new(), Err(e)),
     };
+    let tables: Vec<String> = destinations.iter().map(|(t, _)| t.clone()).collect();
     let mut wired: Vec<(String, Box<dyn crate::destination::Destination>, String)> =
         Vec::with_capacity(tables.len());
-    for t in &tables {
-        let dcfg = if multi {
-            dest_for_table(&export.destination, t)
-        } else {
-            export.destination.clone()
-        };
+    for (t, dcfg) in destinations {
         let dest = match crate::destination::create_destination(&dcfg) {
             Ok(d) => d,
             Err(e) => return (Vec::new(), Err(e)),
@@ -817,7 +819,7 @@ fn run_cdc_inner(
             .clone()
             .or_else(|| dcfg.prefix.clone())
             .unwrap_or_default();
-        wired.push((t.clone(), dest, uri));
+        wired.push((t, dest, uri));
     }
     if let Err(e) = crate::workers::run_each(&wired, |(_, dest, _)| {
         crate::manifest::guard_manifest_mode(dest.as_ref(), "cdc")
@@ -868,7 +870,7 @@ fn run_cdc_inner(
 
     let pending = std::sync::Mutex::new(crate::state::PendingBaselines::default());
     let schema_gate = |table: &str, cols: &[crate::types::TypeMapping]| {
-        let key = cdc_drift_key(&export.name, table, multi);
+        let key = cdc_drift_key(&export.name, table, export.tables.is_some());
         let mut held = pending.lock().unwrap_or_else(|p| p.into_inner());
         super::schema_drift::check_from_cdc_mappings(
             state,

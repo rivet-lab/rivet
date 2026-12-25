@@ -37,6 +37,20 @@ impl RunnerFrame {
         crate::manifest::guard_manifest_mode(frame.dest.as_ref(), "batch")
     }
 
+    /// The refusal [`RunnerFrame::refuse_cross_shape_prefix`] gives, asked with one read; a destination that does not answer refuses nothing here.
+    pub(crate) fn rehearse_cross_shape_prefix(
+        destination: &crate::config::DestinationConfig,
+        mode: &str,
+    ) -> Result<()> {
+        match destination::create_destination_for_probe(destination) {
+            Ok(dest) => crate::manifest::guard_manifest_mode(dest.as_ref(), mode),
+            Err(e) => {
+                log::debug!("the prefix was not read for another mode's manifest: {e:#}");
+                Ok(())
+            }
+        }
+    }
+
     /// [`RunnerFrame::open`] for runners that share one destination across worker threads (parallel keyset / chunked / mongo).
     pub(crate) fn open_shared(
         plan: &ResolvedRunPlan,

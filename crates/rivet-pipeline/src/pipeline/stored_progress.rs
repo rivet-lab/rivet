@@ -2,7 +2,7 @@
 
 use crate::config::Config;
 use crate::error::Result;
-use crate::plan::ResolvedRunPlan;
+use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 use crate::source::Source;
 use crate::state::{ProgressClaim, ProgressKey, StateStore};
 
@@ -56,8 +56,9 @@ impl Rehearsed {
         config: &Config,
         plan: &ResolvedRunPlan,
         src: Option<&mut dyn Source>,
+        config_path: &str,
     ) -> Result<Self> {
-        refuse_what_run_refuses(state, config, plan, src).map(|()| Self(()))
+        refuse_what_run_refuses(state, config, plan, src, config_path).map(|()| Self(()))
     }
 
     /// One for a test that reads no progress.
@@ -73,6 +74,7 @@ fn refuse_what_run_refuses(
     config: &Config,
     plan: &ResolvedRunPlan,
     src: Option<&mut dyn Source>,
+    config_path: &str,
 ) -> Result<()> {
     if !seeded!("check-skips-stored-progress", false, true) {
         return Ok(());
@@ -81,21 +83,64 @@ fn refuse_what_run_refuses(
         return super::lost_state::refuse_lost_state(None, plan, config.load.is_some());
     };
     let Some(src) = src else {
-        return rehearse(state, config, plan);
+        return rehearse(state, config, plan, config_path);
     };
     let bound = super::incarnation::bound_to_schemas(plan, src)?;
     let plan = bound.as_ref().unwrap_or(plan);
-    rehearse(state, config, plan)?;
+    rehearse(state, config, plan, config_path)?;
     super::refilled::refuse_progress_past_the_source(state, plan, src)
 }
 
-/// The claim, the admission and the cursor read of a run of `plan`, in that order, with nothing kept.
-fn rehearse(state: &StateStore, config: &Config, plan: &ResolvedRunPlan) -> Result<()> {
+/// The first write, the claim, the admission, the cursor read and the interrupted run of a run of `plan`, in that order, with nothing kept.
+fn rehearse(
+    state: &StateStore,
+    config: &Config,
+    plan: &ResolvedRunPlan,
+    config_path: &str,
+) -> Result<()> {
+    if seeded!("check-skips-the-state-write", false, true) {
+        super::job::refuse_an_unwritable_state(state, &plan.export_name)?;
+    }
     let key = plan.progress_key();
-    state.refuse_what_a_run_refuses(key.clone(), false)?;
+    state.rehearse_a_claim(key.clone(), |_| Ok(()))?;
     admit(state, Some(config), plan, &key)?;
-    match plan.strategy.needs_cursor_state() {
-        true => state.refuse_what_a_run_refuses(key, true),
-        false => Ok(()),
+    let stored = state.rehearse_a_claim(key.clone(), |progress| {
+        if plan.strategy.needs_cursor_state() {
+            progress.cursor()?;
+        }
+        super::single::continued_cursor(progress)
+    })?;
+    if seeded!("check-skips-the-manifest-cursor", false, true) {
+        super::single::refuse_past_the_manifest(plan, stored)?;
+    }
+    if seeded!("check-skips-the-interrupted-run", true, false) {
+        return Ok(());
+    }
+    state.rehearse_a_claim(key, |progress| {
+        refuse_unresumable(state, plan, progress, config_path)
+    })
+}
+
+/// The refusal a run of `plan` meets when it resumes the interrupted run its progress names.
+fn refuse_unresumable(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    progress: &ProgressClaim<'_>,
+    config_path: &str,
+) -> Result<()> {
+    match &plan.strategy {
+        ExtractionStrategy::Chunked(cp) if cp.checkpoint => match progress.chunk_run()? {
+            Some((rid, hash)) => {
+                super::chunked::refuse_unresumable_run(state, plan, cp, (&rid, &hash), config_path)
+            }
+            None => Ok(()),
+        },
+        ExtractionStrategy::Keyset(_) => {
+            super::keyset::refuse_unresumable_anchor(state, plan, progress)
+        }
+        ExtractionStrategy::Chunked(_)
+        | ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::TimeWindow { .. } => Ok(()),
     }
 }

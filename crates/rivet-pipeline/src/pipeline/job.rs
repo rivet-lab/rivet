@@ -1290,6 +1290,16 @@ fn cdc_run_lease<'s>(
     }
 }
 
+/// The refusal of a run whose state store does not take a write, asked of `state` with nothing kept.
+pub(super) fn refuse_an_unwritable_state(state: &StateStore, export_name: &str) -> Result<()> {
+    state
+        .refuses_a_write()
+        .map_err(|e| match crate::error::error_code(&e) {
+            Some(_) => e,
+            None => state_not_writable(export_name, &e),
+        })
+}
+
 /// The refusal of a run whose state store did not take its first write.
 fn state_not_writable(export_name: &str, cause: &anyhow::Error) -> anyhow::Error {
     anyhow::Error::new(crate::error::CodedError::new(

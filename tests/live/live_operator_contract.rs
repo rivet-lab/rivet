@@ -910,10 +910,12 @@ fn mongo_read_only_state() {
 fn read_only_state_on(mut rig: Rig) {
     for shape in [Local::State, Local::StateDirectory] {
         let locked = rig.read_only(shape);
+        let refused = Refused::by_code("RIVET_STATE_NOT_WRITABLE", 1);
+        rig.refused_before_the_run(true, SQLITE_STATE, refused);
         let said = rig.refuses_twice_then(
             &["run"],
             SQLITE_STATE,
-            Refused::by_code("RIVET_STATE_NOT_WRITABLE", 1),
+            refused,
             vec![Remedy::new(
                 "Make the state database writable and run again.",
                 Then::DeliversTheSource,
@@ -1911,12 +1913,7 @@ fn corrupt_checkpoint_is_refused_by_code(s: CdcScenario, delete_alone: Then) {
 
 /// `rivet check`, `doctor`, `plan` (a batch export has one) and `run` each refuse the config of `rig` as `want`.
 fn every_command_refuses(rig: &Rig, batch: bool, want: Refused) {
-    for command in ["check", "doctor", "plan"] {
-        if command != "plan" || batch {
-            eprintln!("rivet {command}");
-            assert_refused(&rig.cli(&[command]), want);
-        }
-    }
+    rig.refused_before_the_run(batch, &[], want);
     assert_refused(&rig.run(), want);
 }
 
@@ -2117,6 +2114,42 @@ fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command(kind: SourceTy
     );
     s.rig.set_top_line(&load(s.pk()));
     s.rig.run_ok();
+}
+
+/// A change stream over a state it cannot write, and one over a prefix that holds a batch export's manifest: check, doctor and run give one refusal.
+fn a_stream_with_no_place_to_store_is_refused_by_every_command(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut s = stream_with_column(kind, "oc_streamplace", None, |r| r);
+    s.rig.run_ok();
+    let locked = s.rig.read_only(Local::State);
+    let unwritable = Refused::by_code("RIVET_STATE_NOT_WRITABLE", 1);
+    s.rig
+        .refused_before_the_run(false, SQLITE_STATE, unwritable);
+    assert_refused(&s.rig.run_with_envs(SQLITE_STATE), unwritable);
+    drop(locked);
+    std::fs::write(
+        s.rig.out_dir().join("manifest.json"),
+        br#"{"manifest_version":1,"run_id":"prior-batch","mode":"batch","parts":[]}"#,
+    )
+    .unwrap();
+    every_command_refuses(
+        &s.rig,
+        false,
+        Refused::by_code("RIVET_DEST_PREFIX_MODE_MISMATCH", 5),
+    );
+}
+
+/// A destination that names `{partition}` without `partition_by:`: check, doctor, plan and run give one refusal.
+fn a_partition_token_without_partition_by_is_refused_by_every_command(kind: SourceType) {
+    needs_source::<()>(kind);
+    let (rig, _, _guard) = full_rig(kind, "oc_token", 3);
+    every_command_accepts(&rig, 3);
+    let out = rig.out_dir().join("day={partition}");
+    every_command_refuses(
+        &rig.dest_path(out),
+        true,
+        Refused::by_code("RIVET_PLAN_PARTITION_TOKEN_UNEXPANDED", 1),
+    );
 }
 
 /// A stream over a column whose name is lower case and starts with an underscore delivers its changes.
@@ -9890,6 +9923,78 @@ fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_oracle() {
 fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_stream_keyed_by_a_missing_column_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_no_place_to_store_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_with_no_place_to_store_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_no_place_to_store_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_with_no_place_to_store_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_no_place_to_store_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_with_no_place_to_store_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_no_place_to_store_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_with_no_place_to_store_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_no_place_to_store_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_with_no_place_to_store_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partition_token_without_partition_by_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_partition_token_without_partition_by_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partition_token_without_partition_by_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_partition_token_without_partition_by_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partition_token_without_partition_by_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_partition_token_without_partition_by_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partition_token_without_partition_by_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_partition_token_without_partition_by_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partition_token_without_partition_by_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_partition_token_without_partition_by_is_refused_by_every_command(SourceType::Mongo)
 }
 
 #[test]

@@ -420,6 +420,16 @@ impl Rig {
         *self.past_renders.borrow_mut() = old.past_renders.take();
     }
 
+    /// `check`, `doctor` and, for a batch export, `plan` refuse as `want` what the run would refuse.
+    pub fn refused_before_the_run(&self, batch: bool, envs: &[(&str, &str)], want: Refused) {
+        for command in ["check", "doctor", "plan"] {
+            if command != "plan" || batch {
+                eprintln!("rivet {command}");
+                assert_refused(&self.cli_env(&[command], envs), want);
+            }
+        }
+    }
+
     /// Refuse `argv` (`run`, `load`, ...) twice with the same exit, code and error line; then, for each remedy, put the refused state back, apply it and require the outcome it declares. Returns the refusal text and whether every remedy was applied.
     pub fn refuses_twice_then(
         &mut self,

@@ -684,6 +684,25 @@ scenarios:
     oracle: { test: a_stream_keyed_by_a_missing_column_is_refused_by_every_command_oracle }
     mongo: { test: a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mongo }
 
+  - id: stream_place_is_one_verdict
+    what: "2026-12-25 finding: a change stream over a state database it cannot write, or over a prefix that holds a batch manifest: `check` and `doctor` said good and `run` refused; all three now give one refusal"
+    code: [RIVET_STATE_NOT_WRITABLE, RIVET_DEST_PREFIX_MODE_MISMATCH]
+    needs: [mode_cdc]
+    postgres: { test: a_stream_with_no_place_to_store_is_refused_by_every_command_postgres }
+    mysql: { test: a_stream_with_no_place_to_store_is_refused_by_every_command_mysql }
+    mssql: { test: a_stream_with_no_place_to_store_is_refused_by_every_command_mssql }
+    oracle: { test: a_stream_with_no_place_to_store_is_refused_by_every_command_oracle }
+    mongo: { test: a_stream_with_no_place_to_store_is_refused_by_every_command_mongo }
+
+  - id: partition_token_is_one_verdict
+    what: "2026-12-25 finding: a destination that names `{partition}` without `partition_by:`: `check`, `doctor` and `plan` said good and `run` refused; all four now give one refusal"
+    code: [RIVET_PLAN_PARTITION_TOKEN_UNEXPANDED]
+    postgres: { test: a_partition_token_without_partition_by_is_refused_by_every_command_postgres }
+    mysql: { test: a_partition_token_without_partition_by_is_refused_by_every_command_mysql }
+    mssql: { test: a_partition_token_without_partition_by_is_refused_by_every_command_mssql }
+    oracle: { test: a_partition_token_without_partition_by_is_refused_by_every_command_oracle }
+    mongo: { test: a_partition_token_without_partition_by_is_refused_by_every_command_mongo }
+
   - id: query_over_a_collection_is_one_verdict
     what: "2026-12-25 finding: a MongoDB export with `query:` instead of `table:`: `check`, `doctor` and `plan` said good and `run` refused; all four now give one refusal"
     varies: none
