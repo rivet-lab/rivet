@@ -444,6 +444,28 @@ mod tests {
         assert_eq!(capture(None), None);
     }
 
+    /// A full export sends its query as the statement unless it is partitioned; every other batch read wraps it.
+    #[test]
+    fn only_an_unpartitioned_full_export_is_read_as_its_own_statement() {
+        use super::{ExportMode, ReadAs};
+        let read = |mode: ExportMode, partition: Option<&str>| {
+            let mut export = crate::config::sample_export("e");
+            export.mode = mode;
+            export.partition_by = partition.map(str::to_string);
+            ReadAs::of(&export)
+        };
+        assert_eq!(read(ExportMode::Full, None), ReadAs::Statement);
+        assert_eq!(read(ExportMode::Full, Some("day")), ReadAs::Derived);
+        assert_eq!(read(ExportMode::Cdc, None), ReadAs::Stream);
+        for mode in [
+            ExportMode::Incremental,
+            ExportMode::Chunked,
+            ExportMode::TimeWindow,
+        ] {
+            assert_eq!(read(mode, None), ReadAs::Derived, "{mode:?}");
+        }
+    }
+
     /// The two callers must DIVERGE, and only where divergence is warranted.
     #[test]
     fn only_a_bare_name_makes_an_unresolvable_capture_fatal_and_only_for_the_load() {
