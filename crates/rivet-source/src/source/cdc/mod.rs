@@ -531,7 +531,43 @@ pub fn run(
     let acked = last_commit.map_or(Ok(()), |p| {
         seeded!("stdout-drain-never-acks", Ok(()), stream.ack(&p))
     });
-    drained.and(acked)
+    let end = drained?;
+    acked?;
+    let kept_behind = seeded!("stdout-drain-leaves-the-checkpoint-behind", true, false);
+    if kept_behind {
+        return Ok(());
+    }
+    end_drain(stream, &tables, checkpoint.as_deref(), end)
+}
+
+/// Where a drain without an error stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrainEnd {
+    /// The stream had nothing more to hand out, and every commit it handed out is acknowledged.
+    Drained,
+    /// Changes may be left: the event cap stopped the drain, or a commit is not acknowledged yet.
+    Short,
+}
+
+/// Close a drain, for every output: refuse an image that went partial while it ran, then checkpoint past everything a drained stream read.
+pub fn end_drain(
+    stream: &mut dyn ChangeStream,
+    tables: &[String],
+    checkpoint: Option<&Path>,
+    end: DrainEnd,
+) -> Result<()> {
+    if let (true, RowImage::Partial { why }) = (
+        seeded!("cdc-hot-added-column-dropped", false, true),
+        stream.row_image(tables),
+    ) {
+        return Err(open_partial_image_refusal(stream.engine(), &why));
+    }
+    if end == DrainEnd::Drained
+        && let (Some(ck), Some(frontier)) = (checkpoint, stream.drained_frontier())
+    {
+        stream.checkpoint_of(&frontier).save(ck)?;
+    }
+    Ok(())
 }
 
 /// The emit loop of [`run`]; `last_commit` ends at the last commit boundary whose lines were all printed.
@@ -541,7 +577,7 @@ fn emit_ndjson(
     tables: &[String],
     max_events: Option<usize>,
     last_commit: &mut Option<Position>,
-) -> Result<()> {
+) -> Result<DrainEnd> {
     let mut emitted = 0usize;
     let eng = stream.engine();
     let mut txn_seq = TxnSeq::default();
@@ -589,10 +625,10 @@ fn emit_ndjson(
                     }
                 }
             }
-            break;
+            return Ok(DrainEnd::Short);
         }
     }
-    Ok(())
+    Ok(DrainEnd::Drained)
 }
 
 /// The columns a `columns_from: grants` run delivers for one table, and the `SELECT` that reads them.
@@ -2676,6 +2712,90 @@ mod tests {
         );
         super::run(&mut s, None, vec!["orders".into()], None).expect_err("the poison");
         assert_eq!(s.1, ["0/1"]);
+    }
+
+    /// The stdout driver moves the checkpoint past everything a drained stream read, and leaves it at the last commit when the cap stopped it, the stream names no such position or the image went partial.
+    #[test]
+    fn the_ndjson_driver_checkpoints_the_drained_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let ck = dir.path().join("ck.json");
+        let end = || Some(Position::new(serde_json::json!({ "lsn": "0/FF" })));
+        let run = |events: &[&str], max, frontier, images: &[RowImage]| {
+            let _ = std::fs::remove_file(&ck);
+            let events: Vec<_> = events.iter().map(|l| event_at("orders", l, true)).collect();
+            let mut s = Ending {
+                events: events.into(),
+                images: images.to_vec().into(),
+                frontier,
+            };
+            let out = super::run(&mut s, Some(ck.clone()), vec!["orders".into()], max);
+            let at = Position::load(&ck)
+                .unwrap()
+                .map(|p| p.json()["lsn"].clone());
+            (out, at.map(|l| l.as_str().unwrap().to_string()))
+        };
+        let clean = |events: &[&str], max, frontier| {
+            let (out, at) = run(events, max, frontier, &[]);
+            out.expect("a clean drain");
+            at
+        };
+        assert_eq!(clean(&[], None, end()).as_deref(), Some("0/FF"), "idle");
+        assert_eq!(clean(&["0/1"], None, end()).as_deref(), Some("0/FF"));
+        assert_eq!(
+            clean(&["0/1", "0/2"], Some(1), end()).as_deref(),
+            Some("0/1"),
+            "the cap left a change unread"
+        );
+        assert_eq!(clean(&["0/1"], None, None).as_deref(), Some("0/1"));
+        assert_eq!(clean(&[], None, None), None);
+        let partial = RowImage::Partial { why: "cut".into() };
+        let (out, at) = run(&["0/1"], None, end(), &[RowImage::Whole, partial]);
+        out.expect_err("an image that went partial while the drain ran");
+        assert_eq!(at.as_deref(), Some("0/1"), "not past what was printed");
+    }
+
+    /// A stream with a scripted image verdict per question (whole once they run out) and drained end.
+    struct Ending {
+        events: std::collections::VecDeque<super::ChangeEvent>,
+        images: std::collections::VecDeque<RowImage>,
+        frontier: Option<Position>,
+    }
+    impl super::ChangeStream for Ending {
+        fn engine(&self) -> crate::config::SourceType {
+            crate::config::SourceType::Mysql
+        }
+
+        fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
+            self.events.pop_front().map(Ok)
+        }
+
+        fn row_image(&mut self, _tables: &[String]) -> RowImage {
+            self.images.pop_front().unwrap_or(RowImage::Whole)
+        }
+
+        fn retention_warnings(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn ack(&mut self, _position: &Position) -> Result<()> {
+            Ok(())
+        }
+
+        fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+            None
+        }
+
+        fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
+            None
+        }
+
+        fn drained_frontier(&self) -> Option<Position> {
+            self.frontier.clone()
+        }
+
+        fn checkpoint_of(&self, position: &Position) -> Position {
+            position.clone()
+        }
     }
 
     /// A stream of events with a fixed open-time image verdict.

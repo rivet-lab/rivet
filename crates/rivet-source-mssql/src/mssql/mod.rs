@@ -56,7 +56,7 @@ pub struct MssqlSource {
     /// Whether this login may read the server's DMVs, asked once; see [`MssqlSource::server_counters_readable`].
     server_counters: Option<bool>,
     /// Catalog hints read once per relation on this connection, kept only when every lookup succeeded.
-    catalog_hints: HashMap<(String, String), Arc<arrow_convert::CatalogHints>>,
+    catalog_hints: HashMap<String, Arc<arrow_convert::CatalogHints>>,
 }
 
 /// How an incremental read can see one transaction-consistent state on this database.
@@ -358,41 +358,40 @@ impl MssqlSource {
 
     /// The catalog facts of a simple single-table `SELECT … FROM [schema.]table`: declared decimal `(precision, scale)` and the `datetime2` / `datetimeoffset` columns finer than a microsecond.
     fn mssql_catalog_hints_opt(&mut self, query: &str) -> Option<Arc<arrow_convert::CatalogHints>> {
-        let (schema, table) = parse_mssql_simple_from_table(query)?;
-        let key = (schema.clone(), table.clone());
+        let table = parse_mssql_simple_from_table(query)?;
         let cached = seeded!(
             "mssql-catalog-hints-per-chunk",
             None,
-            self.catalog_hints.get(&key)
+            self.catalog_hints.get(&table)
         );
         if let Some(hints) = cached {
             return Some(Arc::clone(hints));
         }
         let mut complete = true;
-        let decimals = match self.fetch_mssql_decimal_catalog_hints(&schema, &table) {
+        let decimals = match self.fetch_mssql_decimal_catalog_hints(&table) {
             Ok(m) => m.unwrap_or_default(),
             Err(e) => {
                 complete = false;
                 log::warn!(target: "rivet::source::mssql",
-                    "mssql decimal catalog lookup failed for {schema}.{table} — decimal scale \
+                    "mssql decimal catalog lookup failed for {table} — decimal scale \
                      will fall back to first-batch inference (declare it with a `columns:` \
                      override if an all-NULL first batch truncates it): {e}"
                 );
                 HashMap::new()
             }
         };
-        let fine_timestamps = match finer_than_microsecond_columns(self, &schema, &table) {
+        let fine_timestamps = match finer_than_microsecond_columns(self, &table) {
             Ok(v) => v.into_iter().map(|(name, _)| name).collect(),
             Err(e) => {
                 complete = false;
                 log::warn!(target: "rivet::source::mssql",
-                    "mssql timestamp-scale catalog lookup failed for {schema}.{table} — a \
+                    "mssql timestamp-scale catalog lookup failed for {table} — a \
                      datetime2(7) column is read from its first batch instead: {e}"
                 );
                 std::collections::HashSet::new()
             }
         };
-        let fine_times = match self.query_scalar(&finer_time_sql(&schema, &table)) {
+        let fine_times = match self.query_scalar(&finer_time_sql(&table)) {
             Ok(v) => v
                 .map(|s| split_char31(&s))
                 .unwrap_or_default()
@@ -401,7 +400,7 @@ impl MssqlSource {
             Err(e) => {
                 complete = false;
                 log::warn!(target: "rivet::source::mssql",
-                    "mssql time-scale catalog lookup failed for {schema}.{table} — a time(7) \
+                    "mssql time-scale catalog lookup failed for {table} — a time(7) \
                      column is read from its first batch instead: {e}"
                 );
                 std::collections::HashSet::new()
@@ -413,7 +412,7 @@ impl MssqlSource {
             fine_times,
         });
         if seeded!("mssql-catalog-hints-failed-lookup-cached", true, complete) {
-            self.catalog_hints.insert(key, Arc::clone(&hints));
+            self.catalog_hints.insert(table, Arc::clone(&hints));
         }
         Some(hints)
     }
@@ -421,19 +420,15 @@ impl MssqlSource {
     /// Probe `sys.columns` for each `decimal`/`numeric` column's declared `(precision, scale)`.
     fn fetch_mssql_decimal_catalog_hints(
         &mut self,
-        schema: &str,
         table: &str,
     ) -> Result<Option<HashMap<String, (u8, i8)>>> {
         let sql = format!(
             "SELECT c.name, c.precision, c.scale \
              FROM sys.columns c \
              JOIN sys.types t ON t.user_type_id = c.user_type_id \
-             JOIN sys.objects o ON o.object_id = c.object_id \
-             JOIN sys.schemas s ON s.schema_id = o.schema_id \
-             WHERE s.name = N'{}' AND o.name = N'{}' \
+             WHERE c.object_id = {} \
              AND t.name IN ('decimal', 'numeric')",
-            schema.replace('\'', "''"),
-            table.replace('\'', "''")
+            object_id(table)
         );
         let Self { rt, client, .. } = self;
         let rows = rt.block_on(async {
@@ -474,7 +469,7 @@ impl MssqlSource {
             Ok(None)
         } else {
             log::debug!(target: "rivet::source::mssql",
-                "mssql decimal catalog: resolved {} DECIMAL/NUMERIC column(s) for {schema}.{table}",
+                "mssql decimal catalog: resolved {} DECIMAL/NUMERIC column(s) for {table}",
                 map.len(),
             );
             Ok(Some(map))
@@ -495,18 +490,33 @@ fn catalog_decimal_to_params(precision: u8, scale: u8) -> Option<(u8, i8)> {
     Some((precision, scale as i8))
 }
 
-/// Extract the `(schema, table)` of a simple single-table T-SQL `SELECT … FROM [schema.]table` (no joins, no comma list, no subquery in `FROM`).
-fn parse_mssql_simple_from_table(query: &str) -> Option<(String, String)> {
-    let mut names: Vec<String> = crate::sql::single_relation(query, false)?
+/// The bracketed `[schema].[table]`, or `[table]` when no schema is written, of a simple single-table T-SQL `SELECT … FROM [schema.]table` (no joins, no comma list, no subquery in `FROM`).
+fn parse_mssql_simple_from_table(query: &str) -> Option<String> {
+    let parts = crate::sql::single_relation(query, false)?;
+    let written = parts.get(parts.len().saturating_sub(2)..)?;
+    (parts.len() <= 3).then(|| bracketed(written.iter().map(|part| part.name.as_str())))
+}
+
+/// `parts` bracketed and joined by dots.
+fn bracketed<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    let quoted: Vec<String> = parts
         .into_iter()
-        .map(|part| part.name)
+        .map(|part| crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Mssql, part))
         .collect();
-    let table = names.pop()?;
-    match names.len() {
-        0 => Some(("dbo".to_string(), table)),
-        1 | 2 => Some((names.pop()?, table)),
-        _ => None,
-    }
+    quoted.join(".")
+}
+
+/// The catalog number of `table` as the login's own `SELECT` resolves the name: a bare one in the login's default schema first, then in `dbo`.
+fn object_id(table: &str) -> String {
+    let table = seeded!(
+        "bare-table-name-read-in-a-fixed-schema",
+        match table.contains('.') {
+            true => table.to_string(),
+            false => format!("dbo.{table}"),
+        },
+        table.replace('\'', "''")
+    );
+    format!("OBJECT_ID(N'{table}')")
 }
 
 /// The first cell of `sql`'s first row on `client`.
@@ -538,18 +548,14 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>]) -> Option<String> {
     let reads: Vec<String> = relations
         .iter()
         .map(|name| {
-            let quoted: Vec<String> = name
-                .iter()
-                .map(|p| crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Mssql, &p.name))
-                .collect();
             format!(
                 "COALESCE((SELECT CAST(COALESCE(NULLIF(PARSENAME(s.base_object_name, 3), DB_NAME()) + N'.', N'') \
                  + COALESCE(PARSENAME(s.base_object_name, 2), SCHEMA_NAME(o.schema_id)) + NCHAR(30) \
                  + COALESCE(CAST(CASE o.type WHEN 'U' THEN o.object_id \
                  WHEN 'SN' THEN OBJECT_ID(s.base_object_name, N'U') END AS nvarchar(11)), N'') AS nvarchar(max)) \
                  FROM sys.objects o LEFT JOIN sys.synonyms s ON s.object_id = o.object_id \
-                 WHERE o.object_id = OBJECT_ID(N'{}') AND o.type IN ('U', 'V', 'SN')), N'')",
-                quoted.join(".").replace('\'', "''")
+                 WHERE o.object_id = {} AND o.type IN ('U', 'V', 'SN')), N'')",
+                object_id(&bracketed(name.iter().map(|p| p.name.as_str())))
             )
         })
         .collect();
@@ -597,8 +603,8 @@ impl Catalog for MssqlSource {
              FROM sys.indexes i \
              JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
              JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
-             WHERE i.is_primary_key = 1 AND i.object_id = OBJECT_ID(N'{}')",
-            table.replace('\'', "''")
+             WHERE i.is_primary_key = 1 AND i.object_id = {}",
+            object_id(table)
         );
         Ok(crate::source::split_key_list(self.query_scalar(&sql)?))
     }
@@ -614,8 +620,7 @@ impl Catalog for MssqlSource {
     }
 
     fn finer_than_microsecond_columns(&mut self, table: &str) -> Result<Vec<String>> {
-        let (schema, table) = table.split_once('.').unwrap_or(("dbo", table));
-        Ok(finer_than_microsecond_columns(self, schema, table)?
+        Ok(finer_than_microsecond_columns(self, table)?
             .into_iter()
             .map(|(column, _)| column)
             .collect())
@@ -684,10 +689,14 @@ impl MssqlSource {
                 .iter()
                 .find(|r| r.get::<&str, _>("name") == Some(column))
                 .and_then(|r| r.get::<bool, _>("is_nullable"));
-            if seeded!("cursor-nullability-claimed-without-the-table-catalog", true, described != Some(true)) {
+            if seeded!(
+                "cursor-nullability-claimed-without-the-table-catalog",
+                true,
+                described != Some(true)
+            ) {
                 return Ok(described);
             }
-            let Some((schema, table)) = parse_mssql_simple_from_table(query) else {
+            let Some(table) = parse_mssql_simple_from_table(query) else {
                 return Ok(None);
             };
             let base = match crate::sql::bare_column_source(query, column) {
@@ -703,9 +712,8 @@ impl MssqlSource {
                 None => return Ok(None),
             };
             let catalog = format!(
-                "SELECT c.is_nullable FROM sys.columns c WHERE c.object_id = OBJECT_ID(N'[{}].[{}]') AND c.name = N'{}'",
-                schema.replace(']', "]]").replace('\'', "''"),
-                table.replace(']', "]]").replace('\'', "''"),
+                "SELECT c.is_nullable FROM sys.columns c WHERE c.object_id = {} AND c.name = N'{}'",
+                object_id(&table),
                 base.replace('\'', "''")
             );
             let row = client
@@ -1315,8 +1323,8 @@ fn scalar_text(cell: &tiberius::ColumnData<'static>) -> Option<String> {
     }
 }
 
-/// SQL for the CHAR(31)-joined single-column, NOT NULL UNIQUE keys of `schema.table`, PK first.
-pub(crate) fn keyset_keys_sql(schema: &str, table: &str) -> String {
+/// SQL for the CHAR(31)-joined single-column, NOT NULL UNIQUE keys of `table`, PK first.
+pub(crate) fn keyset_keys_sql(table: &str) -> String {
     format!(
         "SELECT STRING_AGG(CONVERT(nvarchar(max), col), CHAR(31)) WITHIN GROUP (ORDER BY is_pk DESC, col) FROM ( \
            SELECT col, MAX(is_pk) AS is_pk FROM ( \
@@ -1324,21 +1332,18 @@ pub(crate) fn keyset_keys_sql(schema: &str, table: &str) -> String {
              FROM sys.indexes i \
              JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.key_ordinal > 0 \
              JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
-             JOIN sys.objects o ON o.object_id = i.object_id \
-             JOIN sys.schemas s ON s.schema_id = o.schema_id \
              WHERE i.is_unique = 1 AND i.has_filter = 0 AND i.is_disabled = 0 \
-               AND s.name = N'{}' AND o.name = N'{}' \
+               AND i.object_id = {} \
              GROUP BY i.object_id, i.index_id \
              HAVING COUNT(*) = 1 AND MAX(CONVERT(int, c.is_nullable)) = 0 \
            ) per_index GROUP BY col \
          ) deduped",
-        schema.replace('\'', "''"),
-        table.replace('\'', "''")
+        object_id(table)
     )
 }
 
-/// SQL for the CHAR(31)-joined `datetime2` / `datetimeoffset` columns of `schema.table` declared finer than a microsecond, through an alias type too.
-pub(crate) fn finer_than_microsecond_sql(schema: &str, table: &str) -> String {
+/// SQL for the CHAR(31)-joined `datetime2` / `datetimeoffset` columns of `table` declared finer than a microsecond, through an alias type too.
+pub(crate) fn finer_than_microsecond_sql(table: &str) -> String {
     let (types_join, type_name) = seeded!(
         "keyset-key-alias-type-by-name",
         (
@@ -1349,26 +1354,20 @@ pub(crate) fn finer_than_microsecond_sql(schema: &str, table: &str) -> String {
     );
     format!(
         "SELECT STRING_AGG(CONVERT(nvarchar(max), c.name), CHAR(31)) FROM sys.columns c \
-         {types_join}JOIN sys.objects o ON o.object_id = c.object_id \
-         JOIN sys.schemas s ON s.schema_id = o.schema_id \
-         WHERE s.name = N'{}' AND o.name = N'{}' \
+         {types_join}WHERE c.object_id = {} \
            AND {type_name} IN ('datetime2', 'datetimeoffset') AND c.scale > {}",
-        schema.replace('\'', "''"),
-        table.replace('\'', "''"),
+        object_id(table),
         crate::source::keyset_key::MICROSECOND_DIGITS
     )
 }
 
-/// SQL for the CHAR(31)-joined `time` columns of `schema.table` declared finer than a microsecond (the bare `time` is scale 7), through an alias type too.
-pub(crate) fn finer_time_sql(schema: &str, table: &str) -> String {
+/// SQL for the CHAR(31)-joined `time` columns of `table` declared finer than a microsecond (the bare `time` is scale 7), through an alias type too.
+pub(crate) fn finer_time_sql(table: &str) -> String {
     format!(
         "SELECT STRING_AGG(CONVERT(nvarchar(max), c.name), CHAR(31)) FROM sys.columns c \
-         JOIN sys.objects o ON o.object_id = c.object_id \
-         JOIN sys.schemas s ON s.schema_id = o.schema_id \
-         WHERE s.name = N'{}' AND o.name = N'{}' \
+         WHERE c.object_id = {} \
            AND TYPE_NAME(c.system_type_id) = 'time' AND c.scale > {}",
-        schema.replace('\'', "''"),
-        table.replace('\'', "''"),
+        object_id(table),
         crate::source::keyset_key::MICROSECOND_DIGITS
     )
 }
@@ -1404,14 +1403,13 @@ pub(crate) fn describe_error_sql(query: &str) -> String {
     )
 }
 
-/// The `datetime2` / `datetimeoffset` columns of `schema.table` declared finer than a microsecond, as the catalog fact the keyset seam reads.
+/// The `datetime2` / `datetimeoffset` columns of `table` declared finer than a microsecond, as the catalog fact the keyset seam reads.
 pub fn finer_than_microsecond_columns(
     src: &mut MssqlSource,
-    schema: &str,
     table: &str,
 ) -> Result<Vec<(String, crate::source::keyset_key::Wider)>> {
     Ok(src
-        .query_scalar(&finer_than_microsecond_sql(schema, table))?
+        .query_scalar(&finer_than_microsecond_sql(table))?
         .map(|s| split_char31(&s))
         .unwrap_or_default()
         .into_iter()
@@ -1428,62 +1426,50 @@ fn split_char31(joined: &str) -> Vec<String> {
         .collect()
 }
 
-/// SQL for the column of `schema.table`'s primary key when that key is exactly one integer-family column.
-pub fn single_int_pk_sql(schema: &str, table: &str) -> String {
+/// SQL for the column of `table`'s primary key when that key is exactly one integer-family column.
+pub fn single_int_pk_sql(table: &str) -> String {
     format!(
         "SELECT MIN(c.name) FROM sys.indexes i \
          JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.key_ordinal > 0 \
          JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
          JOIN sys.types t ON t.user_type_id = c.user_type_id \
-         JOIN sys.objects o ON o.object_id = i.object_id \
-         JOIN sys.schemas s ON s.schema_id = o.schema_id \
-         WHERE i.is_primary_key = 1 AND s.name = N'{}' AND o.name = N'{}' \
+         WHERE i.is_primary_key = 1 AND i.object_id = {} \
          GROUP BY i.object_id, i.index_id \
          HAVING COUNT(*) = 1 AND MIN(t.name) IN ('tinyint', 'smallint', 'int', 'bigint')",
-        schema.replace('\'', "''"),
-        table.replace('\'', "''")
+        object_id(table)
+    )
+}
+
+/// SQL for the rows `sys.partitions` counts in `table`.
+fn row_count_sql(table: &str) -> String {
+    format!(
+        "SELECT SUM(p.rows) FROM sys.partitions p WHERE p.object_id = {} AND p.index_id IN (0,1)",
+        object_id(table)
     )
 }
 
 /// Probe `sys.*` for the stats chunked-mode planning needs (ADR-0015 seam).
-fn introspect_mssql_on(src: &mut MssqlSource, qualified_table: &str) -> Result<TableIntrospection> {
-    let (schema, table) = match qualified_table.split_once('.') {
-        Some((s, t)) => (s.to_string(), t.to_string()),
-        None => ("dbo".to_string(), qualified_table.to_string()),
-    };
-
-    let count_sql = format!(
-        "SELECT SUM(p.rows) FROM sys.partitions p \
-         JOIN sys.objects o ON o.object_id = p.object_id \
-         JOIN sys.schemas s ON s.schema_id = o.schema_id \
-         WHERE s.name = N'{}' AND o.name = N'{}' AND p.index_id IN (0,1)",
-        schema.replace('\'', "''"),
-        table.replace('\'', "''")
-    );
+fn introspect_mssql_on(src: &mut MssqlSource, table: &str) -> Result<TableIntrospection> {
     let row_estimate = src
-        .query_scalar(&count_sql)?
+        .query_scalar(&row_count_sql(table))?
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(0);
 
-    let keyset_sql = keyset_keys_sql(&schema, &table);
     let keyset_keys: Vec<String> = src
-        .query_scalar(&keyset_sql)?
+        .query_scalar(&keyset_keys_sql(table))?
         .map(|s| split_char31(&s))
         .unwrap_or_default();
 
-    let finer_than_microsecond = finer_than_microsecond_columns(src, &schema, &table)?;
+    let finer_than_microsecond = finer_than_microsecond_columns(src, table)?;
 
-    let single_int_pk = src.query_scalar(&single_int_pk_sql(&schema, &table))?;
+    let single_int_pk = src.query_scalar(&single_int_pk_sql(table))?;
 
     let int_sql = format!(
         "SELECT STRING_AGG(CONVERT(nvarchar(max), c.name), CHAR(31)) FROM sys.columns c \
          JOIN sys.types t ON t.user_type_id = c.user_type_id \
-         JOIN sys.objects o ON o.object_id = c.object_id \
-         JOIN sys.schemas s ON s.schema_id = o.schema_id \
-         WHERE s.name = N'{}' AND o.name = N'{}' \
+         WHERE c.object_id = {} \
            AND t.name IN ('tinyint', 'smallint', 'int', 'bigint')",
-        schema.replace('\'', "''"),
-        table.replace('\'', "''")
+        object_id(table)
     );
     let int_columns: Vec<String> = src
         .query_scalar(&int_sql)?
@@ -1920,7 +1906,7 @@ mod tests {
         }
     }
 
-    fn parse(q: &str) -> Option<(String, String)> {
+    fn parse(q: &str) -> Option<String> {
         parse_mssql_simple_from_table(q)
     }
 
@@ -1939,23 +1925,23 @@ mod tests {
     /// A name in any quoting, a database prefix, a trailing `;` and a comment that mentions FROM all read as the one table.
     #[test]
     fn the_table_is_read_past_quotes_comments_and_a_database_prefix() {
-        let t = |s: &str, t: &str| Some((s.to_string(), t.to_string()));
+        let t = |name: &str| Some(name.to_string());
         for (q, want) in [
             (
                 "SELECT a FROM [Sales].[Order Details] WITH (NOLOCK)",
-                t("Sales", "Order Details"),
+                t("[Sales].[Order Details]"),
             ),
-            ("SELECT a FROM \"s\".\"t\"", t("s", "t")),
-            ("SELECT a FROM db.s.t;", t("s", "t")),
+            ("SELECT a FROM \"s\".\"t\"", t("[s].[t]")),
+            ("SELECT a FROM db.s.t;", t("[s].[t]")),
             ("SELECT a FROM srv.db.s.t", None),
+            ("SELECT amount -- rows from the last week\nFROM t", t("[t]")),
             (
-                "SELECT amount -- rows from the last week\nFROM t",
-                t("dbo", "t"),
+                "SELECT amount\n-- taken from legacy\nFROM s.t",
+                t("[s].[t]"),
             ),
-            ("SELECT amount\n-- taken from legacy\nFROM s.t", t("s", "t")),
             (
                 "SELECT amount /* from b */ FROM t /* from c */ WHERE a = 1",
-                t("dbo", "t"),
+                t("[t]"),
             ),
             ("SELECT a FROM t x JOIN u ON 1 = 1", None),
         ] {
@@ -1964,10 +1950,10 @@ mod tests {
     }
 
     #[test]
-    fn parse_unqualified_table_defaults_to_dbo() {
+    fn parse_unqualified_table_names_no_schema() {
         assert_eq!(
             parse("SELECT id, amount FROM transactions ORDER BY id"),
-            Some(("dbo".into(), "transactions".into()))
+            Some("[transactions]".into())
         );
     }
 
@@ -1975,7 +1961,7 @@ mod tests {
     fn parse_schema_qualified() {
         assert_eq!(
             parse("SELECT id FROM sales.orders WHERE id > 1"),
-            Some(("sales".into(), "orders".into()))
+            Some("[sales].[orders]".into())
         );
     }
 
@@ -1983,7 +1969,7 @@ mod tests {
     fn parse_db_schema_table_takes_last_two() {
         assert_eq!(
             parse("SELECT * FROM mydb.sales.orders"),
-            Some(("sales".into(), "orders".into()))
+            Some("[sales].[orders]".into())
         );
     }
 
@@ -1991,7 +1977,7 @@ mod tests {
     fn parse_bracketed_identifiers() {
         assert_eq!(
             parse("SELECT * FROM [my schema].[order items]"),
-            Some(("my schema".into(), "order items".into()))
+            Some("[my schema].[order items]".into())
         );
     }
 
@@ -1999,11 +1985,11 @@ mod tests {
     fn parse_table_with_alias() {
         assert_eq!(
             parse("SELECT t.id FROM transactions AS t WHERE t.x = 1"),
-            Some(("dbo".into(), "transactions".into()))
+            Some("[transactions]".into())
         );
         assert_eq!(
             parse("SELECT t.id FROM transactions t ORDER BY t.id"),
-            Some(("dbo".into(), "transactions".into()))
+            Some("[transactions]".into())
         );
     }
 
@@ -2027,7 +2013,7 @@ mod tests {
     fn parse_ignores_from_inside_string_literal() {
         assert_eq!(
             parse("SELECT 'from x', amount FROM ledger WHERE note = 'paid from cash'"),
-            Some(("dbo".into(), "ledger".into()))
+            Some("[ledger]".into())
         );
     }
 
@@ -2046,8 +2032,8 @@ mod tests {
 mod key_probe_sql_tests {
     use super::{
         describe_error_sql, describe_refusal, finer_than_microsecond_in_query_sql,
-        finer_than_microsecond_sql, keyset_keys_sql, schemas_of_sql, single_int_pk_sql,
-        split_char31,
+        finer_than_microsecond_sql, finer_time_sql, keyset_keys_sql, object_id, row_count_sql,
+        schemas_of_sql, single_int_pk_sql, split_char31,
     };
 
     /// A catalog list splits on its separator and drops empty members.
@@ -2120,7 +2106,7 @@ mod key_probe_sql_tests {
     /// H24: a composite UNIQUE(a NOT NULL, b NULL) must not surface `a` as a keyset key, so the per-column filters live in HAVING where COUNT(*) still counts every key column.
     #[test]
     fn keyset_probe_counts_every_key_column_of_the_index() {
-        let sql = keyset_keys_sql("dbo", "orders");
+        let sql = keyset_keys_sql("orders");
         let w = where_clause(&sql);
         assert!(!w.contains("is_nullable"), "nullable filter in WHERE: {w}");
         assert!(!w.contains("kt.name"), "type filter in WHERE: {w}");
@@ -2130,10 +2116,31 @@ mod key_probe_sql_tests {
         );
     }
 
+    /// Every catalog read hands the server the name as written, so a bare one is found as the login's own SELECT finds it.
+    #[test]
+    fn every_catalog_read_leaves_the_schema_of_a_bare_name_to_the_server() {
+        for read in [
+            keyset_keys_sql,
+            finer_than_microsecond_sql,
+            finer_time_sql,
+            single_int_pk_sql,
+            row_count_sql,
+        ] {
+            for name in ["orders", "sales.orders"] {
+                let sql = read(name);
+                assert!(
+                    sql.contains(&format!("object_id = OBJECT_ID(N'{name}')")),
+                    "{sql}"
+                );
+            }
+        }
+        assert_eq!(object_id("[o'x]"), "OBJECT_ID(N'[o''x]')");
+    }
+
     /// A column declared through an alias type over datetime2(7) is found by the system type under it, not by the alias name.
     #[test]
     fn the_sub_microsecond_probe_reads_the_system_type_under_an_alias() {
-        let sql = finer_than_microsecond_sql("dbo", "orders");
+        let sql = finer_than_microsecond_sql("orders");
         assert!(
             sql.contains("TYPE_NAME(c.system_type_id) IN ('datetime2', 'datetimeoffset')"),
             "{sql}"
@@ -2144,7 +2151,7 @@ mod key_probe_sql_tests {
     /// H25: a composite PK is one index with COUNT(*) = 2.
     #[test]
     fn single_int_pk_probe_groups_per_index_not_per_column() {
-        let sql = single_int_pk_sql("dbo", "orders");
+        let sql = single_int_pk_sql("orders");
         assert!(
             sql.contains(
                 "GROUP BY i.object_id, i.index_id \

@@ -23,8 +23,8 @@ use crate::pipeline::manifest_writer::{
 use crate::source::cdc::identity::table_matches;
 use crate::source::cdc::value::{self, RivetValue};
 use crate::source::cdc::{
-    ChangeEvent, ChangeStream, Position, ResidentBytes, TxnSeq, named_image_arity_mismatch,
-    partition_guard,
+    ChangeEvent, ChangeStream, DrainEnd, Position, ResidentBytes, TxnSeq, end_drain,
+    named_image_arity_mismatch, partition_guard,
 };
 use crate::types::{TypeMapping, build_arrow_field};
 
@@ -740,21 +740,12 @@ pub(crate) fn run_to_files(
             }
         }
         let tables: Vec<String> = sinks.iter().map(|s| s.out.table.clone()).collect();
-        if let (true, crate::source::cdc::RowImage::Partial { why }) = (
-            seeded!("cdc-hot-added-column-dropped", false, true),
-            stream.row_image(&tables),
-        ) {
-            return Err(crate::source::cdc::open_partial_image_refusal(
-                run.engine, &why,
-            ));
-        }
-        if !hit_max
-            && !unacked_commit
-            && let (Some(ck), Some(frontier)) = (run.checkpoint, stream.drained_frontier())
-        {
-            stream.checkpoint_of(&frontier).save(ck)?;
-        }
-        Ok(())
+        let end = if hit_max || unacked_commit {
+            DrainEnd::Short
+        } else {
+            DrainEnd::Drained
+        };
+        end_drain(stream, &tables, run.checkpoint, end)
     })();
 
     crate::test_hook::maybe_panic_at("cdc_before_manifest");
