@@ -183,28 +183,25 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                         }
                         (result, _) => result,
                     };
+                    let part_row = crate::state::DurablePart {
+                        run_id: run_id_arc.as_str(),
+                        export_name: &plan_w.export_name,
+                        file_name: "",
+                        rows: 0,
+                        bytes: 0,
+                        format: fmt_label_w,
+                        compression: Some(comp_label_w),
+                        mode: mode_label_w,
+                        cursor_high: None,
+                        content_fingerprint: "",
+                        content_md5: "",
+                    };
                     match result {
                         Ok(landed) => {
                             let rows = landed.rows();
                             let fname_for_state: Option<String> =
                                 landed.parts().first().map(|first| first.file_name.clone());
-                            record_durable_parts(
-                                &st,
-                                crate::state::DurablePart {
-                                    run_id: run_id_arc.as_str(),
-                                    export_name: &plan_w.export_name,
-                                    file_name: "",
-                                    rows: 0,
-                                    bytes: 0,
-                                    format: fmt_label_w,
-                                    compression: Some(comp_label_w),
-                                    mode: mode_label_w,
-                                    cursor_high: None,
-                                    content_fingerprint: "",
-                                    content_md5: "",
-                                },
-                                landed.parts(),
-                            );
+                            record_durable_parts(&st, part_row, landed.parts());
                             landed.give_to_fan(fan_r, chunk_index);
                             crate::test_hook::maybe_panic_at_chunk("after_chunk_file", chunk_index);
                             fan_r.fail_on_err(
@@ -225,23 +222,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                         Err(e) => {
                             let msg = crate::redact::redact_error(&e);
                             if !debris.is_empty() {
-                                record_durable_parts(
-                                    &st,
-                                    crate::state::DurablePart {
-                                        run_id: run_id_arc.as_str(),
-                                        export_name: &plan_w.export_name,
-                                        file_name: "",
-                                        rows: 0,
-                                        bytes: 0,
-                                        format: fmt_label_w,
-                                        compression: Some(comp_label_w),
-                                        mode: mode_label_w,
-                                        cursor_high: None,
-                                        content_fingerprint: "",
-                                        content_md5: "",
-                                    },
-                                    &debris,
-                                );
+                                record_durable_parts(&st, part_row, &debris);
                                 let unit = UnitId::Chunk(chunk_index);
                                 for rec in debris.drain(..) {
                                     fan_r.part(unit, rec);

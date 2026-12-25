@@ -235,6 +235,19 @@ pub(crate) struct PartRecord {
     pub md5: String,
 }
 
+impl PartRecord {
+    /// The row a finished keyset range logs for this part.
+    pub(crate) fn range_part(&self) -> crate::state::KeysetRangePart {
+        crate::state::KeysetRangePart {
+            file_name: self.file_name.clone(),
+            rows: self.rows,
+            bytes: i64::try_from(self.bytes).unwrap_or(i64::MAX),
+            content_fingerprint: self.fingerprint.clone(),
+            content_md5: self.md5.clone(),
+        }
+    }
+}
+
 /// How a committed part is journaled.
 pub(crate) enum PartKind {
     File {

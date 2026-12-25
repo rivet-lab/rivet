@@ -15,8 +15,10 @@ pub struct FileRecord {
     pub compression: Option<String>,
     pub created_at: String,
     /// v41: the fingerprint of the body as rivet wrote it; empty on a row an older release wrote.
+    #[serde(skip)]
     pub content_fingerprint: String,
     /// v41: the MD5 of the body as rivet wrote it; empty on a row an older release wrote.
+    #[serde(skip)]
     pub content_md5: String,
 }
 

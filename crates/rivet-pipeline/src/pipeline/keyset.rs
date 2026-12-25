@@ -1211,14 +1211,7 @@ pub(crate) fn run_keyset_parallel(
                         &base,
                     );
                     for p in parts {
-                        #[expect(clippy::as_conversions)]
-                        range_parts.push(crate::state::KeysetRangePart {
-                            file_name: p.file_name.clone(),
-                            rows: p.rows,
-                            bytes: p.bytes as i64,
-                            content_fingerprint: p.fingerprint.clone(),
-                            content_md5: p.md5.clone(),
-                        });
+                        range_parts.push(p.range_part());
                         fan_r.part(unit, p);
                     }
                     let page = page.map_err(|e| {
