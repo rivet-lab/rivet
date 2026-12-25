@@ -125,6 +125,7 @@ fn introspect(
         cdc_unmineable(&schema, &table, |sql| conn.query_rows(sql))
     })?;
     let info = TableInfo {
+        hidden: false,
         cdc_capture_instance: None,
         cdc_unmineable,
         density,

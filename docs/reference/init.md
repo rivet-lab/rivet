@@ -27,6 +27,8 @@ export DATABASE_URL='mysql://user:pass@localhost:3306/mydb'
 rivet init --source "$DATABASE_URL" --table orders -o rivet.yaml
 ```
 
+On PostgreSQL a table of `public` is written without its schema (`table: orders`). When this login finds another `orders` first through its `search_path`, or does not search `public`, init writes `table: public.orders`.
+
 Rivet emits **one** export block: `SELECT` of all columns, a suggested `mode` (`full`, `incremental`, or `chunked`) from row estimates and column types, plus `chunk_*` or `cursor_column` when applicable. Every scaffold uses **`format: parquet`** and, by default, **`meta_columns` with `exported_at: true` and `row_hash: true`** (lineage and row fingerprinting in the output — see [`exports[].meta_columns` in config](config.md)). When the heuristic picks **`chunked`**, the scaffold also includes **`chunk_checkpoint: true`** (resumable runs, `rivet run --resume`, and reconcile/repair — see [chunked mode](../modes/chunked.md)).
 
 ### Whole PostgreSQL schema
