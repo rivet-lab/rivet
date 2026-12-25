@@ -1,5 +1,5 @@
 name: Free disk space and add swap
-description: Removes the runner's preinstalled toolchains only when the root disk has under 50 GiB free, prints the root disk, and adds 8 GiB of swap for the stand's idle servers.
+description: Removes the runner's preinstalled toolchains only when the root disk has under 50 GiB free, prints the root disk, and adds 8 GiB of swap for the stand's idle servers, its blocks written first where the root disk is a copy-on-write snapshot (GitHub's AWS runners).
 runs:
   using: composite
   steps:
@@ -27,7 +27,13 @@ runs:
     - name: Swap for the stand
       shell: bash
       run: |
-        sudo fallocate -l 8G /swapfile-stand
+        root=$(findmnt -no SOURCE /)
+        echo "swap file on $root"
+        if [ "$root" = /dev/mapper/cow-root ]; then
+          sudo dd if=/dev/zero of=/swapfile-stand bs=1M count=8192 status=none
+        else
+          sudo fallocate -l 8G /swapfile-stand
+        fi
         sudo chmod 600 /swapfile-stand
         sudo mkswap /swapfile-stand
         sudo swapon /swapfile-stand
