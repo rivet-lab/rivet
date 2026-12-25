@@ -745,6 +745,12 @@ macro_rules! define_scenarios {
 /// What every engine-complete CDC row needs.
 const CDC: &[Capability] = &[Capability::Mode(ExportMode::Cdc)];
 
+/// What a stream over a table that declares its columns needs: a document store has no column to cut a window on.
+const CDC_COLUMNS: &[Capability] = &[
+    Capability::Mode(ExportMode::Cdc),
+    Capability::Mode(ExportMode::TimeWindow),
+];
+
 /// What a CDC row over several tables of one export needs.
 const CDC_TABLES: &[Capability] = &[Capability::Mode(ExportMode::Cdc), Capability::CdcMultiTable];
 
@@ -6541,6 +6547,66 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_operator_contract.rs",
             test: "range_chunking_takes_a_number_19_key_and_refuses_one_past_64_bits_oracle",
+        }),
+    };
+    ContractRuleOnAMissingColumnIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "rule_on_a_missing_column_is_one_verdict",
+        what: "2026-12-25 finding: a `quality` or `row_hash` rule on a column the export does not deliver: `check` and `doctor` said good and `run` refused; `check`, `doctor`, `plan` and `run` now give one refusal",
+        codes: &[codes::CONFIG_QUALITY_COLUMN_UNKNOWN, codes::CONFIG_ROW_HASH_INVALID],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_rule_on_a_missing_column_is_refused_by_every_command",
+            stem: "a_rule_on_a_missing_column_is_refused_by_every_command",
+        }),
+    };
+    ContractRulesOverAnEmptyTable => {
+        matrix: OperatorContract,
+        id: "rules_over_an_empty_table_pass",
+        what: "2026-12-25 finding: `row_hash` and `quality` over the key of an EMPTY table: `run` refused `row_hash` on PostgreSQL and MySQL, whose readers describe no column of a result with no rows, and `check` passed; every command now passes",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "rules_over_an_empty_table_pass_every_command",
+            stem: "rules_over_an_empty_table_pass_every_command",
+        }),
+    };
+    ContractReadTheTableCannotCarryIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "read_the_table_cannot_carry_is_one_verdict",
+        what: "2026-12-25 finding: a NULL `chunk_column`, `chunk_by_days` on an integer, a missing `time_column`, a source column `_rivet_row_hash` and a sparse chunk key: `check` and `doctor` said good and `run` refused; `check`, `doctor`, `plan` and `run` now give one answer",
+        codes: &[codes::PLAN_CHUNK_KEY_NULL, codes::PLAN_CHUNK_KEY_SPARSE, codes::CONFIG_META_COLUMN_COLLISION],
+        needs: STRATEGIES,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_read_the_table_cannot_carry_is_refused_by_every_command",
+            stem: "a_read_the_table_cannot_carry_is_refused_by_every_command",
+        }),
+    };
+    ContractStreamColumnsAreOneVerdict => {
+        matrix: OperatorContract,
+        id: "stream_columns_are_one_verdict",
+        what: "2026-12-25 finding: a change stream with a `row_hash` list naming a missing column, or over a table with a column `_rivet_row_hash` or `__op`: `check` and `doctor` said good and `run` refused, or wrote `_rivet_row_hash` twice in one file; `check`, `doctor` and `run` now give one refusal",
+        codes: &[codes::CONFIG_ROW_HASH_INVALID, codes::CONFIG_META_COLUMN_COLLISION, codes::LOAD_RESERVED_COLUMN],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command",
+            stem: "a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command",
+        }),
+    };
+    ContractStreamOverAnUnderscoredColumn => {
+        matrix: OperatorContract,
+        id: "stream_over_an_underscored_column",
+        what: "2026-12-25 finding: an Oracle change stream over a table with a lower-case or underscored column was refused (ORA-00911, or RIVET_SOURCE_CDC_UNDECODABLE blaming the supplemental logging) after `check` said good, because LogMiner folds an unquoted name; the stream now delivers",
+        codes: &[],
+        needs: CDC_COLUMNS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stream_over_an_underscored_column_is_delivered",
+            stem: "a_stream_over_an_underscored_column_is_delivered",
         }),
     };
     ContractDecimalChunkColumnVerdictFollowsTheEstimate => {

@@ -160,17 +160,6 @@ fn mongo_refuses_each_query(statements: &[(String, String)], what: &str) {
     no_gaps(gaps, statements.len(), what);
 }
 
-/// `name` as a quoted identifier in this engine's SQL.
-fn quoted(engine: SqlEngine, name: &str) -> String {
-    match engine {
-        SqlEngine::Pg => format!("\"{name}\""),
-        SqlEngine::Mysql => format!("`{name}`"),
-        SqlEngine::Mssql => format!("[{name}]"),
-        #[cfg(feature = "oracle")]
-        SqlEngine::Oracle => format!("\"{name}\""),
-    }
-}
-
 /// A statement of `engine` whose server error quotes `phrase` back as data, `table` being a table it holds; Oracle's ORA-01722 names no value.
 fn statement_quoting_data(engine: SqlEngine, table: &str, phrase: &str) -> Option<String> {
     match engine {
@@ -201,7 +190,7 @@ fn an_error_quoting_a_resolver_phrase_is_not_retried(kind: SourceType) {
     let id = engine.col("id");
     let mut statements = Vec::new();
     for phrase in RESOLVER_PHRASES_AS_NAMES {
-        let function = quoted(engine, &absent_name(phrase));
+        let function = engine.quoted(&absent_name(phrase));
         statements.push((
             format!("function {phrase}"),
             format!("SELECT {function}({id}) AS x FROM {table}"),

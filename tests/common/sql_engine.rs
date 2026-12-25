@@ -455,6 +455,17 @@ impl SqlEngine {
         }
     }
 
+    /// `name` as a quoted identifier in this engine's SQL.
+    pub fn quoted(self, name: &str) -> String {
+        match self {
+            SqlEngine::Pg => format!("\"{name}\""),
+            SqlEngine::Mysql => format!("`{name}`"),
+            SqlEngine::Mssql => format!("[{name}]"),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => format!("\"{name}\""),
+        }
+    }
+
     /// The widest integer column type range chunking accepts as its key (Oracle: `NUMBER(18)`).
     pub fn range_int(self) -> &'static str {
         match self {

@@ -9001,6 +9001,150 @@ seeds:
       mongo:
         na: "MongoDB parallel is the separate `_id`-range reader (mongo_parallel), not the SQL keyset range sampler"
 
+  - name: check-skips-declared-columns
+    class: "`check` and `doctor` say good over a `quality` or `row_hash` rule on a column the export does not deliver, and `run` refuses"
+    history: "2026-12-25 - the search for one decision written twice, run with the binary of main 00fad88: exit 0 in check and doctor, exit 1 in run on all five engines"
+    scope: source
+    switch: check-skips-declared-columns
+    engines:
+      postgres:
+        cells:
+          - a_rule_on_a_missing_column_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_rule_on_a_missing_column_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_rule_on_a_missing_column_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_rule_on_a_missing_column_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_rule_on_a_missing_column_is_refused_by_every_command_mongo
+
+  - name: check-skips-the-time-window
+    class: "`check` and `doctor` say good over a `time_column` the table does not have, and `run` refuses"
+    history: "2026-12-25 - the search for one decision written twice, run with the binary of main 00fad88: PostgreSQL, MySQL, SQL Server, Oracle"
+    scope: source
+    switch: check-skips-the-time-window
+    engines:
+      postgres:
+        cells:
+          - a_read_the_table_cannot_carry_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_read_the_table_cannot_carry_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_read_the_table_cannot_carry_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_read_the_table_cannot_carry_is_refused_by_every_command_oracle
+      mongo:
+        na: "a document store has no chunk column and no time window"
+
+  - name: check-skips-the-chunk-windows
+    class: "`check` and `doctor` say good over a chunk key `run` cannot cut into windows: a NULL key, a date rule on an integer, a sparse key"
+    history: "2026-12-25 - the search for one decision written twice, run with the binary of main 00fad88: PostgreSQL, MySQL, SQL Server, Oracle; a sparse key is refused on three, MySQL runs it"
+    scope: source
+    switch: check-skips-the-chunk-windows
+    engines:
+      postgres:
+        cells:
+          - a_read_the_table_cannot_carry_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_read_the_table_cannot_carry_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_read_the_table_cannot_carry_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_read_the_table_cannot_carry_is_refused_by_every_command_oracle
+      mongo:
+        na: "a document store has no chunk column and no time window"
+
+  - name: check-skips-the-stream-columns
+    class: "`check` and `doctor` say good over a change stream whose files cannot hold the columns rivet adds"
+    history: "2026-12-25 - the search for one decision written twice, run with the binary of main 00fad88: a missing `row_hash` column and a source column `__op`"
+    scope: source
+    switch: check-skips-the-stream-columns
+    engines:
+      postgres:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mongo
+
+  - name: stream-writes-the-row-hash-twice
+    class: "a change stream over a table with a column `_rivet_row_hash` writes two columns of that name into one file at exit 0"
+    history: "2026-12-25 - the search for one decision written twice, run with the binary of main 00fad88: PostgreSQL and MySQL"
+    scope: source
+    switch: stream-writes-the-row-hash-twice
+    engines:
+      postgres:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_oracle
+      mongo:
+        na: "a MongoDB stream delivers `_id` and `document` only: no source field becomes a column"
+
+  - name: row-hash-refuses-an-empty-table
+    class: "`row_hash` with a column list refuses an EMPTY table, whose reader describes no column"
+    history: "2026-12-25 - the search for one decision written twice, run with the binary of main 00fad88: PostgreSQL and MySQL"
+    scope: source
+    switch: row-hash-refuses-an-empty-table
+    engines:
+      postgres:
+        cells:
+          - rules_over_an_empty_table_pass_every_command_postgres
+      mysql:
+        cells:
+          - rules_over_an_empty_table_pass_every_command_mysql
+      mssql:
+        na: "the reader describes the columns of a result with no rows"
+      oracle:
+        na: "the reader describes the columns of a result with no rows"
+      mongo:
+        na: "the reader describes its two columns without a document"
+
+  - name: logminer-folds-a-column-name
+    class: "an Oracle change stream names a column to LogMiner unquoted, so a lower-case name is folded and an underscored one is a syntax error"
+    history: "2026-12-25 - ORA-00911 on a table with a column `_rivet_row_hash`, and RIVET_SOURCE_CDC_UNDECODABLE on a column `id`, main 00fad88"
+    scope: source
+    switch: logminer-folds-a-column-name
+    engines:
+      postgres:
+        na: "no LogMiner: the reader takes the column by its position or its catalog name"
+      mysql:
+        na: "no LogMiner: the reader takes the column by its position or its catalog name"
+      mssql:
+        na: "no LogMiner: the reader takes the column by its position or its catalog name"
+      oracle:
+        cells:
+          - a_stream_over_an_underscored_column_is_delivered_oracle
+      mongo:
+        na: "no LogMiner: the reader takes the column by its position or its catalog name"
+
   - name: check-run-refusal-split
     class: "check, plan and doctor pass a batch export that run then refuses by code: a column the export's format cannot write (csv of a nested list; parquet of a negative-scale decimal) and a column no Arrow type carries and no `columns:` entry declares, because those two refusals were raised only where run opens its writer or converts a row"
     history: "issues #912 and #918; RED on main 2026-11-19 by the no_silent_null matrix CHECK_RUN_SPLIT verdict (batch full tier: mssql 10 pairs, mysql 19, oracle 19, postgres 24)"

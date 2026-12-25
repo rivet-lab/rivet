@@ -216,6 +216,9 @@ pub(super) fn plan_open_columns(
                         .filter_map(|m| Some((m.column_name.as_str(), m.arrow_type.as_ref()?))),
                 )?;
             }
+            if !seeded!("check-skips-declared-columns", true, false) {
+                refuse_absent_declared_columns(plan, &planned)?;
+            }
             *open = Some(planned);
         }
         None if strict => {
@@ -231,6 +234,24 @@ pub(super) fn plan_open_columns(
         None => {}
     }
     Ok(())
+}
+
+/// The refusal the sink gives over the export's columns: a `row_hash` or `quality` rule on a column it does not deliver, or a source column named like one rivet adds.
+fn refuse_absent_declared_columns(
+    plan: &ResolvedRunPlan,
+    planned: &[crate::types::TypeMapping],
+) -> Result<()> {
+    use arrow::datatypes::{DataType, Field, Schema};
+    let fields: Vec<Field> = planned
+        .iter()
+        .map(|m| {
+            let t = m.arrow_type.clone().unwrap_or(DataType::Null);
+            Field::new(&m.column_name, t, true)
+        })
+        .collect();
+    let schema = std::sync::Arc::new(Schema::new(fields));
+    crate::enrich::enrich_schema(&schema, &plan.meta_columns)?;
+    crate::quality::QualityTracker::new(plan.quality.clone()).resolve_columns(&schema)
 }
 
 /// A settle column must be a date/timestamp: the window compares it with the source clock.

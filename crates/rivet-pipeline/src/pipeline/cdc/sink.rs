@@ -1300,7 +1300,7 @@ fn flush(
     }
     let batch = if row_hash.enabled() {
         let data: Vec<String> = columns.iter().map(|m| m.column_name.clone()).collect();
-        let covered = crate::enrich::row_hash_columns_of(&data, row_hash)?;
+        let covered = crate::enrich::stream_hash_columns(&data, row_hash)?;
         let base = Arc::new(Schema::new(
             schema
                 .fields()

@@ -72,7 +72,7 @@ pub mod config {
 pub mod enrich {
     pub use crate::enrich::{
         COL_EXPORTED_AT, COL_ROW_HASH, DELETE_FLAG_COLUMN, ROW_HASH_RENDER_ID, RowHashContract,
-        enrich_batch, enrich_schema, row_hash_array, row_hash_columns_of,
+        enrich_batch, enrich_schema, row_hash_array, stream_hash_columns,
     };
 }
 pub mod journal {
