@@ -309,6 +309,12 @@ impl Warehouse {
         said
     }
 
+    /// Have ClickHouse merge the parts of the change log of `table`, which it otherwise does at a time of its own.
+    pub fn merge_change_log(&self, table: &str) {
+        let db = &self.ch.as_ref().expect("ClickHouse").0;
+        clickhouse_run_sql_json(&format!("OPTIMIZE TABLE {db}.{table}__changes FINAL"));
+    }
+
     /// What the warehouse holds under `table` and its change log, by metadata alone (kinds, row counts, modification stamps; the local parts by name and size): equal before and after a cycle means the cycle wrote nothing there.
     pub fn fingerprint(&self, rig: &Rig, table: &str) -> String {
         let changes = format!("{table}__changes");

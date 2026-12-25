@@ -103,6 +103,20 @@ def artifact_text(artifacts: dict) -> str:
     return "".join(out).rstrip("\n") + "\n"
 
 
+def runner_text(matrix: dict) -> str:
+    """One runner matrix: a cell per runner the row grades itself, its reach, and the seam that carries it for the others."""
+    out = [matrix["header"], f"engines: [{', '.join(matrix['columns'])}]\n", "\nscenarios:\n"]
+    for row in matrix["rows"]:
+        if not row["cells"] or not {c["column"] for c in row["cells"]} <= set(matrix["columns"]):
+            raise AxisError(f"{matrix['slug']}/{row['id']}: cells {row['cells']} are not among the columns {matrix['columns']}")
+        out.append(f"  - id: {row['id']}\n    what: {json.dumps(row['what'], ensure_ascii=False)}\n    reach: {row['reach']}\n")
+        if row["seam"]:
+            out.append(f"    seam: {row['seam']}\n")
+        out.extend(f"    {c['column']}: {{ {c['kind']}: {c['name']} }}\n" for c in row["cells"])
+        out.append("\n")
+    return "".join(out).rstrip("\n") + "\n"
+
+
 def region_text(matrices: list[dict]) -> str | None:
     """The wrapper tests of every cell whose body is a fn of tests/scenarios, as rustfmt writes them; None when no row has one."""
     tests, uses = [], set()
@@ -175,6 +189,7 @@ def wanted(root: Path, registry: dict) -> dict[str, str | None]:
     out = {f"docs/{m['slug']}-matrix.yaml": matrix_text(m) for m in matrices}
     if "artifacts" in registry:
         out[ARTIFACTS] = artifact_text(registry["artifacts"])
+    out |= {f"docs/{m['slug']}-matrix.yaml": runner_text(m) for m in registry.get("runners", [])}
     out[CELLS] = cells_text(cells.read_text() if cells.exists() else CELLS_HEAD, matrices)
     return out | live_files(root, registry)
 
@@ -362,6 +377,30 @@ def artifact_self_test() -> None:
     raise AssertionError("a scenario the runner drives nowhere: generated without a refusal")
 
 
+RUNNER_FIXTURE = {
+    "slug": "runner",
+    "header": "# header\n\n",
+    "columns": ["single", "cdc"],
+    "rows": [
+        {"id": "a_carried", "what": "a \"seam\"", "reach": "every", "seam": "job_tail", "cells": [{"column": "single", "kind": "test", "name": "t_one"}]},
+        {"id": "a_stream", "what": "a stream", "reach": "stream", "seam": None, "cells": [{"column": "cdc", "kind": "guarantee", "name": "Kept"}]},
+    ],
+}
+
+
+def runner_self_test() -> None:
+    """A runner matrix: its text, and each registry it refuses."""
+    text = runner_text(RUNNER_FIXTURE)
+    assert text == '# header\n\nengines: [single, cdc]\n\nscenarios:\n  - id: a_carried\n    what: "a \\"seam\\""\n    reach: every\n    seam: job_tail\n    single: { test: t_one }\n\n  - id: a_stream\n    what: "a stream"\n    reach: stream\n    cdc: { guarantee: Kept }\n', text
+    row = RUNNER_FIXTURE["rows"][0]
+    for case, cells in {"a row with no cell": [], "a column the matrix does not have": [dict(row["cells"][0], column="gcs")]}.items():
+        try:
+            runner_text(dict(RUNNER_FIXTURE, rows=[dict(row, cells=cells)]))
+        except AxisError:
+            continue
+        raise AssertionError(f"{case}: generated without a refusal")
+
+
 def crash_self_test() -> None:
     """A derived crash row: its text, and each registry it refuses."""
     crash = {"id": "a_crash", "what": "a hook", "holds": ["One", "Two"], "guarantee": "Two", "columns": ["local"], "runners": ["s3_other"]}
@@ -436,6 +475,7 @@ def self_test() -> None:
             continue
         raise AssertionError(f"{case}: generated without a refusal")
     crash_self_test()
+    runner_self_test()
     live_self_test()
     print("scenario_matrix self-test: ok")
 
