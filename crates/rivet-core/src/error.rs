@@ -1186,6 +1186,11 @@ pub(crate) mod codes {
             "RIVET_STATE_CURSOR_PAST_MANIFEST",
             "`rivet state reset -c <config> --export <name>` starts the cursor over with a full pass",
         );
+        /// No row of the source is at or past the stored cursor: the table was emptied, refilled with lower values, or lost its newest rows.
+        pub const STATE_CURSOR_PAST_SOURCE: Code = refusal(
+            "RIVET_STATE_CURSOR_PAST_SOURCE",
+            "if only the newest rows were deleted, `rivet state accept -c <config> --export <name>` moves the cursor back to the newest row the source holds (the rows up to it are not delivered); if the table was refilled, `rivet state reset -c <config> --export <name>` starts over with a full pass, and a load of it REPLACES the rows in the warehouse that have the same key (to keep them, give the export another name, a destination and a warehouse table of its own first)",
+        );
         /// Stored progress (cursor, keyset high-water, resume anchor) belongs to another table or collection, another schema, or other rows of it.
         pub const STATE_CURSOR_STREAM_MISMATCH: Code = refusal(
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
@@ -1720,7 +1725,7 @@ pub(crate) mod codes {
             "RIVET_DEST_MANIFEST_MISSING",
             "finish the export (a complete run writes `manifest.json` at the prefix) before `rivet repair`",
         );
-        /// The run's parts are durable, and the manifest naming them could not be written.
+        /// A write to the destination prefix failed (a part, the manifest or `_SUCCESS`), so no manifest names the parts already there.
         pub const DEST_MANIFEST_NOT_WRITTEN: Code = environment(
             "RIVET_DEST_MANIFEST_NOT_WRITTEN",
             Retry::ByCause,

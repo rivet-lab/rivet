@@ -430,10 +430,7 @@ pub fn accept_state(
     let run_set = crate::pipeline::run_set::RunSet::select(&config, Some(export_name))?;
     let export = &run_set.declared()[0];
     if export.mode == crate::config::ExportMode::Cdc {
-        println!(
-            "Export '{export_name}' is a cdc export: it stores a log position, not a cursor, so `state accept` has nothing to keep for it; nothing changed."
-        );
-        return Ok(());
+        return accept_captured_tables(engines, &config, export, config_path);
     }
     let source = config.source.try_state_key().map_err(|e| {
         crate::error::recoded(
@@ -474,10 +471,13 @@ pub fn accept_state(
             None
         }
         crate::state::Accepted::Unchanged => {
-            println!(
-                "The stored progress of export '{export_name}' already belongs to what it reads now; nothing changed."
-            );
-            None
+            let moved = super::refilled::accept_the_newest_row(&state, &plan, &key, engines)?;
+            if moved.is_none() {
+                println!(
+                    "The stored progress of export '{export_name}' already belongs to what it reads now; nothing changed."
+                );
+            }
+            moved
         }
         crate::state::Accepted::Rebound { held, was, now } => Some(format!(
             "stored progress ({held}) written reading `{was}` is kept for `{now}` by `rivet state accept`"
@@ -489,6 +489,31 @@ pub fn accept_state(
     match kept {
         Some(message) => journal_acceptance(&state, export_name, message),
         None => Ok(()),
+    }
+}
+
+/// Keep a CDC stream whose captured name now stands for another table; its log position is not touched.
+fn accept_captured_tables(
+    engines: crate::source::engine_interface::Engines,
+    config: &Config,
+    export: &crate::config::ExportConfig,
+    config_path: &str,
+) -> Result<()> {
+    let state = StateStore::open(config_path)?;
+    let source = config.source.state_key();
+    let what = "accept its replaced table";
+    let _held = super::chunked::claim_export_progress(&state, &export.name, &source, what)?;
+    let (was, tables) =
+        super::cdc_tables::CapturedNumbers::read(engines, config, export, &state, None)?;
+    match tables.accept(&was, config, export, &state, config_path)? {
+        Some(message) => journal_acceptance(&state, &export.name, message),
+        None => {
+            println!(
+                "Export '{}' is a cdc export: it stores a log position, not a cursor, and its tables are the ones it read before, so `state accept` has nothing to keep for it; nothing changed.",
+                export.name
+            );
+            Ok(())
+        }
     }
 }
 
@@ -2031,6 +2056,39 @@ exports:
         std::fs::write(config_path, yaml).unwrap();
     }
 
+    /// `state accept` of a stream whose tables a run recorded asks the source which tables the names stand for now.
+    #[test]
+    fn accept_of_a_stream_asks_which_tables_its_names_stand_for() {
+        let (_dir, config_path) = setup_dir();
+        write_accept_config(&config_path, "url: mysql://localhost/testdb", "a = 1");
+        let written = std::fs::read_to_string(&config_path).unwrap();
+        std::fs::write(&config_path, written.replace("mysql", "postgres")).unwrap();
+        let by = [("cursor".to_string(), "id".to_string())].into();
+        let accept = || {
+            accept_state(
+                crate::pipeline::TEST_ENGINES,
+                &config_path,
+                "changes",
+                Some(&by),
+            )
+        };
+        accept().expect("nothing recorded, so there is nothing to ask");
+        let state = StateStore::open(&config_path).unwrap();
+        let config = Config::load_with_params(&config_path, Some(&by)).unwrap();
+        let stream = &config.exports[1];
+        let tables = ["orders".to_string()];
+        let key = crate::state::ProgressKey::cdc(&stream.name, &config.source.state_key(), &tables);
+        let to = stream.destination.state_key();
+        state.record_captured_tables(&key, &to).unwrap();
+        let numbers = [("orders".to_string(), "1".to_string())].into();
+        state.record_captured_numbers(&key, &to, &numbers).unwrap();
+        let unasked = accept().unwrap_err();
+        assert!(
+            format!("{unasked:#}").contains("reads nothing"),
+            "{unasked:#}"
+        );
+    }
+
     /// The journals `rivet state accept` left for `orders`, as (run id, status, message).
     fn acceptances(state: &StateStore) -> Vec<(String, String, String)> {
         let journals = state.recent_journals("orders", 10).unwrap();
@@ -2195,13 +2253,17 @@ exports:
             "stored progress (cursor `10`) written reading `orders (from ? where spent = 1)` is \
              kept for `orders (from ? where spent = 0)` by `rivet state accept`"
         );
-        accept_state(
+        let again = accept_state(
             crate::pipeline::TEST_ENGINES,
             &config_path,
             "orders",
             Some(&by("id")),
         )
-        .unwrap();
+        .unwrap_err();
+        assert!(
+            format!("{again:#}").contains("the test engine reads nothing"),
+            "an accept with no edit to keep asks the source for its newest row: {again:#}"
+        );
         assert_eq!(
             acceptances(&state).len(),
             1,

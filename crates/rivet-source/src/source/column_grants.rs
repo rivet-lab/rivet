@@ -164,7 +164,7 @@ pub(crate) fn denied_by_any(
     engines.iter().find_map(|e| e.column_denied_by_server(err))
 }
 
-/// Code an export error under `columns_from: grants`: a refused column is COLUMNS_UNREADABLE for a batch, GRANTS_CHANGED for a stream leg.
+/// Code an export error under `columns_from: grants`: a refused column is COLUMNS_UNREADABLE for a batch, GRANTS_CHANGED for a stream leg, also under the read's generic SOURCE_QUERY_FAILED.
 pub fn code_a_revoked_column(
     err: anyhow::Error,
     export: &str,
@@ -174,7 +174,9 @@ pub fn code_a_revoked_column(
     if seeded!(
         "column-grants-revoked-column-uncoded",
         true,
-        grants.is_none() || crate::error::code_of(&err).is_some()
+        grants.is_none()
+            || crate::error::code_of(&err)
+                .is_some_and(|c| c != crate::error::codes::SOURCE_QUERY_FAILED)
     ) {
         return err;
     }

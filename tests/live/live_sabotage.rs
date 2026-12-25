@@ -15,6 +15,21 @@ use rivet::config::SourceType;
 
 pub(crate) const N: i64 = 40;
 const MONGO_PORT: u16 = 27017;
+/// The mode of a loaded export, the YAML lines that go with it, and whether it reads a column list instead of the whole table.
+type Logged = (&'static str, &'static [&'static str], bool);
+/// An `incremental` export by `id`: its change log is the table its first load made, sorted by the key.
+const BY_CURSOR: Logged = ("incremental", &["cursor_column: id"], true);
+/// A `keyset_incremental` export by `id`: its change log sorts by nothing.
+const BY_KEY_PAGES: Logged = (
+    "chunked",
+    &[
+        "chunk_by_key: id",
+        "chunk_size: 100",
+        "chunk_checkpoint: true",
+        "keyset_incremental: true",
+    ],
+    false,
+);
 const WIDENED: Refused = Refused::by_code("RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5);
 
 const RANGE_CHECKPOINT: &[&str] = &[
@@ -1642,7 +1657,19 @@ fn killed_at(engine: SqlEngine, shape: Shape, points: &[&str]) {
         crashed_at(&rig, point);
         state_answers(&rig, point);
         recovers(&rig, &[]);
+        the_prefix_holds_each_declared_row_once(&rig, point);
     }
+}
+
+/// A reader that takes every file of the prefix after the recovery reads what the success manifests declare, and no row of the crashed run twice.
+fn the_prefix_holds_each_declared_row_once(rig: &Rig, point: &str) {
+    let declared: usize = rig.read_declared_parts().iter().map(|b| b.num_rows()).sum();
+    let present = total_parquet_rows(&rig.out_dir());
+    assert!(declared > 0, "nothing was declared after a kill at {point}");
+    assert_eq!(
+        present, declared,
+        "after a kill at {point} the prefix holds {present} rows and its manifests declare {declared}"
+    );
 }
 
 /// [`killed_at`] for a `mode: full` MongoDB export.
@@ -1652,6 +1679,7 @@ fn killed_at_mongo(points: &[&str]) {
         crashed_at(&rig, point);
         state_answers(&rig, point);
         recovers(&rig, &[]);
+        the_prefix_holds_each_declared_row_once(&rig, point);
     }
 }
 
@@ -1844,10 +1872,11 @@ fn export_added_then_removed(engine: SqlEngine) {
     assert_eq!(files_with_extension(&out, "parquet"), added);
 }
 
-/// A table of `e` with a 64-bit `id` and an integer `v` of type `value`, an incremental export of its `id, v` into a ClickHouse database whose change log two loaded runs created: the table, its guard, the warehouse and the rig.
+/// A table of `e` with a 64-bit `id` and an integer `v` of type `value`, an export of its `id, v` into a ClickHouse database whose change log two loaded runs created: the table, its guard, the warehouse and the rig.
 fn logged_in_the_warehouse(
     e: SqlEngine,
     value: &str,
+    (mode, lines, by_query): Logged,
 ) -> Option<(String, Box<dyn std::any::Any>, Warehouse, Rig)> {
     WarehouseKind::ClickHouse.needs_source::<()>(e.source_type());
     let w = Warehouse::of(WarehouseKind::ClickHouse, "sabcol")?;
@@ -1856,12 +1885,12 @@ fn logged_in_the_warehouse(
         "sab_col",
         &format!("{id} {} PRIMARY KEY, {v} {value}", e.int64()),
     );
-    let rig = w.shape(
-        e.rig(&table)
-            .restage("incremental", &["cursor_column: id"])
-            .query(&format!("SELECT {id}, {v} FROM {table}")),
-        "id",
-    );
+    let rig = e.rig(&table).restage(mode, lines);
+    let rig = match by_query {
+        true => rig.query(&format!("SELECT {id}, {v} FROM {table}")),
+        false => rig,
+    };
+    let rig = w.shape(rig, "id");
     add_rows(e, &table, 1..=10, "");
     rig.run_ok();
     w.load(&rig);
@@ -1889,7 +1918,7 @@ fn add_rows(e: SqlEngine, table: &str, ids: std::ops::RangeInclusive<i64>, extra
 
 /// An incremental export by column list into ClickHouse: a column the source gains lands once the query names it, a column the source drops stops the run until the query forgets it, and the loaded rows stay the source's.
 fn query_column_added_then_removed(e: SqlEngine) {
-    let Some((table, _guard, w, rig)) = logged_in_the_warehouse(e, e.int64()) else {
+    let Some((table, _guard, w, rig)) = logged_in_the_warehouse(e, e.int64(), BY_CURSOR) else {
         return;
     };
     let (id, v, extra) = (e.col("id"), e.col("v"), e.col("extra"));
@@ -2049,8 +2078,8 @@ fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(kind: SourceType)
 }
 
 /// An incremental export into ClickHouse whose source column is widened from 32 to 64 bits: the load is refused by code on every attempt, `rivet validate` leaves the refusal, and the `ALTER TABLE` the refusal prints, run as printed, lets the load deliver the source.
-fn source_column_widened(e: SqlEngine) {
-    let Some((table, _guard, w, mut rig)) = logged_in_the_warehouse(e, e.int32()) else {
+fn source_column_widened(e: SqlEngine, pipeline: Logged) {
+    let Some((table, _guard, w, mut rig)) = logged_in_the_warehouse(e, e.int32(), pipeline) else {
         return;
     };
     let (id, v) = (e.col("id"), e.col("v"));
@@ -2183,7 +2212,17 @@ struct Continuing {
     rig: Rig,
     url: String,
     grow: Box<dyn Fn(std::ops::RangeInclusive<i64>)>,
+    /// Deletes the rows of these ids.
+    cut: Box<dyn Fn(std::ops::RangeInclusive<i64>)>,
     _guard: Box<dyn std::any::Any>,
+}
+
+/// Delete the rows of `ids` from `table`.
+fn cut(engine: SqlEngine, table: &str, ids: std::ops::RangeInclusive<i64>) {
+    let (lo, hi) = ids.into_inner();
+    engine.exec(&format!(
+        "DELETE FROM {table} WHERE id BETWEEN {lo} AND {hi}"
+    ));
 }
 
 /// [`Continuing`] of the source `kind` under `tag`.
@@ -2191,7 +2230,9 @@ fn continuing(kind: SourceType, tag: &str) -> Continuing {
     match LiveSource::of(kind) {
         LiveSource::Sql(engine) => {
             let (table, guard) = seeded(engine, tag);
+            let from = table.clone();
             Continuing {
+                cut: Box::new(move |ids| cut(engine, &from, ids)),
                 rig: Shape::Incremental.staged(engine, engine.rig(&table)),
                 url: engine.url().to_string(),
                 grow: Box::new(move |ids| engine.insert(&table, ids, 170, Some(10))),
@@ -2208,7 +2249,9 @@ fn continuing(kind: SourceType, tag: &str) -> Continuing {
             let mongo = MongoTest::connect(MONGO_PORT, &db);
             mongo.seed_int_id("t", N);
             let url = MongoTest::url(MONGO_PORT, &db);
+            let same = MongoTest::connect(MONGO_PORT, &db);
             Continuing {
+                cut: Box::new(move |ids| ids.for_each(|id| same.delete_one("t", id))),
                 rig: Rig::mongo_batch("t")
                     .source_url(&url)
                     .mongo("page_size: 4, resume: true"),
@@ -2363,6 +2406,100 @@ fn a_renamed_export_is_refused_and_walked_out(kind: SourceType) {
     state(&rig, "accept", &renamed);
     rig.run_ok();
     plan_and_apply_of_a_renamed_export_are_refused_until_the_progress_is_accepted(engine);
+}
+
+/// Refuse `rig`'s run twice with RIVET_STATE_CURSOR_PAST_SOURCE, then walk out: `state reset` over an emptied destination and the export under another name and destination deliver the source whole, and `state reset-chunks` leaves the refusal.
+fn walks_out_of_a_refilled_source(rig: &mut Rig) {
+    let export = rig.export_name().to_string();
+    let refused = Refused::by_code("RIVET_STATE_CURSOR_PAST_SOURCE", 5);
+    let fresh = tempfile::tempdir().unwrap();
+    rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            Remedy::new(
+                &format!("`rivet state reset -c <config> --export {export}` starts over"),
+                Then::DeliversTheSource,
+                |r| {
+                    state(r, "reset", &export);
+                    std::fs::remove_dir_all(r.out_dir()).expect("empty the destination");
+                    std::fs::create_dir_all(r.out_dir()).expect("the destination directory");
+                },
+            ),
+            Remedy::new(
+                "give the export another name, a destination",
+                Then::DeliversTheSource,
+                |r| {
+                    r.rebuilt(|r| {
+                        r.export_named(&format!("{export}_v2"))
+                            .dest_path(fresh.path().to_path_buf())
+                    })
+                },
+            ),
+            Remedy::wrong(
+                "runs `rivet state reset-chunks`, the sibling of the command the text names",
+                Then::Refuses(refused),
+                |r| state(r, "reset-chunks", &export),
+            ),
+        ],
+    );
+}
+
+/// The rows the parts of `rig` hold.
+fn rows_delivered(rig: &Rig) -> usize {
+    let parts = read_all_parts(&rig.out_dir());
+    parts.iter().map(|batch| batch.num_rows()).sum()
+}
+
+/// RIVET_STATE_CURSOR_PAST_SOURCE: an export that ran twice, the second time over an unchanged source, then its three newest rows deleted: refused, and `state accept` moves the cursor back so that rows added after the newest one left are delivered; with every row gone `state accept` is refused too. The same on a SQL engine for `keyset_incremental`.
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(kind: SourceType) {
+    let source = continuing(kind, "sab_refill");
+    let mut rig = source.rig;
+    rig.run_ok();
+    rig.run_ok();
+    (source.cut)(N - 2..=N);
+    walks_out_of_a_refilled_source(&mut rig);
+    accepts_the_newest_row_left(&rig, &*source.grow, &*source.cut);
+    if kind == SourceType::Mongo {
+        return;
+    }
+    let engine = sql(kind);
+    let (table, _guard) = seeded(engine, "sab_refill_ks");
+    let rig = engine.staged(engine.rig(&table), "chunked", KEYSET_INCREMENTAL);
+    rig.run_ok();
+    rig.run_ok();
+    cut(engine, &table, N - 2..=N);
+    accepts_the_newest_row_left(
+        &rig,
+        &|ids| engine.insert(&table, ids, 170, Some(10)),
+        &|ids| cut(engine, &table, ids),
+    );
+}
+
+/// The way back of a `rig` whose three newest source rows are gone: `state accept`, a quiet run, and the ids used again delivered once more; an emptied source is refused by the run and by `state accept`.
+fn accepts_the_newest_row_left(
+    rig: &Rig,
+    grow: &dyn Fn(std::ops::RangeInclusive<i64>),
+    cut: &dyn Fn(std::ops::RangeInclusive<i64>),
+) {
+    let refused = Refused::by_code("RIVET_STATE_CURSOR_PAST_SOURCE", 5);
+    let before = rows_delivered(rig);
+    assert_refused(&rig.run(), refused);
+    state(rig, "accept", rig.export_name());
+    rig.run_ok();
+    assert_eq!(rows_delivered(rig), before, "nothing below the cursor");
+    grow(N - 2..=N + 1);
+    rig.run_ok();
+    assert_eq!(
+        rows_delivered(rig),
+        before + 4,
+        "the rows after the newest one left"
+    );
+    cut(1..=N + 1);
+    assert_refused(&rig.run(), refused);
+    let accept = rig.cli_env(&["state", "accept", "--export", rig.export_name()], &[]);
+    assert_refused(&accept, refused);
 }
 
 /// The state database file of `rig`.
@@ -4387,7 +4524,12 @@ fn a_query_column_added_then_removed_loads_the_source_into_the_warehouse(kind: S
 
 /// The sabotage row `source_column_widened_clickhouse` on the source `kind`.
 fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened(kind: SourceType) {
-    source_column_widened(sql(kind));
+    source_column_widened(sql(kind), BY_CURSOR);
+}
+
+/// The sabotage row `source_column_widened_keyset_clickhouse` on the source `kind`.
+fn a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened(kind: SourceType) {
+    source_column_widened(sql(kind), BY_KEY_PAGES);
 }
 
 /// The sabotage row `edit_destination_path_full` on the source `kind`.
@@ -4872,6 +5014,42 @@ fn a_cursor_past_the_manifest_is_refused_and_walked_out_mssql() {
 fn a_cursor_past_the_manifest_is_refused_and_walked_out_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_cursor_past_the_manifest_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Mongo)
 }
 
 #[test]
@@ -7844,6 +8022,37 @@ fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mssql
 fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened(SourceType::Oracle)
 }
 
 #[test]
