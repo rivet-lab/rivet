@@ -426,9 +426,14 @@ scenarios:
     mongo: { test: a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo }
 
   - id: cdc_mysql_grants_statement_naming_a_captured_table_is_refused
-    what: "MySQL binlog statements: under `columns_from: grants` an `ADD INDEX` statement naming a captured table stops the stream before it, naming the table and the remedy, and the printed remedy gets past it."
+    what: "MySQL binlog statements: under `columns_from: grants` a statement that retypes a column of a captured table, or adds one with a default, stops the stream before it, naming the table and the remedy, and the printed remedy gets past it."
     varies: none
-    cell: { test: an_add_index_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql }
+    cell: { test: a_column_retyped_or_added_with_a_default_is_refused_naming_the_table_and_the_remedy_mysql }
+
+  - id: cdc_mysql_grants_statement_that_changes_no_column_is_read_past
+    what: "MySQL binlog statements: under `columns_from: grants` a statement naming a captured table that changes no column and no stored value (an index added, renamed or dropped, OPTIMIZE TABLE, a table comment, a nullable column added without a default) is read past, and the changes before and after it are delivered; a column change beside or after such a statement still stops the stream."
+    varies: none
+    cell: { test: only_a_statement_that_changes_no_column_and_no_row_is_read_past_under_the_policy_mysql }
 
   - id: cdc_mysql_grants_truncate_spelled_in_another_case_or_folded_character_is_refused
     what: "MySQL binlog statements: under `columns_from: grants` on a server with lower_case_table_names other than 0 a TRUNCATE of a captured table spelled in capitals or with a character the server folds (the Kelvin sign for k, U+0130 for i) is refused with RIVET_SOURCE_CDC_UNDECODABLE (exit 5); with lower_case_table_names=0 a Kelvin or U+0130 spelling names another table and is delivered as before, while capitals are still refused."

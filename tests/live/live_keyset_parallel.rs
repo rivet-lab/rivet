@@ -2400,7 +2400,7 @@ fn a_skewed_uniqueidentifier_keyset_keeps_row_percentiles_mssql() {
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
 }
 
-/// `chunk_by_key` with `parallel: 4` delivers every key of `1..=3000` exactly once and fans out to at least two range workers.
+/// `chunk_by_key` with `parallel: 4` delivers every key exactly once, over more ranges than it opens source connections.
 fn parallel_keyset_fans_out_and_reads_every_key(kind: SourceType) {
     let e = sql(kind);
     let _duckdb = e.alive_with::<DuckDb>();
@@ -2408,8 +2408,10 @@ fn parallel_keyset_fans_out_and_reads_every_key(kind: SourceType) {
     let (table, _guard) = e.create("pk_par", &columns);
     e.insert_rows(&table, "id, payload", 1..=3000, |i| format!("({i}, {i})"));
     let lines = ["chunk_by_key: id", "parallel: 4", "chunk_size: 500"];
-    let rig = e.staged(e.rig(&table), "chunked", &lines);
+    let (forward, via) = respelled_source(e.url());
+    let rig = e.staged(e.rig(&table).source_url(&via), "chunked", &lines);
     rig.run_ok();
+    let opened = forward.accepted();
     let out = rig.out_dir();
     assert_eq!(
         duckdb_total_parquet_rows(&out),
@@ -2421,10 +2423,14 @@ fn parallel_keyset_fans_out_and_reads_every_key(kind: SourceType) {
         (1..=3000).collect::<BTreeSet<i64>>(),
         "the union of all workers' keys must equal 1..=n"
     );
-    let workers = worker_fanout(&out);
+    let ranges = worker_fanout(&out);
     assert!(
-        workers >= 2,
-        "parallel keyset must fan out to ≥2 workers, got {workers} — the boundary probe collapsed"
+        ranges > 6,
+        "{ranges} ranges: the boundary probe collapsed, or a connection per range would fit too"
+    );
+    assert!(
+        opened <= 6,
+        "{opened} source connections for 4 workers over {ranges} ranges"
     );
 }
 
@@ -2469,6 +2475,46 @@ fn parallel_keyset_rerun_after_a_range_committed(kind: SourceType) {
     );
 }
 
+/// `tuning.throttle_ms` pauses a chunked export between its chunks: a chunk whose pauses add up past the source's limit on an open read is read in time, by key and by range.
+fn a_chunk_rests_after_its_read_not_inside_it(kind: SourceType) {
+    let e = sql(kind);
+    let _duckdb = e.alive_with::<DuckDb>();
+    let (payload, value) = match e {
+        SqlEngine::Pg => ("TEXT", "REPEAT('x', 40000)"),
+        SqlEngine::Mysql => ("LONGTEXT", "REPEAT('x', 100000)"),
+        SqlEngine::Mssql => (
+            "VARCHAR(MAX)",
+            "REPLICATE(CAST('x' AS VARCHAR(MAX)), 40000)",
+        ),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => ("VARCHAR2(4000)", "RPAD('x', 4000, 'x')"),
+    };
+    let columns = format!(
+        "id {} PRIMARY KEY, payload {payload} NOT NULL",
+        e.range_int()
+    );
+    let (table, _guard) = e.create("rest_after", &columns);
+    e.insert_rows(&table, "id, payload", 1..=600, |i| {
+        format!("({i}, {value})")
+    });
+    let limit = "?options=-c%20idle_in_transaction_session_timeout%3D500";
+    let suffix = if kind == SourceType::Postgres {
+        limit
+    } else {
+        ""
+    };
+    let url = format!("{}{suffix}", e.url());
+    for by in ["chunk_by_key: id", "chunk_column: id"] {
+        let lines = [
+            by,
+            "chunk_size: 300",
+            "tuning: {batch_size: 50, throttle_ms: 800, statement_timeout_s: 2, max_retries: 0}",
+        ];
+        e.staged(e.rig(&table).source_url(&url), "chunked", &lines)
+            .run_ok();
+    }
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
@@ -2498,6 +2544,35 @@ fn keyset_parallel_fanout_mssql() {
 fn keyset_parallel_fanout_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     parallel_keyset_fans_out_and_reads_every_key(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pause_after_the_read_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_chunk_rests_after_its_read_not_inside_it(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pause_after_the_read_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_chunk_rests_after_its_read_not_inside_it(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pause_after_the_read_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_chunk_rests_after_its_read_not_inside_it(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pause_after_the_read_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_chunk_rests_after_its_read_not_inside_it(SourceType::Oracle)
 }
 
 #[test]

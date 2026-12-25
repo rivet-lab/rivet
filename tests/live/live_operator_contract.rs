@@ -112,6 +112,13 @@ fn unreachable(url: &str) -> String {
     format!("{scheme}://{user}127.0.0.1:9/{path}")
 }
 
+/// `url` with its credentials replaced by ones the server refuses, keeping the source it names.
+fn refused_credentials(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").expect("a URL");
+    let hosts = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
+    format!("{scheme}://nobody_rivet:wrong@{hosts}")
+}
+
 /// The MinIO credentials a rig's S3 destination reads.
 const MINIO_ENV: &[(&str, &str)] = &[
     ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
@@ -848,6 +855,43 @@ fn mongo_cursor_run_keeps_its_prefix() {
     });
 }
 
+/// `check` and `run` of `rig` each say once that a row which appears late under a lower `key` is skipped, or never when `warned` is false.
+fn late_rows_are_warned_of(rig: &Rig, key: &str, warned: bool) {
+    let text = format!("with a lower `{key}` is never exported");
+    let check = rig.cli(&["check"]);
+    let check = String::from_utf8_lossy(&check.stderr).into_owned();
+    for said in [check, rig.run_ok_capture()] {
+        assert_eq!(said.matches(&text).count(), usize::from(warned), "{said}");
+    }
+}
+
+/// [`late_rows_are_warned_of`] for the two ways `engine` continues past a stored id, and for a whole re-read.
+fn sql_late_rows_are_warned_of(engine: SqlEngine) {
+    for (mode, lines, warned) in [
+        ("incremental", &["cursor_column: id"][..], true),
+        ("chunked", KEYSET_INCREMENTAL, true),
+        ("full", &[][..], false),
+    ] {
+        let (table, _guard) = id_v_table(engine, "oc_late", ROWS);
+        let rig = lines
+            .iter()
+            .fold(engine.rig(&table).mode(mode), |r, l| r.export_line(l));
+        late_rows_are_warned_of(&rig, "id", warned);
+    }
+}
+
+/// [`late_rows_are_warned_of`] for a MongoDB export with and without `resume`.
+fn mongo_late_rows_are_warned_of() {
+    let (url, _m, _guard) = mongo_db("oc_late", ROWS);
+    for (opts, warned) in [
+        ("page_size: 40, resume: true", true),
+        ("page_size: 40", false),
+    ] {
+        let rig = Rig::mongo_batch("t").source_url(&url).mongo(opts);
+        late_rows_are_warned_of(&rig, "_id", warned);
+    }
+}
+
 /// RESULTS 3: a run over a state it cannot write is refused before it exports, and runs once the state is writable.
 fn read_only_state(engine: SqlEngine) {
     let (rig, _guard) = incremental_with_a_pending_delta(engine, "oc_rostate");
@@ -1426,11 +1470,11 @@ fn forced_resume_over_a_marker(engine: SqlEngine) {
 /// `apply --resume` after a run that never connected runs the export again: its journal says the last run failed, whatever marker an earlier run left.
 fn wave_retry_after_never_connected(mut rig: Rig, url: &str, grow: impl FnOnce()) {
     rig.run_ok();
-    let dead = unreachable(url);
+    let dead = refused_credentials(url);
     rig.rebuilt(|r| r.source_url(&dead));
     assert!(
         !rig.run().status.success(),
-        "fixture: nothing listens at {dead}"
+        "fixture: the server refuses {dead}"
     );
     rig.rebuilt(|r| r.source_url(url));
     grow();
@@ -1458,6 +1502,50 @@ fn wave_retry_sql(engine: SqlEngine) {
     wave_retry_after_never_connected(engine.rig(&table), engine.url(), move || {
         insert_ids(engine, &grown, ROWS + 1..=ROWS + 5)
     });
+}
+
+/// A run on another host failed and left the state; the source URL restored, `run --resume` is refused as complete and `apply --resume` skips: the failed run belongs to the other source.
+fn resume_after_a_run_on_another_host_failed(mut rig: Rig, url: &str) {
+    rig.run_ok();
+    let other = unreachable(url);
+    rig.rebuilt(|r| r.source_url(&other));
+    assert!(
+        !rig.run().status.success(),
+        "fixture: nothing listens at {other}"
+    );
+    rig.rebuilt(|r| r.source_url(url));
+    let store = Store::Local(rig.out_dir());
+    let parts = || {
+        store
+            .files()
+            .keys()
+            .filter(|k| k.ends_with(".parquet"))
+            .count()
+    };
+    let before = parts();
+    assert_refused(&rig.run_args(&["--resume"]), ALREADY_COMPLETE);
+    let applied = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
+    assert!(applied.status.success(), "{}", text(&applied));
+    assert_eq!(
+        parts(),
+        before,
+        "`apply --resume` re-exported a complete export whose newest failed run read another host\n{}",
+        text(&applied)
+    );
+}
+
+/// The operator-contract row `resume_after_a_run_on_another_host_failed` on the source `kind`.
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, _guard) = id_v_table(engine, "oc_other_host", ROWS);
+            resume_after_a_run_on_another_host_failed(engine.rig(&table), engine.url());
+        }
+        LiveSource::Mongo => {
+            let (url, _m, _guard) = mongo_db("oc_other_host", 20);
+            resume_after_a_run_on_another_host_failed(Rig::mongo_batch("t").source_url(&url), &url);
+        }
+    }
 }
 
 // (c) refusal -> remedy
@@ -1821,25 +1909,208 @@ fn corrupt_checkpoint_is_refused_by_code(s: CdcScenario, delete_alone: Then) {
     );
 }
 
+/// `rivet check`, `doctor`, `plan` (a batch export has one) and `run` each refuse the config of `rig` as `want`.
+fn every_command_refuses(rig: &Rig, batch: bool, want: Refused) {
+    for command in ["check", "doctor", "plan"] {
+        if command != "plan" || batch {
+            eprintln!("rivet {command}");
+            assert_refused(&rig.cli(&[command]), want);
+        }
+    }
+    assert_refused(&rig.run(), want);
+}
+
+/// `rivet check`, `doctor` and `plan` pass the config of `rig`, and `run` delivers `rows`.
+fn every_command_accepts(rig: &Rig, rows: usize) {
+    for command in ["check", "doctor", "plan"] {
+        let out = rig.cli(&[command]);
+        assert!(out.status.success(), "{command}:\n{}", text(&out));
+    }
+    rig.run_ok();
+    assert_eq!(parquet_rows(&rig.out_dir()), rows);
+}
+
+const ROW_HASH_INVALID: &str = "RIVET_CONFIG_ROW_HASH_INVALID";
+const META_COLLISION: &str = "RIVET_CONFIG_META_COLUMN_COLLISION";
+const QUALITY_UNKNOWN: &str = "RIVET_CONFIG_QUALITY_COLUMN_UNKNOWN";
+
+/// A `mode: full` rig over `n` rows of the source `kind`, its key column's name, and what drops the table.
+fn full_rig(kind: SourceType, tag: &str, n: i64) -> (Rig, String, Box<dyn std::any::Any>) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, guard) = engine.create(
+                tag,
+                &format!(
+                    "{} {} PRIMARY KEY, {} {}",
+                    engine.col("id"),
+                    engine.int64(),
+                    engine.col("v"),
+                    engine.int64()
+                ),
+            );
+            if n > 0 {
+                insert_ids(engine, &table, 1..=n);
+            }
+            (engine.rig(&table), engine.col("id"), guard)
+        }
+        LiveSource::Mongo => {
+            let (url, m, guard) = mongo_db(tag, n.max(1));
+            if n == 0 {
+                m.delete_one("t", 1);
+            }
+            let rig = Rig::mongo_batch("t").source_url(&url);
+            (rig, "_id".to_string(), Box::new(guard))
+        }
+    }
+}
+
+/// A `quality` or `row_hash` rule on a column the export does not deliver: check, doctor, plan and run give one refusal.
+fn a_rule_on_a_missing_column_is_refused_by_every_command(kind: SourceType) {
+    needs_source::<()>(kind);
+    let (mut rig, _, _guard) = full_rig(kind, "oc_rule", 3);
+    for (line, code) in [
+        (
+            "quality: { unique_columns: [nope], unique_max_entries: 9 }",
+            QUALITY_UNKNOWN,
+        ),
+        (
+            "quality: { null_ratio_max: { nope: 0.5 } }",
+            QUALITY_UNKNOWN,
+        ),
+        ("meta_columns: { row_hash: [nope] }", ROW_HASH_INVALID),
+    ] {
+        rig.set_export_lines(&[line]);
+        every_command_refuses(&rig, true, Refused::by_code(code, 1));
+    }
+}
+
+/// `row_hash` and `quality` over the key of an EMPTY table: check, doctor, plan and run all pass.
+fn rules_over_an_empty_table_pass_every_command(kind: SourceType) {
+    needs_source::<()>(kind);
+    let (mut rig, key, _guard) = full_rig(kind, "oc_rule_empty", 0);
+    let quality = format!("quality: {{ unique_columns: [{key}], unique_max_entries: 9 }}");
+    let hash = format!("meta_columns: {{ row_hash: [{key}] }}");
+    rig.set_export_lines(&[&quality, &hash]);
+    every_command_accepts(&rig, 0);
+}
+
+/// Settings the rows or the columns of the table cannot carry (a NULL `chunk_column`, `chunk_by_days` on an integer, a missing `time_column`, a source column named `_rivet_row_hash`, a sparse key): check, doctor, plan and run give one answer.
+fn a_read_the_table_cannot_carry_is_refused_by_every_command(kind: SourceType) {
+    needs_source::<()>(kind);
+    let engine = sql(kind);
+    let (id, v, int) = ("id", "v", engine.range_int());
+    let own = |tag: &str, columns: &str, rows: i64, row: &dyn Fn(i64) -> String| {
+        let (table, guard) = engine.create(tag, columns);
+        engine.insert_rows(&table, &format!("{id}, {v}"), 1..=rows, row);
+        engine.refresh_row_estimate(&table);
+        (engine.rig(&table), guard)
+    };
+    let plain = format!("{id} {int}, {v} {int}");
+
+    let (rig, _null) = own("oc_nullkey", &plain, 10, &|i| match i {
+        7 => "(NULL, 7)".to_string(),
+        _ => format!("({i}, {i})"),
+    });
+    let rig = engine.staged(rig, "chunked", &["chunk_column: id", "chunk_size: 4"]);
+    every_command_refuses(&rig, true, Refused::by_code("RIVET_PLAN_CHUNK_KEY_NULL", 5));
+
+    let keyed = format!("{id} {int} PRIMARY KEY, {v} {int}");
+    let (rig, _dense) = own("oc_dense", &keyed, 10, &|i| format!("({i}, {i})"));
+    let rig = engine.staged(rig, "chunked", &["chunk_column: id", "chunk_by_days: 100"]);
+    every_command_refuses(
+        &rig,
+        true,
+        Refused::by_code("RIVET_SOURCE_PROBE_UNREADABLE", 5),
+    );
+    let rig = engine.staged(rig, "time_window", &["time_column: ts", "days_window: 7"]);
+    every_command_refuses(&rig, true, Refused::by_code("RIVET_SOURCE_QUERY_FAILED", 1));
+
+    let clash = format!("{keyed}, {} {int}", engine.quoted("_rivet_row_hash"));
+    let (rig, _clash) = own("oc_clash", &clash, 3, &|i| format!("({i}, {i})"));
+    let rig = rig.restage("full", &["meta_columns: { row_hash: true }"]);
+    every_command_refuses(&rig, true, Refused::by_code(META_COLLISION, 1));
+
+    let (rig, _sparse) = own("oc_sparse", &keyed, 500, &|i| format!("({}, {i})", i * 20));
+    let rig = engine.staged(rig, "chunked", &["chunk_column: id", "chunk_size: 10"]);
+    if matches!(engine, SqlEngine::Mysql) {
+        every_command_accepts(&rig, 500);
+    } else {
+        every_command_refuses(
+            &rig,
+            true,
+            Refused::by_code("RIVET_PLAN_CHUNK_KEY_SPARSE", 1),
+        );
+    }
+}
+
+/// A change stream whose files cannot hold the columns rivet adds (a `row_hash` list naming a missing column, a source column `_rivet_row_hash` or `__op`): check, doctor and run give one refusal.
+fn a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let refuse = |mut s: CdcScenario, line: &str, code: &str| {
+        s.insert(1);
+        s.settle();
+        s.rig.set_export_lines(&[line]);
+        every_command_refuses(&s.rig, false, Refused::by_code(code, 1));
+    };
+    let s = stream_with_column(kind, "oc_hashcol", None, |r| r);
+    s.rig.run_ok();
+    refuse(s, "meta_columns: { row_hash: [nope] }", ROW_HASH_INVALID);
+    if kind == SourceType::Mongo {
+        return;
+    }
+    let s = stream_with_column(kind, "oc_hashtwice", Some("_rivet_row_hash"), |r| r);
+    s.rig.run_ok();
+    refuse(s, "meta_columns: { row_hash: true }", META_COLLISION);
+    let s = stream_with_column(kind, "oc_opcol", Some("__op"), |r| r);
+    refuse(s, "compression: snappy", "RIVET_LOAD_RESERVED_COLUMN");
+}
+
+/// A stream over a column whose name is lower case and starts with an underscore delivers its changes.
+fn a_stream_over_an_underscored_column_is_delivered(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut s = stream_with_column(kind, "oc_undercol", Some("_x"), |r| r);
+    s.rig.run_ok();
+    let columns = format!("id, v, {}", sql(kind).quoted("_x"));
+    s.sql(&insert_into(&s.table, &columns, "1, 1, 7"));
+    s.settle();
+    s.rig.run_ok();
+    assert_eq!(parquet_rows(&s.rig.out_dir()), 1);
+}
+
 /// The CDC stream of the source `kind` a checkpoint row walks, `initial: snapshot` from its first run.
 fn checkpoint_stream(kind: SourceType, tag: &str) -> CdcScenario {
-    const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
+    stream_with_column(kind, tag, None, |r| r.cdc("initial: snapshot"))
+}
+
+/// The CDC stream of the source `kind` over `(id, v)` and the BIGINT column `extra`, shaped by `shape` before its first run.
+fn stream_with_column(
+    kind: SourceType,
+    tag: &str,
+    extra: Option<&str>,
+    shape: impl FnOnce(Rig) -> Rig,
+) -> CdcScenario {
+    let cols = |int: &str, engine: SqlEngine| {
+        let extra = extra.map(|c| format!(", {} {int}", engine.quoted(c)));
+        format!("id {int} PRIMARY KEY, v {int}{}", extra.unwrap_or_default())
+    };
     match LiveSource::of(kind) {
-        LiveSource::Sql(SqlEngine::Pg) => CdcScenario::pg_with(tag, COLS, |r, _| {
-            let ckpt = r.checkpoint();
-            r.cdc("initial: snapshot").checkpoint_path(ckpt)
-        }),
-        LiveSource::Sql(SqlEngine::Mysql) => {
-            CdcScenario::mysql_with(tag, COLS, |r, _| r.cdc("initial: snapshot"))
+        LiveSource::Sql(e @ SqlEngine::Pg) => {
+            CdcScenario::pg_with(tag, &cols("BIGINT", e), |r, _| {
+                let ckpt = r.checkpoint();
+                shape(r).checkpoint_path(ckpt)
+            })
         }
-        LiveSource::Sql(SqlEngine::Mssql) => {
-            CdcScenario::mssql_with(tag, COLS, |r, _| r.cdc("initial: snapshot"))
+        LiveSource::Sql(e @ SqlEngine::Mysql) => {
+            CdcScenario::mysql_with(tag, &cols("BIGINT", e), |r, _| shape(r))
+        }
+        LiveSource::Sql(e @ SqlEngine::Mssql) => {
+            CdcScenario::mssql_with(tag, &cols("BIGINT", e), |r, _| shape(r))
         }
         #[cfg(feature = "oracle")]
-        LiveSource::Sql(SqlEngine::Oracle) => {
-            CdcScenario::oracle_with(tag, |r, _| r.cdc("initial: snapshot"))
+        LiveSource::Sql(e @ SqlEngine::Oracle) => {
+            CdcScenario::oracle_cols_with(tag, &cols("NUMBER(18)", e), |r, _| shape(r))
         }
-        LiveSource::Mongo => CdcScenario::mongo_with(tag, |r, _| r.cdc("initial: snapshot")),
+        LiveSource::Mongo => CdcScenario::mongo_with(tag, |r, _| shape(r)),
     }
 }
 
@@ -3167,6 +3438,60 @@ fn validate_does_not_pass_a_part_whose_bytes_changed(kind: SourceType) {
     }
 }
 
+/// The operator-contract row `validate_part_without_a_checksum` on the source `kind`.
+fn validate_names_the_parts_without_a_recorded_checksum(kind: SourceType) {
+    needs_source::<()>(kind);
+    let graded = |rig: Rig| {
+        rig.run_ok();
+        let validated = |args: &[&str], said: bool| {
+            let out = rig.cli(args);
+            let printed = text(&out);
+            assert!(out.status.success(), "{printed}");
+            assert_eq!(
+                printed.contains("RIVET_VERIFY_CHECKSUM_NOT_RECORDED"),
+                said,
+                "{args:?}\n{printed}"
+            );
+            printed
+        };
+        validated(&["validate"], false);
+
+        let manifest = rig.out_dir().join("manifest.json");
+        let mut m: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        m["parts"][0]["content_fingerprint"] = "".into();
+        let parts = m["parts"].as_array().unwrap().len();
+        let bytes = serde_json::to_vec_pretty(&m).unwrap();
+        std::fs::write(&manifest, &bytes).unwrap();
+        std::fs::write(
+            rig.out_dir().join("_SUCCESS"),
+            rivet::manifest::success_marker_body(&bytes),
+        )
+        .unwrap();
+
+        let printed = validated(&["validate"], true);
+        let line = format!(
+            "warning: [RIVET_VERIFY_CHECKSUM_NOT_RECORDED] 1 of {parts} part(s) have no recorded checksum"
+        );
+        assert!(
+            printed.contains(&line) && printed.contains("status: PASSED"),
+            "{printed}"
+        );
+        validated(&["validate", "--format", "json"], true);
+        validated(&["validate", "--depth", "sample"], false);
+    };
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, _guard) = id_v_table(engine, "oc_nosum", ROWS);
+            graded(engine.rig(&table));
+        }
+        LiveSource::Mongo => {
+            let (url, _m, _guard) = mongo_db("oc_nosum", ROWS);
+            graded(Rig::mongo_batch("t").source_url(&url));
+        }
+    }
+}
+
 /// The operator-contract row `validate_changed_cdc_part` on the source `kind`: the baseline's part, and a change part of a run that was not the last.
 fn validate_does_not_pass_a_cdc_part_whose_bytes_changed(kind: SourceType) {
     needs_stream::<()>(kind);
@@ -3491,6 +3816,18 @@ fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix(kind: SourceType) {
         }
         LiveSource::Mongo => {
             mongo_cursor_run_keeps_its_prefix();
+        }
+    }
+}
+
+/// The operator-contract row `cursor_run_warns_of_late_rows` on the source `kind`.
+fn a_run_past_its_cursor_warns_of_late_rows(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            sql_late_rows_are_warned_of(engine);
+        }
+        LiveSource::Mongo => {
+            mongo_late_rows_are_warned_of();
         }
     }
 }
@@ -7701,6 +8038,42 @@ fn validate_does_not_pass_a_part_whose_bytes_changed_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn validate_names_the_parts_without_a_recorded_checksum_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_names_the_parts_without_a_recorded_checksum(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_names_the_parts_without_a_recorded_checksum_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_names_the_parts_without_a_recorded_checksum(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_names_the_parts_without_a_recorded_checksum_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_names_the_parts_without_a_recorded_checksum(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_names_the_parts_without_a_recorded_checksum_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_names_the_parts_without_a_recorded_checksum(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_names_the_parts_without_a_recorded_checksum_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_names_the_parts_without_a_recorded_checksum(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn validate_does_not_pass_a_cdc_part_whose_bytes_changed_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     validate_does_not_pass_a_cdc_part_whose_bytes_changed(SourceType::Postgres)
@@ -8148,6 +8521,42 @@ fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_warns_of_late_rows_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_past_its_cursor_warns_of_late_rows(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_warns_of_late_rows_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_past_its_cursor_warns_of_late_rows(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_warns_of_late_rows_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_past_its_cursor_warns_of_late_rows(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_warns_of_late_rows_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_past_its_cursor_warns_of_late_rows(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_warns_of_late_rows_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_past_its_cursor_warns_of_late_rows(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable(SourceType::Postgres)
@@ -8505,6 +8914,42 @@ fn a_wave_retry_reruns_the_export_whose_last_run_never_connected_oracle() {
 fn a_wave_retry_reruns_the_export_whose_last_run_never_connected_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_wave_retry_reruns_the_export_whose_last_run_never_connected(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(SourceType::Mongo)
 }
 
 #[test]
@@ -9195,6 +9640,172 @@ fn check_names_the_strategy_run_uses_for_chunked_with_no_column_mssql() {
 fn check_names_the_strategy_run_uses_for_chunked_with_no_column_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     check_names_the_strategy_run_uses_for_chunked_with_no_column(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_rule_on_a_missing_column_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_rule_on_a_missing_column_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_rule_on_a_missing_column_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_rule_on_a_missing_column_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_rule_on_a_missing_column_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_rule_on_a_missing_column_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_rule_on_a_missing_column_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_rule_on_a_missing_column_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_rule_on_a_missing_column_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_rule_on_a_missing_column_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn rules_over_an_empty_table_pass_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    rules_over_an_empty_table_pass_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn rules_over_an_empty_table_pass_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    rules_over_an_empty_table_pass_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn rules_over_an_empty_table_pass_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    rules_over_an_empty_table_pass_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn rules_over_an_empty_table_pass_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    rules_over_an_empty_table_pass_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn rules_over_an_empty_table_pass_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    rules_over_an_empty_table_pass_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_read_the_table_cannot_carry_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_read_the_table_cannot_carry_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_read_the_table_cannot_carry_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_read_the_table_cannot_carry_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_read_the_table_cannot_carry_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_read_the_table_cannot_carry_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_read_the_table_cannot_carry_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_read_the_table_cannot_carry_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_over_an_underscored_column_is_delivered_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_over_an_underscored_column_is_delivered(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_over_an_underscored_column_is_delivered_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_over_an_underscored_column_is_delivered(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_over_an_underscored_column_is_delivered_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_over_an_underscored_column_is_delivered(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_over_an_underscored_column_is_delivered_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_over_an_underscored_column_is_delivered(SourceType::Oracle)
 }
 
 #[test]

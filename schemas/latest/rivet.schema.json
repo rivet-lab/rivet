@@ -474,7 +474,7 @@
           "default": null
         },
         "resume": {
-          "description": "With keyset paging (`page_size`), persist the last committed `_id` and\n**resume** from it next run — a crashed export continues where it left\noff, and a re-run captures only documents inserted since (ObjectId `_id`\nis time-ordered), which `rivet load` appends rather than overwrites. For\nappend-only collections: an update to a document already read is never\nre-read, and after a whole re-read (`rivet state reset`) the warehouse view\nmay serve either copy of a document updated in between. Default `false`\nre-reads the whole collection each run (plain `mode: full` semantics). No\neffect without `page_size`.",
+          "description": "With keyset paging (`page_size`), persist the last committed `_id` and\n**resume** from it next run — a crashed export continues where it left\noff, and a re-run captures only documents inserted since (ObjectId `_id`\nis time-ordered), which `rivet load` appends rather than overwrites. A\ndocument that appears after a run with an `_id` below the last one read is\nnever exported (`check` and `run` warn); `mode: cdc` delivers it. For\nappend-only collections: an update to a document already read is never\nre-read, and after a whole re-read (`rivet state reset`) the warehouse view\nmay serve either copy of a document updated in between. Default `false`\nre-reads the whole collection each run (plain `mode: full` semantics). No\neffect without `page_size`.",
           "type": "boolean",
           "default": false
         }
@@ -783,7 +783,7 @@
           "default": false
         },
         "keyset_incremental": {
-          "description": "Keyset only (`chunk_by_key`): on a **clean** re-run, continue from the last\nexported key — pull ONLY rows with a key past the high-water mark. This is\nincremental-by-key, correct ONLY for APPEND-ONLY tables (a mutable row whose\nkey already passed is silently never re-read). Opt-in and off by default;\ncrash-recovery does not need it (that is `chunk_checkpoint`). For a mutable\ntable use `mode: incremental` on a timestamp cursor instead.",
+          "description": "Keyset only (`chunk_by_key`): on a **clean** re-run, continue from the last\nexported key — pull ONLY rows with a key past the high-water mark. This is\nincremental-by-key, correct ONLY for APPEND-ONLY tables (a mutable row whose\nkey already passed is silently never re-read, and neither is a row committed\nafter the run under a lower key: `check` and `run` warn). Opt-in and off by default;\ncrash-recovery does not need it (that is `chunk_checkpoint`). For a mutable\ntable use `mode: incremental` on a timestamp cursor instead.",
           "type": "boolean",
           "default": false
         },

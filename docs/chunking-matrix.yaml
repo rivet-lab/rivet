@@ -87,6 +87,14 @@ scenarios:
     mssql: { test: keyset_parallel_fanout_mssql }
     oracle: { test: keyset_parallel_fanout_oracle }
 
+  - id: pause_after_the_read
+    what: "`tuning.throttle_ms` with `chunk_by_key` or `chunk_column`: the pause falls between chunks, so a chunk whose pauses add up past the source's limit on an open read still delivers every row."
+    needs: [mode_chunked]
+    postgres: { test: pause_after_the_read_postgres }
+    mysql: { test: pause_after_the_read_mysql }
+    mssql: { test: pause_after_the_read_mssql }
+    oracle: { test: pause_after_the_read_oracle }
+
   - id: keyset_parallel_sampler_bounded__every_dialect
     what: "Offline, over `SqlEngine::ALL`: the range sampler reads by first-row seeks alone and lands on the same boundaries for number and text keys."
     varies: none
