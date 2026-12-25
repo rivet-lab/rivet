@@ -67,7 +67,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/init/yaml_scaffold.rs::export_block_lines#1", 242),
     (
         "crates/rivet-load/src/load/plan.rs::build_plans_keyed#1",
-        161,
+        157,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/apply_cmd.rs::run_apply_command#1",

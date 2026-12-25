@@ -493,7 +493,7 @@ fn repaired_prefix_with_a_corrupted_part_still_fails_validate_full() {
         }
         w.close().unwrap();
     }
-    // Neutralise the size gate and re-stamp `_SUCCESS`, so only the value leg can fire.
+    // Neutralise the size and byte gates and re-stamp `_SUCCESS`, so only the value leg can fire.
     let part_name = part.file_name().unwrap().to_string_lossy().into_owned();
     let new_size = std::fs::metadata(&part).unwrap().len();
     for mf in std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().path()) {
@@ -506,6 +506,7 @@ fn repaired_prefix_with_a_corrupted_part_still_fails_validate_full() {
         for p in j["parts"].as_array_mut().unwrap() {
             if p["path"].as_str().is_some_and(|x| x.ends_with(&part_name)) {
                 p["size_bytes"] = serde_json::json!(new_size);
+                p["content_fingerprint"] = serde_json::json!("");
             }
         }
         let bytes = serde_json::to_string_pretty(&j).unwrap().into_bytes();

@@ -130,7 +130,7 @@ fn capture_open_forensics(
                     summary.open_primary_key = crate::source::catalog::primary_key_of(
                         src.catalog(),
                         &plan.export_name,
-                        relation,
+                        crate::sql::TableName::written(relation),
                     );
                 }
                 summary.open_finer_than_microsecond =

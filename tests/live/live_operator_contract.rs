@@ -3307,6 +3307,81 @@ fn validate_does_not_pass_over_a_run_copy_the_store_withholds(kind: SourceType) 
     }
 }
 
+/// One bit changed at each of `spots` places spread over the file `part` of a delivered `rig` fails `rivet validate` with the part's checksum code, and the file put back passes.
+fn each_changed_bit_fails_validate(rig: &Rig, part: &std::path::Path, spots: usize) {
+    let validated = |exit: i32, coded: bool, what: &str| {
+        let out = rig.cli(&["validate"]);
+        let said = text(&out);
+        assert_eq!(
+            (
+                out.status.code(),
+                said.contains("[RIVET_VERIFY_PART_CHECKSUM_MISMATCH]"),
+            ),
+            (Some(exit), coded),
+            "(exit, part named) with {what} in {}\n{said}",
+            part.display()
+        );
+    };
+    let good = std::fs::read(part).unwrap();
+    assert!(good.len() > spots, "fixture: {} bytes", good.len());
+    validated(0, false, "no change");
+    for i in 0..spots {
+        let at = i * good.len() / spots;
+        let mut bad = good.clone();
+        bad[at] ^= 1;
+        std::fs::write(part, bad).unwrap();
+        validated(3, true, &format!("bit 0 of byte {at} changed"));
+    }
+    std::fs::write(part, good).unwrap();
+    validated(0, false, "the file put back");
+}
+
+/// The operator-contract row `validate_changed_part` on the source `kind`.
+fn validate_does_not_pass_a_part_whose_bytes_changed(kind: SourceType) {
+    needs_source::<()>(kind);
+    let graded = |fresh: &dyn Fn() -> Rig| {
+        for format in ["parquet", "csv"] {
+            let rig = fresh().with_format(format);
+            rig.run_ok();
+            let parts = files_with_extension(&rig.out_dir(), format);
+            each_changed_bit_fails_validate(&rig, &parts[0], 24);
+        }
+    };
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, _guard) = id_v_table(engine, "oc_bit", ROWS);
+            graded(&|| engine.rig(&table));
+        }
+        LiveSource::Mongo => {
+            let (url, _m, _guard) = mongo_db("oc_bit", ROWS);
+            graded(&|| Rig::mongo_batch("t").source_url(&url));
+        }
+    }
+}
+
+/// The operator-contract row `validate_changed_cdc_part` on the source `kind`: the baseline's part, and a change part of a run that was not the last.
+fn validate_does_not_pass_a_cdc_part_whose_bytes_changed(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut s = checkpoint_stream(kind, "oc_cdcbit");
+    s.insert(1);
+    s.settle();
+    s.rig.run_ok();
+    let out = s.rig.out_dir();
+    let baseline = files_with_extension(&out.join("snapshot"), "parquet").remove(0);
+    let known = files_with_extension(&out, "parquet");
+    s.insert(3);
+    s.settle();
+    s.rig.run_ok();
+    let mut earlier = files_with_extension(&out, "parquet");
+    earlier.retain(|p| !known.contains(p));
+    s.insert(5);
+    s.settle();
+    s.rig.run_ok();
+    for part in [&baseline, &earlier[0]] {
+        each_changed_bit_fails_validate(&s.rig, part, 24);
+    }
+}
+
 /// The operator-contract row `run_reconcile_failure_is_a_failed_run` on the source `kind`.
 fn a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded(kind: SourceType) {
     WarehouseKind::ClickHouse.needs_source::<()>(kind);
@@ -7780,6 +7855,78 @@ fn validate_does_not_pass_over_a_run_copy_the_store_withholds_oracle() {
 fn validate_does_not_pass_over_a_run_copy_the_store_withholds_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     validate_does_not_pass_over_a_run_copy_the_store_withholds(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_part_whose_bytes_changed_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_does_not_pass_a_part_whose_bytes_changed(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_part_whose_bytes_changed_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_does_not_pass_a_part_whose_bytes_changed(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_part_whose_bytes_changed_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_does_not_pass_a_part_whose_bytes_changed(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_part_whose_bytes_changed_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_does_not_pass_a_part_whose_bytes_changed(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_part_whose_bytes_changed_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_does_not_pass_a_part_whose_bytes_changed(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_cdc_part_whose_bytes_changed_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_does_not_pass_a_cdc_part_whose_bytes_changed(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_cdc_part_whose_bytes_changed_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_does_not_pass_a_cdc_part_whose_bytes_changed(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_cdc_part_whose_bytes_changed_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_does_not_pass_a_cdc_part_whose_bytes_changed(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_cdc_part_whose_bytes_changed_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_does_not_pass_a_cdc_part_whose_bytes_changed(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_cdc_part_whose_bytes_changed_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_does_not_pass_a_cdc_part_whose_bytes_changed(SourceType::Mongo)
 }
 
 #[test]

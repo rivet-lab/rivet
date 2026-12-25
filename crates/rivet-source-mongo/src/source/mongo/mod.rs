@@ -17,6 +17,7 @@ use crate::error::Result;
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::{BatchSink, CursorEdge, ExportRequest, Source};
+use crate::sql::TableName;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
 pub(crate) mod cdc;
@@ -660,19 +661,19 @@ impl Catalog for MongoSource {
         self.flat_mappings(crate::sql::strip_select_star_from(query), column_overrides)
     }
 
-    fn primary_key(&mut self, _table: &str) -> Result<Option<Vec<String>>> {
+    fn primary_key(&mut self, _table: TableName<'_>) -> Result<Option<Vec<String>>> {
         Ok(Some(vec!["_id".to_string()]))
     }
 
-    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
-        column_grants::readable_columns_for_batch(&self.session, table).map(Some)
+    fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
+        column_grants::readable_columns_for_batch(&self.session, table.as_written()).map(Some)
     }
 
     fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Option<bool>> {
         Ok(None)
     }
 
-    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
@@ -688,7 +689,7 @@ impl Catalog for MongoSource {
         collection_of(crate::sql::strip_select_star_from(query), query).map(|_| ())
     }
 
-    fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
+    fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
     }
 
@@ -737,7 +738,7 @@ impl Source for MongoSource {
 
     fn introspect_for_chunking(
         &mut self,
-        _qualified_table: &str,
+        _qualified_table: TableName<'_>,
     ) -> Result<crate::source::TableIntrospection> {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
@@ -745,7 +746,7 @@ impl Source for MongoSource {
         )
     }
 
-    fn refuse_unstreamable(&mut self, _table: &str) -> Result<()> {
+    fn refuse_unstreamable(&mut self, _table: TableName<'_>) -> Result<()> {
         Ok(())
     }
 
@@ -1570,7 +1571,10 @@ mod collection_identity_tests {
         let unsupported = "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED";
         for err in [
             mongo.replication_slot_exists("s").map(|_| ()).unwrap_err(),
-            mongo.introspect_for_chunking("t").map(|_| ()).unwrap_err(),
+            mongo
+                .introspect_for_chunking(TableName::written("t"))
+                .map(|_| ())
+                .unwrap_err(),
         ] {
             assert_eq!(crate::error::error_code(&err), Some(unsupported), "{err:#}");
         }

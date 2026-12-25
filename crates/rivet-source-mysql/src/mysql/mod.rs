@@ -31,6 +31,7 @@ use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBat
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
+use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
 use crate::tuning::SourceTuning;
 use crate::types::ColumnOverrides;
@@ -286,12 +287,13 @@ pub(crate) fn current_database(conn: &mut mysql::PooledConn) -> mysql::Result<Op
 /// Probe `information_schema` for stats chunked-mode planning needs.
 fn introspect_mysql_on(
     conn: &mut mysql::PooledConn,
-    qualified_table: &str,
+    qualified_table: TableName<'_>,
 ) -> Result<crate::source::TableIntrospection> {
-    let (schema, table) = match qualified_table.split_once('.') {
-        Some((s, t)) => (s.to_string(), t.to_string()),
+    let (schema, table) = qualified_table.schema_and_name();
+    let schema = match schema {
+        Some(schema) => schema.to_string(),
         None => match current_database(conn)? {
-            Some(database) => (database, qualified_table.to_string()),
+            Some(database) => database,
             None => crate::rivet_bail!(
                 crate::error::codes::CONFIG_SOURCE_URL_INVALID,
                 "mysql: the source URL names no database, so `{qualified_table}` could be in any of \
@@ -652,7 +654,9 @@ mod current_database_tests {
     /// Without a database a bare table name is refused by code, and the remedy names the table.
     #[test]
     fn a_bare_table_name_without_a_database_is_refused_by_code() {
-        let err = opened(None).introspect_for_chunking("orders").unwrap_err();
+        let err = opened(None)
+            .introspect_for_chunking(crate::sql::TableName::written("orders"))
+            .unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
             Some("RIVET_CONFIG_SOURCE_URL_INVALID"),
@@ -892,12 +896,12 @@ impl Catalog for MysqlSource {
         type_mappings_on(&mut conn, query, column_overrides)
     }
 
-    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
-        let bare = table.replace('`', "");
-        let (schema, name) = match bare.split_once('.') {
-            Some((s, t)) => (format!("'{}'", s.replace('\'', "''")), t.to_string()),
-            None => ("DATABASE()".to_string(), bare.clone()),
-        };
+    fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
+        let bare = table.as_written().replace('`', "");
+        let (schema, name) = TableName::written(&bare).schema_and_name();
+        let schema = schema.map_or("DATABASE()".to_string(), |s| {
+            format!("'{}'", s.replace('\'', "''"))
+        });
         let sql = format!(
             "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
              WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = {schema} \
@@ -910,11 +914,11 @@ impl Catalog for MysqlSource {
         Ok(crate::source::split_key_list(Some(cols.join("\u{1f}"))))
     }
 
-    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
-        let tables = [table.to_string()];
+    fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
+        let tables = [table.as_written().to_string()];
         let mut conn = self.pool.get_conn()?;
         cdc::MysqlChangeStream::readable_for_batch(conn.as_mut(), &tables)
-            .map(|mut readable| readable.remove(table))
+            .map(|mut readable| readable.remove(table.as_written()))
     }
 
     fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
@@ -922,7 +926,7 @@ impl Catalog for MysqlSource {
         column_nullable_on(&mut conn, query, column)
     }
 
-    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
@@ -938,19 +942,17 @@ impl Catalog for MysqlSource {
         Ok(())
     }
 
-    fn native_column_types(&mut self, table: &str) -> Result<Vec<(String, String)>> {
+    fn native_column_types(&mut self, table: TableName<'_>) -> Result<Vec<(String, String)>> {
         let mut conn = self.pool.get_conn()?;
-        let default_db: Option<String> = if table.contains('.') {
-            None
-        } else {
-            current_database(&mut conn)?
+        let (schema, bare) = table.schema_and_name();
+        let schema = match schema {
+            Some(schema) => schema.to_string(),
+            None => current_database(&mut conn)?.unwrap_or_default(),
         };
-        let (schema, bare) =
-            crate::source::cdc::enrich_schema_and_table(table, default_db.as_deref());
         Ok(conn.exec(
             "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS \
              WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-            (&schema, &bare),
+            (&schema, bare),
         )?)
     }
 
@@ -979,7 +981,7 @@ impl super::Source for MysqlSource {
         )
     }
 
-    fn refuse_unstreamable(&mut self, _table: &str) -> Result<()> {
+    fn refuse_unstreamable(&mut self, _table: TableName<'_>) -> Result<()> {
         Ok(())
     }
 
@@ -993,7 +995,7 @@ impl super::Source for MysqlSource {
 
     fn introspect_for_chunking(
         &mut self,
-        qualified_table: &str,
+        qualified_table: TableName<'_>,
     ) -> Result<crate::source::TableIntrospection> {
         introspect_mysql_on(&mut self.pool.get_conn()?, qualified_table)
     }
