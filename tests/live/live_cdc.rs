@@ -8466,8 +8466,8 @@ fn pg_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
     );
 }
 
-/// A stream over a fresh MySQL table that got one transaction per `ids` range after the stream's anchor, and the table's guard.
-fn one_transaction_rig(ids: &[std::ops::RangeInclusive<usize>], pad: usize) -> (Rig, Table) {
+/// A stream over a fresh MySQL table that got one transaction of each size in `rows` after the stream's anchor, and the table's guard.
+fn one_transaction_rig(rows: &[usize], pad: usize) -> (Rig, Table) {
     let tbl = unique_name("cdc_onetx_my");
     let mut c = conn();
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -8476,8 +8476,10 @@ fn one_transaction_rig(ids: &[std::ops::RangeInclusive<usize>], pad: usize) -> (
     let guard = Table(tbl.clone());
     let rig = Rig::mysql_cdc(&tbl).census_oracle().measure_peak_memory();
     rig.pin_binlog_here();
-    for range in ids {
-        mysql_seed_one_transaction_wide(&mut c, &tbl, range.clone(), pad);
+    let mut last = 0;
+    for n in rows {
+        mysql_seed_one_transaction_wide(&mut c, &tbl, last + 1..=last + n, pad);
+        last += n;
     }
     (rig, guard)
 }
@@ -8501,7 +8503,7 @@ fn mysql_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
     /// The transaction that FOLLOWS the spilled one.
     const TAIL_TX: usize = 3;
 
-    let (rig, _t) = one_transaction_rig(&[1..=ROWS, ROWS + 1..=ROWS + TAIL_TX], 200);
+    let (rig, _t) = one_transaction_rig(&[ROWS, TAIL_TX], 200);
     let out = rig.run_with_env("RIVET_CDC_MAX_TX_ROWS", &CAP.to_string());
     assert!(
         out.status.success(),
@@ -8536,7 +8538,7 @@ fn mysql_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
 fn mysql_cdc_memory_does_not_grow_with_the_transaction() {
     let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let peak = |rows: usize| {
-        let (rig, _t) = one_transaction_rig(&[1..=rows], 1000);
+        let (rig, _t) = one_transaction_rig(&[rows], 1000);
         rig.run_ok();
         assert_whole_by_row_census(&rig, rows);
         assert_eq!(
