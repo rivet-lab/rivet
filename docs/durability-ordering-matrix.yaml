@@ -1,251 +1,130 @@
-# Durability-ordering matrix: the destination artifact is the loader's source of truth (ADR-0001), so the delivery position (cursor / slot-ack) advances only after the destination manifest is durable, and the canonical manifest.json + _SUCCESS stay a consistent pair.
-# Every `test:` asserts manifest-driven (only parts a Success manifest declares, as `rivet load` reads), never a parquet glob, which masks the orphan class.
-# The columns are `BatchRunner::ALL` (crates/rivet-core/src/runner.rs) plus `cdc`, derived by tests/offline/chunking_matrix_guard.rs. A cell is exactly one of:
-#   test: <fn>      a test guards it (the guard asserts <fn> exists in src/ or tests/).
-#   guarantee: <Id> a variant of `Guarantee` in tests/scenarios/src/lib.rs that a boundary body declares.
-#   na:   <why>     the invariant is structurally absent for this runner.
-#   gap:  <why>     a real invariant for this runner that should be tested and is not.
-# A pair of runners that shares a test shares the evidence of the family cell it came from.
+# Durability-ordering matrix: a delivery position (cursor, checkpoint, slot) advances only after the destination manifest is durable (ADR-0001). Generated from tests/scenarios/src/runner.rs; do not edit.
+# Every test reads by the manifest, as `rivet load` does, never by a parquet glob, which hides an orphan part.
+# Columns, `reach:` and `seam:` as in runner-coverage-matrix.yaml; `guarantee:` names a `Guarantee` of tests/scenarios/src/lib.rs that a crash body declares.
 
 engines: [single, chunked_sequential, chunked_parallel, chunked_sequential_checkpoint, chunked_parallel_checkpoint, keyset_sequential, keyset_parallel, mongo_parallel, cdc]
 
 scenarios:
   - id: manifest_durable_before_state_advance
     what: "the destination manifest covering a run's parts is durable BEFORE the delivery position (cursor / slot-ack / chunk_task / keyset cursor) advances past them — or, where state advances first (chunked/keyset), a resume RECONSTRUCTS a complete manifest before finalize."
+    reach: advances_a_position
     single: { guarantee: ManifestDurableBeforeStateAdvance }
-    chunked_sequential: { test: chunked_crash_resume_writes_a_complete_destination_manifest }
-    chunked_parallel: { test: chunked_crash_resume_writes_a_complete_destination_manifest }
     chunked_sequential_checkpoint: { test: chunked_crash_resume_writes_a_complete_destination_manifest }
     chunked_parallel_checkpoint: { test: chunked_crash_resume_writes_a_complete_destination_manifest }
     keyset_sequential: { test: keyset_checkpoint_crash_resume_writes_a_complete_destination_manifest }
     keyset_parallel: { test: parallel_keyset_crash_recovery_mysql }
-    mongo_parallel: { na: "the parallel `_id`-range reader drains every worker through one FanIn at the end of the pass and advances no cursor or checkpoint before the finalize manifest" }
     cdc: { test: roast_manifest_is_durable_before_the_slot_is_acked }
 
   - id: manifest_driven_recovery
     what: "a crash at the state-advance boundary recovers with ZERO loss when read MANIFEST-DRIVEN (only parts a Success manifest declares, as `rivet load` reads) — the parquet-glob / file_log path masks the orphan class."
+    reach: advances_a_position
     single: { guarantee: ManifestDrivenRecovery }
-    chunked_sequential: { test: chunked_crash_resume_writes_a_complete_destination_manifest }
-    chunked_parallel: { test: chunked_crash_resume_writes_a_complete_destination_manifest }
     chunked_sequential_checkpoint: { test: chunked_crash_resume_writes_a_complete_destination_manifest }
     chunked_parallel_checkpoint: { test: chunked_crash_resume_writes_a_complete_destination_manifest }
     keyset_sequential: { test: keyset_checkpoint_crash_resume_writes_a_complete_destination_manifest }
     keyset_parallel: { test: parallel_keyset_crash_recovery_mysql }
-    mongo_parallel: { na: "the parallel `_id`-range reader keeps no resume checkpoint, so a crash re-runs the whole pass and there is no mid-run orphan window" }
     cdc: { test: cdc_crash_before_manifest_loses_nothing_on_a_manifest_driven_read }
 
   - id: parallel_keyset_per_range_manifest_complete
     what: "the PARALLEL keyset per-RANGE checkpoint (commit_keyset_range: file_log + keyset_range done=1 in ONE transaction) advances a range's durable position before the terminal manifest; a crash mid-run + resume RECONSTRUCTS the done range's parts into a complete destination manifest. A DISTINCT recovery unit from the sequential per-PAGE cursor above (the keyset cell there = keyset_SEQUENTIAL)."
-    single: { na: "parallel-keyset-specific — the incremental strategy has no per-range checkpoint" }
-    chunked_sequential: { na: "parallel-chunked's per-chunk ordering is its own class (resilience-matrix parallel_chunked_crash_recovery)" }
-    chunked_parallel: { na: "parallel-chunked's per-chunk ordering is its own class (resilience-matrix parallel_chunked_crash_recovery)" }
-    chunked_sequential_checkpoint: { na: "parallel-chunked's per-chunk ordering is its own class (resilience-matrix parallel_chunked_crash_recovery)" }
-    chunked_parallel_checkpoint: { na: "parallel-chunked's per-chunk ordering is its own class (resilience-matrix parallel_chunked_crash_recovery)" }
-    keyset_sequential: { na: "parallel-keyset-specific — the sequential keyset runner commits one page at a time under a single cursor, with no per-range checkpoint" }
+    reach: key_ranges
     keyset_parallel: { test: parallel_keyset_crash_recovery_mysql }
-    mongo_parallel: { na: "parallel-keyset-specific — the `_id`-range reader persists no per-range checkpoint" }
-    cdc: { na: "CDC has no keyset ranges" }
 
   - id: canonical_success_pair_consistent
     what: "a mid-run/mid-roll manifest write never overwrites the canonical manifest.json while leaving _SUCCESS (which fingerprints it) stale — validate must not flag SuccessMarkerStale on intact data."
-    single: { na: "the incremental path writes canonical manifest.json + _SUCCESS together exactly once, at finalize_manifest — there is no mid-run canonical write to decouple the pair" }
-    chunked_sequential: { na: "same — canonical + _SUCCESS written together only at finalize" }
-    chunked_parallel: { na: "same — canonical + _SUCCESS written together only at finalize" }
-    chunked_sequential_checkpoint: { na: "same — canonical + _SUCCESS written together only at finalize" }
-    chunked_parallel_checkpoint: { na: "same — canonical + _SUCCESS written together only at finalize" }
-    keyset_sequential: { na: "same — keyset writes canonical + _SUCCESS together only at finalize; per-page commits write ONLY the run-unique copy" }
-    keyset_parallel: { na: "same — keyset writes canonical + _SUCCESS together only at finalize; per-page commits write ONLY the run-unique copy" }
-    mongo_parallel: { na: "same — the range reader writes canonical + _SUCCESS together only at finalize" }
+    reach: stream
     cdc: { test: mid_roll_manifest_write_does_not_touch_canonical_or_success }
 
   - id: run_unique_sidecar_survives_shared_prefix
     what: "repeated runs into ONE destination prefix (the until_current scheduler / rapid-incremental model) each keep their immutable run-unique manifest copy — the sidecar is never clobbered by the next run."
+    reach: every
+    seam: manifest_writer
     single: { test: rapid_incremental_runs_keep_every_part_postgres }
-    chunked_sequential: { na: "chunked parts carry a random nonce (ADR-0009 RR5) and the run-unique manifest copy is written through the same write_manifest seam the incremental + cdc cells exercise" }
-    chunked_parallel: { na: "chunked parts carry a random nonce (ADR-0009 RR5) and the run-unique manifest copy is written through the same write_manifest seam the incremental + cdc cells exercise" }
-    chunked_sequential_checkpoint: { na: "chunked parts carry a random nonce (ADR-0009 RR5) and the run-unique manifest copy is written through the same write_manifest seam the incremental + cdc cells exercise" }
-    chunked_parallel_checkpoint: { na: "chunked parts carry a random nonce (ADR-0009 RR5) and the run-unique manifest copy is written through the same write_manifest seam the incremental + cdc cells exercise" }
-    keyset_sequential: { na: "keyset parts carry a millisecond run-unique stamp (%3f) and the run-unique manifest copy is written through the same write_manifest seam" }
-    keyset_parallel: { na: "keyset parts carry a millisecond run-unique stamp (%3f) and the run-unique manifest copy is written through the same write_manifest seam" }
     mongo_parallel: { test: mongo_parallel_two_rapid_runs_into_same_prefix_do_not_clobber }
     cdc: { test: roast_second_run_into_same_prefix_must_not_clobber_prior_manifest }
 
   - id: repair_updates_the_run_unique_sidecar
     what: "`rivet repair` re-exports missing parts and MUST update the run-unique manifest-<run_id>.json copy the loader reads, not just the canonical manifest.json — else the loader (manifest-authoritative, prefers the run-unique copy) reads the pre-repair part list and silently drops the repaired rows (round-7 HIGH)."
-    single: { na: "there is no `rivet repair` for an incremental delta — a shortfall re-runs from the persisted cursor, re-exporting the missing window rather than patching a manifest" }
+    reach: units
+    seam: repair_patch
     chunked_sequential: { test: repair_updates_the_run_unique_manifest_copy_not_just_the_canonical }
     chunked_parallel: { test: repair_updates_the_run_unique_manifest_copy_not_just_the_canonical }
     chunked_sequential_checkpoint: { test: repair_updates_the_run_unique_manifest_copy_not_just_the_canonical }
     chunked_parallel_checkpoint: { test: repair_updates_the_run_unique_manifest_copy_not_just_the_canonical }
-    keyset_sequential: { na: "repair patches through the SAME shape-agnostic record_repair_parts_in_manifest seam the chunked cell's offline test exercises directly (it asserts the run-unique copy, not a shape-specific flow)" }
-    keyset_parallel: { na: "repair patches through the SAME shape-agnostic record_repair_parts_in_manifest seam the chunked cell's offline test exercises directly (it asserts the run-unique copy, not a shape-specific flow)" }
-    mongo_parallel: { na: "repair patches through the SAME shape-agnostic record_repair_parts_in_manifest seam the chunked cell exercises directly" }
-    cdc: { na: "CDC has no repair command — at-least-once replay from the un-acked slot position re-delivers a shortfall" }
 
   - id: resume_never_quarantines_a_committed_part
     what: "the chunked M8 resume preamble moves 'untracked surplus' objects to _quarantine, but MUST NOT move a part the state DB's file_log records as committed (a resume that committed then crashed before re-finalizing leaves it absent from the stale manifest yet durable) — quarantining it drops the exact rows finalize rehydrates (round-7 MEDIUM silent-loss)."
-    single: { na: "the incremental path has no M8 quarantine preamble — a single-shot cursor run has no prior-run surplus to reconcile against a stale manifest" }
+    reach: windows
     chunked_sequential: { test: m8_does_not_quarantine_a_part_recorded_in_the_state_file_log }
     chunked_parallel: { test: m8_does_not_quarantine_a_part_recorded_in_the_state_file_log }
     chunked_sequential_checkpoint: { test: m8_does_not_quarantine_a_part_recorded_in_the_state_file_log }
     chunked_parallel_checkpoint: { test: m8_does_not_quarantine_a_part_recorded_in_the_state_file_log }
-    keyset_sequential: { na: "keyset resumes via its own checkpoint (get_resume_run_id + file_log rehydration), not the chunked M8 destination-vs-listing quarantine preamble" }
-    keyset_parallel: { na: "keyset resumes via its own checkpoint (get_resume_run_id + file_log rehydration), not the chunked M8 destination-vs-listing quarantine preamble" }
-    mongo_parallel: { na: "the `_id`-range reader has no resume, so no prior-run surplus is reconciled against a manifest" }
-    cdc: { na: "CDC resumes by slot/checkpoint position, not a destination-object quarantine sweep" }
 
   - id: keyset_fresh_crash_before_first_page_rereads_not_skips
     what: "a FRESH non-incremental keyset run that crashes after open but before its first page commit must re-read from the start on recovery, never resume from a prior completed run's stale high-water mark (whole-table silent skip)."
-    single: { na: "the stale-cursor skip is a NON-incremental keyset hazard; batch incremental (cursor mode) has no per-run keyset anchor to inherit" }
-    chunked_sequential: { na: "chunked resume is --resume-gated over a [min,max] span recomputed each run; a plain re-run ignores the prior checkpoint, so a pre-first-chunk crash cannot inherit a stale cursor" }
-    chunked_parallel: { na: "chunked resume is --resume-gated over a [min,max] span recomputed each run; a plain re-run ignores the prior checkpoint, so a pre-first-chunk crash cannot inherit a stale cursor" }
-    chunked_sequential_checkpoint: { na: "chunked resume is --resume-gated over a [min,max] span recomputed each run; a plain re-run ignores the prior checkpoint, so a pre-first-chunk crash cannot inherit a stale cursor" }
-    chunked_parallel_checkpoint: { na: "chunked resume is --resume-gated over a [min,max] span recomputed each run; a plain re-run ignores the prior checkpoint, so a pre-first-chunk crash cannot inherit a stale cursor" }
+    reach: keys
     keyset_sequential: { test: keyset_fresh_run_crash_before_first_page_does_not_skip_the_table }
     keyset_parallel: { test: keyset_fresh_run_crash_before_first_page_does_not_skip_the_table }
-    mongo_parallel: { na: "the range reader records no resume anchor, so a fresh run has no stale cursor to inherit" }
-    cdc: { na: "CDC has no keyset cursor; resume is by slot/checkpoint position" }
 
   - id: keyset_post_data_failure_non_incremental_clears_anchor
     what: "a NON-incremental keyset run that commits all data then fails a post-data gate must NOT leave a resume anchor — the operator's intended full re-run must re-read, not resume-skip rows updated since."
-    single: { na: "for incremental a surviving anchor is by-design (the next run continues from the high-water mark) AND must survive to finalize — see the next row" }
-    chunked_sequential: { na: "chunked clears completed-chunk state at finalize; a post-data gate failure re-runs the whole span, no cursor to strand" }
-    chunked_parallel: { na: "chunked clears completed-chunk state at finalize; a post-data gate failure re-runs the whole span, no cursor to strand" }
-    chunked_sequential_checkpoint: { na: "chunked clears completed-chunk state at finalize; a post-data gate failure re-runs the whole span, no cursor to strand" }
-    chunked_parallel_checkpoint: { na: "chunked clears completed-chunk state at finalize; a post-data gate failure re-runs the whole span, no cursor to strand" }
+    reach: keys
     keyset_sequential: { test: keyset_failure_after_data_complete_does_not_resume_and_skip_on_the_next_run }
     keyset_parallel: { test: keyset_failure_after_data_complete_does_not_resume_and_skip_on_the_next_run }
-    mongo_parallel: { na: "the range reader records no resume anchor to strand after a post-data failure" }
-    cdc: { na: "no keyset anchor" }
 
   - id: keyset_incremental_crash_before_finalize_rehydrates_not_orphans
     what: "an INCREMENTAL keyset run that commits all pages then crashes BEFORE finalize_manifest must KEEP its resume anchor so recovery rehydrates the committed pages into the manifest; clearing it early orphans them (the manifest-authoritative loader silently drops the rows — the parquet survives, so ONLY a manifest oracle catches it). Round-2-hunt HIGH regression of the crash-recovery/incremental split."
-    single: { na: "batch incremental (cursor mode) has no keyset run_id anchor; it re-runs from the persisted cursor" }
-    chunked_sequential: { na: "chunked has no keyset_incremental variant; its anchor is per-chunk-task state cleared at finalize" }
-    chunked_parallel: { na: "chunked has no keyset_incremental variant; its anchor is per-chunk-task state cleared at finalize" }
-    chunked_sequential_checkpoint: { na: "chunked has no keyset_incremental variant; its anchor is per-chunk-task state cleared at finalize" }
-    chunked_parallel_checkpoint: { na: "chunked has no keyset_incremental variant; its anchor is per-chunk-task state cleared at finalize" }
+    reach: keys
     keyset_sequential: { test: keyset_incremental_crash_before_finalize_rehydrates_not_orphans_the_manifest }
     keyset_parallel: { test: keyset_incremental_crash_before_finalize_rehydrates_not_orphans_the_manifest }
-    mongo_parallel: { na: "the range reader has no keyset_incremental variant and no run_id anchor" }
-    cdc: { na: "no keyset anchor" }
 
   - id: cdc_anchor_before_backfill_baseline
     what: "under `cdc.backfill:` the anchor (slot / checkpoint pin) is taken BEFORE the recipe reads the baseline, so the baseline overlaps the stream (duplicates, which at-least-once dedups) instead of leaving a gap between snapshot and anchor; the next run captures ONLY the delta, judged by the source's own COUNT/SUM, not rivet's summary"
-    single: { na: "no anchor step" }
-    chunked_sequential: { na: "no anchor step" }
-    chunked_parallel: { na: "no anchor step" }
-    chunked_sequential_checkpoint: { na: "no anchor step" }
-    chunked_parallel_checkpoint: { na: "no anchor step" }
-    keyset_sequential: { na: "no anchor step" }
-    keyset_parallel: { na: "no anchor step" }
-    mongo_parallel: { na: "no anchor step" }
+    reach: stream
     cdc: { test: a_backfill_cycle_anchors_then_captures_only_the_delta_on_the_next_run }
 
   - id: keyset_ranges_bound_to_their_key_column
     what: "a parallel keyset run persists its sampled ranges and a resume reloads them with their `done` flags — but the ranges bound the KEY they were sampled on; `chunk_by_key` changed between the crash and the resume (a backfill recipe edited) made a `done` range skip rows of the new key, `status: success`. v29 records `key_column` with the ranges; a resume asking with another key gets none and re-samples. A pre-v29 set (no key recorded) still loads."
-    single: { na: "no persisted ranges" }
-    chunked_sequential: { na: "range chunks are fingerprinted with their column (chunk_plan_fingerprint)" }
-    chunked_parallel: { na: "range chunks are fingerprinted with their column (chunk_plan_fingerprint)" }
-    chunked_sequential_checkpoint: { na: "range chunks are fingerprinted with their column (chunk_plan_fingerprint)" }
-    chunked_parallel_checkpoint: { na: "range chunks are fingerprinted with their column (chunk_plan_fingerprint)" }
+    reach: keys
     keyset_sequential: { test: persisted_ranges_are_not_reloaded_for_a_different_key_column }
     keyset_parallel: { test: persisted_ranges_are_not_reloaded_for_a_different_key_column }
-    mongo_parallel: { na: "no persisted ranges" }
-    cdc: { na: "the CDC leg borrows the recipe's keyset path — same store, same test" }
 
   - id: cdc_ack_follows_the_write
     what: "a part that rolls mid-window acknowledges the source only up to its own last commit; transactions already read into the same window but not yet written stay owed, so a failed final part leaves the slot at the last WRITTEN commit and the next run delivers the rest (read MANIFEST-DRIVEN, plus the slot's own confirmed_flush_lsn)."
-    single: { na: "no source-side acknowledgement; the cursor is saved once, after the manifest" }
-    chunked_sequential: { na: "no source-side acknowledgement" }
-    chunked_parallel: { na: "no source-side acknowledgement" }
-    chunked_sequential_checkpoint: { na: "no source-side acknowledgement" }
-    chunked_parallel_checkpoint: { na: "no source-side acknowledgement" }
-    keyset_sequential: { na: "no source-side acknowledgement" }
-    keyset_parallel: { na: "no source-side acknowledgement" }
-    mongo_parallel: { na: "no source-side acknowledgement" }
+    reach: stream
     cdc: { test: pg_cdc_a_failed_final_part_after_a_mid_window_roll_leaves_the_slot_behind_it }
 
   - id: load_crosses_a_rolling_cdc_run
     what: "a load from a state that holds no ledger row for a CDC run still rolling counts the run as possibly still writing, so the rolls that follow its first load are loaded by the next one; the warehouse read back by a second client equals the source (HDW-1)"
-    single: { na: "an incremental run writes one manifest, at its end" }
-    chunked_sequential: { na: "a chunked run writes its manifest at its end" }
-    chunked_parallel: { na: "a chunked run writes its manifest at its end" }
-    chunked_sequential_checkpoint: { na: "a chunked run writes its manifest at its end" }
-    chunked_parallel_checkpoint: { na: "a chunked run writes its manifest at its end" }
-    keyset_sequential: { na: "a keyset run writes its manifest at its end" }
-    keyset_parallel: { na: "a keyset run writes its manifest at its end" }
-    mongo_parallel: { na: "a parallel mongo run writes its manifest at its end" }
+    reach: stream
     cdc: { test: a_load_from_another_state_db_does_not_strand_a_rolling_cdc_run_mysql }
 
   - id: gc_spares_a_rolling_cdc_run_mysql
     what: "a load with gc_orphans from a state that holds no ledger row for a MySQL CDC run still rolling spares the part the run uploaded and has not manifested yet; the warehouse read back by a second client equals the source (HDW-1 rework)"
-    single: { na: "an incremental run writes one manifest, at its end" }
-    chunked_sequential: { na: "a chunked run writes its manifest at its end" }
-    chunked_parallel: { na: "a chunked run writes its manifest at its end" }
-    chunked_sequential_checkpoint: { na: "a chunked run writes its manifest at its end" }
-    chunked_parallel_checkpoint: { na: "a chunked run writes its manifest at its end" }
-    keyset_sequential: { na: "a keyset run writes its manifest at its end" }
-    keyset_parallel: { na: "a keyset run writes its manifest at its end" }
-    mongo_parallel: { na: "a parallel mongo run writes its manifest at its end" }
+    reach: stream
     cdc: { test: a_gc_orphans_load_from_another_state_db_spares_a_rolling_cdc_runs_part_mysql }
 
   - id: gc_spares_a_rolling_cdc_run_postgres
     what: "the same cycle over a PostgreSQL CDC run: the orphan sweep spares the rolling run's unmanifested part and the warehouse equals the source (HDW-1 rework)"
-    single: { na: "an incremental run writes one manifest, at its end" }
-    chunked_sequential: { na: "a chunked run writes its manifest at its end" }
-    chunked_parallel: { na: "a chunked run writes its manifest at its end" }
-    chunked_sequential_checkpoint: { na: "a chunked run writes its manifest at its end" }
-    chunked_parallel_checkpoint: { na: "a chunked run writes its manifest at its end" }
-    keyset_sequential: { na: "a keyset run writes its manifest at its end" }
-    keyset_parallel: { na: "a keyset run writes its manifest at its end" }
-    mongo_parallel: { na: "a parallel mongo run writes its manifest at its end" }
+    reach: stream
     cdc: { test: a_gc_orphans_load_from_another_state_db_spares_a_rolling_cdc_runs_part_postgres }
 
   - id: gc_spares_a_cdc_runs_first_part_mysql
     what: "a load with gc_orphans from a state that holds no ledger row for a MySQL CDC run, taken between the run's first upload and its first manifest, spares the first part; the warehouse read back by a second client equals the source (CDC-RUN-START)"
-    single: { na: "an incremental run writes one manifest, at its end" }
-    chunked_sequential: { na: "a chunked run writes its manifest at its end" }
-    chunked_parallel: { na: "a chunked run writes its manifest at its end" }
-    chunked_sequential_checkpoint: { na: "a chunked run writes its manifest at its end" }
-    chunked_parallel_checkpoint: { na: "a chunked run writes its manifest at its end" }
-    keyset_sequential: { na: "a keyset run writes its manifest at its end" }
-    keyset_parallel: { na: "a keyset run writes its manifest at its end" }
-    mongo_parallel: { na: "a parallel mongo run writes its manifest at its end" }
+    reach: stream
     cdc: { test: a_gc_orphans_load_from_another_state_db_spares_a_cdc_runs_first_part_mysql }
 
   - id: gc_spares_a_cdc_runs_first_part_postgres
     what: "the same cycle over a PostgreSQL CDC run (CDC-RUN-START)"
-    single: { na: "an incremental run writes one manifest, at its end" }
-    chunked_sequential: { na: "a chunked run writes its manifest at its end" }
-    chunked_parallel: { na: "a chunked run writes its manifest at its end" }
-    chunked_sequential_checkpoint: { na: "a chunked run writes its manifest at its end" }
-    chunked_parallel_checkpoint: { na: "a chunked run writes its manifest at its end" }
-    keyset_sequential: { na: "a keyset run writes its manifest at its end" }
-    keyset_parallel: { na: "a keyset run writes its manifest at its end" }
-    mongo_parallel: { na: "a parallel mongo run writes its manifest at its end" }
+    reach: stream
     cdc: { test: a_gc_orphans_load_from_another_state_db_spares_a_cdc_runs_first_part_postgres }
 
   - id: cdc_run_marks_each_table_running_before_its_first_part
     what: "a CDC table's running manifest is at the destination, declaring no part, when its first part is written; a run killed mid-roll leaves it (CDC-RUN-START, every engine)"
-    single: { na: "an incremental run writes one manifest, at its end" }
-    chunked_sequential: { na: "a chunked run writes its manifest at its end" }
-    chunked_parallel: { na: "a chunked run writes its manifest at its end" }
-    chunked_sequential_checkpoint: { na: "a chunked run writes its manifest at its end" }
-    chunked_parallel_checkpoint: { na: "a chunked run writes its manifest at its end" }
-    keyset_sequential: { na: "a keyset run writes its manifest at its end" }
-    keyset_parallel: { na: "a keyset run writes its manifest at its end" }
-    mongo_parallel: { na: "a parallel mongo run writes its manifest at its end" }
+    reach: stream
     cdc: { test: a_cdc_table_marks_itself_running_before_its_first_part_lands }
 
   - id: cdc_failed_run_closes_its_running_marker
     what: "a CDC run that fails before any part of a table reached the store removes that table's running marker; one that failed after a part reached it rewrites the marker failed over those parts"
-    single: { na: "an incremental run writes one manifest, at its end" }
-    chunked_sequential: { na: "a chunked run writes its manifest at its end" }
-    chunked_parallel: { na: "a chunked run writes its manifest at its end" }
-    chunked_sequential_checkpoint: { na: "a chunked run writes its manifest at its end" }
-    chunked_parallel_checkpoint: { na: "a chunked run writes its manifest at its end" }
-    keyset_sequential: { na: "a keyset run writes its manifest at its end" }
-    keyset_parallel: { na: "a keyset run writes its manifest at its end" }
-    mongo_parallel: { na: "a parallel mongo run writes its manifest at its end" }
+    reach: stream
     cdc: { test: a_cdc_run_that_fails_before_its_first_part_removes_its_running_marker }

@@ -75,8 +75,8 @@ impl StateStore {
             .and_then(|json| RunShape::from_json(&json)))
     }
 
-    /// Forget the shape of `run_id`, as its run is abandoned.
-    pub(super) fn forget_run_shape(&self, run_id: &str) -> Result<()> {
+    /// Forget the shape of `run_id`, as its run is abandoned or leaves nothing to resume.
+    pub fn forget_run_shape(&self, run_id: &str) -> Result<()> {
         self.execute("DELETE FROM run_shape WHERE run_id = ?1", &[run_id.into()])?;
         Ok(())
     }
