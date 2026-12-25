@@ -6,8 +6,8 @@ pub mod pipeline {
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::pipeline::planning::test_support;
         pub use crate::pipeline::planning::{
-            PlanFlags, PlannedExport, Probe, missing_relation_of, plan_and_admit, plan_run,
-            stream_verdicts,
+            AdmittedExport, PlanFlags, PlannedExport, Probe, missing_relation_of, plan_and_admit,
+            plan_run, stream_verdicts,
         };
     }
     pub mod cdc {
@@ -15,10 +15,14 @@ pub mod pipeline {
             CaptureMeta, CaptureOutput, CdcCapture, run_capture, schema_resolver,
         };
     }
+    pub mod cdc_admission {
+        #[cfg(any(test, feature = "testkit"))]
+        pub use crate::pipeline::cdc_admission::pending_legs;
+        pub use crate::pipeline::cdc_admission::{AdmittedStream, Stream};
+    }
     pub mod cdc_job {
         pub use crate::pipeline::cdc_job::{
-            cdc_rollover_memory_bytes, initial_snapshot_pending, pending_snapshot_legs,
-            refuse_mixed_id_types, resolve_grants,
+            cdc_rollover_memory_bytes, refuse_mixed_id_types, resolve_grants,
         };
     }
     pub mod ipc {

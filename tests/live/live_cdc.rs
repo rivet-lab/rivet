@@ -2953,6 +2953,22 @@ fn cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
     );
 }
 
+/// Over a checkpoint without this release's mark, `check`, `doctor` and `plan` pass and leave the file byte for byte.
+fn a_read_only_command_leaves_an_old_checkpoint(rig: &Rig, ckpt: &std::path::Path) {
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(ckpt).unwrap()).unwrap();
+    let marked = saved.as_object_mut().unwrap().remove("confirmed_first");
+    assert_eq!(marked, Some(true.into()), "fixture: this release marks it");
+    let old = serde_json::to_vec(&saved).unwrap();
+    std::fs::write(ckpt, &old).unwrap();
+    for command in ["check", "doctor", "plan"] {
+        let out = rig.cli(&[command]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!said.contains("CDC_LOG_GAP"), "{command}: {said}");
+        assert_eq!(std::fs::read(ckpt).unwrap(), old, "`{command}` wrote it");
+    }
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_cdc_vanished_slot_with_checkpoint_fails_loudly_not_recreates() {
@@ -2987,6 +3003,7 @@ fn pg_cdc_vanished_slot_with_checkpoint_fails_loudly_not_recreates() {
     run_rivet_ok(&rig2.config_path());
     assert_eq!(manifest_rows(&out2), 1, "run 2 captured the change");
     assert!(ckpt.exists(), "checkpoint persisted");
+    a_read_only_command_leaves_an_old_checkpoint(&rig2, &ckpt);
 
     c.execute("SELECT pg_drop_replication_slot($1)", &[&slot])
         .unwrap();
