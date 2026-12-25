@@ -434,8 +434,7 @@ impl EngineInterface for ReadsNothing {
 
     fn cdc_slots(&self) -> Option<&'static dyn CdcSlots> {
         use crate::config::capability::EngineCapabilities as _;
-        #[expect(clippy::as_conversions)]
-        let slots = &UnreadSlots as &'static dyn CdcSlots;
+        let slots: &'static dyn CdcSlots = &UnreadSlots;
         self.0.0.pins_log_for_reader().then_some(slots)
     }
 
