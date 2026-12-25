@@ -177,6 +177,14 @@ impl Catalog for ScriptedCatalog {
         (self.mappings)(query, column_overrides)
     }
 
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<TypeMapping>> {
+        self.type_mappings(query, column_overrides)
+    }
+
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         if let Some(f) = self.key_with.as_mut() {
             return f(table.as_written());

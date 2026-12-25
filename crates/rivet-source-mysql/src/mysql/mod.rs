@@ -232,27 +232,42 @@ fn correct_innodb_avg_row_length(raw_bytes: i64) -> i64 {
     }
 }
 
-/// The columns of `query` as the run reads them: the server prepares the statement itself, since a derived table would store a literal in a column of another type.
-fn described_columns(conn: &mut mysql::PooledConn, query: &str) -> Result<Vec<mysql::Column>> {
-    if seeded!("mysql-check-describes-a-derived-table", false, true) {
-        let statement = conn.prep(query)?;
-        let columns = statement.columns().to_vec();
-        conn.close(statement)?;
-        return Ok(columns);
-    }
+/// The columns of `query` read as a derived table.
+fn derived_columns(conn: &mut mysql::PooledConn, query: &str) -> Result<Vec<mysql::Column>> {
     let wrapped = format!("SELECT * FROM ({query}) AS _rivet_type_probe LIMIT 0");
     let result = conn.exec_iter(&wrapped, ())?;
-    let columns = result.columns().as_ref().to_vec();
-    Ok(columns)
+    Ok(result.columns().as_ref().to_vec())
 }
 
-/// The delivered type of every column of `query`, read from the server's description of the statement.
+/// The delivered type of every column of a run that reads `query` as a derived table.
 pub fn type_mappings_on(
     conn: &mut mysql::PooledConn,
     query: &str,
     column_overrides: &ColumnOverrides,
 ) -> Result<Vec<crate::types::TypeMapping>> {
-    let columns = described_columns(conn, query)?;
+    mappings_of(&derived_columns(conn, query)?, column_overrides)
+}
+
+/// The delivered type of every column of a run that sends `query` itself: a derived table stores a literal in a column of another type.
+fn statement_mappings_on(
+    conn: &mut mysql::PooledConn,
+    query: &str,
+    column_overrides: &ColumnOverrides,
+) -> Result<Vec<crate::types::TypeMapping>> {
+    if seeded!("mysql-check-describes-a-derived-table", true, false) {
+        return type_mappings_on(conn, query, column_overrides);
+    }
+    let statement = conn.prep(query)?;
+    let columns = statement.columns().to_vec();
+    conn.close(statement)?;
+    mappings_of(&columns, column_overrides)
+}
+
+/// The delivered type of each of the described `columns`.
+fn mappings_of(
+    columns: &[mysql::Column],
+    column_overrides: &ColumnOverrides,
+) -> Result<Vec<crate::types::TypeMapping>> {
     columns
         .iter()
         .map(|col| {
@@ -276,7 +291,7 @@ pub(crate) fn column_nullable_on(
     query: &str,
     column: &str,
 ) -> Result<Option<bool>> {
-    let columns = described_columns(conn, query)?;
+    let columns = derived_columns(conn, query)?;
     Ok(columns.iter().find(|c| c.name_str() == column).map(|c| {
         !c.flags()
             .contains(mysql::consts::ColumnFlags::NOT_NULL_FLAG)
@@ -903,6 +918,15 @@ impl Catalog for MysqlSource {
     ) -> Result<Vec<crate::types::TypeMapping>> {
         let mut conn = self.pool.get_conn()?;
         type_mappings_on(&mut conn, query, column_overrides)
+    }
+
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<crate::types::TypeMapping>> {
+        let mut conn = self.pool.get_conn()?;
+        statement_mappings_on(&mut conn, query, column_overrides)
     }
 
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {

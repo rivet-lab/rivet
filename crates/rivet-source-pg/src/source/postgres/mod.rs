@@ -695,6 +695,14 @@ impl Catalog for PostgresSource {
         type_mappings_on(&mut self.client, query, column_overrides)
     }
 
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<crate::types::TypeMapping>> {
+        self.type_mappings(query, column_overrides)
+    }
+
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         let joined = super::Source::query_scalar(self, &primary_key_sql(table))?;
         Ok(crate::source::split_key_list(joined))
