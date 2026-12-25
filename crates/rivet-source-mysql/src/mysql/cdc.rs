@@ -6652,7 +6652,7 @@ mod quiet_end_tests {
     /// The columns the log names and the account may not read are kept in table order, whatever the case of a name; a later set replaces them.
     #[test]
     fn the_hidden_columns_are_the_logged_ones_the_account_may_not_read() {
-        let mut readable = ReadableColumns {
+        let mut readable = crate::source::cdc::ReadableColumns {
             columns: vec!["id".into(), "Name".into()],
             select: String::new(),
             unreadable: Vec::new(),
