@@ -293,6 +293,7 @@ fn refuse_recorded_unit(
 /// The refusal the change stream gives over its table's columns: a column named like one rivet adds, or a `row_hash` list that names a missing one.
 fn refuse_stream_columns(
     src: &mut dyn Source,
+    grants: bool,
     export: &ExportConfig,
     config_dir: &Path,
     params: Option<&HashMap<String, String>>,
@@ -302,12 +303,20 @@ fn refuse_stream_columns(
     }
     let hash = &export.meta_columns.row_hash;
     for (table, query) in crate::plan::type_probe::report_units(export, config_dir, params)? {
+        let table = table.as_deref().or(export.table.as_deref()).unwrap_or("");
+        let query = if grants {
+            match src.catalog().readable_columns(table) {
+                Ok(Some(readable)) => readable.select,
+                _ => continue,
+            }
+        } else {
+            query
+        };
         let none = crate::types::ColumnOverrides::new();
         let Ok(columns) = src.catalog().type_mappings(&query, &none) else {
             continue;
         };
         let names: Vec<String> = columns.into_iter().map(|c| c.column_name).collect();
-        let table = table.as_deref().or(export.table.as_deref()).unwrap_or("");
         crate::source::cdc::refuse_reserved_columns(table, names.iter().map(String::as_str))?;
         crate::enrich::stream_hash_columns(&names, hash)?;
     }
@@ -374,7 +383,13 @@ pub fn plan_run(
             continue;
         }
         if let Ok(s) = src.as_deref_mut()
-            && let Err(e) = refuse_stream_columns(s, export, config_dir, params)
+            && let Err(e) = refuse_stream_columns(
+                s,
+                config.source.columns_from_grants(),
+                export,
+                config_dir,
+                params,
+            )
         {
             planned.push((export.name.clone(), Err(e)));
             continue;
@@ -767,6 +782,7 @@ mod tests {
             let mut src = ScriptedSource::over(catalog);
             code_of(refuse_stream_columns(
                 &mut src,
+                false,
                 &export,
                 Path::new("."),
                 None,
@@ -789,6 +805,39 @@ mod tests {
         );
         let mute = ScriptedCatalog::default().mapping_fails("gone");
         assert_eq!(ask(mute, all()), None);
+    }
+
+    /// Under `columns_from: grants` the stream's columns are described by the readable ones alone, and an unanswered catalog refuses nothing.
+    #[test]
+    fn a_stream_under_grants_is_judged_by_its_readable_columns() {
+        let mut export = one_export_config("postgres", "").unwrap().exports.remove(0);
+        export.mode = crate::config::ExportMode::Cdc;
+        export.table = Some("t".into());
+        let describes = || {
+            ScriptedCatalog::default().mapping_with(|query, _| {
+                Ok(int_columns(match query {
+                    "SELECT id FROM t" => &["id"],
+                    _ => &["id", "__op"],
+                }))
+            })
+        };
+        let readable = crate::source::cdc::ReadableColumns {
+            columns: vec!["id".into()],
+            select: "SELECT id FROM t".into(),
+        };
+        let ask = |catalog: ScriptedCatalog, grants: bool| {
+            let mut src = ScriptedSource::over(catalog);
+            code_of(refuse_stream_columns(
+                &mut src,
+                grants,
+                &export,
+                Path::new("."),
+                None,
+            ))
+        };
+        assert_eq!(ask(describes().readable("t", readable), true), None);
+        assert_eq!(ask(describes(), true), None);
+        assert_eq!(ask(describes(), false), Some("RIVET_LOAD_RESERVED_COLUMN"));
     }
 
     /// Sealing refuses a destination holding `{partition}` by code and passes an expanded one.

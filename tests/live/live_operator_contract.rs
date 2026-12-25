@@ -1778,12 +1778,13 @@ fn corrupt_checkpoint_is_refused_by_code(s: CdcScenario, delete_alone: Then) {
 
 /// `rivet check`, `doctor`, `plan` (a batch export has one) and `run` each refuse the config of `rig` as `want`.
 fn every_command_refuses(rig: &Rig, batch: bool, want: Refused) {
-    for command in ["check", "doctor", "plan", "run"] {
+    for command in ["check", "doctor", "plan"] {
         if command != "plan" || batch {
             eprintln!("rivet {command}");
             assert_refused(&rig.cli(&[command]), want);
         }
     }
+    assert_refused(&rig.run(), want);
 }
 
 /// `rivet check`, `doctor` and `plan` pass the config of `rig`, and `run` delivers `rows`.
