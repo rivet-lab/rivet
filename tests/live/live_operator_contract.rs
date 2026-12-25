@@ -2119,7 +2119,7 @@ fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command(kind: SourceTy
 /// A change stream over a state it cannot write, and one over a prefix that holds a batch export's manifest: check, doctor and run give one refusal.
 fn a_stream_with_no_place_to_store_is_refused_by_every_command(kind: SourceType) {
     needs_stream::<()>(kind);
-    let mut s = stream_with_column(kind, "oc_streamplace", None, |r| r);
+    let s = stream_with_column(kind, "oc_streamplace", None, |r| r);
     s.rig.run_ok();
     let locked = s.rig.read_only(Local::State);
     let unwritable = Refused::by_code("RIVET_STATE_NOT_WRITABLE", 1);
