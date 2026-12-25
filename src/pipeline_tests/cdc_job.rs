@@ -103,6 +103,22 @@ fn a_baseline_whose_marker_is_present_is_not_pending_while_the_state_has_no_row(
     assert_eq!(legs, Vec::<&str>::new());
 }
 
+/// A run whose baseline is taken asks no source before its stream opens, and records the tables it captures.
+#[test]
+fn a_begun_stream_records_its_tables_and_leaves_the_server_to_the_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, export, state, key) = mongo_baseline_scenario(&dir);
+    state
+        .mark_snapshot_done("o", "orders", &key, "run-1")
+        .unwrap();
+    let legs = begun(stream(&config, &export, &config_in(&dir)), &state, false).unwrap();
+    assert!(legs.is_empty());
+    let tables = vec!["orders".to_string()];
+    let capture = crate::state::ProgressKey::cdc("o", &config.source.state_key(), &tables);
+    let recorded = state.captured_tables(&capture, &export.destination.state_key());
+    assert_eq!(recorded.unwrap(), Some(tables));
+}
+
 /// Only a validated run refuses the pending baseline; the plain run still takes it.
 #[test]
 fn a_validated_run_refuses_an_unmeetable_pending_baseline() {
