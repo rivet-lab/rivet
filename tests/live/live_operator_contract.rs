@@ -803,6 +803,51 @@ fn incremental_with_a_pending_delta(engine: SqlEngine, tag: &str) -> (Rig, Box<d
     (rig, guard)
 }
 
+/// Issue 1350: over the prefix `rig` delivered to, the next run reads past its cursor and is not told to clear the rows it will not read again.
+fn cursor_run_keeps_its_prefix(rig: &Rig, add: &dyn Fn()) {
+    for pass in 0..2 {
+        add();
+        let said = rig.run_ok_capture();
+        assert!(
+            !said.contains("clear the prefix"),
+            "pass {pass}: the prefix holds rows this export never reads again\n{said}"
+        );
+    }
+}
+
+/// [`cursor_run_keeps_its_prefix`] for `mode: incremental` and `keyset_incremental` of `engine`.
+fn sql_cursor_run_keeps_its_prefix(engine: SqlEngine) {
+    for (mode, lines) in [
+        ("incremental", &["cursor_column: id"][..]),
+        ("chunked", KEYSET_INCREMENTAL),
+    ] {
+        let (table, _guard) = id_v_table(engine, "oc_keepprefix", ROWS);
+        let rig = lines
+            .iter()
+            .fold(engine.rig(&table).mode(mode), |r, l| r.export_line(l));
+        rig.run_ok();
+        let next = std::cell::Cell::new(ROWS + 1);
+        cursor_run_keeps_its_prefix(&rig, &|| {
+            let id = next.replace(next.get() + 1);
+            insert_ids(engine, &table, id..=id);
+        });
+    }
+}
+
+/// [`cursor_run_keeps_its_prefix`] for a MongoDB `resume: true` export.
+fn mongo_cursor_run_keeps_its_prefix() {
+    let (url, m, _guard) = mongo_db("oc_keepprefix", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 40, resume: true");
+    rig.run_ok();
+    let next = std::cell::Cell::new(ROWS + 1);
+    cursor_run_keeps_its_prefix(&rig, &|| {
+        let id = next.replace(next.get() + 1);
+        m.append_int_id("t", id, 1);
+    });
+}
+
 /// RESULTS 3: a run over a state it cannot write is refused before it exports, and runs once the state is writable.
 fn read_only_state(engine: SqlEngine) {
     let (rig, _guard) = incremental_with_a_pending_delta(engine, "oc_rostate");
@@ -3673,6 +3718,18 @@ fn run_validate_failure_leaves_a_whole_table_reread_unchanged_postgres() {
     failed_validate_rereads_the_whole_table(pg, "chunked", &keyset);
     let checkpoint = [&keyset[..], &["chunk_checkpoint: true"]].concat();
     failed_validate_rereads_the_whole_table(pg, "chunked", &checkpoint);
+}
+
+/// The operator-contract row `cursor_run_keeps_its_prefix` on the source `kind`.
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            sql_cursor_run_keeps_its_prefix(engine);
+        }
+        LiveSource::Mongo => {
+            mongo_cursor_run_keeps_its_prefix();
+        }
+    }
 }
 
 /// The operator-contract row `read_only_state` on the source `kind`.
@@ -8317,6 +8374,42 @@ fn run_validate_failure_holds_the_parallel_keyset_cursor_mssql() {
 fn run_validate_failure_holds_the_parallel_keyset_cursor_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     run_validate_failure_holds_the_parallel_keyset_cursor(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_past_its_cursor_is_not_told_to_clear_its_prefix(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_past_its_cursor_is_not_told_to_clear_its_prefix(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_past_its_cursor_is_not_told_to_clear_its_prefix(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_past_its_cursor_is_not_told_to_clear_its_prefix(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_past_its_cursor_is_not_told_to_clear_its_prefix(SourceType::Mongo)
 }
 
 #[test]

@@ -79,7 +79,8 @@ codifies the manual CDC dogfood as a preflight: for each engine whose
 8. **SQLite-vs-Postgres state PARITY**: a PG CDC run against both state backends
    must populate the **same** table set, matching `golden/cdc_state_snapshot.json`
    (the reference snapshot — a release that stops populating `run_status`, or
-   drifts the state schema, fails here).
+   drifts the state schema, fails here). The tables the stream recorded as captured
+   must be the config's own, each under the `oid` the source's catalog gives it.
 
 **RED-proven, not just green** (mutation-tested against the release binary): a
 data-loss mutant (drop one captured event in the shared sink) makes the INDEPENDENT

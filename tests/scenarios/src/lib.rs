@@ -14,6 +14,7 @@ pub mod leftover;
 pub mod partition;
 pub mod runner;
 pub mod side;
+pub mod source_method;
 pub use rivet::pipeline::UnitPhase;
 
 /// A delivery guarantee a boundary body holds; the ledgers cite these ids and an offline guard resolves them.

@@ -18,7 +18,6 @@ from dev.pytools.engine_keys import ENGINE_TABLE, KEY_ARM  # noqa: E402
 REASON = "live: requires docker compose stand"
 GATE_ONLY = "live+gate-only"
 STATE_PARAM = "&StateCell"
-KIND_PARAM = "CommonKind"
 MAX_WIDTH = 100
 FN_CALL_WIDTH = 60
 ENGINE_PARAM = re.compile(r"(&\s*)?(?:'\w+\s+)?(?:\w+::)*(\w+)")
@@ -224,22 +223,23 @@ def known(root: Path) -> Known:
 
 
 def live_cell(root: Path, tree: Known, rel: str, text: str, c: dict) -> Cell:
-    """The generated test of one engine over a live body: `fn <body>(engine)`, `fn <body>(engine, &StateCell)` as one test per state backend, or `fn <body>(engine, CommonKind)` for a cell that names a kind."""
+    """The generated test of one engine over a live body: `fn <body>(engine)`, `fn <body>(engine, &StateCell)` as one test per state backend, or `fn <body>(engine, <Enum>)` for a cell that names a variant `<Enum>::<Variant>` as its kind."""
     body, variant, key, kind = c["live"]["body"], c["live"]["variant"], c["column"], c["live"].get("kind")
+    enum = kind.split("::")[0] if kind else None
     where = f"{rel}: the cell `{c['test']}`"
     if not fn_head(body).search(text):
         raise MatrixError(f"{where} calls `fn {body}(`, which the file does not define")
     types = param_types(text, body)
     engine = engine_expr(types[0], binders_for(root, text), variant) if types else None
-    if engine is None or types[1:] not in ([[KIND_PARAM]] if kind else ([], [STATE_PARAM])):
-        then = f"`{KIND_PARAM}`" if kind else f"at most `{STATE_PARAM}`"
+    if engine is None or types[1:] not in ([[enum]] if kind else ([], [STATE_PARAM])):
+        then = f"`{enum}`" if kind else f"at most `{STATE_PARAM}`"
         raise MatrixError(f"{where}: `{body}` takes the engine whole and first, by value or `&`, then {then}, not {types}")
     escapes = recorder_escapes(tree.urls, text, body)
     if escapes:
         raise MatrixError(f"{where}: `{body}` reaches {escapes}; a generated cell's body opens no `Driven`, forgets no guard and names no `*_URL` const (a connection helper of tests/common records the engine)")
     second = second_service(tree.seconds, tree.variants, text, body, variant)
     reason = c.get("stand") or (f"{GATE_ONLY}: requires the {second} service" if second else REASON)
-    args = (engine, f"{KIND_PARAM}::{kind}") if kind else (engine,)
+    args = (engine, kind) if kind else (engine,)
     return Cell(c["test"], body, args, reason, key if key in tree.features else None, variant, types[1:] == [STATE_PARAM])
 
 
@@ -393,7 +393,7 @@ def self_test() -> None:
         assert "    keeps(SourceType::Postgres, state)\n}\nstate_cells!(fn t_postgres);\n" in cell("keeps", "Postgres"), cell("keeps", "Postgres")
         def of_kind(body: str) -> str:
             """The rendered cell of `body` on postgres for one kind."""
-            return live_cell(root, tree, "a.rs", FIXTURE_RS, {"column": "postgres", "test": "t_postgres", "live": {"body": body, "variant": "Postgres", "kind": "Uuid"}}).render()
+            return live_cell(root, tree, "a.rs", FIXTURE_RS, {"column": "postgres", "test": "t_postgres", "live": {"body": body, "variant": "Postgres", "kind": "CommonKind::Uuid"}}).render()
 
         assert "    reads(SourceType::Postgres, CommonKind::Uuid)\n}\n" in of_kind("reads"), of_kind("reads")
         for body in ("holds", "keeps", "fixed"):
