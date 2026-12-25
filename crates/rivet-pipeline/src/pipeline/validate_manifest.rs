@@ -483,6 +483,19 @@ impl ManifestVerification {
         }
     }
 
+    /// The verdict of a manifest the store did not return, with the store's own error.
+    pub(crate) fn unread(detail: String) -> Self {
+        Self {
+            failures: vec![Failure::ManifestReadError { detail }],
+            ..Self::empty()
+        }
+    }
+
+    /// Whether the store failed a read this verdict needed.
+    pub(crate) fn could_not_verify(&self) -> bool {
+        self.failures.iter().any(Failure::is_could_not_verify)
+    }
+
     /// True iff this verification surfaced any explicit failure (i.e.
     pub fn has_failures(&self) -> bool {
         !self.failures.is_empty()
@@ -625,24 +638,12 @@ fn verify_unredacted(
         }
         Ok(Some(_)) => match read_capped(dest, &manifest_key, MANIFEST_MAX_BYTES) {
             Ok(b) => b,
-            Err(e) => {
-                let mut v = ManifestVerification::legacy();
-                v.legacy_run = false;
-                v.failures.push(Failure::ManifestReadError {
-                    detail: format!("{e:#}"),
-                });
-                v.passed = false;
-                return Ok(with_depth(v));
-            }
+            Err(e) => return Ok(with_depth(ManifestVerification::unread(format!("{e:#}")))),
         },
         Err(e) => {
-            let mut v = ManifestVerification::legacy();
-            v.legacy_run = false;
-            v.failures.push(Failure::ManifestReadError {
-                detail: format!("manifest head failed: {e:#}"),
-            });
-            v.passed = false;
-            return Ok(with_depth(v));
+            return Ok(with_depth(ManifestVerification::unread(format!(
+                "manifest head failed: {e:#}"
+            ))));
         }
     };
 

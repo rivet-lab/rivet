@@ -1373,7 +1373,8 @@ impl Case {
             }
             Some("gcs") => match s(dest, "endpoint") {
                 Some(ep) => {
-                    super::storage::gcs_pull_prefix(&unproxied(ep), bucket, &root, None, &into);
+                    let ep = super::forward::behind(&unproxied(ep));
+                    super::storage::gcs_pull_prefix(&ep, bucket, &root, None, &into);
                 }
                 None => {
                     let vars = "real GCS destination: no host ADC (`gcloud auth application-default login`)";
@@ -1395,6 +1396,7 @@ impl Case {
             },
             Some("azure") => {
                 let ep = s(dest, "endpoint").unwrap_or(super::env::AZURITE_ENDPOINT);
+                let ep = super::forward::behind(ep);
                 super::storage::azure_pull_prefix(ep.trim_end_matches('/'), bucket, &root, &into);
             }
             other => {
