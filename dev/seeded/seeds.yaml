@@ -1866,6 +1866,23 @@ seeds:
           - stand_pool_split_keyset_recovers_a_crash_oracle
           - "lib:list_prefix_beside_removals_and_renames_lists_what_stays"
 
+  - name: uncompared-parts-unsaid
+    class: "`rivet validate` says PASSED over a part whose manifest records no fingerprint and does not say that its bytes were compared with nothing"
+    history: "2026-12-25 - found beside row 19 of the bug walk: a manifest of an older version, or of a chunked run it resumed, records none for some parts"
+    scope: source
+    switch: uncompared-parts-unsaid
+    engines:
+      postgres:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_postgres]
+      mysql:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_mysql]
+      mssql:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_mssql]
+      oracle:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_oracle]
+      mongo:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_mongo]
+
   - name: altered-part-bytes-ignored
     class: "`rivet validate` does not compare a part it read back with the fingerprint its run recorded: a changed value, footer or CSV byte is PASSED, exit 0, or crashes the reader"
     history: "bug walk of 2026-12-25, row 19 - one byte changed in a 200-row Parquet part: 17 to 23 of 80 places passed validation on every engine and some ended in exit 101"
@@ -10802,20 +10819,3 @@ seeds:
         na: "the reader fetches from an open query - the server holds no fetched rows"
       mongo:
         na: "a cursor's getMore returns documents as they are read - the server holds no batch in a sort area"
-
-  - name: uncompared-parts-unsaid
-    class: "`rivet validate` says PASSED over a part whose manifest records no fingerprint and does not say that its bytes were compared with nothing"
-    history: "2026-12-25 - found beside row 19 of the bug walk: a manifest of an older version, or of a chunked run it resumed, records none for some parts"
-    scope: source
-    switch: uncompared-parts-unsaid
-    engines:
-      postgres:
-        cells: [validate_names_the_parts_without_a_recorded_checksum_postgres]
-      mysql:
-        cells: [validate_names_the_parts_without_a_recorded_checksum_mysql]
-      mssql:
-        cells: [validate_names_the_parts_without_a_recorded_checksum_mssql]
-      oracle:
-        cells: [validate_names_the_parts_without_a_recorded_checksum_oracle]
-      mongo:
-        cells: [validate_names_the_parts_without_a_recorded_checksum_mongo]
