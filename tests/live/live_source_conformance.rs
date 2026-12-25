@@ -12,8 +12,9 @@ use arrow::record_batch::RecordBatch;
 use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use rivet::config::SourceType;
-use rivet::source::catalog::Catalog;
+use rivet::source::catalog::{Catalog, Filled};
 use rivet::source::cdc::ReadableColumns;
+use rivet::source::cdc::value::RivetValue;
 use rivet::source::{BatchSink, ExportRequest, Source, TableIntrospection};
 use rivet::tuning::SourceTuning;
 use rivet::types::{ColumnOverrides, EngineTypes, TypeMapping};
@@ -540,7 +541,18 @@ fn resolves_captured_names(s: &mut Noted, engine: SqlEngine, table: &str) {
     assert_eq!(said, want);
 }
 
-/// Columns added over rows already there: each one the server fills without logging it is named, a nullable one without a default never.
+/// A filled column in lower case, with `=` and the value of the earlier rows when the server tells one.
+fn filled_text(filled: &Filled) -> String {
+    let column = filled.column.to_lowercase();
+    match &filled.value {
+        None => column,
+        Some(RivetValue::Int(n)) => format!("{column}={n}"),
+        Some(RivetValue::Bytes(b)) => format!("{column}={}", String::from_utf8_lossy(b)),
+        Some(_) => format!("{column}=held"),
+    }
+}
+
+/// Columns added over rows already there: each one the server fills without logging it is named with the value it filled in, a nullable one without a default never.
 fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
     let (adds, filled): (&[&str], &[&str]) = match engine {
         SqlEngine::Pg => (
@@ -552,7 +564,7 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
                 "ADD COLUMN gone INT DEFAULT 7",
                 "ALTER COLUMN gone DROP DEFAULT",
             ],
-            &["dflt", "req", "moment", "gone"],
+            &["dflt=7", "req=7", "moment=held", "gone=7"],
         ),
         SqlEngine::Mysql => (
             &[
@@ -565,7 +577,7 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
                 "ADD COLUMN gone INT DEFAULT 7",
                 "ALTER COLUMN gone DROP DEFAULT",
             ],
-            &["dflt", "req", "moment", "kept", "virt", "gone"],
+            &["dflt=7", "req=0", "moment=held", "kept", "virt", "gone=7"],
         ),
         SqlEngine::Mssql => (
             &["ADD plain INT NULL", "ADD dflt INT NOT NULL DEFAULT 7"],
@@ -578,7 +590,7 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
                 "ADD (dflt NUMBER(9) DEFAULT 7)",
                 "ADD (req NUMBER(9) DEFAULT 7 NOT NULL)",
             ],
-            &["dflt", "req"],
+            &["dflt=7", "req=7"],
         ),
     };
     for add in adds {
@@ -592,19 +604,21 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
                 under_grants,
             )
             .unwrap()
+            .iter()
+            .map(filled_text)
+            .collect::<Vec<_>>()
     };
     let added = ["plain", "dflt", "req", "moment", "kept", "virt", "gone"];
     let added: Vec<&str> = added
         .into_iter()
         .filter(|c| adds.iter().any(|a| a.contains(c)))
         .collect();
-    let filled = columns(engine, filled);
     assert_eq!(named(&added, false), filled);
     let under_grants = match engine {
         SqlEngine::Mysql => vec![],
-        SqlEngine::Pg | SqlEngine::Mssql => filled,
+        SqlEngine::Pg | SqlEngine::Mssql => filled.to_vec(),
         #[cfg(feature = "oracle")]
-        SqlEngine::Oracle => filled,
+        SqlEngine::Oracle => filled.to_vec(),
     };
     assert_eq!(named(&added, true), under_grants);
     if let SqlEngine::Pg = engine {
@@ -816,7 +830,7 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
             s.catalog()
                 .filled_without_a_change(TableName::written("t"), &["document".to_string()], false)
                 .unwrap(),
-            Vec::<String>::new()
+            Vec::<Filled>::new()
         ),
         SourceMethod::CapturedRelations => assert_eq!(
             s.catalog().captured_relations(&["t".to_string()]).unwrap(),

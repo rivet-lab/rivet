@@ -553,6 +553,7 @@ mod load_ledger_tests {
                     status: TargetStatus::Ok,
                     note: None,
                     cast_sql: None,
+                    fill: None,
                 }];
                 let m = super::live_only_decisions::success_manifest("r-d", "part-0.parquet");
                 super::live_only_decisions::write_at(
@@ -622,6 +623,7 @@ mod load_ledger_tests {
             status: TargetStatus::Ok,
             note: None,
             cast_sql: None,
+            fill: None,
         };
         let one = || Some(vec![Some(1)]);
         let cases: [(&str, bool, Vec<u8>, bool); 6] = [
@@ -4700,6 +4702,7 @@ mod live_only_decisions {
             active_at_fetch: Some(Default::default()),
             marker_active: Default::default(),
             runs: Vec::new(),
+            specs: Vec::new(),
             cleanable: Vec::new(),
             ownership: load::Ownership::Own,
         };

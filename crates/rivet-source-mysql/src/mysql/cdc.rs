@@ -3061,7 +3061,7 @@ fn render_row(r: mysql::binlog::row::BinlogRow) -> (Vec<RivetValue>, Vec<usize>)
 }
 
 /// `None` ⇒ this cell has no faithful representation.
-fn binlog_value_to_rivet(bv: &BinlogValue) -> Option<RivetValue> {
+pub(super) fn binlog_value_to_rivet(bv: &BinlogValue) -> Option<RivetValue> {
     match bv {
         BinlogValue::Value(v) => Some(RivetValue::from_mysql(v)),
         BinlogValue::Jsonb(j) => match serde_json::Value::try_from(j.clone()) {

@@ -167,6 +167,9 @@ pub struct TargetColumnSpec {
     /// Snippet that recovers the native type when autoload diverges from it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cast_sql: Option<String>,
+    /// The value of the column in every row written without it, NULL when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<crate::types::FillValue>,
 }
 
 /// A warehouse's native column type, closed per target; loaders match on it and `Display` renders the DDL.
@@ -498,6 +501,7 @@ impl<T: Clone + Into<TargetType>> Resolved<T> {
             status: self.status,
             note: self.note,
             cast_sql: self.cast.map(|t| t.replace("{col}", input.column_name)),
+            fill: None,
         }
     }
 }
@@ -1791,6 +1795,7 @@ mod tests {
             status: TargetStatus::Ok,
             note: None,
             cast_sql: None,
+            fill: None,
         };
         ExportTarget::ClickHouse.grade_column_name(&mut spec);
         assert_eq!(spec.status, TargetStatus::Fail, "{:?}", spec.note);

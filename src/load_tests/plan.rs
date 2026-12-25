@@ -249,6 +249,7 @@ mod tests {
             status,
             note: None,
             cast_sql: None,
+            fill: None,
         })
     }
 
@@ -261,6 +262,7 @@ mod tests {
             status: TargetStatus::Ok,
             note: None,
             cast_sql: None,
+            fill: None,
         })
     }
 
@@ -1439,6 +1441,7 @@ load:
             status: TargetStatus::Ok,
             note: None,
             cast_sql: None,
+            fill: None,
         }
     }
 
@@ -1867,6 +1870,7 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
             status: TargetStatus::Ok,
             note: None,
             cast_sql: None,
+            fill: None,
         }
     }
 

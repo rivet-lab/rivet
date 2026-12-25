@@ -955,7 +955,7 @@ impl Catalog for MysqlSource {
         table: TableName<'_>,
         added: &[String],
         under_grants: bool,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
         if under_grants {
             return Ok(Vec::new());
         }

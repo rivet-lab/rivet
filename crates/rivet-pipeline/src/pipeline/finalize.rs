@@ -1042,6 +1042,7 @@ pub(super) fn write_running_manifest(
         column_checksums: None,
         checksum_key_column: None,
         nulled_cells: None,
+        filled_columns: None,
     };
     let dest = match crate::destination::create_destination(&plan.destination) {
         Ok(d) => d,
@@ -2537,6 +2538,7 @@ pub(crate) mod tests {
             checksum_render: None,
             checksum_key_column: None,
             nulled_cells: None,
+            filled_columns: None,
             row_hash: None,
             split_window: None,
         }

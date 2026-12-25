@@ -340,6 +340,7 @@ mod tests {
             column_checksums: None,
             checksum_key_column: None,
             nulled_cells: None,
+            filled_columns: None,
         }
     }
 
@@ -562,6 +563,7 @@ mod tests {
             checksum_render: None,
             checksum_key_column: None,
             nulled_cells: None,
+            filled_columns: None,
             row_hash: None,
             split_window: Some(SplitWindow {
                 key_column: "id".into(),

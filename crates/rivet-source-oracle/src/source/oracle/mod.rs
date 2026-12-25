@@ -1,5 +1,6 @@
 //! Oracle Database source (19c+) over Oracle's pure-Rust thin driver `oracledb`.
 
+mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
@@ -988,17 +989,8 @@ impl Catalog for OracleSource {
         table: TableName<'_>,
         added: &[String],
         _under_grants: bool,
-    ) -> Result<Vec<String>> {
-        let (owner, table) = crate::sql::oracle_catalog_preds(table);
-        let filled = self.query_list(&format!(
-            "SELECT column_name FROM all_tab_columns \
-             WHERE owner = {owner} AND table_name = {table} AND default_length IS NOT NULL"
-        ))?;
-        Ok(added
-            .iter()
-            .filter(|c| filled.contains(c))
-            .cloned()
-            .collect())
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        added_columns::filled_without_a_change(self, table, added)
     }
 
     fn captured_relations(

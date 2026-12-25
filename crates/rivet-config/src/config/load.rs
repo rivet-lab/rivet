@@ -158,6 +158,14 @@ impl LoadTargetKind {
             LoadTargetKind::Clickhouse => "clickhouse",
         }
     }
+
+    /// Whether `rivet load` can show a value in rows loaded before their column was added.
+    pub fn fills_an_added_column(self) -> bool {
+        match self {
+            LoadTargetKind::Bigquery | LoadTargetKind::Snowflake => false,
+            LoadTargetKind::Clickhouse => true,
+        }
+    }
 }
 
 impl TryFrom<RawLoadSection> for LoadSection {

@@ -676,7 +676,7 @@ impl Catalog for MongoSource {
         _table: TableName<'_>,
         _added: &[String],
         _under_grants: bool,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
         Ok(Vec::new())
     }
 

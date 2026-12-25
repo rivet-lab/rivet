@@ -158,6 +158,7 @@ fn capture_open_forensics(
                         .as_ref()
                         .map(|t| format!("{t:?}"))
                         .unwrap_or_else(|| m.source_native_type.clone()),
+                    fill: None,
                 })
                 .collect();
             if let Some((_, key)) = strategy_key_column(plan) {
@@ -3278,6 +3279,7 @@ mod tests {
         let held = vec![crate::state::SchemaColumn {
             name: "id".into(),
             data_type: "Int64".into(),
+            fill: None,
         }];
         let outcome = |status: &str, ok: bool| {
             let st = crate::state::StateStore::open_in_memory().unwrap();

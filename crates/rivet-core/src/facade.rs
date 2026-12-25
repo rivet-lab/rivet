@@ -230,14 +230,14 @@ pub mod test_stub {
 }
 pub mod types {
     pub use crate::types::{
-        ColumnOverrides, CursorState, Delivery, EngineTypes, META_TEXT_FORM, MICROS_PER_DAY,
-        NANOSECOND_RANGE, RivetType, SourceColumn, TargetOutcome, TextForm, TimeUnit, TypeFidelity,
-        TypeMapping, UnreadTypes, build_arrow_field, decimal_plain, derive_fidelity, hex_bytes,
-        is_time_of_day, is_zoned_timestamp_label, iso_timestamp_nanos, iso8601_duration,
-        mysql_datetime_text, oracle_fields_text, oracle_timestamp_text, overrides_for_table,
-        overrides_for_unit, parse_column_overrides, parse_type_str, plan_columns,
-        refuse_cursor_case_miss, refuse_override_case_miss, resolve_column, rivet_type_to_arrow,
-        text_remedy, time_beyond_day, timestamp_nanos_or_refuse, uuid36,
+        ColumnOverrides, CursorState, Delivery, EngineTypes, FillValue, META_TEXT_FORM,
+        MICROS_PER_DAY, NANOSECOND_RANGE, RivetType, SourceColumn, TargetOutcome, TextForm,
+        TimeUnit, TypeFidelity, TypeMapping, UnreadTypes, build_arrow_field, decimal_plain,
+        derive_fidelity, hex_bytes, is_time_of_day, is_zoned_timestamp_label, iso_timestamp_nanos,
+        iso8601_duration, mysql_datetime_text, oracle_fields_text, oracle_timestamp_text,
+        overrides_for_table, overrides_for_unit, parse_column_overrides, parse_type_str,
+        plan_columns, refuse_cursor_case_miss, refuse_override_case_miss, resolve_column,
+        rivet_type_to_arrow, text_remedy, time_beyond_day, timestamp_nanos_or_refuse, uuid36,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub mod characterization {

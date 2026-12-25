@@ -650,6 +650,7 @@ pub fn build_plans_keyed(
                     status,
                     note: c.target_note,
                     cast_sql: c.cast_sql,
+                    fill: None,
                 })
             })
             .collect::<Result<_>>()?;

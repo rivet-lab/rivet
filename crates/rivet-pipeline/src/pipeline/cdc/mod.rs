@@ -25,13 +25,13 @@ pub struct CaptureOutput<'a> {
     pub key: Option<Vec<String>>,
 }
 
-/// Judges the resolved columns of one table, named as captured and as read, with its source's catalog at hand.
+/// Judges the resolved columns of one table, named as captured and as read, with its source's catalog at hand, and answers with the value its earlier rows hold in each added column.
 pub(crate) type SchemaGate<'a> = dyn Fn(
         &str,
         &str,
         &[crate::types::TypeMapping],
         &mut dyn crate::source::catalog::Catalog,
-    ) -> Result<()>
+    ) -> Result<Vec<(String, crate::source::cdc::value::RivetValue)>>
     + 'a;
 
 /// Everything needed to capture a change stream to typed files, assembled once.
@@ -148,12 +148,16 @@ pub fn run_capture(
             Ok(c) => c,
             Err(e) => return (Vec::new(), Err(e)),
         };
-        let judged = cap.schema_gate.map_or(Ok(()), |gate| {
+        let judged = cap.schema_gate.map_or(Ok(Vec::new()), |gate| {
             gate(&o.table, &probe, &columns, resolver.source().catalog())
         });
-        if let Err(e) = judged {
-            return (Vec::new(), Err(e));
-        }
+        let overridden: std::collections::HashSet<String> = o.overrides.keys().cloned().collect();
+        let judged = judged
+            .and_then(|held| sink::Fills::of(&columns, held, open.cdc_cell_rules(), &overridden));
+        let fills = match judged {
+            Ok(fills) => fills,
+            Err(e) => return (Vec::new(), Err(e)),
+        };
         let key = match o.key {
             Some(k) => match undeclared_key_column(&k, &columns) {
                 Some(missing) => {
@@ -188,13 +192,14 @@ pub fn run_capture(
         outputs.push(sink::TableOutput {
             table: o.table,
             columns,
+            fills,
             dest: o.dest,
             dest_uri: o.dest_uri,
             row_hash: o.row_hash,
             partition: o.partition,
             partition_guard: o.partition_guard,
             key,
-            overridden: o.overrides.keys().cloned().collect(),
+            overridden,
         });
     }
     let (policy, schema_gate, export_name) =
@@ -210,10 +215,12 @@ pub fn run_capture(
         let columns = resolver
             .resolve(probe, overrides, readable.as_ref())
             .and_then(|c| crate::types::plan_columns(c, policy, &subject))?;
-        if let Some(gate) = schema_gate {
-            gate(table, probe, &columns, resolver.source().catalog())?;
-        }
-        Ok(columns)
+        let held = schema_gate.map_or(Ok(Vec::new()), |gate| {
+            gate(table, probe, &columns, resolver.source().catalog())
+        })?;
+        let overridden = overrides.keys().cloned().collect();
+        let fills = sink::Fills::of(&columns, held, open.cdc_cell_rules(), &overridden)?;
+        Ok((columns, fills))
     });
     let sink_cfg = sink::SinkConfig {
         export_name: cap.export_name,

@@ -1,47 +1,117 @@
 //! A column added to a captured table whose earlier rows hold values the log never carried.
 
-use super::cdc::CaptureMeta;
-use super::cdc_job::{cdc_drift_key, cdc_tables, resolve_grants, snapshot_targets};
-use super::schema_drift::{AbsentColumns, delivered_columns, migrate_baseline};
+use crate::pipeline::cdc::CaptureMeta;
+use crate::pipeline::cdc_job::{cdc_drift_key, cdc_tables, resolve_grants, snapshot_targets};
+use crate::pipeline::schema_drift::{AbsentColumns, delivered_columns, migrate_baseline};
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::source::catalog::Catalog;
+use crate::source::cdc::value::RivetValue;
 use crate::source::engine_interface::Engines;
 use crate::sql::TableName;
 use crate::state::{PendingBaselines, SchemaColumn, StateStore};
-use crate::types::TypeMapping;
+use crate::types::{ColumnOverrides, TypeMapping};
 
-/// Refuse to read on when a column among `added` may hold a value in rows the log has no change for.
-pub(super) fn refuse_unlogged(
-    catalog: &mut dyn Catalog,
-    export: &str,
-    table: &str,
-    relation: &str,
-    under_grants: bool,
-    added: &[String],
-) -> Result<()> {
-    if added.is_empty() || seeded!("cdc-added-column-filled-unseen", true, false) {
-        return Ok(());
+/// Added columns, each with the cell the stream would read of it in a row older than the column.
+pub(super) type Held = Vec<(String, RivetValue)>;
+
+/// What a run asks before it reads on under columns the table did not have.
+pub(super) struct Asked<'a> {
+    pub config: &'a Config,
+    pub relation: &'a str,
+    /// The table's `columns:` overrides, whose columns may be older than their first delivery.
+    pub overrides: &'a ColumnOverrides,
+}
+
+/// The columns a stream reads a table under, and the added ones whose earlier rows hold values nobody can tell it.
+pub(super) struct Settled {
+    pub columns: Vec<SchemaColumn>,
+    unknown: Vec<String>,
+}
+
+impl Asked<'_> {
+    /// Settle what the rows older than each column of `mappings` hold: what `known` recorded, and for a new column the one value the source kept for them.
+    pub(super) fn settle(
+        &self,
+        catalog: &mut dyn Catalog,
+        known: &Known,
+        mappings: &[TypeMapping],
+    ) -> Result<Settled> {
+        let mut columns = delivered_columns(mappings);
+        for c in &mut columns {
+            c.fill = known.fill_of(&c.name);
+        }
+        let added = known.lacks(mappings);
+        if added.is_empty() || seeded!("cdc-added-column-filled-unseen", true, false) {
+            return Ok(Settled {
+                columns,
+                unknown: Vec::new(),
+            });
+        }
+        let under_grants = self.config.source.columns_from_grants();
+        let relation = TableName::written(self.relation);
+        let filled = catalog.filled_without_a_change(relation, &added, under_grants)?;
+        let lands = !under_grants
+            && known.only_appended(&columns)
+            && self
+                .config
+                .load
+                .as_ref()
+                .is_none_or(|l| l.target.kind().fills_an_added_column());
+        let mut unknown = Vec::new();
+        for f in filled {
+            let fill = f
+                .value
+                .filter(|_| lands && !self.overrides.contains_key(&f.column))
+                .and_then(|cell| as_stored(&cell));
+            match columns.iter_mut().find(|c| c.name == f.column) {
+                Some(c) if fill.is_some() => c.fill = fill,
+                Some(_) | None => unknown.push(f.column),
+            }
+        }
+        Ok(Settled { columns, unknown })
     }
-    let filled =
-        catalog.filled_without_a_change(TableName::written(relation), added, under_grants)?;
-    if filled.is_empty() {
-        return Ok(());
+}
+
+/// `cell` as the state keeps it; `None` for one JSON has no number for.
+fn as_stored(cell: &RivetValue) -> Option<serde_json::Value> {
+    let stored = serde_json::to_value(cell).ok()?;
+    let read: RivetValue = serde_json::from_value(stored.clone()).ok()?;
+    (read == *cell).then_some(stored)
+}
+
+impl Settled {
+    /// Refuse to read on when an added column holds values in earlier rows that nobody can tell the stream.
+    pub(super) fn refuse_unlogged(&self, export: &str, table: &str) -> Result<()> {
+        if self.unknown.is_empty() {
+            return Ok(());
+        }
+        Err(crate::error::coded(
+            crate::error::codes::SOURCE_CDC_COLUMN_NOT_LOGGED,
+            format!(
+                "cdc: export '{export}': table `{table}` has column(s) {} this stream has not read before, and \
+                 the server fills them by itself (a default, NOT NULL, an identity or a generated \
+                 value). It logs no change for the rows that were there before, and rivet cannot \
+                 prove one value they all hold (or its login may not read it), so they would stay NULL in the destination while \
+                 the source holds a value. Nothing past the last delivered change was acknowledged. \
+                 If NULL in those rows is right (the column was added empty and filled by UPDATE, or \
+                 the old rows do not matter), run `rivet state accept -c <config> --export {export}` \
+                 and the stream goes on. Otherwise: {}",
+                self.unknown.join(", "),
+                crate::source::cdc::checkpoint_identity::RECOVER
+            ),
+        ))
     }
-    Err(crate::error::coded(
-        crate::error::codes::SOURCE_CDC_COLUMN_NOT_LOGGED,
-        format!(
-            "cdc: export '{export}': table `{table}` has column(s) {} this stream has not read before, and \
-             the server fills them by itself (a default, NOT NULL, an identity or a generated \
-             value). It logs no change for the rows that were there before, so they would stay \
-             NULL in the destination while the source holds a value. Nothing past the last delivered change was acknowledged. \
-             If NULL in those rows is right (the column was added empty and filled by UPDATE, or \
-             the old rows do not matter), run `rivet state accept -c <config> --export {export}` \
-             and the stream goes on. Otherwise: {}",
-            filled.join(", "),
-            crate::source::cdc::checkpoint_identity::RECOVER
-        ),
-    ))
+
+    /// The cells the stream reads in rows older than their columns.
+    pub(super) fn held(&self) -> Result<Held> {
+        let filled = |c: &SchemaColumn| c.fill.clone().map(|fill| (c.name.clone(), fill));
+        self.columns
+            .iter()
+            .filter_map(filled)
+            .map(|(name, fill)| Ok((name, serde_json::from_value(fill)?)))
+            .collect()
+    }
 }
 
 /// Forget which columns the stream of `table` last read: the baseline just taken holds every column the table has.
@@ -69,7 +139,7 @@ impl Known {
         table: &str,
         mappings: &[TypeMapping],
     ) -> Result<Self> {
-        migrate_baseline(state, pending, key, mappings, AbsentColumns::Adopt);
+        migrate_baseline(state, pending, key, mappings, AbsentColumns::Drift);
         if let Some(columns) = pending.effective(state, key)? {
             return Ok(Self {
                 columns: Some(columns),
@@ -93,9 +163,28 @@ impl Known {
         now.filter(new).map(|c| c.name).collect()
     }
 
-    /// These columns with `taken` added; all of `mappings` when the stream has not read the table yet.
-    fn with(self, taken: &[String], mappings: &[TypeMapping]) -> Vec<SchemaColumn> {
-        let now = delivered_columns(mappings);
+    /// The value the rows older than `column` hold, as recorded when it was new.
+    fn fill_of(&self, column: &str) -> Option<serde_json::Value> {
+        let known = self.columns.as_ref()?;
+        known.iter().find(|c| c.name == column)?.fill.clone()
+    }
+
+    /// Whether `now` is what was recorded with new columns after it: one renamed, or shown again in its old place, holds values of its own in rows the log told of.
+    fn only_appended(&self, now: &[SchemaColumn]) -> bool {
+        let known = self.columns.as_deref().unwrap_or_default();
+        let mut head: Vec<&str> = now
+            .iter()
+            .take(known.len())
+            .map(|c| c.name.as_str())
+            .collect();
+        let mut was: Vec<&str> = known.iter().map(|c| c.name.as_str()).collect();
+        head.sort_unstable();
+        was.sort_unstable();
+        head == was
+    }
+
+    /// These columns with the `taken` ones of `now` added; all of `now` when the stream has not read the table yet.
+    fn with(self, taken: &[String], now: Vec<SchemaColumn>) -> Vec<SchemaColumn> {
         match self.columns {
             Some(mut known) if self.streamed => {
                 known.extend(now.into_iter().filter(|c| taken.contains(&c.name)));
@@ -109,10 +198,9 @@ impl Known {
 /// One captured table as the next run will find it.
 struct Ahead {
     label: String,
-    relation: String,
     key: String,
     known: Known,
-    mappings: Vec<TypeMapping>,
+    settled: Settled,
 }
 
 /// Ask `each` about every captured table of `export` whose baseline is not in `pending`, as the source has it now.
@@ -122,7 +210,7 @@ fn look_ahead(
     export: &ExportConfig,
     state: &StateStore,
     pending: &[usize],
-    mut each: impl FnMut(&mut dyn Catalog, Ahead) -> Result<()>,
+    mut each: impl FnMut(Ahead) -> Result<()>,
 ) -> Result<()> {
     let (tables, multi) = cdc_tables(export)?;
     let targets = snapshot_targets(engines, config, export, &tables, multi)?;
@@ -133,7 +221,7 @@ fn look_ahead(
     let open = (engines.of)(config.source.source_type);
     let tls = config.source.tls.as_ref();
     let meta = CaptureMeta::Open(open);
-    let mut resolver = super::cdc::schema_resolver(engines, meta, open, url.expose(), tls)?;
+    let mut resolver = crate::pipeline::cdc::schema_resolver(engines, meta, open, url.expose(), tls)?;
     let mut held = PendingBaselines::default();
     for (_, target) in (0..).zip(targets).filter(|(i, _)| !pending.contains(i)) {
         let readable = grants.as_ref().and_then(|g| g.get(&target.label));
@@ -148,14 +236,18 @@ fn look_ahead(
             &target.label,
             &mappings,
         )?;
-        let ahead = Ahead {
+        let asked = Asked {
+            config,
+            relation: &target.read,
+            overrides: &of_table,
+        };
+        let settled = asked.settle(resolver.source().catalog(), &known, &mappings)?;
+        each(Ahead {
             label: target.label,
-            relation: target.read,
             key,
             known,
-            mappings,
-        };
-        each(resolver.source().catalog(), ahead)?;
+            settled,
+        })?;
     }
     Ok(())
 }
@@ -168,17 +260,8 @@ pub(super) fn refuse_ahead(
     state: &StateStore,
     pending: &[usize],
 ) -> Result<()> {
-    look_ahead(engines, config, export, state, pending, |catalog, t| {
-        let added = t.known.lacks(&t.mappings);
-        let under_grants = config.source.columns_from_grants();
-        refuse_unlogged(
-            catalog,
-            &export.name,
-            &t.label,
-            &t.relation,
-            under_grants,
-            &added,
-        )
+    look_ahead(engines, config, export, state, pending, |t| {
+        t.settled.refuse_unlogged(&export.name, &t.label)
     })
 }
 
@@ -190,18 +273,13 @@ pub(super) fn accept(
     state: &StateStore,
 ) -> Result<Option<String>> {
     let mut taken = Vec::new();
-    look_ahead(engines, config, export, state, &[], |catalog, t| {
-        let added = t.known.lacks(&t.mappings);
-        let filled = catalog.filled_without_a_change(
-            TableName::written(&t.relation),
-            &added,
-            config.source.columns_from_grants(),
-        )?;
-        if filled.is_empty() {
+    look_ahead(engines, config, export, state, &[], |t| {
+        let Settled { columns, unknown } = t.settled;
+        if unknown.is_empty() {
             return Ok(());
         }
-        state.store_schema(&t.key, &t.known.with(&filled, &t.mappings))?;
-        taken.push(format!("{} of `{}`", filled.join(", "), t.label));
+        state.store_schema(&t.key, &t.known.with(&unknown, columns))?;
+        taken.push(format!("{} of `{}`", unknown.join(", "), t.label));
         Ok(())
     })?;
     Ok((!taken.is_empty()).then(|| {
@@ -230,6 +308,7 @@ mod tests {
         SchemaColumn {
             name: name.into(),
             data_type: "Int64".into(),
+            fill: None,
         }
     }
 
@@ -261,30 +340,127 @@ mod tests {
         let taken = ["b".to_string()];
         let leg = crate::manifest::snapshot_leg_name("e", "t");
         state.store_schema(&leg, &[col("id")]).unwrap();
-        let first = known(&state, &now).with(&taken, &now);
+        let first = known(&state, &now).with(&taken, delivered_columns(&now));
         assert_eq!(first, ["id", "b", "c"].map(col));
         state.store_schema("e/t", &[col("id")]).unwrap();
-        let later = known(&state, &now).with(&taken, &now);
+        let later = known(&state, &now).with(&taken, delivered_columns(&now));
         assert_eq!(later, ["id", "b"].map(col));
     }
 
-    /// A new column stops the stream only when the source fills it, and the source is not asked when none is new.
-    #[test]
-    fn only_a_new_column_the_source_fills_is_refused() {
-        let mut catalog = ScriptedCatalog::default().filled(&["b"]);
-        let mut asked = |added: &[&str]| {
-            let added: Vec<String> = added.iter().map(ToString::to_string).collect();
-            refuse_unlogged(&mut catalog, "e", "t", "s.t", false, &added)
+    /// `known` settled against a catalog that tells `filled`, for a stream that loads into `target` if any.
+    fn settled(
+        state: &StateStore,
+        now: &[TypeMapping],
+        filled: &[(&str, Option<RivetValue>)],
+        load: &str,
+        overrides: &ColumnOverrides,
+    ) -> (Settled, usize) {
+        let yaml = format!(
+            "source: {{type: postgres, url: 'postgresql://h/d'}}\n{load}exports: \
+             [{{name: e, table: t, format: parquet, destination: {{type: local, path: /tmp/x}}}}]\n"
+        );
+        let config = Config::from_yaml(&yaml).unwrap();
+        let mut catalog = ScriptedCatalog::default().filled(filled);
+        let asked = Asked {
+            config: &config,
+            relation: "s.t",
+            overrides,
         };
-        asked(&[]).unwrap();
-        asked(&["c"]).unwrap();
-        let refused = asked(&["b", "c"]).unwrap_err();
+        let settled = asked.settle(&mut catalog, &known(state, now), now).unwrap();
+        (settled, catalog.filled_reads)
+    }
+
+    fn streamed(columns: &[&str]) -> StateStore {
+        let state = StateStore::open_in_memory().unwrap();
+        let columns: Vec<_> = columns.iter().map(|c| col(c)).collect();
+        state.store_schema("e/t", &columns).unwrap();
+        state
+    }
+
+    /// A value the source tells is held for the rows before the column; one it cannot tell stops the stream; and the source is not asked when no column is new.
+    #[test]
+    fn a_new_column_is_filled_by_the_value_the_source_tells_and_refused_without_one() {
+        let state = streamed(&["id"]);
+        let none = ColumnOverrides::new();
+        let seven = [("b", Some(RivetValue::Int(7)))];
+        let now = ["id", "b"].map(mapping);
+        let (told, _) = settled(&state, &now, &seven, "", &none);
+        told.refuse_unlogged("e", "t").unwrap();
+        assert_eq!(
+            told.held().unwrap(),
+            [("b".to_string(), RivetValue::Int(7))]
+        );
+
+        let (untold, _) = settled(&state, &now, &[("b", None)], "", &none);
+        let refused = untold.refuse_unlogged("e", "t").unwrap_err();
         assert_eq!(
             crate::error::error_code(&refused),
             Some("RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED")
         );
         let said = format!("{refused:#}");
         assert!(said.contains("table `t` has column(s) b this"), "{said}");
-        assert_eq!(catalog.filled_reads, 2);
+        assert!(untold.held().unwrap().is_empty());
+
+        let (plain, reads) = settled(&state, &now[..1], &seven, "", &none);
+        assert!(plain.refuse_unlogged("e", "t").is_ok() && reads == 0);
+    }
+
+    /// The value told once stays with the column on every later run, whatever the source tells then.
+    #[test]
+    fn a_held_value_outlives_the_run_that_found_it() {
+        let state = streamed(&["id"]);
+        let none = ColumnOverrides::new();
+        let now = ["id", "b"].map(mapping);
+        let (first, _) = settled(&state, &now, &[("b", Some(RivetValue::Int(7)))], "", &none);
+        state.store_schema("e/t", &first.columns).unwrap();
+        let (later, reads) = settled(&state, &now, &[("b", Some(RivetValue::Int(9)))], "", &none);
+        assert_eq!(later.held().unwrap(), first.held().unwrap());
+        assert_eq!(reads, 0);
+    }
+
+    /// A told value is not used where it would not reach the rows or may not be theirs: an overridden column, a column put among the known ones, a warehouse that cannot fill, a number JSON has no form for.
+    #[test]
+    fn a_told_value_that_cannot_land_is_refused() {
+        let state = streamed(&["id", "z"]);
+        let none = ColumnOverrides::new();
+        let seven = [("b", Some(RivetValue::Int(7)))];
+        let last = ["id", "z", "b"].map(mapping);
+        let among = ["id", "b", "z"].map(mapping);
+        let text = ColumnOverrides::from([("b".to_string(), RivetType::String)]);
+        let to = |target: &str| format!("load: {{target: {target}, dataset: d}}\n");
+        let nan = [("b", Some(RivetValue::Float(f64::NAN)))];
+        let refused = |(settled, _): (Settled, usize)| settled.refuse_unlogged("e", "t").is_err();
+        assert!(!refused(settled(&state, &last, &seven, "", &none)));
+        assert!(!refused(settled(
+            &state,
+            &last,
+            &seven,
+            &to("clickhouse"),
+            &none
+        )));
+        assert!(refused(settled(
+            &state,
+            &last,
+            &seven,
+            &to("bigquery"),
+            &none
+        )));
+        assert!(refused(settled(&state, &among, &seven, "", &none)));
+        assert!(refused(settled(&state, &last, &seven, "", &text)));
+        assert!(refused(settled(&state, &last, &nan, "", &none)));
+    }
+
+    /// Accepting an unknown column before the first run keeps the value told for another.
+    #[test]
+    fn accepting_one_column_keeps_the_value_of_another() {
+        let state = StateStore::open_in_memory().unwrap();
+        let leg = crate::manifest::snapshot_leg_name("e", "t");
+        state.store_schema(&leg, &[col("id")]).unwrap();
+        let now = ["id", "b", "c"].map(mapping);
+        let told = [("b", Some(RivetValue::Int(7))), ("c", None)];
+        let (settled, _) = settled(&state, &now, &told, "", &ColumnOverrides::new());
+        let taken = known(&state, &now).with(&settled.unknown, settled.columns);
+        let fills: Vec<bool> = taken.iter().map(|c| c.fill.is_some()).collect();
+        assert_eq!(fills, [false, true, false]);
     }
 }

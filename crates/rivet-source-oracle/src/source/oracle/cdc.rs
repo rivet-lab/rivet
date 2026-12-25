@@ -331,7 +331,7 @@ fn is_number_infinity(kind: ColKind, text: &str) -> bool {
 }
 
 /// Hex text (either case) as bytes; `None` on an odd length or a non-hex digit.
-fn decode_hex(text: &str) -> Option<Vec<u8>> {
+pub(super) fn decode_hex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;
     }

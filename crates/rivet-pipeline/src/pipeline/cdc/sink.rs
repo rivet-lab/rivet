@@ -13,8 +13,8 @@ use crate::config::{CompressionType, FormatType, SourceType};
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::manifest::{
-    MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource, ManifestStatus,
-    PartStatus, RunManifest, file_token,
+    ColumnFill, MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource,
+    ManifestStatus, PartStatus, RunManifest, file_token,
 };
 use crate::pipeline::commit::{PartRecord, write_part_file};
 use crate::pipeline::manifest_writer::{
@@ -24,8 +24,8 @@ use crate::source::cdc::identity::table_matches;
 use crate::source::cdc::tx_buffer::{TxTerms, check_tx_buffer_caps};
 use crate::source::cdc::value::{self, RivetValue};
 use crate::source::cdc::{
-    ChangeEvent, ChangeStream, DrainEnd, PORTION, Position, ResidentBytes, TxnSeq, end_drain,
-    max_tx_bytes, max_tx_rows, named_image_arity_mismatch, partition_guard,
+    ChangeEvent, ChangeOp, ChangeStream, DrainEnd, PORTION, Position, ResidentBytes, TxnSeq,
+    end_drain, max_tx_bytes, max_tx_rows, named_image_arity_mismatch, partition_guard,
 };
 use crate::types::{TypeMapping, build_arrow_field};
 
@@ -34,6 +34,8 @@ pub(crate) struct TableOutput<'a> {
     pub table: String,
     /// Resolved source column type mappings — carry the Arrow type *and* its logical-type metadata (`json`/`uuid`/…), so the sink writes the same typed columns the batch export does (via [`build_arrow_field`]).
     pub columns: Vec<TypeMapping>,
+    /// The value every row older than a column holds in it, for the columns whose log names no change for those rows.
+    pub fills: Fills,
     pub dest: &'a dyn Destination,
     pub dest_uri: String,
     /// `_rivet_row_hash` on the drain, using the same Rust render the snapshot leg applies (repair-design.md §5h).
@@ -46,6 +48,61 @@ pub(crate) struct TableOutput<'a> {
     pub key: Vec<String>,
     /// Columns this table's `columns:` overrides name; a refused cell of one is an override mismatch.
     pub overridden: std::collections::HashSet<String>,
+}
+
+/// Added columns whose value in every row older than the column is known.
+#[derive(Default)]
+pub(crate) struct Fills {
+    /// Each with the cell the stream would read of it in such a row.
+    cells: Vec<(String, RivetValue)>,
+    /// Each with the value a part would hold, as the manifest states it.
+    stated: Vec<ColumnFill>,
+}
+
+impl Fills {
+    /// The fills of `held`, each cell taken through the same reading as a cell of the stream.
+    pub(crate) fn of(
+        columns: &[TypeMapping],
+        held: Vec<(String, RivetValue)>,
+        rules: &value::CellRules,
+        overridden: &std::collections::HashSet<String>,
+    ) -> Result<Self> {
+        let mut stated = Vec::with_capacity(held.len());
+        for (column, cell) in &held {
+            let Some(mapping) = columns.iter().find(|m| m.column_name == *column) else {
+                continue;
+            };
+            let row = [ChangeEvent {
+                op: ChangeOp::Insert,
+                schema: String::new(),
+                table: String::new(),
+                before: None,
+                after: Some(vec![cell.clone()]),
+                position: Position::new(serde_json::Value::Null),
+                committed: true,
+                image_names: Some(Arc::from([column.clone()])),
+                seq: 0,
+                poison: None,
+                row_id: None,
+                before_names: None,
+                before_poison: None,
+                image_labels: None,
+                image_types: None,
+            }];
+            let mut one = [mapping.clone()];
+            let plain = crate::config::RowHash::default();
+            let schema = ensure_schema(&mut None, &mut one, &row, &plain)?;
+            let (batch, _) = flush(&row, &schema, &one, rules, &plain, overridden)?;
+            stated.push(ColumnFill {
+                column: column.clone(),
+                value: crate::types::FillValue::of(batch.column(3).as_ref(), 0)?,
+            });
+        }
+        Ok(Self {
+            cells: held,
+            stated,
+        })
+    }
 }
 
 /// Everything the sink needs that isn't the stream itself.
@@ -77,7 +134,7 @@ pub(crate) struct SinkConfig<'a> {
 }
 
 /// Re-resolve one captured table's columns (and gate them by `on_schema_drift`) mid-run.
-pub(crate) type Reschema<'a> = Box<dyn FnMut(&str) -> Result<Vec<TypeMapping>> + 'a>;
+pub(crate) type Reschema<'a> = Box<dyn FnMut(&str) -> Result<(Vec<TypeMapping>, Fills)> + 'a>;
 
 /// The columns `ev` names that `columns` does not have and that are not in `gone` (names the table's catalog no longer has).
 fn columns_the_schema_lacks(
@@ -347,6 +404,8 @@ struct TableSink<'a> {
     gone: std::collections::HashSet<String>,
     /// The types its columns were last seen written under.
     written: WrittenTypes,
+    /// The names of the last image that lacked a filled column, and the same with it.
+    completed: Option<(Arc<[String]>, Arc<[String]>)>,
 }
 
 /// The facts one sink run shares across every table and every roll: who it is, how it writes, where it records.
@@ -384,6 +443,7 @@ impl<'a> TableSink<'a> {
             moved: Default::default(),
             gone: Default::default(),
             written: WrittenTypes::default(),
+            completed: None,
         }
     }
 }
@@ -396,7 +456,7 @@ impl TableSink<'_> {
         lacking: &[String],
         reschema: &mut Option<Reschema<'_>>,
         settled: bool,
-    ) -> Result<Option<(Vec<TypeMapping>, String)>> {
+    ) -> Result<Option<((Vec<TypeMapping>, Fills), String)>> {
         let table = self.out.table.clone();
         if !lacking.is_empty() {
             let fresh = match reschema.as_mut() {
@@ -406,7 +466,7 @@ impl TableSink<'_> {
             let image_arity = ev.image_names.as_ref().map_or(0, |n| n.len());
             let Ok((added, gone)) = place_lacking(
                 lacking,
-                fresh.as_deref(),
+                fresh.as_ref().map(|(columns, _)| columns.as_slice()),
                 self.out.columns.len(),
                 image_arity,
             ) else {
@@ -445,7 +505,7 @@ impl TableSink<'_> {
             return Ok(None);
         };
         let fresh = re(&table)?;
-        let retyped = retyped_columns(&self.out.columns, &fresh);
+        let retyped = retyped_columns(&self.out.columns, &fresh.0);
         let moved = format!(
             "cdc: table `{table}` changed the type of column(s) {} while the run was open: \
              its earlier changes are in a part under the old type, the rest continue in a \
@@ -456,10 +516,40 @@ impl TableSink<'_> {
     }
 
     /// Reads the rest of the stream under `columns`.
-    fn continue_under(&mut self, columns: Vec<TypeMapping>) {
+    fn continue_under(&mut self, (columns, fills): (Vec<TypeMapping>, Fills)) {
         self.out.columns = columns;
+        self.out.fills = fills;
         self.schema = None;
+        self.completed = None;
         self.gone.clear();
+    }
+
+    /// Gives a row image logged before a column was added the value the source shows in it since.
+    fn fill_columns_the_image_lacks(&mut self, ev: &mut ChangeEvent) {
+        let (Some(names), Some(after)) = (&ev.image_names, &mut ev.after) else {
+            return;
+        };
+        let lacks = |(column, _): &&(String, RivetValue)| !names.contains(column);
+        let missing: Vec<_> = self.out.fills.cells.iter().filter(lacks).collect();
+        if missing.is_empty() || seeded!("cdc-image-before-an-added-column-left-null", true, false)
+        {
+            return;
+        }
+        let cells = missing.iter().map(|(_, cell)| cell.clone());
+        after.extend(cells.clone());
+        if let (Some(before), None) = (&mut ev.before, &ev.before_names) {
+            before.extend(cells);
+        }
+        let whole = match &self.completed {
+            Some((short, whole)) if Arc::ptr_eq(short, names) => whole.clone(),
+            Some(_) | None => {
+                let added = missing.iter().map(|(column, _)| column.clone());
+                let whole: Arc<[String]> = names.iter().cloned().chain(added).collect();
+                self.completed = Some((names.clone(), whole.clone()));
+                whole
+            }
+        };
+        ev.image_names = Some(whole);
     }
 
     /// Stops at a change whose column the table no longer has while a new one stands in its place.
@@ -879,6 +969,7 @@ pub(crate) fn run_to_files(
                         sinks[at].continue_under(fresh);
                     }
                     sinks[at].refuse_a_replaced_column(&ev)?;
+                    sinks[at].fill_columns_the_image_lacks(&mut ev);
                     let sink = &mut sinks[at];
                     #[expect(clippy::as_conversions)]
                     read_bytes.fetch_add(
@@ -1450,6 +1541,7 @@ fn build_manifest(
                 .collect(),
         ),
         checksum_key_column: None,
+        filled_columns: (!out.fills.stated.is_empty()).then(|| out.fills.stated.clone()),
         nulled_cells: (!nulled.is_empty())
             .then(|| nulled.iter().map(|(c, n)| (c.clone(), *n)).collect()),
     }
@@ -3510,6 +3602,7 @@ mod tests {
                             partition_guard: None,
                             key: Vec::new(),
                             overridden: Default::default(),
+                            fills: Fills::default(),
                         },
                         TableOutput {
                             table: "b".into(),
@@ -3521,6 +3614,7 @@ mod tests {
                             partition_guard: None,
                             key: Vec::new(),
                             overridden: Default::default(),
+                            fills: Fills::default(),
                         },
                     ],
                     ..base
@@ -3919,6 +4013,7 @@ mod tests {
                 partition_guard: None,
                 key: Vec::new(),
                 overridden: Default::default(),
+                fills: Fills::default(),
             }],
             engine: crate::config::SourceType::Mysql,
             cells: &FIXED,
@@ -4279,6 +4374,7 @@ mod tests {
                 partition_guard: None,
                 key: Vec::new(),
                 overridden: Default::default(),
+                fills: Fills::default(),
             }
         }
         let base = cfg(&busy, &cols, FormatType::Parquet, 1);
@@ -4536,6 +4632,7 @@ mod tests {
                 partition_guard: None,
                 key: Vec::new(),
                 overridden: Default::default(),
+                fills: Fills::default(),
             })
             .collect()
     }
@@ -5235,6 +5332,7 @@ mod tests {
                     partition_guard: None,
                     key: Vec::new(),
                     overridden: Default::default(),
+                    fills: Fills::default(),
                 },
                 TableOutput {
                     table: "b".into(),
@@ -5246,6 +5344,7 @@ mod tests {
                     partition_guard: None,
                     key: Vec::new(),
                     overridden: Default::default(),
+                    fills: Fills::default(),
                 },
             ],
             engine: crate::config::SourceType::Mysql,
@@ -5469,7 +5568,7 @@ mod tests {
         config.reschema = Some(Box::new(move |table: &str| {
             assert_eq!(table, "t");
             counter.set(counter.get() + 1);
-            Ok(fresh.clone())
+            Ok((fresh.clone(), Fills::default()))
         }));
         let (manifests, r) = run_to_files(&mut stream, config);
         r.unwrap();
@@ -5622,7 +5721,9 @@ mod tests {
         let mut config = cfg(dest.as_ref(), &cols, FormatType::Parquet, rollover);
         config.checkpoint = Some(ck.clone());
         let grown = grown_columns();
-        config.reschema = Some(Box::new(move |_: &str| Ok(grown.clone())));
+        config.reschema = Some(Box::new(move |_: &str| {
+            Ok((grown.clone(), Fills::default()))
+        }));
         let fake = FakeStream {
             events: events.into(),
             acked: Vec::new(),
@@ -5713,7 +5814,7 @@ mod tests {
         config.columns_settled = settled;
         config.reschema = Some(Box::new(move |_: &str| {
             counter.set(counter.get() + 1);
-            Ok(fresh.clone())
+            Ok((fresh.clone(), Fills::default()))
         }));
         let mut stream = FakeStream {
             events: events.into(),
@@ -5862,7 +5963,7 @@ mod tests {
         let counter = std::rc::Rc::clone(&asked);
         config.reschema = Some(Box::new(move |_: &str| {
             counter.set(counter.get() + 1);
-            Ok(int_col())
+            Ok((int_col(), Fills::default()))
         }));
         let (manifests, r) = run_to_files(&mut stream, config);
         r.unwrap();

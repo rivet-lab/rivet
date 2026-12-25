@@ -17,7 +17,7 @@ pub struct ScriptedCatalog {
     nullable: Option<bool>,
     nullable_error: Option<String>,
     finer_columns: Vec<String>,
-    filled: Vec<String>,
+    filled: Vec<Filled>,
     /// How many times `filled_without_a_change` was asked.
     pub filled_reads: usize,
     finer_in_query: Vec<String>,
@@ -133,9 +133,16 @@ impl ScriptedCatalog {
         self
     }
 
-    /// The columns that may hold a value in a row the log has no change for.
-    pub fn filled(mut self, columns: &[&str]) -> Self {
-        self.filled = columns.iter().map(ToString::to_string).collect();
+    /// The columns that may hold a value in a row the log has no change for, each with that value when it is known.
+    pub fn filled(
+        mut self,
+        columns: &[(&str, Option<crate::source::cdc::value::RivetValue>)],
+    ) -> Self {
+        let filled = |(column, value): &(&str, Option<_>)| Filled {
+            column: column.to_string(),
+            value: value.clone(),
+        };
+        self.filled = columns.iter().map(filled).collect();
         self
     }
 
@@ -224,10 +231,10 @@ impl Catalog for ScriptedCatalog {
         _table: TableName<'_>,
         added: &[String],
         _under_grants: bool,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<Filled>> {
         self.filled_reads += 1;
-        let filled = |c: &&String| self.filled.contains(c);
-        Ok(added.iter().filter(filled).cloned().collect())
+        let asked = |f: &&Filled| added.contains(&f.column);
+        Ok(self.filled.iter().filter(asked).cloned().collect())
     }
 
     fn captured_relations(

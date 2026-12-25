@@ -1103,6 +1103,7 @@ mod tests {
             status: TargetStatus::Ok,
             note: None,
             cast_sql: None,
+            fill: None,
         }
     }
 
@@ -1403,6 +1404,7 @@ mod tests {
             status: TargetStatus::Ok,
             note: None,
             cast_sql: None,
+            fill: None,
         }
     }
 

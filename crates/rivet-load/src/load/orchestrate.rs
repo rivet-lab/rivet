@@ -401,15 +401,55 @@ fn append_of_inputs<'a>(
         load::staging::Cleanup,
     )>,
 ) -> load::Append<'a> {
-    append_of(
-        loader,
-        plan,
-        &inputs.uris,
-        pk,
-        inputs.integrity.file_rows,
-        cleanup,
-        inputs.ownership,
-    )
+    load::Append {
+        specs: &inputs.specs,
+        ..append_of(
+            loader,
+            plan,
+            &inputs.uris,
+            pk,
+            inputs.integrity.file_rows,
+            cleanup,
+            inputs.ownership,
+        )
+    }
+}
+
+/// The plan's columns with the values `runs` say their earlier rows hold, or the refusal of a warehouse that cannot show them.
+fn filled_specs(
+    plan: &load::plan::LoadPlan,
+    runs: &[(String, crate::manifest::RunManifest)],
+) -> Result<Vec<crate::types::target::TargetColumnSpec>> {
+    let mut specs = plan.specs.clone();
+    let mut unshown = std::collections::BTreeSet::new();
+    let shows = plan.load.target.kind().fills_an_added_column();
+    for fill in runs
+        .iter()
+        .flat_map(|(_, m)| m.filled_columns.iter().flatten())
+    {
+        match specs.iter_mut().find(|s| s.column_name == fill.column) {
+            Some(spec) if shows => spec.fill = Some(fill.value.clone()),
+            Some(_) => {
+                unshown.insert(fill.column.as_str());
+            }
+            None => {}
+        }
+    }
+    if unshown.is_empty() {
+        return Ok(specs);
+    }
+    Err(load::refused(
+        crate::error::codes::SOURCE_CDC_COLUMN_NOT_LOGGED,
+        format!(
+            "`{}`: column(s) {} were added to the source with a value in every earlier row, and a \
+             {} load cannot show it in the rows it already loaded, so they would stay NULL; \
+             nothing was written. Re-baseline the stream: {}",
+            plan.table,
+            unshown.into_iter().collect::<Vec<_>>().join(", "),
+            plan.load.target.name(),
+            crate::source::cdc::checkpoint_identity::RECOVER
+        ),
+    ))
 }
 
 /// Does this invocation have to resolve the source's `__pos` parse ENGINE?
@@ -641,6 +681,8 @@ pub fn require_pk<'a>(plan: &'a load::plan::LoadPlan, mode: &str) -> Result<&'a 
 
 /// What a load will consume: the reconciled integrity, the parquet URIs to load, and the extraction run_ids covered.
 pub struct LoadInputs {
+    /// The plan's columns, each with the value the runs say its earlier rows hold.
+    pub specs: Vec<crate::types::target::TargetColumnSpec>,
     pub integrity: load::reconcile::LoadIntegrity,
     pub uris: Vec<String>,
     pub source_run_ids: Vec<String>,
@@ -810,6 +852,7 @@ pub fn prepare_load(
         return Ok(seeded!(
             "empty-staging-empties-the-table",
             (plan.mode == load::plan::LoadMode::Full).then(|| LoadInputs {
+                specs: plan.specs.clone(),
                 integrity: load::reconcile::LoadIntegrity {
                     source_rows: Some(0),
                     file_rows: 0,
@@ -828,6 +871,7 @@ pub fn prepare_load(
         ));
     }
     late_runs_stop(&plan.table, &new, plan.pinned_run.as_ref())?;
+    let specs = filled_specs(plan, &new)?;
     if let Some(s) = state
         && let Some((_, m)) = new.first()
     {
@@ -879,6 +923,7 @@ pub fn prepare_load(
     let ownership = ownership_of(state, target_fqtn, "load");
     let cleanable = cleanable_runs(listed, &loaded, &source_run_ids, plan.mode);
     Ok(Some(LoadInputs {
+        specs,
         integrity,
         uris,
         source_run_ids,

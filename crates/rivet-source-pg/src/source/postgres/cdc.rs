@@ -3028,6 +3028,32 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
     Some(RivetValue::Bytes(val.as_bytes().to_vec()))
 }
 
+/// The columns a catalog read lists as `[name, value, oid, type label, element typtype]`, `value` the server's text of the one value its unwritten rows hold and null when each row has its own.
+pub(super) fn held_defaults(json: &str) -> Result<Vec<crate::source::catalog::Filled>> {
+    type Listed = (String, Option<String>, u32, String, Option<String>);
+    let listed: Vec<Listed> = serde_json::from_str(json)?;
+    Ok(listed
+        .into_iter()
+        .map(
+            |(column, text, oid, label, elem)| crate::source::catalog::Filled {
+                column,
+                value: text.and_then(|text| held_cell(&text, oid, &label, elem.as_deref())),
+            },
+        )
+        .collect())
+}
+
+/// The server's text of a value as the stream reads a cell of its type.
+fn held_cell(text: &str, oid: u32, label: &str, elem: Option<&str>) -> Option<RivetValue> {
+    if elem.is_some_and(|elem| array_is_server_text(oid, elem)) {
+        return map_pg_value("text", text, true);
+    }
+    match label {
+        "bit" | "bit varying" => map_pg_value(label, &format!("B'{text}'"), true),
+        _ => map_pg_value(label, text, true),
+    }
+}
+
 /// Whether the type is one of the catalog's vectors, lists of integers the server prints with spaces between.
 fn is_vector(typ: &str) -> bool {
     matches!(typ, "int2vector" | "oidvector")

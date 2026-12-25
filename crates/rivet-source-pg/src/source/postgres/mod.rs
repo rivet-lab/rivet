@@ -59,17 +59,31 @@ pub(crate) fn primary_key_sql(table: TableName<'_>) -> String {
     )
 }
 
-/// The columns of `table` that a row may hold a value of with no change in the log: one the server fills on read, an identity or a generated one, or one with a default in a table whose file was rewritten.
+/// The columns of `table` that a row may hold a value of with no change in the log, as a JSON list: one the server fills on read, with the value it fills in, and one with a value of its own in every row: an identity, a generated one, or one with a default in a table whose file was rewritten.
 fn filled_without_a_change_sql(table: TableName<'_>) -> String {
     format!(
-        "SELECT string_agg(a.attname::pg_catalog.text, chr(31)) \
-         FROM pg_catalog.pg_class c \
-         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid \
-         JOIN pg_catalog.pg_type y ON y.oid = a.atttypid \
-         WHERE c.oid = pg_catalog.to_regclass('{}') AND a.attnum > 0 AND NOT a.attisdropped \
-           AND (a.atthasmissing OR a.attidentity <> '' OR a.attgenerated <> '' \
-                OR ((a.atthasdef OR y.typdefault IS NOT NULL) \
-                    AND pg_catalog.pg_relation_filenode(c.oid) IS DISTINCT FROM c.oid))",
+        "WITH RECURSIVE f AS ( \
+            SELECT a.attname::pg_catalog.text AS name, a.atttypid AS top, \
+                   CASE WHEN a.atthasmissing \
+                        THEN (a.attmissingval::pg_catalog.text::pg_catalog.text[])[1] END AS value \
+              FROM pg_catalog.pg_class c \
+              JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid \
+              JOIN pg_catalog.pg_type y ON y.oid = a.atttypid \
+             WHERE c.oid = pg_catalog.to_regclass('{}') AND a.attnum > 0 AND NOT a.attisdropped \
+               AND (a.atthasmissing OR a.attidentity <> '' OR a.attgenerated <> '' \
+                    OR ((a.atthasdef OR y.typdefault IS NOT NULL) \
+                        AND pg_catalog.pg_relation_filenode(c.oid) IS DISTINCT FROM c.oid))), \
+         d(name, value, oid) AS ( \
+            SELECT name, value, top FROM f \
+            UNION ALL \
+            SELECT d.name, d.value, t.typbasetype FROM d JOIN pg_catalog.pg_type t ON t.oid = d.oid \
+             WHERE t.typtype = 'd') \
+         SELECT pg_catalog.json_agg(pg_catalog.json_build_array(d.name, d.value, \
+                    t.oid::pg_catalog.int8, pg_catalog.format_type(t.oid, NULL), \
+                    e.typtype::pg_catalog.text))::pg_catalog.text \
+           FROM d JOIN pg_catalog.pg_type t ON t.oid = d.oid \
+           LEFT JOIN pg_catalog.pg_type e ON e.oid = t.typelem AND t.typcategory = 'A' \
+          WHERE t.typtype <> 'd'",
         table.as_written().replace('\'', "''")
     )
 }
@@ -742,13 +756,19 @@ impl Catalog for PostgresSource {
         table: TableName<'_>,
         added: &[String],
         _under_grants: bool,
-    ) -> Result<Vec<String>> {
-        let filled = super::Source::query_scalar(self, &filled_without_a_change_sql(table))?;
-        let filled = crate::source::split_key_list(filled).unwrap_or_default();
-        Ok(added
-            .iter()
-            .filter(|c| filled.contains(c))
-            .cloned()
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        let sql = filled_without_a_change_sql(table);
+        let json: Option<String> = read_pinned_within(&mut self.client, 0, |client| {
+            client.batch_execute(SERVER_TEXT_SESSION)?;
+            let asked = prepare_fresh(client, &sql)?;
+            client.query_one(&asked, &[])?.try_get(0)
+        })?;
+        let Some(json) = json else {
+            return Ok(Vec::new());
+        };
+        Ok(cdc::held_defaults(&json)?
+            .into_iter()
+            .filter(|f| added.contains(&f.column))
             .collect())
     }
 

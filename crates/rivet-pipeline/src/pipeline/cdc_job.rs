@@ -877,21 +877,22 @@ fn run_cdc_inner(
         let key = cdc_drift_key(&export.name, table, multi);
         let mut held = pending.lock().unwrap_or_else(|p| p.into_inner());
         let known = super::cdc_added::Known::of(state, &mut held, &key, &export.name, table, cols)?;
-        super::cdc_added::refuse_unlogged(
-            catalog,
-            &export.name,
-            table,
+        let asked = crate::pipeline::cdc_added::Asked {
+            config,
             relation,
-            config.source.columns_from_grants(),
-            &known.lacks(cols),
-        )?;
+            overrides: &crate::types::overrides_for_unit(&all_overrides, Some(table)),
+        };
+        let settled = asked.settle(catalog, &known, cols)?;
+        settled.refuse_unlogged(&export.name, table)?;
         super::schema_drift::check_from_cdc_mappings(
             state,
             &key,
             cols,
+            &settled.columns,
             export.on_schema_drift,
             &mut held,
-        )
+        )?;
+        settled.held()
     };
     let captured = run_capture(
         engines,

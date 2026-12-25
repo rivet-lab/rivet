@@ -3,6 +3,14 @@ use crate::error::Result;
 use crate::sql::{FoundRelation, NamePart, TableName};
 use crate::types::{ColumnOverrides, TypeMapping};
 
+/// A column the source holds a value of in rows its log has no change for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Filled {
+    pub column: String,
+    /// The one value every such row holds, as the stream reads a cell of the column; `None` when they differ or the server does not tell it.
+    pub value: Option<crate::source::cdc::value::RivetValue>,
+}
+
 /// The questions check, plan and run put to a source's catalog; every engine answers each one and none has a default.
 pub trait Catalog {
     /// The `TypeMapping` of every column of `query`, without fetching rows.
@@ -36,7 +44,7 @@ pub trait Catalog {
         table: TableName<'_>,
         added: &[String],
         under_grants: bool,
-    ) -> Result<Vec<String>>;
+    ) -> Result<Vec<Filled>>;
 
     /// The relation each name of a CDC stream stands for now, in their order and named for [`Catalog::schemas_of`], `None` for a name that finds none; an engine whose log or capture tells that another table took the name answers with an empty list.
     fn captured_relations(&mut self, captured: &[String]) -> Result<Vec<Option<Vec<NamePart>>>>;
