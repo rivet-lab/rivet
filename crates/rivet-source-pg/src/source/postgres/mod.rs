@@ -18,6 +18,7 @@ pub(crate) mod retyped;
 pub(crate) mod retyped_text;
 pub(crate) mod slot_move;
 pub(crate) mod slot_retention;
+pub(crate) mod slots;
 pub(crate) mod td_line;
 pub(crate) mod wire_types;
 

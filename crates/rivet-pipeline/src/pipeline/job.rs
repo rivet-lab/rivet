@@ -5228,38 +5228,8 @@ mod harm_bracket_tests {
             NOTHING.cdc_baseline_reads(url, tls, export, tables, capture_instance)
         }
 
-        fn cdc_slot_exists(
-            &self,
-            url: &str,
-            slot: &str,
-            tls: Option<&TlsConfig>,
-        ) -> crate::error::Result<bool> {
-            NOTHING.cdc_slot_exists(url, slot, tls)
-        }
-
-        fn cdc_slot_follows_names(
-            &self,
-            url: &str,
-            slot: &str,
-            tls: Option<&TlsConfig>,
-        ) -> crate::error::Result<bool> {
-            NOTHING.cdc_slot_follows_names(url, slot, tls)
-        }
-
-        fn drop_cdc_slot(
-            &self,
-            url: &str,
-            slot: &str,
-            tls: Option<&TlsConfig>,
-        ) -> crate::error::Result<()> {
-            NOTHING.drop_cdc_slot(url, slot, tls)
-        }
-
-        fn move_cdc_slot(
-            &self,
-            at: &crate::source::engine_interface::CdcAnchor<'_>,
-        ) -> crate::error::Result<crate::source::engine_interface::SlotMove> {
-            NOTHING.move_cdc_slot(at)
+        fn cdc_slots(&self) -> Option<&'static dyn crate::source::engine_interface::CdcSlots> {
+            NOTHING.cdc_slots()
         }
 
         fn cdc_keyed_tables(
