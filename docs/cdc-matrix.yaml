@@ -238,11 +238,11 @@ scenarios:
   - id: cdc_type_fidelity
     what: "values delivered through CDC are the values the batch export delivers: PostgreSQL, MySQL, SQL Server and Oracle compare every ledger row of both; MongoDB asserts that the change stream's `document` renders a large Int64, a Decimal128 and nested non-ASCII JSON verbatim, the literals the batch export pins (mongo_batch_type_fidelity_document_is_verbatim_extjson)."
     needs: [mode_cdc]
-    postgres: { test: postgres_cdc_delivers_values_as_batch_does }
-    mysql: { test: mysql_cdc_delivers_values_as_batch_does }
-    mssql: { test: mssql_cdc_delivers_values_as_batch_does }
-    oracle: { test: oracle_cdc_delivers_values_as_batch_does }
-    mongo: { test: mongo_cdc_delivers_values_as_batch_does }
+    postgres: { test: postgres_cdc_delivers_values_as_batch_does, oracle: independent }
+    mysql: { test: mysql_cdc_delivers_values_as_batch_does, oracle: independent }
+    mssql: { test: mssql_cdc_delivers_values_as_batch_does, oracle: independent }
+    oracle: { test: oracle_cdc_delivers_values_as_batch_does, oracle: independent }
+    mongo: { test: mongo_cdc_delivers_values_as_batch_does, oracle: independent }
 
   - id: cdc_silent_update_captured
     what: "PostgreSQL: an update that does not bump `updated_at` (the change an incremental `WHERE updated_at > last_seen` sync misses) is captured with its new after-image. The after-image of an update on the other engines is row `cdc_update_and_delete_capture`."

@@ -400,7 +400,7 @@ pub(crate) fn foreign_twin_test(
 
 #[cfg(test)]
 mod tests {
-    use super::super::slot_move::{holding_slot, move_slot};
+    use super::super::slot_move::{holding_slot, move_slot, step_failed};
     use super::*;
     use crate::source::cdc::value::RivetValue;
     use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, PeekBound, PriorRun};
@@ -1503,6 +1503,23 @@ mod tests {
         })
     }
 
+    /// `seen` is the insert of every row of `k`, once and in order.
+    fn assert_every_row_once(p: &mut Pair, seen: &[ChangeEvent]) {
+        let rows: i64 = p
+            .client
+            .query_one("SELECT count(*) FROM k", &[])
+            .unwrap()
+            .get(0);
+        let ids: Vec<String> = seen
+            .iter()
+            .map(|e| format!("{:?}", e.after.as_ref().unwrap()[0]))
+            .collect();
+        let want: Vec<String> = (1..=rows)
+            .map(|i| format!("{:?}", RivetValue::Int(i)))
+            .collect();
+        assert_eq!(ids, want);
+    }
+
     const NEXT_ROW: &str = "INSERT INTO k SELECT coalesce(max(id), 0) + 1 FROM k";
 
     /// Live: an old slot is moved only when every unread change is newer than its publication, and every change is delivered once across the move.
@@ -1532,19 +1549,7 @@ mod tests {
         let after = p.drain("old", &["public.k"], 100);
         assert!(after.len() > 1, "a change was unread when the slot moved");
         seen.extend(after);
-        let rows: i64 = p
-            .client
-            .query_one("SELECT count(*) FROM k", &[])
-            .unwrap()
-            .get(0);
-        let ids: Vec<String> = seen
-            .iter()
-            .map(|e| format!("{:?}", e.after.as_ref().unwrap()[0]))
-            .collect();
-        let want: Vec<String> = (1..=rows)
-            .map(|i| format!("{:?}", RivetValue::Int(i)))
-            .collect();
-        assert_eq!(ids, want);
+        assert_every_row_once(&mut p, &seen);
     }
 
     /// Live: a table that joined somebody else's publication through its schema after a change keeps the slot from moving.
@@ -1660,6 +1665,161 @@ mod tests {
             );
             assert!(format!("{err:#}").contains(why), "{err:#}");
             assert_eq!(plugins(&mut p, side), before, "{table}");
+        }
+    }
+
+    /// The address of a relay to the test server that closes the connection instead of passing on the `step`-th statement that copies, checks or drops a slot.
+    fn cut_before(step: usize) -> std::net::SocketAddr {
+        use std::io::{Read, Write};
+        let listener = crate::test_stub::bind();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for client in listener.incoming() {
+                let mut client = client.unwrap();
+                let mut server = std::net::TcpStream::connect("127.0.0.1:5434").unwrap();
+                let (mut down, mut up) = (server.try_clone().unwrap(), client.try_clone().unwrap());
+                std::thread::spawn(move || std::io::copy(&mut down, &mut up));
+                let (mut buf, mut steps) = (vec![0; 65536], 0);
+                while let Ok(n @ 1..) = client.read(&mut buf) {
+                    let sent = String::from_utf8_lossy(&buf[..n]);
+                    steps += usize::from(
+                        ["pg_copy_logical", "DISTINCT confirmed", "pg_drop_repl"]
+                            .iter()
+                            .any(|part| sent.contains(part)),
+                    );
+                    if steps == step || server.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                let _ = client.shutdown(std::net::Shutdown::Both);
+                let _ = server.shutdown(std::net::Shutdown::Both);
+            }
+        });
+        addr
+    }
+
+    /// Live: a move whose connection dies before any of its steps says what is left; the stream goes on or asks for the command, the next move finishes, and every change is delivered once.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_move_cut_at_any_step_is_finished_by_the_next_one() {
+        let (text, new) = (Some("test_decoding"), Some("pgoutput"));
+        for (step, left, why) in [
+            (1, [None, text], "Nothing was moved"),
+            (2, [new, text], "Nothing was moved"),
+            (3, [new, text], "not known whether"),
+            (4, [new, None], "The move is not finished"),
+            (5, [new, new], "The move is not finished"),
+            (6, [new, new], "is left over"),
+        ] {
+            let mut p = Pair::new("cut", "CREATE TABLE k (id int PRIMARY KEY);", "public.k");
+            let slot = format!("{}_old", p.db);
+            let tables = ["public.k".to_string()];
+            let url = p
+                .url
+                .replace("127.0.0.1:5434", &cut_before(step).to_string());
+            let mut seen = Vec::new();
+            let cut = (0..40)
+                .find_map(|_| {
+                    p.client.batch_execute("CHECKPOINT").unwrap();
+                    seen.extend(p.drain("old", &["public.k"], 100));
+                    p.client.batch_execute(NEXT_ROW).unwrap();
+                    let at = SlotRef {
+                        slot: &slot,
+                        publication: &slot,
+                        tables: &tables,
+                    };
+                    let err =
+                        move_slot(&mut Client::connect(&url, NoTls).unwrap(), at).unwrap_err();
+                    (crate::error::error_code(&err) != Some(PREREQUISITE)).then_some(err)
+                })
+                .expect("the move reaches its steps");
+            assert!(format!("{cut:#}").contains(why), "{step}: {cut:#}");
+            assert_eq!(
+                plugins(&mut p, "old").each_ref().map(|s| s.as_deref()),
+                left,
+                "{step}"
+            );
+            p.client.batch_execute(NEXT_ROW).unwrap();
+            if left[1].is_none() {
+                let opened = open_at(&p.url, &slot, &["public.k"], 100, DrainMode::BoundedAtOpen);
+                assert!(refused(opened, PREREQUISITE).contains("`rivet state move-slot`"));
+            }
+            if left[1] == text {
+                seen.extend(move_when_ready(&mut p, &slot, |_| {}));
+            } else {
+                let moved = move_side(&mut p, "old", &slot, &["public.k"]).unwrap();
+                assert_eq!(moved, SlotMove::Moved);
+            }
+            assert_eq!(plugins(&mut p, "old"), [None, Some("pgoutput".into())]);
+            p.client.batch_execute(NEXT_ROW).unwrap();
+            seen.extend(p.drain("old", &["public.k"], 100));
+            assert_every_row_once(&mut p, &seen);
+        }
+    }
+
+    /// Live: a slot of another database of the server, whole or halfway through its own move, is refused and stays there.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_slot_of_another_database_is_not_taken() {
+        let ddl = "CREATE TABLE k (id int PRIMARY KEY);";
+        let mut owner = Pair::new("owner", ddl, "public.k");
+        let mut here = Pair::new("here", ddl, "public.k");
+        let slot = format!("{}_new", owner.db);
+        let tables = ["public.k".to_string()];
+        let at = SlotRef {
+            slot: &slot,
+            publication: &slot,
+            tables: &tables,
+        };
+        let mut left_alone = |owner: &mut Pair| {
+            let before = plugins(owner, "new");
+            let err = move_slot(&mut here.client, at).unwrap_err();
+            let text = format!("{err:#}");
+            assert_eq!(crate::error::error_code(&err), Some(PREREQUISITE), "{text}");
+            assert!(
+                text.contains(&format!("belongs to database '{}'", owner.db)),
+                "{text}"
+            );
+            assert_eq!(plugins(owner, "new"), before);
+        };
+        left_alone(&mut owner);
+        owner
+            .client
+            .batch_execute(&format!(
+                "SELECT pg_copy_logical_replication_slot('{slot}', '{}'); SELECT pg_drop_replication_slot('{slot}')",
+                holding_slot(&slot)
+            ))
+            .unwrap();
+        left_alone(&mut owner);
+        assert_eq!(
+            move_side(&mut owner, "new", &slot, &["public.k"]).unwrap(),
+            SlotMove::Moved
+        );
+        assert_eq!(plugins(&mut owner, "new"), [None, Some("pgoutput".into())]);
+    }
+
+    /// Live: a server with no free slot and a slot somebody reads are answered by code with the remedy; any other error keeps its cause.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_step_the_server_refuses_names_its_remedy() {
+        let mut client = Client::connect(CONN, NoTls).unwrap();
+        for (state, code, part) in [
+            ("53400", Some(PREREQUISITE), "`max_replication_slots`"),
+            ("55006", Some(PREREQUISITE), "Stop that reader"),
+            ("57014", None, "stands: "),
+        ] {
+            let raised = client
+                .batch_execute(&format!(
+                    "DO $$ BEGIN RAISE EXCEPTION 'why' USING ERRCODE = '{state}'; END $$"
+                ))
+                .unwrap_err();
+            let err = step_failed(raised, "s", "It stands.");
+            let text = format!("{err:#}");
+            assert_eq!(crate::error::error_code(&err), code, "{text}");
+            assert!(
+                text.contains(part) && text.contains("It stands"),
+                "{state}: {text}"
+            );
         }
     }
 }

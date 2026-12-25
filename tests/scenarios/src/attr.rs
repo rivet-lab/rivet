@@ -98,6 +98,10 @@ define_matrix! {
         slug: "type-fidelity",
         header: "# Type-fidelity matrix: a source column's value and type survive a batch export to Parquet, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `SourceType::ALL`. A `type_*` row with `reads:` is a kind of `CommonKind::ALL` (tests/scenarios/src/kind.rs) and has a cell per engine whose type table reads a column as that kind;\n# an absent engine has no native type of the kind. MongoDB has no typed column: a value rides inside the extended-JSON `document`, graded by the `mongo_*` rows.\n# Every other row runs once: it names one test and claims only what it asserts, so a new engine does not force a test for it.\n# `oracle:` is the strength of the cell's reader: `independent` reads source and Parquet with something other than rivet's decoder.\n# The CDC side is docs/cdc-type-fidelity-matrix.yaml; which native type an engine maps to which kind is docs/type-capability-matrix.yaml.\n\n"
     };
+    CdcTypeFidelity => {
+        slug: "cdc-type-fidelity",
+        header: "# CDC type-fidelity matrix: a source column's value and type survive the change stream to Parquet, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `SourceType::ALL`. A `type_*` row with `reads:` is a kind of `CommonKind::ALL` and has a cell per engine whose change stream captures a column of that kind\n# (`EngineTypes::cdc_common_kinds`): an absent engine has no such type or its stream refuses it. One test per engine captures a column of every row of\n# docs/type-capability-matrix.yaml and goes red when a kind has none (tests/live/live_cdc_type_parity.rs), the rows of no common kind included: BIGINT UNSIGNED, enum, list, money and network address. MongoDB has no typed column: see `cdc_type_fidelity`.\n# Every other row runs once: it names one test and claims only what it asserts. A `RivetType` that is no common kind has a row of its own name.\n# A cell names in `known_defect:` the native types docs/type-capability-matrix.yaml marks; none is marked now.\n# `oracle:` is the strength of the cell's reader: `independent` reads outside rivet's decoder, `fail_loud` asserts a coded refusal.\n\n"
+    };
     CsvFidelity => {
         slug: "csv-fidelity",
         header: "# CSV-fidelity matrix: what a CSV part holds of a value, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `CsvPromise::ALL` (tests/scenarios/src/csv.rs): `no_silent_loss`, a value is its exact text and never an empty cell; `no_corruption_on_escape`, a comma, quote or line\n# break inside a value leaves the neighbouring columns and rows in place. A `type_*` row with `reads:` is a kind of `CommonKind::ALL`; one test per column writes a column\n# of every kind through an exhaustive match (crates/rivet-delivery/src/format/csv_kinds.rs), so a new kind does not compile without its CSV text.\n# Every other row runs once: it names one test and claims only what it asserts. The expected text is written by hand or read back by DuckDB or the `csv` crate, never rendered\n# by the writer under test. The CDC sink builds its CSV parts through the same `Format::create_writer` as the batch sink, so it has no rows of its own rendering.\n\n"
@@ -228,7 +232,8 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         | Matrix::Resilience
         | Matrix::Sabotage
         | Matrix::CrossConfig
-        | Matrix::TypeFidelity => ("SourceType", Axis::Source.columns()),
+        | Matrix::TypeFidelity
+        | Matrix::CdcTypeFidelity => ("SourceType", Axis::Source.columns()),
     }
 }
 
@@ -1096,9 +1101,11 @@ define_scenarios! {
     };
     OverrideTextOverATypedColumnIsAdmittedWhereOneSpellingIsProven => {
         matrix: FailLoud,
+        also: &[Matrix::CdcTypeFidelity],
         id: "override_text_over_a_typed_column_is_admitted_where_one_spelling_is_proven",
-        what: "a PostgreSQL boolean, smallint, integer, bigint, oid or integer domain, or a SQL Server bigint, int, smallint, tinyint, decimal, numeric, money or smallmoney column declared `text` under `columns:` is delivered as the server's own text by a batch export, the CDC baseline leg and the change stream alike (one spelling per value in one `__changes` log), where a batch export and a CDC baseline leg refused it RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) before 2026-11-30",
+        what: "a PostgreSQL boolean, smallint, integer, bigint, oid or integer domain, or a SQL Server bigint, int, smallint, tinyint, decimal, numeric, money or smallmoney column declared `text` under `columns:` is delivered as the server's own text by a batch export, the CDC baseline leg and the change stream alike (one spelling per value in one `__changes` log), where a batch export and a CDC baseline leg refused it RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) before 2026-11-30; a PostgreSQL timestamp column declared `text` on a stream-only export is the server's own text too",
         codes: &[],
+        oracle: "independent",
         body: Body::External(External {
             file: "tests/live/live_value_refusal_text_remedy_cdc.rs",
             test: "a_declared_text_over_a_column_the_stream_spells_alike_is_delivered_in_one_spelling_on_every_leg_postgres",
@@ -3596,10 +3603,12 @@ define_scenarios! {
     };
     CdcTypeFidelity => {
         matrix: Cdc,
+        also: &[Matrix::CdcTypeFidelity],
         id: "cdc_type_fidelity",
         what: "values delivered through CDC are the values the batch export delivers: PostgreSQL, MySQL, SQL Server and Oracle compare every ledger row of both; MongoDB asserts that the change stream's `document` renders a large Int64, a Decimal128 and nested non-ASCII JSON verbatim, the literals the batch export pins (mongo_batch_type_fidelity_document_is_verbatim_extjson).",
         codes: &[],
         needs: CDC,
+        oracle: "independent",
         body: Body::ExternalSourceFirst(ExternalPerSource {
             files: &[
                 "tests/live/live_cdc_type_parity.rs",
@@ -6988,6 +6997,30 @@ define_scenarios! {
             stem: "an_interrupted_run_login_picks_another_schema",
         }),
     };
+    TransitionIncrementalTableCreatedAgain => {
+        matrix: ModeTransition,
+        id: "incremental_table_dropped_and_created_again",
+        what: "MT8 — the source table is dropped and created again under its name, with the rows it held and three more: another stream, told by the number the catalog gives a table, refused twice by `run` and once by `check` and `plan`; `state accept` continues from the cursor, `state reset` and an export of its own deliver the table in full; on MySQL, whose catalog shows a login no such number, the run continues from the cursor",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_table_dropped_and_created_again",
+            stem: "incremental_table_dropped_and_created_again",
+        }),
+    };
+    TransitionInterruptedRunTableCreatedAgain => {
+        matrix: ModeTransition,
+        id: "interrupted_run_table_dropped_and_created_again",
+        what: "an interrupted range-chunk run resumed after its table was dropped and created again: refused twice (RIVET_STATE_RUN_SHAPE_CHANGED), `state reset-chunks` starts a full pass; on MySQL, whose catalog shows a login no number of a table, the resume finishes the run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "an_interrupted_run_table_created_again",
+            stem: "an_interrupted_run_table_created_again",
+        }),
+    };
     TransitionIncrementalRepointedAtAnotherTable => {
         matrix: ModeTransition,
         id: "incremental_repointed_at_another_table",
@@ -9940,6 +9973,204 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_mongo.rs",
             test: "mongo_batch_flat_id_is_labelled_by_the_bson_types_the_collection_holds",
+        }),
+    };
+    CdcTypeUint64 => {
+        matrix: CdcTypeFidelity,
+        id: "uint64",
+        what: "MySQL: an unsigned 64-bit integer past the signed range builds in an unsigned column, a BIT(64) value with its top bit set included",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "crates/rivet-source/src/source/cdc/value.rs",
+            test: "a_bit64_value_with_the_top_bit_builds_in_an_unsigned_column",
+        }),
+    };
+    CdcTypeEnum => {
+        matrix: CdcTypeFidelity,
+        id: "enum",
+        what: "MySQL: an enum captured from another database is its label, not its wire index",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "cdc_cross_database_enum_enriches_from_the_tables_own_schema",
+        }),
+    };
+    CdcTypeEnumSetLabelText => {
+        matrix: CdcTypeFidelity,
+        id: "enum_set_label_text",
+        what: "MySQL: ENUM and SET labels with escapes, control characters and 4-byte characters are the stored labels; a label only the catalog can supply is refused, never a question mark",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mbt.rs",
+            test: "mysql_cdc_enum_set_labels_match_the_snapshot",
+        }),
+    };
+    CdcTypeList => {
+        matrix: CdcTypeFidelity,
+        id: "list",
+        what: "PostgreSQL: a multi-dimensional array is refused, never a flat list of NULLs",
+        codes: &[],
+        oracle: "fail_loud",
+        body: Body::External(External {
+            file: "crates/rivet-source-pg/src/source/postgres/cdc.rs",
+            test: "multidim_array_literal_is_refused_not_flattened_to_bogus_nulls",
+        }),
+    };
+    CdcTypePgBitStrings => {
+        matrix: CdcTypeFidelity,
+        id: "pg_bit_strings",
+        what: "PostgreSQL: bit and bit varying and their arrays are the server's text in batch and in the stream",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_cdc_value_parity.rs",
+            test: "postgres_batch_and_cdc_deliver_bit_strings_alike",
+        }),
+    };
+    CdcTypeMssqlMoney => {
+        matrix: CdcTypeFidelity,
+        id: "mssql_money",
+        what: "SQL Server: MONEY and SMALLMONEY are exact over their whole range, past 2^53 scaled units included",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mssql.rs",
+            test: "mssql_money_values_survive_batch_and_cdc",
+        }),
+    };
+    CdcTypeMysqlTimeNegativeFraction => {
+        matrix: CdcTypeFidelity,
+        id: "mysql_time_negative_fraction",
+        what: "MySQL: a negative TIME(1) or TIME(2) with a fraction is the stored duration, as MySQL's own text",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mbt.rs",
+            test: "mysql_cdc_negative_time_fraction_matches_the_snapshot",
+        }),
+    };
+    CdcTypeMysqlTimePastADay => {
+        matrix: CdcTypeFidelity,
+        id: "mysql_time_past_aday",
+        what: "MySQL: a TIME of 24 hours or more, or negative past a day, is the stored duration, as MySQL's own text",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mbt.rs",
+            test: "mysql_cdc_time_past_a_day_matches_the_source",
+        }),
+    };
+    CdcTypeMysqlTimeBesideANegativeFraction => {
+        matrix: CdcTypeFidelity,
+        id: "mysql_time_beside_anegative_fraction",
+        what: "MySQL: the TIME values next to a negative fraction decode alike in the stream and in the source",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mbt.rs",
+            test: "mysql_cdc_time_values_beside_a_negative_fraction_match_the_source",
+        }),
+    };
+    CdcTypePgNonUtcDatabase => {
+        matrix: CdcTypeFidelity,
+        id: "pg_non_utc_database",
+        what: "PostgreSQL: a timestamp keeps its UTC instant when the database's time zone is not UTC",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "pg_cdc_non_utc_database_timezone_matches_batch",
+        }),
+    };
+    CdcTypeMysqlNonUtcServer => {
+        matrix: CdcTypeFidelity,
+        id: "mysql_non_utc_server",
+        what: "MySQL: a TIMESTAMP keeps its UTC instant when the server's time zone is not UTC",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "cdc_non_utc_server_timezone_matches_batch_and_utc_instant",
+        }),
+    };
+    CdcTypeMssqlDatetimeoffset => {
+        matrix: CdcTypeFidelity,
+        id: "mssql_datetimeoffset",
+        what: "SQL Server: a datetimeoffset keeps its UTC instant",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mssql.rs",
+            test: "mssql_cdc_datetimeoffset_value_is_preserved",
+        }),
+    };
+    CdcTypeOracleNonUtcSession => {
+        matrix: CdcTypeFidelity,
+        id: "oracle_non_utc_session",
+        what: "Oracle: a timestamp keeps its UTC instant when the session's time zone is not UTC",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_cdc_oracledb.rs",
+            test: "oracle_cdc_non_utc_session_matches_batch",
+        }),
+    };
+    CdcTypeMysqlDatetimeAsText => {
+        matrix: CdcTypeFidelity,
+        id: "mysql_datetime_as_text",
+        what: "MySQL: a DATETIME or TIMESTAMP column declared `text` is the batch text byte for byte",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "mysql_cdc_a_datetime_or_timestamp_as_text_is_the_batch_text_byte_for_byte",
+        }),
+    };
+    CdcTypeMssqlDatetime2AsText => {
+        matrix: CdcTypeFidelity,
+        id: "mssql_datetime2_as_text",
+        what: "SQL Server: a datetime2 column declared `text` is the server's text in batch, on the baseline and in the stream",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mssql.rs",
+            test: "mssql_a_datetime2_declared_text_is_one_text_on_batch_and_every_cdc_leg",
+        }),
+    };
+    CdcTypeOracleTimestamp9 => {
+        matrix: CdcTypeFidelity,
+        id: "oracle_timestamp9",
+        what: "Oracle: a TIMESTAMP(9) is delivered as batch delivers it, all nine digits",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_cdc_oracledb.rs",
+            test: "oracle_cdc_timestamp9_is_delivered_as_batch_delivers_it",
+        }),
+    };
+    CdcTypeMssqlTypedColumnAsText => {
+        matrix: CdcTypeFidelity,
+        id: "mssql_typed_column_as_text",
+        what: "SQL Server: an integer, decimal or money column declared `text` is the server's text on the baseline and in the stream",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_mssql_ns_override.rs",
+            test: "a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column",
+        }),
+    };
+    CdcTypeMssqlTextRefusedOnEveryLeg => {
+        matrix: CdcTypeFidelity,
+        id: "mssql_text_refused_on_every_leg",
+        what: "SQL Server: a date or uniqueidentifier column declared `text`, which batch refuses, is refused by the stream with the same code",
+        codes: &[],
+        oracle: "fail_loud",
+        body: Body::External(External {
+            file: "src/pipeline_tests/cdc.rs",
+            test: "a_sql_server_stream_text_declaration_is_refused_where_the_batch_refuses_it",
         }),
     };
     CsvTimestampPre1970 => {

@@ -245,11 +245,24 @@ pub fn oracle_range_int_pred() -> String {
     )
 }
 
-/// The answers of a CHAR(31)-joined catalog read in their order, `None` for an empty one.
-pub fn answers_of(joined: &str) -> Vec<Option<String>> {
+/// What a server finds under a relation's name: its schema and, for a table, the catalog's own number of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundRelation {
+    pub schema: String,
+    pub number: Option<String>,
+}
+
+/// The answers of a CHAR(31)-joined catalog read in their order, each a schema and after CHAR(30) a table's number; `None` for a name that finds nothing.
+pub fn answers_of(joined: &str) -> Vec<Option<FoundRelation>> {
     joined
         .split('\u{1f}')
-        .map(|answer| (!answer.is_empty()).then(|| answer.to_string()))
+        .map(|answer| {
+            let (schema, number) = answer.split_once('\u{1e}').unwrap_or((answer, ""));
+            (!schema.is_empty()).then(|| FoundRelation {
+                schema: schema.to_string(),
+                number: (!number.is_empty()).then(|| number.to_string()),
+            })
+        })
         .collect()
 }
 
@@ -1262,11 +1275,19 @@ mod tests {
         proptest::collection::vec(proptest::sample::select(pieces), 0..14).prop_map(|p| p.concat())
     }
 
-    /// Joined answers keep their places, an empty one as `None`.
+    /// Joined answers keep their places, an empty one as `None`, and only a table has a number.
     #[test]
     fn joined_answers_keep_their_places() {
-        let a = |s: &str| Some(s.to_string());
-        assert_eq!(answers_of("a\u{1f}\u{1f}b"), [a("a"), None, a("b")]);
+        let a = |schema: &str, number: Option<&str>| {
+            Some(FoundRelation {
+                schema: schema.into(),
+                number: number.map(Into::into),
+            })
+        };
+        assert_eq!(
+            answers_of("a\u{1e}7\u{1f}\u{1f}b\u{1e}\u{1f}c"),
+            [a("a", Some("7")), None, a("b", None), a("c", None)]
+        );
         assert_eq!(answers_of(""), [None]);
     }
 

@@ -543,7 +543,9 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>]) -> Option<String> {
                 .collect();
             format!(
                 "COALESCE((SELECT CAST(COALESCE(NULLIF(PARSENAME(s.base_object_name, 3), DB_NAME()) + N'.', N'') \
-                 + COALESCE(PARSENAME(s.base_object_name, 2), SCHEMA_NAME(o.schema_id)) AS nvarchar(max)) \
+                 + COALESCE(PARSENAME(s.base_object_name, 2), SCHEMA_NAME(o.schema_id)) + NCHAR(30) \
+                 + COALESCE(CAST(CASE o.type WHEN 'U' THEN o.object_id \
+                 WHEN 'SN' THEN OBJECT_ID(s.base_object_name, N'U') END AS nvarchar(11)), N'') AS nvarchar(max)) \
                  FROM sys.objects o LEFT JOIN sys.synonyms s ON s.object_id = o.object_id \
                  WHERE o.object_id = OBJECT_ID(N'{}') AND o.type IN ('U', 'V', 'SN')), N'')",
                 quoted.join(".").replace('\'', "''")
@@ -630,14 +632,17 @@ impl Catalog for MssqlSource {
         Ok(Vec::new())
     }
 
-    fn table_numbers(&mut self, _captured: &[String]) -> Result<Vec<Option<String>>> {
+    fn captured_relations(
+        &mut self,
+        _captured: &[String],
+    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
         Ok(Vec::new())
     }
 
     fn schemas_of(
         &mut self,
         relations: &[Vec<crate::sql::NamePart>],
-    ) -> Result<Vec<Option<String>>> {
+    ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
         let Some(sql) = schemas_of_sql(relations) else {
             return Ok(Vec::new());
         };
@@ -2058,7 +2063,13 @@ mod key_probe_sql_tests {
         let sql = schemas_of_sql(&names).unwrap();
         assert!(sql.contains("OBJECT_ID(N'[t]')"), "{sql}");
         assert!(sql.contains("OBJECT_ID(N'[s].[o''x]')"), "{sql}");
-        assert_eq!(sql.matches("OBJECT_ID(").count(), 2, "{sql}");
+        assert_eq!(sql.matches(" = OBJECT_ID(").count(), 2, "{sql}");
+        assert_eq!(sql.matches("WHEN 'U' THEN o.object_id").count(), 2, "{sql}");
+        assert_eq!(
+            sql.matches("OBJECT_ID(s.base_object_name, N'U')").count(),
+            2,
+            "{sql}"
+        );
         assert_eq!(sql.matches(" + CHAR(31) + ").count(), 1, "{sql}");
         assert_eq!(schemas_of_sql(&[]), None);
     }
