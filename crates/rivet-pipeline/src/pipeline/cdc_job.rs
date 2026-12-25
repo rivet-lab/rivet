@@ -152,7 +152,7 @@ pub(super) fn run_cdc_export(
         config_path,
         meta.as_deref_mut(),
         strict,
-        admitted.grants(),
+        admitted,
     );
     #[expect(clippy::as_conversions)]
     let duration_ms = started.elapsed().as_millis() as i64;
@@ -779,7 +779,7 @@ fn run_cdc_inner(
     config_path: &str,
     meta: Option<&mut (dyn crate::source::Source + 'static)>,
     strict: bool,
-    grants: Option<RunGrants>,
+    admitted: &super::cdc_admission::AdmittedStream<'_>,
 ) -> (Vec<crate::manifest::RunManifest>, Result<()>) {
     let config_dir = dir_of(config_path);
     let url = match config.source.resolve_url() {
@@ -897,7 +897,7 @@ fn run_cdc_inner(
                     export,
                     &cdc,
                     wired.iter().map(|(t, _, _)| t.clone()).collect(),
-                    grants,
+                    admitted.grants(),
                     &all_overrides,
                 )
                 .of_export(export_args(config_path, &export.name)),
@@ -913,6 +913,7 @@ fn run_cdc_inner(
             started_at: now,
             state: Some(state),
             schema_gate: Some(&schema_gate),
+            refused_open: Some(&|e| admitted.first_refusal(e)),
             meta: meta.map_or(
                 CaptureMeta::Open((engines.of)(config.source.source_type)),
                 CaptureMeta::Lent,
@@ -1178,6 +1179,43 @@ mod tests {
         assert!(super::refuse_lost_file_anchor(&config, &export, &state, &path).is_err());
         export.cdc.as_mut().unwrap().initial = Some(crate::config::CdcInitialMode::Snapshot);
         super::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
+    }
+
+    /// A run of a stream with no baseline to take leaves the server's questions to the open; a rehearsal asks them, and a later refusal of the run gives way to theirs.
+    #[test]
+    fn a_run_that_opens_at_once_asks_the_server_only_when_it_is_refused() {
+        use super::super::cdc_admission::{AdmittedStream, Asker, Stream};
+        let dir = tempfile::tempdir().unwrap();
+        let (path, config, mut export) = anchored(dir.path(), "mysql", "./out");
+        let state = StateStore::open_in_memory().unwrap();
+        let run = Asker::Run { validated: false };
+        let asked = |export: &crate::config::ExportConfig, asker| {
+            let stream = Stream {
+                engines: crate::pipeline::TEST_ENGINES,
+                config: &config,
+                export,
+                config_path: &path,
+            };
+            let admitted = AdmittedStream::of(stream, Some(&state), None, asker);
+            admitted.map(|a| {
+                format!(
+                    "{:#}",
+                    a.first_refusal(std::io::Error::other("later").into())
+                )
+            })
+        };
+        let of_the_server = "the test engine reads nothing";
+        write_checkpoint(dir.path());
+        assert!(asked(&export, run).unwrap().contains(of_the_server));
+        let refused = |export: &crate::config::ExportConfig, asker| {
+            format!("{:#}", asked(export, asker).unwrap_err())
+        };
+        assert!(refused(&export, Asker::Rehearsal).contains(of_the_server));
+        super::record_file_anchor(&config, &export, &state, &path, &Ok(()));
+        std::fs::remove_file(dir.path().join("cdc/o.ckpt")).unwrap();
+        assert!(refused(&export, run).contains(of_the_server));
+        export.cdc.as_mut().unwrap().initial = Some(crate::config::CdcInitialMode::Snapshot);
+        assert!(refused(&export, run).contains(of_the_server));
     }
 
     /// A stream refused before it began leaves one failed run with its reason and no row.
