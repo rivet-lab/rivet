@@ -3044,7 +3044,7 @@ seeds:
       oracle:
         na: "the driver's call timeout covers the wait for the first row"
       mongo:
-        na: "there is no `query:`"
+        na: "a collection is read whole or by _id range; there is no `query:` to keep silent"
 
   - name: mssql-doctor-reads-an-unreadable-instance-as-unscanned
     class: doctor takes a capture instance the login may not read for one whose capture job has not scanned it, waits 10 s and blames the job
