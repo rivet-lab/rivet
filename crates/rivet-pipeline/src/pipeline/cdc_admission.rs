@@ -1,10 +1,10 @@
 //! What a CDC stream is refused before its first write, asked in one order by `run`, `check`, `doctor` and `plan`.
 
 use super::cdc_job::{
-    RunGrants, SnapshotTarget, at_the_anchor, baseline_is_marked, cdc_tables, checkpoint_of,
-    dir_of, refuse_lost_file_anchor, refuse_mixed_id_types, refuse_unmet_prerequisites,
-    rejoins_over_a_baseline, resolve_grants, snapshot_leg, snapshot_plan, snapshot_targets,
-    writes_before_the_drain,
+    RunGrants, SnapshotTarget, at_the_anchor, baseline_is_marked, captures_changes_only,
+    cdc_tables, checkpoint_of, dir_of, refuse_lost_file_anchor, refuse_mixed_id_types,
+    refuse_unmet_prerequisites, rejoins_over_a_baseline, resolve_grants, snapshot_leg,
+    snapshot_plan, snapshot_targets, writes_before_the_drain,
 };
 use super::cdc_tables::{CapturedNumbers, refuse_replaced_tables};
 use crate::config::{Config, ExportConfig};
@@ -50,12 +50,14 @@ impl<'a> AdmittedStream<'a> {
         let mut admitted = Self::surveyed(stream, state)?;
         let legs = admitted.legs(None)?;
         let baseline_first = writes_before_the_drain(&legs);
-        if baseline_first {
-            if validated {
-                super::planning::refuse_unvalidatable_export(export)?;
-            }
-            refuse_unmet_prerequisites(engines, config, export)?;
+        if baseline_first && validated {
+            super::planning::refuse_unvalidatable_export(export)?;
         }
+        seeded!(
+            "doctor-green-where-the-run-refuses",
+            Ok(()),
+            refuse_unmet_prerequisites(engines, config, export)
+        )?;
         admitted.at_its_anchor(|engine, at| engine.refuse_a_lost_cdc_position(at))?;
         if let Some(state) = state {
             refuse_lost_file_anchor(config, export, state, config_path)?;
@@ -107,22 +109,9 @@ impl<'a> AdmittedStream<'a> {
         })
     }
 
-    /// What the run would go on to refuse when it opens the stream and reads its log, else its baseline legs; writes nothing.
+    /// What the run would go on to refuse when it reads its log, else its baseline legs; writes nothing.
     pub(super) fn rehearse(self) -> Result<Vec<ExportConfig>> {
-        let Stream {
-            engines,
-            config,
-            export,
-            ..
-        } = self.stream;
         let legs = self.legs(None)?;
-        if !writes_before_the_drain(&legs) {
-            seeded!(
-                "doctor-green-where-the-run-refuses",
-                Ok(()),
-                refuse_unmet_prerequisites(engines, config, export)
-            )?;
-        }
         self.at_its_anchor(|engine, at| engine.refuse_a_removed_cdc_table(at))?;
         Ok(legs)
     }
@@ -135,12 +124,8 @@ impl<'a> AdmittedStream<'a> {
             config_path,
             ..
         } = self.stream;
-        let captures_changes_only = export
-            .cdc
-            .as_ref()
-            .is_some_and(|cdc| cdc.captures_changes_only());
         let mut anchored_at = None;
-        if !captures_changes_only {
+        if !captures_changes_only(export) {
             self.baselines.mark_the_unmarked(state, export)?;
             self.at_its_anchor(|engine, at| engine.ensure_cdc_anchor(at))?;
             let (tables, _) = cdc_tables(export)?;

@@ -312,13 +312,22 @@ pub fn refuse_mixed_id_types(
     )
 }
 
-/// Refuse a run whose recorded checkpoint file is gone; writes nothing.
+/// Whether `export` takes no baseline, so its first run anchors where its drain starts.
+pub(super) fn captures_changes_only(export: &ExportConfig) -> bool {
+    let cdc = export.cdc.as_ref();
+    cdc.is_none_or(|cdc| cdc.captures_changes_only())
+}
+
+/// Refuse a changes-only run whose recorded checkpoint file is gone, as a stream with a baseline is judged by that baseline; writes nothing.
 pub(super) fn refuse_lost_file_anchor(
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
     config_path: &str,
 ) -> Result<()> {
+    if !captures_changes_only(export) {
+        return Ok(());
+    }
     let Some((ckpt, key, dest)) = file_anchor_of(config, export, config_path) else {
         return Ok(());
     };
@@ -1102,6 +1111,20 @@ mod tests {
             );
         }
         state.reset("o", &config.source.state_key()).unwrap();
+        super::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
+    }
+
+    /// A stream made to take its baseline again anchors anew: its lost file is not refused.
+    #[test]
+    fn a_stream_with_a_baseline_is_not_held_to_its_lost_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, config, mut export) = anchored(dir.path(), "mysql", "./out");
+        let state = StateStore::open_in_memory().unwrap();
+        write_checkpoint(dir.path());
+        super::record_file_anchor(&config, &export, &state, &path, &Ok(()));
+        std::fs::remove_file(dir.path().join("cdc/o.ckpt")).unwrap();
+        assert!(super::refuse_lost_file_anchor(&config, &export, &state, &path).is_err());
+        export.cdc.as_mut().unwrap().initial = Some(crate::config::CdcInitialMode::Snapshot);
         super::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
     }
 

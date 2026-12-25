@@ -794,6 +794,9 @@ impl PgChangeStream {
             }
         }
         let resumed = resumed_slot(&mut client, at, prior, checkpoint)?;
+        if resumed.is_some() {
+            settle_the_checkpoint(&mut client, slot, checkpoint)?;
+        }
         let created = resumed.is_none();
         let plugin = match resumed {
             Some(plugin) => plugin,
@@ -1238,7 +1241,7 @@ fn confirmed_first(position: &Position) -> Position {
     Position::new(json)
 }
 
-/// The plugin of the slot a stream goes on with, `None` when its first run creates one; refused when the slot is lost, foreign or read by another; creates nothing.
+/// The plugin of the slot a stream goes on with, `None` when its first run creates one; refused when the slot is lost, foreign or read by another; writes nothing.
 fn resumed_slot(
     client: &mut Client,
     at: SlotRef<'_>,
@@ -1250,7 +1253,7 @@ fn resumed_slot(
     match slot_action(at.slot, existing.is_some(), prior) {
         SlotAction::Reuse => {
             refuse_a_foreign_slot_plugin(at.slot, existing.clone())?;
-            refuse_a_slot_another_reader_advanced(client, at.slot, checkpoint)?;
+            open_verdict_of(client, at.slot, checkpoint)?;
             Ok(existing)
         }
         SlotAction::Refuse(why) => Err(crate::source::cdc::checkpoint_identity::log_gap(why)),
@@ -1258,7 +1261,7 @@ fn resumed_slot(
     }
 }
 
-/// Refuse a slot or a publication the stream cannot go on with; creates and publishes nothing.
+/// Refuse a slot or a publication the stream cannot go on with; writes nothing on the server or in the checkpoint.
 pub(crate) fn refuse_a_lost_position(
     url: &str,
     tls: Option<&TlsConfig>,
@@ -1269,31 +1272,23 @@ pub(crate) fn refuse_a_lost_position(
     let mut client = super::connect_client(url, tls)?;
     match resumed_slot(&mut client, at, prior, checkpoint)? {
         Some(SlotPlugin::Pgoutput) if !at.tables.is_empty() => {
-            super::publication::to_publish(&mut client, at).map(drop)
+            super::publication::refuse_a_short_publication(&mut client, at)
         }
         _ => Ok(()),
     }
 }
 
-/// Refuse a slot another reader advanced past the last position rivet confirmed for this export.
-fn refuse_a_slot_another_reader_advanced(
+/// The checkpoint of a reused slot and what its open does with it, `None` when it saved no position; refused when another reader advanced the slot past it.
+fn open_verdict_of(
     client: &mut postgres::Client,
     slot: &str,
     checkpoint: Option<&std::path::Path>,
-) -> Result<()> {
-    let Some(path) = checkpoint else {
-        return Ok(());
+) -> Result<Option<(Position, OpenVerdict)>> {
+    let Some(saved) = checkpoint.map(Position::load).transpose()?.flatten() else {
+        return Ok(None);
     };
-    let Some(saved) = Position::load(path)? else {
-        return Ok(());
-    };
-    let Some(own) = saved
-        .json()
-        .get("lsn")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-    else {
-        return Ok(());
+    let Some(own) = saved.json().get("lsn").and_then(|v| v.as_str()) else {
+        return Ok(None);
     };
     let confirmed: Option<String> = client
         .query_one(
@@ -1301,19 +1296,36 @@ fn refuse_a_slot_another_reader_advanced(
             &[&slot],
         )?
         .get(0);
-    match open_verdict(slot, &saved, &own, confirmed.as_deref()) {
+    match open_verdict(slot, &saved, own, confirmed.as_deref()) {
         OpenVerdict::Refuse(why) => Err(crate::source::cdc::checkpoint_identity::log_gap(why)),
-        OpenVerdict::Adopt(at) => {
+        verdict @ (OpenVerdict::Adopt(_) | OpenVerdict::Mark | OpenVerdict::Keep) => {
+            Ok(Some((saved, verdict)))
+        }
+    }
+}
+
+/// Rewrite the checkpoint an older release left beside a reused slot in the form this release writes.
+fn settle_the_checkpoint(
+    client: &mut postgres::Client,
+    slot: &str,
+    checkpoint: Option<&std::path::Path>,
+) -> Result<()> {
+    let Some(path) = checkpoint else {
+        return Ok(());
+    };
+    match open_verdict_of(client, slot, checkpoint)? {
+        Some((saved, OpenVerdict::Adopt(at))) => {
             log::warn!(target: "rivet::source::postgres::cdc",
                 "pg cdc: slot '{slot}' is confirmed at {at}, past {own}, the checkpoint an earlier \
                  rivet wrote: that release advanced its slot over spans without a change before \
                  it saved the checkpoint, so the slot's position is taken this once and the \
-                 checkpoint rewritten; from now on a slot past the checkpoint is refused"
+                 checkpoint rewritten; from now on a slot past the checkpoint is refused",
+                own = saved.json()["lsn"].as_str().unwrap_or_default()
             );
             adopted(&saved, &at).save(path)
         }
-        OpenVerdict::Mark => confirmed_first(&saved).save(path),
-        OpenVerdict::Keep => Ok(()),
+        Some((saved, OpenVerdict::Mark)) => confirmed_first(&saved).save(path),
+        Some((_, OpenVerdict::Keep | OpenVerdict::Refuse(_))) | None => Ok(()),
     }
 }
 

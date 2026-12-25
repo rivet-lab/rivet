@@ -2917,6 +2917,37 @@ fn cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
     );
 }
 
+/// `check`, `doctor` and `plan` over a checkpoint an earlier release wrote leave it byte for byte; the run rewrites it.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_read_only_command_leaves_an_old_checkpoint_as_it_was_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
+    let ckpts = tempfile::tempdir().unwrap();
+    let ckpt = ckpts.path().join("cdc.ckpt");
+    let mut s = CdcScenario::pg_with("cdc_oldck", "id INT PRIMARY KEY, v BIGINT", |r, _| {
+        r.checkpoint_path(ckpt.clone())
+    });
+    s.rig.run_ok();
+    s.insert(1);
+    s.rig.run_ok();
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&ckpt).unwrap()).unwrap();
+    let marked = saved.as_object_mut().unwrap().remove("confirmed_first");
+    assert_eq!(marked, Some(true.into()), "fixture: this release marks it");
+    let old = serde_json::to_vec(&saved).unwrap();
+    std::fs::write(&ckpt, &old).unwrap();
+    for args in [&["check"][..], &["doctor"], &["plan"]] {
+        let out = s.rig.cli(args);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!said.contains("CHECKPOINT"), "{args:?}: {said}");
+        assert_eq!(std::fs::read(&ckpt).unwrap(), old, "{args:?} wrote it");
+    }
+    s.insert(2);
+    s.rig.run_ok();
+    let now: serde_json::Value = serde_json::from_slice(&std::fs::read(&ckpt).unwrap()).unwrap();
+    assert_eq!(now["confirmed_first"], true, "{now}");
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_cdc_vanished_slot_with_checkpoint_fails_loudly_not_recreates() {

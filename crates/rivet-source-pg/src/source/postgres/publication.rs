@@ -348,10 +348,7 @@ pub(crate) fn publish_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Re
 }
 
 /// The tables rivet still has to add to its own publication of an existing slot, with the mark to write; refused when the publication cannot carry the captured tables.
-pub(crate) fn to_publish(
-    client: &mut Client,
-    at: SlotRef<'_>,
-) -> Result<Option<(Vec<PubTable>, Mark)>> {
+fn to_publish(client: &mut Client, at: SlotRef<'_>) -> Result<Option<(Vec<PubTable>, Mark)>> {
     let name = at.publication;
     let desired = resolve_tables(client, at.tables)?;
     let observed = observe(client, name)?.ok_or_else(|| absent(name, &desired))?;
@@ -370,6 +367,16 @@ pub(crate) fn to_publish(
     }
     refuse_shortfall(name, &short)?;
     Ok(None)
+}
+
+/// Refuse a publication the stream of an existing slot cannot go on with; a table that is gone is left to the prerequisites.
+pub(crate) fn refuse_a_short_publication(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
+    for table in at.tables {
+        if PgChangeStream::elect_relation(client, table, false)?.is_none() {
+            return Ok(());
+        }
+    }
+    to_publish(client, at).map(drop)
 }
 
 /// Check that the publication of an existing slot carries `tables`, adding a table new to a publication of rivet's own.
