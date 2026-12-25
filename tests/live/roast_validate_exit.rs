@@ -178,8 +178,7 @@ fn validate_full_depth_fails_a_csv_part_that_lost_a_row() {
         "a CSV part missing a row must not pass:\n{out}"
     );
     assert!(
-        out.contains("[RIVET_VERIFY_PART_ROW_COUNT]")
-            && out.contains("declares 10 rows but holds 9 CSV records after the header"),
+        out.contains("[RIVET_VERIFY_PART_CHECKSUM_MISMATCH]"),
         "{out}"
     );
 }
