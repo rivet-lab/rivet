@@ -1478,6 +1478,14 @@ fn base_rig(engine: SourceType, table: &str, mongo_url: Option<&str>) -> Rig {
     }
 }
 
+/// [`base_rig`] into `out` with the URL in [`URL_ENV`]; the matrix grades verdicts, not rows.
+fn ungraded_rig(e: SourceType, table: &str, mongo_url: Option<&str>, out: &Path) -> Rig {
+    base_rig(e, table, mongo_url)
+        .dest_path(out.to_path_buf())
+        .source_url_env(URL_ENV)
+        .no_oracle(NO_ORACLE)
+}
+
 fn cdc_rig(engine: SourceType, table: &str, slot: &str) -> Rig {
     match engine {
         SourceType::Postgres => Rig::pg_cdc(table, slot),
@@ -2076,11 +2084,7 @@ fn run_type_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceTyp
             }
         };
         let out = tempfile::tempdir().expect("out dir");
-        let rig = base_rig(e, &table, None)
-            .mode("full")
-            .dest_path(out.path().to_path_buf())
-            .source_url_env(URL_ENV)
-            .no_oracle(NO_ORACLE);
+        let rig = ungraded_rig(e, &table, None, out.path()).mode("full");
         let h = rig_harness(&rig, &[], false);
         for (pair, o, ev) in grade_cell(&h, Expect::Either, codes) {
             emit(rows, &format!("{key}/{pair}"), o, &ev);
@@ -2142,13 +2146,10 @@ fn run_override_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: Sourc
                 sp.replace(['(', ')', ','], "_")
             );
             let out = tempfile::tempdir().expect("out dir");
-            let rig = base_rig(e, &fx.table, fx.mongo_url.as_deref())
+            let rig = ungraded_rig(e, &fx.table, fx.mongo_url.as_deref(), out.path())
                 .mode("full")
-                .dest_path(out.path().to_path_buf())
                 .export_line("columns:")
-                .export_line(&format!("  {}: \"{sp}\"", spell(e, probe)))
-                .source_url_env(URL_ENV)
-                .no_oracle(NO_ORACLE);
+                .export_line(&format!("  {}: \"{sp}\"", spell(e, probe)));
             let h = rig_harness(&rig, &[], false);
             for (pair, o, ev) in grade_cell(&h, Expect::Either, codes) {
                 emit(rows, &format!("{key}/{pair}"), o, &ev);
@@ -2379,10 +2380,7 @@ fn run_setting_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: Source
             }
         };
         let out = tempfile::tempdir().expect("out dir");
-        let rig = base_rig(e, &fx.table, fx.mongo_url.as_deref())
-            .dest_path(out.path().to_path_buf())
-            .source_url_env(URL_ENV)
-            .no_oracle(NO_ORACLE);
+        let rig = ungraded_rig(e, &fx.table, fx.mongo_url.as_deref(), out.path());
         let rig = (case.dest)(rig);
         let rig = match sql_of(e) {
             Some(eng) => eng.staged(rig, mode_key(case.mode), case.lines),
