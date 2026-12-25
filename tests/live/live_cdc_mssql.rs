@@ -3204,15 +3204,16 @@ fn mssql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
 /// A session that keeps altering `table`, each time in a transaction that is rolled back, and takes the locks of an `ALTER` and of the capture job that follows it in both orders: the table then `cdc.captured_columns`, and the reverse. Between the two it waits until a rivet session of `login` waits for it, and it starts with the first of them.
 struct AlteringSession {
     done: String,
-    writer: std::thread::JoinHandle<()>,
+    writer: std::thread::JoinHandle<i64>,
 }
 
 impl AlteringSession {
     /// Alter `dbo.table`, captured as `dbo_table`, beside the rivet sessions of `login` until told to stop.
     fn over(table: &str, login: &str) -> Self {
         let done = format!("{table}_done");
-        mssql_cdc_exec(&format!("CREATE TABLE dbo.{done} (held INT)"));
-        let stopped = format!("EXISTS (SELECT 1 FROM dbo.{done} WITH (NOLOCK))");
+        let stopped = format!(
+            "EXISTS (SELECT 1 FROM sys.extended_properties WITH (NOLOCK) WHERE name = '{done}')"
+        );
         let rivet = format!(
             "EXISTS (SELECT 1 FROM sys.dm_exec_sessions s \
                LEFT JOIN sys.dm_exec_requests r ON r.session_id = s.session_id \
@@ -3236,18 +3237,20 @@ impl AlteringSession {
              WHILE NOT {stopped} AND SYSDATETIME() < @end BEGIN \
                BEGIN TRAN; {record} {hold} {alter} ROLLBACK; \
                BEGIN TRAN; {alter} {hold} {record} ROLLBACK; \
-             END; INSERT INTO dbo.{done} VALUES (@held);"
+             END; SELECT @held;"
         );
-        let writer = std::thread::spawn(move || mssql_cdc_exec(&sql));
+        let writer = std::thread::spawn(move || mssql_cdc_query_i64(&sql));
         Self { done, writer }
     }
 
     /// End the session and say how often it held another one.
     fn stop(self) -> i64 {
-        mssql_cdc_exec(&format!("INSERT INTO dbo.{} VALUES (0)", self.done));
-        self.writer.join().expect("the altering session");
-        let held = mssql_cdc_query_i64(&format!("SELECT SUM(held) FROM dbo.{}", self.done));
-        mssql_cdc_drop_table(&format!("dbo.{}", self.done));
+        mssql_cdc_exec(&format!("EXEC sys.sp_addextendedproperty N'{}'", self.done));
+        let held = self.writer.join().expect("the altering session");
+        mssql_cdc_exec(&format!(
+            "EXEC sys.sp_dropextendedproperty N'{}'",
+            self.done
+        ));
         held
     }
 }
@@ -3286,7 +3289,7 @@ fn mssql_cdc_a_run_beside_an_alter_waits_and_delivers() {
     let (mut scn, login) = scenario_of_its_own_login("rivet_cdc_beside_alter");
     let mut delivered = Vec::new();
     for id in 1..=3 {
-        scn.sql(&format!("INSERT INTO dbo.{} VALUES ({id}, 10)", scn.table));
+        scn.sql(&insert_into(&scn.table, "id, v", &format!("{id}, 10")));
         scn.settle();
         let (out, held) = run_beside_an_alter(&scn, &login);
         let said = String::from_utf8_lossy(&out.stderr);
@@ -3304,10 +3307,7 @@ fn mssql_a_partial_capture_instance_is_refused_beside_an_alter() {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let (mut scn, login) = scenario_of_its_own_login("rivet_cdc_partalter");
     mssql_cdc_exec(&format!("ALTER TABLE dbo.{} ADD late INT", scn.table));
-    scn.sql(&format!(
-        "INSERT INTO dbo.{} VALUES (1, 10, 100)",
-        scn.table
-    ));
+    scn.sql(&insert_into(&scn.table, "id, v, late", "1, 10, 100"));
     scn.settle();
     let (out, held) = run_beside_an_alter(&scn, &login);
     assert!(held > 0, "the run never waited for the ALTER");
