@@ -258,6 +258,8 @@ mod live_mssql_incremental_isolation;
 mod live_mssql_money;
 #[path = "live/live_mssql_ns_override.rs"]
 mod live_mssql_ns_override;
+#[path = "live/live_mssql_oracle_cut_mid_row.rs"]
+mod live_mssql_oracle_cut_mid_row;
 #[path = "live/live_mssql_reconcile_repair.rs"]
 mod live_mssql_reconcile_repair;
 #[path = "live/live_mssql_resume.rs"]
