@@ -43,7 +43,8 @@ const NEXTEST: &str = ".config/nextest.toml";
 // 778 -> 746 (2026-12-18): ADR-0043 H14 step 2, the hand port lists of dev/pytools/legacy_stand.py derived from the x-stand entries.
 // 673 -> 650 (2026-12-22): ADR-0043 H4, the gate's skip-on-down probes and the `services=` port lists are gone.
 // 650 -> 647 (2026-12-23): the hand MongoDB copies of the cross-config cells are deleted.
-const PORT_LITERAL_PIN: usize = 647; // ratchet-pin: stand-port-literals (review 2027-02-01)
+// 647 -> 646 (2026-12-25): the CDC sweep script is deleted; the cdc-axis cells run in the live suite.
+const PORT_LITERAL_PIN: usize = 646; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 // 229 -> 228 (2026-12-15): ADR-0043 H7 PR 1, the deleted dev/stand/seeds/mongo_seed.py named a container in its usage text.
@@ -53,12 +54,14 @@ const PORT_LITERAL_PIN: usize = 647; // ratchet-pin: stand-port-literals (review
 // 219 -> 217 (2026-12-18): dev/mssql-ag/setup.sh names its containers by the project it is given, not by two literals.
 // 228 -> 226 (2026-12-18): the hand CDC sabotage cells that named their container in the ignore reason are generated from docs/sabotage-matrix.yaml.
 // 226 -> 215 (2026-12-19): merge of main into the H14 step 2 branch; the merged tree measures 215.
-const CONTAINER_LITERAL_PIN: usize = 210; // ratchet-pin: stand-container-literals (review 2027-02-01)
+// 210 -> 209 (2026-12-25): as above.
+const CONTAINER_LITERAL_PIN: usize = 209; // ratchet-pin: stand-container-literals (review 2027-02-01)
 
 // 450 -> 445 (2026-12-12): ADR-0043 H1 PR 1, the CDC DSN consts come from the stand registry dsn; each DSN a cell takes from its need lowers it.
 // 445 -> 442 (2026-12-15): ADR-0043 H7 PR 1, the Mongo seed URLs of dev/mongo/seed.js and the Makefile go with the fold into one seed.
 // 442 -> 441 (2026-12-18): ADR-0043 H14 step 2, the Makefile seed-mongo recipe no longer spells a DSN.
-const DSN_LITERAL_PIN: usize = 424; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
+// 424 -> 423 (2026-12-25): as above.
+const DSN_LITERAL_PIN: usize = 423; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
 
 // 3696 -> 3657 (2026-12-11): shrink after merging main 80506153 into #1468; H3 derives the reason from the need.
 // 3657 -> 3436 (2026-12-15): the generated operator-contract cells carry one reason, the stand, not the service (ADR-0043 H9 item 9).

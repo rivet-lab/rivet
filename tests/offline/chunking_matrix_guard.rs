@@ -88,10 +88,6 @@ const EXEMPT: &[(&str, &str)] = &[
         "tests/offline/attestation_matrix_guard.rs",
     ),
     (
-        "docs/cdc-axis-matrix.yaml",
-        "tests/offline/cdc_axis_matrix_guard.rs",
-    ),
-    (
         "docs/cdc-evidence-matrix.yaml",
         "tests/offline/cdc_evidence_matrix_guard.rs",
     ),
@@ -199,6 +195,8 @@ const MATRICES: &[(&str, usize)] = &[
     ("docs/cli-surface-matrix.yaml", 0),
     // Generated from `CdcFlag::ALL`.
     ("docs/cdc-cli-surface-matrix.yaml", 0),
+    // Generated from the fields, crash points and promises of tests/scenarios/src/cdc_axis.rs. 2 gaps, moved with the ledger: the empty fingerprint of a CDC manifest and a stream left running for hours.
+    ("docs/cdc-axis-matrix.yaml", 2),
     // Generated from `CommonKind::ALL` and the scenario registry; columns are the CSV promises.
     ("docs/csv-fidelity-matrix.yaml", 0),
     // Generated from `SourceMethod::ALL`.

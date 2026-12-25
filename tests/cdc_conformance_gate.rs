@@ -264,14 +264,11 @@ const CASES: &[(&str, Expect, Expect, Expect, Expect, Expect)] = &[
     ),
     (
         "fault_point_sweep",
-        Test("fn cdc_fault_point_sweep_every_phase_boundary_recovers"),
-        NA(
-            "the phase boundaries live in the shared sink/run_capture; swept \
-            once on the client engine",
-        ),
-        NA("same shared boundaries"),
-        NA("same shared sink/run_capture boundaries"),
-        NA("same shared sink/run_capture boundaries"),
+        Test("fn a_crash_at("),
+        Test("fn a_crash_at("),
+        Test("fn a_crash_at("),
+        Test("fn a_crash_at("),
+        Test("fn a_crash_at("),
     ),
     (
         "cross_oracle_full_surface",
@@ -338,16 +335,19 @@ fn every_cdc_engine_covers_every_conformance_case() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     // The ledger-generated batch-equals-CDC cells hold one test per engine.
     let parity = fs::read_to_string(root.join("tests/live/live_cdc_type_parity.rs")).unwrap();
+    let axis = fs::read_to_string(root.join("tests/live/live_cdc_axis.rs")).unwrap();
     let mut mysql_pg = fs::read_to_string(root.join("tests/live/live_cdc.rs")).unwrap();
     mysql_pg.push_str(&fs::read_to_string(root.join("tests/live/gremlin_cdc.rs")).unwrap());
     mysql_pg.push_str(&fs::read_to_string(root.join("tests/live/live_cdc_golden.rs")).unwrap());
     mysql_pg.push_str(&fs::read_to_string(root.join("tests/live/live_cdc_oracle.rs")).unwrap());
     mysql_pg.push_str(&fs::read_to_string(root.join("tests/live/live_cdc_mbt.rs")).unwrap());
     mysql_pg.push_str(&parity);
-    let mssql = fs::read_to_string(root.join("tests/live/live_cdc_mssql.rs")).unwrap() + &parity;
-    let mongo = fs::read_to_string(root.join("tests/live/live_cdc_mongo.rs")).unwrap();
+    mysql_pg.push_str(&axis);
+    let mssql =
+        fs::read_to_string(root.join("tests/live/live_cdc_mssql.rs")).unwrap() + &parity + &axis;
+    let mongo = fs::read_to_string(root.join("tests/live/live_cdc_mongo.rs")).unwrap() + &axis;
     let oracle =
-        fs::read_to_string(root.join("tests/live/live_cdc_oracledb.rs")).unwrap() + &parity;
+        fs::read_to_string(root.join("tests/live/live_cdc_oracledb.rs")).unwrap() + &parity + &axis;
 
     let mut missing = Vec::new();
     for (case, my, pg, ms, mo, ora) in CASES {
@@ -999,7 +999,8 @@ const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (revi
 // 122 -> 121 (2026-11-20, MYSQL_TIME_RANGE_REFUSED): the MySQL TIME refusal-text capture cell now compares the stream text with the source, so it left the presence bucket.
 // 119 -> 118 (2026-11-25, mssql-xml-text): the SQL Server refusal cell for an undecodable xml cell left, xml is delivered as text.
 // 118 -> 116 (2026-12-25): the hand cells of `rivet cdc` are generated and run through one body.
-const PIN_PRESENCE: usize = 116; // ratchet-pin: cdc-census-presence (review 2027-02-01)
+// 116 -> 115 (2026-12-25): the crash points of a stream are swept by the cdc-axis cells on every engine, not by a hand test on MySQL.
+const PIN_PRESENCE: usize = 115; // ratchet-pin: cdc-census-presence (review 2027-02-01)
 
 /// TIER 2 (harness audit, 2026-08-29): a test whose NAME makes a
 /// COMPLETENESS claim must carry a class-(a) INDEPENDENT oracle — not merely

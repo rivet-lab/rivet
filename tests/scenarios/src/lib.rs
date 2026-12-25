@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 pub mod artifact;
 pub mod attr;
+pub mod cdc_axis;
 pub mod cdc_flag;
 pub mod crash;
 pub mod csv;
