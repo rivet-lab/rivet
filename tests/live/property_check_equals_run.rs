@@ -2176,6 +2176,8 @@ enum Ids {
     Dense,
     Sparse,
     OneNull,
+    /// 36 characters each, as a uuid is spelled.
+    Text,
 }
 
 const SETTING_CASES: &[SettingCase] = &[
@@ -2296,6 +2298,19 @@ const SETTING_CASES: &[SettingCase] = &[
         code: "RIVET_PLAN_REJECTED",
         dest: Rig::dest_stdout,
     },
+    SettingCase {
+        key: "keyset-key-uuid",
+        mode: ExportMode::Chunked,
+        extra_column: None,
+        ids: Ids::Text,
+        lines: &[
+            "chunk_by_key: id",
+            "chunk_size: 500",
+            "columns: { id: uuid }",
+        ],
+        code: "RIVET_CONFIG_KEYSET_KEY_UUID_OVERRIDE",
+        dest: |r| r,
+    },
 ];
 
 /// Why `case` cannot exist on `e`; `None` where it is a cell.
@@ -2309,6 +2324,9 @@ fn setting_case_absent(e: SourceType, case: &SettingCase) -> Option<&'static str
     }
     if document && case.code == "RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID" {
         return Some("a collection has no typed column to override");
+    }
+    if e != SourceType::Mysql && case.ids == Ids::Text {
+        return Some("only MySQL refuses a uuid override on the keyset key");
     }
     (e == SourceType::Mysql && case.ids == Ids::Sparse)
         .then_some("run delivers a sparse key: MySQL gives no scan-free row estimate")
@@ -2330,13 +2348,18 @@ fn setting_table(e: SourceType, case: &SettingCase) -> Result<Fixture, String> {
         } else {
             " PRIMARY KEY"
         };
-        let columns = format!("id {}{key}, v {}{extra}", eng.int64(), eng.int32());
+        let id = match case.ids {
+            Ids::Text => "VARCHAR(36)",
+            Ids::Dense | Ids::Sparse | Ids::OneNull => eng.int64(),
+        };
+        let columns = format!("id {id}{key}, v {}{extra}", eng.int32());
         let (table, guard) = eng.create("pm_check_equals_run_set", &columns);
         eng.insert_rows(&table, "id, v", 1..=2000, |i| match case.ids {
             Ids::Dense => format!("({i}, 1)"),
             Ids::Sparse => format!("({}, 1)", i * 20),
             Ids::OneNull if i == 7 => "(NULL, 1)".to_string(),
             Ids::OneNull => format!("({i}, 1)"),
+            Ids::Text => format!("('00000000-0000-0000-0000-{i:012}', 1)"),
         });
         eng.refresh_row_estimate(&table);
         Fixture {
@@ -2391,6 +2414,48 @@ fn run_setting_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: Source
             let (o, ev) = provoked(o, ev, case.code);
             emit(rows, &format!("{key}/{pair}"), o, &ev);
         }
+    }
+}
+
+/// A keyset export of a table named without its schema or database, by a login that finds another table or none under that name.
+fn run_bare_name_cell(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceType) {
+    let key = format!("{}/chunked/bare-table-name/-", engine_key(e));
+    let Some(eng) = sql_of(e) else {
+        let why = "a collection has no schema, and its URL names the database";
+        return emit(rows, &key, Outcome::NotGraded, why);
+    };
+    let made = fixture(e, ExportMode::Incremental).and_then(|fx| {
+        caught(|| {
+            let login = eng.second_login(&fx.table);
+            let own = login.table_in_its_own_schema(eng.int64(), 1..=5);
+            if let Some(own) = &own {
+                own.create_again(eng.int64(), false);
+                own.copy(1..=5);
+                own.copy(1..=5);
+            }
+            (fx, own, login)
+        })
+    });
+    let (fx, own, login) = match made {
+        Ok(m) => m,
+        Err(why) => {
+            let why = format!("{NO_FIXTURE} {why}");
+            return emit(rows, &key, Outcome::NotGraded, &why);
+        }
+    };
+    let (url, code) = match own {
+        Some(_) => (login.url(), "RIVET_PLAN_CHUNK_KEY_UNUSABLE"),
+        None => (
+            eng.url().rsplit_once('/').expect("a database path").0,
+            "RIVET_CONFIG_SOURCE_URL_INVALID",
+        ),
+    };
+    let out = tempfile::tempdir().expect("out dir");
+    let rig = ungraded_rig(e, &fx.table, None, out.path()).source_url(url);
+    let rig = eng.staged(rig, "chunked", &["chunk_by_key: id", "chunk_size: 4"]);
+    for (pair, o, ev) in grade_cell(&rig_harness(&rig, &[], false), Expect::Refuse, codes) {
+        let (o, ev) = provoked(o, ev, code);
+        emit(rows, &format!("{key}/{pair}"), o, &ev);
     }
 }
 
@@ -2738,6 +2803,7 @@ fn run_dest_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>) {
             );
         }
     };
+    run_bucket_missing_cells(rows, codes, &fx.table);
     for ty in destination_types() {
         for n in [1, 2] {
             let key = format!("postgres/full/dest-{}-x{n}/-", ty.to_lowercase());
@@ -2764,6 +2830,22 @@ fn run_dest_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>) {
             for (pair, o, ev) in grade_cell(&h, Expect::Either, codes) {
                 emit(rows, &format!("{key}/{pair}"), o, &ev);
             }
+        }
+    }
+}
+
+/// A bucket destination that names no bucket, for each type that has one.
+fn run_bucket_missing_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, table: &str) {
+    for ty in ["s3", "gcs"] {
+        let yaml = format!(
+            "source:\n  type: postgres\n  url_env: {URL_ENV}\nexports:\n  - name: pm_check_equals_run\n    table: {table}\n    mode: full\n    format: parquet\n    destination: {{ type: {ty} }}\n"
+        );
+        let dir = tempfile::tempdir().expect("dir").keep();
+        let h = raw_harness(yaml, dir, Some(live_url(SourceType::Postgres)));
+        for (pair, o, ev) in grade_cell(&h, Expect::Refuse, codes) {
+            let (o, ev) = provoked(o, ev, "RIVET_CONFIG_DESTINATION_SETTING_MISSING");
+            let key = format!("postgres/full/dest-{ty}-bucket-missing/-/{pair}");
+            emit(rows, &key, o, &ev);
         }
     }
 }
@@ -2910,6 +2992,7 @@ fn the_live_matrix_agrees() {
         between_steps();
         run_prior_cells(&mut rows, &codes, e);
         run_setting_cells(&mut rows, &codes, e);
+        run_bare_name_cell(&mut rows, &codes, e);
         run_type_cells(&mut rows, &codes, e);
         run_override_cells(&mut rows, &codes, e);
     }
