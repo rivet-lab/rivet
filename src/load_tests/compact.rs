@@ -59,7 +59,7 @@ mod tests {
         inc.cursor_column = Some("updated_at".into());
         assert_eq!(
             compact_order_of(&inc, None).unwrap(),
-            CompactOrder::Cursor("updated_at".into())
+            CompactOrder::Cursor(crate::load::cdc::CursorKey::of("updated_at", &inc.specs))
         );
     }
 
