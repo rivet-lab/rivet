@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use super::cdc_admission::{AdmittedStream, Stream};
+use super::stored_progress::AdmittedProgress;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate_plan};
@@ -8,7 +10,6 @@ use crate::state::{ProgressClaim, StateStore};
 
 use super::BatchRunner;
 use super::RunOptions;
-use super::cdc_job::refuse_mixed_id_types;
 use super::chunked::{self, run_chunked_parallel_checkpoint};
 use super::dead_parts::{publish_under_lease, settle_run_lease};
 use super::manifest_writer::Delivery;
@@ -266,14 +267,46 @@ fn warn_then_check_settle(
     plan: &ResolvedRunPlan,
     mappings: Option<&[crate::types::TypeMapping]>,
 ) -> Result<()> {
-    if let Some(w) = unsettled_timestamp_cursor_warning(plan, mappings) {
+    if let Some(w) = unsettled_cursor_warning(plan, mappings) {
         log::warn!("{w}");
     }
     settle_columns_are_temporal(plan, mappings)
 }
 
+/// The warning for a run that continues past a stored value and can so pass a row that appears late, or None.
+pub(super) fn unsettled_cursor_warning(
+    plan: &ResolvedRunPlan,
+    mappings: Option<&[crate::types::TypeMapping]>,
+) -> Option<String> {
+    late_key_warning(plan).or_else(|| unsettled_timestamp_warning(plan, mappings))
+}
+
+/// The warning for a keyset read that continues past the last key of the run before, on an engine that has a remedy for it.
+fn late_key_warning(plan: &ResolvedRunPlan) -> Option<String> {
+    use crate::config::capability::EngineCapabilities as _;
+    let crate::plan::ExtractionStrategy::Keyset(kp) = &plan.strategy else {
+        return None;
+    };
+    let remedy = plan.source.source_type.keyset_rules().late_key_remedy?;
+    let continues = seeded!(
+        "continued-key-read-says-nothing-of-late-rows",
+        false,
+        kp.incremental
+    );
+    continues.then(|| {
+        format!(
+            "export '{}': each run reads only `{key}` above the last one read before — a document \
+             that appears after a run with a lower `{key}` is never exported, and the run still \
+             exits 0 (ids made in one second by two processes, a transaction that commits late). \
+             {remedy}",
+            plan.export_name,
+            key = kp.key_column,
+        )
+    })
+}
+
 /// The warning for an incremental cursor whose every column is date/time and has no `settle` window, or None.
-pub(super) fn unsettled_timestamp_cursor_warning(
+fn unsettled_timestamp_warning(
     plan: &ResolvedRunPlan,
     mappings: Option<&[crate::types::TypeMapping]>,
 ) -> Option<String> {
@@ -1471,7 +1504,7 @@ fn claim_export_run<'s>(
     plan: &ResolvedRunPlan,
     tail: &TailPolicy<'_>,
 ) -> Result<(
-    ProgressClaim<'s>,
+    AdmittedProgress<'s>,
     crate::state::LoadLease<'s>,
     Option<ResolvedRunPlan>,
 )> {
@@ -1480,12 +1513,8 @@ fn claim_export_run<'s>(
             Some(_) => e,
             None => state_not_writable(&plan.export_name, &e),
         })?;
-    let progress = state.claim(plan.progress_key())?;
-    if let Some(config) = tail.config {
-        super::renamed::refuse_renamed_export(config, state, progress.key())?;
-    }
-    let loaded = tail.config.is_some_and(|c| c.load.is_some());
-    super::lost_state::refuse_lost_state(Some(state), plan, loaded)?;
+    let claim = state.claim(plan.progress_key())?;
+    let progress = AdmittedProgress::of(state, tail.config, plan, claim)?;
     let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;
     let marked = super::finalize::mark_unmarked_runs(state, plan, tail.family);
     super::finalize::may_replace_the_manifest(&plan.export_name, &marked)?;
@@ -1530,7 +1559,7 @@ fn settle_summary_status(
 /// Run `plan` on the batch runner its strategy dispatches to.
 fn run_batch_runner(
     state: &StateStore,
-    progress: &crate::state::ProgressClaim<'_>,
+    progress: &AdmittedProgress<'_>,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     (config_path, chunk_source): (&str, chunked::ChunkSource),
@@ -1983,44 +2012,19 @@ fn run_snapshot_legs(
     }
 }
 
-/// Refuse captured tables this run cannot go on with (another table under a name, mixed `_id` types under a baseline), else what it reads.
-fn hold_tables(
-    opts: &RunOptions<'_>,
-    (config, export, config_path): (&Config, &ExportConfig, &str),
-    state: &StateStore,
-    meta: &mut Option<Box<dyn crate::source::Source>>,
-    pending: &[ExportConfig],
-) -> Result<super::cdc_tables::CapturedNumbers> {
-    let tables = super::cdc_tables::refuse_replaced_tables(
-        opts.engines,
-        config,
-        export,
-        state,
-        config_path,
-        meta.as_deref_mut(),
-        pending,
-    )?;
-    if !pending.is_empty() {
-        let config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
-        refuse_mixed_id_types(opts.engines, config, export, config_dir)?;
-    }
-    Ok(tables)
-}
-
-/// A stop before the baseline legs: releases a first run's anchor, notifies and fails the export.
+/// A stop before the baseline legs: releases a first run's anchor and records the failed run.
 fn stop_around_baseline(
-    config: &Config,
-    export: &ExportConfig,
+    stream: Stream<'_>,
     state: &StateStore,
     first_run: Option<super::cdc_release::FirstRun>,
     e: anyhow::Error,
 ) -> (Result<()>, RunSummary) {
-    let summary = synthetic_failed_summary(&export.name, &e);
+    let summary = super::cdc_job::refused_run(stream, state, &e);
     let stopped = Err(e);
     if let Some(first) = first_run {
-        first.release_after(config, state, &stopped);
+        first.release_after(stream.config, state, &stopped);
     }
-    crate::notify::maybe_send(config.notifications.as_ref(), &summary);
+    summary.emit_finished();
     (stopped, summary)
 }
 
@@ -2057,10 +2061,6 @@ pub fn run_export_job_inner(
             let summary = synthetic_failed_summary(&export.name, &e);
             return (Err(e), summary);
         }
-        let grants = match super::cdc_job::resolve_grants(opts.engines, config, export) {
-            Ok(g) => g,
-            Err(e) => return stop_around_baseline(config, export, state, None, e),
-        };
         let mut meta = opts.engines.create_source(&config.source).ok();
         let first_run = super::cdc_release::FirstRun::of(
             opts.engines,
@@ -2070,30 +2070,18 @@ pub fn run_export_job_inner(
             config_path,
             meta.as_deref_mut(),
         );
-        let pending = match super::cdc_job::initial_snapshot_pending(
+        let stream = Stream {
+            engines: opts.engines,
             config,
             export,
-            state,
             config_path,
-            grants.as_ref(),
-            opts,
-        ) {
-            Ok(p) => p,
-            Err(e) => return stop_around_baseline(config, export, state, first_run, e),
         };
-        if let Err(e) = super::cdc_job::refuse_lost_file_anchor(config, export, state, config_path)
-        {
-            return stop_around_baseline(config, export, state, None, e);
-        }
-        let tables = match hold_tables(
-            opts,
-            (config, export, config_path),
-            state,
-            &mut meta,
-            &pending,
-        ) {
-            Ok(tables) => tables,
-            Err(e) => return stop_around_baseline(config, export, state, first_run, e),
+        let validated = opts.validate || opts.reconcile;
+        let admitted = AdmittedStream::of(stream, Some(state), meta.as_deref_mut(), validated)
+            .and_then(|admitted| admitted.begin(state).map(|pending| (admitted, pending)));
+        let (admitted, pending) = match admitted {
+            Ok(admitted) => admitted,
+            Err(e) => return stop_around_baseline(stream, state, first_run, e),
         };
         let meta = if pending.is_empty() { meta } else { None };
         let outcomes = run_snapshot_legs(
@@ -2113,11 +2101,11 @@ pub fn run_export_job_inner(
                 export,
                 state,
                 opts,
-                grants,
+                &admitted,
                 meta,
             );
             super::cdc_job::record_file_anchor(config, export, state, config_path, &outcome.0);
-            tables.keep(state, &outcome.0);
+            admitted.keep(state, &outcome.0);
             outcome
         });
         if let Some(first) = first_run {
@@ -4101,7 +4089,7 @@ mod tests {
                 mode,
                 settle,
             });
-            unsettled_timestamp_cursor_warning(&plan, Some(&mappings))
+            unsettled_cursor_warning(&plan, Some(&mappings))
         };
         let expected = "export 'orders': incremental cursor `updated_at` is a timestamp without time zone column and `settle` is not set — a row committed late, or re-stamped with a value equal to or older than the stored cursor, is never exported (the filter is `cursor > last`). Add `settle: { after: <longer than your longest write transaction> }` to this export to hold rows back until they are older than that by the source clock";
         assert_eq!(
@@ -4119,9 +4107,31 @@ mod tests {
         assert!(with("id", Some("created_at"), Coalesce, None).is_none());
         assert!(with("updated_at", Some("id"), Coalesce, None).is_none());
         assert!(with("id", Some("created_at"), SingleColumn, None).is_none());
-        assert!(
-            unsettled_timestamp_cursor_warning(&chunked_plan_with_quality(None), None).is_none()
-        );
+        assert!(unsettled_cursor_warning(&chunked_plan_with_quality(None), None).is_none());
+    }
+
+    /// A MongoDB read continued past the last `_id` warns with its remedy; a whole re-read and a SQL key do not.
+    #[test]
+    fn a_continued_mongo_key_warns_of_late_documents() {
+        use crate::config::SourceType;
+        use crate::plan::KeysetPlan;
+        let warned = |engine, incremental| {
+            let mut plan = chunked_plan_with_quality(None);
+            plan.source.source_type = engine;
+            plan.strategy = ExtractionStrategy::Keyset(KeysetPlan {
+                key_column: "_id".into(),
+                chunk_size: 10,
+                checkpoint: true,
+                incremental,
+                parallel: 1,
+                key_rest: Vec::new(),
+            });
+            unsettled_cursor_warning(&plan, None)
+        };
+        let expected = "export 'orders': each run reads only `_id` above the last one read before — a document that appears after a run with a lower `_id` is never exported, and the run still exits 0 (ids made in one second by two processes, a transaction that commits late). Use `mode: cdc` (it needs a replica set) when no document may be missed, or remove `resume` to read the whole collection every run";
+        assert_eq!(warned(SourceType::Mongo, true).as_deref(), Some(expected));
+        assert!(warned(SourceType::Mongo, false).is_none());
+        assert!(warned(SourceType::Postgres, true).is_none());
     }
 
     #[test]
@@ -5175,6 +5185,14 @@ mod harm_bracket_tests {
 
         fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> crate::error::Result<()> {
             NOTHING.ensure_cdc_anchor(anchor)
+        }
+
+        fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> crate::error::Result<()> {
+            NOTHING.refuse_a_lost_cdc_position(at)
+        }
+
+        fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> crate::error::Result<()> {
+            NOTHING.refuse_a_removed_cdc_table(at)
         }
 
         fn cdc_cell_rules(&self) -> &'static crate::source::cdc::value::CellRules {
