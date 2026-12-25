@@ -1852,13 +1852,10 @@ fn advance_the_slot(rig: &mut Rig) {
 fn pg_on_its_own_slot(tag: &str, text: bool) -> CdcScenario {
     let s = CdcScenario::pg_with(tag, "id BIGINT PRIMARY KEY, v BIGINT", |r, _| r);
     let slot = slot_of(&s.rig);
-    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
-        .expect("connect postgres-cdc");
-    c.execute("SELECT pg_drop_replication_slot($1)", &[&slot])
-        .expect("drop the scenario's slot");
-    c.batch_execute(&format!("DROP PUBLICATION {slot}"))
-        .expect("drop the scenario's publication");
+    drop(Slot::new(slot.clone()));
     if text {
+        let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+            .expect("connect postgres-cdc");
         text_slot(&mut c, &slot);
     }
     s
