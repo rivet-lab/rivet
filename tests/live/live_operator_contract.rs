@@ -3122,6 +3122,60 @@ fn validate_does_not_pass_a_part_whose_bytes_changed(kind: SourceType) {
     }
 }
 
+/// The operator-contract row `validate_part_without_a_checksum` on the source `kind`.
+fn validate_names_the_parts_without_a_recorded_checksum(kind: SourceType) {
+    needs_source::<()>(kind);
+    let graded = |rig: Rig| {
+        rig.run_ok();
+        let validated = |args: &[&str], said: bool| {
+            let out = rig.cli(args);
+            let printed = text(&out);
+            assert!(out.status.success(), "{printed}");
+            assert_eq!(
+                printed.contains("RIVET_VERIFY_CHECKSUM_NOT_RECORDED"),
+                said,
+                "{args:?}\n{printed}"
+            );
+            printed
+        };
+        validated(&["validate"], false);
+
+        let manifest = rig.out_dir().join("manifest.json");
+        let mut m: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        m["parts"][0]["content_fingerprint"] = "".into();
+        let parts = m["parts"].as_array().unwrap().len();
+        let bytes = serde_json::to_vec_pretty(&m).unwrap();
+        std::fs::write(&manifest, &bytes).unwrap();
+        std::fs::write(
+            rig.out_dir().join("_SUCCESS"),
+            rivet::manifest::success_marker_body(&bytes),
+        )
+        .unwrap();
+
+        let printed = validated(&["validate"], true);
+        let line = format!(
+            "warning: [RIVET_VERIFY_CHECKSUM_NOT_RECORDED] 1 of {parts} part(s) have no recorded checksum"
+        );
+        assert!(
+            printed.contains(&line) && printed.contains("status: PASSED"),
+            "{printed}"
+        );
+        validated(&["validate", "--format", "json"], true);
+        validated(&["validate", "--depth", "sample"], false);
+    };
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, _guard) = id_v_table(engine, "oc_nosum", ROWS);
+            graded(engine.rig(&table));
+        }
+        LiveSource::Mongo => {
+            let (url, _m, _guard) = mongo_db("oc_nosum", ROWS);
+            graded(Rig::mongo_batch("t").source_url(&url));
+        }
+    }
+}
+
 /// The operator-contract row `validate_changed_cdc_part` on the source `kind`: the baseline's part, and a change part of a run that was not the last.
 fn validate_does_not_pass_a_cdc_part_whose_bytes_changed(kind: SourceType) {
     needs_stream::<()>(kind);
@@ -7640,6 +7694,42 @@ fn validate_does_not_pass_a_part_whose_bytes_changed_oracle() {
 fn validate_does_not_pass_a_part_whose_bytes_changed_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     validate_does_not_pass_a_part_whose_bytes_changed(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_names_the_parts_without_a_recorded_checksum_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_names_the_parts_without_a_recorded_checksum(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_names_the_parts_without_a_recorded_checksum_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_names_the_parts_without_a_recorded_checksum(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_names_the_parts_without_a_recorded_checksum_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_names_the_parts_without_a_recorded_checksum(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_names_the_parts_without_a_recorded_checksum_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_names_the_parts_without_a_recorded_checksum(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_names_the_parts_without_a_recorded_checksum_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_names_the_parts_without_a_recorded_checksum(SourceType::Mongo)
 }
 
 #[test]

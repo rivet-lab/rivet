@@ -10678,3 +10678,20 @@ seeds:
         na: "the reader fetches from an open query - the server holds no fetched rows"
       mongo:
         na: "a cursor's getMore returns documents as they are read - the server holds no batch in a sort area"
+
+  - name: uncompared-parts-unsaid
+    class: "`rivet validate` says PASSED over a part whose manifest records no fingerprint and does not say that its bytes were compared with nothing"
+    history: "2026-12-25 - found beside row 19 of the bug walk: a manifest of an older version, or of a chunked run it resumed, records none for some parts"
+    scope: source
+    switch: uncompared-parts-unsaid
+    engines:
+      postgres:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_postgres]
+      mysql:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_mysql]
+      mssql:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_mssql]
+      oracle:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_oracle]
+      mongo:
+        cells: [validate_names_the_parts_without_a_recorded_checksum_mongo]

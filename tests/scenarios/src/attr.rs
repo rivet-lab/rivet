@@ -5561,6 +5561,18 @@ define_scenarios! {
             stem: "validate_does_not_pass_a_part_whose_bytes_changed",
         }),
     };
+    ContractValidatePartWithoutAChecksum => {
+        matrix: OperatorContract,
+        id: "validate_part_without_a_checksum",
+        what: "`rivet validate` over a manifest that records no fingerprint for a part passes and warns by RIVET_VERIFY_CHECKSUM_NOT_RECORDED how many parts were not compared, in text and in JSON; a manifest that records them all gives no warning",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_names_the_parts_without_a_recorded_checksum",
+            stem: "validate_names_the_parts_without_a_recorded_checksum",
+        }),
+    };
     ContractValidateChangedCdcPart => {
         matrix: OperatorContract,
         id: "validate_changed_cdc_part",
