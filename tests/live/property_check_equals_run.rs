@@ -24,9 +24,7 @@ const R_PLAN: &str =
 const R_LOADS: &str = "2026-11-10: state loads on a config path that does not exist prints an empty list and exits 0; closes when it opens the config through the seam its state siblings use";
 const R_STRICT: &str = "2026-11-08: check --strict refuses a config target run accepts; closes when run and check agree on config target";
 
-const R_PRIOR: &str = "2026-12-02: check and doctor pass a lost CDC checkpoint that run refuses (RIVET_SOURCE_CDC_CHECKPOINT_INVALID); closes when plan_run reads the checkpoint through run's refuse_lost_file_anchor and the Postgres slot check";
 const R_UNCODED: &str = "2026-11-10: run or a pre-run command refuses without a RIVET_ code, so the pair cannot agree on the stop; closes when each refusal is raised through its coded seam";
-const R_URL: &str = "2026-11-10: check passes a mongodb URL without a database that run refuses as invalid; closes when check parses the source URL through run's parser";
 const R_STRICT_TYPE: &str = "2026-11-10: check --strict refuses an unsafe type mapping run delivers; closes when run and check --strict read one type-safety verdict";
 
 /// RED cells accepted on main: `<mode>/<shape>` (a prefix), `<pair> pre[..] run[..]` and a dated reason with what closes it; the list only shrinks.
@@ -107,11 +105,6 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
         R_WRAP,
     ),
     (
-        "cdc/unknown-table",
-        "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_SOURCE_CDC_PREREQUISITE]",
-        R_WRAP,
-    ),
-    (
         "incremental/cursor-missing",
         "plan-apply pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
         R_PLAN,
@@ -142,21 +135,6 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
         R_WRAP,
     ),
     (
-        "cdc/unknown-table",
-        "check-run pre[exit=0 code=-] run[exit=1 code=RIVET_CONFIG_SOURCE_URL_INVALID]",
-        R_URL,
-    ),
-    (
-        "cdc/prior-checkpoint-lost",
-        "check-run pre[exit=0 code=-] run[exit=5 code=RIVET_SOURCE_CDC_CHECKPOINT_INVALID]",
-        R_PRIOR,
-    ),
-    (
-        "cdc/prior-checkpoint-lost",
-        "check-strict-run pre[exit=0 code=-] run[exit=5 code=RIVET_SOURCE_CDC_CHECKPOINT_INVALID]",
-        R_PRIOR,
-    ),
-    (
         "full/path-ExportConfig-query_file-cwd-only",
         "check-strict-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=-]",
         R_UNCODED,
@@ -170,11 +148,6 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
         "full/override-time_spent-",
         "check-strict-run pre[exit=1 code=RIVET_TYPE_UNSAFE_MAPPING] run[exit=0 code=-]",
         R_STRICT_TYPE,
-    ),
-    (
-        "cdc/prior-checkpoint-lost",
-        "doctor-run pre[exit=0 code=-] run[exit=5 code=RIVET_SOURCE_CDC_CHECKPOINT_INVALID]",
-        R_PRIOR,
     ),
     (
         "cdc/unknown-table",
