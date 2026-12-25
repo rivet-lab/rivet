@@ -507,7 +507,7 @@ fn mutate(engine: SqlEngine, table: &str, value: &str) {
         "add_column" => engine.exec(&format!("ALTER TABLE {table} ADD extra_col INT")),
         "truncate" => engine.exec(&format!("TRUNCATE TABLE {table}")),
         "drop_recreate" => {
-            engine.exec(&format!("DROP TABLE {table}"));
+            engine.drop_table(table);
             engine.range_table_again(table);
             engine.insert(table, 1..=N, 180, Some(10));
         }

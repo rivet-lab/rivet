@@ -103,8 +103,14 @@ impl ResolvedRunPlan {
             .filter(|name| !NOT_SHAPING.contains(name))
             .chain(SHAPING.iter().copied())
             .collect();
-        let found = crate::state::picked_by_the_login(&self.found_tables)
-            .map(|tables| ("source.url".to_string(), digest(Some(&Value::from(tables)))));
+        let picked = self.found_tables.iter().filter(|t| !t.written);
+        let picked: Vec<String> = picked.map(|t| t.name()).collect();
+        let found = (!picked.is_empty())
+            .then(|| ("source.url".to_string(), digest(Some(&Value::from(picked)))));
+        let numbers = self.found_tables.iter().filter_map(|table| {
+            let number = digest(Some(&Value::from(table.number.as_deref()?)));
+            Some((format!("source table {}", table.name()), number))
+        });
         RunShape::new(
             names
                 .into_iter()
@@ -116,6 +122,7 @@ impl ResolvedRunPlan {
                     (key.to_string(), digest(fields.get(name)))
                 })
                 .chain(found)
+                .chain(numbers)
                 .collect(),
         )
     }
@@ -126,6 +133,7 @@ mod tests {
     use super::*;
     use crate::config::{CompressionType, FormatType};
     use crate::plan::test_support::test_plan;
+    use crate::state::FoundTable;
 
     /// The field names of `ResolvedRunPlan`, read from its declaration.
     fn plan_fields() -> Vec<String> {
@@ -177,19 +185,37 @@ mod tests {
         assert_eq!(keys, want);
     }
 
+    /// The number of each table a run read is part of its shape, by the table's name, whoever picked its schema.
+    #[test]
+    fn a_run_over_a_table_created_again_has_another_shape() {
+        let numbered = |schema: &str, number: &str| {
+            let mut plan = test_plan();
+            let number = Some(number.to_string());
+            plan.found_tables = vec![FoundTable::new(schema, Some(schema), "t", number)];
+            plan.run_shape()
+        };
+        let was = numbered("mta", "7");
+        assert_eq!(numbered("mta", "7"), was);
+        assert_eq!(
+            numbered("mta", "8").changed_from(&was),
+            ["source table mta.t"]
+        );
+        assert!(numbered("mtb", "8").changed_from(&was).is_empty());
+        assert!(test_plan().run_shape().changed_from(&was).is_empty());
+    }
+
     /// The schemas a run found its tables in are part of its shape once they are known.
     #[test]
     fn a_run_in_another_schema_has_another_shape() {
-        let found_in = |tables: &[&str]| {
+        let found_in = |schema: &str, written: Option<&str>| {
             let mut plan = test_plan();
-            plan.found_tables = tables.iter().map(|s| s.to_string()).collect();
+            plan.found_tables = vec![FoundTable::new(schema, written, "t", None)];
             plan.run_shape()
         };
-        assert_eq!(found_in(&[]), test_plan().run_shape());
-        assert_eq!(found_in(&["mta.t"]), found_in(&["mta.t"]));
-        assert_ne!(found_in(&["mta.t"]), found_in(&["mtb.t"]));
-        assert_eq!(found_in(&["=mta.t"]), test_plan().run_shape());
-        assert!(found_in(&["mta.t"]).names().contains("source.url"));
+        assert_eq!(found_in("mta", None), found_in("mta", None));
+        assert_ne!(found_in("mta", None), found_in("mtb", None));
+        assert_eq!(found_in("mta", Some("mta")), test_plan().run_shape());
+        assert!(found_in("mta", None).names().contains("source.url"));
     }
 
     #[test]

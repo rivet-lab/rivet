@@ -547,6 +547,28 @@ impl SqlEngine {
         ));
     }
 
+    /// Drop `table` under the guard that made it.
+    pub fn drop_table(self, table: &str) {
+        self.exec(&format!("DROP TABLE {table}"));
+    }
+
+    /// Drop `table`, made by [`SqlEngine::range_table`], and create it again with the rows it held.
+    pub fn drop_and_create_again(self, table: &str) {
+        let (kept, _guard) = self.range_table("kept");
+        let copy = |to: &str, from: &str| {
+            self.exec(&add_rows_sql(to, &format!("SELECT * FROM {from}")));
+        };
+        copy(&kept, table);
+        self.drop_table(table);
+        self.range_table_again(table);
+        copy(table, &kept);
+    }
+
+    /// Whether the catalog numbers a table anew when it is created again, where a login may read the number (not MySQL).
+    pub fn numbers_a_new_table(self) -> bool {
+        !matches!(self, SqlEngine::Mysql)
+    }
+
     /// The compose service and URL of this engine's second database when its server cannot create one, else None; the skip-policy guard and the cell generator read the arms.
     fn second_service(self) -> Option<SecondService> {
         match self {

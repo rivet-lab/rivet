@@ -483,9 +483,21 @@ pub fn accept_state(
             }
             moved
         }
-        crate::state::Accepted::Rebound { held, was, now } => Some(format!(
-            "stored progress ({held}) written reading `{was}` is kept for `{now}` by `rivet state accept`"
-        )),
+        crate::state::Accepted::Rebound {
+            held,
+            was,
+            now,
+            recreated,
+        } => {
+            let kept = format!(
+                "stored progress ({held}) written reading `{was}` is kept for `{now}` by `rivet state accept`"
+            );
+            journal_acceptance(&state, export_name, kept)?;
+            if !recreated {
+                return Ok(());
+            }
+            super::refilled::accept_the_newest_row(&state, &plan, &key, engines)?
+        }
         crate::state::Accepted::Rekeyed { held, from } => Some(format!(
             "stored progress ({held}) held on source `{from}` is moved onto source `{source}` by `rivet state accept`"
         )),
