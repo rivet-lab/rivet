@@ -170,10 +170,7 @@ const MATRICES: &[(&str, usize)] = &[
     // Lowered 5 -> 0 (2026-10-08): Oracle clean-state, rapid-run and keyset two-run cells; assert_no_loss now requires each declared row once.
     // Raised 0 -> 3 (2026-11-06): mid-row cut retry unproven on mssql/mongo/oracle; closed by a live cut cell per engine (0.33.1).
     ("docs/resilience-matrix.yaml", 3),
-    // Warehouse-load — the resolver + Parquet→warehouse-AUTOLOAD axis, keyed on the 4
-    // ExportTarget variants, not source engines. Caught + fixed 3 resolver bugs
-    // (SF/DuckDB/CH decimal ceilings). 0 gaps on THAT axis; most cells are offline
-    // resolver tests, and `rivet load` (declared schema) is not graded here.
+    // Generated from `CommonKind::ALL`, `TargetOutcome` and the scenario registry; columns are the export targets.
     ("docs/warehouse-load-matrix.yaml", 0),
     // Fail-loud / error-surface — the inverse of silent corruption: every
     // unrecoverable degradation fails LOUD, not silently. Cross-references the CDC
@@ -426,7 +423,7 @@ struct Scenario {
     /// Capability ids the row's engine cells derive from; `capability_matrix_guard` grades them against the seam's answers, and a column the seam refuses is absent.
     #[serde(default)]
     needs: Vec<String>,
-    /// The common kind a derived `type_*` row grades; an engine that reads no column as it is absent.
+    /// The common kind a derived `type_*` row grades; an engine that reads no column as it, or a warehouse that refuses it, is absent.
     #[serde(default)]
     reads: Option<String>,
     /// The runners a generated runner row is about; one outside it, or carried by the row's `seam:`, is absent.
@@ -505,7 +502,7 @@ const ORACLE_TRACKED: &[(&str, usize)] = &[
 ]; // ratchet-pin: end
 
 impl Scenario {
-    /// Whether the row of the ledger `path` grades a kind that `engine` does not hold.
+    /// Whether the row of the ledger `path` grades a kind that `engine`, an engine or a warehouse, does not hold.
     fn unread_on(&self, engine: &str, path: &str) -> bool {
         self.reads.as_deref().is_some_and(|label| {
             let kind = CommonKind::ALL
@@ -516,7 +513,9 @@ impl Scenario {
                 "docs/cdc-type-fidelity-matrix.yaml" => rivet_scenarios::kind::cdc_engines(kind),
                 _ => rivet_scenarios::kind::engines(kind),
             };
+            let targets = rivet_scenarios::kind::targets(kind);
             !engines.iter().any(|e| e.label() == engine)
+                && !targets.iter().any(|t| t.label() == engine)
         })
     }
 

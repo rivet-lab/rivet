@@ -1,6 +1,6 @@
 //! Shared Parquet assertions and DB setup for type-matrix live tests.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use arrow::array::types::{Decimal128Type, TimestampMicrosecondType};
 use arrow::array::{
@@ -12,10 +12,12 @@ use chrono::NaiveDateTime;
 use mysql::prelude::Queryable;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use postgres::NoTls;
+use rivet::types::target::ExportTarget;
+use tempfile::TempDir;
 
 use crate::common::{
-    MSSQL_URL, MYSQL_URL, POSTGRES_URL, mssql_drop_table, mssql_exec, run_rivet_export,
-    unique_name, write_config,
+    MSSQL_URL, MYSQL_URL, POSTGRES_URL, mssql_drop_table, mssql_exec, rivet_command,
+    run_rivet_export, unique_name, write_config,
 };
 
 /// RAII guard for the PostgreSQL matrix table + companion enum type. Drops
@@ -493,20 +495,15 @@ exports:
     );
 }
 
-/// Run the canonical PG type-matrix export and write the resulting Parquet
-/// (or CSV) into `out_dir`. Shared by the original Parquet/CSV roundtrips and
-/// the DuckDB / ClickHouse validators (ADR-0014 §4).
-pub fn run_pg_matrix_export(table_name: &str, format: &str, out_dir: &Path) {
+/// The config of the canonical PG type-matrix export into `out_dir`, a CSV one without the list columns, with its folder and the export's name.
+fn pg_matrix_config(table_name: &str, format: &str, out_dir: &Path) -> (TempDir, PathBuf, String) {
     let export_name = unique_name("type_rt_pg");
     let cfg_dir = tempfile::tempdir().unwrap();
-    // CSV has no array cell — drop the List columns (Parquet keeps them).
     let columns = if format == "csv" {
         PG_MATRIX_COLUMNS_CSV
     } else {
         PG_MATRIX_COLUMNS
     };
-    // CSV has no compression encoder — rivet (correctly) refuses `csv + zstd`
-    // rather than silently drop the codec, so the CSV variant must use `none`.
     let compression = if format == "csv" { "none" } else { "zstd" };
     let yaml = format!(
         r#"
@@ -529,6 +526,36 @@ exports:
         out_dir = out_dir.display()
     );
     let cfg_path = write_config(&cfg_dir, &yaml);
+    (cfg_dir, cfg_path, export_name)
+}
+
+/// The columns `rivet check --type-report --target` prints for the canonical PG type-matrix export.
+pub fn pg_matrix_report(table_name: &str, target: ExportTarget) -> Vec<serde_json::Value> {
+    let (dir, cfg_path, _) = pg_matrix_config(table_name, "parquet", Path::new("out"));
+    let args = [
+        "check",
+        "--type-report",
+        "--json",
+        "--target",
+        target.label(),
+    ];
+    let out = rivet_command(&args, &[])
+        .arg("--config")
+        .arg(&cfg_path)
+        .current_dir(dir.path())
+        .output()
+        .expect("spawn rivet check");
+    let said = String::from_utf8_lossy(&out.stderr);
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("rivet check --target {}: {e}\n{said}", target.label()));
+    report["columns"].as_array().expect("`columns`").clone()
+}
+
+/// Run the canonical PG type-matrix export and write the resulting Parquet
+/// (or CSV) into `out_dir`. Shared by the original Parquet/CSV roundtrips and
+/// the DuckDB / ClickHouse validators (ADR-0014 §4).
+pub fn run_pg_matrix_export(table_name: &str, format: &str, out_dir: &Path) {
+    let (_dir, cfg_path, export_name) = pg_matrix_config(table_name, format, out_dir);
     let out = run_rivet_export(&cfg_path, &export_name);
     assert!(
         out.status.success(),
