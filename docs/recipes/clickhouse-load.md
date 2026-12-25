@@ -1,10 +1,9 @@
-# Loading rivet Parquet into ClickHouse (preview)
+# Loading rivet Parquet into ClickHouse
 
-> **Status: Preview.** Live-tested against ClickHouse 24.8, 25.8, 26.3, 26.8 and 26.10
-> (the stand's `clickhouse` compose service, 24.8 by default; `dev/clickhouse/version_matrix.py`
-> runs the gate's ClickHouse cells on each version, but only when started by hand: the release
-> gate runs 24.8 alone). See [Known limits](#known-limits) and
-> [engine maturity](../engine-maturity.md) for what is still open before GA.
+> **Status: GA.** Tested live against ClickHouse 24.8, 25.8, 26.3, 26.8 and 26.10, on one
+> server and on two replicas. The release gate runs 24.8; the other versions run by hand.
+> The ClickHouse Cloud service has not been tested. See [Known limits](#known-limits) and
+> [engine maturity](../engine-maturity.md) for the evidence.
 
 `rivet load` writes an export's Parquet into ClickHouse over the HTTP interface
 ([ADR-0035](../adr/0035-clickhouse-load-target.md)). The export may land in GCS, S3
@@ -212,6 +211,7 @@ works the same way: name it in `named_collection:`.
   `RENAME` that swap a table in, are not: the load fails and the next `rivet load`
   starts that table over (a full load keeps serving the old table until its swap).
   ADR-0035 CH13 lists every statement.
+- **ClickHouse Cloud is not tested.** Every check ran on self-managed servers.
 - **Replicas.** In a database with `ENGINE = Replicated` rivet creates replicated tables
   (`ReplicatedMergeTree`, `ReplicatedReplacingMergeTree`), so every replica serves the rows.
   In any other database it creates plain `MergeTree` tables, which ClickHouse Cloud turns
