@@ -42,6 +42,7 @@ pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
         reprints: |native| native.eq_ignore_ascii_case("uuid"),
         text: server_text,
         text_is_utf8: false,
+        retyped: |_, _, _| None,
     };
 
 /// The 16 bytes of a uuid as the server prints them, every other cell untouched.
@@ -189,6 +190,8 @@ pub(crate) struct PgChangeStream {
     pub(super) barrier_nonce: Option<String>,
     /// The export's checkpoint file, kept at the slot's position before every advance rivet makes.
     checkpoint: Option<std::path::PathBuf>,
+    /// The cells of the batch in hand under the types their columns have now.
+    retyped: super::retyped_text::RetypedText,
     /// `columns_from: grants`: the columns each captured table may deliver, as the run resolved them.
     readable: Option<std::sync::Arc<HashMap<String, ReadableColumns>>>,
 }
@@ -794,19 +797,14 @@ impl PgChangeStream {
                 bare_schema.insert(cfg.clone(), sch);
             }
         }
-        let existing = slot_plugin_on(&mut client, slot)?;
-        let created = existing.is_none();
-        super::slot_move::check_for_an_interrupted_move(&mut client, at, existing.is_some())?;
-        let plugin = match slot_action(slot, existing.is_some(), prior) {
-            SlotAction::Reuse => {
-                refuse_a_foreign_slot_plugin(slot, existing.clone())?;
-                refuse_a_slot_another_reader_advanced(&mut client, slot, checkpoint)?;
-                existing.unwrap_or(SlotPlugin::TestDecoding)
-            }
-            SlotAction::Refuse(why) => {
-                return Err(crate::source::cdc::checkpoint_identity::log_gap(why));
-            }
-            SlotAction::Create => {
+        let resumed = resumed_slot(&mut client, at, prior, checkpoint)?;
+        if resumed.is_some() {
+            settle_the_checkpoint(&mut client, slot, checkpoint)?;
+        }
+        let created = resumed.is_none();
+        let plugin = match resumed {
+            Some(plugin) => plugin,
+            None => {
                 log::warn!(target: "rivet::source::postgres::cdc", "{}", slot_created_warning(slot));
                 super::pgoutput_stream::create_slot(&mut client, at)?
             }
@@ -892,6 +890,7 @@ impl PgChangeStream {
             bare_schema,
             barrier_nonce,
             checkpoint: checkpoint.map(std::path::Path::to_path_buf),
+            retyped: super::retyped_text::RetypedText::default(),
             readable,
         })
     }
@@ -911,6 +910,7 @@ impl PgChangeStream {
         self.written_names = None;
         self.asked_names.clear();
         self.domains.proven.clear();
+        self.retyped.next_batch();
         self.forget_user_types();
         let rows = read_pinned_text(&mut self.client, |c| {
             c.query(
@@ -1000,7 +1000,7 @@ impl PgChangeStream {
                 self.pending_truncate_refusal = Some(why);
                 self.exhausted = true;
                 break;
-            } else if let Some(ev) = self.parse(&lsn, &data)? {
+            } else if let Some(ev) = self.parse(&lsn, &data, rows.as_slice())? {
                 if is_a_foreign_twin(
                     &self.configured_tables,
                     &self.bare_schema,
@@ -1038,19 +1038,25 @@ impl PgChangeStream {
     }
 
     /// One wire row as a change, cut to the columns the run may deliver.
-    fn parse(&mut self, lsn: &str, data: &str) -> Result<Option<ChangeEvent>> {
-        let Some(line) = td_line::tokenize(data) else {
+    fn parse(
+        &mut self,
+        lsn: &str,
+        data: &str,
+        ahead: &[postgres::Row],
+    ) -> Result<Option<ChangeEvent>> {
+        let Some(mut line) = td_line::tokenize(data) else {
             return Ok(None);
         };
         self.learn_types(&line)?;
         self.learn_current_columns(&line)?;
         self.prove_names(&line)?;
+        let refused = self.bring_up(&mut line, ahead)?;
         let projected = self
             .readable
             .as_deref()
             .filter(|_| seeded!("column-grants-pg-stream-unprojected", false, true));
         let Some(resolved) = projected else {
-            return decode_line(lsn, line, &self.domains, None);
+            return Ok(refused.on(decode_line(lsn, line, &self.domains, None)?));
         };
         let keep = |schema: &str, table: &str| {
             super::column_grants::readable_of(
@@ -1061,7 +1067,51 @@ impl PgChangeStream {
                 table,
             )
         };
-        decode_line(lsn, line, &self.domains, Some(&keep))
+        Ok(refused.on(decode_line(lsn, line, &self.domains, Some(&keep))?))
+    }
+
+    /// Bring the cells of `line` under the types their columns have now, asking the server at once for those of the batch still `ahead`.
+    fn bring_up(
+        &mut self,
+        line: &mut td_line::Line<'_>,
+        ahead: &[postgres::Row],
+    ) -> Result<super::retyped_text::Refused> {
+        let (schema, table) = split_qualified_ident(line.relations);
+        if !routes(&self.configured_tables, &self.bare_schema, &schema, &table)
+            || seeded!("cdc-retyped-cell-lands-as-written", true, false)
+        {
+            return Ok(super::retyped_text::Refused::default());
+        }
+        let hidden = self
+            .readable
+            .as_deref()
+            .and_then(|resolved| {
+                super::column_grants::readable_of(
+                    resolved,
+                    &self.configured_tables,
+                    &self.bare_schema,
+                    &schema,
+                    &table,
+                )
+            })
+            .map(<[String]>::to_vec);
+        let domains = &self.domains;
+        let written = |s: &str, t: &str, c: &td_line::RawColumn| written_label(domains, s, t, c);
+        let asked = self.retyped.ask(
+            &mut self.client,
+            line,
+            ahead,
+            hidden.as_deref(),
+            &written,
+            self.bound.is_none(),
+        )?;
+        if !asked {
+            return Ok(super::retyped_text::Refused::default());
+        }
+        let refused = self.retyped.apply(line, &written);
+        self.learn_types(line)?;
+        self.learn_current_columns(line)?;
+        Ok(refused)
     }
 
     /// Read the captured columns' types again, then a label they left unmet by name, once, when a captured table's change shows a label the session has not met.
@@ -1176,7 +1226,16 @@ impl PgChangeStream {
         }
         replay(&mut self.spooled, |rec| {
             let (lsn, data) = decode_wire_row(rec)?;
-            parse_test_decoding(&lsn, &data, &self.domains)?.ok_or_else(|| {
+            let written =
+                |s: &str, t: &str, c: &td_line::RawColumn| written_label(&self.domains, s, t, c);
+            let change = match td_line::tokenize(&data) {
+                Some(mut line) => {
+                    let refused = self.retyped.apply(&mut line, &written);
+                    refused.on(decode_line(&lsn, line, &self.domains, None)?)
+                }
+                None => None,
+            };
+            change.ok_or_else(|| {
                 crate::error::coded(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                     "pg cdc spill: a spilled row decodes to no change, though only \
@@ -1247,25 +1306,73 @@ fn confirmed_first(position: &Position) -> Position {
     Position::new(json)
 }
 
+/// The plugin of the slot a stream goes on with, `None` when its first run creates one; refused when the slot is lost, foreign or read by another; writes nothing.
+fn resumed_slot(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    prior: PriorRun,
+    checkpoint: Option<&std::path::Path>,
+) -> Result<Option<SlotPlugin>> {
+    let existing = slot_plugin_on(client, at.slot)?;
+    super::slot_move::check_for_an_interrupted_move(client, at, existing.is_some())?;
+    match slot_action(at.slot, existing.is_some(), prior) {
+        SlotAction::Reuse => {
+            refuse_a_foreign_slot_plugin(at.slot, existing.clone())?;
+            refuse_a_slot_another_reader_advanced(client, at.slot, checkpoint)?;
+            Ok(existing)
+        }
+        SlotAction::Refuse(why) => Err(crate::source::cdc::checkpoint_identity::log_gap(why)),
+        SlotAction::Create => Ok(None),
+    }
+}
+
+/// Refuse a slot the stream cannot go on with; writes nothing on the server or in the checkpoint.
+pub(crate) fn refuse_a_lost_position(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    at: SlotRef<'_>,
+    prior: PriorRun,
+    checkpoint: Option<&std::path::Path>,
+) -> Result<()> {
+    let mut client = super::connect_client(url, tls)?;
+    resumed_slot(&mut client, at, prior, checkpoint).map(drop)
+}
+
+/// Refuse a slot whose publication cannot carry a captured table; writes nothing on the server.
+pub(crate) fn refuse_an_unpublished_table(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    at: SlotRef<'_>,
+) -> Result<()> {
+    let mut client = super::connect_client(url, tls)?;
+    match slot_plugin_on(&mut client, at.slot)? {
+        Some(SlotPlugin::Pgoutput) if !at.tables.is_empty() => {
+            super::publication::refuse_a_short_publication(&mut client, at)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Refuse a slot another reader advanced past the last position rivet confirmed for this export.
 fn refuse_a_slot_another_reader_advanced(
     client: &mut postgres::Client,
     slot: &str,
     checkpoint: Option<&std::path::Path>,
 ) -> Result<()> {
-    let Some(path) = checkpoint else {
-        return Ok(());
+    open_verdict_of(client, slot, checkpoint).map(drop)
+}
+
+/// The checkpoint of a reused slot and what its open does with it, `None` when it saved no position; refused when another reader advanced the slot past it.
+fn open_verdict_of(
+    client: &mut postgres::Client,
+    slot: &str,
+    checkpoint: Option<&std::path::Path>,
+) -> Result<Option<(Position, OpenVerdict)>> {
+    let Some(saved) = checkpoint.map(Position::load).transpose()?.flatten() else {
+        return Ok(None);
     };
-    let Some(saved) = Position::load(path)? else {
-        return Ok(());
-    };
-    let Some(own) = saved
-        .json()
-        .get("lsn")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-    else {
-        return Ok(());
+    let Some(own) = saved.json().get("lsn").and_then(|v| v.as_str()) else {
+        return Ok(None);
     };
     let confirmed: Option<String> = client
         .query_one(
@@ -1273,19 +1380,36 @@ fn refuse_a_slot_another_reader_advanced(
             &[&slot],
         )?
         .get(0);
-    match open_verdict(slot, &saved, &own, confirmed.as_deref()) {
+    match open_verdict(slot, &saved, own, confirmed.as_deref()) {
         OpenVerdict::Refuse(why) => Err(crate::source::cdc::checkpoint_identity::log_gap(why)),
-        OpenVerdict::Adopt(at) => {
+        verdict @ (OpenVerdict::Adopt(_) | OpenVerdict::Mark | OpenVerdict::Keep) => {
+            Ok(Some((saved, verdict)))
+        }
+    }
+}
+
+/// Rewrite the checkpoint an older release left beside a reused slot in the form this release writes.
+fn settle_the_checkpoint(
+    client: &mut postgres::Client,
+    slot: &str,
+    checkpoint: Option<&std::path::Path>,
+) -> Result<()> {
+    let Some(path) = checkpoint else {
+        return Ok(());
+    };
+    match open_verdict_of(client, slot, checkpoint)? {
+        Some((saved, OpenVerdict::Adopt(at))) => {
             log::warn!(target: "rivet::source::postgres::cdc",
                 "pg cdc: slot '{slot}' is confirmed at {at}, past {own}, the checkpoint an earlier \
                  rivet wrote: that release advanced its slot over spans without a change before \
                  it saved the checkpoint, so the slot's position is taken this once and the \
-                 checkpoint rewritten; from now on a slot past the checkpoint is refused"
+                 checkpoint rewritten; from now on a slot past the checkpoint is refused",
+                own = saved.json()["lsn"].as_str().unwrap_or_default()
             );
             adopted(&saved, &at).save(path)
         }
-        OpenVerdict::Mark => confirmed_first(&saved).save(path),
-        OpenVerdict::Keep => Ok(()),
+        Some((saved, OpenVerdict::Mark)) => confirmed_first(&saved).save(path),
+        Some((_, OpenVerdict::Keep | OpenVerdict::Refuse(_))) | None => Ok(()),
     }
 }
 
@@ -2686,6 +2810,21 @@ fn as_declared_text(
             c
         })
         .collect()
+}
+
+/// The name of the type a cell was written under: a domain's base, or `None` for a user type whose name is in doubt or that has none.
+fn written_label(
+    domains: &Domains,
+    schema: &str,
+    table: &str,
+    c: &td_line::RawColumn,
+) -> Option<String> {
+    if !domains.reads_current(&c.typ) || domains.is_server_text_array(&c.typ) {
+        return Some(c.typ.clone());
+    }
+    let now = domains.current(schema, table).and_then(|m| m.get(&c.name));
+    (!domains.unresolved.contains(&c.typ) && !name_in_doubt(domains, c, now))
+        .then(|| domain_base(domains, &c.typ).to_string())
 }
 
 /// Whether a cell stands under a type name that may have been taken since the write and is not proven.
@@ -5331,6 +5470,7 @@ mod tests {
             barrier_nonce: None,
             checkpoint: None,
             readable: None,
+            retyped: super::super::retyped_text::RetypedText::default(),
         }
     }
 
@@ -6341,7 +6481,7 @@ mod tests {
         let mut want = want;
         let kept_as_list = tag == "retype";
         if kept_as_list {
-            let list = RivetValue::Array(vec![bytes("10.0.0.1"), bytes("::1")]);
+            let list = RivetValue::Array(vec![bytes("10.0.0.1/32"), bytes("::1/128")]);
             assert_eq!(
                 ip_cell(&mut got, 0).cloned(),
                 Some(list),
@@ -6939,7 +7079,7 @@ mod tests {
         )
     }
 
-    /// Live: a value written under an array type its column has since left is read as the column holds it now: a list when the column holds an array, the server's literal when it holds text.
+    /// Live: a value written under an array type its column has since left is read as the column holds it now: as the server converts it, a list when the column holds an array and the server's literal when it holds text.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn live_an_array_value_the_column_left_is_read_as_the_column_holds_it() {
@@ -6967,7 +7107,7 @@ mod tests {
                 "inet_arr_to_text_arr",
                 format!("CREATE TABLE t (id int PRIMARY KEY, b inet[]); {RF}"),
                 "INSERT INTO t VALUES (1, '{10.0.0.1,::1}'); ALTER TABLE t ALTER COLUMN b TYPE text[] USING b::text[]; INSERT INTO t VALUES (2, '{x}')",
-                text_list(&["10.0.0.1", "::1"]),
+                text_list(&["10.0.0.1/32", "::1/128"]),
             ),
             (
                 "comp_arr_to_text_arr",
@@ -7009,13 +7149,13 @@ mod tests {
                 "inet_arr_to_cidr_arr",
                 format!("CREATE TABLE t (id int PRIMARY KEY, b inet[]); {RF}"),
                 "INSERT INTO t VALUES (1, '{10.0.0.1,::1}'); ALTER TABLE t ALTER COLUMN b TYPE cidr[] USING b::cidr[]; INSERT INTO t VALUES (2, '{10.0.0.0/8}')",
-                RivetValue::Bytes(b"{10.0.0.1,::1}".to_vec()),
+                RivetValue::Bytes(b"{10.0.0.1/32,::1/128}".to_vec()),
             ),
             (
                 "macaddr_arr_to_macaddr8_arr",
                 format!("CREATE TABLE t (id int PRIMARY KEY, b macaddr[]); {RF}"),
                 "INSERT INTO t VALUES (1, '{08:00:2b:01:02:03}'); ALTER TABLE t ALTER COLUMN b TYPE macaddr8[] USING b::macaddr8[]; INSERT INTO t VALUES (2, '{08:00:2b:01:02:03:04:05}')",
-                RivetValue::Bytes(b"{08:00:2b:01:02:03}".to_vec()),
+                RivetValue::Bytes(b"{08:00:2b:ff:fe:01:02:03}".to_vec()),
             ),
             (
                 "dom_arr_to_other_dom_arr",
@@ -7205,7 +7345,7 @@ mod tests {
             (
                 "text_kept",
                 retyped("text", "'42'", "int USING b::int"),
-                text("42"),
+                Some(RivetValue::Int(42)),
             ),
             ("bytea_enum", by_enum("bytea", bytes), None),
             (

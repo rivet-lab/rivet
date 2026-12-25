@@ -1577,6 +1577,18 @@ mod collection_identity_tests {
         assert_eq!(rows, 5);
     }
 
+    /// The real driver reads a reply the server cut off half-way: the read fails as a lost connection worth another attempt.
+    #[test]
+    fn a_reply_cut_half_way_is_a_lost_connection_worth_a_reconnect() {
+        let fake = FakeMongo::serving(&FIRST, documents(5));
+        fake.shelf.lock().unwrap().cut_find = true;
+        let (outcome, rows) = read(&mut source(&fake), None);
+        let class =
+            crate::error::retry::classify_error(&outcome.expect_err("a cut reply fails the read"));
+        assert!(class.is_transient() && class.needs_reconnect(), "{class:?}");
+        assert_eq!(rows, 0);
+    }
+
     #[test]
     fn a_missing_collection_is_refused_before_any_read() {
         let fake = FakeMongo::serving(&FIRST, documents(5));

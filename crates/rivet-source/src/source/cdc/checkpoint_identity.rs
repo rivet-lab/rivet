@@ -24,6 +24,10 @@ fn refusal(code: crate::error::Code, why: impl Into<String>) -> anyhow::Error {
     anyhow::Error::new(crate::error::CodedError::new(code, why))
 }
 
+/// The way to deliver every change written under a type its column no longer has.
+pub const ALTER_BACK: &str = "To lose no change, alter the column back to the type it was \
+     written as, run until the stream has caught up, then alter it again. If that is not possible:";
+
 /// Refuse a checkpoint that cannot be resumed.
 pub fn checkpoint_invalid(why: String) -> anyhow::Error {
     refusal(crate::error::codes::SOURCE_CDC_CHECKPOINT_INVALID, why)
@@ -185,19 +189,23 @@ fn shared(ckpt: &std::path::Path, held: &CheckpointOwner, me: &CheckpointOwner) 
     ))
 }
 
+/// Refuse `me` the checkpoint `ckpt` while another stream reads it, else say whether the record already names `me`; writes nothing.
+pub fn refuse_a_shared_checkpoint(ckpt: &std::path::Path, me: &CheckpointOwner) -> Result<bool> {
+    match owner_of(ckpt) {
+        Some(held) if &held == me => Ok(true),
+        Some(held) if still_reads(&held, ckpt) => Err(shared(ckpt, &held, me)),
+        _ => Ok(false),
+    }
+}
+
 /// Claim the checkpoint `ckpt` for the stream `me`.
 pub fn claim_checkpoint(ckpt: &std::path::Path, me: &CheckpointOwner) -> Result<()> {
     let record = owner_path(ckpt);
     if seeded!("cdc-checkpoint-read-by-two-configs", true, false) {
         let _ = std::fs::remove_file(&record);
     }
-    if let Some(held) = owner_of(ckpt) {
-        if &held == me {
-            return Ok(());
-        }
-        if still_reads(&held, ckpt) {
-            return Err(shared(ckpt, &held, me));
-        }
+    if refuse_a_shared_checkpoint(ckpt, me)? {
+        return Ok(());
     }
     if let Some(dir) = record.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
