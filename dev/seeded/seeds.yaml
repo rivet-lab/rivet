@@ -6984,6 +6984,22 @@ seeds:
         na: "a SQL Server CLR type is delivered as hex, not refused with this text"
       mongo:
         na: "a document source has no declared object column type"
+  - name: oracle-xmltype-refused
+    class: "a type name the source driver starts to report is absent from the engine's type table, so a column rivet delivered is refused with RIVET_TYPE_UNSAFE_MAPPING"
+    history: "2026-12-25: oracledb beta.7 names XMLTYPE, beta.4 described it as OBJECT; the entry left the table with one change and the driver moved with another, so every batch export of an XMLTYPE column stopped"
+    scope: source
+    engines:
+      oracle:
+        switch: oracle-xmltype-refused
+        cells: [edge_oracle_types_export_losslessly]
+      postgres:
+        na: "a PostgreSQL type without a table entry is delivered as the server's text, not refused"
+      mysql:
+        na: "XMLTYPE is Oracle's; MySQL has no XML column type"
+      mssql:
+        na: "XMLTYPE is Oracle's; the SQL Server table reads `xml` by its wire number, not by a name the driver spells"
+      mongo:
+        na: "a document source has no declared column wire type"
   - name: mssql-text-over-datetime-refused
     class: "a SQL Server `datetime2`, `datetimeoffset`, `datetime` or `smalldatetime` column declared `text` under `columns:` is refused with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH, so a value past 1677..2262 that the refusal says to deliver as text has no remedy"
     history: "ADR-0038 CP1, owner rule 2026-11-24: a value the native type cannot hold is delivered as its server text; the SQL Server override table read no text for a temporal"
