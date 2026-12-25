@@ -795,7 +795,7 @@ impl PgChangeStream {
         }
         let existing = slot_plugin_on(&mut client, slot)?;
         let created = existing.is_none();
-        super::slot_move::check_for_an_interrupted_move(&mut client, slot, !created)?;
+        super::slot_move::check_for_an_interrupted_move(&mut client, slot, existing.is_some())?;
         let plugin = match slot_action(slot, existing.is_some(), prior) {
             SlotAction::Reuse => {
                 refuse_a_foreign_slot_plugin(slot, existing.clone())?;
