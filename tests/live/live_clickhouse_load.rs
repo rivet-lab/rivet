@@ -4998,6 +4998,69 @@ fn a_postgres_re_baseline_after_a_dropped_slot_loads_only_after_the_printed_trun
     );
 }
 
+/// A stored generated column keeps its value in every inserted, updated and deleted row, as a plain column and as the key; over the slot rivet makes and a `test_decoding` one.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_postgres_stored_generated_column_loads_as_the_source_has_it() {
+    let (_clickhouse, _gcs, _pg_cdc) = needs::<(ClickHouse, FakeGcs, PostgresCdc)>();
+    ensure_gcs_bucket(BUCKET);
+    for text in [false, true] {
+        for key in ["id", "x"] {
+            a_stored_generated_column_loads(text, key);
+        }
+    }
+}
+
+/// The body of the cell above for a table keyed by `key`, on a slot made here as a text one or by the first run.
+fn a_stored_generated_column_loads(text: bool, key: &str) {
+    let tbl = unique_name("rivet_ch_pggen");
+    let slot = unique_name("rivet_ch_gen_slot");
+    let _slot = Slot::new(slot.clone());
+    let mut pg = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
+    pg.batch_execute(&format!(
+        "CREATE TABLE {tbl} (id BIGINT NOT NULL, v BIGINT, \
+           x BIGINT GENERATED ALWAYS AS (id * 100) STORED, \
+           s BIGINT GENERATED ALWAYS AS (v + 1) STORED, PRIMARY KEY ({key})); \
+         INSERT INTO {tbl} (id, v) SELECT g, g FROM generate_series(1, 3) g"
+    ))
+    .expect("seed");
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    if text {
+        text_slot(&mut pg, &slot);
+    }
+    let db = Db::new("rivet_chtest");
+    let line = load_line(CLICKHOUSE_HTTP_URL.get(), &db, "").replace("[id]", &format!("[{key}]"));
+    let rig = staged_at(Rig::pg_cdc(&tbl, &slot), &unique_name("chgen")).top_line(&line);
+    rig.run_ok();
+    load(&rig);
+    pg.batch_execute(&format!(
+        "UPDATE {tbl} SET v = 10 WHERE id = 1; INSERT INTO {tbl} (id, v) VALUES (4, 4); \
+         DELETE FROM {tbl} WHERE id = 3"
+    ))
+    .expect("changes");
+    rig.run_ok();
+    load(&rig);
+    let row = "concat_ws(' ', id::text, v::text, x::text, s::text)";
+    let source: String = pg
+        .query_one(
+            &format!("SELECT string_agg({row}, ', ' ORDER BY id) FROM {tbl}"),
+            &[],
+        )
+        .expect("read source")
+        .get(0);
+    let view = format!("{}.{tbl}", db.0);
+    let live = ch(&format!(
+        "SELECT concat_ws(' ', toString(id), ifNull(toString(v), 'NULL'), ifNull(toString(x), 'NULL'), \
+                ifNull(toString(s), 'NULL')) FROM {view} WHERE NOT __is_deleted ORDER BY id FORMAT TSVRaw"
+    ));
+    let live = live.lines().collect::<Vec<_>>().join(", ");
+    assert_eq!(live, source, "text slot {text}, key {key}");
+    let gone = ch(&format!(
+        "SELECT {key} FROM {view} WHERE __is_deleted FORMAT TSV"
+    ));
+    assert_eq!(gone, if key == "x" { "300" } else { "3" });
+}
+
 /// A PostgreSQL unresolved-label refusal on a warehouse-loaded stream: the printed remedy followed literally, truncate included, loads the source; without the truncate the load is refused. Over both slot kinds.
 #[test]
 #[ignore = "live: requires docker compose stand"]

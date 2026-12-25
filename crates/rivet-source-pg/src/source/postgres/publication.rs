@@ -49,6 +49,8 @@ pub(crate) struct Carried {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ObservedPublication {
     pub(crate) every_operation: bool,
+    /// It sends the values of stored generated columns.
+    pub(crate) generated: bool,
     pub(crate) carried: Vec<Carried>,
     /// What rivet recorded on it, when rivet created it.
     pub(crate) ours: Option<Mark>,
@@ -106,10 +108,21 @@ fn quoted_name(name: &str) -> String {
     crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Postgres, name)
 }
 
-/// The statement that creates the publication over `tables`.
-pub(crate) fn create_statement(name: &str, tables: &[PubTable]) -> String {
+/// The first PostgreSQL version whose publications can send the values of stored generated columns.
+const GENERATED_FROM: i32 = 180_000;
+
+/// The option under which a publication sends them.
+const SENDS_GENERATED: &str = "publish_generated_columns = stored";
+
+/// The statement that creates the publication over `tables` on a server of `version`.
+pub(crate) fn create_statement(name: &str, tables: &[PubTable], version: i32) -> String {
+    let with = if version >= GENERATED_FROM {
+        format!(" WITH ({SENDS_GENERATED})")
+    } else {
+        String::new()
+    };
     format!(
-        "CREATE PUBLICATION {} FOR TABLE {}",
+        "CREATE PUBLICATION {} FOR TABLE {}{with}",
         quoted_name(name),
         members(tables)
     )
@@ -177,16 +190,24 @@ const NARROWED_FROM: i32 = 150_000;
 
 /// Read one publication from the catalog; `None` when it does not exist.
 fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication>> {
+    let version = server_version_num(client)?;
+    let generated = if version >= GENERATED_FROM {
+        "pubgencols = 's'"
+    } else {
+        "false"
+    };
     let Some(head) = client.query_opt(
-        "SELECT pubinsert AND pubupdate AND pubdelete AND pubtruncate, \
-                obj_description(oid, 'pg_publication') \
-           FROM pg_publication WHERE pubname = $1",
+        &format!(
+            "SELECT pubinsert AND pubupdate AND pubdelete AND pubtruncate, \
+                    obj_description(oid, 'pg_publication'), {generated} \
+               FROM pg_publication WHERE pubname = $1"
+        ),
         &[&name],
     )?
     else {
         return Ok(None);
     };
-    let narrowed = if server_version_num(client)? >= NARROWED_FROM {
+    let narrowed = if version >= NARROWED_FROM {
         "EXISTS (SELECT 1 FROM pg_publication_rel r JOIN pg_publication p ON p.oid = r.prpubid \
                   WHERE p.pubname = t.pubname AND r.prattrs IS NOT NULL \
                     AND (r.prrelid = c.oid OR r.prrelid IN (SELECT relid FROM pg_partition_ancestors(c.oid)))), \
@@ -194,7 +215,7 @@ fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication
     } else {
         "false, false"
     };
-    let by_schema = if server_version_num(client)? >= NARROWED_FROM {
+    let by_schema = if version >= NARROWED_FROM {
         "AND NOT EXISTS (SELECT 1 FROM pg_publication_namespace s WHERE s.pnpubid = p.oid AND s.pnnspid = n.oid)"
     } else {
         ""
@@ -214,6 +235,7 @@ fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication
     )?;
     Ok(Some(ObservedPublication {
         every_operation: head.get(0),
+        generated: head.get(2),
         ours: Mark::read(head.get(1)),
         carried: rows
             .iter()
@@ -255,16 +277,108 @@ pub(crate) fn quoted_tables(client: &mut Client, tables: &[String]) -> Result<Ve
     Ok(resolved.iter().map(PubTable::quoted).collect())
 }
 
-/// Whether every table of `tables` can be in a publication; a materialized view cannot.
-pub(crate) fn publishable(client: &mut Client, tables: &[String]) -> Result<bool> {
-    let quoted = quoted_tables(client, tables)?;
-    Ok(client
+/// Why a stream over `tables` cannot be read through a publication, if anything stands in the way.
+pub(crate) fn unpublishable(
+    client: &mut Client,
+    tables: &[String],
+) -> Result<Option<&'static str>> {
+    let desired = resolve_tables(client, tables)?;
+    let quoted: Vec<String> = desired.iter().map(PubTable::quoted).collect();
+    let view: bool = client
         .query_one(
-            "SELECT NOT EXISTS (SELECT 1 FROM unnest($1::pg_catalog.text[]) AS t(name) \
+            "SELECT EXISTS (SELECT 1 FROM unnest($1::pg_catalog.text[]) AS t(name) \
                JOIN pg_class c ON c.oid = to_regclass(t.name) WHERE c.relkind = 'm')",
             &[&quoted],
         )?
-        .get(0))
+        .get(0);
+    if view {
+        return Ok(Some(
+            "the export captures a materialized view, which PostgreSQL cannot publish.",
+        ));
+    }
+    let unsent = server_version_num(client)? < GENERATED_FROM
+        && !stored_generated(client, &desired)?.is_empty();
+    Ok(unsent.then_some(
+        "the export captures a table with a stored generated column, whose value 'pgoutput' sends \
+         only from PostgreSQL 18 on.",
+    ))
+}
+
+/// The stored generated columns of `tables`, as `schema.table.column`.
+fn stored_generated(client: &mut Client, tables: &[PubTable]) -> Result<Vec<String>> {
+    let quoted: Vec<String> = tables.iter().map(PubTable::quoted).collect();
+    let rows = client.query(
+        "SELECT n.nspname || '.' || c.relname || '.' || a.attname \
+           FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
+           JOIN pg_namespace n ON n.oid = c.relnamespace \
+          WHERE c.oid IN (SELECT to_regclass(t) FROM unnest($1::pg_catalog.text[]) AS t) \
+            AND a.attgenerated = 's' AND NOT a.attisdropped ORDER BY 1",
+        &[&quoted],
+    )?;
+    let named = rows.iter().map(|r| r.get(0)).collect();
+    Ok(seeded!(
+        "pgoutput-leaves-generated-columns-out",
+        Vec::new(),
+        named
+    ))
+}
+
+/// Refuse to read `desired` through a publication that leaves the values of its stored generated columns out; `in_use` when a slot already holds changes without them.
+fn refuse_unsent_columns(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    desired: &[PubTable],
+    observed: &ObservedPublication,
+    in_use: bool,
+) -> Result<()> {
+    if observed.generated {
+        return Ok(());
+    }
+    let columns = stored_generated(client, desired)?;
+    if columns.is_empty() {
+        return Ok(());
+    }
+    let can_send = server_version_num(client)? >= GENERATED_FROM;
+    Err(unsent_columns(at, &columns, can_send, in_use))
+}
+
+/// The refusal for stored generated `columns` the publication leaves out, on a server that `can_send` them or not.
+fn unsent_columns(
+    at: SlotRef<'_>,
+    columns: &[String],
+    can_send: bool,
+    in_use: bool,
+) -> anyhow::Error {
+    let name = at.publication;
+    let slot = at.slot;
+    let change = format!(
+        "`ALTER PUBLICATION {} SET ({SENDS_GENERATED})`",
+        quoted_name(name)
+    );
+    let remedy = if in_use {
+        let first = if can_send {
+            format!("Run {change}")
+        } else {
+            "This server cannot send them to a 'pgoutput' slot (PostgreSQL 18 can), so rivet reads \
+             such a table through a 'test_decoding' slot, which it creates by itself"
+                .to_string()
+        };
+        format!(
+            "{first}. The changes slot '{slot}' holds lack them: drop it \
+             (`SELECT pg_drop_replication_slot('{slot}')`), then: {}",
+            crate::source::cdc::checkpoint_identity::RECOVER
+        )
+    } else {
+        format!("Run {change}, then re-run; no slot was created.")
+    };
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        format!(
+            "pg cdc: publication '{name}' does not send the stored generated column(s) {}, so every \
+             change would carry NULL there. {remedy}",
+            columns.join(", "),
+        ),
+    )
 }
 
 /// Refuse to publish a table with no replica identity: PostgreSQL would then fail the application's UPDATE and DELETE on it.
@@ -330,9 +444,12 @@ pub(crate) fn publish_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Re
             tables: Vec::new(),
         };
         let mark = mark.with(&desired);
-        publish(client, name, &create_statement(name, &desired), &mark)?;
+        let version = server_version_num(client)?;
+        let statement = create_statement(name, &desired, version);
+        publish(client, name, &statement, &mark)?;
         return Ok(true);
     };
+    refuse_unsent_columns(client, at, &desired, &observed, false)?;
     let short = shortfall(&desired, &observed);
     if let Some(mark) = observed.ours
         && short.narrows.is_empty()
@@ -351,7 +468,10 @@ pub(crate) fn publish_for_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Re
 fn to_publish(client: &mut Client, at: SlotRef<'_>) -> Result<Option<(Vec<PubTable>, Mark)>> {
     let name = at.publication;
     let desired = resolve_tables(client, at.tables)?;
-    let observed = observe(client, name)?.ok_or_else(|| absent(name, &desired))?;
+    let Some(observed) = observe(client, name)? else {
+        return Err(absent(name, &desired, server_version_num(client)?));
+    };
+    refuse_unsent_columns(client, at, &desired, &observed, true)?;
     let short = shortfall(&desired, &observed);
     if let Some(mark) = observed.ours
         && short.narrows.is_empty()
@@ -415,14 +535,14 @@ pub(crate) fn refuse_a_table_that_left(
 }
 
 /// The refusal for a `pgoutput` slot whose publication does not exist.
-fn absent(name: &str, desired: &[PubTable]) -> anyhow::Error {
+fn absent(name: &str, desired: &[PubTable], version: i32) -> anyhow::Error {
     crate::error::coded(
         crate::error::codes::SOURCE_CDC_PREREQUISITE,
         format!(
             "pg cdc: publication '{name}' does not exist, and a 'pgoutput' slot is read through one. \
              Set `cdc.publication` to the publication the slot was made for. A publication created now \
              (`{}`) covers only later changes, so it needs a new slot too.",
-            create_statement(name, desired)
+            create_statement(name, desired, version)
         ),
     )
 }
@@ -562,6 +682,7 @@ mod tests {
     fn seen(tables: Vec<PubTable>) -> ObservedPublication {
         ObservedPublication {
             every_operation: true,
+            generated: false,
             ours: None,
             carried: tables
                 .into_iter()
@@ -610,8 +731,12 @@ mod tests {
     fn the_statements_quote_names_and_leave_children_out() {
         let tables = [t("my\"s", "Ord"), t("public", "b")];
         assert_eq!(
-            create_statement("p\"1", &tables),
+            create_statement("p\"1", &tables, 170_009),
             "CREATE PUBLICATION \"p\"\"1\" FOR TABLE ONLY \"my\"\"s\".\"Ord\", ONLY \"public\".\"b\""
+        );
+        assert_eq!(
+            create_statement("p", &tables[1..], 180_000),
+            "CREATE PUBLICATION \"p\" FOR TABLE ONLY \"public\".\"b\" WITH (publish_generated_columns = stored)"
         );
         assert_eq!(
             add_statement("p", &tables[1..]),
@@ -663,6 +788,35 @@ mod tests {
         let text = format!("{:#}", refuse_shortfall("p", &narrowed).unwrap_err());
         assert!(text.contains("SET (publish"), "{text}");
         assert!(refuse_shortfall("p", &Shortfall::default()).is_ok());
+    }
+
+    /// A publication that leaves generated values out is refused with the statement that adds them, or with a new slot where the server has none.
+    #[test]
+    fn unsent_generated_columns_are_refused_with_the_way_out() {
+        let at = SlotRef::from("s");
+        let said = |can_send, in_use| {
+            let e = unsent_columns(at, &["public.a.x".to_string()], can_send, in_use);
+            crate::error::assert_coded(&e, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+            format!("{e:#}")
+        };
+        let alter = "`ALTER PUBLICATION \"s\" SET (publish_generated_columns = stored)`";
+        let fresh = said(true, false);
+        assert!(
+            fresh.contains("public.a.x") && fresh.contains(alter),
+            "{fresh}"
+        );
+        assert!(!fresh.contains("Re-baseline"), "{fresh}");
+        let held = said(true, true);
+        assert!(
+            held.contains(alter) && held.contains("Re-baseline"),
+            "{held}"
+        );
+        let old = said(false, true);
+        assert!(!old.contains("ALTER PUBLICATION"), "{old}");
+        assert!(
+            old.contains("pg_drop_replication_slot('s')") && old.contains("'test_decoding' slot"),
+            "{old}"
+        );
     }
 
     /// Only a missing right and a read-only server are said to the operator as such.

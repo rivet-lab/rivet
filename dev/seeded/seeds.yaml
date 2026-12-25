@@ -11136,6 +11136,25 @@ seeds:
       mongo:
         na: "no replication slot: the command answers that nothing changed"
 
+  - name: pgoutput-leaves-generated-columns-out
+    class: "a PostgreSQL stream over a table with a STORED generated column takes a `pgoutput` slot, which leaves such a column out before PostgreSQL 18: every inserted and updated row carries NULL there at exit 0, and a delete by such a key carries no key"
+    history: "2026-12-25 - seen with the built binary of main 55cb9f5 on PostgreSQL 14, 17 and 18; v0.34.0 read through `test_decoding` and was right"
+    scope: source
+    switch: pgoutput-leaves-generated-columns-out
+    engines:
+      postgres:
+        cells:
+          - a_postgres_stored_generated_column_loads_as_the_source_has_it
+          - "lib:live_a_stored_generated_column_arrives_with_its_value"
+      mysql:
+        na: "the binlog row image holds generated columns, STORED and VIRTUAL"
+      mssql:
+        na: "no publication: a computed column is NULL in the change table itself, a separate defect"
+      oracle:
+        na: "no publication: a stream over a virtual column is refused by name"
+      mongo:
+        na: "no generated columns"
+
   - name: source-key-password-cut-by-its-text
     class: "the state key is cut from a URL after its passwords are masked, and the mask of a password that holds `;pwd=` swallows the `@` and the server behind it: two servers or databases share one key, cursor and interrupted run, and the second loses the rows below the first one's cursor at exit 0"
     history: "2026-12-25 - issue #1321; rows lost with the built binary of main c72aaf02 on PostgreSQL, MySQL and SQL Server, a false stop on Oracle; also in v0.34.0"
