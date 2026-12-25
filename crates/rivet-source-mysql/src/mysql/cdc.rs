@@ -861,6 +861,33 @@ impl MysqlChangeStream {
         Ok(read)
     }
 
+    /// Under the grants policy, the positions in `names` a change of `schema.table` keeps (`Some(None)`: not captured); the columns it leaves out are said.
+    fn kept_positions(
+        &mut self,
+        schema: &str,
+        table: &str,
+        names: &[String],
+    ) -> Option<Option<Vec<usize>>> {
+        let readable = self.readable.as_mut()?;
+        let kept = self
+            .configured_tables
+            .iter()
+            .find(|cfg| {
+                crate::source::cdc::sink::table_matches(
+                    crate::config::SourceType::Mysql,
+                    cfg,
+                    schema,
+                    table,
+                )
+            })
+            .and_then(|cfg| Some((cfg, readable.get_mut(cfg)?)))
+            .map(|(cfg, r)| {
+                say_left_out(r, cfg, names);
+                grants::kept_positions(names, &r.columns, NAMES_MATCH)
+            });
+        Some(kept)
+    }
+
     /// Re-read the grants for the privilege statements met since the last re-read.
     fn refuse_changed_grants(&mut self) -> Result<()> {
         let Some((file, log_pos)) = self.grants_pending.take() else {
@@ -1511,23 +1538,7 @@ impl MysqlChangeStream {
                         }
                     }
                 }
-                let captured_keep = self.readable.as_mut().map(|readable| {
-                    self.configured_tables
-                        .iter()
-                        .find(|cfg| {
-                            crate::source::cdc::sink::table_matches(
-                                crate::config::SourceType::Mysql,
-                                cfg,
-                                &schema,
-                                &table,
-                            )
-                        })
-                        .and_then(|cfg| Some((cfg, readable.get_mut(cfg)?)))
-                        .map(|(cfg, r)| {
-                            say_left_out(r, cfg, &image_names);
-                            grants::kept_positions(&image_names, &r.columns, NAMES_MATCH)
-                        })
-                });
+                let captured_keep = self.kept_positions(&schema, &table, &image_names);
                 let captured = seeded!(
                     "cdc-partial-image-projected",
                     false,

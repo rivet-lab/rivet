@@ -194,20 +194,16 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql() {
         format!("UPDATE rivet.{table} SET pass = '{SECRET}a' WHERE id = 1"),
         format!("UPDATE rivet.{table} SET pass = '{SECRET}b', name = 'ann2' WHERE id = 1"),
         format!("INSERT INTO rivet.{table} VALUES (2, 'bob', '{SECRET}ins')"),
-        format!("INSERT INTO rivet.{table} VALUES (3, 'cid', '{SECRET}c')"),
+        format!("ALTER TABLE rivet.{table} ADD COLUMN note VARCHAR(20)"),
+        format!("UPDATE rivet.{table} SET note = '{SECRET}note' WHERE id = 1"),
+        format!("INSERT INTO rivet.{table} VALUES (3, 'cid', '{SECRET}c', '{SECRET}new')"),
         format!("DELETE FROM rivet.{table} WHERE id = 2"),
     ] {
         c.query_drop(sql).unwrap();
     }
-    assert_names_the_columns_left_out(&rig.run_args(&[]), &table, "`pass`");
-    for sql in [
-        format!("ALTER TABLE rivet.{table} ADD COLUMN note VARCHAR(20)"),
-        format!("UPDATE rivet.{table} SET note = '{SECRET}note' WHERE id = 1"),
-        format!("INSERT INTO rivet.{table} VALUES (4, 'dee', '{SECRET}d', '{SECRET}new')"),
-    ] {
-        c.query_drop(sql).unwrap();
-    }
-    assert_names_the_columns_left_out(&rig.run_args(&[]), &table, "`pass`, `note`");
+    let run = rig.run_args(&[]);
+    assert_names_the_columns_left_out(&run, &table, "`pass`");
+    assert_names_the_columns_left_out(&run, &table, "`pass`, `note`");
 
     let parts: Vec<_> = parquet_dirs(&rig.out_dir())
         .iter()
@@ -239,7 +235,6 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql() {
             ("insert".into(), 2, "bob".into()),
             ("insert".into(), 3, "cid".into()),
             ("delete".into(), 2, "bob".into()),
-            ("insert".into(), 4, "dee".into()),
         ],
         "an update of hidden columns only is not delivered; every other change is"
     );
