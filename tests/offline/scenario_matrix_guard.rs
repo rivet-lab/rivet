@@ -17,10 +17,10 @@ use rivet_scenarios::leftover::column_runner;
 use rivet_scenarios::partition::{self, PartitionBy};
 use rivet_scenarios::runner::{Graded, RUNNER_ROWS, Reach, Runner, RunnerMatrix, RunnerRow, Seam};
 use rivet_scenarios::{UnitPhase, crash, guarantees, kind};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write as _;
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 /// The variable that makes `the_scenario_matrices_are_the_generators_output` rewrite the files.
 const WRITE_ENV: &str = "RIVET_SCENARIO_MATRIX_WRITE";
@@ -361,13 +361,20 @@ fn the_scenario_matrices_are_the_generators_output() {
 
 /// Whether `file` holds a `#[test]` fn named `test`.
 fn holds_test(file: &str, test: &str) -> bool {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
-    let mut names = HashSet::new();
-    test_fns_of(
-        &std::fs::read_to_string(&path).unwrap_or_default(),
-        &mut names,
-    );
-    names.contains(test)
+    static SEEN: LazyLock<Mutex<HashMap<String, HashSet<String>>>> = LazyLock::new(Mutex::default);
+    SEEN.lock()
+        .expect("test name cache")
+        .entry(file.to_string())
+        .or_insert_with(|| {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+            let mut names = HashSet::new();
+            test_fns_of(
+                &std::fs::read_to_string(&path).unwrap_or_default(),
+                &mut names,
+            );
+            names
+        })
+        .contains(test)
 }
 
 /// The files one `files:` entry names: itself, or the matches of its one `*` among its directory's files.
