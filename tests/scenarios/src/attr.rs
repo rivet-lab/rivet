@@ -5470,6 +5470,18 @@ define_scenarios! {
             stem: "run_validate_does_not_pass_over_a_manifest_the_store_withholds",
         }),
     };
+    ContractValidateUnreadRunCopy => {
+        matrix: OperatorContract,
+        id: "validate_unread_run_copy",
+        what: "RESULTS 2: `rivet validate` of an incremental prefix in S3, GCS or Azure that does not return the manifest copy of an earlier run exits by RIVET_VALIDATE_UNVERIFIED and names the copy, after a run without rows and after one with rows, and passes once the store answers",
+        codes: &[codes::VALIDATE_UNVERIFIED],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_does_not_pass_over_a_run_copy_the_store_withholds",
+            stem: "validate_does_not_pass_over_a_run_copy_the_store_withholds",
+        }),
+    };
     ContractMissingSuccessMarker => {
         matrix: OperatorContract,
         id: "missing_success_marker_is_a_delivery",
