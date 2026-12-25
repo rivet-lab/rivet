@@ -1,5 +1,6 @@
 //! The publication a `pgoutput` slot is read through: created and extended by rivet when it may, otherwise named in a refusal.
 
+use anyhow::Context;
 use postgres::Client;
 use postgres::error::SqlState;
 
@@ -411,7 +412,7 @@ fn absent(name: &str, desired: &[PubTable]) -> anyhow::Error {
 fn left_the_publication(at: SlotRef<'_>, table: &str) -> anyhow::Error {
     crate::source::cdc::checkpoint_identity::log_gap(format!(
         "pg cdc: table {table} was in publication '{}' and has left it (a table dropped and \
-         created again leaves its publications, as does `ALTER PUBLICATION ... DROP TABLE`), so its \
+         created again leaves its publications, as does one taken out of them), so its \
          changes since then are not in this stream; nothing was acknowledged. First drop the slot \
          (`SELECT pg_drop_replication_slot('{}')`), then: {}",
         at.publication,
@@ -519,7 +520,10 @@ pub(crate) fn drop_ours(client: &mut Client, slot: &str) -> Result<()> {
     )?;
     for row in rows {
         if Mark::read(row.get(1)).is_some_and(|m| m.slot == slot) {
-            client.batch_execute(&format!("DROP PUBLICATION {}", quoted_name(row.get(0))))?;
+            let statement = format!("DROP PUBLICATION {}", quoted_name(row.get(0)));
+            client
+                .batch_execute(&statement)
+                .with_context(|| format!("`{statement}` failed"))?;
         }
     }
     Ok(())

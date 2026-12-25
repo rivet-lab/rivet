@@ -74,6 +74,7 @@ impl<'a> EngineSlots<'a> {
             checkpoint: None,
             tls: self.tls,
             prior: Default::default(),
+            export_args: None,
         })
     }
 }

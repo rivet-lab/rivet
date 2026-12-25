@@ -322,14 +322,13 @@ mod tests {
             table: Some("ORDERS".to_string()),
             ..crate::config::sample_export("orders")
         };
-        let parse = |text: &str| {
-            crate::error::coded(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                format!("oracle: OracleError {{ code: 0, message: \"{text}\" }}"),
-            )
-        };
+        let parse =
+            |number: usize, text: &str| super::super::driver_failure(text.into(), Some(number));
         let missing = oracle_schema_verdict(
-            parse("ORA-00942: table or view \"RIVET\".\"ORDERS\" does not exist"),
+            parse(
+                942,
+                "ORA-00942: table or view \"RIVET\".\"ORDERS\" does not exist",
+            ),
             &orders,
         )
         .expect("a missing relation is a verdict");
@@ -342,9 +341,11 @@ mod tests {
             format!("{missing:#}").contains("(`table: ORDERS`)"),
             "{missing:#}"
         );
-        let column =
-            oracle_schema_verdict(parse("ORA-00904: \"TOTL\": invalid identifier"), &orders)
-                .expect("a missing column is a verdict");
+        let column = oracle_schema_verdict(
+            parse(904, "ORA-00904: \"TOTL\": invalid identifier"),
+            &orders,
+        )
+        .expect("a missing column is a verdict");
         let text = format!("{column:#}");
         assert!(
             text.starts_with(
@@ -353,7 +354,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            oracle_schema_verdict(parse("ORA-12541: TNS:no listener"), &orders).is_none(),
+            oracle_schema_verdict(parse(12541, "ORA-12541: TNS:no listener"), &orders).is_none(),
             "anything else stays fail-soft"
         );
     }
