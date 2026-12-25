@@ -647,6 +647,12 @@ impl CdcOpts {
             export_args: None,
         }
     }
+
+    /// These options for the export that `args` name to a rivet command.
+    pub fn of_export(mut self, args: String) -> Self {
+        self.export_args = Some(args);
+        self
+    }
 }
 
 /// How a capture run ends — ONE name for the concept that used to cross the adapter seam as three differently-aliased bools (`bound_at_open`, `non_block`, `until_current`), and the canonical home of the bounded run's termination contract.

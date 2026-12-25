@@ -954,18 +954,16 @@ fn run_cdc_inner(
                     .map(|raw| crate::source::cdc::resolve_checkpoint(raw, config_dir)),
                 drain: DrainMode::from_until_current(cdc.until_current),
                 tls: config.source.tls.clone(),
-                opts: CdcOpts {
-                    export_args: Some(export_args(config_path, &export.name)),
-                    ..cdc_opts(
-                        engines,
-                        config,
-                        export,
-                        &cdc,
-                        wired.iter().map(|(t, _, _)| t.clone()).collect(),
-                        grants,
-                        &all_overrides,
-                    )
-                },
+                opts: cdc_opts(
+                    engines,
+                    config,
+                    export,
+                    &cdc,
+                    wired.iter().map(|(t, _, _)| t.clone()).collect(),
+                    grants,
+                    &all_overrides,
+                )
+                .of_export(export_args(config_path, &export.name)),
             },
             outputs,
             format: export.format,
