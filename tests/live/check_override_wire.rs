@@ -570,10 +570,10 @@ fn a_declared_type_on_a_column_without_an_arrow_type_is_refused_by_check_like_th
     );
 }
 
-/// A NULL literal column is refused by `check` like the run. Open defect: check reads its wire type as binary and exits 0.
+/// A NULL literal column is refused by `check` like the run: both read the wire type of the statement itself.
 #[test]
-#[ignore = "live+gate-only: mysql"]
-fn open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run() {
+#[ignore = "live: requires docker compose stand"]
+fn a_null_literal_column_is_refused_by_check_like_the_run_mysql() {
     let _mysql = needs::<Mysql>();
     let name = unique_name("unmapped_my");
     let out = tempfile::tempdir().unwrap();

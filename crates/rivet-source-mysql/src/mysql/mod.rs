@@ -232,16 +232,27 @@ fn correct_innodb_avg_row_length(raw_bytes: i64) -> i64 {
     }
 }
 
+/// The columns of `query` as the run reads them: the server prepares the statement itself, since a derived table would store a literal in a column of another type.
+fn described_columns(conn: &mut mysql::PooledConn, query: &str) -> Result<Vec<mysql::Column>> {
+    if seeded!("mysql-check-describes-a-derived-table", false, true) {
+        let statement = conn.prep(query)?;
+        let columns = statement.columns().to_vec();
+        conn.close(statement)?;
+        return Ok(columns);
+    }
+    let wrapped = format!("SELECT * FROM ({query}) AS _rivet_type_probe LIMIT 0");
+    let result = conn.exec_iter(&wrapped, ())?;
+    let columns = result.columns().as_ref().to_vec();
+    Ok(columns)
+}
+
 /// The delivered type of every column of `query`, read from the server's description of the statement.
 pub fn type_mappings_on(
     conn: &mut mysql::PooledConn,
     query: &str,
     column_overrides: &ColumnOverrides,
 ) -> Result<Vec<crate::types::TypeMapping>> {
-    let wrapped = format!("SELECT * FROM ({}) AS _rivet_type_probe LIMIT 0", query);
-    let result = conn.exec_iter(&wrapped, ())?;
-    let columns = result.columns().as_ref().to_vec();
-    drop(result);
+    let columns = described_columns(conn, query)?;
     columns
         .iter()
         .map(|col| {
@@ -265,10 +276,7 @@ pub(crate) fn column_nullable_on(
     query: &str,
     column: &str,
 ) -> Result<Option<bool>> {
-    let wrapped = format!("SELECT * FROM ({}) AS _rivet_type_probe LIMIT 0", query);
-    let result = conn.exec_iter(&wrapped, ())?;
-    let columns = result.columns().as_ref().to_vec();
-    drop(result);
+    let columns = described_columns(conn, query)?;
     Ok(columns.iter().find(|c| c.name_str() == column).map(|c| {
         !c.flags()
             .contains(mysql::consts::ColumnFlags::NOT_NULL_FLAG)
