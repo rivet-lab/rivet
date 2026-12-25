@@ -256,7 +256,7 @@ fn a_column_grant_account_is_refused_without_the_policy_or_without_the_key_mysql
         .run();
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_QUERY_FAILED", 1));
     assert!(
-        said_by(&out).contains("1142"),
+        said_by(&out).contains("ERROR 1142"),
         "without `columns_from: grants` the account's `SELECT *` is refused by the server:\n{}",
         said_by(&out)
     );
@@ -1513,7 +1513,7 @@ fn a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_mysql() {
         let said = said_by(&out);
         assert_refused(&out, Refused::by_code("RIVET_SOURCE_COLUMNS_UNREADABLE", 1));
         assert!(
-            said.contains("`pass`") && said.contains(what) && !said.contains("1054"),
+            said.contains("`pass`") && said.contains(what) && !said.contains("ERROR 1054"),
             "{what}: the refusal names the column and the setting, not the server's error:\n{said}"
         );
         assert_refused_before_any_write(&rig.out_dir(), &rig.checkpoint());
@@ -2401,14 +2401,14 @@ fn ddl_in_the_backlog_is_met_as_before_mysql() {
         r#"["1", "2", "3", "ann", "bob", "cid"]"#,
     );
     for ddl in [
-        "ALTER TABLE rivet.{t} ADD COLUMN nick VARCHAR(10) NULL",
+        "ALTER TABLE rivet.{t} ADD COLUMN nick VARCHAR(10) NOT NULL",
         "ALTER TABLE rivet.{t} DROP COLUMN pass",
         "ALTER TABLE rivet.{t} RENAME COLUMN pass TO pw",
     ] {
         assert_eq!(
             ddl_in_the_backlog(true, ddl),
             refused,
-            "policy on: a statement naming the captured table is refused whatever it changes: {ddl}"
+            "policy on: a statement that changes a column of the captured table is refused: {ddl}"
         );
     }
 }
@@ -2987,10 +2987,15 @@ fn a_statement_naming_the_table_is_refused_and_the_remedy_gets_past_it(
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn an_add_index_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql() {
+fn a_column_retyped_or_added_with_a_default_is_refused_naming_the_table_and_the_remedy_mysql() {
     let _mysql_cdc = needs::<MysqlCdc>();
     a_statement_naming_the_table_is_refused_and_the_remedy_gets_past_it("cg_idx", |t| {
-        vec![format!("ALTER TABLE rivet.{t} ADD INDEX ix_name (name)")]
+        vec![format!("ALTER TABLE rivet.{t} MODIFY name VARCHAR(30)")]
+    });
+    a_statement_naming_the_table_is_refused_and_the_remedy_gets_past_it("cg_addc", |t| {
+        vec![format!(
+            "ALTER TABLE rivet.{t} ADD COLUMN nick VARCHAR(10) DEFAULT 'x'"
+        )]
     });
 }
 
@@ -3009,11 +3014,59 @@ fn a_statement_spelling_the_table_name_in_another_case_is_refused_mysql() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn an_add_column_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql() {
+fn only_a_statement_that_changes_no_column_and_no_row_is_read_past_under_the_policy_mysql() {
     let _mysql_cdc = needs::<MysqlCdc>();
-    a_statement_naming_the_table_is_refused_and_the_remedy_gets_past_it("cg_addc", |t| {
-        vec![format!("ALTER TABLE rivet.{t} ADD COLUMN nick VARCHAR(10)")]
-    });
+    let cases: [&[&str]; 4] = [
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} ADD INDEX ix_name (name), ADD UNIQUE KEY uq_pass (pass)",
+            UPDATED_AFTER,
+        ],
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} ADD INDEX ix_low ((LOWER(pass)))",
+            UPDATED_AFTER,
+        ],
+        &[
+            UPDATED_BEFORE,
+            "CREATE INDEX ix_name ON rivet.{t} (name)",
+            "ALTER TABLE rivet.{t} RENAME INDEX ix_name TO ix_other",
+            "OPTIMIZE TABLE rivet.{t}",
+            "ALTER TABLE rivet.{t} ALTER INDEX ix_other INVISIBLE",
+            "ALTER TABLE rivet.{t} COMMENT = 'RENAME COLUMN name TO pass'",
+            UPDATED_AFTER,
+        ],
+        &[
+            UPDATED_BEFORE,
+            "/* app */ ALTER TABLE rivet.{t} ADD COLUMN nick VARCHAR(10) NULL AFTER id",
+            UPDATED_AFTER,
+        ],
+    ];
+    backlogs_end_as("cg_calm", &cases.map(|steps| (true, steps, BOTH_DELIVERED)));
+    let changing: [&[&str]; 3] = [
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} ADD INDEX ix_name (name), DROP COLUMN pass",
+            UPDATED_AFTER,
+        ],
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} ADD INDEX ix_name (name)",
+            "ALTER TABLE rivet.{t} RENAME COLUMN name TO kept, RENAME COLUMN pass TO name",
+            "UPDATE rivet.{t} SET name = 'SECRET-mid' WHERE id = 2",
+            "ALTER TABLE rivet.{t} RENAME COLUMN name TO pass, RENAME COLUMN kept TO name",
+            UPDATED_AFTER,
+        ],
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} ADD COLUMN nick INT NOT NULL",
+            UPDATED_AFTER,
+        ],
+    ];
+    backlogs_end_as(
+        "cg_mixed",
+        &changing.map(|steps| (true, steps, REFUSED_UNDECODABLE)),
+    );
 }
 
 #[test]

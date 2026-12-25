@@ -64,6 +64,8 @@ Step 3 built it as `source::catalog`. `Source::catalog()` lends a `Catalog` whos
 
 `primary_key_of` is the one judge of a missing or unreadable key for the record of a run: `check`'s type report and the run's open record call it, and it warns and continues on a failed read. `primary_key_or_empty` is the one judge of a key read that stops: an empty key for a table with none or an engine that does not say, and a failed read stays the read's own error. The CDC resolver (`pipeline/cdc/mod.rs`), `read_composite_key` (`source/mod.rs`) and the SQL Server and Oracle column-grant key checks (`mssql/column_grants.rs`, `oracle/column_grants.rs`) call it. The two `init` reads (`init/mod.rs`) keep the bare `Catalog::primary_key` answer: each tells a table with no key (nothing to record) from a failed read (collected into a warning), and either judge would fold one into the other. The PostgreSQL column-grant key check (`PgKeys`) runs the same statement, `postgres::primary_key_sql`, on the grants client rather than on the source's pinned scalar read. MySQL keeps a second judge: `MysqlKeys` reads `information_schema.STATISTICS`, which shows a key column the account has no grant on, while the catalog's `MysqlSource::primary_key` reads `KEY_COLUMN_USAGE`, which hides it; routing the grants check through the catalog would let a keyless-looking table through, so it stays a separate reader until the owner decides to move `check` and `run` to `STATISTICS`.
 
+The table a question is about is a `sql::TableName`, not a text: a bare name answers with no schema, so an engine asks its server which schema the session reads and cannot assume `public` or `dbo`. `ExportConfig::table_name()` gives the one value of `table:`, and both the key check and the read (`TableName::select_all()`) take it.
+
 ### D3 - One engine identity, with derived views
 
 `SourceType` is the one engine identity. `CdcEngine`, `types::override_table::Engine` and `load::cdc::SourceEngine` become exhaustive views derived from it, with no reverse conversion. The view of an engine that does not exist for a leg (Oracle in `load::cdc`) is a coded refusal produced where the view is derived, not a `_` arm.
@@ -206,7 +208,7 @@ Facts at `origin/main` 2e48728. 35 files `docs/*-matrix.yaml` plus `docs/bench/m
 | runner-coverage | hand | `BatchRunner::ALL` plus `cdc` | 165 / 0 / 213 / 0 | generated | delivered 2026-12-24 from `tests/scenarios/src/runner.rs`; no `na` is left |
 | sabotage | 71 `refusal_*` rows equal the refusal codes of `docs/reference/errors.md` (generated from `Code::ALL`); 144 hand | `SourceType`, text | 611 / 109 / 355 / 0 | semi-generated; refusal rows fully generated | 74 Mongo `na` cite the mode refusal, a capability; others say the fault does not depend on the engine |
 | scenario-artifact | hand scenarios; artifact classes hand | `SourceType`, text (`scenario_artifact_matrix_guard.rs`) | 14 rows | semi-generated | artifact classes become `ArtifactClass::ALL` |
-| source-conformance | hand (methods of `Source`) | `SourceType`, text | 63 / 1 / 1 / 0 | semi-generated | one body for every engine already |
+| source-conformance | hand (methods of `Source`) | `SourceType`, text | 63 / 1 / 1 / 0 | fully generated | rows are the methods of `Source` and `Catalog` (delivered 2026-12-25) |
 | type-capability | hand native types per engine; forms from `TextForm`, text (`type_capability_matrix_guard.rs`) | `SourceType` and `ExportTarget`, text | 320 rows | stays hand, complete from code | the samples and expected deliveries are the oracle; that no native type lacks a row is derived (delivered 2026-12-24); ADR-0043 H12 generates the seed from it |
 | type-fidelity | hand (type families) | `SourceType`, text | 40 / 0 / 15 / 0 | fully generated | rows are `CommonKind` (delivered 2026-12-24) |
 | url-safety | hand | `SourceType`, text | 57 / 0 / 33 / 0 | semi-generated | `na` say the driver owns the parse, not a capability |
@@ -241,7 +243,7 @@ A guard that parses an enum body as text reads the `ALL` instead, as `BatchRunne
 - pool-split: a split-property enum for its rows.
 - url-safety: a URL-shape or sink enum for its rows.
 - fuzz: a fuzz-target enum for its rows (the entry fns of `src/fuzz.rs`).
-- source-conformance: a `Source` method enum for its rows.
+- source-conformance: a `Source` method enum for its rows (`SourceMethod::ALL`, `tests/scenarios/src/source_method.rs`).
 - release-gate: a typed gate-check id for its rows.
 - scenario-artifact: a scenario registry for its rows and an artifact-class enum (`ArtifactClass::ALL`, `tests/scenarios/src/artifact.rs`) for its expectations. Not `Leftover::ALL`: that enum names what the rig oracle may find after a failed run, and the matrix counts the state rows, files and markers every scenario leaves.
 - cdc-evidence: a mutation-shape enum for its rows, and `SourceType` (with a CDC capability) for its columns instead of file presence.
@@ -324,7 +326,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | runner-coverage | S | the rows of `tests/scenarios/src/runner.rs` | `Runner::all()`: `BatchRunner::ALL`, then the change stream; a harness axis (decision 1) | `Reach`, derived from what a runner is (how it cuts the source, parallel, resumes); a runner carried by a `Seam` has no cell of its own | none |
 | sabotage | P | refusal rows `codes::ALL` with `ErrorKind::Refusal`; kill rows `UnitPhase::ALL` x `BatchRunner::ALL`; corrupt and edit rows by state table role (`TableRole`, `crates/rivet-state/src/state/migrations.rs:935`) and `Leftover::ALL`; beside rows by `Leaf` pairs; ddl and hostile rows as scenario rows. 2026-12-23: the hand rows moved first, as scenario rows; every code of `codes::ALL` whose kind is Refusal or Busy has a row, else the guard is RED; the derivation of the kill, corrupt, edit and beside rows from product types is still owed | `SourceType::ALL` | capability answer | none |
 | scenario-artifact | S | scenario registry | `ArtifactClass::ALL` (`tests/scenarios/src/artifact.rs`), a harness axis (decision 1) | capability answer; an engine missing from the runner's tables of stands (`driver_gap`) is not absent, it is a counted gap | none |
-| source-conformance | A | `EngineStep::ALL` (to add): the D2 steps; `Source` (`crates/rivet-source/src/source/mod.rs:310`) and `Catalog` (`catalog.rs:6`) methods map onto them | `SourceType::ALL` | none: every step is required (D2) | none |
+| source-conformance | A | `SourceMethod::ALL` (`tests/scenarios/src/source_method.rs`), a harness axis (decision 1): the methods of `Source` and `Catalog`, in the one list the recording source of the live cells is written from; neither trait has a default body, so a method outside the list does not compile there | `SourceType::ALL` | none: every method is required (D2) | none |
 | type-capability | A | the rows stay hand, as the oracle; `EngineTypes::native_types`, read off each engine's type mapping, names the types that must have one, and `the_type_ledger_holds_every_native_type_<engine>` compares it with the seeded golden table | `SourceType::ALL` x `ExportTarget::ALL` | outcome from `Delivery` and `TargetOutcome::of`; the pin holds the non-Exact outcomes only (decision 7) | none |
 | type-fidelity | A | `CommonKind::ALL`, derived in `tests/scenarios/src/kind.rs`; the hand value tests and the MongoDB document tests as scenario rows | `SourceType::ALL` | no native type of that kind on the engine: `EngineTypes::common_kinds` does not list it | none |
 | url-safety | S | scenario attribute; every row names one test, and a test that covers every engine reads `SourceType::ALL` | `SourceType::ALL` | none: the "driver owns the parse" `na` cells are deleted, not moved to a capability | none |
@@ -342,7 +344,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | `Runner` {batch runner, CDC}, done 2026-12-24 in the harness over the product's `BatchRunner::ALL`; no product enum, which only a test would read | `tests/scenarios` | the hand `cdc` column beside `BatchRunner::ALL` | durability-ordering, runner-coverage |
 | `ChangeOp::ALL` through `enum_with_all!` | `rivet-source` | hand op rows | cdc |
 | `CdcOption` with `ALL` and `owner() -> Option<SourceType>` | `rivet-config`, beside `CdcExportConfig` | the hand engine column of engine-owned `cdc` flags (`--slot`, `--server-id`, `--capture-instance`) | cdc-cli-surface |
-| `EngineStep` with `ALL`: the D2 steps | `rivet-source`, beside `EngineInterface` | the hand method rows | source-conformance |
+| `SourceMethod` with `ALL`, done 2026-12-25 in the harness; no product `EngineStep`, which only a test would read | `tests/scenarios` | the hand method rows | source-conformance |
 | `FuzzTarget` with `ALL` and `engine()` | `rivet-pipeline` behind feature `fuzzing`, with `fuzz.rs` (step 6) | the hand fuzz rows | fuzz |
 | a connection-URL capability | `rivet-config`, `Capability` | hand "driver owns the parse" `na` | none yet: the url-safety rows need no engine column (2026-12-22); it is added with its first product reader (decision 2) |
 | `StateBackend` with `ALL`, from `StateRef` (`crates/rivet-state/src/state/mod.rs:157`) | `rivet-state` (decision 6) | `tests/common/state_db.rs:26` | the state cells of every matrix with a backend axis |
@@ -381,7 +383,7 @@ A report's guard checks that the file equals its generator's output and that eve
 | 3 | `EngineTypes::native_types` | type-capability | no |
 | 4 | `PartitionForm::VARIANT_NAMES`, `Granularity::ALL` | load-spec | no |
 | 5 | `CdcPhase` | cdc-axis | no |
-| 6 | `EngineStep` | source-conformance | no |
+| 6 | `SourceMethod`, in `tests/scenarios` | source-conformance | no |
 | 7 | `Runner`, in `tests/scenarios` | durability-ordering, runner-coverage | no |
 | 8 | `FuzzTarget` | fuzz | yes: step 6 |
 | 9 | typed gate-check id (ADR-0043 H10) | release-gate | no |
@@ -394,7 +396,7 @@ Groups 0 to 6 may run in parallel within the WIP cap.
 **Owner decisions, 2026-12-21.**
 
 1. The 13 S matrices and the scenario rows are accepted as harness axes. No product enum is added only for a test to read.
-2. `EngineStep`, the connection-URL capability and `CdcOption::owner` are accepted. Each is read by product code, not only by a test.
+2. `EngineStep`, the connection-URL capability and `CdcOption::owner` are accepted. Each is read by product code, not only by a test. (2026-12-25: `EngineStep` found no product reader, so by this rule it is not added; source-conformance derives its rows from the traits instead.)
 3. (2026-12-21, after the first fail-loud generator was found vacuous) fail-loud moves from P to S: its rows are the conditions, each a scenario body that triggers the condition through the product and declares the code it must raise, and a body never constructs the error it grades. Completeness comes from `codes::ALL`: a code whose `ErrorKind` is Refusal, Integrity or Internal with no row turns the guard RED, and no exception list stands in for a missing condition test.
 
 ### D9 - Enforcement

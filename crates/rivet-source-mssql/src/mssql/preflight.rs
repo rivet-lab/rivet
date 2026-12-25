@@ -9,6 +9,7 @@ use crate::source::preflight::{
     incremental_key_expr, index_probe_target, preflight_range_col_resolved,
     resolve_preflight_base_query, whole_table_relation,
 };
+use crate::sql::TableName;
 
 /// SQL Server's preflight probe over one connection.
 struct MssqlProbe {
@@ -48,7 +49,10 @@ fn grants_projection(
     let Some(table) = export.table.as_ref().filter(|_| grants) else {
         return Ok(None);
     };
-    Ok(conn.catalog().readable_columns(table)?.map(|r| r.select))
+    Ok(conn
+        .catalog()
+        .readable_columns(TableName::written(table))?
+        .map(|r| r.select))
 }
 
 fn facts_mssql(conn: &mut MssqlSource, export: &ExportConfig, grants: bool) -> Result<ProbeFacts> {
@@ -73,14 +77,16 @@ fn facts_mssql(conn: &mut MssqlSource, export: &ExportConfig, grants: bool) -> R
     let base_table = base_table_owned.as_deref();
     let unfiltered_table = whole_table_relation(base_table, base_query);
 
-    let auto_pk: Option<String> =
-        auto_pk_probe_target(export, base_table).and_then(|t| single_int_pk_mssql(conn, t));
+    let auto_pk: Option<String> = auto_pk_probe_target(export, base_table)
+        .and_then(|t| single_int_pk_mssql(conn, TableName::written(t)));
 
     let range_col = preflight_range_col_resolved(export, auto_pk.as_deref());
 
-    let row_estimate = unfiltered_table.and_then(|table| row_estimate_mssql(conn, table));
+    let row_estimate =
+        unfiltered_table.and_then(|table| row_estimate_mssql(conn, TableName::written(table)));
 
-    let avg_row_bytes = unfiltered_table.and_then(|table| avg_row_bytes_mssql(conn, table));
+    let avg_row_bytes =
+        unfiltered_table.and_then(|table| avg_row_bytes_mssql(conn, TableName::written(table)));
 
     let (range_min, range_max) = if export.mode == ExportMode::Incremental {
         match incremental_key_expr(export, crate::sql::dialect::SqlEngine::Mssql) {
@@ -95,7 +101,7 @@ fn facts_mssql(conn: &mut MssqlSource, export: &ExportConfig, grants: bool) -> R
     };
 
     let catalog_index = index_probe_target(export, auto_pk.as_deref(), base_table)
-        .and_then(|(table, col)| column_has_index_mssql(conn, table, col));
+        .and_then(|(table, col)| column_has_index_mssql(conn, TableName::written(table), col));
 
     let db_max_connections = fetch_max_connections_mssql(conn);
 
@@ -146,7 +152,7 @@ fn mssql_error_code(msg: &str) -> Option<u16> {
         .ok()
 }
 
-fn row_estimate_mssql(conn: &mut MssqlSource, qualified_table: &str) -> Option<i64> {
+fn row_estimate_mssql(conn: &mut MssqlSource, qualified_table: TableName<'_>) -> Option<i64> {
     match conn.query_scalar(&super::row_count_sql(qualified_table)) {
         Ok(opt) => opt.and_then(|s| s.parse::<i64>().ok()).map(|n| n.max(0)),
         Err(e) => {
@@ -158,7 +164,7 @@ fn row_estimate_mssql(conn: &mut MssqlSource, qualified_table: &str) -> Option<i
 }
 
 /// Average bytes/row from `dm_db_partition_stats` for `[schema.]table`.
-fn avg_row_bytes_mssql(conn: &mut MssqlSource, qualified_table: &str) -> Option<i64> {
+fn avg_row_bytes_mssql(conn: &mut MssqlSource, qualified_table: TableName<'_>) -> Option<i64> {
     let sql = format!(
         "SELECT CASE WHEN SUM(p.row_count) > 0 \
                 THEN SUM(p.used_page_count) * 8192 / SUM(p.row_count) ELSE NULL END \
@@ -208,7 +214,7 @@ fn range_min_max_mssql(
 }
 
 /// `Some(true)` when `column` is the single leading key of *some* index on `[schema.]table`, `Some(false)` when the catalog probe ran cleanly and found none, `None` when the probe itself failed.
-fn single_int_pk_mssql(conn: &mut MssqlSource, qualified_table: &str) -> Option<String> {
+fn single_int_pk_mssql(conn: &mut MssqlSource, qualified_table: TableName<'_>) -> Option<String> {
     conn.query_scalar(&super::single_int_pk_sql(qualified_table))
         .ok()
         .flatten()
@@ -216,7 +222,7 @@ fn single_int_pk_mssql(conn: &mut MssqlSource, qualified_table: &str) -> Option<
 
 fn column_has_index_mssql(
     conn: &mut MssqlSource,
-    qualified_table: &str,
+    qualified_table: TableName<'_>,
     column: &str,
 ) -> Option<bool> {
     let sql = format!(

@@ -368,7 +368,10 @@ fn cdc_oversized_transaction_by_bytes_bails_loudly() {
     c.query_drop(format!("INSERT INTO {tbl} VALUES (1, '{big}')"))
         .unwrap();
 
-    let res = rig.run_with_env("RIVET_CDC_MAX_TX_BYTES", "1000");
+    let res = rig.run_with_envs(&[
+        ("RIVET_CDC_MAX_TX_BYTES", "1000"),
+        ("RIVET_CDC_SPILL_DIR", "0"),
+    ]);
     assert!(
         !res.status.success(),
         "an oversized-by-bytes transaction must bail loudly, not OOM or succeed"
@@ -2183,7 +2186,10 @@ fn roast_mysql_cdc_oversized_transaction_bails_loud_not_oom() {
         .join(",");
     let sql = format!("INSERT INTO {} VALUES {vals}", scn.table);
     scn.sql(&sql);
-    let output = scn.rig.run_with_env("RIVET_CDC_MAX_TX_ROWS", "10");
+    let output = scn.rig.run_with_envs(&[
+        ("RIVET_CDC_MAX_TX_ROWS", "10"),
+        ("RIVET_CDC_SPILL_DIR", "0"),
+    ]);
     assert!(
         !output.status.success(),
         "an over-cap transaction must FAIL the run, not OOM or silently truncate"
