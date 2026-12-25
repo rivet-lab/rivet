@@ -390,7 +390,7 @@ fn outer_keyword(query: &str, keyword: &str) -> Option<usize> {
         quote = quote_closer(c);
         match c {
             b'(' => depth += 1,
-            b')' => depth = depth.saturating_sub(1),
+            b')' => depth -= usize::from(depth > 0),
             _ => {}
         }
         if depth == 0 && keyword_at(tail, kw) && !byte_before(b, i).is_some_and(ident_byte) {
@@ -736,7 +736,7 @@ fn split_select_list(list: &str) -> Vec<&str> {
             quote = quote_closer(c);
             match c {
                 b'(' => depth += 1,
-                b')' => depth = depth.saturating_sub(1),
+                b')' => depth -= usize::from(depth > 0),
                 b',' if depth == 0 => {
                     items.extend(list.get(start..i));
                     start = i + 1;
@@ -1301,7 +1301,7 @@ mod tests {
     /// [`find_from_keyword`] as 0.31.0 spelled it: defined for ASCII text only.
     fn find_from_keyword_before(s: &str) -> Option<usize> {
         let bytes = s.as_bytes();
-        (0..bytes.len().saturating_sub(3)).find(|&i| {
+        (0..bytes.len().max(3) - 3).find(|&i| {
             s[i..i + 4].eq_ignore_ascii_case("from")
                 && (i == 0 || bytes[i - 1].is_ascii_whitespace())
                 && (i + 4 == bytes.len() || bytes[i + 4].is_ascii_whitespace())

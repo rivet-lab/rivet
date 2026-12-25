@@ -117,8 +117,13 @@ impl Knob {
         ] {
             Self::megabytes(scope, name, mb)?;
         }
-        let timeout = tuning.statement_timeout_s;
-        Self::seconds(scope, "tuning.statement_timeout_s", timeout)
+        for (name, seconds) in [
+            ("tuning.statement_timeout_s", tuning.statement_timeout_s),
+            ("tuning.lock_timeout_s", tuning.lock_timeout_s),
+        ] {
+            Self::seconds(scope, name, seconds)?;
+        }
+        Ok(())
     }
 
     /// The most workers one export runs, each a source connection and a thread.
@@ -226,9 +231,9 @@ impl Knob {
             .min(Self::MAX as u128) as i64
     }
 
-    /// A count as the `i64` a figure or an estimate is kept in, saturating at `i64::MAX`.
+    /// A count as the `i64` a figure or an estimate is kept in, at most `i64::MAX`.
     #[expect(clippy::as_conversions)]
-    pub fn saturating_i64(value: usize) -> i64 {
+    pub fn capped_i64(value: usize) -> i64 {
         value.min(Self::MAX as usize) as i64
     }
 }
@@ -349,8 +354,8 @@ mod tests {
         assert_eq!(Knob::logical_windows(i64::MAX, 1), i64::MAX);
         assert_eq!(Knob::logical_windows(1000, 0), 0);
         assert_eq!(Knob::logical_windows(1000, usize::MAX), 1);
-        assert_eq!(Knob::saturating_i64(usize::MAX), i64::MAX);
-        assert_eq!(Knob::saturating_i64(42), 42);
+        assert_eq!(Knob::capped_i64(usize::MAX), i64::MAX);
+        assert_eq!(Knob::capped_i64(42), 42);
         assert_eq!(Knob::inclusive_count(i64::MIN, i64::MAX), i64::MAX);
         assert_eq!(Knob::inclusive_count(1, 30), 30);
         assert_eq!(Knob::inclusive_count(10, 5), 0);

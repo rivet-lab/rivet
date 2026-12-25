@@ -194,7 +194,7 @@ fn percentile_boundaries(
     if total <= 1 {
         return Ok(vec![]);
     }
-    let mut bounds: Vec<String> = Vec::with_capacity(parts.saturating_sub(1));
+    let mut bounds: Vec<String> = Vec::with_capacity(parts);
     for i in 1..parts {
         let off = percentile_offset(total, i, parts);
         let nth = row_at(st, off);
@@ -360,7 +360,7 @@ fn read_key_boundaries(
         .map(drop)?,
         ()
     );
-    let mut bounds: Vec<String> = Vec::with_capacity(parts.saturating_sub(1));
+    let mut bounds: Vec<String> = Vec::with_capacity(parts);
     let outcome = seek_bounds(src, plan, &k, &fence, (parts, int_parts), &mut bounds);
     let ends = match outcome {
         Ok(SeekOutcome::Ends(ends)) => ends,
@@ -551,7 +551,7 @@ fn spans_from(lo: i128, hi: i128, cuts: &[i128]) -> Vec<Span> {
 fn equal_row_cuts(spans: &[Span], parts: usize) -> Vec<i128> {
     #[expect(clippy::as_conversions)]
     let share = spans.iter().map(Span::rows).sum::<f64>() / parts as f64;
-    let mut cuts: Vec<i128> = Vec::with_capacity(parts.saturating_sub(1));
+    let mut cuts: Vec<i128> = Vec::with_capacity(parts);
     let mut next = share;
     for _ in 1..parts {
         let mut seen = 0.0;

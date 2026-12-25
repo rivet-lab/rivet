@@ -530,7 +530,7 @@ fn parallel_keyset_works_with_a_select_only_source_user_postgres() {
     let pg = needs::<Postgres>();
     let pg_url = pg.url();
     let table = unique_name("pk_ro");
-    let role = format!("ro_{}", &table[table.len().saturating_sub(12)..]).replace('-', "_");
+    let role = format!("ro_{}", &table[table.len().max(12) - 12..]).replace('-', "_");
     let mut c = pg_connect();
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {table};
@@ -774,7 +774,7 @@ fn csv_row_count(dir: &std::path::Path) -> usize {
         .iter()
         .map(|p| {
             std::fs::read_to_string(p)
-                .map(|s| s.lines().count().saturating_sub(1))
+                .map(|s| s.lines().skip(1).count())
                 .unwrap_or(0)
         })
         .sum()

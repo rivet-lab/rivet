@@ -47,7 +47,7 @@ pub enum PartitionUnit {
 /// A stored value as epoch seconds.
 pub fn to_epoch_seconds(value: i64, unit: PartitionUnit) -> i64 {
     match unit {
-        PartitionUnit::Days => value.saturating_mul(86_400),
+        PartitionUnit::Days => value * 86_400,
         PartitionUnit::Seconds => value,
         PartitionUnit::Millis => value.div_euclid(1_000),
         PartitionUnit::Micros => value.div_euclid(1_000_000),

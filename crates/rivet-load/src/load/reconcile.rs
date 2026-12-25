@@ -178,7 +178,7 @@ fn missing_parts_refusal(missing: &[MissingParts], gcs_prefix: &str, mode: LoadM
                 .take(MISSING_SHOWN)
                 .map(String::as_str)
                 .collect();
-            let more = r.keys.len().saturating_sub(MISSING_SHOWN);
+            let more = r.keys.len() - r.keys.len().min(MISSING_SHOWN);
             let tail = if more == 0 {
                 String::new()
             } else {

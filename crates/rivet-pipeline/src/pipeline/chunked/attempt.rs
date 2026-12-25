@@ -18,12 +18,8 @@ pub(super) struct RetryTally {
 impl RetryTally {
     /// Add the counts to the summary and zero them.
     pub(super) fn fold_into(&self, summary: &mut RunSummary) {
-        summary.retries = summary
-            .retries
-            .saturating_add(self.retries.swap(0, Ordering::Relaxed));
-        summary.reconnects = summary
-            .reconnects
-            .saturating_add(self.reconnects.swap(0, Ordering::Relaxed));
+        summary.retries += self.retries.swap(0, Ordering::Relaxed);
+        summary.reconnects += self.reconnects.swap(0, Ordering::Relaxed);
     }
 }
 

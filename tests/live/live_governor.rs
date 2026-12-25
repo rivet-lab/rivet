@@ -585,7 +585,7 @@ fn mysql_governor_ignores_the_exports_own_spill_exhaust() {
             .expect("probe chunk query");
         assert_eq!(n, Some(1000), "probe window {lo}..{hi} must read its rows");
     }
-    let probe_delta = session_spills(&mut probe).saturating_sub(probe_before);
+    let probe_delta = session_spills(&mut probe) - probe_before;
     assert!(
         probe_delta >= 2,
         "fixture went inert: each chunk-shaped query must spill its DISTINCT \
@@ -1295,7 +1295,7 @@ fn mysql_governor_backs_off_under_real_redo_pressure() {
          password? revoked grant? max_connections exhausted?), so any counter movement \
          below belongs to a concurrent sibling, not to this fixture"
     );
-    let delta = waits_after.saturating_sub(waits_before);
+    let delta = waits_after - waits_before;
     assert!(
         delta >= 100,
         "fixture went inert: Innodb_log_waits moved by {delta} across the run (needs \
@@ -1618,7 +1618,7 @@ fn mssql_governor_backs_off_under_real_log_flush_pressure() {
          batches (needs >= 5) — it never connected or every batch failed, so any counter \
          movement below belongs to a concurrent sibling, not to this fixture"
     );
-    let delta = waits_after.saturating_sub(waits_before);
+    let delta = waits_after - waits_before;
     assert!(
         delta >= 100,
         "fixture went inert: Log Flush Waits (_Total) moved by {delta} across the run \

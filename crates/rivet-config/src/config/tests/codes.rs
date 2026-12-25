@@ -369,7 +369,7 @@ fn a_setting_past_what_rivet_can_compute_with_is_refused_at_load() {
     };
     let fanned = |knob: &str, v: u64| yaml("", &format!("{QUERY}    {knob}: {v}\n"));
     type Form<'a> = &'a dyn Fn(&str, u64) -> String;
-    let forms: [(Form, &str, u64); 12] = [
+    let forms: [(Form, &str, u64); 14] = [
         (&parquet, "target_row_group_mb", mb),
         (&parquet, "max_row_group_mb", mb),
         (&tuning, "batch_size_memory_mb", mb),
@@ -380,6 +380,8 @@ fn a_setting_past_what_rivet_can_compute_with_is_refused_at_load() {
         (&shared, "max_value_mb", mb),
         (&tuning, "statement_timeout_s", seconds),
         (&shared, "statement_timeout_s", seconds),
+        (&tuning, "lock_timeout_s", seconds),
+        (&shared, "lock_timeout_s", seconds),
         (&export, "chunk_size_memory_mb", mb),
         (&fanned, "parallel", 64),
     ];

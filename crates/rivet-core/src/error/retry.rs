@@ -598,7 +598,7 @@ pub const MAX_TRANSIENT_RETRIES: u32 = 5;
 
 /// Backoff for poll or retry `attempt`: exponential from [`POLL_MIN`], capped at [`POLL_MAX`].
 fn poll_interval(attempt: u32) -> std::time::Duration {
-    let scaled = POLL_MIN.saturating_mul(1u32 << attempt.min(16));
+    let scaled = POLL_MIN * (1u32 << attempt.min(16));
     scaled.min(POLL_MAX)
 }
 

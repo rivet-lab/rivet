@@ -536,8 +536,8 @@ impl TableSink<'_> {
     fn buffer(&mut self, ev: ChangeEvent, moved_in: bool, bytes: usize) -> Result<()> {
         self.moved
             .push(&mut self.buf, ev, &self.out.key, moved_in)?;
-        self.buf_bytes = self.buf_bytes.saturating_add(bytes);
-        self.fresh = (self.fresh.0 + 1, self.fresh.1.saturating_add(bytes));
+        self.buf_bytes += bytes;
+        self.fresh = (self.fresh.0 + 1, self.fresh.1 + bytes);
         Ok(())
     }
 
@@ -551,7 +551,7 @@ impl TableSink<'_> {
         for (ev, moved_in) in routed {
             let before = total.bytes();
             total.add(&ev);
-            self.buffer(ev, moved_in, total.bytes().saturating_sub(before))?;
+            self.buffer(ev, moved_in, total.bytes() - before)?;
         }
         Ok(added)
     }
@@ -589,7 +589,7 @@ impl TableSink<'_> {
         }
         if self.buf_bytes > 0 {
             let gone: usize = taken.iter().map(ChangeEvent::estimated_bytes).sum();
-            self.buf_bytes = self.buf_bytes.saturating_sub(gone);
+            self.buf_bytes -= gone.min(self.buf_bytes);
         }
         let out = &mut self.out;
         let schema = ensure_schema(&mut self.schema, &mut out.columns, &taken, &out.row_hash)?;
@@ -3798,8 +3798,8 @@ mod tests {
                 data_rows += std::fs::read_to_string(&path)
                     .unwrap()
                     .lines()
-                    .count()
-                    .saturating_sub(1);
+                    .skip(1)
+                    .count();
             }
         }
         assert_eq!(

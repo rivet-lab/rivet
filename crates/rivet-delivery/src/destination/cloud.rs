@@ -88,9 +88,7 @@ fn oneshot_pool(config: &DestinationConfig) -> &'static AtomicI64 {
         .unwrap_or(DEFAULT_ONESHOT_BUDGET_MB);
     let mut pools = POOLS.lock().unwrap_or_else(|e| e.into_inner());
     pools.entry(mb).or_insert_with(|| {
-        let bytes = i64::try_from(mb)
-            .unwrap_or(i64::MAX)
-            .saturating_mul(1024 * 1024);
+        let bytes = i64::try_from(u128::from(mb) * 1024 * 1024).unwrap_or(i64::MAX);
         Box::leak(Box::new(AtomicI64::new(bytes)))
     })
 }

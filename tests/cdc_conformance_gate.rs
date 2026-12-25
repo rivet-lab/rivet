@@ -513,7 +513,7 @@ fn clip_to_first_fn_body(raw: &str) -> &str {
         match b {
             b'{' => depth += 1,
             b'}' => {
-                depth = depth.saturating_sub(1);
+                depth -= usize::from(depth > 0);
                 if depth == 0 {
                     return &raw[..i + 1];
                 }

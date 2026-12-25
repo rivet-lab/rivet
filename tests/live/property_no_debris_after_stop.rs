@@ -933,7 +933,7 @@ fn grade(
         let fresh = spec(r, src, &source);
         grade["state"] = fresh["state"].clone();
         grade["lease_key"] = fresh["lease_key"].clone();
-        exits = exits.split_off(exits.len().saturating_sub(1));
+        exits = exits.split_off(exits.len().max(1) - 1);
     }
     grade["before"] = before;
     grade["clean_ids"] = json!(clean_set);

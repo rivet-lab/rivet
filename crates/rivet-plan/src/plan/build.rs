@@ -614,7 +614,7 @@ fn confirm_one_chunk_estimate(
     {
         return Ok(());
     }
-    let sql = crate::sql::bounded_count_sql(source_type, tbl, ceiling.saturating_add(1));
+    let sql = crate::sql::bounded_count_sql(source_type, tbl, ceiling + 1);
     let read = src
         .query_scalar(&sql)?
         .and_then(|n| n.trim().parse::<i64>().ok())
@@ -673,7 +673,7 @@ fn resolve_chunked_strategy(
 
     let max_attempts = export
         .chunk_max_attempts
-        .unwrap_or_else(|| tuning.max_retries.saturating_add(1).max(1));
+        .unwrap_or_else(|| tuning.max_retries.min(u32::MAX - 1) + 1);
 
     let range_sliced = export.chunk_by_days.is_none();
     let can_probe_type = range_sliced && export.table.is_some();
@@ -782,13 +782,13 @@ fn heavy_chunk_warning(
     avg_row_bytes: Option<i64>,
     memory_mb_set: bool,
 ) -> Option<String> {
-    const HEAVY_CHUNK_BYTES: i64 = 512 * 1024 * 1024;
+    const HEAVY_CHUNK_BYTES: i128 = 512 * 1024 * 1024;
     if memory_mb_set {
         return None;
     }
     let row_bytes = avg_row_bytes.filter(|b| *b > 0)?;
     let bytes_per_chunk =
-        crate::config::quantity::Knob::saturating_i64(chunk_size).saturating_mul(row_bytes);
+        i128::from(crate::config::quantity::Knob::capped_i64(chunk_size)) * i128::from(row_bytes);
     if bytes_per_chunk < HEAVY_CHUNK_BYTES {
         return None;
     }

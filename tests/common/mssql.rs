@@ -516,7 +516,7 @@ pub fn mssql_seed_one_transaction_wide(
     pad: usize,
 ) {
     let (lo, hi) = (*ids.start(), *ids.end());
-    let n = hi.saturating_sub(lo) + 1;
+    let n = hi - lo + 1;
     mssql_cdc_exec(&format!(
         "INSERT INTO dbo.{table} (id, v, pad) \
          SELECT {lo} + q.n - 1, {lo} + q.n - 1, REPLICATE(CAST('x' AS VARCHAR(MAX)), {pad}) \

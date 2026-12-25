@@ -1550,11 +1550,10 @@ fn refuse_unholdable_temporals(
 fn parquet_footer(file: &[u8]) -> Result<parquet::file::metadata::ParquetMetaData> {
     use parquet::file::metadata::{FooterTail, ParquetMetaDataReader};
     const TAIL: usize = 8;
-    let tail: [u8; TAIL] = file
-        .get(file.len().saturating_sub(TAIL)..)
-        .and_then(|t| t.try_into().ok())
+    let tail = file
+        .last_chunk::<TAIL>()
         .context("too short to be a Parquet file")?;
-    let len = FooterTail::try_new(&tail)?.metadata_length();
+    let len = FooterTail::try_new(tail)?.metadata_length();
     let start = file
         .len()
         .checked_sub(TAIL + len)

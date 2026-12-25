@@ -57,11 +57,14 @@ fn list_tables(conn: &mut mysql::PooledConn, database: &str) -> Result<Vec<Strin
     Ok(rows)
 }
 
-/// The row estimate and the data plus index bytes of a `TABLE_STATS_SQL` row; no byte count when both are absent or zero.
+/// The row estimate and the data plus index bytes of a `TABLE_STATS_SQL` row, each at most `i64::MAX`; no byte count when both are absent or zero.
 fn table_stats((rows, data, index): (Option<u64>, Option<u64>, Option<u64>)) -> (i64, Option<i64>) {
-    let signed = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
-    let bytes = data.unwrap_or(0).saturating_add(index.unwrap_or(0));
-    (rows.map_or(0, signed), (bytes > 0).then(|| signed(bytes)))
+    let capped = |n: u128| i64::try_from(n).unwrap_or(i64::MAX);
+    let bytes = u128::from(data.unwrap_or(0)) + u128::from(index.unwrap_or(0));
+    (
+        capped(rows.unwrap_or(0).into()),
+        (bytes > 0).then(|| capped(bytes)),
+    )
 }
 
 fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<init::Introspected> {
@@ -177,7 +180,7 @@ fn density_probe(conn: &mut mysql::PooledConn, info: &mut init::TableInfo) {
         });
         return;
     };
-    if init::density::catalog_claim_trusted(catalog, max.saturating_sub(min).saturating_add(1)) {
+    if init::density::catalog_claim_trusted(catalog, init::density::key_span(min, max)) {
         info.density = Some(DensityProbe {
             rows: catalog,
             density: 0.0,
@@ -194,7 +197,7 @@ fn density_probe(conn: &mut mysql::PooledConn, info: &mut init::TableInfo) {
     }
     let mut counts = Vec::with_capacity(offsets.len());
     for off in &offsets {
-        let hi = off.saturating_add(PROBE_W - 1);
+        let hi = window_end(*off, PROBE_W);
         match conn.query_first::<i64, _>(format!(
             "SELECT COUNT(*) FROM `{tbl}` WHERE `{k_q}` BETWEEN {off} AND {hi}"
         )) {
@@ -338,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn table_stats_sums_the_lengths_and_saturates() {
+    fn table_stats_sums_the_lengths_and_stops_at_the_largest_count() {
         let past_i64 = i64::MAX.unsigned_abs() + 1;
         for (row, stats) in [
             ((None, None, None), (0, None)),

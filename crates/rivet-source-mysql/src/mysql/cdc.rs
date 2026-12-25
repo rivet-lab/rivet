@@ -271,7 +271,8 @@ fn look_id() -> u32 {
 /// How many bytes the `logs` of a server hold after `pos` of `file`.
 fn unread_bytes(logs: &[(String, u64)], file: &str, pos: u64) -> u64 {
     let after = logs.iter().skip_while(|(name, _)| name != file);
-    after.map(|(_, size)| size).sum::<u64>().saturating_sub(pos)
+    let held = after.map(|(_, size)| size).sum::<u64>();
+    held - pos.min(held)
 }
 
 /// When the file the checkpoint `pos` names was started, for a checkpoint that recorded it.
@@ -1443,7 +1444,7 @@ impl MysqlChangeStream {
         #[expect(clippy::as_conversions)]
         let log_pos = ev.header().log_pos() as u64;
         #[expect(clippy::as_conversions)]
-        let event_start = log_pos.saturating_sub(ev.header().event_size() as u64);
+        let event_start = log_pos - log_pos.min(ev.header().event_size() as u64);
         let data = ev.read_data()?;
         if grants_re_read_due(
             self.grants_pending.is_some(),
@@ -2213,7 +2214,7 @@ fn alter_spec_starts(tokens: &[AlterToken], at: usize) -> Vec<usize> {
         #[expect(clippy::wildcard_enum_match_arm)]
         match tok {
             AlterToken::Punct('(') => depth += 1,
-            AlterToken::Punct(')') => depth = depth.saturating_sub(1),
+            AlterToken::Punct(')') => depth -= usize::from(depth > 0),
             AlterToken::Punct(',') if depth == 0 => starts.push(i + 1),
             _ => {}
         }

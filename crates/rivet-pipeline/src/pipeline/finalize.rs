@@ -119,7 +119,7 @@ fn declared_parts(
 ) -> impl Iterator<Item = &crate::manifest::ManifestPart> {
     let kept = seeded!(
         "last-part-left-out-of-the-manifest",
-        parts.len().saturating_sub(1),
+        parts.len().max(1) - 1,
         parts.len()
     );
     parts.iter().take(kept)

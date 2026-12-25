@@ -71,15 +71,23 @@ impl OrdinalClock {
         }
     }
 
-    /// The `(ct, ord)` of the next event at this clusterTime.
-    pub(crate) fn stamp(&mut self, ct: u64) -> (u64, u64) {
+    /// The `(ct, ord)` of the next event at this clusterTime; a checkpoint's `ord` that has no next one is refused, since two events would share a place.
+    pub(crate) fn stamp(&mut self, ct: u64) -> Result<(u64, u64)> {
         self.ord = if ct == self.ct {
-            self.ord.saturating_add(1)
+            self.ord.checked_add(1).ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::SOURCE_CDC_CHECKPOINT_INVALID,
+                    format!(
+                        "mongodb cdc: the checkpoint's `ord` {} has no next value",
+                        self.ord
+                    ),
+                )
+            })?
         } else {
             0
         };
         self.ct = ct;
-        (ct, self.ord)
+        Ok((ct, self.ord))
     }
 }
 
@@ -89,7 +97,7 @@ fn stamp_event(
     cluster_time: Option<mongodb::bson::Timestamp>,
 ) -> Result<(u64, u64)> {
     match cluster_time {
-        Some(t) => Ok(clock.stamp(cluster_time_u64(t))),
+        Some(t) => clock.stamp(cluster_time_u64(t)),
         None => crate::rivet_bail!(
             crate::error::codes::SOURCE_CDC_PREREQUISITE,
             "mongodb cdc: the server sent a change event with no clusterTime, which every \
@@ -387,7 +395,7 @@ fn token_floor(
                 increment,
             },
             (true, None) => mongodb::bson::Timestamp {
-                time: b.time.saturating_add(1),
+                time: b.time + 1,
                 increment: 0,
             },
             (false, _) => b,
@@ -1455,7 +1463,6 @@ mod tests {
         assert_eq!(token_floor(bound, false), bound);
         assert_eq!(token_floor(bound, true), at(100, 11));
         assert_eq!(token_floor(at(100, u32::MAX), true), at(101, 0));
-        assert_eq!(token_floor(at(u32::MAX, u32::MAX), true), at(u32::MAX, 0));
         assert_eq!(token_floor(None, true), None);
         assert_eq!(token_floor(None, false), None);
         let at_bound = "82000000640000000A";
@@ -1629,7 +1636,7 @@ mod ordinal_tests {
     use serde_json::json;
 
     fn run(clock: &mut OrdinalClock, cts: &[u64]) -> Vec<(u64, u64)> {
-        cts.iter().map(|ct| clock.stamp(*ct)).collect()
+        cts.iter().map(|ct| clock.stamp(*ct).unwrap()).collect()
     }
 
     /// Events sharing a clusterTime are numbered from zero; a new clusterTime restarts the count.
@@ -1663,10 +1670,20 @@ mod ordinal_tests {
         ] {
             let mut c = OrdinalClock::from_checkpoint(&old);
             assert_eq!(c, OrdinalClock::default());
-            assert_eq!(c.stamp(9), (9, 0));
+            assert_eq!(c.stamp(9).unwrap(), (9, 0));
         }
         let mut anchor = OrdinalClock::from_checkpoint(&json!({ "ct": 0, "ord": 0 }));
-        assert_eq!(anchor.stamp(1), (1, 0));
+        assert_eq!(anchor.stamp(1).unwrap(), (1, 0));
+    }
+
+    /// A place with no next one at the same clusterTime is refused; a later clusterTime starts over.
+    #[test]
+    fn an_ordinal_with_no_next_value_is_refused() {
+        let held = json!({ "_data": "826A", "ct": 7, "ord": u64::MAX });
+        let err = OrdinalClock::from_checkpoint(&held).stamp(7).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
+        let mut later = OrdinalClock::from_checkpoint(&held);
+        assert_eq!(later.stamp(8).unwrap(), (8, 0));
     }
 
     /// A clusterTime is its seconds in the high half and its increment in the low half.

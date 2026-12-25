@@ -36,7 +36,7 @@ pub(crate) fn run_with_reconnect(
                 .map(classify_error)
                 .unwrap_or(RetryClass::Permanent);
             if class.needs_reconnect() {
-                summary.reconnects = summary.reconnects.saturating_add(1);
+                summary.reconnects += 1;
             }
             let backoff = super::retry::retry_backoff_ms(
                 plan.tuning.retry_backoff_ms,

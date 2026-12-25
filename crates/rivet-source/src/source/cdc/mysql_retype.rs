@@ -201,7 +201,7 @@ fn narrower(from: Option<Room>, to: Option<Room>) -> bool {
         (Some(Room::Chars(a)), Some(Room::Chars(b)))
         | (Some(Room::Bytes(a)), Some(Room::Bytes(b)))
         | (Some(Room::Bytes(a)), Some(Room::Chars(b))) => a > b,
-        (Some(Room::Chars(a)), Some(Room::Bytes(b))) => a.saturating_mul(4) > b,
+        (Some(Room::Chars(a)), Some(Room::Bytes(b))) => a * 4 > b,
         (None, Some(_)) => true,
     }
 }

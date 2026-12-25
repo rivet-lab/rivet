@@ -425,7 +425,7 @@ impl ManifestVerification {
     /// Apply the export's `verify` policy (ADR-0013 / review D).
     pub fn enforce_content_policy(&mut self, require_content: bool) {
         if require_content && self.manifest_found {
-            let size_only = self.parts_verified.saturating_sub(self.parts_md5_verified);
+            let size_only = self.parts_verified - self.parts_md5_verified;
             if size_only > 0 {
                 self.failures.push(Failure::ContentVerificationUnmet {
                     size_only,

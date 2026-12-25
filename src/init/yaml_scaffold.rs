@@ -385,7 +385,7 @@ fn comment_split(line: &str) -> Option<(&str, &str)> {
             b'"' if !in_s && !in_bt => in_d = !in_d,
             b'`' if !in_s && !in_d => in_bt = !in_bt,
             b'[' if !in_s && !in_d && !in_bt => brackets += 1,
-            b']' if !in_s && !in_d && !in_bt => brackets = brackets.saturating_sub(1),
+            b']' if !in_s && !in_d && !in_bt => brackets -= usize::from(brackets > 0),
             b'#' if !quoted && line.get(..i).is_some_and(|head| head.ends_with(' ')) => {
                 return Some((line.get(..i)?, line.get(i + 1..)?.trim_start()));
             }
@@ -1328,7 +1328,7 @@ fn decimal_holding(precision: u32, scale: i32) -> Option<String> {
     match u32::try_from(scale) {
         Ok(s) if s <= precision => fits(precision, s, 76),
         Ok(s) => fits(s, s, 38),
-        Err(_) => fits(precision.saturating_add(scale.unsigned_abs()), 0, 38),
+        Err(_) => fits(precision + scale.unsigned_abs(), 0, 38),
     }
 }
 
@@ -1714,7 +1714,8 @@ fn memory_capped_parallel(suggested: usize, avg_row_bytes: i64, budget_mb: u64) 
     const PROCESS_BASE_MB: u64 = 16;
     let per_worker = per_worker_rss_mb(avg_row_bytes).max(1);
     #[expect(clippy::as_conversions)]
-    let max_by_mem = (budget_mb.saturating_sub(PROCESS_BASE_MB) / per_worker).max(1) as usize;
+    let max_by_mem =
+        ((budget_mb.max(PROCESS_BASE_MB) - PROCESS_BASE_MB) / per_worker).max(1) as usize;
     suggested.min(max_by_mem)
 }
 

@@ -254,7 +254,7 @@ fn chunks(cells: Vec<Asked>) -> Vec<Vec<Asked>> {
     for cell in cells {
         let size = cell.2.len();
         match out.last_mut() {
-            Some(run) if run.len() < CAST_CHUNK && bytes.saturating_add(size) <= CAST_BYTES => {
+            Some(run) if run.len() < CAST_CHUNK && bytes + size <= CAST_BYTES => {
                 bytes += size;
                 run.push(cell);
             }

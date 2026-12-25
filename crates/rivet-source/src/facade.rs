@@ -115,7 +115,7 @@ pub mod source {
         pub mod density {
             pub use crate::source::init::density::{
                 DensityProbe, EstimateMethod, PROBE_K, PROBE_W, catalog_claim_trusted,
-                estimate_from_windows, probe_trustworthy, stratified_offsets,
+                estimate_from_windows, key_span, probe_trustworthy, stratified_offsets, window_end,
             };
         }
     }

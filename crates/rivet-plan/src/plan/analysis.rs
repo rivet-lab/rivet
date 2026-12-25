@@ -317,7 +317,7 @@ pub(crate) fn check_oversized_chunk(
 
     #[expect(clippy::as_conversions)]
     let rows_per_chunk: i64 = if export.chunk_by_key.is_some() {
-        Knob::saturating_i64(export.chunk_size)
+        Knob::capped_i64(export.chunk_size)
     } else {
         let min_i: i64 = cursor_min?.parse().ok()?;
         let max_i: i64 = cursor_max?.parse().ok()?;
@@ -326,16 +326,15 @@ pub(crate) fn check_oversized_chunk(
     };
     let rows_per_chunk = rows_per_chunk.clamp(1, rows);
 
-    let bytes_per_chunk = rows_per_chunk.saturating_mul(bytes_per_row);
-    if bytes_per_chunk <= MAX_CHUNK_SCAN_BYTES {
+    let most = i128::from(MAX_CHUNK_SCAN_BYTES);
+    let bytes_per_chunk = i128::from(rows_per_chunk) * i128::from(bytes_per_row);
+    if bytes_per_chunk <= most {
         return None;
     }
 
-    let suggested = Knob::saturating_i64(export.chunk_size)
-        .saturating_mul(MAX_CHUNK_SCAN_BYTES)
-        .saturating_div(bytes_per_chunk)
-        .max(1);
-    let mb = |b: i64| b / (1024 * 1024);
+    let suggested =
+        (i128::from(Knob::capped_i64(export.chunk_size)) * most / bytes_per_chunk).max(1);
+    let mb = |b: i128| b / (1024 * 1024);
     Some(format!(
         "Heavy chunk: chunk_size={} makes each chunk query scan ~{} MB (~{} rows × ~{} B/row), \
          holding one statement — and its snapshot/locks — open that long (the source-harm a \
@@ -345,7 +344,7 @@ pub(crate) fn check_oversized_chunk(
         rows_per_chunk,
         bytes_per_row,
         suggested,
-        mb(MAX_CHUNK_SCAN_BYTES),
+        mb(most),
     ))
 }
 
@@ -385,7 +384,7 @@ pub fn check_connection_limit(parallel: usize, db_max_connections: Option<u32>) 
             "parallel={parallel} meets or exceeds DB max_connections={max_conn} — \
              workers will compete for connections and some may fail. \
              Reduce parallel to at most {} (leave headroom for other connections).",
-            max_conn.saturating_sub(CONNECTION_HEADROOM).max(1),
+            max_conn.max(CONNECTION_HEADROOM + 1) - CONNECTION_HEADROOM,
         )),
         _ => None,
     }

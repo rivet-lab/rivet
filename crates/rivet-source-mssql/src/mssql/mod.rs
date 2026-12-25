@@ -356,7 +356,7 @@ impl MssqlSource {
         if seconds == 0 {
             return Ok(());
         }
-        let set = format!("SET LOCK_TIMEOUT {}", seconds.saturating_mul(1000));
+        let set = format!("SET LOCK_TIMEOUT {}", seconds * 1000);
         let (rt, client) = self.session()?;
         rt.block_on(session_set(client, &set)).map_err(|e| {
             crate::error::coded_driver(
@@ -568,7 +568,7 @@ fn catalog_decimal_to_params(precision: u8, scale: u8) -> Option<(u8, i8)> {
 /// The bracketed `[schema].[table]`, or `[table]` when no schema is written, of a simple single-table T-SQL `SELECT … FROM [schema.]table` (no joins, no comma list, no subquery in `FROM`).
 fn parse_mssql_simple_from_table(query: &str) -> Option<String> {
     let parts = crate::sql::single_relation(query, false)?;
-    let written = parts.get(parts.len().saturating_sub(2)..)?;
+    let written = parts.rchunks(2).next()?;
     (parts.len() <= 3).then(|| bracketed(written.iter().map(|part| part.name.as_str())))
 }
 
@@ -959,7 +959,7 @@ impl Source for MssqlSource {
                                 first,
                                 request.tuning.batch_size_memory_mb,
                             ) {
-                                buf.reserve(new.saturating_sub(buf.capacity()));
+                                buf.reserve(new);
                             }
                             ctl.after_batch(|| None);
                             ctl.throttle(n);

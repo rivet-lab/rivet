@@ -115,7 +115,7 @@ fn pack_batches(key: &PartitionKey, mut files: Vec<Part>) -> Result<Vec<Vec<Stri
             None => (vec![uri], span, rows, has_nulls),
             Some((mut uris, cur, cur_rows, cur_nulls)) => {
                 let merged = merge(cur, span);
-                let merged_rows = cur_rows.saturating_add(rows);
+                let merged_rows = cur_rows + rows;
                 let merged_nulls = cur_nulls || has_nulls;
                 if budgeted(key, merged, merged_rows, merged_nulls) > MAX_PARTITIONS_PER_JOB {
                     batches.push(uris);
@@ -175,13 +175,11 @@ fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<Parqu
     }
     let guess = size.min(guess.max(tail_len));
     let end = store.read_range(key, size - guess, guess)?;
-    let tail: [u8; FOOTER_SIZE] = end
-        .get(end.len().saturating_sub(FOOTER_SIZE)..)
-        .unwrap_or_default()
-        .try_into()
+    let tail = end
+        .last_chunk::<FOOTER_SIZE>()
         .context("the Parquet footer tail is not 8 bytes")?;
     #[expect(clippy::as_conversions)]
-    let len = FooterTail::try_new(&tail)?.metadata_length() as u64;
+    let len = FooterTail::try_new(tail)?.metadata_length() as u64;
     if size < tail_len + len {
         crate::rivet_bail!(
             crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,

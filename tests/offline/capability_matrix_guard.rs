@@ -101,7 +101,7 @@ fn grade(seam: &Seam, matrices: &[(String, Value)]) -> Report {
         if reached != anywhere {
             report.violations.push(format!(
                 "{name}: {} `needs:` key(s) sit outside a row of a top-level list, where the guard cannot grade them",
-                anywhere.saturating_sub(reached)
+                anywhere - reached
             ));
         }
         for row in rows {

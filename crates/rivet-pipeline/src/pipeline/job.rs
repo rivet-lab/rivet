@@ -372,12 +372,12 @@ pub(super) fn build_metric_row(
     let (chunk_size, parallel) = match &plan.strategy {
         #[expect(clippy::as_conversions)]
         crate::plan::ExtractionStrategy::Chunked(cp) => (
-            Some(crate::config::quantity::Knob::saturating_i64(cp.chunk_size)),
+            Some(crate::config::quantity::Knob::capped_i64(cp.chunk_size)),
             Some(cp.parallel as i64),
         ),
         #[expect(clippy::as_conversions)]
         crate::plan::ExtractionStrategy::Keyset(kp) => (
-            Some(crate::config::quantity::Knob::saturating_i64(kp.chunk_size)),
+            Some(crate::config::quantity::Knob::capped_i64(kp.chunk_size)),
             Some(kp.parallel.max(1) as i64),
         ),
         _ => (None, None),
