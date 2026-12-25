@@ -237,8 +237,10 @@ pub(super) fn refuse_progress_past_the_source(
     }
     let key = plan.progress_key();
     let stored = state.get(&key.export_name, &key.source)?;
-    let compared = Some(&stored)
-        .filter(|_| plan.strategy.needs_cursor_state())
+    let compared = plan
+        .strategy
+        .needs_cursor_state()
+        .then_some(&stored)
         .filter(|_| seeded!("check-uncodes-an-incomparable-cursor", false, true));
     let was = behind(src, plan, &stored)
         .map_err(|e| super::unit_driver::refuse_an_incomparable_cursor(e, compared, plan))?;
