@@ -55,11 +55,11 @@ impl PartitionGuard {
 }
 
 /// The partition a value lands in; `None` for NULL, whose partition every merge reads.
-fn partition_of(v: &RivetValue, unit: GuardUnit) -> Option<i64> {
+fn partition_of(v: &RivetValue, unit: GuardUnit) -> Option<i128> {
     match (v, unit) {
-        (RivetValue::DateTime(dt), GuardUnit::Time(g)) => Some(
+        (RivetValue::DateTime(dt), GuardUnit::Time(g)) => Some(i128::from(
             crate::source::partition_bucket::bucket_of(dt.and_utc().timestamp(), g),
-        ),
+        )),
         (RivetValue::Int(i), GuardUnit::Range { .. }) => Some(range_bucket(*i, unit)),
         (RivetValue::UInt(u), GuardUnit::Range { .. }) => {
             Some(range_bucket(i64::try_from(*u).unwrap_or(i64::MAX), unit))
@@ -69,7 +69,7 @@ fn partition_of(v: &RivetValue, unit: GuardUnit) -> Option<i64> {
 }
 
 /// An integer's range partition: below `start` and at or past `end` are the two outside partitions.
-fn range_bucket(v: i64, unit: GuardUnit) -> i64 {
+fn range_bucket(v: i64, unit: GuardUnit) -> i128 {
     let GuardUnit::Range {
         start,
         end,
@@ -79,11 +79,11 @@ fn range_bucket(v: i64, unit: GuardUnit) -> i64 {
         return 0;
     };
     if v < start {
-        i64::MIN
+        i128::MIN
     } else if v >= end {
-        i64::MAX
+        i128::MAX
     } else {
-        (v - start).div_euclid(interval)
+        crate::source::partition_bucket::range_index(v, start, interval)
     }
 }
 
@@ -438,6 +438,29 @@ mod tests {
                 moves(&RivetValue::Int(b), &RivetValue::Int(a), offset),
                 want,
                 "{b} -> {a} from 3"
+            );
+        }
+    }
+
+    /// A range wider than an `i64` still tells its partitions apart.
+    #[test]
+    fn a_range_wider_than_an_i64_moves_between_its_partitions() {
+        let wide = GuardUnit::Range {
+            start: i64::MIN,
+            end: i64::MAX,
+            interval: 1 << 62,
+        };
+        for (b, a, want) in [
+            (i64::MIN, -1, true),
+            (-1, 0, true),
+            (0, 1 << 62, true),
+            (i64::MIN, i64::MIN + 1, false),
+            (1 << 62, i64::MAX - 1, false),
+        ] {
+            assert_eq!(
+                moves(&RivetValue::Int(b), &RivetValue::Int(a), wide),
+                want,
+                "{b} -> {a}"
             );
         }
     }

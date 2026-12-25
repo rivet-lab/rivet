@@ -465,7 +465,9 @@ pub enum ManifestInconsistency {
     UnsupportedVersion { found: u32, supported: u32 },
     PartCountMismatch { declared: u32, actual: usize },
     RowCountMismatch { declared: i64, actual: i64 },
+    RowCountOverflow,
     DuplicatePartId(u32),
+    PartIdsExhausted,
 }
 
 impl std::fmt::Display for ManifestInconsistency {
@@ -483,9 +485,19 @@ impl std::fmt::Display for ManifestInconsistency {
                 f,
                 "row_count declares {declared} rows but committed parts sum to {actual}"
             ),
+            Self::RowCountOverflow => write!(
+                f,
+                "the rows of its parts add up past {}, the largest count rivet holds",
+                i64::MAX
+            ),
             Self::DuplicatePartId(id) => {
                 write!(f, "duplicate part_id {id} in manifest.parts")
             }
+            Self::PartIdsExhausted => write!(
+                f,
+                "a part has part_id {}, so no id is left for the next part",
+                u32::MAX
+            ),
         }
     }
 }
@@ -2747,6 +2759,14 @@ mod stop_marker_tests {
                 actual: 7
             }),
             "row_count declares 10 rows but committed parts sum to 7"
+        );
+        assert_eq!(
+            shown(ManifestInconsistency::RowCountOverflow),
+            "the rows of its parts add up past 9223372036854775807, the largest count rivet holds"
+        );
+        assert_eq!(
+            shown(ManifestInconsistency::PartIdsExhausted),
+            "a part has part_id 4294967295, so no id is left for the next part"
         );
         assert_eq!(
             shown(ManifestInconsistency::DuplicatePartId(4)),

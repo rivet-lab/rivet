@@ -310,7 +310,7 @@ pub(super) fn read_chunk(
         chunk.end,
         cp.by_days.is_some(),
         plan.sql_engine()?,
-    );
+    )?;
     let tuning = plan.tuning.without_pauses();
     let request =
         source::ExportRequest::wrapped(&query, &plan.base_query, &tuning, &plan.column_overrides)

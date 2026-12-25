@@ -248,7 +248,7 @@ where
             end,
             cp.by_days.is_some(),
             plan.sql_engine()?,
-        );
+        )?;
         let source_count = count_source(&chunk_query)?;
 
         out.push(PartitionResult::classify(

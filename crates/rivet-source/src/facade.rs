@@ -141,7 +141,7 @@ pub mod source {
         };
     }
     pub mod partition_bucket {
-        pub use crate::source::partition_bucket::bucket_of;
+        pub use crate::source::partition_bucket::{bucket_of, range_index};
     }
     pub mod pg_numeric_wire {
         pub use crate::source::pg_numeric_wire::{

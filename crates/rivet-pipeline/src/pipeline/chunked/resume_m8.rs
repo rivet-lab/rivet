@@ -209,7 +209,7 @@ pub(crate) fn rehydrate_manifest_parts_probed(
                 continue;
             }
         }
-        next_id += 1;
+        next_id = crate::manifest::part_id_after(next_id)?;
         #[expect(clippy::as_conversions)]
         let (rows, bytes) = (f.row_count, f.bytes.max(0) as u64);
         let adopted = super::super::commit::adopt_part(
@@ -223,7 +223,7 @@ pub(crate) fn rehydrate_manifest_parts_probed(
                 content_md5: String::new(),
                 status: crate::manifest::PartStatus::Committed,
             },
-        );
+        )?;
         if adopted {
             rehydrated += 1;
         }
@@ -388,7 +388,7 @@ pub(crate) fn apply_m8_resume_decisions(
             ResumeDecision::Skip => {
                 stats.skipped += 1;
                 if let Some(p) = manifest_part_by_path.get(path.as_str()) {
-                    super::super::commit::adopt_part(summary, (*p).clone());
+                    super::super::commit::adopt_part(summary, (*p).clone())?;
                 }
             }
             ResumeDecision::Rewrite => {

@@ -251,7 +251,7 @@ fn mask_spans(text: &str, spans: &[(usize, usize)]) -> String {
 /// The three scanners, in the order they run, each reading the text the one before left.
 const SCANNERS: [fn(&str) -> Vec<Edit>; 3] = [keyword_edits, url_edits, query_edits];
 
-/// `text` through every scanner, then each of the ordered, disjoint `spans` of it masked; a span a scanner's edit cut is dropped, its mask standing in the edit's token.
+/// `text` through every scanner, then each of the ordered, disjoint `spans` of it masked; a span a scanner's edit cut is dropped, its mask standing in the edit's token; the mask alone when the positions and the text part.
 fn scan_around(text: &str, spans: &[(usize, usize)]) -> String {
     let mut ids = vec![0usize; text.len()];
     for (id, &(start, end)) in spans.iter().enumerate() {
@@ -274,6 +274,9 @@ fn scan_around(text: &str, spans: &[(usize, usize)]) -> String {
         }
         next.extend_from_slice(ids.get(at..).unwrap_or_default());
         (held, ids) = (apply_edits(&held, &edits), next);
+    }
+    if ids.len() != held.len() {
+        return MASK.to_string();
     }
     let mut out = String::with_capacity(held.len());
     let mut rest = held.as_str();
@@ -315,7 +318,7 @@ fn mask_formed(text: &str, nfa: &NFA) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The byte ranges of `text` that the scanners in turn mask reading `text` with the `spans` starred, and the `spans` themselves, merged where they overlap.
+/// The byte ranges of `text` that the scanners in turn mask reading `text` with the `spans` starred, and the `spans` themselves, merged where they overlap; all of it when the positions and the text part.
 fn hidden_ranges(text: &str, spans: &[(usize, usize)]) -> Vec<(usize, usize)> {
     let mut bytes = text.as_bytes().to_vec();
     let mut hidden = vec![false; bytes.len()];
@@ -344,6 +347,9 @@ fn hidden_ranges(text: &str, spans: &[(usize, usize)]) -> Vec<(usize, usize)> {
         }
         next.extend_from_slice(origin.get(at..).unwrap_or_default());
         (held, origin) = (apply_edits(&held, &edits), next);
+    }
+    if origin.len() != held.len() {
+        return vec![(0, text.len())];
     }
     let mut ranges = spans.to_vec();
     let mut at = 0;

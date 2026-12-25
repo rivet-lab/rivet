@@ -8,24 +8,40 @@ use super::unit_driver::ReachPhase as _;
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::journal::RunEvent;
+use crate::manifest::{ManifestInconsistency, part_id_after};
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 
-/// Adopt a part a PRIOR run committed (a resume) into the manifest and every run counter, once per path.
+/// Adopt a part a PRIOR run committed (a resume) into the manifest and every run counter, once per path; a part whose recorded id or counts leave no room for the next one is refused.
 pub(in crate::pipeline) fn adopt_part(
     summary: &mut RunSummary,
     part: crate::manifest::ManifestPart,
-) -> bool {
+) -> Result<bool> {
     if summary.manifest_parts.iter().any(|p| p.path == part.path) {
-        return false;
+        return Ok(false);
     }
-    summary.total_rows += part.rows;
-    summary.bytes_written += part.size_bytes;
+    let unusable = |why: ManifestInconsistency| {
+        crate::error::coded(
+            crate::error::codes::DEST_CONTROL_ARTIFACT_INVALID,
+            format!(
+                "part '{}' of the earlier run cannot be adopted: {why}",
+                part.path
+            ),
+        )
+    };
+    part_id_after(part.part_id).map_err(unusable)?;
+    let rows = summary.total_rows.checked_add(part.rows);
+    let bytes = summary.bytes_written.checked_add(part.size_bytes);
+    let (Some(rows), Some(bytes)) = (rows, bytes) else {
+        return Err(unusable(ManifestInconsistency::RowCountOverflow));
+    };
+    summary.total_rows = rows;
+    summary.bytes_written = bytes;
     summary.files_produced += 1;
     summary.files_committed += 1;
     summary.files_adopted += 1;
     summary.manifest_parts.push(part);
-    true
+    Ok(true)
 }
 
 /// ADR-0029: the COMMIT UNIT a durable part and its Form-B checksum contribution both belong to.
@@ -1083,9 +1099,26 @@ pub(crate) mod tests {
             content_md5: String::new(),
             status: crate::manifest::PartStatus::Committed,
         };
-        assert!(adopt_part(&mut summary, part.clone()));
+        for (part_id, rows, size_bytes) in [(u32::MAX, 1, 1), (2, i64::MAX, 1), (2, 1, u64::MAX)] {
+            let mut full = test_summary(&plan);
+            (full.total_rows, full.bytes_written) = (1, 1);
+            let bad = crate::manifest::ManifestPart {
+                part_id,
+                rows,
+                size_bytes,
+                ..part.clone()
+            };
+            let err = adopt_part(&mut full, bad).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_DEST_CONTROL_ARTIFACT_INVALID", 5);
+            assert_eq!(
+                (full.total_rows, full.files_adopted),
+                (1, 0),
+                "nothing adopted"
+            );
+        }
+        assert!(adopt_part(&mut summary, part.clone()).unwrap());
         assert!(
-            !adopt_part(&mut summary, part),
+            !adopt_part(&mut summary, part).unwrap(),
             "the same path is adopted once"
         );
         assert_eq!(

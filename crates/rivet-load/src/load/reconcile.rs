@@ -500,6 +500,19 @@ fn ensure_single_source(keyed: &[(String, RunManifest)]) -> Result<()> {
     Ok(())
 }
 
+/// `total` with `rows` more; a prefix whose manifests count past a `u64` is refused.
+fn counted(total: u64, rows: u64) -> Result<u64> {
+    total.checked_add(rows).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::LOAD_MANIFEST_INCONSISTENT,
+            format!(
+                "the manifests under the prefix count more than {} rows together — refusing to load",
+                u64::MAX
+            ),
+        )
+    })
+}
+
 /// Reconcile a run's manifests into the authoritative expected warehouse row count, refusing to load anything that is not provably complete.
 pub fn reconcile(manifests: &[RunManifest], allow_source_drift: bool) -> Result<LoadIntegrity> {
     if manifests.is_empty() {
@@ -541,7 +554,7 @@ pub fn reconcile(manifests: &[RunManifest], allow_source_drift: bool) -> Result<
                 m.run_id, m.row_count
             )
         })?;
-        file_rows += rows;
+        file_rows = counted(file_rows, rows)?;
 
         if let Some(src) = m
             .source
@@ -556,7 +569,7 @@ pub fn reconcile(manifests: &[RunManifest], allow_source_drift: bool) -> Result<
                 )
             })?;
             any_source = true;
-            source_rows += src;
+            source_rows = counted(source_rows, src)?;
             if src != rows {
                 if allow_source_drift {
                     eprintln!(
@@ -654,6 +667,26 @@ mod tests {
         assert_eq!(got.file_rows, 140);
         assert_eq!(got.source_rows, Some(140));
         assert_eq!(got.manifests, 2);
+    }
+
+    /// Manifests that count past a `u64` together are refused, for the file rows and for the source rows.
+    #[test]
+    fn manifests_that_count_past_a_u64_together_are_refused() {
+        let most = |source| (0..3).map(move |i| manifest(&format!("r{i}"), i64::MAX, source));
+        let refused = |ms: Vec<RunManifest>| {
+            let err = reconcile(&ms, true).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_LOAD_MANIFEST_INCONSISTENT", 3);
+        };
+        refused(most(None).collect());
+        let few = most(Some(i64::MAX)).map(|m| {
+            let source = m.source;
+            RunManifest {
+                source,
+                ..manifest(&m.run_id, 1, None)
+            }
+        });
+        refused(few.collect());
+        assert!(reconcile(&most(None).take(2).collect::<Vec<_>>(), true).is_ok());
     }
 
     #[test]

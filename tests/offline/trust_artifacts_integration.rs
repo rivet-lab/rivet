@@ -612,7 +612,7 @@ fn quarantined_parts_do_not_inflate_row_or_part_totals() {
         ManifestStatus::Success,
         vec![part(1, 100, 4096, "xxh3:1111111111111111"), p_q],
     );
-    assert_eq!(m.committed_rows(), 100);
+    assert_eq!(m.committed_rows().unwrap(), 100);
     assert_eq!(m.committed_part_count(), 1);
     assert_eq!(m.validate_self_consistency(), Ok(()));
 }
@@ -868,7 +868,7 @@ fn builder_to_writer_roundtrips_through_serde_and_keeps_all_fields() {
     assert_eq!(parsed.source.table.as_deref(), Some("orders"));
     assert_eq!(parsed.schema_fingerprint, "xxh3:0123456789abcdef");
     assert_eq!(parsed.committed_part_count(), 2);
-    assert_eq!(parsed.committed_rows(), 300);
+    assert_eq!(parsed.committed_rows().unwrap(), 300);
     assert_eq!(parsed.validate_self_consistency(), Ok(()));
 }
 
@@ -994,7 +994,7 @@ fn builder_records_parts_in_call_order_preserving_part_id_choice() {
     // Self-consistency only requires uniqueness (M5/M9), not sortedness.
     assert_eq!(m.validate_self_consistency(), Ok(()));
     assert_eq!(m.committed_part_count(), 3);
-    assert_eq!(m.committed_rows(), 60);
+    assert_eq!(m.committed_rows().unwrap(), 60);
 }
 
 // ─── Section 14: cross-artifact invariants — extended ────────────────────────
@@ -1090,7 +1090,7 @@ fn success_summary_paired_with_success_manifest_has_no_disagreement() {
         "_SUCCESS must be present when both artifacts agree on success"
     );
     // Row totals must agree, since reconcile/validate compare the two.
-    assert_eq!(report.total_rows, manifest.committed_rows());
+    assert_eq!(report.total_rows, manifest.committed_rows().unwrap());
 }
 
 #[test]
