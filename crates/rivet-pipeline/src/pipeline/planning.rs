@@ -1,5 +1,6 @@
 //! The decisions `run` takes before its first write, taken by `check`, `doctor` and `plan` through the same functions.
 
+use super::cdc_admission::{AdmittedStream, Stream};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -41,6 +42,12 @@ impl PlanFlags {
 pub struct PlannedExport {
     pub plan: ResolvedRunPlan,
     pub diags: Vec<Diagnostic>,
+}
+
+/// One batch export that `run` would plan and go on to execute; only [`plan_and_admit`] makes one.
+pub struct AdmittedExport {
+    pub planned: PlannedExport,
+    _rehearsed: super::stored_progress::Rehearsed,
 }
 
 /// The batch plan of one export, with a missing relation coded and a rejected plan refused: the one build `run` executes.
@@ -156,7 +163,7 @@ pub fn plan_and_admit(
     config_dir: &Path,
     flags: PlanFlags,
     params: Option<&HashMap<String, String>>,
-) -> Result<PlannedExport> {
+) -> Result<AdmittedExport> {
     #[expect(clippy::as_conversions)]
     plan_batch_export(
         engines,
@@ -169,15 +176,18 @@ pub fn plan_and_admit(
     )
     .and_then(|p| {
         let src = src.as_deref_mut().ok().map(|s| s as &mut dyn Source);
-        refuse_stored_progress(state, config, &p.plan, src).map(|()| p)
+        super::stored_progress::Rehearsed::of(state, config, &p.plan, src).map(|r| AdmittedExport {
+            planned: p,
+            _rehearsed: r,
+        })
     })
     .and_then(|p| refuse_recorded_unit(engines, state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
-            admit_columns(s, config, &p.plan, export, config_dir, params, flags.strict).map(|()| p)
+            admit_columns(s, config, &p.planned.plan, export, config_dir, params, flags.strict).map(|()| p)
         }
         Err(_)
-            if p.plan.column_overrides.is_empty()
+            if p.planned.plan.column_overrides.is_empty()
                 || seeded!("check-unreachable-override-admitted", true, false) =>
         {
             Ok(p)
@@ -190,36 +200,6 @@ pub fn plan_and_admit(
             ),
         )),
     })
-}
-
-/// The refusal `run` meets claiming the progress stored for `plan`'s export, read from the state beside the config and written nowhere.
-fn refuse_stored_progress(
-    state: Option<&StateStore>,
-    config: &Config,
-    plan: &ResolvedRunPlan,
-    src: Option<&mut dyn Source>,
-) -> Result<()> {
-    if !seeded!("check-skips-stored-progress", false, true) {
-        return Ok(());
-    }
-    super::lost_state::refuse_lost_state(state, plan, config.load.is_some())?;
-    let Some(state) = state else {
-        return Ok(());
-    };
-    let Some(src) = src else {
-        return refused_by_state(state, config, plan);
-    };
-    let bound = super::incarnation::bound_to_schemas(plan, src)?;
-    let plan = bound.as_ref().unwrap_or(plan);
-    refused_by_state(state, config, plan)?;
-    super::refilled::refuse_progress_past_the_source(state, plan, src)
-}
-
-/// The refusal the stored progress alone gives a run of `plan`.
-fn refused_by_state(state: &StateStore, config: &Config, plan: &ResolvedRunPlan) -> Result<()> {
-    let key = plan.progress_key();
-    super::renamed::refuse_renamed_export(config, state, &key)?;
-    state.refuse_what_a_run_refuses(key, plan.strategy.needs_cursor_state())
 }
 
 /// The recorded-unit refusal `run` meets, read from the state beside the config.
@@ -244,12 +224,13 @@ fn refuse_recorded_unit(
 pub fn plan_run(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
-    config_dir: &Path,
+    config_path: &str,
     export_name: Option<&str>,
     params: Option<&HashMap<String, String>>,
     flags: PlanFlags,
     cdc_baseline: bool,
-) -> Result<Vec<(String, Result<PlannedExport>)>> {
+) -> Result<Vec<(String, Result<AdmittedExport>)>> {
+    let config_dir = super::cdc_job::dir_of(config_path);
     let exports = select_exports(engines, config, export_name, config_dir, params)?;
     let state = seeded!(
         "setup-green-over-dead-state-postgres",
@@ -286,19 +267,20 @@ pub fn plan_run(
         if !cdc_baseline || seeded!("check-skips-cdc-baseline-leg", true, false) {
             continue;
         }
-        if !seeded!("doctor-green-where-the-run-refuses", true, false)
-            && let Err(e) = super::cdc_job::refuse_unmet_prerequisites(engines, config, export)
-        {
-            planned.push((export.name.clone(), Err(e)));
-            continue;
-        }
-        if let Err(e) =
-            refuse_recorded_unit(engines, state.as_ref(), config, export, config_dir, params)
-        {
-            planned.push((export.name.clone(), Err(e)));
-            continue;
-        }
-        match super::cdc_job::pending_snapshot_legs(engines, config, export) {
+        let shared = src.as_deref_mut().ok();
+        let stream = Stream {
+            engines,
+            config,
+            export,
+            config_path,
+        };
+        let admitted = AdmittedStream::of(stream, state.as_ref(), shared, false)
+            .and_then(AdmittedStream::rehearse)
+            .and_then(|legs| {
+                refuse_recorded_unit(engines, state.as_ref(), config, export, config_dir, params)
+                    .map(|()| legs)
+            });
+        match admitted {
             Ok(legs) => {
                 for leg in legs {
                     let one = plan_and_admit(
@@ -375,6 +357,14 @@ pub fn missing_relation_of(
 pub mod test_support {
     use crate::config::{Config, ExportConfig};
     use crate::error::Result;
+
+    /// `planned` as if it had met every refusal of its run.
+    pub fn admitted(planned: super::PlannedExport) -> super::AdmittedExport {
+        super::AdmittedExport {
+            planned,
+            _rehearsed: crate::pipeline::stored_progress::Rehearsed::for_tests(),
+        }
+    }
 
     pub fn one_export_config(source_type: &str, extra: &str) -> Result<Config> {
         Config::from_yaml(&format!(
@@ -606,12 +596,12 @@ mod tests {
     }
 
     /// The verdict of `orders` as `plan_run` plans it over the state beside the config in `dir`.
-    fn verdict_of_orders(config: &Config, dir: &Path) -> Result<PlannedExport> {
+    fn verdict_of_orders(config: &Config, dir: &Path) -> Result<AdmittedExport> {
         let engines = crate::pipeline::TEST_ENGINES;
         let mut planned = plan_run(
             engines,
             config,
-            dir,
+            dir.join("rivet.yaml").to_str().unwrap(),
             None,
             None,
             PlanFlags::default(),

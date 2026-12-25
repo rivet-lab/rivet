@@ -63,12 +63,15 @@ fn load_report(json: bool, summary_output: Option<String>) -> load::result::Repo
 /// What `run` would plan for each batch export and the stream of each CDC export of `config`, as the verdicts `doctor` reports.
 fn doctor_run_plan(
     config: &crate::config::Config,
-    dir: &std::path::Path,
+    config_path: &str,
 ) -> Result<Vec<(String, Result<()>)>> {
+    let dir = std::path::Path::new(config_path)
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
     let mut verdicts: Vec<(String, Result<()>)> = crate::pipeline::planning::plan_run(
         ENGINES,
         config,
-        dir,
+        config_path,
         None,
         None,
         crate::pipeline::planning::PlanFlags::default(),
@@ -525,8 +528,8 @@ fn dispatch_check(
     let unvalidatable = warn_unvalidatable_exports(&declared);
     report_plan_compatibility(plans, json)?;
     refuse_after_errors(crate::redact::errors_logged())?;
-    if type_clean && !json {
-        println!("{}", next_run_hint(&config, unvalidatable));
+    if let Some(hint) = closing_hint(type_clean, json, &config, unvalidatable) {
+        println!("{hint}");
     }
     Ok(())
 }
@@ -547,6 +550,11 @@ fn warn_unvalidatable_exports(exports: &[crate::config::ExportConfig]) -> bool {
         }
     }
     warned
+}
+
+/// The closing line of a text-mode `check` that ended clean; any other ends without one.
+fn closing_hint(clean: bool, json: bool, config: &str, unvalidatable: bool) -> Option<String> {
+    (clean && !json).then(|| next_run_hint(config, unvalidatable))
 }
 
 /// The closing line of a clean `check`, which offers `--validate` only when no export would refuse it.
@@ -582,7 +590,7 @@ mod check_error_tests {
 }
 
 /// One selected batch export as `rivet run` plans it, or the refusal `run` would raise.
-type BatchPlan = (String, Result<crate::pipeline::planning::PlannedExport>);
+type BatchPlan = (String, Result<crate::pipeline::planning::AdmittedExport>);
 
 /// Every selected batch export planned by the function `run` executes, `--strict` as given.
 fn batch_plans(
@@ -592,13 +600,10 @@ fn batch_plans(
     strict: bool,
 ) -> Result<Vec<BatchPlan>> {
     let config = Config::load_with_params(config_path, params)?;
-    let config_dir = std::path::Path::new(config_path)
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
     crate::pipeline::planning::plan_run(
         ENGINES,
         &config,
-        config_dir,
+        config_path,
         export_name,
         params,
         check_plan_flags(strict),
@@ -640,7 +645,12 @@ fn planned_strategies(plans: &[BatchPlan]) -> preflight::PlannedStrategies {
                 !refused.contains(name.as_str())
             )
         })
-        .filter_map(|(name, plan)| Some((name.clone(), plan.as_ref().ok()?.plan.strategy.clone())))
+        .filter_map(|(name, plan)| {
+            Some((
+                name.clone(),
+                plan.as_ref().ok()?.planned.plan.strategy.clone(),
+            ))
+        })
         .collect()
 }
 
@@ -650,7 +660,7 @@ fn plan_report(plans: Vec<BatchPlan>, json_output: bool) -> (Vec<String>, Option
     let mut refused: Option<anyhow::Error> = None;
     for (name, plan) in plans {
         let planned = match plan {
-            Ok(planned) => planned,
+            Ok(admitted) => admitted.planned,
             Err(e) => {
                 if !json_output {
                     lines.push(format!("Rejected: export '{name}': {e:#}"));
@@ -1282,7 +1292,8 @@ mod loads_listing_tests {
 
 #[cfg(test)]
 mod check_plan_report_tests {
-    use crate::pipeline::planning::PlannedExport;
+    use crate::pipeline::planning::test_support::admitted;
+    use crate::pipeline::planning::{AdmittedExport, PlannedExport};
     use crate::plan::DiagnosticLevel;
     use crate::plan::validate::Diagnostic;
 
@@ -1293,11 +1304,11 @@ mod check_plan_report_tests {
         assert!(!super::check_plan_flags(false).strict);
     }
 
-    fn planned(diags: Vec<Diagnostic>) -> PlannedExport {
-        PlannedExport {
+    fn planned(diags: Vec<Diagnostic>) -> AdmittedExport {
+        admitted(PlannedExport {
             plan: crate::plan::test_support::test_plan(),
             diags,
-        }
+        })
     }
 
     fn diag(level: DiagnosticLevel, rule: &'static str) -> Diagnostic {
@@ -1608,7 +1619,7 @@ mod subcommand_error_tests {
         let none = crate::pipeline::planning::plan_run(
             crate::engines::ENGINES,
             &config,
-            dir.path(),
+            &pending,
             None,
             None,
             super::check_plan_flags(false),
@@ -1651,65 +1662,24 @@ mod subcommand_error_tests {
     /// A text-mode `check` closes with the next-run hint only when it ends clean, and offers `--validate` only when no export would refuse it.
     #[test]
     fn only_a_clean_check_prints_the_next_run_hint() {
-        const CLEAN: &str = "rivet_check_hint_child_clean";
-        const UNCLEAN: &str = "rivet_check_hint_child_type_report";
-        const UNMEETABLE: &str = "rivet_check_hint_child_unmeetable";
-        let child = std::env::args().find(|a| [CLEAN, UNCLEAN, UNMEETABLE].contains(&a.as_str()));
-        if let Some(mode) = child {
-            let dir = tempfile::tempdir().unwrap();
-            let cfg = dir.path().join("rivet.yaml");
-            let verify = if mode == UNMEETABLE {
-                "content"
-            } else {
-                "size"
-            };
-            std::fs::write(
-                &cfg,
-                format!(
-                    "source:\n  type: mongo\n  url: \"mongodb://u@127.0.0.1:1/app?serverSelectionTimeoutMS=300\"\n\
-                 \x20 tls: {{ mode: disable }}\n\
-                 exports:\n  - name: orders\n    table: orders\n    mode: cdc\n    format: parquet\n\
-                 \x20   cdc: {{ checkpoint: ./o.ckpt }}\n\
-                 \x20   destination: {{ type: local, path: ./out }}\n\
-                 \x20   verify: {verify}\n"
-                ),
-            )
+        let offered = |verify: &str| {
+            let cfg = crate::config::Config::from_yaml(&format!(
+                "source: {{ type: postgres, url: postgresql://u@127.0.0.1:1/db }}\n\
+                 exports:\n  - name: orders\n    table: orders\n    format: parquet\n\
+                 \x20   destination: {{ type: local, path: ./out }}\n    verify: {verify}\n"
+            ))
             .unwrap();
-            let path = cfg.to_str().unwrap().to_string();
-            super::dispatch_check(path, None, vec![], mode == UNCLEAN, false, false, None).unwrap();
-            return;
-        }
-        for (mode, hinted, offered) in [
-            (CLEAN, true, true),
-            (UNMEETABLE, true, false),
-            (UNCLEAN, false, false),
-        ] {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "cli::dispatch::subcommand_error_tests::only_a_clean_check_prints_the_next_run_hint",
-                    "--nocapture",
-                    "--skip",
-                    mode,
-                ])
-                .output()
-                .unwrap();
-            let said = String::from_utf8_lossy(&out.stdout);
-            assert!(
-                out.status.success() && said.contains("1 passed"),
-                "{said}{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            assert_eq!(
-                said.contains("Looks good. Next: rivet run"),
-                hinted,
-                "{mode}: {said}"
-            );
-            assert_eq!(
-                said.contains(" --validate   # export"),
-                offered,
-                "{mode}: {said}"
-            );
+            let unvalidatable = super::warn_unvalidatable_exports(&cfg.exports);
+            super::closing_hint(true, false, "r.yaml", unvalidatable).unwrap()
+        };
+        let clean = offered("size");
+        assert!(clean.contains("Looks good. Next: rivet run -c r.yaml"));
+        assert!(clean.contains(" --validate   # export"), "{clean}");
+        let unmeetable = offered("content");
+        assert!(unmeetable.contains("Looks good. Next: rivet run -c r.yaml"));
+        assert!(!unmeetable.contains("--validate"), "{unmeetable}");
+        for (clean, json) in [(false, false), (false, true), (true, true)] {
+            assert_eq!(super::closing_hint(clean, json, "r.yaml", false), None);
         }
     }
 }
@@ -1872,7 +1842,7 @@ mod doctor_run_plan_tests {
              \x20   destination: {{ type: local, path: {out:?} }}\n"
         ))
         .unwrap();
-        let verdicts = super::doctor_run_plan(&config, dir.path()).unwrap();
+        let verdicts = super::doctor_run_plan(&config, "rivet.yaml").unwrap();
         let seen: Vec<_> = verdicts
             .iter()
             .map(|(n, v)| (n.as_str(), v.is_ok()))
