@@ -69,6 +69,23 @@ seeds:
       mongo:
         na: "a MongoDB source has no SQL to count with; `--depth source` reports RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE (the_readback_covers_only_a_whole_query_parquet_export)"
 
+  - name: pause-inside-the-read
+    class: "`tuning.throttle_ms` is waited while a chunk's read is open, so the source holds the transaction or the query for the sum of the pauses and a limit of its own on open reads stops the export"
+    history: "2026-12-25 - #1839: a chunk of 1 M rows took 7 s against 2 s on PostgreSQL, and under `profile: safe` it hit its own statement timeout on MySQL, SQL Server and Oracle; v0.34.0 and main alike"
+    scope: source
+    switch: pause-inside-the-read
+    engines:
+      postgres:
+        cells: [pause_after_the_read_postgres]
+      mysql:
+        cells: [pause_after_the_read_mysql]
+      mssql:
+        cells: [pause_after_the_read_mssql]
+      oracle:
+        cells: [pause_after_the_read_oracle]
+      mongo:
+        na: "its reader never slept inside a read: the runner's pause after a page is the only one"
+
   - name: reclaimed-chunk-failure-fails-the-run
     class: "a checkpointed chunk whose attempt failed and that a re-claim in the same run completed still fails the run: every chunk is completed, the exit is RIVET_RUN_UNITS_FAILED and no manifest is written"
     history: "issue #1092: incomplete_run_check returned the failure recorded before the re-claim once no chunk was pending; RED on release/0.34.1 2026-12-04 (PostgreSQL, a connection cut at the existing pg_after_snapshot_open pause, parallel 1 and 2)"
@@ -10732,6 +10749,7 @@ seeds:
         na: "no replication slot: the command answers that nothing changed"
       mongo:
         na: "no replication slot: the command answers that nothing changed"
+
   - name: pg-fetch-sized-without-rounding
     class: "a FETCH is sized by the plain row width while the server rounds each held row up to a power of two, so every FETCH outgrows `work_mem` and the source writes the table to temp files"
     history: "2026-12-25 - #1861: a 60 MB table cost PostgreSQL 55 MB of temp files at the default work_mem, v0.34.0 and main alike"

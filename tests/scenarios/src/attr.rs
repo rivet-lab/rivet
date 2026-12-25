@@ -2467,6 +2467,18 @@ define_scenarios! {
             stem: "keyset_parallel_fanout",
         }),
     };
+    ChunkingPauseAfterTheRead => {
+        matrix: Chunking,
+        id: "pause_after_the_read",
+        what: "`tuning.throttle_ms` with `chunk_by_key` or `chunk_column`: the pause falls between chunks, so a chunk whose pauses add up past the source's limit on an open read still delivers every row.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_keyset_parallel.rs",
+            body: "a_chunk_rests_after_its_read_not_inside_it",
+            stem: "pause_after_the_read",
+        }),
+    };
     ChunkingKeysetParallelSamplerBoundedEveryDialect => {
         matrix: Chunking,
         id: "keyset_parallel_sampler_bounded__every_dialect",
