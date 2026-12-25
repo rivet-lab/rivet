@@ -1543,7 +1543,7 @@ fn accept_null_in_the_earlier_rows(rig: &mut Rig) {
     );
 }
 
-/// A column added with a default reaches the rows not changed since, those changed before it was added included (Oracle cannot mine a change made before the ALTER): `check` and `doctor` pass, and ClickHouse, reading the parts from the store itself, holds the rows `source` reads.
+/// A column added with a default reaches the rows not changed since, those changed before it was added included (Oracle cannot mine a change made before the ALTER): `check` and `doctor` pass, a column dropped before the load takes no value with it, and ClickHouse, reading the parts from the store itself, holds the rows `source` reads.
 fn a_default_reaches_the_earlier_rows(
     mut scn: CdcScenario,
     db: &Db,
@@ -1601,6 +1601,22 @@ fn a_default_reaches_the_earlier_rows(
     exec(&format!("UPDATE {t} SET d = 9 WHERE id = 4"));
     run(&scn);
     same(&scn);
+    scn.insert(6);
+    run(&scn);
+    exec(&format!("ALTER TABLE {t} {}", add("e", true)));
+    scn.insert(7);
+    run(&scn);
+    exec(&format!("ALTER TABLE {t} DROP COLUMN d"));
+    scn.insert(8);
+    run(&scn);
+    scn.rig.load_ok(&[], &loading);
+    let e = if view == t { "e" } else { "E" };
+    let held = ch(&format!(
+        "SELECT concat_ws(' ', toString({id}), ifNull(toString({e}), 'NULL')) FROM {}.{view} \
+          ORDER BY {id} FORMAT TSVRaw",
+        db.0
+    ));
+    assert_eq!(held, "1 7\n2 7\n3 7\n4 7\n5 7\n6 7\n7 7\n8 7");
 }
 
 /// A column with a value of its own in every earlier row stops every command, twice: first until the operator keeps NULL there, then until the stream is re-baselined; `add` writes the statement that adds it.
