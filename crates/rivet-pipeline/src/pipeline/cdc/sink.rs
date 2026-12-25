@@ -261,11 +261,6 @@ struct SinkRun<'a> {
 }
 
 impl<'a> TableSink<'a> {
-    /// Whether this table's `running` marker has still to be written.
-    fn owes_marker(&self) -> bool {
-        seeded!("cdc-run-start-marker", false, !self.marked)
-    }
-
     /// An empty sink for one table's output.
     fn new(out: TableOutput<'a>) -> Self {
         TableSink {
@@ -479,8 +474,7 @@ impl TableSink<'_> {
             *e = e.wrapping_add(sum);
         }
         for (name, n) in nulled {
-            let nulled = self.nulled.entry(name).or_insert(0);
-            *nulled = nulled.saturating_add(n);
+            *self.nulled.entry(name).or_insert(0) += n;
         }
         let ledger_name = ledger_part_name(&self.out.table, &part.file_name);
         #[expect(clippy::as_conversions)]
@@ -503,21 +497,10 @@ impl TableSink<'_> {
             );
         }
         self.parts.push(part);
-        self.seq = self.seq.saturating_add(1);
+        self.seq += 1;
         self.buf.clear();
         self.moved.reset();
     }
-}
-
-/// The sink at `at`, an index found among the same `sinks`.
-fn sink_at<'s, 'a>(sinks: &'s mut [TableSink<'a>], at: usize) -> Result<&'s mut TableSink<'a>> {
-    let held = sinks.len();
-    sinks.get_mut(at).ok_or_else(|| {
-        crate::error::coded(
-            crate::error::codes::INTERNAL_RUN_INVARIANT,
-            format!("cdc: a change was routed to table sink {at} of {held}"),
-        )
-    })
 }
 
 /// The **durable sequence** for one roll — the invariant that makes the run at-least-once.
@@ -533,15 +516,20 @@ fn roll_all(
     last_commit: &Option<Position>,
     unacked_commit: &mut bool,
 ) -> Result<()> {
-    let mut pending: Vec<&mut TableSink<'_>> =
-        sinks.iter_mut().filter(|s| !s.buf.is_empty()).collect();
-    for sink in &mut pending {
-        sink.prepare_schema()?;
+    let pending: Vec<usize> = (0..sinks.len())
+        .filter(|&i| !sinks[i].buf.is_empty())
+        .collect();
+    for &i in &pending {
+        sinks[i].prepare_schema()?;
     }
-    let markers: Vec<(&dyn crate::destination::Destination, RunManifest)> = pending
+    let unmarked: Vec<usize> = pending
         .iter()
-        .filter(|s| s.owes_marker())
-        .map(|s| (s.out.dest, s.running_marker(run)))
+        .copied()
+        .filter(|&i| seeded!("cdc-run-start-marker", false, !sinks[i].marked))
+        .collect();
+    let markers: Vec<(&dyn crate::destination::Destination, RunManifest)> = unmarked
+        .iter()
+        .map(|&i| (sinks[i].out.dest, sinks[i].running_marker(run)))
         .collect();
     crate::workers::run_each(&markers, |(dest, marker)| {
         write_manifest_as(*dest, marker, Commit::RunCopyOnly).map(|_| ())
@@ -549,21 +537,21 @@ fn roll_all(
     .into_iter()
     .collect::<Result<()>>()?;
     drop(markers);
-    for sink in pending.iter_mut().filter(|s| s.owes_marker()) {
-        sink.marked = true;
+    for i in unmarked {
+        sinks[i].marked = true;
     }
     let uploaded = {
-        let view: Vec<&TableSink<'_>> = pending.iter().map(|s| &**s).collect();
+        let view: Vec<&TableSink<'_>> = pending.iter().map(|&i| &sinks[i]).collect();
         let (cells, format, run_token) = (run.cells, run.format, run.run_token);
         crate::workers::run_each(&view, |s| Ok(s.encode_and_upload(cells, format, run_token)))
     };
     let mut first_err = None;
     let mut part_counts = Vec::new();
-    for (sink, flushed) in pending.into_iter().zip(uploaded) {
+    for (i, flushed) in pending.into_iter().zip(uploaded) {
         let (parts, outcome) = flushed.unwrap_or_else(|panicked| (Vec::new(), Err(panicked)));
         part_counts.push(parts.len());
         for (part, sums, nulled) in parts {
-            sink.record_part(
+            sinks[i].record_part(
                 part,
                 sums,
                 nulled,
@@ -584,13 +572,12 @@ fn roll_all(
         crate::test_hook::maybe_pause_at("cdc_after_parts_before_ack");
     }
     if *unacked_commit && let Some(p) = last_commit {
-        let mut dirty: Vec<&mut TableSink<'_>> = sinks
-            .iter_mut()
-            .filter(|s| s.parts.len() != s.manifested_parts)
+        let dirty: Vec<usize> = (0..sinks.len())
+            .filter(|&i| sinks[i].parts.len() != sinks[i].manifested_parts)
             .collect();
         let pending: Vec<(&dyn crate::destination::Destination, RunManifest)> = dirty
             .iter()
-            .map(|s| (s.out.dest, s.manifest(run)))
+            .map(|&i| (sinks[i].out.dest, sinks[i].manifest(run)))
             .collect();
         crate::workers::run_each(&pending, |(dest, manifest)| {
             write_manifest_as(*dest, manifest, Commit::RunCopyOnly).map(|_| ())
@@ -598,8 +585,8 @@ fn roll_all(
         .into_iter()
         .collect::<Result<()>>()?;
         drop(pending);
-        for sink in &mut dirty {
-            sink.manifested_parts = sink.parts.len();
+        for i in dirty {
+            sinks[i].manifested_parts = sinks[i].parts.len();
         }
         if let Some(ck) = run.checkpoint {
             stream.checkpoint_of(p).save(ck)?;
@@ -653,7 +640,7 @@ pub(crate) fn run_to_files(
             let mut yielded_this_pass = 0usize;
             while let Some(ev) = stream.next_change() {
                 let mut ev = ev?;
-                yielded_this_pass |= seeded!("cdc-drain-pass-count-pinned-at-zero", 0, 1);
+                yielded_this_pass += seeded!("cdc-drain-pass-count-pinned-at-zero", 0, 1);
                 txn_seq.stamp(&mut ev);
                 let committed = ev.committed;
                 let commit_at = committed.then(|| ev.position.clone());
@@ -673,13 +660,12 @@ pub(crate) fn run_to_files(
                     .position(|s| table_matches(cfg.engine, &s.out.table, &ev.schema, &ev.table))
                 {
                     ev.raise_poison()?;
-                    let sink = sink_at(&mut sinks, at)?;
                     let lacking = seeded!(
                         "cdc-hot-added-column-dropped",
                         Vec::<String>::new(),
-                        columns_the_schema_lacks(&sink.out.columns, &sink.gone, &ev)
+                        columns_the_schema_lacks(&sinks[at].out.columns, &sinks[at].gone, &ev)
                     );
-                    if let Some((fresh, moved)) = sink_at(&mut sinks, at)?.columns_moved(
+                    if let Some((fresh, moved)) = sinks[at].columns_moved(
                         &ev,
                         &lacking,
                         &mut reschema,
@@ -689,10 +675,10 @@ pub(crate) fn run_to_files(
                         total_rows = 0;
                         total_bytes.reset();
                         log::warn!("{moved}");
-                        sink_at(&mut sinks, at)?.continue_under(fresh);
+                        sinks[at].continue_under(fresh);
                     }
-                    let sink = sink_at(&mut sinks, at)?;
-                    sink.refuse_a_replaced_column(&ev)?;
+                    sinks[at].refuse_a_replaced_column(&ev)?;
+                    let sink = &mut sinks[at];
                     #[expect(clippy::as_conversions)]
                     read_bytes.fetch_add(
                         ev.payload_bytes() as u64,
@@ -716,8 +702,8 @@ pub(crate) fn run_to_files(
                     for (ev, moved_in) in routed {
                         total_bytes.add(&ev);
                         sink.moved.push(&mut sink.buf, ev, &sink.out.key, moved_in);
-                        total_rows = total_rows.saturating_add(1);
-                        emitted = emitted.saturating_add(1);
+                        total_rows += 1;
+                        emitted += 1;
                     }
                     buffered = true;
                 }
@@ -1191,11 +1177,7 @@ fn upload_slices(
                 w.note(crate::plan::rollover::PARTITION_BUCKETS_KEY, note);
             }
             w.finish()?;
-            let file_name = format!(
-                "cdc-{run_token}-{:06}.{}",
-                seq.saturating_add(k),
-                format.label()
-            );
+            let file_name = format!("cdc-{run_token}-{:06}.{}", seq + k, format.label());
             let landed = std::sync::atomic::AtomicU64::new(0);
             #[expect(clippy::as_conversions)]
             let part = write_part_file(dest, tmp.path(), rows.len() as i64, file_name, &landed)?;
@@ -1215,9 +1197,7 @@ fn slice_column_sums(part: &RecordBatch, columns: &[TypeMapping]) -> Vec<(String
         .iter()
         .enumerate()
         .map(|(i, m)| {
-            let sum = crate::source::value_checksum::array_checksum(
-                part.column(i.saturating_add(3)).as_ref(),
-            );
+            let sum = crate::source::value_checksum::array_checksum(part.column(3 + i).as_ref());
             (m.column_name.clone(), sum)
         })
         .collect()
@@ -1251,7 +1231,7 @@ pub(crate) fn unbudgetable_partition_warning(
 /// Consecutive row ranges of `buckets`, each within `cap` distinct partitions, with the count it holds.
 fn budget_slices(buckets: &[i64], cap: usize) -> Vec<(std::ops::Range<usize>, usize)> {
     let mut out = Vec::new();
-    let mut start = 0usize;
+    let mut start = 0;
     let mut rest = buckets;
     while !rest.is_empty() {
         let fit =
@@ -1259,8 +1239,8 @@ fn budget_slices(buckets: &[i64], cap: usize) -> Vec<(std::ops::Range<usize>, us
                 .max(1);
         let (head, tail) = rest.split_at(fit);
         let held: std::collections::HashSet<i64> = head.iter().copied().collect();
-        out.push((start..start.saturating_add(fit), held.len()));
-        start = start.saturating_add(fit);
+        out.push((start..start + fit, held.len()));
+        start += fit;
         rest = tail;
     }
     out
@@ -1344,7 +1324,7 @@ fn build_manifest(
             .enumerate()
             .map(|(i, p)| ManifestPart {
                 #[expect(clippy::as_conversions)]
-                part_id: i.saturating_add(1) as u32,
+                part_id: (i + 1) as u32,
                 path: p.file_name.clone(),
                 rows: p.rows,
                 size_bytes: p.bytes,

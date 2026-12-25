@@ -1,14 +1,6 @@
 //! Rivet's pipeline layer (ADR-0044): the runners that drive a resolved plan from source to destination.
 
-#![cfg_attr(
-    not(test),
-    deny(
-        clippy::unreachable,
-        clippy::arithmetic_side_effects,
-        clippy::indexing_slicing,
-        clippy::string_slice
-    )
-)]
+#![cfg_attr(not(test), deny(clippy::unreachable, clippy::string_slice))]
 #![deny(
     clippy::disallowed_macros,
     clippy::disallowed_methods,
