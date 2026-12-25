@@ -96,11 +96,10 @@ pub struct CdcExportConfig {
     /// non-blocking binlog dump; PostgreSQL / SQL Server already drain-and-exit.
     /// **Defaults to `true`** (bounded): the OSS model is scheduler-driven, and
     /// omitting this must NOT silently start a never-terminating stream. Setting
-    /// `false` opts into the continuous model, which is engine-specific: a true
-    /// daemon on MySQL (blocking binlog dump) and MongoDB (the change stream
-    /// blocks awaiting events; ends only if the stream is invalidated/closed);
-    /// PostgreSQL / SQL Server still exit on catch-up — one unbounded pass, run
-    /// it under a supervisor. Oracle refuses `false`: LogMiner is always a
+    /// `false` opts into the continuous model, which is engine-specific: MySQL and
+    /// MongoDB stay up while changes arrive and end after 60 seconds without a
+    /// change of the captured tables; PostgreSQL / SQL Server still exit on
+    /// catch-up — one unbounded pass. Run it under a supervisor. Oracle refuses `false`: LogMiner is always a
     /// bounded drain to the SCN current at open.
     #[serde(default = "default_true")]
     pub until_current: bool,

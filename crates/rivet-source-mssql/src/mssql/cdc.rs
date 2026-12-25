@@ -593,6 +593,8 @@ pub(crate) struct MssqlChangeStream {
     switches_unread: bool,
     /// Open-time max-LSN ceiling (bare hex) for a bounded run.
     bound: Option<String>,
+    /// The max LSN the last poll of an unbounded run read up to (bare hex).
+    head: Option<String>,
     /// The grants the run resolved before its anchor.
     readable: Option<
         std::sync::Arc<std::collections::HashMap<String, crate::source::cdc::ReadableColumns>>,
@@ -712,31 +714,7 @@ impl MssqlChangeStream {
         }
 
         let bound = if mode.is_bounded() {
-            let max: Option<String> = rt.block_on(async {
-                Ok::<_, anyhow::Error>(
-                    client
-                        .query(
-                            "SELECT CONVERT(varchar(24), sys.fn_cdc_get_max_lsn(), 1)",
-                            &[],
-                        )
-                        .await?
-                        .into_row()
-                        .await?
-                        .and_then(|r| r.get::<&str, _>(0).map(|s| s.to_string())),
-                )
-            })?;
-            let max = max.map(|s| s.trim_start_matches("0x").to_ascii_lowercase());
-            if let Some(hex) = &max
-                && (hex.is_empty()
-                    || hex.len() % 2 != 0
-                    || !hex.bytes().all(|b| b.is_ascii_hexdigit()))
-            {
-                crate::rivet_bail!(
-                    crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-                    "mssql cdc: malformed open-time max LSN {hex:?}"
-                );
-            }
-            max
+            max_lsn_on(&rt, &mut client)?
         } else {
             None
         };
@@ -756,6 +734,7 @@ impl MssqlChangeStream {
             exhausted: false,
             switches_unread: false,
             bound,
+            head: None,
             readable: None,
             declared_text: crate::source::cdc::DeclaredText::default(),
         })
@@ -872,11 +851,14 @@ impl MssqlChangeStream {
             Some(hex) => format!("sys.fn_cdc_increment_lsn(0x{hex})"),
             None => format!("sys.fn_cdc_get_min_lsn('{ci}')"),
         };
+        if self.bound.is_none() {
+            self.head = max_lsn_on(&self.rt, &mut self.client)?;
+        }
         let sql = fill_sql(Poll {
             ci: &ci,
             from_expr: &from_expr,
             batch: self.batch_limit,
-            bound: self.bound.as_deref(),
+            bound: self.bound.as_deref().or(self.head.as_deref()),
         });
         let rows = {
             let Self { rt, client, .. } = self;
@@ -1001,6 +983,16 @@ impl MssqlChangeStream {
             .map(|(_, r)| r.columns.len())
     }
 
+    /// The end of the log an unbounded run read to with its last poll.
+    fn quiet_head(&self) -> Option<&str> {
+        let head = self.head.as_deref();
+        seeded!(
+            "continuous-cdc-quiet-table-leaves-the-checkpoint-behind",
+            None,
+            head
+        )
+    }
+
     /// One row of a spilled tail, group-aware: `committed` comes from the row that FOLLOWS it, which is why the tail reads one record ahead.
     fn next_spooled(&mut self) -> Result<Option<ChangeEvent>> {
         crate::source::cdc::tx_buffer::replay(
@@ -1060,7 +1052,7 @@ impl ChangeStream for MssqlChangeStream {
     fn drained_frontier(&self) -> Option<crate::source::cdc::Position> {
         drained_frontier(
             self.exhausted,
-            self.bound.as_deref(),
+            self.bound.as_deref().or(self.quiet_head()),
             self.from_lsn.as_deref(),
         )
         .map(|lsn| Position::new(json!({ "lsn": lsn })))
@@ -1106,7 +1098,37 @@ impl ChangeStream for MssqlChangeStream {
     }
 }
 
-/// The open-time bound a drained bounded run may checkpoint at, when it is past a resumed cursor.
+/// The database's current max LSN as bare lower-case hex; `None` before the capture job first ran.
+fn max_lsn_on(
+    rt: &tokio::runtime::Runtime,
+    client: &mut Client<Compat<TcpStream>>,
+) -> Result<Option<String>> {
+    let max: Option<String> = rt.block_on(async {
+        Ok::<_, anyhow::Error>(
+            client
+                .query(
+                    "SELECT CONVERT(varchar(24), sys.fn_cdc_get_max_lsn(), 1)",
+                    &[],
+                )
+                .await?
+                .into_row()
+                .await?
+                .and_then(|r| r.get::<&str, _>(0).map(|s| s.to_string())),
+        )
+    })?;
+    let max = max.map(|s| s.trim_start_matches("0x").to_ascii_lowercase());
+    if let Some(hex) = &max
+        && (hex.is_empty() || hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        crate::rivet_bail!(
+            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+            "mssql cdc: malformed max LSN {hex:?}"
+        );
+    }
+    Ok(max)
+}
+
+/// The end of the log a drained run may checkpoint at, when it is past a resumed cursor.
 fn drained_frontier(exhausted: bool, bound: Option<&str>, from: Option<&str>) -> Option<String> {
     let (b, f) = (bound?.to_ascii_lowercase(), from?.to_ascii_lowercase());
     (exhausted && b.len() == f.len() && b > f).then_some(b)
@@ -1381,7 +1403,7 @@ mod tests {
         use super::drained_frontier as f;
         assert_eq!(f(true, Some("00FF"), Some("0010")), Some("00ff".into()));
         assert_eq!(f(false, Some("00ff"), Some("0010")), None, "not drained");
-        assert_eq!(f(true, None, Some("0010")), None, "daemon: no bound");
+        assert_eq!(f(true, None, Some("0010")), None, "no end of the log known");
         assert_eq!(f(true, Some("00ff"), None), None, "no cursor");
         assert_eq!(f(true, Some("00ff"), Some("00ff")), None, "already there");
         assert_eq!(f(true, Some("0010"), Some("00ff")), None, "never backwards");

@@ -877,7 +877,25 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
         out
     };
     let to_stdout = Rig::mssql_cdc(&format!("dbo.{table}"), &ci);
-    let printed = || to_stdout.cli_cdc_ndjson(true).len();
+    let to_stdout_unbounded = Rig::mssql_cdc(&format!("dbo.{table}"), &ci);
+    let unbounded_ckpt = d.path().join("unbounded.ckpt");
+    let unbounded = |n: &str| {
+        let out = d.path().join(n);
+        std::fs::create_dir_all(&out).unwrap();
+        mssql_cdc_rig(&table, &ci, &unbounded_ckpt, &out)
+            .continuous()
+            .run_ok();
+        manifest_rows(&out)
+    };
+    let printed = || {
+        let said = to_stdout_unbounded.cli_cdc_raw(true, &["--stream"]);
+        let stderr = String::from_utf8_lossy(&said.stderr);
+        assert!(said.status.success(), "`rivet cdc --stream`: {stderr}");
+        let lines = to_stdout.cli_cdc_ndjson(true).len();
+        let unbounded = String::from_utf8_lossy(&said.stdout).lines().count();
+        assert_eq!(unbounded, lines, "`--stream` prints the same changes");
+        lines
+    };
 
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1,10)"));
     wait_for_capture(&ci, 1);
@@ -887,6 +905,7 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
         "run 1 captures the one change"
     );
     assert_eq!(printed(), 1, "the stdout reader prints the one change");
+    assert_eq!(unbounded("unbounded1"), 1, "so does an unbounded run");
     let captured_at = lsn();
 
     mssql_cdc_exec(&format!("INSERT INTO dbo.{other} VALUES (1,10)"));
@@ -897,6 +916,7 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
         "run 2 is idle for this table"
     );
     assert_eq!(printed(), 0, "the stdout reader is idle too");
+    assert_eq!(unbounded("unbounded2"), 0, "the unbounded run is idle too");
     let frontier = lsn();
     assert!(
         frontier > captured_at,
@@ -913,6 +933,7 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
         "no change was lost, so the run must not be refused as a retention gap"
     );
     assert_eq!(printed(), 0, "nor may the stdout reader be refused");
+    assert_eq!(unbounded("unbounded3"), 0, "nor may an unbounded run");
 
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (2,20)"));
     wait_for_capture(&ci, 1);

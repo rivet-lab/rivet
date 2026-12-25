@@ -36,7 +36,7 @@ pub mod source {
             CdcConfig, CdcOpts, CdcSchemaResolver, ChangeEvent, ChangeOp, ChangeStream,
             DeclaredText, DrainEnd, DrainMode, MONGO_CDC_HINT, MSSQL_CDC_HINT, MYSQL_CDC_HINT,
             ORACLE_CDC_HINT, PG_CDC_HINT, PeekBound, Position, PriorRun, ReadableColumns,
-            ResidentBytes, RowImage, TxnFramer, TxnSeq, create_change_stream, end_drain,
+            ResidentBytes, RowImage, Silence, TxnFramer, TxnSeq, create_change_stream, end_drain,
             enrich_schema_and_table, ensure_checkpoint_anchor, grants_moved_mid_resolve,
             lob_delete_refusal, max_tx_bytes, max_tx_rows, named_image_arity_mismatch,
             open_partial_image_refusal, partial_image_refusal, refuse_a_partial_image,

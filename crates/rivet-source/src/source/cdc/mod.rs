@@ -569,6 +569,45 @@ pub fn end_drain(
     Ok(())
 }
 
+/// How long an unbounded stream that read the log to its end waits for a change of its tables before it ends.
+const SILENT_STOP: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long an unbounded stream that stays up has been silent: counted from the end of the log at open, and again from each change of its tables.
+#[derive(Default)]
+pub struct Silence {
+    /// When the count last started; none until the log is read to its end at open.
+    pub since: Option<std::time::Instant>,
+}
+
+impl Silence {
+    /// The stream read the log up to where it ended at open.
+    pub fn caught_up(&mut self) {
+        self.since.get_or_insert_with(std::time::Instant::now);
+    }
+
+    /// The stream hands out `ev`: a change of `tables`, or of any table when none is named, starts the count again.
+    pub fn heard(&mut self, engine: SourceType, tables: &[String], ev: &ChangeEvent) {
+        let named = |t: &String| sink::table_matches(engine, t, &ev.schema, &ev.table);
+        if tables.is_empty() || tables.iter().any(named) {
+            self.since = self.since.map(|_| std::time::Instant::now());
+        }
+    }
+
+    /// Whether the stream was silent long enough to end.
+    pub fn is_over(&self) -> bool {
+        seeded!(
+            "continuous-cdc-never-ends-over-a-silent-table",
+            false,
+            self.since.is_some_and(|t| Self::lasts(t.elapsed()))
+        )
+    }
+
+    /// Whether a silence of `spent` ends the stream.
+    fn lasts(spent: std::time::Duration) -> bool {
+        spent >= SILENT_STOP
+    }
+}
+
 /// The emit loop of [`run`]; `last_commit` ends at the last commit boundary whose lines were all printed.
 fn emit_ndjson(
     stream: &mut dyn ChangeStream,
@@ -2217,6 +2256,36 @@ mod engine_identity {
 
 #[cfg(test)]
 mod tests {
+    /// The count starts at the end of the log, once, starts again from a change of the stream's own tables only, and ends the stream after a minute.
+    #[test]
+    fn a_stream_is_silent_from_the_end_of_the_log_until_a_change_of_its_tables() {
+        use std::time::{Duration, Instant};
+        let ago = |s| Instant::now().checked_sub(Duration::from_secs(s));
+        let mut q = super::Silence::default();
+        let own = ["db.t".to_string()];
+        let change = |table: &str| {
+            let mut ev = event_at(table, "1", true);
+            ev.schema = "db".into();
+            ev
+        };
+        let mysql = super::SourceType::Mysql;
+        q.heard(mysql, &own, &change("t"));
+        assert!(q.since.is_none() && !q.is_over(), "still behind");
+        q.caught_up();
+        assert!(q.since.is_some() && !q.is_over());
+        for (since, over) in [(ago(50), false), (ago(60), true)] {
+            q.since = since;
+            q.caught_up();
+            q.heard(mysql, &own, &change("other"));
+            assert_eq!((q.since, q.is_over()), (since, over));
+        }
+        q.heard(mysql, &own, &change("t"));
+        assert!(!q.is_over(), "a change of its table");
+        q.since = ago(60);
+        q.heard(mysql, &[], &change("other"));
+        assert!(!q.is_over(), "a stream of every table hears them all");
+    }
+
     /// A successful open against a refused port is itself a failure of the assertion.
     #[test]
     #[should_panic(expected = "yet the open succeeded")]

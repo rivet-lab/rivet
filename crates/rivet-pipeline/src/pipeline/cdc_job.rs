@@ -1986,20 +1986,18 @@ mod tests {
         (config, export)
     }
 
-    /// The continuous-model warning says what each engine does: MySQL and MongoDB stay up, every other engine exits on catch-up.
+    /// The continuous-model warning says what each engine does: MySQL and MongoDB wait for changes, every other engine exits on catch-up.
     #[test]
     fn the_continuous_model_is_described_by_the_engine_that_runs_it() {
         use crate::config::SourceType as S;
-        assert_eq!(
-            S::Mysql.continuous_shape(),
-            "blocks on the binlog and stays up until stopped"
-        );
-        let mongo = S::Mongo.continuous_shape();
-        assert!(
-            mongo.starts_with("blocks on the change stream awaiting events")
-                && mongo.ends_with("(it ends only if the stream is invalidated or closed)"),
-            "{mongo}"
-        );
+        for engine in [S::Mysql, S::Mongo] {
+            assert!(
+                engine
+                    .continuous_shape()
+                    .starts_with("waits for changes and ends after 60 seconds without a change"),
+                "{engine:?}"
+            );
+        }
         for engine in [S::Postgres, S::Mssql, S::Oracle] {
             assert!(
                 engine

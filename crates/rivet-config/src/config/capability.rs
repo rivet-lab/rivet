@@ -658,11 +658,11 @@ impl EngineCapabilities for SourceType {
 
     fn continuous_shape(self) -> &'static str {
         match self {
-            SourceType::Mysql => "blocks on the binlog and stays up until stopped",
-            SourceType::Mongo => {
-                "blocks on the change stream awaiting events and stays up until stopped \
-                 (it ends only if the stream is invalidated or closed)"
-            }
+            SourceType::Mysql | SourceType::Mongo => concat!(
+                "waits for changes and ends after 60 seconds without a change of the captured ",
+                "tables; run it under a supervisor that restarts it, or use the scheduler ",
+                "model instead",
+            ),
             SourceType::Postgres | SourceType::Mssql | SourceType::Oracle => concat!(
                 "removes the open-time ceiling but STILL EXITS ON CATCH-UP — on ",
                 "this engine it is one unbounded pass, not a daemon; run it under ",

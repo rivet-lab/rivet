@@ -1,6 +1,5 @@
 //! **Layer: Execution** — MongoDB CDC via change streams.
 
-use futures_util::StreamExt;
 use mongodb::action::Action;
 use mongodb::bson::{Document, doc};
 use mongodb::change_stream::ChangeStream as DriverStream;
@@ -52,6 +51,8 @@ pub(crate) struct MongoChangeStream {
     projected: Vec<String>,
     /// The token a bounded drain ended on: every change up to it was handed out.
     drained: Option<Position>,
+    /// How long an unbounded stream has read no change of its collections.
+    silence: crate::source::cdc::Silence,
 }
 
 /// Counts events sharing one clusterTime from 0; a resume restores it from the checkpoint's `ct` and `ord`.
@@ -489,27 +490,19 @@ impl MongoChangeStream {
                     .await
             })
             .map_err(diagnose_stream_error)?;
-        let target_data = if until_current {
-            stream
-                .resume_token()
-                .and_then(|t| serde_json::to_value(&t).ok())
-                .as_ref()
-                .and_then(token_data)
-        } else {
-            None
-        };
-        let (operation_time, sharded, probe_err) = if until_current {
-            session.block_on(async {
-                match server_identity(session.client(), &db_name).await {
-                    Ok(d) => (d.get_timestamp("operationTime").ok(), is_mongos(&d), None),
-                    Err(e) => (None, false, Some(e.to_string())),
-                }
-            })
-        } else {
-            (None, false, None)
-        };
+        let target_data = stream
+            .resume_token()
+            .and_then(|t| serde_json::to_value(&t).ok())
+            .as_ref()
+            .and_then(token_data);
+        let (operation_time, sharded, probe_err) = session.block_on(async {
+            match server_identity(session.client(), &db_name).await {
+                Ok(d) => (d.get_timestamp("operationTime").ok(), is_mongos(&d), None),
+                Err(e) => (None, false, Some(e.to_string())),
+            }
+        });
+        let token_floor = token_floor(operation_time, sharded);
         let until_current_ts = until_current_bound(until_current, operation_time, probe_err)?;
-        let token_floor = token_floor(until_current_ts, sharded);
         let this = Self {
             session,
             stream,
@@ -527,6 +520,7 @@ impl MongoChangeStream {
             clock,
             projected: super::column_grants::projected_collections(grants),
             drained: None,
+            silence: crate::source::cdc::Silence::default(),
         };
         if is_fresh
             && let Some(ckpt) = checkpoint
@@ -878,12 +872,9 @@ fn boundary_marker(cse: &ChangeStreamEvent<Document>, stamp: (u64, u64)) -> Resu
     Ok(ev)
 }
 
-impl ChangeStream for MongoChangeStream {
-    fn engine(&self) -> crate::config::SourceType {
-        crate::config::SourceType::Mongo
-    }
-
-    fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
+impl MongoChangeStream {
+    /// The next change of the database, or `None` once the drain or the silence of an unbounded stream is over.
+    fn next_event(&mut self) -> Option<Result<ChangeEvent>> {
         let canonical = self.canonical;
         let until_current = self.until_current;
         let target = self.target_data.clone();
@@ -900,6 +891,7 @@ impl ChangeStream for MongoChangeStream {
         let clock = &mut self.clock;
         let projected = &self.projected;
         let drained = &mut self.drained;
+        let silence = &mut self.silence;
         let mut bound_wait: Option<std::time::Instant> = None;
         loop {
             let cse = if until_current {
@@ -937,10 +929,29 @@ impl ChangeStream for MongoChangeStream {
                     Err(e) => return Some(Err(diagnose_stream_error(e))),
                 }
             } else {
-                match session.block_on(async { stream.next().await }) {
-                    Some(Ok(cse)) => cse,
-                    Some(Err(e)) => return Some(Err(diagnose_stream_error(e))),
-                    None => return None,
+                if silence.is_over() {
+                    *drained = stream
+                        .resume_token()
+                        .and_then(|t| encode_resume_token(&t, (clock.ct, clock.ord)).ok());
+                    return None;
+                }
+                match session.block_on(async { stream.next_if_any().await }) {
+                    Ok(Some(cse)) => cse,
+                    Ok(None) if stream.is_alive() => {
+                        let read_to = stream
+                            .resume_token()
+                            .and_then(|t| serde_json::to_value(&t).ok())
+                            .as_ref()
+                            .and_then(token_data);
+                        let waited = std::time::Duration::ZERO;
+                        if idle_poll_stops(read_to.as_deref(), target.as_deref(), floor_ts, waited)
+                        {
+                            silence.caught_up();
+                        }
+                        continue;
+                    }
+                    Ok(None) => return None,
+                    Err(e) => return Some(Err(diagnose_stream_error(e))),
                 }
             };
 
@@ -1010,6 +1021,21 @@ impl ChangeStream for MongoChangeStream {
                 }
             }
         }
+    }
+}
+
+impl ChangeStream for MongoChangeStream {
+    fn engine(&self) -> crate::config::SourceType {
+        crate::config::SourceType::Mongo
+    }
+
+    fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
+        let ev = self.next_event();
+        if let Some(Ok(ev)) = &ev {
+            let engine = crate::config::SourceType::Mongo;
+            self.silence.heard(engine, &self.configured_tables, ev);
+        }
+        ev
     }
 
     fn checkpoint_of(&self, position: &Position) -> Position {

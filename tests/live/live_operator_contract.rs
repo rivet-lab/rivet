@@ -2400,6 +2400,40 @@ fn both_outputs_drain(files: &Rig, printed: &Rig, changes: usize) {
     );
 }
 
+/// A continuous run of `open` over a table with one waiting change and then silence ends by itself, writes that change and moves its checkpoint. The position it moved to.
+fn a_continuous_run_ends_over_a_silent_table(open: &Rig) -> String {
+    let at = || std::fs::read_to_string(open.checkpoint()).expect("a checkpoint");
+    let parts = || {
+        crate::common::files_under(&open.out_dir())
+            .iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "parquet"))
+            .count()
+    };
+    let (before, baseline) = (at(), parts());
+    let mut live = open.spawn_mid_run(&[], |_| true);
+    let t0 = std::time::Instant::now();
+    let ended = loop {
+        if let Some(status) = live.try_wait().unwrap() {
+            break status;
+        }
+        if t0.elapsed().as_secs() > 120 {
+            live.kill().unwrap();
+            panic!("a continuous run over a silent table did not end; checkpoint {before}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    assert!(ended.success(), "silence is not a failure: {ended}");
+    assert_eq!(parts(), baseline + 1, "the change it read is written");
+    assert_ne!(at(), before, "past the log it read");
+    at()
+}
+
+/// A reader that resumes at `position` prints the one change after it.
+fn resumes_with_one_change_at(position: &str, reader: Rig) {
+    std::fs::write(reader.checkpoint(), position).unwrap();
+    assert_eq!(reader.cli_cdc_ndjson(true).len(), 1, "after {position}");
+}
+
 /// MongoDB: the oplog rolled past the resume token is refused as a log gap; rolled past an older token, with a run in between, it is not. Server-wide, hence on a replica set of the cell's own.
 fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     let rs = ThrowawayReplicaSet::start();
@@ -2411,11 +2445,26 @@ fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     s.rig.run_ok();
     if after_a_changes_run {
         let printed = Rig::mongo_cdc(s.rig.cdc_table()).source_url(s.rig.cdc_source_url());
+        let reader = || Rig::mongo_cdc(s.rig.cdc_table()).source_url(s.rig.cdc_source_url());
+        let mut open = reader()
+            .cdc("initial: snapshot")
+            .no_oracle("the rig oracle has no reader for a replica set the cell starts itself");
+        let resumed = reader();
+        open.run_ok();
+        open.replace_cdc_line("until_current", "until_current: false");
         both_outputs_drain(&s.rig, &printed, 0);
         s.insert(2);
         both_outputs_drain(&s.rig, &printed, 1);
-        rs.roll_the_oplog(&|| both_outputs_drain(&s.rig, &printed, 0));
-        both_outputs_drain(&s.rig, &printed, 0);
+        let moved_to = std::cell::OnceCell::new();
+        let next = std::cell::RefCell::new(&mut s);
+        rs.roll_the_oplog(&|| {
+            both_outputs_drain(&next.borrow().rig, &printed, 0);
+            let at = a_continuous_run_ends_over_a_silent_table(&open);
+            next.borrow_mut().insert(4);
+            moved_to.set(at).unwrap();
+        });
+        resumes_with_one_change_at(moved_to.get().unwrap(), resumed);
+        both_outputs_drain(&s.rig, &printed, 1);
     }
     s.update(1);
     s.insert(3);
@@ -2435,7 +2484,7 @@ fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     follow_rebaseline_remedy(&mut s.rig, true);
     assert_eq!(
         parquet_rows(&s.rig.out_dir().join("snapshot")),
-        if after_a_changes_run { 3 } else { 2 },
+        if after_a_changes_run { 4 } else { 2 },
         "the re-baseline run delivered every document the source holds"
     );
 }
@@ -2493,9 +2542,9 @@ fn mysql_binlogs_purged_past_the_checkpoint(after_a_changes_run: bool) {
         .source_url(REPLICA_RIVET)
         .cdc("initial: snapshot");
     rig.run_ok();
-    let purge = |r: &mut mysql::Conn, between: &dyn Fn()| {
+    let purge = |r: &mut mysql::Conn, between: &mut dyn FnMut(&mut mysql::Conn)| {
         r.query_drop("FLUSH BINARY LOGS").unwrap();
-        between();
+        between(r);
         let last: mysql::Row = r.query_first("SHOW MASTER STATUS").unwrap().unwrap();
         let file: String = last.get(0).unwrap();
         r.query_drop(format!("PURGE BINARY LOGS TO '{file}'"))
@@ -2504,14 +2553,27 @@ fn mysql_binlogs_purged_past_the_checkpoint(after_a_changes_run: bool) {
     if after_a_changes_run {
         let printed = Rig::mysql_cdc(&table).source_url(REPLICA_RIVET);
         let drain = |changes| both_outputs_drain(&rig, &printed, changes);
+        let mut open = Rig::mysql_cdc(&table)
+            .source_url(REPLICA_RIVET)
+            .cdc("initial: snapshot")
+            .cdc("max_events: 2");
+        open.run_ok();
+        open.replace_cdc_line("until_current", "until_current: false");
         drain(0);
         write(&mut p, &mut r, 2);
         drain(1);
-        purge(&mut r, &|| drain(0));
-        drain(0);
+        let mut moved_to = String::new();
+        purge(&mut r, &mut |r| {
+            drain(0);
+            moved_to = a_continuous_run_ends_over_a_silent_table(&open);
+            write(&mut p, r, 4);
+        });
+        let resumed = Rig::mysql_cdc(&table).source_url(REPLICA_RIVET);
+        resumes_with_one_change_at(&moved_to, resumed);
+        drain(1);
     }
     write(&mut p, &mut r, 3);
-    purge(&mut r, &|| ());
+    purge(&mut r, &mut |_| ());
     rig.refuses_twice_and_walks_out(
         &["run"],
         &[],

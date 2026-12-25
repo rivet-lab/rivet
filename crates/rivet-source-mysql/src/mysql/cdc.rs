@@ -116,6 +116,12 @@ fn kept_of(all: std::sync::Arc<[String]>, keep: Option<&[usize]>) -> std::sync::
 /// The checkpoint key holding the start time of a file named with no commit in it, which tells it from a later file of the same name.
 const FILE_STARTED: &str = "file_started";
 
+/// The offset of a binlog's first event, after its magic number.
+const BINLOG_START: u64 = 4;
+
+/// How often the server says that an idle dump is alive, which wakes a reader to count its silence.
+const HEARTBEAT_NANOS: u64 = 5_000_000_000;
+
 /// Moves the checkpoint of a source with no committed row changes off a binlog the server may purge.
 #[derive(Default)]
 struct QuietEnd {
@@ -152,7 +158,7 @@ impl QuietEnd {
             .verdict()
             .enforce()?;
         }
-        if bound.is_some_and(|(f, _)| f == file) {
+        if bound.is_none_or(|(f, _)| f == file) {
             self.bound_started = Some(started);
         }
         Ok(())
@@ -239,6 +245,10 @@ pub(crate) struct MysqlChangeStream {
     grants_pending: Option<(String, u64)>,
     /// Whether the binlog is between a `BEGIN` and the commit that closes it: no privilege statement can sit inside.
     in_transaction: bool,
+    /// Where the log ended when an unbounded dump opened.
+    opened_at: Option<(String, u64)>,
+    /// How long an unbounded dump has read no change of its tables.
+    silence: crate::source::cdc::Silence,
     /// Whether the server folds identifier case (`lower_case_table_names` other than 0).
     fold_names: bool,
     /// The databases the captured tables live in: what a statement dropping a database is compared with.
@@ -935,10 +945,11 @@ impl MysqlChangeStream {
         identity: (String, String),
         configured_tables: Vec<String>,
     ) -> Result<Self> {
-        let bound = if mode.is_bounded() {
-            Some(Self::current_coordinates(&mut conn)?)
+        let end = Self::current_coordinates(&mut conn)?;
+        let (bound, opened_at) = if mode.is_bounded() {
+            (Some(end), None)
         } else {
-            None
+            (None, Some(end))
         };
         let row_image = Self::row_image_on(&mut conn);
         let own_db: String = conn
@@ -951,7 +962,9 @@ impl MysqlChangeStream {
         let fold_names = Self::folds_names_on(&mut conn)?;
         let captured_databases = captured_databases(&configured_tables, &bare_db, &own_db);
         conn.query_drop(format!(
-            "SET SESSION net_write_timeout = {DUMP_WRITE_TIMEOUT_SECS}"
+            "SET SESSION net_write_timeout = {DUMP_WRITE_TIMEOUT_SECS}, \
+             @master_heartbeat_period = {HEARTBEAT_NANOS}, \
+             @source_heartbeat_period = {HEARTBEAT_NANOS}"
         ))
         .map_err(|e| {
             crate::error::coded_driver(
@@ -996,6 +1009,8 @@ impl MysqlChangeStream {
             held_now: HashMap::new(),
             grants_pending: None,
             in_transaction: false,
+            opened_at,
+            silence: crate::source::cdc::Silence::default(),
             fold_names,
             captured_databases,
         })
@@ -1288,14 +1303,32 @@ impl MysqlChangeStream {
         true
     }
 
+    /// Count the silence of an unbounded dump from where it reached the open-time end of the log.
+    fn note_caught_up(&mut self, log_pos: u64) {
+        let at = (self.file.clone(), log_pos);
+        if self
+            .opened_at
+            .as_ref()
+            .is_some_and(|(file, pos)| !commit_past_bound(file, *pos, Some(&at)))
+        {
+            self.opened_at = None;
+            self.silence.caught_up();
+        }
+    }
+
     /// The next event of the dump, or `None` at the end of the log, noting when each file was started.
     fn next_event(&mut self) -> Result<Option<mysql::binlog::events::Event>> {
-        let Some(ev) = self.stream.next() else {
+        let silent = !self.in_transaction && self.silence.is_over();
+        if silent {
+            self.bound = Some((self.file.clone(), BINLOG_START));
+        }
+        let Some(ev) = (!silent).then(|| self.stream.next()).flatten() else {
             self.refuse_changed_grants()?;
             self.quiet.drained = true;
             return Ok(None);
         };
         let ev = ev.map_err(|e| binlog_read_error(e, &self.file))?;
+        self.note_caught_up(u64::from(ev.header().log_pos()));
         if let Ok(EventType::FORMAT_DESCRIPTION_EVENT) = ev.header().event_type() {
             self.quiet
                 .note_started(&self.file, ev.header().timestamp(), self.bound.as_ref())?;
@@ -3104,7 +3137,12 @@ impl ChangeStream for MysqlChangeStream {
     }
 
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
-        self.next()
+        let ev = self.next();
+        if let Some(Ok(ev)) = &ev {
+            let engine = crate::config::SourceType::Mysql;
+            self.silence.heard(engine, &self.configured_tables, ev);
+        }
+        ev
     }
 
     fn retention_warnings(&mut self) -> Vec<String> {
@@ -6487,6 +6525,52 @@ mod quiet_end_tests {
             });
             assert_eq!(got, want);
         }
+    }
+
+    /// A silent unbounded dump ends between two transactions, not inside one, and saves the start of the file it is in.
+    #[test]
+    fn a_silent_unbounded_dump_ends_at_the_file_it_is_in() {
+        use crate::source::cdc::{ChangeStream, DrainMode};
+        let url = crate::mysql::fake_server::dumping_quiet_files(
+            ("binlog.000008", "157"),
+            &[
+                ("binlog.000007", 60),
+                ("binlog.000008", 65),
+                ("binlog.000009", 70),
+            ],
+        );
+        let mut stream = super::MysqlChangeStream::open_on(
+            crate::mysql::dial_conn(&url, None).unwrap(),
+            (url.clone(), None),
+            7,
+            ("binlog.000007".into(), 157),
+            DrainMode::Continuous,
+            ("uuid".into(), String::new()),
+            Vec::new(),
+        )
+        .unwrap();
+        stream.silence.since =
+            std::time::Instant::now().checked_sub(std::time::Duration::from_secs(60));
+        assert!(stream.next_change().is_none());
+        assert_eq!(stream.file, "binlog.000007", "it ends before the next read");
+        assert!(stream.opened_at.is_some() && stream.drained_frontier().is_none());
+        stream.bound = None;
+        stream.in_transaction = true;
+        assert!(stream.next_change().is_none(), "the dump ended");
+        assert_eq!(stream.file, "binlog.000009", "a transaction is read on");
+        assert!(
+            stream.opened_at.is_none(),
+            "past the end of the log at open"
+        );
+        stream.in_transaction = false;
+        assert!(stream.next_change().is_none());
+        let at = stream.drained_frontier().unwrap();
+        let at = at.json();
+        assert_eq!(
+            (&at["file"], &at["pos"]),
+            (&"binlog.000009".into(), &4.into())
+        );
+        assert_eq!(at[FILE_STARTED], 70);
     }
 
     /// A grant change met in the log is not passed over when the server cannot be asked again; with none met, or no grants to hold to, nothing is asked.
