@@ -44,16 +44,24 @@ pub(super) fn row_image_sql(capture_instance: &str, readable: Option<usize>) -> 
         Some(n) => n.to_string(),
         None => "(SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = @source)".into(),
     };
+    if seeded!("mssql-catalog-read-joins-the-cdc-tables", true, false) {
+        return format!(
+            "SELECT t.name + ':' + CAST((SELECT COUNT(*) FROM sys.columns sc \
+                 WHERE sc.object_id = t.object_id AND sc.name IN \
+                   (SELECT cc.column_name FROM cdc.captured_columns cc \
+                     WHERE cc.object_id = ct.object_id)) AS varchar(12)) + '/' + \
+                 CAST((SELECT COUNT(*) FROM sys.columns sc \
+                        WHERE sc.object_id = t.object_id) AS varchar(12)) \
+             FROM cdc.change_tables ct JOIN sys.tables t ON t.object_id = ct.source_object_id \
+             WHERE ct.capture_instance = {}",
+            literal(capture_instance),
+        );
+    }
     let carried = seeded!(
         "mssql-row-image-counts-columns",
         "(SELECT COUNT(*) FROM @captured)",
-        seeded!(
-            "mssql-catalog-read-joins-the-cdc-tables",
-            "(SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = @source \
-              AND sc.name IN (SELECT column_name FROM cdc.captured_columns WHERE object_id = @changes))",
-            "(SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = @source \
-              AND sc.name IN (SELECT name FROM @captured))"
-        )
+        "(SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = @source \
+          AND sc.name IN (SELECT name FROM @captured))"
     );
     format!(
         "{} SELECT @table + ':' + CAST({carried} AS varchar(12)) + '/' + \
