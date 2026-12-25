@@ -560,12 +560,12 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
                 "ADD COLUMN dflt INT DEFAULT 7",
                 "ADD COLUMN req INT NOT NULL",
                 "ADD COLUMN moment DATETIME DEFAULT CURRENT_TIMESTAMP",
-                "ADD COLUMN stored INT AS (time_spent + 1) STORED",
+                "ADD COLUMN kept INT AS (time_spent + 1) STORED",
                 "ADD COLUMN virt INT AS (time_spent + 1) VIRTUAL",
                 "ADD COLUMN gone INT DEFAULT 7",
                 "ALTER COLUMN gone DROP DEFAULT",
             ],
-            &["dflt", "req", "moment", "stored", "virt", "gone"],
+            &["dflt", "req", "moment", "kept", "virt", "gone"],
         ),
         SqlEngine::Mssql => (
             &["ADD plain INT NULL", "ADD dflt INT NOT NULL DEFAULT 7"],
@@ -593,7 +593,7 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
             )
             .unwrap()
     };
-    let added = ["plain", "dflt", "req", "moment", "stored", "virt", "gone"];
+    let added = ["plain", "dflt", "req", "moment", "kept", "virt", "gone"];
     let added: Vec<&str> = added
         .into_iter()
         .filter(|c| adds.iter().any(|a| a.contains(c)))
