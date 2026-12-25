@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub(crate) mod cdc;
 pub(crate) mod compact;
 pub(crate) mod ledger;
+pub(crate) mod missing_tables;
 pub(crate) mod orchestrate;
 pub(crate) mod part_lists;
 pub(crate) mod part_pos;
@@ -105,7 +106,7 @@ pub trait TargetLoader {
     /// Fully-qualify `table` for this warehouse (`project.dataset.t` / `db.schema.t`).
     fn fqtn(&self, table: &str) -> String;
 
-    /// Overwrite `table` with the Parquet at `uris`, materializing the native column types in `specs`.
+    /// Overwrite `table` with the Parquet at `uris` in the native column types of `specs`: land them beside `table`, pass the warehouse's own count to [`check_staged_rows`], and only then replace it.
     fn materialize(
         &self,
         table: &str,
@@ -114,13 +115,14 @@ pub trait TargetLoader {
         expected_rows: Option<u64>,
     ) -> Result<u64>;
 
-    /// Append the CDC change Parquet into `<table>__changes` (created if absent), prepending the `__op` / `__pos` / `__seq` meta columns to `specs`.
+    /// Append the CDC change Parquet into `<table>__changes` (created if absent), prepending the `__op` / `__pos` / `__seq` meta columns to `specs`. With `over_held`, a mark higher than any given before, the rows appended win over the ones the log holds at an equal cursor value: `__seq` ranks them, the higher first and NULL as 0.
     fn append_changelog(
         &self,
         table: &str,
         specs: &[TargetColumnSpec],
         uris: &[String],
         pk: &[String],
+        over_held: Option<i64>,
     ) -> Result<u64>;
 
     /// Merge `<table>__changes` (the base-and-buffer layout's per-cycle buffer) into the base `table` and drop the buffer.
@@ -154,7 +156,7 @@ pub trait TargetLoader {
         order: &cdc::CompactOrder,
     ) -> Result<()>;
 
-    /// Does `<table>__changes` already hold REAL change rows (`__pos IS NOT NULL`)?
+    /// Whether `<table>__changes` holds a row of an earlier load, a baseline row or a change.
     fn changes_has_prior_changes(&self, table: &str) -> Result<bool>;
 
     /// What `table` currently is: absent, a table, a view, or another object.
@@ -168,6 +170,15 @@ pub trait TargetLoader {
 
     /// Rename `table` to `<table>__changes` and add `__op` / `__pos` / `__seq` (NULL on every existing row), keeping its rows, partitioning and clustering.
     fn adopt_as_changelog(&self, table: &str) -> Result<()>;
+
+    /// Refuse, before any write, what [`TargetLoader::append_changelog`] would refuse once `table` is its change log.
+    fn check_adoption(
+        &self,
+        table: &str,
+        specs: &[TargetColumnSpec],
+        uris: &[String],
+        pk: &[String],
+    ) -> Result<()>;
 
     /// The warehouse's shape control, when it has one.
     fn shape(&self) -> Option<&dyn ShapeControl>;
@@ -342,7 +353,8 @@ pub(crate) fn view_as_base_refusal(base_fqtn: &str, buffer_fqtn: &str) -> String
     format!(
         "that name is a VIEW — the current-state view of the changelog+view layout, which has no \
          base to land rows in or merge into (`{base_fqtn}`, change log `{buffer_fqtn}`). To move \
-         to base+buffer, drop the view and `{buffer_fqtn}` and load again; to stay on the view, \
+         to base+buffer, drop the view and `{buffer_fqtn}`, set a new `destination.prefix`, then \
+         `rivet run` and `rivet load`; to stay on the view, \
          set `load.layout: log_view` (or delete a written `layout:` key — a written one WINS over \
          `cdc.backfill:`, and `rivet init` writes it), and remove `cdc.backfill:` from the export \
          if it has one"
@@ -580,7 +592,16 @@ pub enum Ownership {
 }
 
 /// Refuse to touch a table rivet did not load; without a ledger, proceed with a note.
-fn ensure_own(fqtn: &str, ownership: Ownership, verb: &str) -> Result<()> {
+fn ensure_own(fqtn: &str, ownership: Ownership, verb: &str, kind: ObjectKind) -> Result<()> {
+    let way_on = match kind {
+        ObjectKind::View => format!(
+            "It is a view and holds no rows of its own: drop it, do not rename it, and then drop \
+             or rename its change log `{fqtn}__changes` when there is one. Or load into another table"
+        ),
+        ObjectKind::Absent | ObjectKind::Table | ObjectKind::Other => {
+            "Drop or rename it, or load into another table".to_string()
+        }
+    };
     match ownership {
         Ownership::Own => Ok(()),
         Ownership::Foreign => crate::rivet_bail!(
@@ -588,8 +609,7 @@ fn ensure_own(fqtn: &str, ownership: Ownership, verb: &str) -> Result<()> {
             "refusing to {verb} `{fqtn}`: it exists, and this state DB's load ledger has no \
              record of a successful rivet load into it — it may hold someone else's data, or \
              what a first rivet load that never completed left behind (such a load consumed no \
-             run, so the next load delivers its rows again). Drop or rename it, or load into \
-             another table"
+             run, so the next load delivers its rows again). {way_on}"
         ),
         Ownership::Unreadable => crate::rivet_bail!(
             crate::error::codes::LOAD_LEDGER_UNREADABLE,
@@ -626,8 +646,9 @@ pub fn ensure_target_own(
     let names = std::iter::once((table.to_string(), at_table))
         .chain(log.into_iter().map(|name| (name, "append to")));
     for (name, verb) in names {
-        if loader.object_kind(&name)? != ObjectKind::Absent {
-            ensure_own(&loader.fqtn(&name), ownership, verb)?;
+        let kind = loader.object_kind(&name)?;
+        if kind != ObjectKind::Absent {
+            ensure_own(&loader.fqtn(&name), ownership, verb, kind)?;
         }
     }
     Ok(())
@@ -639,7 +660,7 @@ fn ensure_overwritable(loader: &dyn TargetLoader, table: &str, ownership: Owners
     match loader.object_kind(table)? {
         ObjectKind::Absent => Ok(()),
         ObjectKind::Table => {
-            ensure_own(&fqtn, ownership, "overwrite")?;
+            ensure_own(&fqtn, ownership, "overwrite", ObjectKind::Table)?;
             let Some(shape) = loader.shape() else {
                 eprintln!("{}", loader.warehouse().shape_unverified_note(&fqtn));
                 return Ok(());
@@ -770,6 +791,27 @@ pub fn run_load(
     })
 }
 
+/// Fail a whole-table load whose staged copy, as the warehouse counts it, is not the row count its runs declare: `discard` drops the copy and the table keeps what it held.
+pub fn check_staged_rows(
+    fqtn: &str,
+    staged: u64,
+    expected: Option<u64>,
+    discard: impl FnOnce(),
+) -> Result<()> {
+    if let Some(expected) = expected
+        && seeded!("load-replaces-before-the-count", false, staged != expected)
+    {
+        discard();
+        crate::rivet_bail!(
+            crate::error::codes::LOAD_COUNT_MISMATCH,
+            "count validation failed for `{fqtn}`: the warehouse counted {staged} staged rows, \
+             expected {expected} — the table was not replaced and keeps what it held; NOT cleaning \
+             up source; investigate before re-running"
+        );
+    }
+    Ok(())
+}
+
 /// Refuse a whole-table load that landed another row count than its runs declare.
 pub fn check_loaded_rows(fqtn: &str, rows_loaded: u64, expected: Option<u64>) -> Result<()> {
     if let Some(expected) = expected
@@ -818,6 +860,18 @@ pub struct Append<'a> {
     pub expected_delta: Option<u64>,
     pub cleanup: Option<(&'a GcsStore, &'a Cleanup)>,
     pub ownership: Ownership,
+    /// The rows may be another version of ones the log holds: at an equal cursor value they win.
+    pub outranks_held: bool,
+}
+
+/// The mark that ranks the rows of `a` over the ones its log holds, when they may be other versions of them.
+fn mark_over_held(a: &Append<'_>) -> Result<Option<i64>> {
+    let log = format!("{}__changes", a.table);
+    let outranks = seeded!("equal-cursor-serves-any-version", false, a.outranks_held);
+    if !outranks || a.loader.object_kind(&log)? == ObjectKind::Absent {
+        return Ok(None);
+    }
+    Ok(Some(chrono::Utc::now().timestamp_micros()))
 }
 
 /// **CDC load driver.** Append the change log, gate the appended delta against `expected_delta` (`None` skips the gate), (re)build the current-state dedup view, then clean up the source.
@@ -827,7 +881,7 @@ fn append_and_view(
     a: Append<'_>,
     rebuild_changelog: bool,
     label: &str,
-    build_view: impl FnOnce(&dyn TargetLoader) -> Result<()>,
+    build_view: impl Fn(&dyn TargetLoader) -> Result<()>,
 ) -> Result<CdcLoadReport> {
     let Append {
         loader,
@@ -837,12 +891,15 @@ fn append_and_view(
         pk,
         expected_delta,
         cleanup,
-        ownership,
+        ownership: _,
+        outranks_held: _,
     } = a;
     before_write(append_preflight(loader, table, specs, uris, pk, label))?;
 
-    if let Some(rows) = adopt_full_load_table(loader, table, specs, ownership, rebuild_changelog)? {
+    let adopted = adopt_full_load_table(&a, rebuild_changelog)?;
+    if let Some(rows) = adopted {
         crate::test_hook::maybe_panic_at("load_after_adopt");
+        seeded!("load-append-fails-with-no-table", (), build_view(loader)?);
         eprintln!(
             "  note: `{}` held {rows} rows from an earlier full load — it is now `{}`, the change \
              log this load appends to, and the name becomes the current-state view",
@@ -851,8 +908,9 @@ fn append_and_view(
         );
     }
     settle_changelog_shape(loader, table, rebuild_changelog)?;
+    let over_held = mark_over_held(&a)?;
 
-    let rows_appended = loader.append_changelog(table, specs, uris, pk)?;
+    let rows_appended = loader.append_changelog(table, specs, uris, pk, over_held)?;
 
     if let Some(expected) = expected_delta
         && rows_appended != expected
@@ -929,13 +987,17 @@ fn append_preflight(
 }
 
 /// Turn a table an earlier whole-table load left at the view's name into `<table>__changes` by renaming it.
-pub fn adopt_full_load_table(
-    loader: &dyn TargetLoader,
-    table: &str,
-    specs: &[TargetColumnSpec],
-    ownership: Ownership,
-    rebuild: bool,
-) -> Result<Option<u64>> {
+#[allow(private_interfaces)]
+pub fn adopt_full_load_table(a: &Append<'_>, rebuild: bool) -> Result<Option<u64>> {
+    let &Append {
+        loader,
+        table,
+        specs,
+        uris,
+        pk,
+        ownership,
+        ..
+    } = a;
     if !before_write(adoptable(loader, table, specs, ownership))? {
         return Ok(None);
     }
@@ -958,6 +1020,11 @@ pub fn adopt_full_load_table(
             ),
         ));
     }
+    seeded!(
+        "load-adopts-before-asking",
+        (),
+        before_write(loader.check_adoption(table, specs, uris, pk))?
+    );
     let changes = format!("{table}__changes");
     let rows = before_write(loader.row_count(table))?;
     loader.adopt_as_changelog(table)?;
@@ -1000,7 +1067,12 @@ pub fn adoptable(
             loader.fqtn(&changes)
         );
     }
-    ensure_own(&loader.fqtn(table), ownership, "turn into a change log")?;
+    ensure_own(
+        &loader.fqtn(table),
+        ownership,
+        "turn into a change log",
+        ObjectKind::Table,
+    )?;
     let names: Vec<&str> = specs
         .iter()
         .map(|s| s.column_name.as_str())
@@ -1049,6 +1121,7 @@ pub fn run_load_buffer(a: Append<'_>, label: &str) -> Result<CdcLoadReport> {
         expected_delta,
         cleanup,
         ownership,
+        outranks_held: _,
     } = a;
     before_write(append_preflight(loader, table, specs, uris, pk, label))?;
     seeded!(
@@ -1056,7 +1129,8 @@ pub fn run_load_buffer(a: Append<'_>, label: &str) -> Result<CdcLoadReport> {
         Ok(()),
         before_write(ensure_target_own(loader, table, true, ownership))
     )?;
-    let rows_appended = loader.append_changelog(table, specs, uris, pk)?;
+    let over_held = mark_over_held(&a)?;
+    let rows_appended = loader.append_changelog(table, specs, uris, pk, over_held)?;
     if let Some(expected) = expected_delta
         && rows_appended != expected
     {

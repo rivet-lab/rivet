@@ -2,6 +2,7 @@
 
 use crate::config::SourceType;
 use crate::config::capability::EngineCapabilities as _;
+use crate::config::load::LoadTargetKind;
 use crate::error::Result;
 use crate::tuning::memory::{DEFAULT_MEM_BUDGET_MB, estimate_peak_rss_mb, per_worker_rss_mb};
 
@@ -844,9 +845,9 @@ fn load_block_lines(
     cdc_source: Option<crate::config::SourceType>,
     d: &mut ScaffoldDecisions,
 ) -> Vec<String> {
-    let refused = || {
+    let refused = |target| {
         cdc_source
-            .and_then(|s| s.refusal(crate::config::capability::Capability::CdcLoad))
+            .and_then(|s| s.refusal(crate::config::capability::Capability::CdcLoad(target)))
             .map(|r| {
                 vec![
                     String::new(),
@@ -862,7 +863,7 @@ fn load_block_lines(
             .map(crate::secret::Secret::expose),
         dest.clickhouse_database.as_deref(),
     ) {
-        if let Some(lines) = refused() {
+        if let Some(lines) = refused(LoadTargetKind::Clickhouse) {
             d.load_refused = true;
             return lines;
         }
@@ -888,7 +889,7 @@ fn load_block_lines(
         ];
     }
     if let Some(sf) = &dest.snowflake {
-        if let Some(lines) = refused() {
+        if let Some(lines) = refused(LoadTargetKind::Snowflake) {
             d.load_refused = true;
             return lines;
         }
@@ -931,7 +932,7 @@ fn load_block_lines(
     ) else {
         return Vec::new();
     };
-    if let Some(lines) = refused() {
+    if let Some(lines) = refused(LoadTargetKind::Bigquery) {
         d.load_refused = true;
         return lines;
     }
@@ -1310,7 +1311,7 @@ omitting differ per engine — see cdc.md)",
             ),
         }),
         CdcStream::LogMiner => lines.push(format!(
-            "      # LogMiner (preview): the table needs ALTER TABLE {qualified_table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS; the user is a common C## user"
+            "      # LogMiner: the table needs ALTER TABLE {qualified_table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS; the user is a common C## user"
         )),
         CdcStream::ChangeStream => {}
     }
@@ -1996,7 +1997,12 @@ mod tests {
         ];
         for (url, schema) in engines {
             let st = crate::init::source_type_of(url).unwrap();
-            for (warehouse, dest) in [("bigquery", &bq), ("clickhouse", &ch), ("snowflake", &sf)] {
+            for (target, dest) in [
+                (LoadTargetKind::Bigquery, &bq),
+                (LoadTargetKind::Clickhouse, &ch),
+                (LoadTargetKind::Snowflake, &sf),
+            ] {
+                let warehouse = target.label();
                 let infos: Vec<TableInfo> = ["a", "b"]
                     .iter()
                     .map(|n| TableInfo {
@@ -2026,7 +2032,7 @@ mod tests {
                     None,
                 )
                 .unwrap();
-                let refused = st.refusal(crate::config::capability::Capability::CdcLoad);
+                let refused = st.refusal(crate::config::capability::Capability::CdcLoad(target));
                 for Scaffold {
                     text: yaml,
                     decisions,
@@ -2199,7 +2205,7 @@ mod tests {
             table(
                 &keyed("orders"),
                 "oracle://u:p@localhost/db",
-                &bq,
+                &sf,
                 Some("cdc"),
             ),
             table(&decimal, pg, &none, None),
@@ -2832,8 +2838,7 @@ mod tests {
         let url = "oracle://u@localhost:1521/FREEPDB1";
         let mut blob = make_table(vec![col("ID", "bigint")]);
         blob.table = "DOCS".into();
-        blob.cdc_unmineable =
-            Some("oracle cdc: `APP.DOCS` cannot be captured in this preview: B BLOB".into());
+        blob.cdc_unmineable = Some("oracle cdc: `APP.DOCS` cannot be captured: B BLOB".into());
         let mut plain = make_table(vec![col("ID", "bigint")]);
         plain.table = "ORDERS".into();
         let scaffold = |mode: Option<&str>| {
@@ -4941,7 +4946,7 @@ mod load_block_tests {
         );
     }
 
-    /// An Oracle CDC stream cannot load into any warehouse.
+    /// An Oracle CDC stream cannot load into Snowflake.
     #[test]
     fn a_snowflake_scaffold_of_an_oracle_cdc_stream_has_no_load_block() {
         let dest = InitYamlDestination {

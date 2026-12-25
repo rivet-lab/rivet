@@ -13,7 +13,8 @@ use crate::source::cdc::{
     ensure_checkpoint_anchor, with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, no_key_ranges,
+    CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, SlotMove,
+    no_key_ranges,
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
@@ -104,6 +105,7 @@ impl EngineInterface for OracleEngine {
                 &opts.configured_tables,
                 opts.resolved_grants.clone(),
             )
+            .map(|s| s.reading_declared_text(&opts.declared_text))
             .map_err(|e| with_setup_hint(e, ORACLE_CDC_HINT))?,
         ))
     }
@@ -131,8 +133,21 @@ impl EngineInterface for OracleEngine {
         Ok(false)
     }
 
+    fn cdc_slot_follows_names(
+        &self,
+        _url: &str,
+        _slot: &str,
+        _tls: Option<&TlsConfig>,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
     fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
         Ok(())
+    }
+
+    fn move_cdc_slot(&self, _at: &CdcAnchor<'_>) -> Result<SlotMove> {
+        Ok(SlotMove::NoSlot)
     }
 
     fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
@@ -238,5 +253,20 @@ mod load_probe_tests {
                 .capture_instance_relation("oracle://u:p@127.0.0.1:1/app", None, "ci")
                 .is_none()
         );
+    }
+
+    /// Doctor's source check fails on a server that does not answer.
+    #[test]
+    fn a_dead_server_fails_the_source_check() {
+        use crate::source::preflight::EngineDoctor;
+        let asked = OracleEngine.check_source_auth("oracle://u:p@127.0.0.1:1/app", None, None);
+        assert!(asked.is_err());
+    }
+
+    /// Oracle names no column in a denial, so none is taken from the text.
+    #[test]
+    fn a_denial_names_no_column() {
+        let denied = test_anyhow!("oracle: ORA-01031: insufficient privileges on \"T\".\"C\"");
+        assert_eq!(OracleEngine.column_denied_by_server(&denied), None);
     }
 }

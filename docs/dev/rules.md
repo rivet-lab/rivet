@@ -54,4 +54,4 @@ Ids are stable: D = design rule and R = Rust rule (full text in docs/dev/design-
 | | A `src/` change has a changelog entry or declares `No user-visible change` | pr-ready row `CHANGELOG`; whether the declaration is true is yours to hold |
 | | Every new branch has a test | CI `mutants-in-diff` |
 
-Before a PR: `make pr-ready ARGS=--fast`. Seams: find your concern in the Seam map table of docs/dev/design-rules.md. Machines: docs/dev/devbox.md.
+Before a PR: the tests your change affects; CI runs the full suite. Seams: find your concern in the Seam map table of docs/dev/design-rules.md. Machines: docs/dev/devbox.md.

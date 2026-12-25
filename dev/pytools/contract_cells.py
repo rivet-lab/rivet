@@ -18,6 +18,7 @@ from dev.pytools.engine_keys import ENGINE_TABLE, KEY_ARM  # noqa: E402
 REASON = "live: requires docker compose stand"
 GATE_ONLY = "live+gate-only"
 STATE_PARAM = "&StateCell"
+KIND_PARAM = "CommonKind"
 MAX_WIDTH = 100
 FN_CALL_WIDTH = 60
 ENGINE_PARAM = re.compile(r"(&\s*)?(?:'\w+\s+)?(?:\w+::)*(\w+)")
@@ -134,7 +135,8 @@ def fn_graph(text: str) -> tuple[dict[str, str], dict[str, list[str]]]:
     for k, (at, indent, name) in enumerate(heads):
         end = next((h[0] for h in heads[k + 1 :] if h[1] <= indent), len(lines))
         bodies[name] = bodies.get(name, "") + "".join(f"{line}\n" for line in lines[at:end])
-    return bodies, {n: [c for c in bodies if c in set(WORD.findall(b))] for n, b in bodies.items()}
+    words = {n: set(WORD.findall(b)) for n, b in bodies.items()}
+    return bodies, {n: [c for c in bodies if c in words[n]] for n in bodies}
 
 
 def reached(text: str, start: str) -> list[str]:
@@ -222,21 +224,23 @@ def known(root: Path) -> Known:
 
 
 def live_cell(root: Path, tree: Known, rel: str, text: str, c: dict) -> Cell:
-    """The generated test of one engine over a live body: `fn <body>(engine)`, or `fn <body>(engine, &StateCell)` as one test per state backend."""
-    body, variant, key = c["live"]["body"], c["live"]["variant"], c["column"]
+    """The generated test of one engine over a live body: `fn <body>(engine)`, `fn <body>(engine, &StateCell)` as one test per state backend, or `fn <body>(engine, CommonKind)` for a cell that names a kind."""
+    body, variant, key, kind = c["live"]["body"], c["live"]["variant"], c["column"], c["live"].get("kind")
     where = f"{rel}: the cell `{c['test']}`"
     if not fn_head(body).search(text):
         raise MatrixError(f"{where} calls `fn {body}(`, which the file does not define")
     types = param_types(text, body)
     engine = engine_expr(types[0], binders_for(root, text), variant) if types else None
-    if engine is None or types[1:] not in ([], [STATE_PARAM]):
-        raise MatrixError(f"{where}: `{body}` takes the engine whole and first, by value or `&`, then at most `{STATE_PARAM}`, not {types}")
+    if engine is None or types[1:] not in ([[KIND_PARAM]] if kind else ([], [STATE_PARAM])):
+        then = f"`{KIND_PARAM}`" if kind else f"at most `{STATE_PARAM}`"
+        raise MatrixError(f"{where}: `{body}` takes the engine whole and first, by value or `&`, then {then}, not {types}")
     escapes = recorder_escapes(tree.urls, text, body)
     if escapes:
         raise MatrixError(f"{where}: `{body}` reaches {escapes}; a generated cell's body opens no `Driven`, forgets no guard and names no `*_URL` const (a connection helper of tests/common records the engine)")
     second = second_service(tree.seconds, tree.variants, text, body, variant)
     reason = c.get("stand") or (f"{GATE_ONLY}: requires the {second} service" if second else REASON)
-    return Cell(c["test"], body, (engine,), reason, key if key in tree.features else None, variant, len(types) == 2)
+    args = (engine, f"{KIND_PARAM}::{kind}") if kind else (engine,)
+    return Cell(c["test"], body, args, reason, key if key in tree.features else None, variant, types[1:] == [STATE_PARAM])
 
 
 FIXTURE_RS = """use crate::common::*;
@@ -249,6 +253,8 @@ fn qualified(engine: crate::common::SqlEngine) {}
 fn borrowed(engine: &SqlEngine) {}
 
 fn keeps(kind: SourceType, state: &StateCell) {}
+
+fn reads(kind: SourceType, common: CommonKind) {}
 
 /// Bodies whose parameters are refused.
 fn no_params() {}
@@ -385,12 +391,24 @@ def self_test() -> None:
             assert cell(body, "Postgres") == want, cell(body, "Postgres")
         assert cell("holds", "Oracle").startswith('#[cfg(feature = "oracle")]\n#[test]\n'), cell("holds", "Oracle")
         assert "    keeps(SourceType::Postgres, state)\n}\nstate_cells!(fn t_postgres);\n" in cell("keeps", "Postgres"), cell("keeps", "Postgres")
+        def of_kind(body: str) -> str:
+            """The rendered cell of `body` on postgres for one kind."""
+            return live_cell(root, tree, "a.rs", FIXTURE_RS, {"column": "postgres", "test": "t_postgres", "live": {"body": body, "variant": "Postgres", "kind": "Uuid"}}).render()
+
+        assert "    reads(SourceType::Postgres, CommonKind::Uuid)\n}\n" in of_kind("reads"), of_kind("reads")
+        for body in ("holds", "keeps", "fixed"):
+            try:
+                of_kind(body)
+            except MatrixError as e:
+                assert "then `CommonKind`, not" in str(e), e
+                continue
+            raise AssertionError(f"{body}: a cell of a kind generated over a body that takes none")
         gated = f'#[ignore = "{GATE_ONLY}: requires the oracle-latin1 service"]\nfn t_oracle() {{\n    let _driven = Driven::gate_only('
         for body in ("twin", "through", "by_url", "through_crate", "through_super", "through_path", "through_extern", "declared_crate"):
             assert gated in cell(body, "Oracle"), (body, cell(body, "Oracle"))
         assert REASON in cell("twin", "Postgres") and REASON not in cell("by_url", "Postgres"), "a named URL accessor is reached on every engine"
         shape = "takes the engine whole and first"
-        refused = {body: shape for body in ("no_params", "loose", "late", "mutable", "twice", "maybe", "sourced", "aliased", "shadowed", "fixed", "text_arg")}
+        refused = {body: shape for body in ("no_params", "loose", "late", "mutable", "twice", "maybe", "sourced", "aliased", "shadowed", "fixed", "text_arg", "reads")}
         refused |= {"nowhere": "which the file does not define", "opens": "reaches ['Driven']", "forgets": "mem::forget", "forgets_below": "ManuallyDrop", "dials": "reaches ['POSTGRES_URL']"}
         for body, expect in refused.items():
             try:

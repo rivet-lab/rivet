@@ -3,6 +3,7 @@
 use crate::common::MysqlCdcTable as Table;
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_batch_values::ungraded;
 use mysql::prelude::Queryable;
 use rivet::config::SourceType;
 
@@ -461,11 +462,7 @@ fn postgres_cdc_resume_captures_only_new_changes() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
 
     c.execute(&format!("INSERT INTO {tbl} VALUES (1,10),(2,20)"), &[])
         .unwrap();
@@ -570,11 +567,7 @@ fn postgres_cdc_orders_the_changes_of_one_transaction() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
 
     c.batch_execute(&format!(
         "DO $$ BEGIN FOR i IN 1..{N} LOOP UPDATE {tbl} SET counter = i WHERE id = 1; END LOOP; END $$"
@@ -604,11 +597,7 @@ fn pg_cdc_sum_reconciles_across_intra_txn_updates() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
 
     for txn in cdc_sum_workload(&tbl) {
         c.batch_execute(&format!("BEGIN; {}; COMMIT", txn.join("; ")))
@@ -814,11 +803,7 @@ fn pg_cdc_non_utc_database_timezone_matches_batch() {
         "CREATE TABLE {tbl} (id INT PRIMARY KEY, tstz TIMESTAMPTZ, ts TIMESTAMP)"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     c.batch_execute(&format!(
         "INSERT INTO {tbl} VALUES (1, '2024-06-15T03:00:00Z', '2024-06-15 12:00:00')"
     ))
@@ -877,11 +862,7 @@ fn pg_cdc_unchanged_toast_recovers_from_replica_identity_full() {
          ALTER TABLE {tbl} REPLICA IDENTITY FULL;"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.batch_execute(&format!(
         "INSERT INTO {tbl} (id, small, big) VALUES \
@@ -940,11 +921,7 @@ fn pg_cdc_unchanged_toast_without_full_identity_fails_loud() {
          ALTER TABLE {tbl} ALTER COLUMN big SET STORAGE EXTERNAL;"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.batch_execute(&format!(
         "INSERT INTO {tbl} (id, small, big) VALUES \
@@ -987,11 +964,7 @@ fn pg_cdc_non_iso_datestyle_and_escape_bytea_match_batch() {
         "CREATE TABLE {tbl} (id INT PRIMARY KEY, d DATE, ts TIMESTAMP, blob BYTEA)"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     c.batch_execute(&format!(
         "INSERT INTO {tbl} VALUES (1, '2024-03-05', '2024-03-05 12:00:00', '\\xdeadbeef')"
     ))
@@ -1029,11 +1002,7 @@ fn pg_cdc_lmt_timestamptz_under_a_named_zone_matches_batch() {
         "CREATE TABLE {tbl} (id INT PRIMARY KEY, ts TIMESTAMPTZ)"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     c.batch_execute(&format!(
         "INSERT INTO {tbl} VALUES (1, '1850-01-01 00:00:00+00'), (2, '2024-03-05 12:00:00+00')"
     ))
@@ -1070,11 +1039,7 @@ fn pg_cdc_domain_columns_decode_as_their_base_type_and_match_batch() {
          CREATE TABLE {tbl} (id INT PRIMARY KEY, qty posint, d workday, ok flag)"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     c.batch_execute(&format!(
         "INSERT INTO {tbl} VALUES (1, 5, '2024-02-29', true), (2, 7, '1999-12-31', false)"
     ))
@@ -1151,11 +1116,7 @@ fn pg_cdc_hostile_floats_match_batch_and_nan_numeric_fails_loudly() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
 
     c.batch_execute(&format!(
         "INSERT INTO {tbl} VALUES
@@ -1782,14 +1743,7 @@ fn pg_truncate_refusal_remedy_leaves_no_removed_row_live_in_the_prefix() {
         "the refusal names the slot advance and the re-baseline remedy:\n{said}"
     );
     let past: String = c
-        .query_one(
-            &format!(
-                "WITH p AS (SELECT lsn, data FROM pg_logical_slot_peek_changes('{slot}', NULL, NULL)) \
-                 SELECT min(lsn)::text FROM p WHERE data LIKE 'COMMIT%' \
-                 AND lsn > (SELECT max(lsn) FROM p WHERE data LIKE '%{tbl}%: TRUNCATE:%')"
-            ),
-            &[],
-        )
+        .query_one(&past_the_truncate_sql(&slot, &tbl), &[])
         .unwrap()
         .get(0);
     c.execute(
@@ -1842,14 +1796,7 @@ fn pg_multi_table_truncate_remedy_recovers_the_other_tables_row_the_advance_skip
         "the refusal names the slot advance and the re-baseline remedy:\n{said}"
     );
     let past: String = c
-        .query_one(
-            &format!(
-                "WITH p AS (SELECT lsn, data FROM pg_logical_slot_peek_changes('{slot}', NULL, NULL)) \
-                 SELECT min(lsn)::text FROM p WHERE data LIKE 'COMMIT%' \
-                 AND lsn > (SELECT max(lsn) FROM p WHERE data LIKE '%{ta}%: TRUNCATE:%')"
-            ),
-            &[],
-        )
+        .query_one(&past_the_truncate_sql(&slot, &ta), &[])
         .unwrap()
         .get(0);
     c.execute(
@@ -2022,25 +1969,30 @@ fn pg_table_added_to_tables_mid_stream_is_baselined() {
     );
 }
 
-/// `rollover: 1` in config mode.
+/// `rollover: 1` in config mode, over each slot kind.
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
 fn pg_cdc_rollover_1_delivers_the_commits_behind_an_idle_runs_barrier() {
     let _postgres_cdc = needs::<PostgresCdc>();
-    let mut s = CdcScenario::pg_with("cdc_roll1", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
-        r.cdc("rollover: 1")
-    });
-    s.rig.run_ok();
-    s.rig.run_ok();
-    for id in 1..=3 {
-        s.insert(id);
+    for text in [false, true] {
+        let mut s = CdcScenario::pg_with("cdc_roll1", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
+            r.cdc("rollover: 1")
+        });
+        if text {
+            s = s.on_text_slot();
+        }
+        s.rig.run_ok();
+        s.rig.run_ok();
+        for id in 1..=3 {
+            s.insert(id);
+        }
+        s.rig.run_ok();
+        assert_eq!(
+            dir_parquet_id_set(&s.rig.out_dir()),
+            [1, 2, 3].into(),
+            "three single-row commits behind two idle runs' barriers"
+        );
     }
-    s.rig.run_ok();
-    assert_eq!(
-        dir_parquet_id_set(&s.rig.out_dir()),
-        [1, 2, 3].into(),
-        "three single-row commits behind two idle runs' barriers"
-    );
 }
 
 /// A changes-only stream `s` that ran once and whose checkpoint is deleted is refused by code on two runs, and the re-baseline remedy it prints delivers the row written meanwhile; returns the rig for the caller to grade its snapshot.
@@ -2197,11 +2149,7 @@ fn pg_cdc_mixed_transaction_ending_on_uncaptured_table_advances_checkpoint() {
         PgTable::adopt_on(&postgres_cdc.url(), orders.clone()),
         PgTable::adopt_on(&postgres_cdc.url(), audit.clone()),
     );
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&orders, &audit]);
     c.batch_execute(&format!(
         "BEGIN; INSERT INTO {orders} VALUES (1,10); INSERT INTO {audit} VALUES (1,99); COMMIT;"
     ))
@@ -2267,11 +2215,7 @@ fn pg_cdc_schema_qualified_table_config_captures_events() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     c.execute(&format!("INSERT INTO {tbl} VALUES (1, 10)"), &[])
         .unwrap();
 
@@ -2511,11 +2455,7 @@ fn pg_cdc_bare_numeric_is_delivered_as_labelled_server_text() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     c.batch_execute(&format!(
         "INSERT INTO {tbl} VALUES (1, 1.50), (2, -0.000001234),
            (3, 123456789012345678901234567890.123456789012), (4, 'NaN'), (5, NULL)"
@@ -3118,11 +3058,7 @@ fn doctor_reports_cdc_slot_health_and_flags_foreign_inactive_slots() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&foreign_slot],
-    )
-    .unwrap();
+    text_slot(&mut c, &foreign_slot);
 
     let out_dir = d.path().join("out");
     std::fs::create_dir_all(&out_dir).unwrap();
@@ -3214,11 +3150,7 @@ fn postgres_cdc_crash_before_the_ack_is_reread_on_resume() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     c.execute(&format!("INSERT INTO {tbl} VALUES (1,10),(2,20)"), &[])
         .unwrap();
 
@@ -3271,11 +3203,7 @@ fn roast_pg_cdc_crash_in_a_re_drain_pass_stays_at_least_once() {
     .unwrap();
     let _ta = PgTable::adopt_on(&postgres_cdc.url(), a.clone());
     let _tb = PgTable::adopt_on(&postgres_cdc.url(), b.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&a, &b]);
     c.execute(
         &format!("INSERT INTO {b} SELECT g, g FROM generate_series(1, 100) g"),
         &[],
@@ -3322,52 +3250,50 @@ fn roast_pg_cdc_crash_in_a_re_drain_pass_stays_at_least_once() {
 #[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_large_transaction_is_atomic_across_a_mid_flush_crash() {
     let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
-    use postgres::NoTls;
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("rivet_cdc_pgatomic");
-    let slot = unique_name("rivet_atomic_slot");
-    let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
-    ))
-    .unwrap();
-    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
-    c.execute(
-        &format!("INSERT INTO {tbl} SELECT g, g FROM generate_series(0, 11) g"),
-        &[],
-    )
-    .unwrap();
+    for make_slot in SLOT_KINDS {
+        let d = tempfile::tempdir().unwrap();
+        let tbl = unique_name("rivet_cdc_pgatomic");
+        let slot = unique_name("rivet_atomic_slot");
+        let _slot = Slot::new(slot.clone());
+        let mut c = postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls)
+            .expect("connect postgres");
+        c.batch_execute(&format!(
+            "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
+        ))
+        .unwrap();
+        let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
+        make_slot(&mut c, &slot, &[&tbl]);
+        c.execute(
+            &format!("INSERT INTO {tbl} SELECT g, g FROM generate_series(0, 11) g"),
+            &[],
+        )
+        .unwrap();
 
-    let out = d.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    let rig = Rig::pg_cdc(&tbl, &slot)
-        .cdc("rollover: 5")
-        .dest_path(out.clone());
-    let crashed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", "cdc_after_ack")]);
-    assert!(
-        !crashed.status.success(),
-        "the injected crash must fail run 1"
-    );
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let rig = Rig::pg_cdc(&tbl, &slot)
+            .cdc("rollover: 5")
+            .dest_path(out.clone());
+        let crashed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", "cdc_after_ack")]);
+        assert!(
+            !crashed.status.success(),
+            "the injected crash must fail run 1"
+        );
 
-    let rig2 = Rig::pg_cdc(&tbl, &slot).dest_path(out.clone());
-    run_rivet_ok(&rig2.config_path());
+        let rig2 = Rig::pg_cdc(&tbl, &slot).dest_path(out.clone());
+        run_rivet_ok(&rig2.config_path());
 
-    let got: std::collections::BTreeSet<i64> =
-        duckdb_dir_parquet_i64(&out, "id").into_iter().collect();
-    let want: std::collections::BTreeSet<i64> = (0..12).collect();
-    assert_eq!(
-        got,
-        want,
-        "the 12-row transaction must survive the mid-flush crash whole — got {} ids \
+        let got: std::collections::BTreeSet<i64> =
+            duckdb_dir_parquet_i64(&out, "id").into_iter().collect();
+        let want: std::collections::BTreeSet<i64> = (0..12).collect();
+        assert_eq!(
+            got,
+            want,
+            "the 12-row transaction must survive the mid-flush crash whole — got {} ids \
          (a mid-transaction ack advanced the slot past the commit and lost the tail)",
-        got.len()
-    );
+            got.len()
+        );
+    }
 }
 
 #[test]
@@ -3471,11 +3397,7 @@ fn roast_pg_cdc_a_crash_mid_spilled_tail_loses_no_transaction_on_resume() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     c.execute(
         &format!(
             "INSERT INTO {tbl} SELECT g, g FROM generate_series(0, {}) g",
@@ -3562,11 +3484,7 @@ fn pg_cdc_column_types_match_batch_export() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     c.execute(
         &format!(
             "INSERT INTO {tbl} VALUES (1, 12.34, '{{\"k\":1}}', 'hi', \
@@ -3715,11 +3633,7 @@ fn postgres_cdc_delivers_a_column_added_to_the_source() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
 
     c.execute(&format!("INSERT INTO {tbl} VALUES (1, 10)"), &[])
         .unwrap();
@@ -3761,11 +3675,7 @@ fn pg_cdc_until_current_terminates_under_sustained_writes() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
 
     for i in 0..30i64 {
         c.execute(&format!("INSERT INTO {tbl} VALUES ({i},{i})"), &[])
@@ -3872,11 +3782,7 @@ fn postgres_cdc_until_current_open_bound_two_runs_lose_nothing() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
 
     for i in 0..30i64 {
         c.execute(&format!("INSERT INTO {tbl} VALUES ({i},{i})"), &[])
@@ -4003,11 +3909,7 @@ fn roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot() {
          FOR VALUES FROM ('2026-01-01') TO ('2026-02-01')"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&parent, &part]);
     c.execute(
         &format!("INSERT INTO {parent} VALUES (1,'2026-01-05',10),(2,'2026-01-06',20)"),
         &[],
@@ -4102,11 +4004,7 @@ fn the_cdc_reader_reads_the_manifest_declared_parts_not_the_directory() {
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     for i in 1..=2i64 {
         c.execute(&format!("INSERT INTO {tbl} VALUES ({i},{i})"), &[])
             .unwrap();
@@ -4245,11 +4143,7 @@ fn roast_pg_cdc_refuses_a_config_whose_resolved_identity_routing_cannot_match() 
          CREATE UNLOGGED TABLE unlg (id int primary key, v text)",
     )
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &["\"MixedCase\"", "mixedcase"]);
 
     for (cfg, must_say) in [
         ("MixedCase", "public.mixedcase"),
@@ -4280,7 +4174,7 @@ fn roast_pg_cdc_refuses_a_config_whose_resolved_identity_routing_cannot_match() 
         );
     }
 
-    c.batch_execute("CREATE TABLE plain_ok (id int primary key, v text)")
+    c.batch_execute(&format!("CREATE TABLE plain_ok (id int primary key, v text); ALTER PUBLICATION {slot} ADD TABLE plain_ok"))
         .unwrap();
     c.execute("INSERT INTO plain_ok VALUES (1,'a'),(2,'b')", &[])
         .unwrap();
@@ -4309,11 +4203,7 @@ fn pg_cdc_a_relation_named_with_a_dot_is_refused_by_a_remedy_that_can_be_followe
          CREATE TABLE public.\"d_s.t\" (id bigint primary key, v text)",
     )
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    text_slot(&mut c, &slot);
     for (cfg, code, needle) in [
         ("d.a", "RIVET_SOURCE_CDC_PREREQUISITE", "does not exist"),
         (
@@ -4368,11 +4258,7 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
          CREATE TABLE {other} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl, &other]);
     c.execute(&format!("INSERT INTO {tbl} VALUES (1,10),(2,20)"), &[])
         .unwrap();
     c.execute(&format!("TRUNCATE {tbl}"), &[]).unwrap();
@@ -4405,13 +4291,20 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
          Output:\n{said}"
     );
 
+    let past_the_first: String = c
+        .query_one(&past_the_truncate_sql(&slot, &tbl), &[])
+        .unwrap()
+        .get(0);
+    let advance = format!("`SELECT pg_replication_slot_advance('{slot}', '{past_the_first}')`");
+    assert!(
+        said.contains(&advance),
+        "the refusal must print the way OUT of the wedge, not only the re-snapshot: \
+         re-snapshotting alone leaves the slot where it is. Want {advance}, got:\n{said}"
+    );
+
     let other_slot = unique_name("rivet_trunc_slot_b").to_lowercase();
     let _other_slot = Slot::new(other_slot.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&other_slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &other_slot, &[&tbl, &other]);
     c.execute(&format!("INSERT INTO {other} VALUES (7,70)"), &[])
         .unwrap();
     c.execute(&format!("TRUNCATE {tbl}"), &[]).unwrap();
@@ -4425,11 +4318,7 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
 
     let third_slot = unique_name("rivet_trunc_slot_c").to_lowercase();
     let _third_slot = Slot::new(third_slot.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&third_slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &third_slot, &[&tbl, &other]);
     c.execute(&format!("INSERT INTO {tbl} VALUES (9,90)"), &[])
         .unwrap();
     c.execute(&format!("TRUNCATE {other}, {tbl}"), &[]).unwrap();
@@ -4448,20 +4337,8 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
     c.execute(&format!("INSERT INTO {tbl} VALUES (77,770)"), &[])
         .unwrap();
     let _still_wedged = rig.run_expect_fail();
-    assert!(
-        said.contains("pg_replication_slot_advance"),
-        "the refusal must name the way OUT of the wedge, not only the re-snapshot: \
-         re-snapshotting alone leaves the slot where it is. Got:\n{said}"
-    );
     let past: String = c
-        .query_one(
-            &format!(
-                "WITH p AS (SELECT lsn, data FROM pg_logical_slot_peek_changes('{slot}', NULL, NULL)) \
-                 SELECT min(lsn)::text FROM p WHERE data LIKE 'COMMIT%' \
-                 AND lsn > (SELECT max(lsn) FROM p WHERE data LIKE '%{tbl}%: TRUNCATE:%')"
-            ),
-            &[],
-        )
+        .query_one(&past_the_truncate_sql(&slot, &tbl), &[])
         .unwrap()
         .get(0);
     c.execute(
@@ -4569,11 +4446,7 @@ fn roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_r
          CREATE TABLE other.{tbl} (zzz int PRIMARY KEY, qqq text)"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl, &format!("other.{tbl}")]);
     c.batch_execute(&format!(
         "INSERT INTO {tbl} VALUES (1,'mine'); \
          INSERT INTO other.{tbl} VALUES (2,'FROM_OTHER_SCHEMA')"
@@ -4661,11 +4534,7 @@ fn roast_pg_cdc_reaches_open_bound_past_a_large_empty_ddl_span() {
     let mut c = cdc_db.connect();
     c.batch_execute(&format!("CREATE TABLE {a} (id BIGINT PRIMARY KEY, v INT)"))
         .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&a]);
     for i in 0..40 {
         c.batch_execute(&format!(
             "CREATE TABLE {a}_ddl_{i} (x int); DROP TABLE {a}_ddl_{i}"
@@ -4712,11 +4581,7 @@ fn roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot() {
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
 
     let rig = Rig::pg_cdc(&tbl, &slot).source_url(cdc_db.url());
     let cfg = rig.config_path();
@@ -4832,11 +4697,7 @@ fn roast_pg_cdc_ndjson_until_current_terminates_and_emits_backlog() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
 
     for i in 0..30i64 {
         c.execute(&format!("INSERT INTO {tbl} VALUES ({i},{i})"), &[])
@@ -4896,11 +4757,7 @@ fn roast_pg_cdc_reaches_open_bound_past_a_large_uncaptured_transaction() {
          CREATE TABLE {b} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&a, &b]);
 
     c.execute(
         &format!("INSERT INTO {b} SELECT g, g FROM generate_series(1, 200) g"),
@@ -4945,11 +4802,7 @@ fn roast_pg_cdc_drain_releases_pinned_wal_and_advances_xmin() {
         "CREATE TABLE {tbl} (id bigint primary key, v int, pad text)"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
 
     let confirmed = |c: &mut postgres::Client| -> String {
         c.query_one(
@@ -5023,11 +4876,7 @@ fn roast_pg_cdc_captures_a_silent_update_a_watermark_sync_would_miss() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
 
     c.execute(
         &format!("INSERT INTO {tbl} VALUES (1, 0, '2020-01-01T00:00:00Z')"),
@@ -5083,11 +4932,7 @@ fn roast_pg_cdc_oversized_transaction_bails_loud_not_oom() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     c.execute(
         &format!("INSERT INTO {tbl} SELECT g, g FROM generate_series(1, 20) g"),
         &[],
@@ -5163,10 +5008,8 @@ fn pg_cdc_streams_changes_from_a_standby_in_continuous_mode() {
     let tbl = unique_name("t_standby_stream");
     let slot = unique_name("standby_stream_slot");
     let _slot = Slot::on(standby_url, slot.clone());
-    p.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
-    ))
-    .unwrap();
+    p.batch_execute(&format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
+        .unwrap();
     let _tbl = PgTable::adopt_on(primary_url, tbl.clone());
     let replicated = |sb: &mut postgres::Client, sql: &str, want: i64| {
         for _ in 0..60 {
@@ -5183,6 +5026,7 @@ fn pg_cdc_streams_changes_from_a_standby_in_continuous_mode() {
         1,
     );
 
+    let _published = publish_for_the_standby(&slot, &tbl);
     let rig = Rig::pg_cdc_standby(&tbl, &slot).continuous();
     let first = rig.run_nudged(&[]);
     if !first.status.success() {
@@ -5584,11 +5428,7 @@ fn roast_pg_cdc_destination_placeholders_resolve_like_the_batch_path() {
          CREATE TABLE {tbl} (id INT PRIMARY KEY, v TEXT);"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     struct SlotGuard(String);
     impl Drop for SlotGuard {
         fn drop(&mut self) {
@@ -6645,11 +6485,7 @@ fn roast_pg_cdc_crash_between_checkpoint_and_ack_re_reads_and_releases_the_slot(
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
     for g in 0..12 {
         c.execute(&format!("INSERT INTO {tbl} VALUES ({g}, {g})"), &[])
             .unwrap();
@@ -6742,11 +6578,7 @@ fn roast_pg_cdc_run_warns_about_an_abandoned_slot_pinning_wal() {
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     for s in [&slot, &orphan] {
-        c.execute(
-            "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-            &[s],
-        )
-        .unwrap();
+        anchor_slot(&mut c, s, &[&tbl]);
     }
     c.execute(&format!("INSERT INTO {tbl} VALUES (1)"), &[])
         .unwrap();
@@ -6811,11 +6643,7 @@ fn roast_pg_cdc_truncate_refusal_delivers_the_rows_it_already_read() {
     .unwrap();
     let _ta = PgTable::adopt_on(&postgres_cdc.url(), ta.clone());
     let _tb = PgTable::adopt_on(&postgres_cdc.url(), tb.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&ta, &tb]);
 
     c.execute(
         &format!("INSERT INTO {tb} VALUES (1,'B_MUST_SURVIVE')"),
@@ -6848,14 +6676,9 @@ fn roast_pg_cdc_truncate_refusal_delivers_the_rows_it_already_read() {
          here is lost for good. Got: {got:?}"
     );
 
-    let remaining: Vec<String> = c
-        .query(
-            "SELECT data FROM pg_logical_slot_peek_changes($1, NULL, NULL)",
-            &[&slot],
-        )
-        .expect("peek the slot")
-        .iter()
-        .map(|r| r.get::<_, String>(0))
+    let remaining: Vec<String> = slot_lines(&mut c, &slot)
+        .into_iter()
+        .map(|(_, line)| line)
         .filter(|d| !d.starts_with("BEGIN") && !d.starts_with("COMMIT"))
         .filter(|d| d.contains(&ta) || d.contains(&tb))
         .collect();
@@ -6957,11 +6780,7 @@ fn roast_pg_cdc_folded_twin_refusal_names_both_relations() {
          CREATE TABLE mixedcase (id int, other_col text, extra text)",
     )
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &["\"MixedCase\"", "mixedcase"]);
 
     let rig = Rig::pg_cdc("MixedCase", &slot).source_url(cdc_db.url());
     let said = rig.run_expect_fail();
@@ -7253,11 +7072,7 @@ fn roast_pg_cdc_truncate_inside_a_transaction_with_rows_still_refuses() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
 
     c.batch_execute(&format!(
         "BEGIN; INSERT INTO {tbl} VALUES (1,'a'); TRUNCATE {tbl}; COMMIT"
@@ -7300,11 +7115,7 @@ fn pg_cdc_classification_asks_about_the_resolved_relation_not_the_search_path_on
          CREATE VIEW public.{name} AS SELECT id, v FROM deep.{name}"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&format!("deep.{name}")]);
     c.execute(
         &format!("INSERT INTO deep.{name} VALUES (1,10),(2,20)"),
         &[],
@@ -7358,11 +7169,7 @@ fn pg_cdc_matview_is_a_loud_partial_not_a_refusal() {
          CREATE UNIQUE INDEX ON {mv} (id)"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    text_slot(&mut c, &slot);
     c.batch_execute(&format!(
         "INSERT INTO {base} VALUES (2,20); REFRESH MATERIALIZED VIEW CONCURRENTLY {mv}"
     ))
@@ -7414,11 +7221,7 @@ fn pg_cdc_says_the_inheritance_gap_once_per_run_not_twice() {
          CREATE TABLE {child} () INHERITS ({parent})"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&parent, &child]);
     c.execute(&format!("INSERT INTO {parent} VALUES (1,10)"), &[])
         .unwrap();
 
@@ -7603,11 +7406,7 @@ fn a_bounded_run_emits_a_distinct_barrier_per_cycle() {
     .expect("create table");
     let _t = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
 
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .expect("rivet's slot");
+    anchor_slot(&mut c, &slot, &[&tbl]);
 
     let out = tempfile::tempdir().expect("out dir");
     let rig = Rig::pg_cdc(&tbl, &slot)
@@ -7619,11 +7418,7 @@ fn a_bounded_run_emits_a_distinct_barrier_per_cycle() {
     for cycle in 0..2 {
         let watcher = unique_name("rivet_barrier_watch_slot").to_lowercase();
         let _w = Slot::new(watcher.clone());
-        c.execute(
-            "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-            &[&watcher],
-        )
-        .expect("watcher slot");
+        text_slot(&mut c, &watcher);
         c.batch_execute(&format!("INSERT INTO {tbl} VALUES ({cycle}, {cycle})"))
             .expect("seed");
         rig.run_ok();
@@ -8036,10 +7831,7 @@ fn the_pg_slot_is_not_two_phase_so_a_prepared_transaction_cannot_be_published_ea
         .expect("rivet must have created its slot during the run");
     let two_phase: bool = row.get(0);
     let plugin: String = row.get(1);
-    assert_eq!(
-        plugin, "test_decoding",
-        "the reader this immunity reasons about"
-    );
+    assert_eq!(plugin, "pgoutput", "the reader this immunity reasons about");
     assert!(
         !two_phase,
         "the slot became TWO-PHASE. PostgreSQL then decodes a transaction at \\
@@ -8383,11 +8175,7 @@ fn a_bounded_run_reaches_its_bound_across_an_empty_transaction_span() {
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
 
     c.execute(&format!("INSERT INTO {tbl} VALUES (1,10)"), &[])
         .unwrap();
@@ -8442,11 +8230,7 @@ fn pg_cdc_a_failed_final_part_after_a_mid_window_roll_leaves_the_slot_behind_it(
         ))
         .unwrap();
     }
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&ta, &tb]);
     c.execute(
         &format!(
             "INSERT INTO {ta} VALUES (1, 10, repeat('x', 700000)), (2, 20, repeat('y', 700000))"
@@ -8549,11 +8333,7 @@ fn pg_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     for slot in [&slot_spill, &slot_plain] {
-        c.execute(
-            "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-            &[slot],
-        )
-        .unwrap();
+        anchor_slot(&mut c, slot, &[&tbl]);
     }
     c.batch_execute(&one_transaction_of(&tbl, ROWS)).unwrap();
     c.batch_execute(&transaction_over(&tbl, ROWS + 1..=ROWS + TAIL_TX))
@@ -8959,47 +8739,45 @@ fn pg_wire_row(op: &str, cells: &[Option<&str>]) -> (String, Vec<Option<String>>
 #[ignore = "live: requires docker compose stand"]
 fn pg_cdc_a_relation_name_holding_colon_space_is_delivered_not_dropped() {
     let _postgres_cdc = needs::<PostgresCdc>();
-    let cdc_db = CdcDb::new("cdc_wire_rel");
-    let slot = unique_name("rivet_wire_rel_slot").to_lowercase();
-    let _slot = Slot::new(slot.clone());
-    let mut c = cdc_db.connect();
-    c.batch_execute(&format!(
-        "CREATE SCHEMA \"s: x\"; \
+    for make_slot in SLOT_KINDS {
+        let cdc_db = CdcDb::new("cdc_wire_rel");
+        let slot = unique_name("rivet_wire_rel_slot").to_lowercase();
+        let _slot = Slot::new(slot.clone());
+        let mut c = cdc_db.connect();
+        c.batch_execute(&format!(
+            "CREATE SCHEMA \"s: x\"; \
          CREATE TABLE \"s: x\".orders (id int primary key, v text); \
          ALTER DATABASE {} SET search_path TO \"s: x\", public",
-        cdc_db.name()
-    ))
-    .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
-    c.batch_execute(
-        "INSERT INTO \"s: x\".orders VALUES (1,'a'),(2,'b'),(3,'c'); \
+            cdc_db.name()
+        ))
+        .unwrap();
+        make_slot(&mut c, &slot, &["\"s: x\".orders"]);
+        c.batch_execute(
+            "INSERT INTO \"s: x\".orders VALUES (1,'a'),(2,'b'),(3,'c'); \
          UPDATE \"s: x\".orders SET v = 'a2' WHERE id = 1; \
          DELETE FROM \"s: x\".orders WHERE id = 2",
-    )
-    .unwrap();
-    let rig = Rig::pg_cdc("orders", &slot).source_url(cdc_db.url());
-    let batches = rig.run_and_read();
-    assert_eq!(
-        batches.iter().map(|b| b.num_rows()).sum::<usize>(),
-        5,
-        "three inserts, an update and a delete reach the destination"
-    );
-    let got = pg_wire_cells(&batches, &["id", "v"]);
-    assert_eq!(
-        got,
-        vec![
-            pg_wire_row("delete", &[Some("2"), None]),
-            pg_wire_row("insert", &[Some("1"), Some("a")]),
-            pg_wire_row("insert", &[Some("2"), Some("b")]),
-            pg_wire_row("insert", &[Some("3"), Some("c")]),
-            pg_wire_row("update", &[Some("1"), Some("a2")]),
-        ],
-        "every change of the relation reaches the destination"
-    );
+        )
+        .unwrap();
+        let rig = Rig::pg_cdc("orders", &slot).source_url(cdc_db.url());
+        let batches = rig.run_and_read();
+        assert_eq!(
+            batches.iter().map(|b| b.num_rows()).sum::<usize>(),
+            5,
+            "three inserts, an update and a delete reach the destination"
+        );
+        let got = pg_wire_cells(&batches, &["id", "v"]);
+        assert_eq!(
+            got,
+            vec![
+                pg_wire_row("delete", &[Some("2"), None]),
+                pg_wire_row("insert", &[Some("1"), Some("a")]),
+                pg_wire_row("insert", &[Some("2"), Some("b")]),
+                pg_wire_row("insert", &[Some("3"), Some("c")]),
+                pg_wire_row("update", &[Some("1"), Some("a2")]),
+            ],
+            "every change of the relation reaches the destination"
+        );
+    }
 }
 
 /// Column names holding `[`, `]:` and quotes come back as the names the table has, with their own values.
@@ -9007,44 +8785,42 @@ fn pg_cdc_a_relation_name_holding_colon_space_is_delivered_not_dropped() {
 #[ignore = "live: requires docker compose stand"]
 fn pg_cdc_column_names_holding_brackets_are_delivered_under_their_own_names() {
     let _postgres_cdc = needs::<PostgresCdc>();
-    let cdc_db = CdcDb::new("cdc_wire_col");
-    let slot = unique_name("rivet_wire_col_slot").to_lowercase();
-    let _slot = Slot::new(slot.clone());
-    let mut c = cdc_db.connect();
-    c.batch_execute(
-        "CREATE TABLE public.t (v text, \"k[1\" int primary key, \"a[b]:c\" text, \
+    for make_slot in SLOT_KINDS {
+        let cdc_db = CdcDb::new("cdc_wire_col");
+        let slot = unique_name("rivet_wire_col_slot").to_lowercase();
+        let _slot = Slot::new(slot.clone());
+        let mut c = cdc_db.connect();
+        c.batch_execute(
+            "CREATE TABLE public.t (v text, \"k[1\" int primary key, \"a[b]:c\" text, \
          \"x]: y\" int, \"q\"\"r'\" text)",
-    )
-    .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
-    c.batch_execute(
-        "INSERT INTO public.t VALUES ('r',3,'zz',12,'p'),('q',2,'yy',11,'o'); \
+        )
+        .unwrap();
+        make_slot(&mut c, &slot, &["public.t"]);
+        c.batch_execute(
+            "INSERT INTO public.t VALUES ('r',3,'zz',12,'p'),('q',2,'yy',11,'o'); \
          UPDATE public.t SET \"a[b]:c\" = 's1new' WHERE \"k[1\" = 3; \
          DELETE FROM public.t WHERE \"k[1\" = 2",
-    )
-    .unwrap();
-    let rig = Rig::pg_cdc("public.t", &slot).source_url(cdc_db.url());
-    let batches = rig.run_and_read();
-    assert_eq!(
-        batches.iter().map(|b| b.num_rows()).sum::<usize>(),
-        4,
-        "two inserts, an update and a delete reach the destination"
-    );
-    let got = pg_wire_cells(&batches, &["k[1", "a[b]:c", "x]: y", "q\"r'"]);
-    assert_eq!(
-        got,
-        vec![
-            pg_wire_row("delete", &[Some("2"), None, None, None]),
-            pg_wire_row("insert", &[Some("2"), Some("yy"), Some("11"), Some("o")]),
-            pg_wire_row("insert", &[Some("3"), Some("zz"), Some("12"), Some("p")]),
-            pg_wire_row("update", &[Some("3"), Some("s1new"), Some("12"), Some("p")]),
-        ],
-        "each cell sits under the column the source gave it"
-    );
+        )
+        .unwrap();
+        let rig = Rig::pg_cdc("public.t", &slot).source_url(cdc_db.url());
+        let batches = rig.run_and_read();
+        assert_eq!(
+            batches.iter().map(|b| b.num_rows()).sum::<usize>(),
+            4,
+            "two inserts, an update and a delete reach the destination"
+        );
+        let got = pg_wire_cells(&batches, &["k[1", "a[b]:c", "x]: y", "q\"r'"]);
+        assert_eq!(
+            got,
+            vec![
+                pg_wire_row("delete", &[Some("2"), None, None, None]),
+                pg_wire_row("insert", &[Some("2"), Some("yy"), Some("11"), Some("o")]),
+                pg_wire_row("insert", &[Some("3"), Some("zz"), Some("12"), Some("p")]),
+                pg_wire_row("update", &[Some("3"), Some("s1new"), Some("12"), Some("p")]),
+            ],
+            "each cell sits under the column the source gave it"
+        );
+    }
 }
 
 /// Types whose test_decoding text IS the server's text keep arriving as that text, beside names and values that hold the wire's separators.
@@ -9063,11 +8839,7 @@ fn pg_cdc_server_text_types_and_separator_values_are_delivered_unchanged() {
          t text)",
     )
     .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &["public.srv"]);
     c.batch_execute(
         "INSERT INTO public.srv VALUES \
          (1, '10.0.0.1/24', '10.1.0.0/16', '08:00:2b:01:02:03', 1234.56, 'ok', '(1,2)', '[1,5)', \
@@ -9215,10 +8987,10 @@ fn mysql_cdc_a_datetime_or_timestamp_as_text_is_the_batch_text_byte_for_byte() {
     }
 }
 
-/// A MySQL zero datetime declared `text` is the batch text on the change stream. Open defect: the stream writes NULL.
+/// A MySQL zero datetime declared `text` is the batch text on the change stream.
 #[test]
-#[ignore = "live+gate-only: requires docker compose --profile cdc mysql-cdc"]
-fn open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stream() {
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stream() {
     let mysql_cdc = needs::<MysqlCdc>();
     use mysql::prelude::Queryable as _;
     let d = tempfile::tempdir().unwrap();
@@ -9257,15 +9029,14 @@ fn open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stre
     c.query_drop("SET SESSION sql_mode=''").unwrap();
     c.query_drop(format!("INSERT INTO {t} VALUES (2, '0000-00-00 00:00:00')"))
         .unwrap();
-    let streamed = leg(cdc_rig(&t, &ckpt, &stream), Side::Stream, &stream)
+    let streamed = leg(ungraded(cdc_rig(&t, &ckpt, &stream)), Side::Stream, &stream)
         .unwrap_or_else(|e| panic!("stream was refused: {e}"));
     let batched = leg(
-        Rig::mysql_batch(&t)
-            .source_url(&mysql_cdc.url())
-            .dest_path(batch.clone())
-            .no_oracle(
-                "the oracle reads a zero datetime as NULL, so it cannot grade the batch text",
-            ),
+        ungraded(
+            Rig::mysql_batch(&t)
+                .source_url(&mysql_cdc.url())
+                .dest_path(batch.clone()),
+        ),
         Side::Batch,
         &batch,
     )
@@ -9277,10 +9048,10 @@ fn open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stre
     );
 }
 
-/// A PostgreSQL timestamp declared `text` reads the same on the batch export and the change stream. Open defect: batch delivers the server's text, the stream writes chrono's text.
+/// A PostgreSQL timestamp declared `text` reads the same on the batch export and the change stream.
 #[test]
-#[ignore = "live+gate-only: requires docker compose postgres (wal_level=logical)"]
-fn open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream() {
+#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+fn a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream() {
     let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_ts_text");
     let slot = unique_name("rivet_ts_text_slot").to_lowercase();
@@ -9288,11 +9059,7 @@ fn open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stre
     let mut c = cdc_db.connect();
     c.batch_execute("CREATE TABLE public.tst (id int primary key, t timestamp, z timestamptz)")
         .unwrap();
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &["public.tst"]);
     c.batch_execute(
         "INSERT INTO public.tst VALUES (2, '2024-02-29 13:14:15', '2024-02-29 13:14:15+00'), \
          (3, '2024-02-29 13:14:15.5', '2024-02-29 13:14:15.5+00')",
@@ -9315,6 +9082,9 @@ fn open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stre
         .dest_path(out.path().to_path_buf())
         .export_line(declared);
     let batched = run_cells(&batch.run(), Side::Batch, out.path(), "id", &["t", "z"]);
+    let server = c
+        .query_one("SELECT t::text, z::text FROM public.tst WHERE id = 3", &[])
+        .unwrap();
     let word = |v: &Result<_, String>| match v {
         Ok(_) => "delivered".to_string(),
         Err(e) => e.clone(),
@@ -9329,6 +9099,16 @@ fn open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stre
         streamed.as_ref().unwrap().get("insert:3"),
         batched.as_ref().unwrap().get(":3"),
         "a timestamp declared text reads differently on the stream and on batch"
+    );
+    let server = format!(
+        "{} | {}",
+        server.get::<_, String>(0),
+        server.get::<_, String>(1)
+    );
+    assert_eq!(
+        streamed.unwrap()["insert:3"],
+        server,
+        "the server's own text"
     );
 }
 

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 type KeyFn = Box<dyn FnMut(&str) -> Result<Option<Vec<String>>> + Send>;
 type Mappings = Box<dyn FnMut(&str, &ColumnOverrides) -> Result<Vec<TypeMapping>> + Send>;
 
-/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query` and `native_column_types` give an empty list.
+/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types` and `captured_relations` give an empty list.
 pub struct ScriptedCatalog {
     mappings: Mappings,
     key_with: Option<KeyFn>,
@@ -18,8 +18,11 @@ pub struct ScriptedCatalog {
     finer_columns: Vec<String>,
     finer_in_query: Vec<String>,
     finer_in_query_error: Option<String>,
+    schemas: Vec<Option<crate::sql::FoundRelation>>,
+    schemas_error: Option<String>,
     /// How many times `finer_than_microsecond_in_query` was asked.
     pub finer_in_query_reads: usize,
+    captures: bool,
     /// Every query `type_mappings` was asked, in order.
     pub seen_queries: Vec<String>,
 }
@@ -36,13 +39,28 @@ impl Default for ScriptedCatalog {
             finer_columns: Vec::new(),
             finer_in_query: Vec::new(),
             finer_in_query_error: None,
+            schemas: Vec::new(),
+            schemas_error: None,
             finer_in_query_reads: 0,
+            captures: false,
             seen_queries: Vec::new(),
         }
     }
 }
 
 impl ScriptedCatalog {
+    /// Answer `schemas_of` with `schemas` whatever is asked, each as a server joins it with a table's number, an empty one as no relation.
+    pub fn schemas(mut self, schemas: &[&str]) -> Self {
+        self.schemas = crate::sql::answers_of(&schemas.join("\u{1f}"));
+        self
+    }
+
+    /// Fail every `schemas_of` with `text`.
+    pub fn schemas_fail(mut self, text: &str) -> Self {
+        self.schemas_error = Some(text.into());
+        self
+    }
+
     /// Answer every `type_mappings` with the given function.
     pub fn mapping_with(
         mut self,
@@ -120,6 +138,19 @@ impl ScriptedCatalog {
         self.finer_in_query_error = Some(message.to_string());
         self
     }
+
+    /// Captured names that each find a table, with these numbers in order.
+    pub fn numbers(mut self, numbers: &[Option<&str>]) -> Self {
+        self.captures = true;
+        let found = |n: &Option<&str>| {
+            Some(crate::sql::FoundRelation {
+                schema: "s".into(),
+                number: n.map(str::to_string),
+            })
+        };
+        self.schemas = numbers.iter().map(found).collect();
+        self
+    }
 }
 
 /// `Ok` when no failure is scripted, else the scripted message as an error.
@@ -174,6 +205,30 @@ impl Catalog for ScriptedCatalog {
 
     fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
+    }
+
+    fn captured_relations(
+        &mut self,
+        captured: &[String],
+    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
+        let named = |c: &String| {
+            Some(vec![crate::sql::NamePart {
+                name: c.clone(),
+                quoted: true,
+            }])
+        };
+        Ok(match self.captures {
+            true => captured.iter().map(named).collect(),
+            false => Vec::new(),
+        })
+    }
+
+    fn schemas_of(
+        &mut self,
+        _relations: &[Vec<crate::sql::NamePart>],
+    ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
+        failure(&self.schemas_error)?;
+        Ok(self.schemas.clone())
     }
 }
 type ExportFn = Box<dyn FnMut(&ExportRequest<'_>, &mut dyn BatchSink) -> Result<()> + Send>;

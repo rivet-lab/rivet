@@ -9,7 +9,9 @@ use crate::manifest::{
     MANIFEST_FILENAME, PartStatus, RunManifest, SUCCESS_FILENAME, join_key, parse_success_marker,
     success_marker_body,
 };
-use crate::pipeline::manifest_reconcile::{PartPresence, reconcile_manifest_against_listing};
+use crate::pipeline::manifest_reconcile::{
+    PartPresence, Reconciliation, reconcile_manifest_against_listing,
+};
 
 pub(crate) use crate::manifest::MANIFEST_MAX_BYTES;
 
@@ -425,6 +427,22 @@ impl ManifestVerification {
         }
     }
 
+    /// Grade the parts of a run that recorded itself failed for a reason `--validate` does not judge.
+    pub fn disregard_the_run_status(&mut self) {
+        self.failures
+            .retain(|f| !matches!(f, Failure::RunNotSuccessful { .. }));
+        self.recompute_passed();
+    }
+
+    /// Grade a run without the earlier runs' manifest copies the store did not return.
+    pub(crate) fn disregard_unread_run_copies(&mut self) {
+        if self.manifest_found {
+            self.failures
+                .retain(|f| !matches!(f, Failure::ManifestReadError { .. }));
+            self.recompute_passed();
+        }
+    }
+
     /// Apply the "a manifest must exist here" policy (finding #20).
     pub fn require_manifest_present(&mut self, prefix: &str) {
         self.require_manifest_with(Failure::ManifestRequiredButAbsent {
@@ -476,6 +494,19 @@ impl ManifestVerification {
         }
     }
 
+    /// The verdict of a manifest the store did not return, with the store's own error.
+    pub(crate) fn unread(detail: String) -> Self {
+        Self {
+            failures: vec![Failure::ManifestReadError { detail }],
+            ..Self::empty()
+        }
+    }
+
+    /// Whether the store failed a read this verdict needed.
+    pub(crate) fn could_not_verify(&self) -> bool {
+        self.failures.iter().any(Failure::is_could_not_verify)
+    }
+
     /// True iff this verification surfaced any explicit failure (i.e.
     pub fn has_failures(&self) -> bool {
         !self.failures.is_empty()
@@ -489,23 +520,74 @@ impl ManifestVerification {
     }
 }
 
-/// Run the manifest-aware verification at `manifest_dir` (the destination- relative directory containing `manifest.json` and `_SUCCESS`).
-fn read_sibling_manifests(
-    dest: &dyn Destination,
-    listing: &[ObjectMeta],
-) -> Vec<(String, RunManifest)> {
-    let mut out = Vec::new();
-    for meta in listing {
-        if !is_copy_key(&meta.key) {
-            continue;
-        }
-        if let Ok(bytes) = read_capped(dest, &meta.key, MANIFEST_MAX_BYTES)
-            && let Ok(m) = serde_json::from_slice::<RunManifest>(&bytes)
-        {
-            out.push((meta.key.clone(), m));
+/// The per-run manifest copies of a prefix, and the store's error for every copy it did not return.
+pub(crate) struct RunCopies {
+    pub(crate) read: Vec<(String, RunManifest)>,
+    pub(crate) unread: Vec<(String, anyhow::Error)>,
+}
+
+/// Read every run copy in `listing`; one deleted since the listing is neither read nor unread.
+pub(crate) fn read_run_copies(dest: &dyn Destination, listing: &[ObjectMeta]) -> RunCopies {
+    let mut copies = RunCopies {
+        read: Vec::new(),
+        unread: Vec::new(),
+    };
+    for meta in listing.iter().filter(|m| is_copy_key(&m.key)) {
+        match read_capped(dest, &meta.key, MANIFEST_MAX_BYTES) {
+            Ok(bytes) => {
+                if let Ok(m) = serde_json::from_slice::<RunManifest>(&bytes) {
+                    copies.read.push((meta.key.clone(), m));
+                }
+            }
+            Err(_) if matches!(dest.head(&meta.key), Ok(None)) => {}
+            Err(e) => seeded!(
+                "unread-run-copy-ignored",
+                (),
+                copies.unread.push((meta.key.clone(), e))
+            ),
         }
     }
-    out
+    copies
+}
+
+/// Check the parts of `manifest` and of the runs it stands for against the prefix listing; a listing or a run copy the store does not return goes to `failures`.
+fn reconcile_with_run_copies(
+    dest: &dyn Destination,
+    manifest: &RunManifest,
+    manifest_dir: &str,
+    failures: &mut Vec<Failure>,
+) -> Option<Reconciliation> {
+    let listing = match dest.list_prefix(manifest_dir) {
+        Ok(listing) => listing,
+        Err(e) => {
+            failures.push(Failure::ListPrefixError {
+                detail: format!("{e:#}"),
+            });
+            return None;
+        }
+    };
+    if manifest.export_family.is_empty() {
+        return Some(reconcile_manifest_against_listing(
+            manifest,
+            &listing,
+            manifest_dir,
+        ));
+    }
+    let copies = read_run_copies(dest, &listing);
+    failures.extend(
+        copies
+            .unread
+            .iter()
+            .map(|(key, e)| Failure::ManifestReadError {
+                detail: format!("{key}: {e:#}"),
+            }),
+    );
+    let census = ManifestCensus::new(&copies.read);
+    let target = merge_split_unit_parts(manifest, &census, manifest_dir);
+    let mut rec = reconcile_manifest_against_listing(&target, &listing, manifest_dir);
+    let claimed = census.claimed_parts(&manifest.export_family, manifest_dir);
+    rec.untracked.retain(|o| !claimed.contains(&o.key));
+    Some(rec)
 }
 
 /// A working manifest whose `parts` are the UNION of `canonical`'s parts and every `Committed` part declared by a SAME-FAMILY **split unit** under the prefix, deduped by declared path.
@@ -581,6 +663,7 @@ fn check_record_of_run(manifest: &RunManifest, out: &mut ManifestVerification) {
     }
 }
 
+/// Run the manifest-aware verification at `manifest_dir` (the destination- relative directory containing `manifest.json` and `_SUCCESS`).
 fn verify_unredacted(
     dest: &dyn Destination,
     manifest_dir: &str,
@@ -618,24 +701,12 @@ fn verify_unredacted(
         }
         Ok(Some(_)) => match read_capped(dest, &manifest_key, MANIFEST_MAX_BYTES) {
             Ok(b) => b,
-            Err(e) => {
-                let mut v = ManifestVerification::legacy();
-                v.legacy_run = false;
-                v.failures.push(Failure::ManifestReadError {
-                    detail: format!("{e:#}"),
-                });
-                v.passed = false;
-                return Ok(with_depth(v));
-            }
+            Err(e) => return Ok(with_depth(ManifestVerification::unread(format!("{e:#}")))),
         },
         Err(e) => {
-            let mut v = ManifestVerification::legacy();
-            v.legacy_run = false;
-            v.failures.push(Failure::ManifestReadError {
-                detail: format!("manifest head failed: {e:#}"),
-            });
-            v.passed = false;
-            return Ok(with_depth(v));
+            return Ok(with_depth(ManifestVerification::unread(format!(
+                "manifest head failed: {e:#}"
+            ))));
         }
     };
 
@@ -669,29 +740,7 @@ fn verify_unredacted(
     }
 
     let reconciliation = if depth.runs_part_reconcile() {
-        match dest.list_prefix(manifest_dir) {
-            Ok(listing) => {
-                let siblings = if manifest.export_family.is_empty() {
-                    Vec::new()
-                } else {
-                    read_sibling_manifests(dest, &listing)
-                };
-                let census = ManifestCensus::new(&siblings);
-                let target = merge_split_unit_parts(&manifest, &census, manifest_dir);
-                let mut rec = reconcile_manifest_against_listing(&target, &listing, manifest_dir);
-                if !rec.untracked.is_empty() && !manifest.export_family.is_empty() {
-                    let claimed = census.claimed_parts(&manifest.export_family, manifest_dir);
-                    rec.untracked.retain(|o| !claimed.contains(&o.key));
-                }
-                Some(rec)
-            }
-            Err(e) => {
-                out.failures.push(Failure::ListPrefixError {
-                    detail: format!("{e:#}"),
-                });
-                None
-            }
-        }
+        reconcile_with_run_copies(dest, &manifest, manifest_dir, &mut out.failures)
     } else {
         None
     };
@@ -1676,7 +1725,7 @@ mod tests {
     }
 
     /// Wraps a real `LocalDestination` but fails reading `manifest.json` (head still sees it).
-    struct ManifestReadFails(LocalDestination);
+    struct ManifestReadFails(LocalDestination, &'static str);
     impl crate::destination::Destination for ManifestReadFails {
         fn write(&self, p: &Path, k: &str) -> Result<crate::destination::WriteOutcome> {
             self.0.write(p, k)
@@ -1688,7 +1737,7 @@ mod tests {
             self.0.head(k)
         }
         fn read(&self, k: &str) -> Result<Vec<u8>> {
-            if k.ends_with(MANIFEST_FILENAME) {
+            if k.contains(self.1) {
                 test_bail!("permission denied (simulated)")
             }
             self.0.read(k)
@@ -1722,7 +1771,7 @@ mod tests {
             ManifestStatus::Success,
         );
         write_dataset(dir.path(), &m, &[("part-000001.parquet", b"AAAA")]);
-        let dest = ManifestReadFails(local_dest(dir.path()));
+        let dest = ManifestReadFails(local_dest(dir.path()), MANIFEST_FILENAME);
 
         let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
         assert!(!v.manifest_found);
@@ -1734,6 +1783,81 @@ mod tests {
             "expected exactly one ManifestReadError, got: {:?}",
             v.failures
         );
+    }
+
+    /// A run copy the store does not return leaves the prefix unverified, whether the last run delivered rows or not; a missing part of a copy it does return is still found.
+    #[test]
+    fn an_unread_run_copy_is_could_not_verify() {
+        let run = |name: &str, parts: Vec<ManifestPart>| {
+            let mut m = build_manifest(parts, ManifestStatus::Success);
+            m.export_family = "daily".into();
+            m.run_id = name.into();
+            m
+        };
+        for rows in [false, true] {
+            let last = if rows {
+                vec![part(1, 10, 4, "xxh3:1111111111111111")]
+            } else {
+                vec![]
+            };
+            let dir = tempfile::tempdir().unwrap();
+            write_dataset(
+                dir.path(),
+                &run("r2", last),
+                &[("part-000001.parquet", b"AAAA")],
+            );
+            let earlier = run("r1", vec![part(2, 10, 4, "xxh3:2222222222222222")]);
+            let copy = crate::manifest::run_unique_manifest_name("r1");
+            let body = serde_json::to_vec(&earlier).unwrap();
+            std::fs::write(dir.path().join(&copy), body).unwrap();
+            std::fs::write(dir.path().join("part-000002.parquet"), b"BBBB").unwrap();
+
+            let healthy = verify_at_destination(&local_dest(dir.path()), "", ValidateDepth::Full);
+            let healthy = healthy.unwrap();
+            let strays: Vec<&str> = healthy
+                .failures
+                .iter()
+                .map(|f| {
+                    if let Failure::UntrackedObject { key, .. } = f {
+                        key.as_str()
+                    } else {
+                        f.error_code()
+                    }
+                })
+                .collect();
+            let undeclared = ["part-000001.parquet"];
+            let strays_wanted = if rows { &[][..] } else { &undeclared[..] };
+            assert!(healthy.passed && strays == strays_wanted, "{healthy:?}");
+            let dest = ManifestReadFails(local_dest(dir.path()), "manifest-");
+            let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+            assert!(v.manifest_found && !v.passed, "{v:?}");
+            assert!(v.could_not_verify() && !v.has_verified_wrong_failure());
+            assert!(
+                v.failures.iter().any(|f| matches!(
+                    f, Failure::ManifestReadError { detail } if detail.contains(&copy)
+                )),
+                "the verdict names the copy: {:?}",
+                v.failures
+            );
+            let light = verify_at_destination(&dest, "", ValidateDepth::Light).unwrap();
+            assert!(light.passed, "`light` reads no run copy: {light:?}");
+        }
+    }
+
+    /// A run copy deleted between the listing and its read is no store error.
+    #[test]
+    fn a_run_copy_deleted_since_the_listing_is_not_unread() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir
+            .path()
+            .join(crate::manifest::run_unique_manifest_name("r1"));
+        std::fs::write(&copy, b"{}").unwrap();
+        let dest = local_dest(dir.path());
+        let listing = dest.list_prefix("").unwrap();
+        assert_eq!(listing.len(), 1, "fixture: the copy is listed");
+        std::fs::remove_file(&copy).unwrap();
+        let copies = read_run_copies(&dest, &listing);
+        assert!(copies.read.is_empty() && copies.unread.is_empty());
     }
 
     /// Same contract when `head` itself errors (cannot even stat the manifest).

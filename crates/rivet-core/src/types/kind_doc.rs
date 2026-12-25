@@ -4,49 +4,6 @@ use super::kind::CommonKind;
 use crate::engine::SourceType;
 
 const DOC: &str = include_str!("../../../../docs/type-mapping.md");
-#[cfg(test)]
-const KIND_SOURCE: &str = include_str!("kind.rs");
-
-const ALL: [CommonKind; 16] = [
-    CommonKind::Bool,
-    CommonKind::I16,
-    CommonKind::I32,
-    CommonKind::I64,
-    CommonKind::F32,
-    CommonKind::F64,
-    CommonKind::Dec,
-    CommonKind::Date,
-    CommonKind::Naive,
-    CommonKind::Utc,
-    CommonKind::Text,
-    CommonKind::Binary,
-    CommonKind::Json,
-    CommonKind::Time,
-    CommonKind::Uuid,
-    CommonKind::Interval,
-];
-
-/// The name the doc table gives a kind in its first column.
-fn doc_name(kind: CommonKind) -> &'static str {
-    match kind {
-        CommonKind::Bool => "bool",
-        CommonKind::I16 => "int16",
-        CommonKind::I32 => "int32",
-        CommonKind::I64 => "int64",
-        CommonKind::F32 => "float32",
-        CommonKind::F64 => "float64",
-        CommonKind::Dec => "decimal",
-        CommonKind::Date => "date",
-        CommonKind::Naive => "timestamp",
-        CommonKind::Utc => "timestamp_tz",
-        CommonKind::Text => "text",
-        CommonKind::Binary => "binary",
-        CommonKind::Json => "json",
-        CommonKind::Time => "time",
-        CommonKind::Uuid => "uuid",
-        CommonKind::Interval => "interval",
-    }
-}
 
 /// The type name a kind is delivered as, without its parameters.
 fn delivered_name(kind: CommonKind) -> String {
@@ -101,13 +58,13 @@ fn rows(doc: &str) -> Result<Vec<Row>, String> {
 fn check_kinds(doc: &str) -> Result<(), String> {
     let rows = rows(doc)?;
     let doc_kinds: Vec<&str> = rows.iter().map(|r| r.kind.as_str()).collect();
-    let code_kinds: Vec<&str> = ALL.iter().map(|k| doc_name(*k)).collect();
+    let code_kinds: Vec<&str> = CommonKind::ALL.iter().map(|k| k.label()).collect();
     if doc_kinds != code_kinds {
         return Err(format!(
             "doc kinds {doc_kinds:?} differ from code {code_kinds:?}"
         ));
     }
-    for (row, kind) in rows.iter().zip(ALL) {
+    for (row, kind) in rows.iter().zip(CommonKind::ALL) {
         let doc_delivered = row.delivered.split('(').next().unwrap_or_default();
         if doc_delivered != delivered_name(kind) {
             return Err(format!(
@@ -129,7 +86,7 @@ fn check_engine(doc: &str, engine: SourceType, seen: &[CommonKind]) -> Result<()
         SourceType::Oracle => 3,
         SourceType::Mongo => return Err("Mongo has no column in the by-kind table".into()),
     };
-    for (row, kind) in rows(doc)?.iter().zip(ALL) {
+    for (row, kind) in rows(doc)?.iter().zip(CommonKind::ALL) {
         let cell = row.cells.get(column).map_or("", String::as_str);
         let in_doc = !cell.starts_with("none");
         let in_code = seen.contains(&kind);
@@ -150,32 +107,9 @@ pub(super) fn assert_doc_column_matches(engine: SourceType, kinds: &[CommonKind]
         .unwrap_or_else(|e| test_panic!("docs/type-mapping.md `Types by kind`: {e}"));
 }
 
-/// The variant names of `CommonKind` as written in its source.
-#[cfg(test)]
-fn enum_variants(source: &str) -> Vec<String> {
-    let body = source
-        .split("pub enum CommonKind {")
-        .nth(1)
-        .and_then(|rest| rest.split('}').next())
-        .unwrap_or_default();
-    body.lines()
-        .map(|l| l.trim().trim_end_matches(',').to_string())
-        .filter(|l| l.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
-        .collect()
-}
-
 #[test]
 fn the_doc_table_lists_the_common_kinds_in_code_order_with_their_delivered_type() {
     assert_eq!(check_kinds(DOC), Ok(()));
-}
-
-#[test]
-fn the_kind_list_this_guard_walks_is_every_variant_of_the_enum() {
-    let mut walked: Vec<String> = ALL.iter().map(|k| format!("{k:?}")).collect();
-    let mut declared = enum_variants(KIND_SOURCE);
-    walked.sort();
-    declared.sort();
-    assert_eq!(walked, declared);
 }
 
 #[test]

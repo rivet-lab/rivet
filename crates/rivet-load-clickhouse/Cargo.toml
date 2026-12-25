@@ -2,7 +2,7 @@
 name = "rivet-cli-load-clickhouse"
 version.workspace = true
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
 description = "Rivet's ClickHouse load target: its loader, SQL dialect and type and partition rules. Internal to rivet-cli, no stable API (ADR-0044)."
@@ -14,11 +14,11 @@ path = "src/lib.rs"
 [dependencies]
 anyhow = "1"
 arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1"
 log = "0.4"
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "query", "rustls-no-provider"] }
 rivet-config = { workspace = true }
 rivet-core = { workspace = true }
 rivet-env = { workspace = true }

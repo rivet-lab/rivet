@@ -1,13 +1,23 @@
 //! What the override table asks of one source engine (ADR-0042): each engine answers in its own crate.
 
+use super::RivetType;
+use super::kind::CommonKind;
 use super::override_table::Kind;
-use super::{ColumnOverrides, RivetType};
 use crate::engine::SourceType;
 
 /// What one source engine knows about its own column types.
 pub trait EngineTypes: Sync {
     /// The engine's name as a refusal prints it.
     fn engine_name(&self) -> &dyn std::fmt::Debug;
+
+    /// The common kinds some column of this engine is read as, in declaration order.
+    fn common_kinds(&self) -> Vec<CommonKind>;
+
+    /// The names of the native types this engine delivers by default, as a mapping reports them; empty for an engine with no typed column.
+    fn native_types(&self) -> Vec<String>;
+
+    /// The common kinds a column the change stream captures is read as; every kind of the engine unless its stream refuses some column types.
+    fn cdc_common_kinds(&self) -> Vec<CommonKind>;
 
     /// Whether the batch converter turns a column of kind `src`, declared `native`, into kind `tgt`.
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool;
@@ -38,56 +48,11 @@ pub trait EngineTypes: Sync {
     /// The name the native type `native` has in a refusal.
     fn native_label<'a>(&self, native: &'a str) -> &'a str;
 
-    /// How the change stream writes a column declared `native`, autodetected `src` and overridden to text.
-    fn cdc_text(&self, native: &str, src: &RivetType) -> CdcText;
-
-    /// Whether a CDC baseline leg declaring `overrides` is checked against the source before it runs.
-    fn guards_cdc_baseline_text(&self, overrides: &ColumnOverrides) -> bool;
-
-    /// The microsecond type to declare where a `native` column holds a value past the nanosecond range; `None` when none applies.
-    fn full_range_declaration(&self, native: &str) -> Option<&'static str>;
+    /// Whether the change stream itself raises the override table's refusal of text over a column autodetected as `src`, a pair the shared CDC builder would write.
+    fn stream_refuses_unread_text(&self, src: &RivetType) -> bool;
 
     /// The test of a column whose declared text does not sort in its value order; `None` when the engine has no such column.
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool>;
-}
-
-/// How the change stream writes a column declared text, against the text a batch export delivers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CdcText {
-    /// The two legs write one spelling, or the override table decides the pair.
-    Alike,
-    /// The two spellings differ and a CDC leg admits the declaration.
-    Differs,
-    /// The two spellings differ and the declaration is refused on a baseline leg and on a stream.
-    Refused,
-    /// A stream writes its own form even where the override table refuses the pair, so it raises that refusal itself.
-    RefusedIfUnread,
-}
-
-impl CdcText {
-    /// Whether a declaration of text is refused on a baseline leg and on a stream.
-    pub fn is_refused(self) -> bool {
-        match self {
-            Self::Refused => true,
-            Self::Alike | Self::Differs | Self::RefusedIfUnread => false,
-        }
-    }
-
-    /// Whether a stream raises the override table's refusal of the pair itself.
-    pub fn is_refused_if_unread(self) -> bool {
-        match self {
-            Self::RefusedIfUnread => true,
-            Self::Alike | Self::Differs | Self::Refused => false,
-        }
-    }
-
-    /// Whether the two CDC legs spell the declared text differently.
-    pub fn legs_differ(self) -> bool {
-        match self {
-            Self::Differs | Self::Refused => true,
-            Self::Alike | Self::RefusedIfUnread => false,
-        }
-    }
 }
 
 /// The type facts of an engine whose reader this build or test does not hold: no pair is read.
@@ -96,6 +61,18 @@ pub struct UnreadTypes(pub SourceType);
 impl EngineTypes for UnreadTypes {
     fn engine_name(&self) -> &dyn std::fmt::Debug {
         &self.0
+    }
+
+    fn common_kinds(&self) -> Vec<CommonKind> {
+        Vec::new()
+    }
+
+    fn native_types(&self) -> Vec<String> {
+        vec![]
+    }
+
+    fn cdc_common_kinds(&self) -> Vec<CommonKind> {
+        vec![]
     }
 
     fn reads(&self, _native: &str, _src: Kind, _tgt: Kind) -> bool {
@@ -135,16 +112,8 @@ impl EngineTypes for UnreadTypes {
         native
     }
 
-    fn cdc_text(&self, _native: &str, _src: &RivetType) -> CdcText {
-        CdcText::Alike
-    }
-
-    fn guards_cdc_baseline_text(&self, _overrides: &ColumnOverrides) -> bool {
+    fn stream_refuses_unread_text(&self, _src: &RivetType) -> bool {
         false
-    }
-
-    fn full_range_declaration(&self, _native: &str) -> Option<&'static str> {
-        None
     }
 
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
@@ -161,6 +130,7 @@ mod tests {
     fn an_unread_engine_reads_nothing_and_claims_nothing() {
         let types = UnreadTypes(SourceType::Oracle);
         assert_eq!(format!("{:?}", types.engine_name()), "Oracle");
+        assert_eq!(types.native_types(), Vec::<String>::new());
         assert!(!types.reads("number", Kind::I32, Kind::I64));
         assert!(!types.reads_unmapped("x"));
         assert!(!types.refuses_time_over_time());
@@ -172,27 +142,7 @@ mod tests {
             None
         );
         assert_eq!(types.native_label("datetimen"), "datetimen");
-        assert_eq!(types.cdc_text("raw", &RivetType::Binary), CdcText::Alike);
-        assert!(!types.guards_cdc_baseline_text(&ColumnOverrides::from([(
-            "c".to_string(),
-            RivetType::Text,
-        )])));
-        assert_eq!(types.full_range_declaration("datetime2"), None);
+        assert!(!types.stream_refuses_unread_text(&RivetType::Uuid));
         assert!(types.unordered_text_cursor().is_none());
-    }
-
-    /// Each answer of the CDC text verdict holds for exactly its verdicts.
-    #[test]
-    fn each_cdc_text_answer_holds_on_exactly_its_verdicts() {
-        use super::CdcText::{Alike, Differs, Refused, RefusedIfUnread};
-        let all = [Alike, Differs, Refused, RefusedIfUnread];
-        let holding =
-            |f: fn(super::CdcText) -> bool| all.into_iter().filter(|v| f(*v)).collect::<Vec<_>>();
-        assert_eq!(holding(super::CdcText::is_refused), [Refused]);
-        assert_eq!(
-            holding(super::CdcText::is_refused_if_unread),
-            [RefusedIfUnread]
-        );
-        assert_eq!(holding(super::CdcText::legs_differ), [Differs, Refused]);
     }
 }

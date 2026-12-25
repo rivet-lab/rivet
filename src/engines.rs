@@ -76,7 +76,7 @@ pub mod without_oracle {
         CdcConfig, ChangeStream, DrainMode, PeekBound, ensure_checkpoint_anchor,
     };
     use crate::source::engine_interface::{
-        CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
+        CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, SlotMove,
     };
     use crate::source::init::InitEngine;
     use crate::source::oracle_feature_missing;
@@ -212,8 +212,21 @@ pub mod without_oracle {
             Ok(false)
         }
 
+        fn cdc_slot_follows_names(
+            &self,
+            _url: &str,
+            _slot: &str,
+            _tls: Option<&TlsConfig>,
+        ) -> Result<bool> {
+            Ok(false)
+        }
+
         fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
             Ok(())
+        }
+
+        fn move_cdc_slot(&self, _at: &CdcAnchor<'_>) -> Result<SlotMove> {
+            Ok(SlotMove::NoSlot)
         }
 
         fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
@@ -380,14 +393,7 @@ mod without_oracle_tests {
         assert_eq!(format!("{:?}", types.engine_name()), "Oracle");
         assert!(!types.reads("NUMBER", Kind::Dec, Kind::Text));
         assert!(!types.reads_unmapped("NUMBER"));
-        assert_eq!(
-            types.cdc_text("raw", &crate::types::RivetType::Binary),
-            crate::types::CdcText::Alike
-        );
-        let text =
-            crate::types::ColumnOverrides::from([("c".to_string(), crate::types::RivetType::Text)]);
-        assert!(!types.guards_cdc_baseline_text(&text));
-        assert_eq!(types.full_range_declaration("TIMESTAMP(9)"), None);
+        assert!(!types.stream_refuses_unread_text(&crate::types::RivetType::Uuid));
         assert!(types.unordered_text_cursor().is_none());
     }
 }
@@ -804,6 +810,22 @@ mod pipeline_answer_tests {
             assert_eq!(
                 e.cdc_slot_exists(url, "s", None).is_err(),
                 slots,
+                "{engine:?}"
+            );
+            let at = crate::source::engine_interface::CdcAnchor {
+                url,
+                slot: "s",
+                publication: None,
+                tables: &tables,
+                capture_instance: None,
+                checkpoint: None,
+                tls: None,
+                prior: Default::default(),
+                export_args: None,
+            };
+            assert_eq!(
+                e.move_cdc_slot(&at).ok(),
+                (!slots).then_some(crate::source::engine_interface::SlotMove::NoSlot),
                 "{engine:?}"
             );
             assert_eq!(

@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use crate::error::Result;
 
 use super::StateStore;
+use super::run_status_store::prefix_overlaps;
 
 /// One `rivet load` invocation's ledger record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +20,16 @@ pub struct LoadRecord {
     pub finished_at: String,
     /// WHICH SOURCE these rows came from (`engine:schema.table`), so a later load of the same target from a DIFFERENT database is refusable.
     pub source_ident: String,
+}
+
+/// One extraction run an earlier load of a table consumed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveredRun {
+    pub run_id: String,
+    /// Whether the run is an export of the table rather than a drain of its change stream.
+    pub export_leg: bool,
+    /// Whether the load that consumed it, or the run itself, carried a row.
+    pub carried_rows: bool,
 }
 
 /// The status of one `load_run` row — the one vocabulary the writers and the ownership rule share.
@@ -158,6 +169,29 @@ impl StateStore {
             .query_opt(&sql, &[target_table.into()], |r| r.i64(0))?
             .unwrap_or(0)
             > 0)
+    }
+
+    /// The runs staged at or around `prefix` that loads of `table` consumed, into whichever database each one named.
+    pub fn delivered_runs(&self, table: &str, prefix: &str) -> Result<Vec<DeliveredRun>> {
+        let sql = format!(
+            "SELECT l.source_run_id, \
+                    CAST(MAX(CASE WHEN m.mode <> 'cdc' THEN 1 ELSE 0 END) AS BIGINT), \
+                    CAST(MAX(CASE WHEN r.rows_loaded > 0 \
+                                    OR (m.mode <> 'cdc' AND m.total_rows > 0) \
+                              THEN 1 ELSE 0 END) AS BIGINT) \
+             FROM loaded_source_run l \
+             JOIN load_run r ON r.load_id = l.load_id \
+             JOIN run_status s ON s.run_id = l.source_run_id \
+             LEFT JOIN export_metrics m ON m.run_id = l.source_run_id AND m.status = 'success' \
+             WHERE r.export_name = ?1 AND {} \
+             GROUP BY l.source_run_id ORDER BY l.source_run_id",
+            prefix_overlaps("s", "?2")
+        );
+        self.query(&sql, &[table.into(), prefix.into()], |r| DeliveredRun {
+            run_id: r.text(0),
+            export_leg: r.i64(1) > 0,
+            carried_rows: r.i64(2) > 0,
+        })
     }
 
     pub fn loaded_source_run_ids(&self, target_table: &str) -> Result<HashSet<String>> {
@@ -447,5 +481,68 @@ mod tests {
         let only_b = s.recent_loads(Some("p.d.b"), 10).unwrap();
         assert_eq!(only_b.len(), 2);
         assert!(only_b.iter().all(|l| l.target_table == "p.d.b"));
+    }
+
+    /// Grade [`StateStore::delivered_runs`] on `s` under names of `tag`: the runs of one prefix that loads of one table consumed, in any database.
+    fn assert_delivered_runs(s: &StateStore, tag: &str) {
+        let (table, prefix) = (format!("t{tag}"), format!("gs://b/{tag}/t/"));
+        let load = |run: &str, table: &str, prefix: &str, db: &str, rows, mode, exported| {
+            let run = format!("{tag}-{run}");
+            s.begin_run(&run, "x", prefix, "2026-01-01T00:00:00Z")
+                .unwrap();
+            s.record_metric_full(&crate::state::MetricRow {
+                export_name: "x".into(),
+                run_id: run.clone(),
+                total_rows: exported,
+                status: "success".into(),
+                mode: Some(String::from(mode)),
+                ..Default::default()
+            })
+            .unwrap();
+            let id = format!("L-{run}");
+            let mut r = rec(&id, &format!("{db}.{table}"), &[&run], rows, "success");
+            r.export_name = table.into();
+            s.store_load(&r).unwrap();
+        };
+        let snapshot = format!("{prefix}snapshot/");
+        let stream = format!("gs://b/{tag}/");
+        load("base", &table, &snapshot, "home", 0, "keyset", 6);
+        load("change", &table, &stream, "home", 5, "cdc", 5);
+        load("idle", &table, &prefix, "home", 0, "cdc", 9);
+        load("moved", &table, &prefix, "other", 2, "incremental", 2);
+        load("prefix", &table, "gs://b/elsewhere/", "home", 3, "full", 3);
+        load("table", "another", &prefix, "home", 3, "full", 3);
+        let mut refused = rec("no", "home.t", &["unloaded"], 0, "refused");
+        refused.export_name = table.clone();
+        s.store_load(&refused).unwrap();
+        let got: Vec<(String, bool, bool)> = s
+            .delivered_runs(&table, &prefix)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.run_id, r.export_leg, r.carried_rows))
+            .collect();
+        let want = [
+            ("base", true, true),
+            ("change", false, true),
+            ("idle", false, false),
+            ("moved", true, true),
+        ];
+        assert_eq!(
+            got,
+            want.map(|(run, leg, rows)| (format!("{tag}-{run}"), leg, rows))
+        );
+    }
+
+    #[test]
+    fn sqlite_state_names_the_runs_a_table_was_loaded_from() {
+        assert_delivered_runs(&StateStore::open_in_memory().unwrap(), "lite");
+    }
+
+    #[test]
+    fn postgres_state_names_the_runs_a_table_was_loaded_from() {
+        let Some(s) = StateStore::postgres_for_test() else {
+            return;
+        };
+        assert_delivered_runs(&s, &format!("pg{}", std::process::id()));
     }
 }

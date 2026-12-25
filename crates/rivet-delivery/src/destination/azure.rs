@@ -3,6 +3,7 @@ use opendal::Operator;
 use opendal::services::Azblob;
 
 use super::cloud::{CloudBackend, CloudDestination};
+use super::transport::through_rivet_http;
 use crate::config::{DestinationConfig, DestinationCredential};
 use crate::error::Result;
 
@@ -178,7 +179,7 @@ impl CloudBackend for AzureBackend {
             | DestinationCredential::S3Profile(_) => {}
         }
 
-        Ok(Operator::new(builder)?.finish())
+        through_rivet_http(Operator::new(builder)?, None)
     }
 }
 

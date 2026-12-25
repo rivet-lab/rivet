@@ -133,7 +133,7 @@ pub struct CdcExportConfig {
     pub server_id: Option<u32>,
     /// PostgreSQL logical replication slot name (default `rivet_slot`).
     pub slot: Option<String>,
-    /// PostgreSQL publication for the pgoutput stream (default: the slot name); validated now, read once the stream reads pgoutput.
+    /// PostgreSQL publication a `pgoutput` slot is read through (default: the slot name); rivet creates it when its account may. Unused by a `test_decoding` slot.
     pub publication: Option<String>,
     /// SQL Server CDC capture instance, e.g. `dbo_orders` — required for
     /// `sqlserver://` sources.

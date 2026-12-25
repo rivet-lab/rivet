@@ -2,7 +2,7 @@
 name = "rivet-cli-pipeline"
 version.workspace = true
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
 description = "Rivet's pipeline layer: the runners that drive a resolved plan from source to destination. Internal to rivet-cli, no stable API (ADR-0044)."
@@ -14,7 +14,7 @@ path = "src/lib.rs"
 [dependencies]
 anyhow = "1"
 arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -26,7 +26,6 @@ log = "0.4"
 md-5 = "0.11"
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
 rand = "0.10"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rivet-config = { workspace = true }
 rivet-core = { workspace = true }
 rivet-env = { workspace = true }

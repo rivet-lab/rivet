@@ -82,9 +82,7 @@ pub(crate) fn run_with_reconnect(
             }
             Err(e) => {
                 if should_fail_fast_on_connect(attempt, &e) {
-                    return Err(e.context(format!(
-                        "cannot reach the source — run `rivet doctor -c {config_path}` to diagnose (is the host/port right and the server up?)"
-                    )));
+                    return Err(cannot_reach(e, config_path));
                 }
                 if super::retry::should_retry(super::retry::Attempt {
                     attempt,
@@ -162,8 +160,15 @@ enum ExportRetry {
 }
 
 /// Should a CONNECT failure end the run immediately, before any backoff?
-fn should_fail_fast_on_connect(attempt: u32, e: &anyhow::Error) -> bool {
+pub(super) fn should_fail_fast_on_connect(attempt: u32, e: &anyhow::Error) -> bool {
     attempt == 0 && is_port_closed(e)
+}
+
+/// `e` as the run reports a source whose port is closed.
+pub(super) fn cannot_reach(e: anyhow::Error, config_path: &str) -> anyhow::Error {
+    e.context(format!(
+        "cannot reach the source — run `rivet doctor -c {config_path}` to diagnose (is the host/port right and the server up?)"
+    ))
 }
 
 fn decide_export_retry(

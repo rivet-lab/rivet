@@ -320,7 +320,7 @@ fn partition_moves(
         .iter()
         .find(|m| m.column_name == *col)
         .map_or("", |m| m.source_native_type.as_str());
-    let fixed = |v: RivetValue| match (cells.fix)(native) {
+    let fixed = |v: RivetValue| match cells.fix_at(ev, col, native) {
         Some(fix) => fix.apply(&v).ok(),
         None => Some(v),
     };
@@ -460,6 +460,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         }
     }
 
@@ -591,6 +592,7 @@ mod tests {
                     before_names: Some(names.into()),
                     before_poison: None,
                     image_labels: None,
+                    image_types: None,
                     after: Some(after.clone()),
                     image_names: Some(vec!["a".into(), "b".into(), "v".into()].into()),
                     ..update(None, "0")

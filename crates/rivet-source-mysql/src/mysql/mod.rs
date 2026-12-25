@@ -2,6 +2,7 @@
 
 mod arrow_convert;
 pub(crate) mod cdc;
+mod column_charset;
 mod column_grants;
 mod doctor;
 mod engine_types;
@@ -890,6 +891,20 @@ impl Catalog for MysqlSource {
              WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
             (&schema, &bare),
         )?)
+    }
+
+    fn captured_relations(
+        &mut self,
+        _captured: &[String],
+    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
+        Ok(Vec::new())
+    }
+
+    fn schemas_of(
+        &mut self,
+        _relations: &[Vec<crate::sql::NamePart>],
+    ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
+        Ok(Vec::new())
     }
 }
 

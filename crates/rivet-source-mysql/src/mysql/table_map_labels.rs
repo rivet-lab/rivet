@@ -1,9 +1,12 @@
-//! ENUM and SET labels carried by a binlog TABLE_MAP, for the columns the catalog cannot spell.
+//! What a binlog TABLE_MAP says of the columns as they stood at the write: names, types, ENUM and SET labels.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use mysql::binlog::events::{OptionalMetaExtractor, OptionalMetadataField, TableMapEvent};
+use mysql::consts::ColumnType;
 
+use super::column_charset::{BINARY_COLLATION, Charset};
 use super::folded_name::Spelling;
 use crate::source::cdc::value::WireLabels;
 
@@ -15,43 +18,84 @@ pub(super) struct EnumSetColumn {
     pub labels: Option<Vec<Vec<u8>>>,
 }
 
-/// The columns whose catalog label can differ from the stored one: a label outside the Basic Multilingual Plane, or no labels in the table map.
-pub(super) fn lossy_columns(columns: Vec<EnumSetColumn>) -> Vec<WireLabels> {
+impl EnumSetColumn {
+    /// Whether the labels are UTF-8 as they are stored.
+    fn is_utf8(&self) -> bool {
+        self.charset.is_none_or(|id| {
+            matches!(
+                Spelling::of_collation(Some(id)),
+                Spelling::Utf8 | Spelling::Unknown
+            )
+        })
+    }
+
+    /// The collation the labels need to be read as UTF-8, when they are stored in another character set and are not plain ASCII.
+    fn foreign(&self) -> Option<u16> {
+        let ascii = |b: &u8| b.is_ascii() && *b != 0;
+        let plain = self.labels.iter().flatten().flatten().all(ascii);
+        self.charset.filter(|_| !plain && !self.is_utf8())
+    }
+}
+
+/// The collations `tme`'s ENUM and SET labels need read from the server.
+pub(super) fn foreign_label_collations(tme: &TableMapEvent<'_>, names: &[String]) -> Vec<u16> {
+    let columns = enum_set_columns(tme, names);
+    columns.iter().filter_map(EnumSetColumn::foreign).collect()
+}
+
+/// The labels of the columns whose table map spells them in UTF-8, ASCII or a set of `charsets`, and the UTF-8 columns whose table map has none; another column is read by the catalog's labels.
+pub(super) fn readable_columns(
+    columns: Vec<EnumSetColumn>,
+    charsets: &HashMap<u16, Arc<Charset>>,
+) -> Vec<WireLabels> {
     columns
         .into_iter()
         .filter_map(|c| {
-            let utf8 = c.charset.is_none_or(|id| {
-                matches!(
-                    Spelling::of_collation(Some(id)),
-                    Spelling::Utf8 | Spelling::Unknown
-                )
-            });
-            if !utf8 {
-                return None;
-            }
+            let (utf8, foreign) = (c.is_utf8(), c.foreign());
             let Some(raw) = c.labels else {
-                return Some(WireLabels {
+                return utf8.then_some(WireLabels {
                     column: c.name,
                     labels: None,
                 });
             };
+            let charset = match foreign {
+                Some(id) => Some(charsets.get(&id)?),
+                None => None,
+            };
             let labels = raw
                 .into_iter()
-                .map(|b| String::from_utf8(b).ok())
-                .collect::<Option<Vec<String>>>()?;
-            labels
-                .iter()
-                .any(|l| l.chars().any(|ch| u32::from(ch) > 0xFFFF))
-                .then_some(WireLabels {
-                    column: c.name,
-                    labels: Some(labels),
+                .map(|b| match charset {
+                    Some(set) => set.text(&b),
+                    None => String::from_utf8(b).ok(),
                 })
+                .collect::<Option<Vec<String>>>()?;
+            if seeded!("mysql-cdc-enum-label-from-the-catalog", true, false)
+                && labels
+                    .iter()
+                    .all(|l| l.chars().all(|ch| u16::try_from(u32::from(ch)).is_ok()))
+            {
+                return None;
+            }
+            Some(WireLabels {
+                column: c.name,
+                labels: Some(labels),
+            })
         })
         .collect()
 }
 
-/// The labels of `tme`'s ENUM and SET columns the catalog cannot be trusted to spell, named by `names`.
-pub(super) fn of(tme: &TableMapEvent<'_>, names: &[String]) -> Option<Arc<[WireLabels]>> {
+/// The labels of `tme`'s ENUM and SET columns, named by `names`, by the character sets read so far.
+pub(super) fn of(
+    tme: &TableMapEvent<'_>,
+    names: &[String],
+    charsets: &HashMap<u16, Arc<Charset>>,
+) -> Option<Arc<[WireLabels]>> {
+    let readable = readable_columns(enum_set_columns(tme, names), charsets);
+    (!readable.is_empty()).then(|| readable.into())
+}
+
+/// `tme`'s ENUM and SET columns, named by `names`.
+fn enum_set_columns(tme: &TableMapEvent<'_>, names: &[String]) -> Vec<EnumSetColumn> {
     let kinds: Vec<(usize, bool)> = (0..names.len())
         .filter_map(|i| match tme.get_column_type(i) {
             Ok(Some(t)) if t.is_enum_or_set_type() => Some((i, t.is_set_type())),
@@ -59,7 +103,7 @@ pub(super) fn of(tme: &TableMapEvent<'_>, names: &[String]) -> Option<Arc<[WireL
         })
         .collect();
     if kinds.is_empty() {
-        return None;
+        return Vec::new();
     }
     let (mut enums, mut sets) = (None, None);
     for field in tme.iter_optional_meta() {
@@ -90,7 +134,7 @@ pub(super) fn of(tme: &TableMapEvent<'_>, names: &[String]) -> Option<Arc<[WireL
         })
         .unwrap_or_default();
     let (mut next_enum, mut next_set) = (0, 0);
-    let columns = kinds
+    kinds
         .iter()
         .enumerate()
         .map(|(k, &(i, set))| {
@@ -107,9 +151,73 @@ pub(super) fn of(tme: &TableMapEvent<'_>, names: &[String]) -> Option<Arc<[WireL
                 labels,
             }
         })
-        .collect();
-    let lossy = lossy_columns(columns);
-    (!lossy.is_empty()).then(|| lossy.into())
+        .collect()
+}
+
+/// The type of each of `tme`'s `n` columns as the catalog spells it, as far as a cell's encoding depends on it.
+pub(super) fn types(tme: &TableMapEvent<'_>, n: usize) -> Arc<[String]> {
+    let meta = OptionalMetaExtractor::new(tme.iter_optional_meta()).ok();
+    let mut unsigned = meta.iter().flat_map(|m| m.iter_signedness());
+    let mut charsets = meta.iter().flat_map(|m| m.iter_charset());
+    (0..n)
+        .map(|i| {
+            let Ok(Some(ty)) = tme.get_column_type(i) else {
+                return String::new();
+            };
+            let unsigned = ty.is_numeric_type() && unsigned.next().unwrap_or(false);
+            let binary = ty.is_character_type()
+                && charsets
+                    .next()
+                    .and_then(Result::ok)
+                    .is_some_and(|c| c == BINARY_COLLATION);
+            let native = wire_type_name(ty, tme.get_column_metadata(i).unwrap_or_default(), binary);
+            if unsigned && ty != ColumnType::MYSQL_TYPE_YEAR {
+                format!("{native} unsigned")
+            } else {
+                native
+            }
+        })
+        .collect()
+}
+
+/// The catalog's spelling of a table map column type.
+fn wire_type_name(ty: ColumnType, meta: &[u8], binary: bool) -> String {
+    use ColumnType as T;
+    let at = |i: usize| meta.get(i).copied().map_or(0, u32::from);
+    match ty {
+        T::MYSQL_TYPE_TINY => "tinyint".into(),
+        T::MYSQL_TYPE_SHORT => "smallint".into(),
+        T::MYSQL_TYPE_INT24 => "mediumint".into(),
+        T::MYSQL_TYPE_LONG => "int".into(),
+        T::MYSQL_TYPE_LONGLONG => "bigint".into(),
+        T::MYSQL_TYPE_FLOAT => "float".into(),
+        T::MYSQL_TYPE_DOUBLE => "double".into(),
+        T::MYSQL_TYPE_NEWDECIMAL => format!("decimal({},{})", at(0), at(1)),
+        T::MYSQL_TYPE_YEAR => "year".into(),
+        T::MYSQL_TYPE_TIMESTAMP | T::MYSQL_TYPE_TIMESTAMP2 => "timestamp".into(),
+        T::MYSQL_TYPE_DATE | T::MYSQL_TYPE_NEWDATE => "date".into(),
+        T::MYSQL_TYPE_DATETIME | T::MYSQL_TYPE_DATETIME2 => "datetime".into(),
+        T::MYSQL_TYPE_TIME | T::MYSQL_TYPE_TIME2 => "time".into(),
+        T::MYSQL_TYPE_BIT => format!("bit({})", at(1).saturating_mul(8).saturating_add(at(0))),
+        T::MYSQL_TYPE_ENUM => "enum()".into(),
+        T::MYSQL_TYPE_SET => "set()".into(),
+        T::MYSQL_TYPE_GEOMETRY => "geometry".into(),
+        T::MYSQL_TYPE_JSON => "json".into(),
+        T::MYSQL_TYPE_STRING if binary => format!("binary({})", at(1)),
+        T::MYSQL_TYPE_STRING => "char".into(),
+        T::MYSQL_TYPE_VARCHAR | T::MYSQL_TYPE_VAR_STRING if binary => "varbinary".into(),
+        T::MYSQL_TYPE_VARCHAR | T::MYSQL_TYPE_VAR_STRING => "varchar".into(),
+        T::MYSQL_TYPE_BLOB if binary => "blob".into(),
+        T::MYSQL_TYPE_BLOB => "text".into(),
+        T::MYSQL_TYPE_DECIMAL
+        | T::MYSQL_TYPE_NULL
+        | T::MYSQL_TYPE_TYPED_ARRAY
+        | T::MYSQL_TYPE_VECTOR
+        | T::MYSQL_TYPE_UNKNOWN
+        | T::MYSQL_TYPE_TINY_BLOB
+        | T::MYSQL_TYPE_MEDIUM_BLOB
+        | T::MYSQL_TYPE_LONG_BLOB => format!("{ty:?}"),
+    }
 }
 
 /// The column names the table map's optional metadata carries, when the server sent them.
@@ -127,7 +235,7 @@ pub(super) fn column_names(tme: &TableMapEvent<'_>) -> Option<Arc<[String]>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use mysql_common::binlog::BinlogCtx;
     use mysql_common::binlog::consts::{BinlogVersion, EventType};
@@ -145,6 +253,16 @@ mod tests {
         }
     }
 
+    /// [`of`] with no character set read.
+    fn read(tme: &TableMapEvent<'_>, names: &[String]) -> Option<Arc<[WireLabels]>> {
+        of(tme, names, &HashMap::new())
+    }
+
+    /// [`readable_columns`] with no character set read.
+    fn readable_as_stored(columns: Vec<EnumSetColumn>) -> Vec<WireLabels> {
+        readable_columns(columns, &HashMap::new())
+    }
+
     fn wire(column: &str, labels: Option<&[&str]>) -> WireLabels {
         WireLabels {
             column: column.into(),
@@ -153,25 +271,29 @@ mod tests {
     }
 
     #[test]
-    fn only_a_column_the_catalog_cannot_spell_is_listed() {
-        let got = lossy_columns(vec![
+    fn a_column_whose_labels_read_as_utf8_or_ascii_is_listed() {
+        let got = readable_as_stored(vec![
             col("bmp", Some(255), Some(&["a", "\u{43f}", "\u{20ac}"])),
             col("grin", Some(255), Some(&["a", GRIN])),
             col("bare", None, Some(&["x", GRIN])),
             col("unlisted", Some(45), None),
             col("latin1", Some(8), Some(&[GRIN])),
+            col("latin1_ascii", Some(8), Some(&["on", "off"])),
             col("latin1_unlisted", Some(8), None),
+            col("utf16_ascii", Some(54), Some(&["\0a"])),
             col("gbk", Some(28), Some(&[GRIN])),
         ]);
         assert_eq!(
             got,
             vec![
+                wire("bmp", Some(&["a", "\u{43f}", "\u{20ac}"])),
                 wire("grin", Some(&["a", GRIN])),
                 wire("bare", Some(&["x", GRIN])),
                 wire("unlisted", None),
+                wire("latin1_ascii", Some(&["on", "off"])),
             ]
         );
-        let bad = lossy_columns(vec![EnumSetColumn {
+        let bad = readable_as_stored(vec![EnumSetColumn {
             name: "bad".into(),
             charset: Some(255),
             labels: Some(vec![vec![0xE9], GRIN.as_bytes().to_vec()]),
@@ -180,14 +302,17 @@ mod tests {
     }
 
     #[test]
-    fn a_label_on_the_edge_of_the_basic_multilingual_plane_is_not_listed() {
+    fn a_label_on_either_side_of_the_basic_multilingual_plane_edge_is_listed() {
         let edge = "\u{FFFF}";
         let past = "\u{10000}";
-        let got = lossy_columns(vec![
+        let got = readable_as_stored(vec![
             col("edge", Some(255), Some(&[edge])),
             col("past", Some(255), Some(&[past])),
         ]);
-        assert_eq!(got, vec![wire("past", Some(&[past]))]);
+        assert_eq!(
+            got,
+            vec![wire("edge", Some(&[edge])), wire("past", Some(&[past]))]
+        );
     }
 
     fn lenenc(n: usize) -> Vec<u8> {
@@ -195,7 +320,7 @@ mod tests {
         vec![u8::try_from(n).unwrap()]
     }
 
-    fn tlv(ty: u8, value: Vec<u8>) -> Vec<u8> {
+    pub(in crate::mysql) fn tlv(ty: u8, value: Vec<u8>) -> Vec<u8> {
         [vec![ty], lenenc(value.len()), value].concat()
     }
 
@@ -213,13 +338,22 @@ mod tests {
             .collect()
     }
 
-    /// A table map of `kinds` (`'e'` ENUM, `'s'` SET, `'i'` INT) with the optional metadata `optional`.
-    fn table_map(kinds: &str, optional: Vec<u8>) -> TableMapEvent<'static> {
+    /// A table map of `kinds` (`'e'` ENUM, `'s'` SET, `'i'` INT, `'y'` YEAR, `'v'` VARCHAR, `'b'` BLOB) with the optional metadata `optional`.
+    pub(in crate::mysql) fn table_map(kinds: &str, optional: Vec<u8>) -> TableMapEvent<'static> {
         let mut types = Vec::new();
         let mut meta = Vec::new();
         for k in kinds.chars() {
             match k {
                 'i' => types.push(3),
+                'y' => types.push(13),
+                'v' => {
+                    types.push(15);
+                    meta.extend([8, 0]);
+                }
+                'b' => {
+                    types.push(252);
+                    meta.push(2);
+                }
                 'e' => {
                     types.push(254);
                     meta.extend([247, 1]);
@@ -255,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn a_table_map_lists_the_enum_and_set_columns_the_catalog_cannot_spell() {
+    fn a_table_map_lists_the_labels_of_every_enum_and_set_column() {
         let optional = [
             tlv(6, strings(&[&["a", "b"], &["c", GRIN], &["m"]])),
             tlv(5, strings(&[&["x", GRIN], &["p", "q"]])),
@@ -263,13 +397,16 @@ mod tests {
         ]
         .concat();
         let tme = table_map("iesese", optional);
-        let got = of(&tme, &names(&["id", "e1", "s1", "e2", "s2", "e3"]));
+        let got = read(&tme, &names(&["id", "e1", "s1", "e2", "s2", "e3"]));
         assert_eq!(
             got.as_deref(),
             Some(
                 &[
+                    wire("e1", Some(&["a", "b"])),
                     wire("s1", Some(&["x", GRIN])),
                     wire("e2", Some(&["c", GRIN])),
+                    wire("s2", Some(&["p", "q"])),
+                    wire("e3", Some(&["m"])),
                 ][..]
             )
         );
@@ -278,13 +415,13 @@ mod tests {
     #[test]
     fn a_table_map_without_labels_lists_each_utf8_column_as_unlisted() {
         let tme = table_map("ies", tlv(10, vec![255]));
-        let got = of(&tme, &names(&["id", "e", "s"]));
+        let got = read(&tme, &names(&["id", "e", "s"]));
         assert_eq!(
             got.as_deref(),
             Some(&[wire("e", None), wire("s", None)][..])
         );
         let latin1 = table_map("ie", tlv(10, vec![8]));
-        assert_eq!(of(&latin1, &names(&["id", "e"])), None);
+        assert_eq!(read(&latin1, &names(&["id", "e"])), None);
     }
 
     #[test]
@@ -295,24 +432,99 @@ mod tests {
         ]
         .concat();
         let tme = table_map("ee", optional);
-        let got = of(&tme, &names(&["a", "b"]));
+        let got = read(&tme, &names(&["a", "b"]));
         assert_eq!(got.as_deref(), Some(&[wire("a", Some(&[GRIN]))][..]));
     }
 
+    /// Labels in another character set are read by its characters once the stream has them; ASCII labels ask for none.
     #[test]
-    fn a_table_map_with_no_enum_or_set_column_or_only_bmp_labels_lists_nothing() {
-        let plain = table_map("ii", Vec::new());
-        assert_eq!(of(&plain, &names(&["a", "b"])), None);
-        let bmp = table_map(
-            "es",
-            [
-                tlv(6, strings(&[&["a", "\u{43f}"]])),
-                tlv(5, strings(&[&["x", "y"]])),
-                tlv(10, vec![255]),
-            ]
-            .concat(),
+    fn labels_in_another_character_set_are_read_by_its_characters() {
+        let optional = |labels: [&[u8]; 2]| {
+            let list: Vec<u8> = labels
+                .iter()
+                .flat_map(|l| [lenenc(l.len()), l.to_vec()].concat())
+                .collect();
+            [tlv(6, [vec![2], list].concat()), tlv(10, vec![8])].concat()
+        };
+        let tme = table_map("e", optional([b"a", b"\xe9"]));
+        let e = names(&["e"]);
+        assert_eq!(foreign_label_collations(&tme, &e), [8]);
+        let known = [(b"a", "a"), (b"\xe9", "\u{e9}")];
+        let latin1 = Charset::Table(known.map(|(c, t)| (c.to_vec(), t.to_string())).into());
+        let got = of(&tme, &e, &HashMap::from([(8, Arc::new(latin1))]));
+        assert_eq!(
+            got.as_deref(),
+            Some(&[wire("e", Some(&["a", "\u{e9}"]))][..])
         );
-        assert_eq!(of(&bmp, &names(&["e", "s"])), None);
+        assert_eq!(read(&tme, &e), None);
+        let ascii = table_map("e", optional([b"a", b"b"]));
+        assert!(foreign_label_collations(&ascii, &e).is_empty());
+    }
+
+    /// A text column is named unless its collation is of UTF-8 (45) or ASCII (11), and keeps its place among the table's columns; a binary one (63) is named too.
+    #[test]
+    fn a_text_column_that_is_not_utf8_is_named_with_its_collation() {
+        let foreign = crate::mysql::column_charset::foreign_collations;
+        let tme = table_map("ivvevv", tlv(2, vec![8, 1, 45, 2, 11, 3, 28]));
+        assert_eq!(foreign(&tme), [(1, 8), (5, 28)]);
+        assert_eq!(foreign(&table_map("vi", tlv(2, vec![63]))), [(0, 63)]);
+        assert_eq!(foreign(&table_map("ie", tlv(10, vec![8]))), []);
+        assert_eq!(foreign(&table_map("iv", Vec::new())), []);
+    }
+
+    #[test]
+    fn a_table_map_with_no_enum_or_set_column_lists_nothing() {
+        let plain = table_map("ii", Vec::new());
+        assert_eq!(read(&plain, &names(&["a", "b"])), None);
+    }
+
+    #[test]
+    fn a_wire_type_is_spelled_as_the_catalog_spells_it() {
+        use ColumnType as T;
+        for (ty, meta, binary, want) in [
+            (T::MYSQL_TYPE_TINY, &[][..], false, "tinyint"),
+            (T::MYSQL_TYPE_SHORT, &[], false, "smallint"),
+            (T::MYSQL_TYPE_INT24, &[], false, "mediumint"),
+            (T::MYSQL_TYPE_LONG, &[], false, "int"),
+            (T::MYSQL_TYPE_LONGLONG, &[], false, "bigint"),
+            (T::MYSQL_TYPE_FLOAT, &[4], false, "float"),
+            (T::MYSQL_TYPE_DOUBLE, &[8], false, "double"),
+            (T::MYSQL_TYPE_NEWDECIMAL, &[10, 2], false, "decimal(10,2)"),
+            (T::MYSQL_TYPE_YEAR, &[], false, "year"),
+            (T::MYSQL_TYPE_TIMESTAMP2, &[6], false, "timestamp"),
+            (T::MYSQL_TYPE_DATE, &[], false, "date"),
+            (T::MYSQL_TYPE_DATETIME2, &[0], false, "datetime"),
+            (T::MYSQL_TYPE_TIME2, &[0], false, "time"),
+            (T::MYSQL_TYPE_BIT, &[1, 0], false, "bit(1)"),
+            (T::MYSQL_TYPE_BIT, &[3, 2], false, "bit(19)"),
+            (T::MYSQL_TYPE_ENUM, &[247, 1], false, "enum()"),
+            (T::MYSQL_TYPE_SET, &[248, 1], false, "set()"),
+            (T::MYSQL_TYPE_GEOMETRY, &[4], false, "geometry"),
+            (T::MYSQL_TYPE_JSON, &[4], false, "json"),
+            (T::MYSQL_TYPE_STRING, &[254, 4], true, "binary(4)"),
+            (T::MYSQL_TYPE_STRING, &[254, 4], false, "char"),
+            (T::MYSQL_TYPE_VARCHAR, &[8, 0], true, "varbinary"),
+            (T::MYSQL_TYPE_VARCHAR, &[8, 0], false, "varchar"),
+            (T::MYSQL_TYPE_BLOB, &[2], true, "blob"),
+            (T::MYSQL_TYPE_BLOB, &[2], false, "text"),
+            (T::MYSQL_TYPE_NULL, &[], false, "MYSQL_TYPE_NULL"),
+        ] {
+            assert_eq!(wire_type_name(ty, meta, binary), want);
+        }
+    }
+
+    /// The signedness bits count the numeric columns only, the charsets the character ones only, and YEAR is never spelled unsigned.
+    #[test]
+    fn the_types_of_a_table_map_take_their_sign_and_charset_in_column_order() {
+        let tme = table_map(
+            "ivyibv",
+            [tlv(1, vec![0b1110_0000]), tlv(3, vec![63, 63, 255])].concat(),
+        );
+        let got = types(&tme, 6);
+        assert_eq!(
+            got.join(" | "),
+            "int unsigned | varbinary | year | int unsigned | blob | varchar"
+        );
     }
 
     #[test]

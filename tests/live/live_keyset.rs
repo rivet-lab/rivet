@@ -1382,6 +1382,8 @@ fn keyset_fresh_run_crash_before_first_page_does_not_skip_the_table() {
 /// (a post-data gate, or any late failure) must NOT leave a resume anchor — the next
 /// run is a fresh full pass, never a crash-recovery that skips rows updated since.
 /// Data-completion clears resume_run_id, so a subsequent failure cannot strand it.
+/// A row moved below the high-water mark tells a full pass, which delivers it once
+/// under its new key, from a resume, which skips it.
 /// RED against a build that only cleared at finalize (skipped on failure).
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -1425,19 +1427,26 @@ fn keyset_failure_after_data_complete_does_not_resume_and_skip_on_the_next_run()
         "the post-data failure must exit non-zero"
     );
 
-    // Run 2: a deliberate full re-run. It MUST re-read all 1000 (total 2000), NOT
-    // resume from the high-water mark. A total of 1000 means Run 1's stale
-    // resume_run_id made Run 2 a crash-recovery that skipped the whole table.
+    conn.query_drop(format!(
+        "UPDATE {table} SET uid = 'id-000000' WHERE uid = 'id-001000'"
+    ))
+    .unwrap();
+
     let r2 = run_rivet_export(&cfg, &export);
     assert!(
         r2.status.success(),
         "run 2 stderr:\n{}",
         String::from_utf8_lossy(&r2.stderr)
     );
-    let (count2, _) = read_uid_set(&rig.out_dir());
+    let (count2, keys2) = read_uid_set(&rig.out_dir());
+    let expected: BTreeSet<String> = (0..1000).map(|n| format!("id-{n:06}")).collect();
     assert_eq!(
-        count2, 2000,
-        "the re-run after a post-data failure must FULLY re-read (total 2000); {count2} == 1000 means a stale resume anchor silently skipped the table"
+        keys2, expected,
+        "the re-run after a post-data failure must read the table from its start; a missing id-000000 means a stale resume anchor skipped it"
+    );
+    assert_eq!(
+        count2, 1000,
+        "the re-run removes the parts of the failed run, so each row lies once"
     );
 }
 

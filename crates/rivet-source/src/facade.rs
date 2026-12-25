@@ -10,12 +10,12 @@ pub mod source {
     pub use crate::config::url::url_tls;
     pub use crate::error::StatementDurationTimeout;
     pub use crate::source::{
-        BatchSink, ExportRequest, PG_TEMP_BYTES_KEY, Source, TableIntrospection,
-        code_a_missing_relation, keyset_keys_primary_first, missing_relation_refusal,
-        names_a_missing_relation, non_empty_keys, oracle_feature_missing, refuse_decimal_overflow,
-        refuse_non_json, refuse_override_wire_mismatch, refuse_unbuildable_override,
-        split_key_list, unsafe_mapping_refusal, value_within_ceiling, verify_wire_columns,
-        warn_if_tls_disabled,
+        BatchSink, CursorEdge, ExportRequest, PG_TEMP_BYTES_KEY, Source, TableIntrospection,
+        code_a_missing_relation, code_read_failure, keyset_keys_primary_first,
+        missing_relation_refusal, names_a_missing_relation, non_empty_keys, oracle_feature_missing,
+        read_export, refuse_decimal_overflow, refuse_non_json, refuse_override_wire_mismatch,
+        refuse_unbuildable_override, split_key_list, unsafe_mapping_refusal, value_within_ceiling,
+        verify_wire_columns, warn_if_tls_disabled,
     };
     pub mod batch_controller {
         pub use crate::source::batch_controller::{
@@ -33,16 +33,17 @@ pub mod source {
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::source::cdc::assert_names_refused_port;
         pub use crate::source::cdc::{
-            CdcConfig, CdcOpts, CdcSchemaResolver, ChangeEvent, ChangeOp, ChangeStream, DrainMode,
-            MONGO_CDC_HINT, MSSQL_CDC_HINT, MYSQL_CDC_HINT, ORACLE_CDC_HINT, PG_CDC_HINT,
-            PeekBound, Position, PriorRun, ReadableColumns, ResidentBytes, RowImage, TxnFramer,
-            TxnSeq, create_change_stream, enrich_schema_and_table, ensure_checkpoint_anchor,
-            grants_moved_mid_resolve, lob_delete_refusal, max_tx_bytes, max_tx_rows,
-            named_image_arity_mismatch, open_partial_image_refusal, partial_image_refusal,
-            refuse_a_partial_image, refuse_by_override_table, resolve_cdc_columns,
-            resolve_checkpoint, retype_for_stream, run, schema_read_error, source_type_from_url,
-            spill_dir_for, stream_override_refusal, table_unreadable, undeclared_key_column,
-            validate_table_ident, with_setup_hint,
+            CdcConfig, CdcOpts, CdcSchemaResolver, ChangeEvent, ChangeOp, ChangeStream,
+            DeclaredText, DrainMode, MONGO_CDC_HINT, MSSQL_CDC_HINT, MYSQL_CDC_HINT,
+            ORACLE_CDC_HINT, PG_CDC_HINT, PeekBound, Position, PriorRun, ReadableColumns,
+            ResidentBytes, RowImage, TxnFramer, TxnSeq, create_change_stream,
+            enrich_schema_and_table, ensure_checkpoint_anchor, grants_moved_mid_resolve,
+            lob_delete_refusal, max_tx_bytes, max_tx_rows, named_image_arity_mismatch,
+            open_partial_image_refusal, partial_image_refusal, refuse_a_partial_image,
+            refuse_by_override_table, resolve_cdc_columns, resolve_checkpoint, retype_for_stream,
+            run, schema_read_error, source_type_from_url, spill_dir_for, stream_override_refusal,
+            table_absent, table_unreadable, undeclared_key_column, validate_table_ident,
+            with_setup_hint,
         };
         pub mod checkpoint_identity {
             pub use crate::source::cdc::checkpoint_identity::{
@@ -73,7 +74,7 @@ pub mod source {
             pub use crate::source::cdc::value::{
                 CellRefusal, CellRules, MysqlCellFix, RivetValue, WireLabels, ZERO_DATE,
                 build_column, cells_checksum, is_buildable, iso_nanos_zone, mysql_cell_fix,
-                prints_stamp_text, stamp_iso_nanos, stamp_text,
+                prints_stamp_text, stamp_iso_nanos, stamp_text, utf8_cell,
             };
         }
         pub mod sink {
@@ -95,7 +96,7 @@ pub mod source {
         pub use crate::source::engine_interface::ReadsNothing;
         pub use crate::source::engine_interface::{
             CdcAnchor, ColumnGrants, EngineInterface, Engines, KeyRange, NoKeyTypes,
-            RecordedKeyTypes, no_key_ranges,
+            RecordedKeyTypes, SlotMove, no_key_ranges,
         };
     }
     pub mod init {

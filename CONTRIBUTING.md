@@ -2,7 +2,7 @@
 
 ## Toolchain
 
-This project uses Rust **1.94** (edition 2024). The pinned toolchain is defined
+This project uses Rust **1.100** (edition 2024). The pinned toolchain is defined
 in `rust-toolchain.toml` — running `cargo build` will automatically use it if
 you have `rustup` installed.
 
@@ -23,10 +23,21 @@ disagreement between them is a finding. An absent credential is a SKIP the cell
 names (`bq_target()` returns `None`), never an empty result that reads as
 agreement.
 
+## Fast optimised build
+
+```bash
+cargo build --profile local --bin rivet   # target/local/rivet
+```
+
+`local` is `release` without link-time optimisation and with incremental builds. After an edit in one
+engine crate it rebuilds in seconds, where `cargo build --release` takes minutes. The binary spends
+more CPU than a release build, so never use it for a performance measurement, the release gate or a
+published artifact.
+
 ## Before submitting changes
 
 ```bash
-make pr-ready                  # what a PR must pass; paste the summary block it prints into the PR body
+make pr-ready                  # optional: all a PR must pass in one local run; CI runs the full suite on every PR
 make pr-ready ARGS=--fast      # the same without mutation testing (reported NOT RUN, never omitted)
 make live CMD="cargo nextest run --run-ignored only -E 'test(name)'"   # a live run, in a machine-wide slot
 make hunt-dry ARGS=--auto      # plan a bug hunt (dev/pytools/hunt.py; ARGS=--list-lenses, LENS=cdc); make hunt runs it
@@ -130,7 +141,7 @@ Rust API docs (`///` on public items) should also be English when added.
 
 ## Tests
 
-- Run the offline suite with `cargo nextest run` before submitting changes (see below for why not plain `cargo test`).
+- Before submitting changes run the tests they affect, `cargo nextest run -E '<filter>'` (see below for why not plain `cargo test`); CI runs the full offline suite.
 - For database-dependent behavior, use the Docker Compose services and scripts under `dev/`.
 - Regression matrix harnesses live under [`dev/matrices/`](dev/matrices/README.md) — run `python3 -m dev.pytools.matrices --tier=pr` before release.
 - New code should include unit tests. Integration tests go in `tests/`.

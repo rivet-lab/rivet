@@ -449,7 +449,7 @@ pub(crate) fn apply_m8_resume_decisions(
         run_id,
         &*dest,
         summary,
-        Some(&listing_basenames(&listing)),
+        present_basenames(&*dest).as_ref(),
         super::part_keys::ContentCheck::of(plan, &*dest).as_ref(),
         &mut stats,
     )?;
@@ -477,6 +477,7 @@ pub(crate) fn apply_m8_resume_decisions(
 fn listing_basenames(listing: &[crate::destination::ObjectMeta]) -> Listed {
     listing
         .iter()
+        .filter(|m| !crate::pipeline::dead_parts::is_quarantined(&m.key))
         .map(|m| {
             let base = m.key.rsplit('/').next().unwrap_or(&m.key).to_string();
             (base, m.size_bytes)
@@ -548,6 +549,7 @@ fn rehydrate_and_reset(
             );
         }
     }
+    let mut set_aside: std::collections::BTreeSet<String> = Default::default();
     if reset {
         for path in prune_superseded_attempts(summary, &state.list_chunk_tasks_for_run(run_id)?) {
             let base = path.rsplit('/').next().unwrap_or(&path);
@@ -559,9 +561,46 @@ fn rehydrate_and_reset(
             {
                 quarantine_move(dest, &path, run_id, &summary.export_name, stats);
             }
+            set_aside.insert(base.to_string());
+        }
+    }
+    let logged = state.list_files_for_run(run_id)?;
+    for name in unadopted_parts(summary, run_id, &logged, listed) {
+        if !set_aside.contains(&name) {
+            quarantine_move(dest, &name, run_id, &summary.export_name, stats);
         }
     }
     Ok(rehydrated)
+}
+
+/// The listed parts `run_id` wrote, by their name or by `logged`, that this resume did not adopt: their chunk is read again, so they would stand beside its new part.
+fn unadopted_parts(
+    summary: &RunSummary,
+    run_id: &str,
+    logged: &[crate::state::FileRecord],
+    listed: Option<&Listed>,
+) -> std::collections::BTreeSet<String> {
+    if seeded!("resume-keeps-a-part-of-an-unfinished-chunk", true, false) {
+        return Default::default();
+    }
+    let base = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
+    let adopted: std::collections::BTreeSet<String> = summary
+        .manifest_parts
+        .iter()
+        .map(|p| base(&p.path))
+        .collect();
+    let logged: std::collections::BTreeSet<String> =
+        logged.iter().map(|f| base(&f.file_name)).collect();
+    let own = |name: &str| {
+        crate::pipeline::dead_parts::written_by(name, &summary.export_name, run_id)
+            || logged.contains(name)
+    };
+    listed
+        .into_iter()
+        .flat_map(|l| l.keys())
+        .filter(|name| own(name) && !adopted.contains(*name))
+        .cloned()
+        .collect()
 }
 
 /// ADR-0012 M9 — best-effort move of a destination object to the quarantine prefix.
@@ -979,6 +1018,65 @@ pub(crate) mod tests {
         );
     }
 
+    /// The part of a chunk the crashed run never completed leaves the prefix, whether the state logged it or only its name says whose it is.
+    #[test]
+    fn a_resume_sets_aside_the_parts_of_a_chunk_it_reads_again() {
+        use crate::pipeline::commit::{chunk_part_filename, run_mark};
+        let run_id = "orders_20260101T000000.123_4242";
+        let part =
+            |run: &str, index: i64| chunk_part_filename(run_mark(run), "orders", index, "parquet");
+        let (done, unlogged, foreign) = (part(run_id, 0), part(run_id, 1), part("other", 1));
+        let logged = chunk_part_filename(0, "orders", 2, "parquet");
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        state
+            .insert_chunk_tasks(run_id, &[(1, 10), (11, 20), (21, 30)])
+            .unwrap();
+        for name in [&done, &logged] {
+            state
+                .record_file(FilePart {
+                    run_id,
+                    export_name: "orders",
+                    file_name: name,
+                    rows: 10,
+                    bytes: 1,
+                    format: "parquet",
+                    compression: None,
+                    cursor_high: None,
+                })
+                .unwrap();
+        }
+        state
+            .complete_chunk_task(run_id, 0, 10, Some(done.as_str()))
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for name in [&done, &unlogged, &foreign, &logged] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let mut plan = test_plan();
+        plan.destination.path = Some(dir.path().to_string_lossy().into_owned());
+        let mut summary =
+            crate::pipeline::summary::RunSummary::stub_for_testing(run_id, String::from("orders"));
+
+        let stats = apply_m8_resume_decisions(&state, run_id, &plan, &mut summary).unwrap();
+
+        let mut stays = vec![done.clone(), foreign];
+        stays.sort();
+        assert_eq!(prefix_files(dir.path()), stays);
+        let mut aside = vec![unlogged, logged];
+        aside.sort();
+        assert_eq!(
+            prefix_files(&dir.path().join(QUARANTINE_PREFIX).join(run_id)),
+            aside
+        );
+        assert_eq!(stats.quarantined_moved, 2);
+        let declared: Vec<&str> = summary
+            .manifest_parts
+            .iter()
+            .map(|p| p.path.as_str())
+            .collect();
+        assert_eq!(declared, vec![done.as_str()]);
+    }
+
     /// A chunk re-run after a crash must contribute ONE part, not its abandoned attempt as well.
     #[test]
     fn an_interrupted_chunks_rotated_parts_are_not_declared_by_the_resume() {
@@ -990,8 +1088,8 @@ pub(crate) mod tests {
             .insert_chunk_tasks(run_id, &[(1, 100), (101, 200)])
             .unwrap();
 
-        let done_base = crate::pipeline::commit::chunk_part_filename("orders", 0, "parquet");
-        let lost_base = crate::pipeline::commit::chunk_part_filename("orders", 1, "parquet");
+        let done_base = crate::pipeline::commit::chunk_part_filename(0, "orders", 0, "parquet");
+        let lost_base = crate::pipeline::commit::chunk_part_filename(0, "orders", 1, "parquet");
         let done: Vec<String> = (0..2)
             .map(|i| crate::pipeline::commit::part_indexed_name(&done_base, i, 2))
             .collect();
@@ -1053,8 +1151,8 @@ pub(crate) mod tests {
         let run_id = "r_twice";
         state.insert_chunk_tasks(run_id, &[(1, 100)]).unwrap();
 
-        let abandoned = crate::pipeline::commit::chunk_part_filename("orders", 0, "parquet");
-        let survivor = crate::pipeline::commit::chunk_part_filename("orders", 0, "parquet");
+        let abandoned = crate::pipeline::commit::chunk_part_filename(0, "orders", 0, "parquet");
+        let survivor = crate::pipeline::commit::chunk_part_filename(0, "orders", 0, "parquet");
         assert_ne!(
             abandoned, survivor,
             "fixture is inert — two attempts must produce DIFFERENT names, which is what the \
@@ -1110,8 +1208,9 @@ pub(crate) mod tests {
         let state =
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
         let run_id = "r_partial";
-        let done_part = crate::pipeline::commit::chunk_part_filename("orders", 0, "parquet");
-        let abandoned_part = crate::pipeline::commit::chunk_part_filename("orders", 1, "parquet");
+        let done_part = crate::pipeline::commit::chunk_part_filename(0, "orders", 0, "parquet");
+        let abandoned_part =
+            crate::pipeline::commit::chunk_part_filename(0, "orders", 1, "parquet");
         state
             .insert_chunk_tasks(run_id, &[(1, 100), (101, 200)])
             .unwrap();
@@ -1334,8 +1433,8 @@ pub(crate) mod tests {
         let run_id = "m8stale";
         let dir = tempfile::tempdir().unwrap();
 
-        let p0 = crate::pipeline::commit::chunk_part_filename("orders", 0, "parquet");
-        let p1 = crate::pipeline::commit::chunk_part_filename("orders", 1, "parquet");
+        let p0 = crate::pipeline::commit::chunk_part_filename(0, "orders", 0, "parquet");
+        let p1 = crate::pipeline::commit::chunk_part_filename(0, "orders", 1, "parquet");
         std::fs::write(dir.path().join(&p0), b"AAAAA").unwrap();
         std::fs::write(dir.path().join(&p1), b"BBBBBBB").unwrap();
 

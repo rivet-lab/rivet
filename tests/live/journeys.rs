@@ -162,7 +162,10 @@ impl Feed {
     /// The key and the integer value of a row the way ClickHouse reads them in a loaded table.
     fn loaded_as(&self) -> (&'static str, &'static str) {
         match LiveSource::of(self.kind) {
-            LiveSource::Sql(_) => ("id", "v"),
+            LiveSource::Sql(_) => match &self.stream {
+                Some(stream) => (stream.borrow().pk(), stream.borrow().value()),
+                None => ("id", "v"),
+            },
             LiveSource::Mongo => (
                 "_id",
                 "toInt64(replaceAll(JSONExtractRaw(document, 'v'), '\"', ''))",
@@ -745,6 +748,7 @@ impl Walker {
                 }
                 self.says(&said, &["nothing to repair".to_string()]);
             }
+            Leaf::StateMoveSlot => self.kept_its_parts(parts.as_ref()),
             Leaf::StateVacuum => reads_only(),
             Leaf::StateCopy => {
                 reads_only();
@@ -1503,6 +1507,13 @@ fn j07_cdc_cycle_mysql() {
 #[ignore = "live: requires docker compose stand"]
 fn j07_cdc_cycle_mssql() {
     walk("j07_cdc_cycle", SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn j07_cdc_cycle_oracle() {
+    walk("j07_cdc_cycle", SourceType::Oracle)
 }
 
 #[test]

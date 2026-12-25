@@ -10,10 +10,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use rivet::config::SourceType;
+use rivet::types::kind::CommonKind;
 use rivet_core::facade::types::target::ExportTarget;
 
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_type_fidelity::delivery_of;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Render {
@@ -150,8 +153,34 @@ fn ledger(engine: &str) -> Ledger {
             .as_sequence()
             .map(|v| v.iter().filter_map(s).collect())
             .unwrap_or_default(),
-        rows,
+        rows: holding_every_kind(engine, rows),
     }
+}
+
+/// Whether a ledger row delivered as `delivery` is a column read as `kind`.
+fn is_of(kind: CommonKind, delivery: &str) -> bool {
+    if kind == CommonKind::Interval {
+        return delivery == "iso8601_duration";
+    }
+    let long_time = kind == CommonKind::Time && delivery == "time_beyond_day";
+    long_time || delivery.starts_with(delivery_of(kind).2)
+}
+
+/// `rows`, once every common kind the change stream of `engine` captures has a row among them.
+fn holding_every_kind(engine: &str, rows: Vec<Row>) -> Vec<Row> {
+    let source = SourceType::ALL.iter().find(|s| s.label() == engine);
+    let kinds = rivet::engines::of(*source.expect("an engine of the ledger"))
+        .types()
+        .cdc_common_kinds();
+    let missing: Vec<CommonKind> = kinds
+        .into_iter()
+        .filter(|&k| !rows.iter().any(|r| is_of(k, &r.delivery)))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "engines.{engine}: the change stream captures {missing:?} and no row delivers it"
+    );
+    rows
 }
 
 /// `render.duck` for a type DuckDB cannot read exactly (Decimal256 reads as DOUBLE, ADR-0038 CP11).
@@ -270,29 +299,30 @@ struct Stand<'a> {
     /// Both rigs carry `census_oracle()`: their parts and state DBs are visible to DuckDB.
     cdc: Rig,
     batch: Rig,
-    /// A second export (CDC, or a full batch where the engine's stream is not loadable) into the fake-gcs bucket that `rivet load` puts into ClickHouse.
+    /// A second CDC export into the fake-gcs bucket that `rivet load` puts into ClickHouse.
     warehouse: Option<Warehouse>,
 }
 
-/// A rig loaded into a scratch ClickHouse database, dropped on drop; a CDC load reads through a view that hides deleted rows.
+/// A rig loaded into a scratch ClickHouse database, dropped on drop.
 struct Warehouse {
     rig: Rig,
     db: String,
     view: String,
-    changes: bool,
+    /// The source folds bare names up, so the loaded columns are upper case.
+    folded: bool,
 }
 
 impl Warehouse {
-    /// The relation the queries read: the dedup view of a CDC load, a lower-cased view of a batch table.
+    /// The relation the queries read: the dedup view, or a lower-cased view over it where the source folds names up.
     fn rel(&self) -> String {
-        if self.changes {
-            self.view.clone()
-        } else {
+        if self.folded {
             format!("{}_lc", self.view)
+        } else {
+            self.view.clone()
         }
     }
 
-    /// Lower-case view over a batch-loaded table, whose server-folded names ClickHouse reads case-sensitively.
+    /// Lower-case view over a loaded table, whose server-folded names ClickHouse reads case-sensitively.
     fn lower_view(&self) {
         let cols: Vec<String> = clickhouse_run_sql_json(&format!(
             "SELECT name FROM system.columns WHERE database = '{}' AND table = '{}' ORDER BY position",
@@ -322,11 +352,7 @@ impl Warehouse {
 
     /// The `WHERE` that keeps only live rows of the loaded relation.
     fn live(&self) -> &'static str {
-        if self.changes {
-            " WHERE NOT __is_deleted"
-        } else {
-            ""
-        }
+        " WHERE NOT __is_deleted"
     }
 }
 
@@ -343,21 +369,16 @@ const CH_PASSWORD_ENV: &str = "RIVET_TEST_CH_PASSWORD";
 
 /// `rig` exporting to the fake-gcs bucket as `<view>_wh` and loading into a fresh ClickHouse database; the view is named `view`.
 fn warehouse(rig: Rig, view: &str) -> Warehouse {
-    warehouse_of(rig.cdc("initial: snapshot"), view, true, "id")
+    warehouse_of(rig, view, "id")
 }
 
-/// `rig` as a `mode: full` batch export keyed on `pk` loaded into a fresh ClickHouse database; the loaded table is `view`.
-#[cfg(feature = "oracle")]
-fn warehouse_batch(rig: Rig, view: &str, pk: &str) -> Warehouse {
-    warehouse_of(rig.mode("full"), view, false, pk)
-}
-
-/// The shared wiring of [`warehouse`] and [`warehouse_batch`].
-fn warehouse_of(rig: Rig, view: &str, changes: bool, pk: &str) -> Warehouse {
+/// The shared wiring of [`warehouse`] and the Oracle leg, whose `pk` is spelled `ID`.
+fn warehouse_of(rig: Rig, view: &str, pk: &str) -> Warehouse {
     ensure_gcs_bucket(CH_BUCKET);
     let db = unique_name("ledger_ch");
     clickhouse_run_sql_json(&format!("CREATE DATABASE {db}"));
     let rig = rig
+        .cdc("initial: snapshot")
         .export_named(&format!("{view}_wh"))
         .dest_gcs(CH_BUCKET, &unique_name("ledger"), FAKE_GCS_ENDPOINT)
         .top_line(&format!(
@@ -368,7 +389,7 @@ fn warehouse_of(rig: Rig, view: &str, changes: bool, pk: &str) -> Warehouse {
         rig,
         db,
         view: view.to_string(),
-        changes,
+        folded: pk == "ID",
     }
 }
 
@@ -385,7 +406,7 @@ fn load(st: &Stand) {
     if let Some(w) = &st.warehouse {
         w.rig
             .load_ok(&[], &[(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
-        if !w.changes {
+        if w.folded {
             w.lower_view();
         }
     }
@@ -2246,9 +2267,9 @@ fn oracle_cdc_delivers_values_as_batch_does() {
     let cdc = Rig::oracle_cdc(t.name())
         .cdc_line("initial: snapshot")
         .export_line(&declared);
-    let wh = warehouse_batch(
-        Rig::oracle_batch(t.name()).export_line(&declared),
-        t.name(),
+    let wh = warehouse_of(
+        Rig::oracle_cdc(t.name()).export_line(&declared),
+        &format!("RIVET_{}", t.name()),
         "ID",
     );
     let batch = batch_named(Rig::oracle_batch(t.name()), t.name()).export_line(&declared);

@@ -304,7 +304,12 @@ fn dispatch_load(
 }
 
 fn dispatch_completions(shell: clap_complete::Shell) -> Result<()> {
-    clap_complete::generate(shell, &mut Cli::command(), "rivet", &mut std::io::stdout());
+    clap_complete::generate(
+        shell,
+        &mut Cli::command(),
+        "rivet",
+        &mut rivet_core::facade::console::stdout(),
+    );
     Ok(())
 }
 
@@ -370,12 +375,15 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         opts: CdcOpts {
             server_id: a.server_id,
             slot: a.slot,
+            publication: None,
             capture_instance: a.capture_instance,
             engine: source_type,
             canonical_json: false,
             configured_tables: a.table.clone(),
             keyed_tables: Vec::new(),
             resolved_grants: None,
+            declared_text: crate::source::cdc::DeclaredText::default(),
+            export_args: None,
         },
     };
     let Some(dir) = a.output else {
@@ -992,6 +1000,7 @@ fn dispatch_state(action: StateAction) -> Result<()> {
             let p = if p.is_empty() { None } else { Some(p) };
             pipeline::accept_state(ENGINES, &config, &export, p.as_ref())
         }
+        StateAction::MoveSlot { config, export } => pipeline::move_slot(ENGINES, &config, &export),
         StateAction::Files {
             config,
             export,

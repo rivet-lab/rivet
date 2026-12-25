@@ -154,8 +154,8 @@ fn write_lower_hex(writer: &mut dyn Write, bytes: &[u8]) -> Result<()> {
     let mut chunk = [0u8; 1024];
     for slab in bytes.chunks(chunk.len() / 2) {
         let (text, _) = chunk.split_at_mut(slab.len().saturating_mul(2));
-        for (pair, &b) in text.chunks_exact_mut(2).zip(slab) {
-            pair.copy_from_slice(&[digit(b >> 4), digit(b & 0x0f)]);
+        for (pair, &b) in text.as_chunks_mut::<2>().0.iter_mut().zip(slab) {
+            *pair = [digit(b >> 4), digit(b & 0x0f)];
         }
         writer.write_all(text)?;
     }

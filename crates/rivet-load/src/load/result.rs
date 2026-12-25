@@ -103,6 +103,8 @@ struct Journal {
     jobs: Vec<WarehouseJob>,
     /// The files and runs the load consumed (the ledger's) and the rows it landed (the warehouse's).
     consumed: Option<(u64, u64, u64)>,
+    /// Whether the prefix held runs and not one was Success.
+    no_success: bool,
 }
 
 impl JobJournal {
@@ -127,6 +129,16 @@ impl JobJournal {
     #[expect(clippy::as_conversions)]
     pub(crate) fn consumed(&self, files: usize, runs: usize, landed: u64) {
         self.journal().consumed = Some((files as u64, runs as u64, landed));
+    }
+
+    /// Record that the prefix held runs and not one was Success.
+    pub(crate) fn no_success_staged(&self) {
+        self.journal().no_success = true;
+    }
+
+    /// Whether nothing told that the staged runs are all short of Success.
+    pub(crate) fn has_success_staged(&self) -> bool {
+        !self.journal().no_success
     }
 
     /// The jobs recorded so far.

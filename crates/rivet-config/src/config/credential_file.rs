@@ -41,16 +41,44 @@ pub fn google_key(field: &str, path: &str) -> crate::error::Result<SecretBytes> 
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Err(invalid("is empty".into()));
     }
-    match serde_json::from_slice::<serde_json::Value>(&bytes) {
-        Ok(serde_json::Value::Object(_)) => {}
+    let mut key = match serde_json::from_slice::<serde_json::Value>(&bytes) {
+        Ok(key @ serde_json::Value::Object(_)) => key,
         Ok(_) => return Err(invalid("is not a JSON object".into())),
         Err(e) => return Err(invalid(format!("is not valid JSON ({e})"))),
-    }
-    reqsign::GoogleCredential::from_slice(&bytes).map_err(|_| {
-        invalid(
+    };
+    let Some(kind) = key_kind(&key) else {
+        return Err(invalid(
             "is JSON but not a service_account, impersonated_service_account or external_account key (an authorized_user file from `gcloud auth application-default login` is not accepted here)"
                 .into(),
-        )
-    })?;
-    Ok(bytes)
+        ));
+    };
+    if key.get("type").and_then(|t| t.as_str()) == Some(kind) {
+        return Ok(bytes);
+    }
+    if let serde_json::Value::Object(fields) = &mut key {
+        fields.insert("type".into(), kind.into());
+    }
+    Ok(SecretBytes::from(key.to_string().into_bytes()))
+}
+
+/// The type of Google key whose signing fields `key` holds, whatever its own `type` says.
+fn key_kind(key: &serde_json::Value) -> Option<&'static str> {
+    let text = |pointer: &str| key.pointer(pointer).is_some_and(|v| v.is_string());
+    let all = |pointers: &[&str]| pointers.iter().all(|p| text(p));
+    if all(&["/private_key", "/client_email"]) {
+        return Some("service_account");
+    }
+    if all(&[
+        "/service_account_impersonation_url",
+        "/source_credentials/client_id",
+        "/source_credentials/client_secret",
+        "/source_credentials/refresh_token",
+    ]) {
+        return Some("impersonated_service_account");
+    }
+    let sourced = text("/credential_source/file") || text("/credential_source/url");
+    if sourced && all(&["/audience", "/subject_token_type", "/token_url"]) {
+        return Some("external_account");
+    }
+    None
 }

@@ -6,7 +6,7 @@
 # so a new command, or a new flag on one, is graded with no edit here. The other rows each name one narrower test.
 
 axis: Leaf
-engines: [run, check, doctor, cdc, load, compact, state show, state reset, state accept, state files, state reset-chunks, state chunks, state progression, state runs, state finish-run, state copy, state vacuum, state loads, completions, init, plan, apply, repair, validate, reconcile, metrics, schema config, schema cli, schema errors, journal]
+engines: [run, check, doctor, cdc, load, compact, state show, state reset, state accept, state move-slot, state files, state reset-chunks, state chunks, state progression, state runs, state finish-run, state copy, state vacuum, state loads, completions, init, plan, apply, repair, validate, reconcile, metrics, schema config, schema cli, schema errors, journal]
 
 scenarios:
   - id: last_zero_is_not_an_empty_state

@@ -140,8 +140,8 @@ impl KeyPairSigner {
 /// `SHA256:<base64 of the SHA-256 of the public key's DER>` — how Snowflake names a registered key.
 fn public_key_fingerprint(pem: &str) -> Option<String> {
     use base64::Engine as _;
-    let private = rsa::RsaPrivateKey::from_pkcs8_pem(pem)
-        .or_else(|_| rsa::RsaPrivateKey::from_pkcs1_pem(pem))
+    let private = rsa::PrivateKey::from_pkcs8_pem(pem)
+        .or_else(|_| rsa::PrivateKey::from_pkcs1_pem(pem))
         .ok()?;
     let der = private.to_public_key().to_public_key_der().ok()?;
     let digest = Sha256::digest(der.as_bytes());
@@ -205,7 +205,7 @@ fn shared_http() -> Result<reqwest::blocking::Client> {
     if let Some(http) = HTTP.get() {
         return Ok(http.clone());
     }
-    let built = reqwest::blocking::Client::builder()
+    let built = crate::http::blocking_client(Vec::new())?
         .timeout(HTTP_TIMEOUT)
         .user_agent(concat!("rivet/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -796,7 +796,7 @@ mod tests {
             Some(FINGERPRINT)
         );
         let token = signer.token(T0).unwrap();
-        let public = rsa::RsaPrivateKey::from_pkcs8_pem(TEST_RSA_PKCS8_PEM)
+        let public = rsa::PrivateKey::from_pkcs8_pem(TEST_RSA_PKCS8_PEM)
             .unwrap()
             .to_public_key()
             .to_public_key_pem(rsa::pkcs8::LineEnding::LF)

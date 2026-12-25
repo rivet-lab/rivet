@@ -134,7 +134,7 @@ fn plan_and_apply_full_export_round_trip() {
     assert!(
         !parquet.is_empty(),
         "at least 1 parquet file must exist after apply; out_dir: {:?}",
-        &rig.out_dir()
+        rig.out_dir()
     );
     // Back the round-trip claim with an independent destination read.
     assert_eq!(
@@ -560,7 +560,7 @@ fn apply_force_flag_bypasses_expired_plan() {
     assert!(
         !parquet.is_empty(),
         "parquet file must exist after forced apply; out_dir: {:?}",
-        &rig.out_dir()
+        rig.out_dir()
     );
     // "Data must actually be exported" — back it with a destination read.
     assert_eq!(

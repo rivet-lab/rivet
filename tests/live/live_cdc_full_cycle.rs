@@ -79,9 +79,9 @@ fn shaped(rig: Rig, table: &str, pk: &str, bq: &BqLive) -> Rig {
         .top_line(&bq.load_line(&format!(", pk: [{pk}]")))
 }
 
-/// The scenario itself — one body, four engines.
+/// The scenario itself — one body, every engine.
 fn full_cycle(mut scn: CdcScenario, bq: BqLive) {
-    let table = scn.table.clone();
+    let table = scn.landed();
     let changes = format!("{table}__changes");
     let _cleanup = bq.cleanup(&[&table, &changes]);
 
@@ -249,6 +249,136 @@ fn full_cdc_cycle_mongo() {
     full_cycle(scn, bq);
 }
 
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + BigQuery creds"]
+fn an_oracle_stream_passes_the_full_cdc_cycle() {
+    let Some(bq) = BqLive::from_env("cycle_ora") else {
+        return;
+    };
+    let _oracle = needs::<Oracle>();
+    let scn = CdcScenario::oracle_with("cycle_ora", |r, t| {
+        shaped(r, &format!("RIVET.{t}"), "ID", &bq)
+    });
+    full_cycle(scn, bq);
+}
+
+/// The live rows of `table` in BigQuery without the key, one JSON text each, ordered by the key.
+#[cfg(feature = "oracle")]
+fn live_rows(bq: &BqLive, table: &str) -> Vec<String> {
+    bq.read_bq_rows(&format!(
+        "SELECT TO_JSON_STRING((SELECT AS STRUCT t.* EXCEPT (ID, __is_deleted))) AS r \
+         FROM `{}.{}.{table}` AS t WHERE NOT IFNULL(__is_deleted, FALSE) ORDER BY ID",
+        bq.project, bq.dataset
+    ))
+    .iter()
+    .map(|r| r["r"].as_str().expect("a row").to_string())
+    .collect()
+}
+
+/// `(id, v)` of the live rows of `table` in BigQuery and of the Oracle table `t`, one JSON text per row in key order.
+#[cfg(feature = "oracle")]
+fn live_pairs_and_source_pairs(bq: &BqLive, table: &str, t: &str) -> (Vec<String>, Vec<String>) {
+    let landed = bq
+        .read_bq_rows(&format!(
+            "SELECT FORMAT('%d=%d', CAST(ID AS INT64), CAST(V AS INT64)) AS r \
+             FROM `{}.{}.{table}` WHERE NOT IFNULL(__is_deleted, FALSE) ORDER BY ID",
+            bq.project, bq.dataset
+        ))
+        .iter()
+        .map(|r| r["r"].as_str().expect("a row").to_string())
+        .collect();
+    let source = ora_text_rows(&format!(
+        "SELECT TO_CHAR(id) || '=' || TO_CHAR(v) FROM {t} ORDER BY id"
+    ))
+    .iter()
+    .map(|r| r[0].clone().expect("a row"))
+    .collect();
+    (landed, source)
+}
+
+/// A key updated twice in one transaction and across two, a key moved, a key deleted and inserted again: BigQuery holds Oracle's rows after each cycle, in both layouts.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + BigQuery creds"]
+fn the_order_of_oracle_changes_decides_the_live_row_after_a_load() {
+    let Some(bq) = BqLive::from_env("order_ora") else {
+        return;
+    };
+    let _oracle = needs::<InTurn<Oracle>>();
+    for layout in ["log_view", "base_buffer"] {
+        let mut s = CdcScenario::oracle_with("order_ora", |rig, _| {
+            rig.cdc("initial: snapshot")
+                .dest_gcs_live(&bq.bucket, &format!("{}/{layout}", bq.prefix))
+                .top_line(&bq.load_line(&format!(", pk: [ID], layout: {layout}")))
+        });
+        let (t, table) = (s.table.clone(), s.landed());
+        let _cleanup = bq.cleanup(&[&table, &format!("{table}__changes")]);
+        (1..=5).for_each(|id| s.insert(id));
+        let cycle = |s: &CdcScenario, step: &str| {
+            s.rig.run_ok();
+            load_ok(&s.rig);
+            if layout == "base_buffer" {
+                compact_ok(&s.rig);
+            }
+            let (landed, source) = live_pairs_and_source_pairs(&bq, &table, &t);
+            assert_eq!(landed, source, "{layout}, {step}");
+        };
+        cycle(&s, "snapshot");
+        s.insert(6);
+        ora_exec(&format!(
+            "BEGIN UPDATE {t} SET v = 30 WHERE id = 3; UPDATE {t} SET v = 31 WHERE id = 3; END;"
+        ));
+        s.sql(&format!("UPDATE {t} SET v = 98 WHERE id = 1"));
+        s.sql(&format!("UPDATE {t} SET v = 97 WHERE id = 1"));
+        ora_exec(&format!(
+            "BEGIN UPDATE {t} SET id = 9 WHERE id = 4; DELETE FROM {t} WHERE id = 2; END;"
+        ));
+        cycle(&s, "changes");
+        s.insert(2);
+        s.delete(9);
+        cycle(&s, "a key inserted again");
+        assert_eq!(
+            bq.read_bq_count_where(&table, "NOT IFNULL(__is_deleted, FALSE)"),
+            "5",
+            "{layout}: keys 1, 2, 3, 5 and 6 are live"
+        );
+    }
+}
+
+/// Every type the Oracle stream captures: a row the snapshot loads and the same row the stream loads under a moved key read back equal in BigQuery.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + BigQuery creds"]
+fn an_oracle_stream_row_reaches_bigquery_as_the_snapshot_row_does() {
+    let Some(bq) = BqLive::from_env("types_ora") else {
+        return;
+    };
+    let _oracle = needs::<InTurn<Oracle>>();
+    let source = crate::live_cdc_oracledb::type_table();
+    let t = source.name();
+    crate::live_cdc_oracledb::seed_types(t);
+    let rig = Rig::oracle_cdc(t)
+        .cdc("initial: snapshot")
+        .dest_gcs_live(&bq.bucket, &bq.prefix)
+        .top_line(&bq.load_line(", pk: [ID], layout: log_view"));
+    let table = format!("RIVET_{t}");
+    let _cleanup = bq.cleanup(&[&table, &format!("{table}__changes")]);
+    rig.run_ok();
+    load_ok(&rig);
+    let snapshot = live_rows(&bq, &table);
+    assert_eq!(snapshot.len(), 4, "{snapshot:?}");
+    ora_exec(&format!("UPDATE {t} SET id = id + 100"));
+    rig.run_ok();
+    load_ok(&rig);
+    assert_eq!(
+        bq.read_bq_count_where(&table, "__is_deleted AND ID < 100"),
+        "4",
+        "every key moved, so every live row came from the stream"
+    );
+    assert_eq!(live_rows(&bq, &table), snapshot);
+}
+
 /// A truncate whose pre-truncate part was flushed but never loaded: the remedy, followed as printed with a BigQuery load, leaves only the source's rows live.
 #[test]
 #[ignore = "live: requires postgres-cdc (wal_level=logical) + BigQuery creds"]
@@ -296,14 +426,7 @@ fn rebaseline_remedy_after_a_truncate_leaves_no_removed_key_live_in_bigquery_pos
         "fixture: the refused run flushed the change before the truncate as a part"
     );
     let past: String = c
-        .query_one(
-            &format!(
-                "WITH p AS (SELECT lsn, data FROM pg_logical_slot_peek_changes('{slot}', NULL, NULL)) \
-                 SELECT min(lsn)::text FROM p WHERE data LIKE 'COMMIT%' \
-                 AND lsn > (SELECT max(lsn) FROM p WHERE data LIKE '%{table}%: TRUNCATE:%')"
-            ),
-            &[],
-        )
+        .query_one(&past_the_truncate_sql(&slot, &table), &[])
         .unwrap()
         .get(0);
     c.execute(
@@ -487,9 +610,11 @@ fn an_upgraded_stream_whose_old_release_advanced_its_slot_past_the_checkpoint_co
     }
 }
 
-/// The way back: a checkpoint this binary wrote (marked `confirmed_first`) is read by the
-/// released previous version (`RIVET_PREV_RELEASE_BIN`), which continues the stream from it into the
-/// same destination: the rig oracle grades that destination against the source.
+/// The way back: on a `test_decoding` slot, a checkpoint this binary wrote (marked `confirmed_first`) is
+/// read by the released previous version (`RIVET_PREV_RELEASE_BIN`), which continues the stream from it
+/// into the same destination: the rig oracle grades that destination against the source. Then
+/// `rivet state move-slot` moves the slot to `pgoutput`: held back while a change older than the
+/// publication is unread, and the stream continues with every change delivered once.
 #[test]
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc + RIVET_PREV_RELEASE_BIN"]
 fn the_previous_release_reads_a_checkpoint_this_one_wrote() {
@@ -503,6 +628,7 @@ fn the_previous_release_reads_a_checkpoint_this_one_wrote() {
     ))
     .expect("table");
     let _t = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
+    text_slot(&mut c, &slot);
     let ckpts = tempfile::tempdir().unwrap();
     let ckpt = ckpts.path().join("cdc.ckpt");
     let out = tempfile::tempdir().unwrap();
@@ -526,8 +652,11 @@ fn the_previous_release_reads_a_checkpoint_this_one_wrote() {
     else {
         return;
     };
-    c.batch_execute(&format!("INSERT INTO {tbl} VALUES (2, 2)"))
-        .unwrap();
+    let write = |c: &mut postgres::Client, id: i64| {
+        c.batch_execute(&format!("INSERT INTO {tbl} VALUES ({id}, {id})"))
+            .unwrap();
+    };
+    write(&mut c, 2);
     let ran = old.run_args(&[]);
     assert!(
         ran.status.success(),
@@ -552,4 +681,23 @@ fn the_previous_release_reads_a_checkpoint_this_one_wrote() {
         Some(slot_at.as_str()),
         "and acked it"
     );
+    write(&mut c, 3);
+    let move_slot = || rig.cli(&["state", "move-slot", "--export", rig.export_name()]);
+    let early = move_slot();
+    assert_refused(&early, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    let mut last = 3;
+    let moved = (0..40).any(|_| {
+        c.batch_execute("CHECKPOINT").unwrap();
+        rig.run_ok();
+        last += 1;
+        write(&mut c, last);
+        move_slot().status.success()
+    });
+    assert!(moved, "the slot never moved");
+    rig.run_ok();
+    let ran = old.run_args(&[]);
+    assert_refused(&ran, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    let mut ids = ids_of(&read_all_parts(&out.path().join("new")));
+    ids.sort();
+    assert_eq!(ids, (1..=last).collect::<Vec<i64>>());
 }

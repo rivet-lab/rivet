@@ -3,6 +3,7 @@
 mod arrow_convert;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+mod ddl;
 mod doctor;
 mod engine_types;
 mod init;
@@ -28,38 +29,47 @@ use crate::source::{BatchSink, ExportRequest, Source};
 use crate::sql::dialect::SqlEngine;
 use crate::types::{ColumnOverrides, RivetType, TypeMapping};
 
-/// `oracledb::Error` implements only `Debug`; lift it into anyhow.
+/// A driver error and each cause under it as one line; the driver prints only its own.
+fn with_causes(e: &dyn std::error::Error) -> String {
+    let causes = std::iter::successors(e.source(), |c| c.source());
+    causes.fold(e.to_string(), |text, cause| format!("{text}: {cause}"))
+}
+
+/// Lift the driver's error into a coded anyhow one.
 pub(crate) trait Ora<T> {
     fn ora(self) -> Result<T>;
 }
 
 impl<T> Ora<T> for std::result::Result<T, oracledb::Error> {
     fn ora(self) -> Result<T> {
-        self.map_err(|e| driver_failure(format!("{e:?}"), server_verdict(&e)))
+        self.map_err(|e| driver_failure(with_causes(&e), server_number(&e)))
     }
 }
 
-/// The verdict of the server's own number in `e`, `None` when it is not a database error or the number is not typed.
-fn server_verdict(e: &oracledb::Error) -> Option<crate::error::retry::RetryClass> {
+/// The server's own number in `e`, `None` when it is not a database error.
+fn server_number(e: &oracledb::Error) -> Option<usize> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match e.kind() {
-        oracledb::ErrorKind::DbError(db) => crate::error::retry::oracle_number_class(db.code()),
+        oracledb::ErrorKind::DbError(db) => Some(db.code()),
         _ => None,
     }
 }
 
-/// An actionable hint for failures whose cause rivet has measured.
-fn driver_failure(msg: String, verdict: Option<crate::error::retry::RetryClass>) -> anyhow::Error {
+/// The coded failure of a driver error `msg` whose server number is `number`, with a hint where rivet has measured the cause.
+fn driver_failure(msg: String, number: Option<usize>) -> anyhow::Error {
     let code = driver_failure_code(&msg);
     let text = match known_failure_hint(&msg) {
         Some(hint) => format!("oracle: {msg}\n  hint: {hint}"),
         None => format!("oracle: {msg}"),
     };
-    let stop = crate::error::CodedError::new(code, text);
-    anyhow::Error::new(match verdict {
-        Some(class) => stop.over(class),
-        None => stop,
-    })
+    let stop = crate::error::CodedError::new(code, text)
+        .naming(number.and_then(crate::error::oracle_absent));
+    anyhow::Error::new(
+        match number.and_then(crate::error::retry::oracle_number_class) {
+            Some(class) => stop.over(class),
+            None => stop,
+        },
+    )
 }
 
 /// Connect-time failures (listener, credentials, a connection closed during setup) against statement-time ones.
@@ -80,7 +90,7 @@ fn known_failure_hint(msg: &str) -> Option<&'static str> {
         );
     }
     msg.contains("unknown TTC message type").then_some(
-        "the Oracle thin driver (oracledb 26.0.0-beta.4) lost protocol sync. rivet avoids \
+        "the Oracle thin driver (oracledb 26.0.0-beta.7) lost protocol sync. rivet avoids \
          both known triggers (prefetch_rows=1 for a LOB in a wide row; no statement cache, \
          whose re-execution desyncs on wide rows); please report this query shape",
     )
@@ -208,6 +218,10 @@ fn connect_string(parts: &OracleUrl, tls: Option<&TlsConfig>) -> Result<String> 
 pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> {
     let parts = parse_oracle_url(url)?;
     crate::source::require_tls_or_loopback(url, tls)?;
+    #[expect(
+        deprecated,
+        reason = "one crypto provider for every engine; ring stays"
+    )]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let config = oracledb::Config::default()
         .set_credentials(&parts.user, parts.password.expose())
@@ -589,7 +603,7 @@ fn before_year_one(value: &str, key: SeekKey) -> Option<OracleTimestamp> {
         SeekKey::DatedAsText if t.year() < 0 => t.year(),
         _ => return None,
     };
-    Some(OracleTimestamp::new_timestamp(
+    OracleTimestamp::new_timestamp(
         i16::try_from(year).ok()?,
         u8::try_from(t.month()).ok()?,
         u8::try_from(t.day()).ok()?,
@@ -597,7 +611,8 @@ fn before_year_one(value: &str, key: SeekKey) -> Option<OracleTimestamp> {
         u8::try_from(t.minute()).ok()?,
         u8::try_from(t.second()).ok()?,
         t.nanosecond(),
-    ))
+    )
+    .ok()
 }
 
 /// One row cell as text, whatever its type — for scalar catalog probes.
@@ -617,7 +632,7 @@ fn cell_text(row: &Row, idx: usize) -> Result<Option<String>> {
         OraKind::Date | OraKind::Timestamp => row
             .get::<Option<OracleTimestamp>>(idx)
             .ora()?
-            .map(|t| arrow_convert::timestamp_micros(&t))
+            .map(|t| arrow_convert::timestamp_micros(&arrow_convert::Stamp::of(&t)))
             .transpose()?
             .and_then(chrono::DateTime::from_timestamp_micros)
             .map(|dt| dt.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()),
@@ -825,6 +840,65 @@ fn result_columns<M: Clone>(
     (all.len() >= tail).then_some((row_index, metas))
 }
 
+/// The name a CDC stream gives a table as `cfg`, each part as the catalog spells it.
+fn captured_relation(cfg: &str) -> Vec<crate::sql::NamePart> {
+    let parts = match cfg.rsplit_once('.') {
+        Some((owner, table)) => vec![owner, table],
+        None => vec![cfg],
+    };
+    let exact = |part| crate::sql::NamePart {
+        name: crate::sql::oracle_catalog_name(part),
+        quoted: true,
+    };
+    parts.into_iter().map(exact).collect()
+}
+
+/// The read of the owner each name of `relations` is found under, a synonym followed to the object it stands for, joined by `CHR(31)` in their order (empty for a name that finds nothing); `None` when nothing is asked.
+fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>]) -> Option<String> {
+    let lit = |part: &crate::sql::NamePart| {
+        let name = match part.quoted {
+            true => part.name.clone(),
+            false => part.name.to_uppercase(),
+        };
+        format!("'{}'", name.replace('\'', "''"))
+    };
+    let reads: Vec<String> = relations
+        .iter()
+        .map(|name| {
+            let (owner, table, public) = match name.as_slice() {
+                [table] => (
+                    "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')".to_string(),
+                    lit(table),
+                    true,
+                ),
+                [owner, table] => (lit(owner), lit(table), false),
+                _ => return "NULL".to_string(),
+            };
+            let synonym = |of: &str| {
+                format!(
+                    "(SELECT MIN(s.table_owner || NVL2(s.db_link, '@' || s.db_link, '') || CHR(30) || b.object_id) \
+                     FROM all_synonyms s LEFT JOIN all_objects b ON b.owner = s.table_owner \
+                     AND b.object_name = s.table_name AND b.object_type = 'TABLE' AND s.db_link IS NULL \
+                     WHERE s.owner = {of} AND s.synonym_name = {table})"
+                )
+            };
+            let public = if public {
+                format!(", {}", synonym("'PUBLIC'"))
+            } else {
+                String::new()
+            };
+            format!(
+                "COALESCE((SELECT NVL2(MIN(o.owner), MIN(o.owner) || CHR(30) \
+                 || MAX(DECODE(o.object_type, 'TABLE', o.object_id)), NULL) FROM all_objects o WHERE o.owner = {owner} \
+                 AND o.object_name = {table} \
+                 AND o.object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW')), {}{public})",
+                synonym(&owner)
+            )
+        })
+        .collect();
+    (!reads.is_empty()).then(|| format!("SELECT {} FROM dual", reads.join(" || CHR(31) || ")))
+}
+
 impl Catalog for OracleSource {
     fn type_mappings(
         &mut self,
@@ -882,6 +956,27 @@ impl Catalog for OracleSource {
 
     fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
+    }
+
+    fn captured_relations(
+        &mut self,
+        captured: &[String],
+    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
+        Ok(captured
+            .iter()
+            .map(|c| Some(captured_relation(c)))
+            .collect())
+    }
+
+    fn schemas_of(
+        &mut self,
+        relations: &[Vec<crate::sql::NamePart>],
+    ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
+        let Some(sql) = schemas_of_sql(relations) else {
+            return Ok(Vec::new());
+        };
+        let found = self.query_scalar(&sql)?.unwrap_or_default();
+        Ok(crate::sql::answers_of(&found))
     }
 }
 
@@ -1152,7 +1247,53 @@ fn introspect_oracle_on(
 
 #[cfg(test)]
 mod tests {
-    use super::{SeekBind, SeekKey, described_columns, seek_bind};
+    use super::{SeekBind, SeekKey, described_columns, schemas_of_sql, seek_bind};
+
+    /// A bare name is looked up in the session's schema and then among the public synonyms, a qualified one under its owner alone, unquoted parts in upper case.
+    #[test]
+    fn the_schema_read_asks_for_each_name_of_the_query() {
+        let names = crate::sql::relations_read("SELECT * FROM t, hr.\"O'x\", a.b.c");
+        let sql = schemas_of_sql(&names).unwrap();
+        for part in [
+            "o.owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AND o.object_name = 'T'",
+            "s.owner = 'PUBLIC' AND s.synonym_name = 'T'",
+            "o.owner = 'HR' AND o.object_name = 'O''x'",
+            "s.owner = 'HR' AND s.synonym_name = 'O''x'",
+            "MAX(DECODE(o.object_type, 'TABLE', o.object_id))",
+            "b.object_type = 'TABLE' AND s.db_link IS NULL",
+        ] {
+            assert!(sql.contains(part), "{part}: {sql}");
+        }
+        assert_eq!(sql.matches("'PUBLIC'").count(), 1, "{sql}");
+        assert_eq!(sql.matches(" || CHR(31) || ").count(), 2, "{sql}");
+        assert!(sql.ends_with(" || CHR(31) || NULL FROM dual"), "{sql}");
+        assert_eq!(schemas_of_sql(&[]), None);
+    }
+
+    /// A closed port's error keeps the socket's own reason, which the driver prints as a cause.
+    #[test]
+    fn a_driver_error_prints_its_cause_after_its_own_line() {
+        let refused = oracledb::Config::default()
+            .set_credentials("u", "p")
+            .set_connect_string("127.0.0.1:1/X")
+            .and_then(oracledb::connect)
+            .unwrap_err();
+        let text = with_causes(&refused);
+        assert!(text.starts_with(&format!("{refused}: ")), "{text}");
+        assert!(text.contains("refused"), "{text}");
+    }
+
+    #[test]
+    fn a_captured_name_is_looked_up_as_the_catalog_spells_it() {
+        let names = |cfg: &str| -> Vec<String> {
+            let parts = super::captured_relation(cfg);
+            assert!(parts.iter().all(|p| p.quoted));
+            parts.into_iter().map(|p| p.name).collect()
+        };
+        assert_eq!(names("rivet.orders"), ["RIVET", "ORDERS"]);
+        assert_eq!(names("rivet.\"Orders\""), ["RIVET", "Orders"]);
+        assert_eq!(names("orders"), ["ORDERS"]);
+    }
 
     #[test]
     fn a_describe_that_returns_fewer_columns_than_the_original_is_refused_by_code() {
@@ -1164,6 +1305,48 @@ mod tests {
             Some(crate::error::codes::SOURCE_COLUMNS_CHANGED_UNDER_READ.id)
         );
         assert!(e.to_string().contains("returned 1 columns"));
+    }
+
+    /// Only the single cursor column that is a date is spelled as one, as text when its override says text.
+    #[test]
+    fn a_seek_key_is_dated_only_for_a_date_cursor_column_read_alone() {
+        use crate::config::IncrementalCursorMode::{Coalesce, SingleColumn};
+        use crate::types::RivetType;
+        let tuning = rivet_config::facade::tuning::SourceTuning::from_config(None);
+        let dates = ["D".to_string()];
+        let key = |column: &str, mode, declared: Option<RivetType>| {
+            let plan = crate::source::cursor_plan::IncrementalCursorPlan {
+                primary_column: column.into(),
+                fallback_column: None,
+                mode,
+                settle: None,
+            };
+            let overrides = declared
+                .map(|t| (column.to_string(), t))
+                .into_iter()
+                .collect();
+            let mut request = super::ExportRequest::unwrapped("q", &tuning, &overrides);
+            request.incremental = Some(&plan);
+            SeekKey::of(&request, &dates)
+        };
+        assert_eq!(key("D", SingleColumn, None), SeekKey::Dated);
+        assert_eq!(
+            key("D", SingleColumn, Some(RivetType::Date)),
+            SeekKey::Dated
+        );
+        assert_eq!(
+            key("D", SingleColumn, Some(RivetType::String)),
+            SeekKey::DatedAsText
+        );
+        assert_eq!(
+            key("D", SingleColumn, Some(RivetType::Text)),
+            SeekKey::DatedAsText
+        );
+        assert_eq!(key("N", SingleColumn, None), SeekKey::Other);
+        assert_eq!(key("D", Coalesce, None), SeekKey::Other);
+        let none = std::iter::empty().collect();
+        let whole = super::ExportRequest::unwrapped("q", &tuning, &none);
+        assert_eq!(SeekKey::of(&whole, &dates), SeekKey::Other);
     }
 
     /// The timestamp a seek value binds as, or `None` when it binds as its text.
@@ -1328,6 +1511,56 @@ mod tests {
         assert!(super::result_columns(&["A", "B", "C"], 2, &[None, None]).is_some());
     }
     use super::*;
+
+    /// One packet of the Oracle network protocol; after the accept its length takes four bytes.
+    fn packet(kind: u8, accepted: bool, body: &[u8]) -> Vec<u8> {
+        let len = u32::try_from(body.len() + 8).unwrap();
+        let size = if accepted { len } else { len << 16 };
+        [&size.to_be_bytes(), &[kind, 0, 0, 0], body].concat()
+    }
+
+    /// The error [`connect`] returns from a server that answers the client's messages with `replies`, one each.
+    fn refused_by(replies: Vec<Vec<u8>>) -> anyhow::Error {
+        use std::io::{Read, Write};
+        let listener = rivet_core::facade::test_stub::bind();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            let mut asked = [0; 16384];
+            for reply in replies {
+                assert!(client.read(&mut asked).unwrap() > 0, "the client hung up");
+                client.write_all(&reply).unwrap();
+            }
+        });
+        let err = connect(&format!("oracle://u:p@127.0.0.1:{port}/svc"), None).map(drop);
+        server.join().unwrap();
+        err.expect_err("the server refused")
+    }
+
+    /// A listener's accept, then the server's answer to the login: the database error `number`.
+    fn database_error(number: u16) -> Vec<Vec<u8>> {
+        let mut accept = [0; 41];
+        accept[..2].copy_from_slice(&318u16.to_be_bytes());
+        accept[24..28].copy_from_slice(&8192u32.to_be_bytes());
+        accept[33..37].copy_from_slice(&0x1000_0000u32.to_be_bytes());
+        let text = format!("ORA-{number:05}: said by the server");
+        let mut error = vec![0, 0, 4];
+        error.extend([0; 28]);
+        error.push(2);
+        error.extend(number.to_be_bytes());
+        error.extend([0; 3]);
+        error.push(u8::try_from(text.len()).unwrap());
+        error.extend(text.as_bytes());
+        vec![packet(2, false, &accept), packet(6, true, &error)]
+    }
+
+    /// The number a real driver error carries reaches the stop, so the missing table is told by it.
+    #[test]
+    fn a_database_error_of_the_driver_gives_the_stop_its_number() {
+        let absent = |number| crate::error::absent_object(&refused_by(database_error(number)));
+        assert_eq!(absent(942), Some(crate::error::AbsentObject::Relation));
+        assert_eq!(absent(1031), None);
+    }
 
     #[test]
     fn a_protocol_desync_carries_the_driver_hint_and_nothing_else_does() {
@@ -1595,7 +1828,6 @@ mod error_code_tests {
     /// A statement failure whose server number is typed permanent exits 1 whatever transient word the identifier it quotes holds.
     #[test]
     fn a_typed_permanent_oracle_number_exits_1_whatever_the_name_it_quotes_holds() {
-        use crate::error::retry::oracle_number_class;
         for (number, message) in [
             (904, "ORA-00904: \"DEADLOCK_FLAG\": invalid identifier"),
             (904, "ORA-00904: \"login_timeout\": invalid identifier"),
@@ -1608,7 +1840,7 @@ mod error_code_tests {
             (936, "ORA-00936: missing expression near timeout"),
             (900, "ORA-00900: invalid SQL statement dns"),
         ] {
-            let err = driver_failure(message.into(), oracle_number_class(number));
+            let err = driver_failure(message.into(), Some(number));
             crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
         }
     }
@@ -1616,7 +1848,6 @@ mod error_code_tests {
     /// A failure whose number is transient, or not typed, is decided exactly as before.
     #[test]
     fn an_oracle_failure_that_is_not_a_typed_permanent_number_is_decided_as_before() {
-        use crate::error::retry::oracle_number_class;
         for (number, message, exit) in [
             (12541, "ORA-12541: TNS:no listener", 2),
             (3113, "ORA-03113: end-of-file on communication channel", 2),
@@ -1630,7 +1861,7 @@ mod error_code_tests {
                 2,
             ),
         ] {
-            let err = driver_failure(message.into(), oracle_number_class(number));
+            let err = driver_failure(message.into(), Some(number));
             assert_eq!(crate::error::classify_exit(&err), exit, "{message}");
         }
     }

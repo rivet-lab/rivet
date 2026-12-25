@@ -84,11 +84,7 @@ journeys:
 
   - id: j07_cdc_cycle
     docs: [docs/cdc-full-cycle.md, docs/cheat-sheet.md, docs/reference/cli.md]
-    needs: [mode_cdc, cdc_load]
-    owed:
-      - engine: oracle
-        needs: cdc_load
-        asked: 2026-12-22
+    needs: [mode_cdc, cdc_load_clickhouse]
     steps:
       - cli: "init --source-env {source_env} --mode cdc --table {table} -o {config}"
       - edit: warehouse
@@ -104,6 +100,7 @@ journeys:
       - cli: "compact --config {config}"
         with: ["--pool 2"]
       - cli: "validate --config {config}"
+      - cli: "state move-slot --config {config} --export {export}"
     unhappy:
       - step: compact
         mutation: kill

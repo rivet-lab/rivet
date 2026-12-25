@@ -30,7 +30,7 @@ pub(crate) fn classify_error_message(msg: &str) -> Option<&'static str> {
         Some("deadlock")
     } else if m.contains("lock wait timeout") || m.contains("could not obtain lock") {
         Some("lock_timeout")
-    } else if m.contains("3024")
+    } else if crate::error::states_code(&m, "3024")
         || m.contains("maximum statement execution time")
         || m.contains("statement timeout")
     {
@@ -104,20 +104,20 @@ fn key_descriptor_json(plan: &ResolvedRunPlan, key_native_type: Option<&str>) ->
     Some(serde_json::Value::Object(obj).to_string())
 }
 
-/// Capture failure-forensics context at run OPEN, best-effort.
+/// Capture failure-forensics context at run OPEN, best-effort; a failed column probe is returned coded as `rivet check` codes it.
 fn capture_open_forensics(
     plan: &ResolvedRunPlan,
     state: &StateStore,
     summary: &mut RunSummary,
     want_key: bool,
     meta: &mut MetaConn<'_>,
-) {
+) -> Option<anyhow::Error> {
     let Some(src) = meta.get() else {
         log::debug!(
             "open-forensics: no source connection for '{}'",
             plan.export_name
         );
-        return;
+        return meta.open_failure();
     };
     summary.server_context_json = src.server_context();
     match crate::plan::type_probe::probe_mappings(
@@ -174,12 +174,24 @@ fn capture_open_forensics(
                 );
             }
             summary.open_mappings = Some(mappings);
+            None
         }
-        Err(e) => log::debug!(
-            "open-forensics: type_mappings failed for '{}': {e}",
-            plan.export_name
-        ),
+        Err(e) => Some(open_probe_failure(plan, e)),
     }
+}
+
+/// A failed open column probe, logged and coded as `rivet check` codes its cause.
+fn open_probe_failure(plan: &ResolvedRunPlan, e: anyhow::Error) -> anyhow::Error {
+    log::debug!(
+        "open-forensics: type_mappings failed for '{}': {e}",
+        plan.export_name
+    );
+    crate::source::code_read_failure(crate::source::code_a_missing_relation(
+        e,
+        &plan.export_name,
+        plan.source_table.as_deref(),
+        Some(&plan.base_query),
+    ))
 }
 
 /// The run's column plan.
@@ -187,6 +199,7 @@ pub(super) fn plan_open_columns(
     plan: &ResolvedRunPlan,
     open: &mut Option<Vec<crate::types::TypeMapping>>,
     strict: bool,
+    unresolved: Option<anyhow::Error>,
 ) -> Result<()> {
     let subject = format!("export '{}'", plan.export_name);
     match open.as_ref() {
@@ -206,11 +219,16 @@ pub(super) fn plan_open_columns(
             }
             *open = Some(planned);
         }
-        None if strict => crate::rivet_bail!(
-            crate::error::codes::TYPE_UNSAFE_MAPPING,
-            "{subject}: strict mode: the column types could not be resolved at run start, so \
-             the type policy cannot be checked (run `rivet check --type-report` to see why)"
-        ),
+        None if strict => {
+            if let Some(cause) = seeded!("strict-hides-why-types-are-unread", None, unresolved) {
+                return Err(cause);
+            }
+            crate::rivet_bail!(
+                crate::error::codes::TYPE_UNSAFE_MAPPING,
+                "{subject}: strict mode: the column types could not be resolved at run start, so \
+                 the type policy cannot be checked (run `rivet check --type-report` to see why)"
+            )
+        }
         None => {}
     }
     Ok(())
@@ -389,6 +407,7 @@ pub(super) struct MetaConn<'a> {
     engines: crate::source::engine_interface::Engines,
     cfg: &'a crate::config::SourceConfig,
     src: Option<Box<dyn crate::source::Source>>,
+    failed: Option<anyhow::Error>,
 }
 
 impl<'a> MetaConn<'a> {
@@ -397,11 +416,24 @@ impl<'a> MetaConn<'a> {
         engines: crate::source::engine_interface::Engines,
         cfg: &'a crate::config::SourceConfig,
     ) -> Self {
+        let (src, failed) = match engines.create_source(cfg) {
+            Ok(src) => (Some(src), None),
+            Err(e) => (
+                None,
+                Some(crate::pipeline::single::attach_connect_hint(e, cfg)),
+            ),
+        };
         Self {
             engines,
             cfg,
-            src: engines.create_source(cfg).ok(),
+            src,
+            failed,
         }
+    }
+
+    /// Why the run's open could not connect, once.
+    pub(super) fn open_failure(&mut self) -> Option<anyhow::Error> {
+        self.failed.take()
     }
 
     /// No connection yet; the first `require` opens one.
@@ -411,6 +443,19 @@ impl<'a> MetaConn<'a> {
             engines: crate::pipeline::TEST_ENGINES,
             cfg,
             src: None,
+            failed: None,
+        }
+    }
+
+    /// A connection already opened as `src`.
+    #[cfg(test)]
+    pub(super) fn holding(
+        cfg: &'a crate::config::SourceConfig,
+        src: crate::source::catalog::scripted::ScriptedSource,
+    ) -> Self {
+        Self {
+            src: Some(Box::new(src)),
+            ..Self::empty(cfg)
         }
     }
 
@@ -682,8 +727,11 @@ fn resolve_final_result(
     if failed {
         return run_result;
     }
-    delivery.stop()?;
-    gates.into_iter().collect()
+    if delivery.not_delivered().is_some() {
+        return delivery.stop();
+    }
+    gates.into_iter().collect::<crate::error::Result<()>>()?;
+    delivery.stop()
 }
 
 /// Run `--validate`, then release the held `_SUCCESS` when its verdict passed; the delivery as it then stands.
@@ -759,12 +807,47 @@ fn reconcile_run_gate(
     if let Some(reason) = could_not_verify {
         crate::rivet_bail!(
             crate::error::codes::RUN_RECONCILE_UNVERIFIED,
-            "reconcile could not be verified for '{}': {reason}. The export completed and is \
-             durable; re-run to obtain the reconcile assurance, or drop `--reconcile`.",
+            "reconcile could not be verified for '{}': {reason}. The parts are at the destination, \
+             but the run is recorded failed, so `rivet load` does not read them; run the export \
+             again, or drop `--reconcile`.",
             summary.export_name
         );
     }
     Ok(())
+}
+
+/// Whether `--reconcile` counts the source of this run: not for a stream's snapshot leg, whose table is written while it is read.
+fn reconcile_counts(export: &ExportConfig) -> bool {
+    seeded!(
+        "cdc-baseline-graded-by-a-later-count",
+        true,
+        export.snapshot_parent.is_none()
+    )
+}
+
+/// Count the source for `--reconcile`, journal the verdict and record a run that did not pass it as failed.
+fn judge_reconcile(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    meta: &mut MetaConn<'_>,
+    kind: &str,
+) -> crate::error::Result<()> {
+    let could_not_verify = reconcile_source_count(plan, summary, meta);
+    if let (Some(source_count), Some(matched)) = (summary.source_count, summary.reconciled) {
+        summary.journal.record(RunEvent::ReconciliationResult {
+            source_count,
+            exported_rows: summary.total_rows,
+            matched,
+        });
+    }
+    let gate = reconcile_run_gate(summary, could_not_verify.as_deref());
+    if let Err(e) = &gate
+        && seeded!("failed-reconcile-recorded-as-success", false, true)
+    {
+        mark_failed(summary, kind, e);
+        summary.failed_by_reconcile = true;
+    }
+    gate
 }
 
 /// Run the reconcile COUNT(*) and record `source_count` / `reconciled` on the summary; a source with no SQL dialect is counted in the Postgres spelling its `query_scalar` reads.
@@ -866,6 +949,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         cursor_column: None,
         cursor_low: None,
         cursor_high: None,
+        from_first_key: None,
         open_mappings: None,
         pending_baselines: Default::default(),
         open_primary_key: None,
@@ -904,6 +988,8 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         pg_temp_bytes_delta: None,
         skip_reason: None,
         reconciled: None,
+        failed_by_reconcile: false,
+        delivered_unmarked: false,
         manifest_parts: Vec::new(),
         schema_fingerprint: None,
         manifest_verification: None,
@@ -966,14 +1052,19 @@ fn ran_ahead_warning(export_name: &str, run_id: &str) -> String {
     )
 }
 
-/// Whether the incremental cursor may advance: only a successful run whose manifest landed and whose `--validate` did not fail.
+/// Whether the incremental cursor may advance: only a successful run whose manifest landed (its `_SUCCESS` may be missing) and whose `--validate` did not fail.
 fn cursor_may_advance(summary: &RunSummary, delivery: &Delivery) -> bool {
     let validated = seeded!(
         "failed-validation-advances-cursor",
         true,
         validate_run_gate(summary).is_ok()
     );
-    summary.status == "success" && delivery.delivered() && validated
+    let delivered = seeded!(
+        "unmarked-delivery-holds-cursor",
+        delivery.delivered() && delivery.marker_missing().is_none(),
+        delivery.delivered()
+    );
+    summary.status == "success" && delivered && validated
 }
 
 /// Advance the incremental cursor of a run [`cursor_may_advance`] admits; the stop a failed store raises, else Ok.
@@ -1006,13 +1097,18 @@ fn settle_incremental_cursor(
     Ok(())
 }
 
-/// Store the schema baselines a run held, only when it ended Ok as a success or a skip.
+/// Store the schema baselines a run held, only when it ended Ok as a success or a skip, or delivered with its `_SUCCESS` missing.
 fn commit_baselines_of_a_clean_run(
     state: &StateStore,
     summary: &mut RunSummary,
     result: &crate::error::Result<()>,
 ) {
-    if result.is_ok() && matches!(summary.status.as_str(), "success" | "skipped") {
+    let clean = result.is_ok() && matches!(summary.status.as_str(), "success" | "skipped");
+    if clean
+        || result
+            .as_ref()
+            .is_err_and(super::manifest_writer::is_unmarked_stop)
+    {
         summary.pending_baselines.commit(state);
     }
 }
@@ -1073,17 +1169,44 @@ pub(super) fn ledger_begin_run(
     Ok(started_at)
 }
 
+/// The interrupted run whose parts this run adopts instead of reading their rows again.
+fn continued_run(plan: &ResolvedRunPlan, progress: &ProgressClaim<'_>) -> Result<Option<String>> {
+    match &plan.strategy {
+        ExtractionStrategy::Chunked(cp) if cp.checkpoint => {
+            Ok(progress.chunk_run()?.map(|(run_id, _)| run_id))
+        }
+        ExtractionStrategy::Keyset(_) => progress.resume_run_id(),
+        ExtractionStrategy::Chunked(_)
+        | ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::TimeWindow { .. } => Ok(None),
+    }
+}
+
+/// [`begin_batch_run`] for a run that holds `progress`, keeping the parts of the run it continues.
+fn begin_claimed_run(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    export_family: &str,
+    run_id: &str,
+    progress: &ProgressClaim<'_>,
+) -> Result<()> {
+    let continued = continued_run(plan, progress)?;
+    begin_batch_run(state, plan, export_family, run_id, continued.as_deref())
+}
+
 /// Mark a batch run `running` at its START: the parts of the runs it closes are removed, then its ledger row, then its running marker.
 pub(super) fn begin_batch_run(
     state: &StateStore,
     plan: &ResolvedRunPlan,
     export_family: &str,
     run_id: &str,
+    continued: Option<&str>,
 ) -> Result<()> {
     seeded!(
         "dead-parts-read-after-their-row-closes",
         (),
-        super::dead_parts::remove_dead_snapshot_parts(state, plan)?
+        super::dead_parts::remove_dead_parts(state, plan, continued)?
     );
     let started_at = ledger_begin_run(
         state,
@@ -1094,7 +1217,7 @@ pub(super) fn begin_batch_run(
     )?;
     seeded!(
         "dead-parts-read-after-their-row-closes",
-        super::dead_parts::remove_dead_snapshot_parts(state, plan)?,
+        super::dead_parts::remove_dead_parts(state, plan, continued)?,
         ()
     );
     super::finalize::write_running_manifest(plan, export_family, run_id, &started_at);
@@ -1163,12 +1286,14 @@ struct TailPolicy<'a> {
     family: &'a str,
     /// Where the run report lands.
     config_path: &'a str,
+    /// The config the export is declared in; an apply that cannot read it has none.
+    config: Option<&'a Config>,
     /// What the runners receive as their config-path argument.
     runner_config_path: &'a str,
     chunk_source: chunked::ChunkSource,
     /// Apply-only provenance recorded on the summary.
     apply_context: Option<crate::pipeline::summary::ApplyContext>,
-    /// The reconcile leg exists only on the run path; apply folds `Ok(())`.
+    /// Whether `--reconcile` counts the source ([`reconcile_counts`]); never on apply.
     allow_reconcile: bool,
     /// Run-path notifications; apply sends none.
     notifications: Option<&'a crate::config::NotificationsConfig>,
@@ -1242,6 +1367,24 @@ fn fail_for_manifest_gap(summary: &mut RunSummary, why: &str) {
     summary.error_message = Some(crate::redact::redact_secrets(why));
 }
 
+/// Record on the run why its prefix lacks a manifest (`gap`, a failed run) or only its marker (a delivery that keeps the reason).
+fn record_what_the_prefix_lacks(summary: &mut RunSummary, gap: Option<&str>, delivery: &Delivery) {
+    if let Some(why) = gap {
+        fail_for_manifest_gap(summary, why);
+    }
+    if let Some(why) = delivery.marker_missing() {
+        summary.error_message = Some(super::manifest_writer::unmarked_record(why));
+    }
+}
+
+/// Report the run failed to whoever watches its exit, once its state rows say it delivered and only `_SUCCESS` is missing.
+pub(super) fn report_an_unmarked_delivery_failed(summary: &mut RunSummary, unmarked: bool) {
+    if seeded!("unmarked-delivery-reported-as-success", false, unmarked) {
+        summary.status = "failed".into();
+        summary.delivered_unmarked = true;
+    }
+}
+
 /// Mark the run failed by `e`, logging the error with its credentials masked.
 fn mark_failed(summary: &mut RunSummary, kind: &str, e: &anyhow::Error) {
     summary.status = "failed".into();
@@ -1312,11 +1455,11 @@ fn warn_nulled_cells(cells: &[(String, u64)]) {
     }
 }
 
-/// The export's run lease and progress claim, with the plan of a checkpoint run recovered from a dead one.
+/// The export's run lease and progress claim, with the plan of a checkpoint run recovered from a dead one; the run copy and `_SUCCESS` earlier runs left missing are written first, because this run replaces the `manifest.json` that names them.
 fn claim_export_run<'s>(
     state: &'s StateStore,
     plan: &ResolvedRunPlan,
-    force: bool,
+    tail: &TailPolicy<'_>,
 ) -> Result<(
     ProgressClaim<'s>,
     crate::state::LoadLease<'s>,
@@ -1328,7 +1471,14 @@ fn claim_export_run<'s>(
             None => state_not_writable(&plan.export_name, &e),
         })?;
     let progress = state.claim(plan.progress_key())?;
-    let recovered = chunked::recover_checkpoint_run(plan, &progress, force)?;
+    if let Some(config) = tail.config {
+        super::renamed::refuse_renamed_export(config, state, progress.key())?;
+    }
+    let loaded = tail.config.is_some_and(|c| c.load.is_some());
+    super::lost_state::refuse_lost_state(Some(state), plan, loaded)?;
+    let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;
+    let marked = super::finalize::mark_unmarked_runs(state, plan, tail.family);
+    super::finalize::may_replace_the_manifest(&plan.export_name, &marked)?;
     seeded!(
         "cursor-past-manifest-continued",
         (),
@@ -1407,6 +1557,73 @@ fn run_batch_runner(
     }
 }
 
+/// `e` with the code of a revoked column or a missing relation where the read failed for one.
+fn coded_read_failure(
+    e: anyhow::Error,
+    plan: &ResolvedRunPlan,
+    cdc_leg: bool,
+    meta: &MetaConn<'_>,
+) -> anyhow::Error {
+    let e = crate::source::column_grants::code_a_revoked_column(
+        e,
+        &plan.export_name,
+        meta.engines().grants_of(&plan.source),
+        cdc_leg,
+    );
+    crate::source::code_a_missing_relation(
+        e,
+        &plan.export_name,
+        plan.source_table.as_deref(),
+        Some(&plan.base_query),
+    )
+}
+
+/// Refuse a run that read no row because its source holds none at or past the stored cursor; the run leaves nothing to resume.
+fn refuse_an_empty_read_of_a_refilled_source(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    progress: &ProgressClaim<'_>,
+    summary: &mut RunSummary,
+    meta: &mut MetaConn<'_>,
+) -> Result<()> {
+    let read_nothing = summary.total_rows == 0 && summary.manifest_parts.is_empty();
+    if !read_nothing || !plan.strategy.continues_stored_cursor() {
+        return Ok(());
+    }
+    let stored = progress.cursor()?;
+    if stored.last_cursor_value.is_none() {
+        return Ok(());
+    }
+    let held = meta
+        .get()
+        .map(|src| super::refilled::behind(src, plan, &stored));
+    let behind = match held {
+        Some(Ok(answer)) => answer,
+        _ => super::refilled::behind(meta.reopen()?, plan, &stored)?,
+    };
+    let refused = super::refilled::refuse_when_behind(plan, behind);
+    if refused.is_err() {
+        summary.cursor_high = None;
+        state.forget_run_shape(&summary.run_id)?;
+    }
+    refused
+}
+
+/// The refusals a run meets after its record is opened and before it reads a row, a binding question its source did not answer among them.
+fn refused_before_reading(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    strict: bool,
+    unresolved: Option<anyhow::Error>,
+    asked: super::incarnation::Asked,
+) -> Result<()> {
+    let answered = asked.told_to(summary);
+    warn_then_check_settle(plan, summary.open_mappings.as_deref())
+        .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, strict, unresolved))
+        .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan))
+        .and(answered)
+}
+
 /// THE post-plan execution script, written once.
 fn execute_resolved_plan(
     plan: &ResolvedRunPlan,
@@ -1420,15 +1637,15 @@ fn execute_resolved_plan(
         let summary = synthetic_failed_summary(&plan.export_name, &e);
         return (Err(e), summary);
     }
-    let bound = match super::incarnation::bound_to_collection(meta.engines(), plan) {
+    let bound = match super::incarnation::bound_for_the_run(plan, &mut meta, tail.config_path) {
         Ok(bound) => bound,
         Err(e) => {
             let summary = synthetic_failed_summary(&plan.export_name, &e);
             return (Err(e), summary);
         }
     };
-    let plan = bound.as_ref().unwrap_or(plan);
-    let (progress, run_lease, recovered) = match claim_export_run(state, plan, tail.force) {
+    let plan = bound.plan.as_ref().unwrap_or(plan);
+    let (progress, run_lease, recovered) = match claim_export_run(state, plan, &tail) {
         Ok(claim) => claim,
         Err(e) => {
             let summary = synthetic_failed_summary(&plan.export_name, &e);
@@ -1441,13 +1658,13 @@ fn execute_resolved_plan(
     let rss_sampler = crate::resource::RssPeakSampler::start(rss_before, 100);
     let mut summary = RunSummary::new(plan);
     summary.apply_context = tail.apply_context;
-    if let Err(e) = begin_batch_run(state, plan, tail.family, &summary.run_id) {
+    if let Err(e) = begin_claimed_run(state, plan, tail.family, &summary.run_id, &progress) {
         rss_sampler.stop();
         let summary = synthetic_failed_summary(&plan.export_name, &e);
         return (Err(e), summary);
     }
     let ledger_run_id = summary.run_id.clone();
-    capture_open_forensics(plan, state, &mut summary, tail.record_load_spec, &mut meta);
+    let cause = capture_open_forensics(plan, state, &mut summary, tail.record_load_spec, &mut meta);
 
     let harm = HarmBracket::open_on(meta.get());
 
@@ -1458,9 +1675,7 @@ fn execute_resolved_plan(
         });
     }
 
-    let gate = warn_then_check_settle(plan, summary.open_mappings.as_deref())
-        .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, tail.strict))
-        .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan));
+    let gate = refused_before_reading(plan, &mut summary, tail.strict, cause, bound.asked);
     let result = match gate {
         Err(e) => Err(e),
         Ok(()) => run_batch_runner(
@@ -1474,24 +1689,15 @@ fn execute_resolved_plan(
     };
     let settled = settle_run_lease(result, &run_lease, state, plan, &summary.run_id);
     let lease_lost = settled.lost();
-    let result = settled.into_result();
+    let result = settled.into_result().and_then(|()| {
+        refuse_an_empty_read_of_a_refilled_source(state, plan, &progress, &mut summary, &mut meta)
+    });
     let data_complete = result.is_ok();
     let result = match result {
         Ok(()) => super::finalize::finalize_export(plan, Some(state), &mut summary),
         Err(e) => {
             super::finalize::finalize_export_records(&mut summary);
-            let e = crate::source::column_grants::code_a_revoked_column(
-                e,
-                &plan.export_name,
-                meta.engines().grants_of(&plan.source),
-                tail.cdc_leg,
-            );
-            Err(crate::source::code_a_missing_relation(
-                e,
-                &plan.export_name,
-                plan.source_table.as_deref(),
-                Some(&plan.base_query),
-            ))
+            Err(coded_read_failure(e, plan, tail.cdc_leg, &meta))
         }
     };
 
@@ -1516,18 +1722,11 @@ fn execute_resolved_plan(
         log::warn!("{line}");
     }
 
-    let mut reconcile_gate: crate::error::Result<()> = Ok(());
-    if should_reconcile(tail.allow_reconcile, plan.reconcile, failed) {
-        let could_not_verify = reconcile_source_count(plan, &mut summary, &mut meta);
-        if let (Some(source_count), Some(matched)) = (summary.source_count, summary.reconciled) {
-            summary.journal.record(RunEvent::ReconciliationResult {
-                source_count,
-                exported_rows: summary.total_rows,
-                matched,
-            });
-        }
-        reconcile_gate = reconcile_run_gate(&summary, could_not_verify.as_deref());
-    }
+    let reconcile_gate = if should_reconcile(tail.allow_reconcile, plan.reconcile, failed) {
+        judge_reconcile(plan, &mut summary, &mut meta, tail.kind)
+    } else {
+        Ok(())
+    };
 
     let published = if lease_lost {
         Ok(super::finalize::Finalized::nothing_written())
@@ -1556,9 +1755,7 @@ fn execute_resolved_plan(
     }
     let delivery = validate_then_publish_marker(plan, &mut summary, finalized.delivery, tail.kind);
     let early_gap: Option<&str> = seeded!("journal-manifest-gap", None, delivery.not_delivered());
-    if let Some(why) = early_gap {
-        fail_for_manifest_gap(&mut summary, why);
-    }
+    record_what_the_prefix_lacks(&mut summary, early_gap, &delivery);
 
     summary.journal.record(RunEvent::RunCompleted {
         status: summary.status.clone(),
@@ -1599,6 +1796,7 @@ fn execute_resolved_plan(
             e
         );
     }
+    report_an_unmarked_delivery_failed(&mut summary, delivery.marker_missing().is_some());
     finalize_run_report(tail.config_path, &summary, tail.kind);
     crate::notify::maybe_send(tail.notifications, &summary);
 
@@ -1619,7 +1817,7 @@ fn execute_resolved_plan(
     (final_result, summary)
 }
 
-/// Run one export and, when it succeeds, record the load spec `rivet load` plans from.
+/// Run one export and, when it delivers, record the load spec `rivet load` plans from.
 pub(super) fn run_export_job(
     config_path: &str,
     config: &Config,
@@ -1645,7 +1843,12 @@ pub(super) fn run_export_job(
     }
     let (result, summary) =
         run_export_job_inner(config_path, config, export, state, config_dir, opts);
-    if result.is_ok() {
+    let delivered = seeded!(
+        "unmarked-delivery-keeps-the-old-load-spec",
+        result.is_ok(),
+        super::manifest_writer::landed(&result)
+    );
+    if delivered {
         super::load_spec::record_after_run(
             opts.engines,
             config,
@@ -1664,7 +1867,7 @@ fn snapshot_legs_fan_out(allowed: bool, legs: usize) -> bool {
     allowed && legs > 1
 }
 
-/// A CDC export's outcome under its own name: a failed leg stops it, else the stream runs.
+/// A CDC export's outcome under its own name: a failed leg stops it (one that did not deliver before one that only lacks `_SUCCESS`), else the stream runs.
 fn cdc_outcome_with_legs(
     export_name: &str,
     legs: Vec<(Result<()>, RunSummary)>,
@@ -1676,7 +1879,8 @@ fn cdc_outcome_with_legs(
         .collect();
     let failed_leg = legs
         .into_iter()
-        .find_map(|(res, leg)| res.err().map(|e| (e, leg.run_id)));
+        .filter_map(|(res, leg)| res.err().map(|e| (e, leg.run_id)))
+        .min_by_key(|(e, _)| super::manifest_writer::is_unmarked_stop(e));
     let (result, mut summary) = match failed_leg {
         Some((e, run_id)) => {
             if seeded!("failed-baseline-stream-runs-anyway", true, false) {
@@ -1685,6 +1889,7 @@ fn cdc_outcome_with_legs(
             let mut failed = synthetic_failed_summary(export_name, &e);
             failed.mode = "cdc".into();
             failed.run_id = run_id;
+            failed.delivered_unmarked = super::manifest_writer::is_unmarked_stop(&e);
             (Err(e), failed)
         }
         None => stream(),
@@ -1717,7 +1922,16 @@ fn record_snapshot_done(
     }
 }
 
-/// Run a CDC export's pending snapshot legs, recording each that succeeded; a serial run stops at the first failure.
+/// Whether a baseline leg's outcome leaves its table's snapshot done: it succeeded, or it delivered and failed only at its `_SUCCESS`.
+fn baseline_landed(result: &Result<()>) -> bool {
+    seeded!(
+        "unmarked-baseline-is-retaken",
+        result.is_ok(),
+        super::manifest_writer::landed(result)
+    )
+}
+
+/// Run a CDC export's pending snapshot legs, recording each that landed; a serial run stops at the first failure.
 fn run_snapshot_legs(
     config_path: &str,
     config: &Config,
@@ -1734,7 +1948,7 @@ fn run_snapshot_legs(
         let legs: Vec<&ExportConfig> = pending.iter().collect();
         let (outcomes, workers) = super::run::run_export_pool(config_path, &legs, |synth, own| {
             let outcome = run_export_job(config_path, config, synth, own, config_dir, opts);
-            if outcome.0.is_ok() {
+            if baseline_landed(&outcome.0) {
                 record_snapshot_done(own, export_name, synth, &outcome.1);
             }
             outcome
@@ -1745,7 +1959,7 @@ fn run_snapshot_legs(
         let mut done = Vec::with_capacity(pending.len());
         for synth in pending {
             let outcome = run_export_job(config_path, config, synth, state, config_dir, opts);
-            if outcome.0.is_ok() {
+            if baseline_landed(&outcome.0) {
                 record_snapshot_done(state, export_name, synth, &outcome.1);
             }
             let stop = outcome.0.is_err();
@@ -1756,6 +1970,30 @@ fn run_snapshot_legs(
         }
         done
     }
+}
+
+/// Refuse captured tables this run cannot go on with (another table under a name, mixed `_id` types under a baseline), else what it reads.
+fn hold_tables(
+    opts: &RunOptions<'_>,
+    (config, export, config_path): (&Config, &ExportConfig, &str),
+    state: &StateStore,
+    meta: &mut Option<Box<dyn crate::source::Source>>,
+    pending: &[ExportConfig],
+) -> Result<super::cdc_tables::CapturedNumbers> {
+    let tables = super::cdc_tables::refuse_replaced_tables(
+        opts.engines,
+        config,
+        export,
+        state,
+        config_path,
+        meta.as_deref_mut(),
+        pending,
+    )?;
+    if !pending.is_empty() {
+        let config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
+        refuse_mixed_id_types(opts.engines, config, export, config_dir)?;
+    }
+    Ok(tables)
 }
 
 /// A stop before the baseline legs: releases a first run's anchor, notifies and fails the export.
@@ -1808,14 +2046,9 @@ pub fn run_export_job_inner(
             let summary = synthetic_failed_summary(&export.name, &e);
             return (Err(e), summary);
         }
-        let cdc_config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
         let grants = match super::cdc_job::resolve_grants(opts.engines, config, export) {
             Ok(g) => g,
-            Err(e) => {
-                let summary = synthetic_failed_summary(&export.name, &e);
-                crate::notify::maybe_send(config.notifications.as_ref(), &summary);
-                return (Err(e), summary);
-            }
+            Err(e) => return stop_around_baseline(config, export, state, None, e),
         };
         let mut meta = opts.engines.create_source(&config.source).ok();
         let first_run = super::cdc_release::FirstRun::of(
@@ -1830,7 +2063,7 @@ pub fn run_export_job_inner(
             config,
             export,
             state,
-            cdc_config_dir,
+            config_path,
             grants.as_ref(),
             opts,
         ) {
@@ -1839,15 +2072,18 @@ pub fn run_export_job_inner(
         };
         if let Err(e) = super::cdc_job::refuse_lost_file_anchor(config, export, state, config_path)
         {
-            let summary = synthetic_failed_summary(&export.name, &e);
-            crate::notify::maybe_send(config.notifications.as_ref(), &summary);
-            return (Err(e), summary);
+            return stop_around_baseline(config, export, state, None, e);
         }
-        if !pending.is_empty()
-            && let Err(e) = refuse_mixed_id_types(opts.engines, config, export, cdc_config_dir)
-        {
-            return stop_around_baseline(config, export, state, first_run, e);
-        }
+        let tables = match hold_tables(
+            opts,
+            (config, export, config_path),
+            state,
+            &mut meta,
+            &pending,
+        ) {
+            Ok(tables) => tables,
+            Err(e) => return stop_around_baseline(config, export, state, first_run, e),
+        };
         let meta = if pending.is_empty() { meta } else { None };
         let outcomes = run_snapshot_legs(
             config_path,
@@ -1858,13 +2094,7 @@ pub fn run_export_job_inner(
             config_dir,
             opts,
         );
-        let first_run = first_run.filter(|_| {
-            seeded!(
-                "validate-failed-baseline-releases-its-anchor",
-                true,
-                outcomes.iter().all(|(_, leg)| leg.validated != Some(false))
-            )
-        });
+        let first_run = first_run.and_then(|first| first.unless_a_leg_wrote_parts(&outcomes));
         let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
             let outcome = super::cdc_job::run_cdc_export(
                 config_path,
@@ -1876,6 +2106,7 @@ pub fn run_export_job_inner(
                 meta,
             );
             super::cdc_job::record_file_anchor(config, export, state, config_path, &outcome.0);
+            tables.keep(state, &outcome.0);
             outcome
         });
         if let Some(first) = first_run {
@@ -1956,18 +2187,18 @@ pub fn run_export_job_inner(
         })
         .map(|d| (d.rule.to_string(), d.message.clone()))
         .collect();
-    let family = export.family();
     execute_resolved_plan(
         &plan,
         state,
         TailPolicy {
             kind: "export",
-            family: &family,
+            family: &export.family(),
             config_path,
+            config: Some(config),
             runner_config_path: config_path,
             chunk_source: chunked::ChunkSource::Detect,
             apply_context: None,
-            allow_reconcile: true,
+            allow_reconcile: reconcile_counts(export),
             notifications: config.notifications.as_ref(),
             record_load_spec: true,
             plan_warnings,
@@ -1995,8 +2226,8 @@ pub(crate) fn run_export_job_with_chunk_source(
     state: &StateStore,
     chunk_source: chunked::ChunkSource,
     config_path: &str,
+    config: Option<&Config>,
     apply_context: Option<crate::pipeline::summary::ApplyContext>,
-    record_load_spec: bool,
 ) -> (Result<()>, RunSummary) {
     if let Some(err) = log_plan_diagnostics(&plan.export_name, &validate_plan(plan)) {
         let summary = synthetic_failed_summary(&plan.export_name, &err);
@@ -2016,12 +2247,13 @@ pub(crate) fn run_export_job_with_chunk_source(
             kind: "apply",
             family: &plan.export_name,
             config_path,
+            config,
             runner_config_path: "",
             chunk_source,
             apply_context,
             allow_reconcile: false,
             notifications: None,
-            record_load_spec,
+            record_load_spec: config.is_some_and(|c| c.load.is_some()),
             plan_warnings: Vec::new(),
             strict: false,
             force: false,
@@ -2086,6 +2318,7 @@ mod snapshot_leg_tests {
                     kind: "apply",
                     family: "orders",
                     config_path: &config,
+                    config: None,
                     runner_config_path: "",
                     chunk_source: chunked::ChunkSource::Detect,
                     apply_context: None,
@@ -2132,6 +2365,7 @@ mod snapshot_leg_tests {
                 kind: "export",
                 family: "orders",
                 config_path: &config,
+                config: None,
                 runner_config_path: &config,
                 chunk_source: chunked::ChunkSource::Detect,
                 apply_context: None,
@@ -2148,6 +2382,30 @@ mod snapshot_leg_tests {
         assert!(result.is_err(), "nothing listens on 127.0.0.1:9999");
         assert_eq!(summary.status, "failed");
         assert_eq!(summary.export_name, "orders");
+    }
+
+    /// A source that did not say which tables it reads refuses the run before a row is read.
+    #[test]
+    fn a_run_whose_tables_are_not_known_reads_nothing() {
+        let mut plan = crate::plan::test_support::test_plan();
+        let refused = |plan: &ResolvedRunPlan, asked| {
+            refused_before_reading(plan, &mut RunSummary::new(plan), false, None, asked)
+        };
+        assert!(refused(&plan, Default::default()).is_ok());
+        plan.source.source_type = crate::config::SourceType::Postgres;
+        plan.base_query = "SELECT * FROM orders".into();
+        plan.source.url = Some("postgresql://nobody@127.0.0.1:1/x".into());
+        plan.strategy = ExtractionStrategy::Keyset(crate::plan::KeysetPlan {
+            key_column: "id".into(),
+            chunk_size: 10,
+            checkpoint: true,
+            incremental: false,
+            parallel: 0,
+            key_rest: Vec::new(),
+        });
+        let mut meta = MetaConn::empty(&plan.source);
+        let bound = super::super::incarnation::bound_for_the_run(&plan, &mut meta, "c.yaml");
+        assert!(refused(&plan, bound.unwrap().asked).is_err());
     }
 
     fn cdc_export() -> crate::config::ExportConfig {
@@ -2251,6 +2509,20 @@ mod snapshot_leg_tests {
             e.run_id, "pg_cdc__snapshot_b_run",
             "the run id names the failed leg's own metric row"
         );
+    }
+
+    /// A leg that did not deliver names the export's stop before a leg that only lacks its `_SUCCESS`.
+    #[test]
+    fn an_undelivered_leg_outranks_an_unmarked_one() {
+        let unmarked = Delivery::Delivered {
+            marker: crate::pipeline::manifest_writer::Marker::Missing("no `_SUCCESS`".into()),
+        };
+        let first = (unmarked.stop(), wrote("a", "failed", 10, 1).1);
+        let legs = vec![first, wrote("b", "failed", 0, 0)];
+        let (result, summary) =
+            cdc_outcome_with_legs("pg_cdc", legs, || panic!("the stream must not run"));
+        assert_eq!(result.unwrap_err().to_string(), "b broke");
+        assert!(!summary.delivered_unmarked);
     }
 
     /// Without legs the stream's outcome is the export's, unchanged.
@@ -2361,6 +2633,38 @@ mod tests {
         assert!(state.get_metrics(Some("orders"), 1).unwrap().is_empty());
     }
 
+    /// A stream whose source cannot be opened fails its run under its own name.
+    #[test]
+    fn a_stream_with_no_source_is_a_failed_run_of_that_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("a.yaml").display().to_string();
+        let config = Config::from_yaml(
+            "source: { type: postgres, url: \"postgresql://u:p@127.0.0.1:1/db\" }\n\
+             exports:\n  - name: c\n    mode: cdc\n    tables: [orders]\n    format: parquet\n\
+             \x20   cdc: { slot: s1 }\n    destination: { type: local, path: ./out }\n",
+        )
+        .unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let opts = RunOptions {
+            validate: false,
+            reconcile: false,
+            resume: false,
+            force: false,
+            params: None,
+            parallel_snapshots: false,
+            strict: false,
+            engines: crate::pipeline::TEST_ENGINES,
+        };
+        let export = &config.exports[0];
+        let (result, summary) =
+            run_export_job_inner(&config_path, &config, export, &state, dir.path(), &opts);
+        assert!(result.is_err(), "the test engines open no source");
+        assert_eq!(
+            (summary.export_name.as_str(), summary.status.as_str()),
+            ("c", "failed")
+        );
+    }
+
     /// A resume that ADOPTS a prior run's id must still close the row the ledger was opened under.
     #[test]
     fn an_adopted_run_id_does_not_strand_the_row_the_ledger_opened() {
@@ -2425,6 +2729,45 @@ mod tests {
         Delivery::NotDelivered {
             why: "the manifest write FAILED".into(),
         }
+    }
+
+    /// A delivery whose only missing piece is `_SUCCESS`.
+    fn marker_missing() -> Delivery {
+        Delivery::Delivered {
+            marker: crate::pipeline::manifest_writer::Marker::Missing("no `_SUCCESS`".into()),
+        }
+    }
+
+    /// A run whose only missing piece is `_SUCCESS` delivered: the cursor moves, the baseline is done and the run stops by the marker's code, after every gate.
+    #[test]
+    fn a_delivered_run_with_a_missing_marker_moves_on_and_exits_by_code() {
+        let mut summary = RunSummary::stub_for_testing("r", "orders");
+        summary.status = "success".into();
+        assert!(cursor_may_advance(&summary, &marker_missing()));
+        assert!(!keyset_anchor_survives(
+            &outcome(false, &marker_missing()),
+            false
+        ));
+        report_an_unmarked_delivery_failed(&mut summary, false);
+        assert_eq!(summary.status, "success");
+        report_an_unmarked_delivery_failed(&mut summary, true);
+        assert_eq!(
+            (summary.status.as_str(), summary.delivered_unmarked),
+            ("failed", true)
+        );
+        let pass = || [Ok(()), Ok(()), Ok(())];
+        let unmarked = resolve_final_result(false, Ok(()), &marker_missing(), pass());
+        assert!(baseline_landed(&unmarked) && baseline_landed(&Ok(())));
+        crate::error::assert_coded(
+            &unmarked.unwrap_err(),
+            "RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN",
+            1,
+        );
+        let gates = [Ok(()), Err(test_anyhow!("a gate")), Ok(())];
+        let gated = resolve_final_result(false, Ok(()), &marker_missing(), gates);
+        assert_eq!(gated.as_ref().unwrap_err().to_string(), "a gate");
+        let unwritten = resolve_final_result(false, Ok(()), &not_delivered(), pass());
+        assert!(!baseline_landed(&gated) && !baseline_landed(&unwritten));
     }
 
     /// A run that broke off mid-data.
@@ -2535,6 +2878,43 @@ mod tests {
     /// The claim a run of `plan` holds on `st`.
     fn claimed<'s>(st: &'s StateStore, plan: &ResolvedRunPlan) -> ProgressClaim<'s> {
         st.claim(plan.progress_key()).unwrap()
+    }
+
+    #[test]
+    fn a_run_goes_on_with_the_run_its_own_strategy_resumes() {
+        let keyset = keyset_plan(false);
+        let st = anchored_state(&keyset);
+        let on = continued_run(&keyset, &claimed(&st, &keyset)).unwrap();
+        assert_eq!(on.as_deref(), Some("r1"), "a keyset run");
+
+        let plain = chunked_plan_with_quality(None);
+        let mut kept = plain.clone();
+        if let ExtractionStrategy::Chunked(cp) = &mut kept.strategy {
+            cp.checkpoint = true;
+        }
+        let st = StateStore::open_in_memory().unwrap();
+        st.create_chunk_run("c1", "orders", "h", 3).unwrap();
+        let progress = claimed(&st, &kept);
+        let on = continued_run(&kept, &progress).unwrap();
+        assert_eq!(on.as_deref(), Some("c1"), "a checkpointed chunk run");
+        let on = continued_run(&plain, &progress).unwrap();
+        assert_eq!(on, None, "a chunk run without its checkpoint");
+    }
+
+    #[test]
+    fn a_claimed_run_is_recorded_running_at_its_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = keyset_plan(false);
+        plan.destination.path = Some(dir.path().to_string_lossy().into_owned());
+        let st = anchored_state(&plan);
+        begin_claimed_run(&st, &plan, "orders", "r2", &claimed(&st, &plan)).unwrap();
+        let running: Vec<String> = st
+            .dead_runs(&plan.export_name, &plan.source.state_key())
+            .unwrap()
+            .into_iter()
+            .map(|run| run.run_id)
+            .collect();
+        assert_eq!(running, ["r2"]);
     }
 
     #[test]
@@ -3290,9 +3670,11 @@ mod tests {
     #[test]
     fn a_run_that_begins_closes_the_running_rows_of_the_runs_that_died_before_it() {
         let state = crate::state::StateStore::open_in_memory().unwrap();
-        let plan = chunked_plan_with_quality(None);
-        begin_batch_run(&state, &plan, "orders", "run_dead").expect("a writable state");
-        begin_batch_run(&state, &plan, "orders", "run_next").expect("a writable state");
+        let out = tempfile::tempdir().unwrap();
+        let mut plan = chunked_plan_with_quality(None);
+        plan.destination.path = Some(out.path().to_string_lossy().into_owned());
+        begin_batch_run(&state, &plan, "orders", "run_dead", None).expect("a writable state");
+        begin_batch_run(&state, &plan, "orders", "run_next", None).expect("a writable state");
         let rows = state.recent_run_status(10, false).unwrap();
         let mut seen: Vec<(String, String)> =
             rows.into_iter().map(|r| (r.run_id, r.status)).collect();
@@ -3311,9 +3693,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("s.db");
         let state = crate::state::StateStore::open_at_path(&db).expect("a state DB");
-        let plan = chunked_plan_with_quality(None);
+        let mut plan = chunked_plan_with_quality(None);
+        plan.destination.path = Some(dir.path().join("out").display().to_string());
         let prefix = crate::pipeline::finalize::destination_uri_for_manifest(&plan.destination);
-        begin_batch_run(&state, &plan, "orders", "run_ok").expect("a writable state");
+        begin_batch_run(&state, &plan, "orders", "run_ok", None).expect("a writable state");
         let open_runs = || {
             let mut ids: Vec<String> = state
                 .active_run_ids_on_prefix(&prefix)
@@ -3336,7 +3719,7 @@ mod tests {
                  BEGIN SELECT RAISE(ABORT, 'the state is not writable'); END;",
             )
             .unwrap();
-        let err = begin_batch_run(&state, &plan, "orders", "run_refused").unwrap_err();
+        let err = begin_batch_run(&state, &plan, "orders", "run_refused", None).unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
             Some("RIVET_STATE_NOT_WRITABLE")
@@ -4073,6 +4456,15 @@ mod tests {
             Some("disk_full")
         );
         assert_eq!(
+            classify_error_message("ERROR 3024 (HY000): Query execution was interrupted"),
+            Some("statement_timeout")
+        );
+        assert_eq!(
+            classify_error_message("Table 'rivet.orders_3024' doesn't exist"),
+            Some("relation_not_found"),
+            "a table named after a code is not that code"
+        );
+        assert_eq!(
             classify_error_message("some entirely novel failure with no known signature"),
             None
         );
@@ -4134,16 +4526,42 @@ mod tests {
         };
         let plan = test_plan();
         let mut open = lossy();
-        assert!(plan_open_columns(&plan, &mut open, false).is_ok());
+        assert!(plan_open_columns(&plan, &mut open, false, None).is_ok());
         assert_eq!(open.as_ref().map(Vec::len), Some(1), "warn keeps the plan");
-        let err = plan_open_columns(&plan, &mut lossy(), true).unwrap_err();
+        let err = plan_open_columns(&plan, &mut lossy(), true, None).unwrap_err();
         assert!(format!("{err:#}").contains("ts"), "{err:#}");
-        assert!(plan_open_columns(&plan, &mut None, false).is_ok());
-        let err = plan_open_columns(&plan, &mut None, true).unwrap_err();
+        assert!(plan_open_columns(&plan, &mut None, false, None).is_ok());
+        let err = plan_open_columns(&plan, &mut None, true, None).unwrap_err();
         assert!(
             format!("{err:#}").contains("could not be resolved"),
             "{err:#}"
         );
+    }
+
+    /// A run whose open could not connect hands the cause on once.
+    #[test]
+    fn an_open_that_could_not_connect_says_why_once() {
+        let source = crate::plan::test_support::test_plan().source;
+        let mut meta = MetaConn::open(crate::pipeline::TEST_ENGINES, &source);
+        let said = [meta.open_failure(), meta.open_failure()].map(|cause| cause.is_some());
+        assert_eq!(said, [true, false], "the test engine opens no connection");
+    }
+
+    /// Strict with no resolved column types stops with the cause the probe met, not a type verdict.
+    #[test]
+    fn strict_with_unresolved_types_stops_with_the_cause_the_probe_met() {
+        let plan = crate::plan::test_support::test_plan();
+        let cause = crate::error::coded(
+            crate::error::codes::SOURCE_CONNECT_FAILED,
+            "password rejected",
+        );
+        let err = plan_open_columns(&plan, &mut None, true, Some(cause)).unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_SOURCE_CONNECT_FAILED")
+        );
+        let cause = crate::error::coded(crate::error::codes::SOURCE_CONNECT_FAILED, "unused");
+        assert!(plan_open_columns(&plan, &mut None, false, Some(cause)).is_ok());
     }
 
     /// A column the export's format cannot write stops the plan before any read, under warn and strict alike.
@@ -4166,12 +4584,12 @@ mod tests {
         csv.format = FormatType::Csv;
         let parquet = test_plan();
         for strict in [false, true] {
-            let err = plan_open_columns(&csv, &mut wide(), strict).unwrap_err();
+            let err = plan_open_columns(&csv, &mut wide(), strict, None).unwrap_err();
             assert_eq!(
                 crate::error::error_code(&err),
                 Some("RIVET_CONFIG_FORMAT_COLUMN_UNSUPPORTED")
             );
-            assert!(plan_open_columns(&parquet, &mut wide(), strict).is_ok());
+            assert!(plan_open_columns(&parquet, &mut wide(), strict, None).is_ok());
         }
     }
 
@@ -4207,6 +4625,7 @@ mod tests {
             engines: crate::pipeline::TEST_ENGINES,
             cfg,
             src: Some(Box::new(src)),
+            failed: None,
         }
     }
 
@@ -4436,6 +4855,7 @@ mod tests {
                 engines: crate::pipeline::TEST_ENGINES,
                 cfg: &plan.source,
                 src: Some(Box::new(finer_source())),
+                failed: None,
             };
             capture_open_forensics(&plan, &state, &mut summary, want_key, &mut meta);
             summary.open_finer_than_microsecond
@@ -4530,6 +4950,40 @@ mod tests {
         assert_eq!((counted, verdict), (None, None));
     }
 
+    /// A count that differs, or could not be taken, records the run failed and writes no `_SUCCESS`; a matching one leaves it a success.
+    #[test]
+    fn a_run_that_does_not_pass_reconcile_is_recorded_failed() {
+        let judged = |count: std::result::Result<Option<&str>, &str>| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut plan = chunked_plan_with_quality(None);
+            plan.destination.path = Some(dir.path().display().to_string());
+            let state = StateStore::open_in_memory().unwrap();
+            let mut summary = RunSummary::new(&plan);
+            summary.status = "success".into();
+            summary.total_rows = 5;
+            let source = unreachable_source();
+            let held = scripted(
+                count.map(|v| v.map(str::to_string)).map_err(str::to_string),
+                Vec::new(),
+            );
+            let mut meta = meta_holding(&source, held);
+            let gate = judge_reconcile(&plan, &mut summary, &mut meta, "export");
+            summary.total_rows = 0;
+            finalize_manifest(&plan, "e", &state, &summary, "export");
+            (
+                gate.is_ok(),
+                summary.status,
+                summary.error_message.is_some(),
+                dir.path().join("_SUCCESS").exists(),
+            )
+        };
+        let failed = (false, "failed".to_string(), true, false);
+        assert_eq!(judged(Ok(Some("5"))), (true, "success".into(), false, true));
+        assert_eq!(judged(Ok(Some("4"))), failed);
+        assert_eq!(judged(Ok(None)), failed);
+        assert_eq!(judged(Err("connection reset")), failed);
+    }
+
     #[test]
     fn a_rejected_plan_a_manifest_gap_and_an_unverified_reconcile_carry_their_codes() {
         let err = plan_rejection_error("orders", &["[rule] bad".to_string()]).unwrap();
@@ -4548,6 +5002,26 @@ mod tests {
         };
         let err = reconcile_run_gate(&summary, Some("source count query failed")).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_RUN_RECONCILE_UNVERIFIED", 1);
+    }
+
+    /// A delivery that only lacks its marker keeps the reason and its status; a manifest gap fails the run.
+    #[test]
+    fn a_missing_marker_is_recorded_without_failing_the_delivery() {
+        use crate::pipeline::manifest_writer::{Delivery, Marker, unmarked_record};
+        let recorded = |gap: Option<&str>, marker: Marker| {
+            let mut summary = super::RunSummary::stub_for_testing("r1", "orders");
+            summary.status = "success".into();
+            super::record_what_the_prefix_lacks(&mut summary, gap, &Delivery::Delivered { marker });
+            (summary.status, summary.error_message)
+        };
+        let missing = || Marker::Missing("denied".into());
+        let note = Some(unmarked_record("denied"));
+        assert_eq!(recorded(None, missing()), ("success".into(), note));
+        assert_eq!(recorded(None, Marker::Written), ("success".into(), None));
+        assert_eq!(
+            recorded(Some("no manifest"), Marker::Written),
+            ("failed".into(), Some("no manifest".into()))
+        );
     }
 
     /// A manifest gap fails the run and carries its reason.
@@ -4716,6 +5190,15 @@ mod harm_bracket_tests {
             NOTHING.cdc_slot_exists(url, slot, tls)
         }
 
+        fn cdc_slot_follows_names(
+            &self,
+            url: &str,
+            slot: &str,
+            tls: Option<&TlsConfig>,
+        ) -> crate::error::Result<bool> {
+            NOTHING.cdc_slot_follows_names(url, slot, tls)
+        }
+
         fn drop_cdc_slot(
             &self,
             url: &str,
@@ -4723,6 +5206,13 @@ mod harm_bracket_tests {
             tls: Option<&TlsConfig>,
         ) -> crate::error::Result<()> {
             NOTHING.drop_cdc_slot(url, slot, tls)
+        }
+
+        fn move_cdc_slot(
+            &self,
+            at: &crate::source::engine_interface::CdcAnchor<'_>,
+        ) -> crate::error::Result<crate::source::engine_interface::SlotMove> {
+            NOTHING.move_cdc_slot(at)
         }
 
         fn cdc_keyed_tables(

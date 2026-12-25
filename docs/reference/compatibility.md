@@ -1,7 +1,7 @@
 # Database version support
 
 Rivet supports five source engines — **PostgreSQL**, **MySQL**, **SQL Server**,
-**MongoDB** and, in preview, **Oracle Database** — every supported version of which
+**MongoDB** and **Oracle Database** — every supported version of which
 is listed in the table below.
 PostgreSQL and MySQL run the **full end-to-end suite** on each release —
 `doctor`, `check`, every export mode (full / incremental / chunked / time_window),
@@ -41,7 +41,9 @@ time_window modes). See [mongodb.md](mongodb.md).
 | MongoDB    |      6.0 | Nightly (CI matrix) |
 | MongoDB    |      7.0 | Release gate (primary target); nightly (CI matrix) |
 | MongoDB    |      8.0 | Nightly (CI matrix) |
-| Oracle     | 26ai Free (23.26) | **Preview** — batch, plus bounded CDC to files (no continuous CDC; a CDC export cannot feed `load:`); see [oracle.md](oracle.md) |
+| Oracle     | 26ai Free (23.26) | Every change: batch, plus bounded CDC to files and into ClickHouse and BigQuery (no continuous CDC; a CDC export under a Snowflake `load:` is refused); see [oracle.md](oracle.md) |
+| Oracle     | 21c XE (21.3) | By hand, 2026-12-24: the same batch, CDC and loads |
+| Oracle     | 19c | Not verified (no freely pullable image) |
 
 "Primary target" means the version that runs the e2e suite by default in the
 local `docker-compose.yaml` top-level `postgres` / `mysql` / `mssql` / `mongo` services.
@@ -244,7 +246,7 @@ and behind a pooler alike, and sends no session-level `SET`, in a batch run or i
 Behind a transaction-mode pooler (pgBouncer, Odyssey) the server connection goes back to the pool with
 every setting as rivet found it.
 
-`mode: cdc` reads the slot the same way. Its `test_decoding` reader parses the server's text of
+`mode: cdc` reads the slot the same way. A `pgoutput` slot sends binary values, which need no format. Its `test_decoding` reader parses the server's text of
 every value, so each read of the slot runs in a transaction of its own that sets the four formats
 and `extra_float_digits = 3` with `SET LOCAL`.
 A `bit` or `bit varying` column is delivered as the server's text (`110`): the reader unwraps the

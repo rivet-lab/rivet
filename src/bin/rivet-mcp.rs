@@ -38,6 +38,8 @@
 #![deny(
     clippy::disallowed_macros,
     clippy::disallowed_methods,
+    clippy::print_stdout,
+    clippy::print_stderr,
     clippy::disallowed_types
 )]
 

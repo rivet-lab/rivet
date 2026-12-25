@@ -330,11 +330,7 @@ fn soak_spill_postgres() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
-    )
-    .unwrap();
+    anchor_slot(&mut c, &slot, &[&tbl]);
 
     // ONE rig for the whole soak: the same slot, the same checkpoint and the same
     // destination prefix on every cycle. That is the scheduler's own shape

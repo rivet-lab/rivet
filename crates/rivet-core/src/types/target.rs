@@ -1058,10 +1058,10 @@ mod clickhouse {
                 };
                 Resolved::diverge(
                     ChType::Decimal64(p),
-                    ChType::Int64,
+                    ChType::DateTime64(p, Some(super::CLICKHOUSE_TIMESTAMP_ZONE.into())),
                     "ClickHouse has no TIME type: rivet load declares seconds since midnight as \
-                     Decimal64, keeping the fraction; a plain Parquet autoload reads Int64 whole \
-                     seconds",
+                     Decimal64, keeping the fraction; a plain Parquet autoload reads the time as \
+                     a DateTime64 on 1970-01-01",
                     None,
                 )
             }
@@ -1811,7 +1811,7 @@ mod tests {
             unit: super::super::TimeUnit::Microsecond,
         });
         assert_eq!(s.target_type, "Decimal64(6)");
-        assert_eq!(s.autoload_type, "Int64");
+        assert_eq!(s.autoload_type, "DateTime64(6, 'UTC')");
         assert_eq!(s.status, TargetStatus::Warn);
     }
 

@@ -381,8 +381,14 @@ fn build_plan_artifact(
                 .row_source
                 .as_deref()
                 .is_some_and(|s| s.starts_with("measured"));
-            let computed =
-                compute_plan_data(engines, &plan, diag.row_estimate, row_is_measured, state)?;
+            let computed = compute_plan_data(
+                engines,
+                config,
+                &plan,
+                diag.row_estimate,
+                row_is_measured,
+                state,
+            )?;
             let hints = PrioritizationHints {
                 incremental_uses_index: diag.uses_index,
                 cursor_range_observed: diag.cursor_min.is_some() && diag.cursor_max.is_some(),
@@ -398,7 +404,7 @@ fn build_plan_artifact(
                 export.name,
                 e
             );
-            let computed = compute_plan_data(engines, &plan, None, false, state)?;
+            let computed = compute_plan_data(engines, config, &plan, None, false, state)?;
             let mut warnings = vec!["preflight diagnostics unavailable".into()];
             warnings.extend(validate_warnings);
             let plan_diagnostics = PlanDiagnostics {
@@ -500,6 +506,7 @@ fn chunked_key_span(first_lo: i64, last_hi: i64) -> i64 {
 /// Compute the `ComputedPlanData` portion of the artifact.
 fn compute_plan_data(
     engines: crate::source::engine_interface::Engines,
+    config: &Config,
     plan: &crate::plan::ResolvedRunPlan,
     row_estimate: Option<i64>,
     row_is_measured: bool,
@@ -538,7 +545,10 @@ fn compute_plan_data(
         }
 
         ExtractionStrategy::Incremental(_) => {
-            state.refuse_respelled_source(&plan.progress_key())?;
+            let key = plan.progress_key();
+            state.refuse_respelled_source(&key)?;
+            super::renamed::refuse_renamed_export(config, state, &key)?;
+            super::lost_state::refuse_lost_state(Some(state), plan, config.load.is_some())?;
             let cursor_snapshot = state
                 .get(&plan.export_name, &plan.source.state_key())?
                 .last_cursor_value;

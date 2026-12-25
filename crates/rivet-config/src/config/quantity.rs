@@ -121,19 +121,35 @@ impl Knob {
         Self::seconds(scope, "tuning.statement_timeout_s", timeout)
     }
 
-    /// Refuse a `parallel` past the workers a 32-bit number counts.
+    /// The most workers one export runs, each a source connection and a thread.
+    const MAX_WORKERS: u64 = 64;
+
+    /// Refuse a `parallel` past [`Knob::MAX_WORKERS`].
     pub(crate) fn workers(scope: &str, value: usize) -> Result<()> {
-        Self::ceiling(scope, "parallel", Some(value), u64::from(u32::MAX))
+        let why = "the most workers one export runs, each with its own source connection";
+        Self::at_most(scope, "parallel", Some(value), Self::MAX_WORKERS, why)
     }
 
-    /// Refuse a set `value` past `max`.
+    /// Refuse a set `value` past `max`, where the arithmetic over it ends.
     fn ceiling(scope: &str, name: &str, value: Option<impl TryInto<u64>>, max: u64) -> Result<()> {
+        let why = "the largest value rivet can compute with";
+        Self::at_most(scope, name, value, max, why)
+    }
+
+    /// Refuse a set `value` past `max`, saying what `max` is.
+    fn at_most(
+        scope: &str,
+        name: &str,
+        value: Option<impl TryInto<u64>>,
+        max: u64,
+        why: &str,
+    ) -> Result<()> {
         let Some(value) = value.map(|v| v.try_into().unwrap_or(u64::MAX)) else {
             return Ok(());
         };
         if seeded!("config-size-ceiling-unchecked", false, value > max) {
             return Err(PAST.refuse(format!(
-                "{scope}: {name} {value} is past {max}, the largest value rivet can compute with. Set a value up to {max}."
+                "{scope}: {name} {value} is past {max}, {why}. Set a value up to {max}."
             )));
         }
         Ok(())

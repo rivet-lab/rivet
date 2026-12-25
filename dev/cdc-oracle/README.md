@@ -97,6 +97,7 @@ catch.
     mysql       AGREE   AGREE        AGREE 75/75   AGREE
     mssql       AGREE   AGREE        AGREE 99ev    AGREE
     mongo       AGREE*  na           AGREE 75/75   AGREE     (* delete excluded, see below)
+    oracle      AGREE   AGREE        AGREE 75/75   AGREE     (added 2026-12-24)
 
 **Every cell above compares VALUES, not just (op, key)** — re-measured 2026-08-25
 after `--value` was fixed and turned on by default. The earlier version of this
@@ -105,7 +106,7 @@ of a column NULLed reported AGREE. That is now RED-proven to fail, and a run
 WITHOUT `--value` says so in its own output rather than claiming a comparison it
 did not make.
 
-All sixteen cells settled on 2026-08-25: fifteen agreements, one difference, one
+The sixteen cells of the first four engines settled on 2026-08-25: fifteen agreements, one difference, one
 `na`. The difference was key-update, closed by ADR-0030 on 2026-10-03.
 
 **The key-update finding (closed 2026-10-03)**, and it SURVIVED the harness being fixed — which is the
@@ -122,6 +123,28 @@ is the argument for a per-engine matrix over one representative test.
 
 `key-update` is **na** on MongoDB: `_id` is immutable, so the scenario cannot be
 expressed. A scenario an engine cannot express is not a passing cell.
+
+## Oracle (2026-12-24, Oracle AI Database 26ai Free, Debezium 3.7.1.Final)
+
+Oracle runs on its own Debezium image: 3.0, which the other engines use, predates 26ai. The
+connector logs in as `SYSTEM`, as the MySQL one does as root. Four more scenarios exist for
+Oracle alone, each a shape only its redo has:
+
+    trailing-null   an UPDATE that writes NULL over a NULL in the last column   AGREE 5/5
+    long-row        a 4000-byte value, whose SQL_REDO spans several rows        AGREE 4/4
+    log-switch      one transaction written across two log switches             AGREE 4/4
+    rollback        a savepoint undone, and a transaction undone                AGREE 2/2
+
+`trailing-null` was RED on main 746411b9: rivet refused the change and the stream stopped.
+
+**What this cannot show.** Debezium reads Oracle through LogMiner, as rivet does, so a change
+LogMiner itself leaves out is missing on both sides and the two AGREE. OpenLogReplicator does
+not have that blind spot: it parses the redo files and needs no database. It was run by hand on
+2026-12-24 (1.9.0, built from source, given only copies of the redo files, no network) over the
+eight scenarios above, a table of numbers, dates, zoned timestamps, RAW and national characters,
+and four concurrent sessions that made 12,473 changes in 287 transactions. Per key, every
+operation and value matched rivet's in the same order (BINARY_DOUBLE to the six digits it
+prints). It is AGPL, so nothing of it is in this repo.
 
 ## Seven artefacts the harness produced before it produced a finding
 

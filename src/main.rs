@@ -9,7 +9,7 @@
     )
 )]
 #![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
-#![deny(clippy::disallowed_methods)]
+#![deny(clippy::disallowed_methods, clippy::print_stdout, clippy::print_stderr)]
 
 #[cfg(feature = "jemalloc")]
 #[global_allocator]

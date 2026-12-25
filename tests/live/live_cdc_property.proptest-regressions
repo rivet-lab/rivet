@@ -5,3 +5,5 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc c587d6638b9a8dda30f1cf7d8f8ce0d3b404e12781b87f434ca87315564a1de4 # shrinks to rest = []
+cc 2a24227bb69f7214a5545d2acd9781086373865e9c054f0e4e600d2c0425f46d # shrinks to rest = []
+cc 2d74597fafaf9b5a24ce460d469c955757f19585975a8732dde27c2e1543fcc9 # shrinks to ops = [Upsert(1, 0)]
