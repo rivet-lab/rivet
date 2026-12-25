@@ -1,4 +1,6 @@
 pub(crate) mod csv;
+#[cfg(test)]
+mod csv_kinds;
 pub(crate) mod parquet;
 
 use arrow::datatypes::SchemaRef;

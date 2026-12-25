@@ -143,6 +143,18 @@ guarantees:
       another_store: { test: an_incremental_export_moved_to_another_store_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       a_dated_destination: { test: a_dated_destination_is_one_place_and_a_resolved_one_fills_it, asserts: "assert!(same_place(dated, \"s3://b/2026-10-08/orders/\"));" }
 
+  - id: a_cursor_past_every_row_of_its_source_is_not_called_up_to_date
+    stated:
+      - file: docs/reference/config.md
+        sentence: "the export is refused (`RIVET_STATE_CURSOR_PAST_SOURCE`, exit 5): the table was emptied"
+    held_by:
+      postgres: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
+      mysql: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
+      mssql: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
+      mongo: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
+      oracle: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
+      a_filtered_query: { test: a_row_a_filter_hides_is_not_a_missing_one, asserts: "assert_eq!(said(&filtered, source(&[], Some(&[10]))), None);" }
+
   - id: a_renamed_export_does_not_read_its_table_again
     stated:
       - file: docs/reference/config.md

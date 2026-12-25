@@ -299,6 +299,17 @@ impl RunManifest {
 }
 
 impl RunManifest {
+    /// Whether this run read only the rows past an earlier run's cursor, so the prefix is whole only with that run's parts.
+    pub fn continues_an_earlier_run(&self) -> bool {
+        self.source
+            .extraction
+            .as_ref()
+            .is_some_and(|e| match e.from_first_key {
+                Some(from_first_key) => !from_first_key,
+                None => e.cursor_column.is_some() && e.cursor_low.is_some(),
+            })
+    }
+
     /// Sum of `rows` across `Committed` parts.
     pub fn committed_rows(&self) -> i64 {
         self.parts

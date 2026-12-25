@@ -159,6 +159,15 @@ scenarios:
     mssql: { test: a_cursor_past_the_manifest_is_refused_and_walked_out_mssql }
     oracle: { test: a_cursor_past_the_manifest_is_refused_and_walked_out_oracle }
 
+  - id: refusal_state_cursor_past_source
+    what: "RIVET_STATE_CURSOR_PAST_SOURCE: an incremental export (MongoDB: a `resume: true` export; SQL engines also `keyset_incremental`) whose newest source rows were deleted, then all of them; `state reset` over an emptied destination and the export under another name and destination deliver the source whole, `state accept` continues after the newest row left and is refused over an empty source, `state reset-chunks` leaves the refusal"
+    code: [RIVET_STATE_CURSOR_PAST_SOURCE]
+    postgres: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_postgres }
+    mysql: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mysql }
+    mssql: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mssql }
+    oracle: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_oracle }
+    mongo: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mongo }
+
   - id: refusal_state_cursor_stream_mismatch
     what: "RIVET_STATE_CURSOR_STREAM_MISMATCH: an incremental export repointed at another table; own names and `state reset` deliver, `state reset-chunks` leaves the refusal (`state accept`, the third named remedy, is walked by incremental_query_filter_edited and incremental_query_cosmetic_edit_accepted in docs/mode-transition-matrix.yaml)"
     code: [RIVET_STATE_CURSOR_STREAM_MISMATCH]
@@ -1485,6 +1494,14 @@ scenarios:
     mysql: { test: a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_mysql }
     mssql: { test: a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_mssql }
     oracle: { test: a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_oracle }
+
+  - id: equal_cursor_versions_clickhouse
+    what: "every row changed at the source under its old cursor value (the cursor is the key: `cursor_column`, `keyset_incremental`, a MongoDB `resume` export), then `state reset` and a whole pass loaded into the ClickHouse log that already holds the rows, twice: the view serves the source's values after the load and after ClickHouse merges the log's parts, and a later delta is added to them"
+    postgres: { test: a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_postgres }
+    mysql: { test: a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mysql }
+    mssql: { test: a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mssql }
+    oracle: { test: a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_oracle }
+    mongo: { test: a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mongo }
 
   - id: edit_destination_store
     what: "the destination moved to another store (local to s3) between two runs with no reset, an incremental export that ran once: refused twice (RIVET_STATE_CURSOR_DESTINATION_MISMATCH); `state reset-chunks` leaves the refusal and `state reset` delivers the source into the bucket"

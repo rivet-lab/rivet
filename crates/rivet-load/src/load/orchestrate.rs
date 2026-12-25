@@ -387,6 +387,7 @@ fn append_of<'a>(
         expected_delta: Some(expected_delta),
         cleanup: cleanup.as_ref().map(|(s, c)| (*s, c)),
         ownership,
+        outranks_held: false,
     }
 }
 
@@ -1837,6 +1838,70 @@ impl SplitRuns {
     }
 }
 
+/// Runs that land in the change log by one append: only the first of them may re-read rows an earlier run delivered.
+pub struct LogPass {
+    pub uris: Vec<String>,
+    pub rows: u64,
+    pub rereads: bool,
+}
+
+/// `deltas` (oldest first) cut into the appends that land them; a cut whose runs hold no part is left out.
+fn passes_over_the_log(
+    store: &crate::destination::gcs::GcsStore,
+    plan: &load::plan::LoadPlan,
+    deltas: &[(String, crate::manifest::RunManifest)],
+) -> Result<Vec<LogPass>> {
+    let mut passes = Vec::new();
+    for (runs, rereads) in runs_by_pass(deltas) {
+        let Some(uris) = buffer_uris(uris_to_write(store, plan, runs)?) else {
+            continue;
+        };
+        let rows = runs.iter().map(|(_, m)| u64::try_from(m.row_count));
+        passes.push(LogPass {
+            uris,
+            rows: rows.sum::<std::result::Result<u64, _>>()?,
+            rereads,
+        });
+    }
+    Ok(passes)
+}
+
+/// `deltas` cut before each run that does not say it continued an earlier one, each cut with whether it starts at such a run.
+pub fn runs_by_pass(
+    deltas: &[(String, crate::manifest::RunManifest)],
+) -> impl Iterator<Item = (&[(String, crate::manifest::RunManifest)], bool)> {
+    deltas
+        .chunk_by(|_, (_, next)| next.continues_an_earlier_run())
+        .map(|runs| {
+            let continues =
+                |(_, m): &(String, crate::manifest::RunManifest)| m.continues_an_earlier_run();
+            (runs, !runs.first().is_some_and(continues))
+        })
+}
+
+/// Land `passes` one after another by `land`, so each may outrank the rows of those before it; the staged parts are cleaned up with the last.
+pub fn append_passes<'a>(
+    whole: load::Append<'a>,
+    passes: &'a [LogPass],
+    land: impl Fn(load::Append<'a>) -> Result<load::CdcLoadReport>,
+) -> Result<load::CdcLoadReport> {
+    let mut landed: Option<load::CdcLoadReport> = None;
+    for (nth, pass) in passes.iter().enumerate() {
+        let is_last = nth + 1 == passes.len();
+        let before = landed.map_or(0, |r| r.rows_appended);
+        let mut report = land(load::Append {
+            uris: &pass.uris,
+            expected_delta: Some(pass.rows),
+            outranks_held: pass.rereads,
+            cleanup: whole.cleanup.filter(|_| is_last),
+            ..whole
+        })?;
+        report.rows_appended += before;
+        landed = Some(report);
+    }
+    landed.context("a load of no pass over the log")
+}
+
 /// Whether a whole-table run joins the change log rather than landing as `<table>`.
 pub fn whole_table_run_joins_the_log(
     base_and_buffer: bool,
@@ -2043,11 +2108,8 @@ pub fn load_incremental_job(
             let mut rows = 0u64;
             let mut report = None;
             let landed_table = split.first_pass.is_some();
-            let delta_uris = match split.has_deltas() {
-                true => buffer_uris(uris_to_write(store, plan, &split.deltas)?),
-                false => None,
-            };
-            let has_deltas = delta_uris.is_some();
+            let passes = passes_over_the_log(store, plan, &split.deltas)?;
+            let has_deltas = !passes.is_empty();
             if let Some(first) = split.first_pass {
                 let mut landed_ids = split.superseded.clone();
                 landed_ids.push(first.1.run_id.clone());
@@ -2097,7 +2159,7 @@ pub fn load_incremental_job(
                 legs.landed(&landed_ids, r.rows_loaded);
                 report = Some(IncrementalReport::Table(r));
             }
-            if let Some(uris) = delta_uris {
+            if has_deltas {
                 let manifests: Vec<_> = split.deltas.iter().map(|(_, m)| m.clone()).collect();
                 let integrity =
                     load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
@@ -2114,20 +2176,11 @@ pub fn load_incremental_job(
                     )
                     .as_ref(),
                 );
-                let append = append_of(
-                    loader,
-                    plan,
-                    &uris,
-                    pk,
-                    integrity.file_rows,
-                    &cleanup,
-                    ownership,
-                );
-                let r = if base_and_buffer {
-                    load::run_load_buffer(append, "incremental")?
-                } else {
-                    load::run_load_incremental(append, cursor, rebuild_changelog)?
-                };
+                let append = append_of(loader, plan, &[], pk, 0, &cleanup, ownership);
+                let r = append_passes(append, &passes, |pass| match base_and_buffer {
+                    true => load::run_load_buffer(pass, "incremental"),
+                    false => load::run_load_incremental(pass, cursor, rebuild_changelog),
+                })?;
                 eprintln!("{}", cdc_done_line(&integrity, &r));
                 rows += r.rows_appended;
                 report = Some(IncrementalReport::Changelog(r));
