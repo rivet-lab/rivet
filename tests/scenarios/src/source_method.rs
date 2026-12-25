@@ -24,6 +24,8 @@ macro_rules! source_methods {
                     => fn query_scalar(&mut self, sql: &str) -> Result<Option<String>>;
                 QueryScalarWithin: "query_scalar_within cancels a read that outlasts its budget with the coded statement-timeout error, serves the next read, and with no budget returns the read's value (MongoDB: the reconcile count, which is no timed statement)"
                     => fn query_scalar_within(&mut self, sql: &str, statement_timeout_s: u64) -> Result<Option<String>>;
+                LimitStatements: "limit_statements makes the read of a locked table's columns stop at the lock limit, and changes nothing for a table no session holds (Oracle and MongoDB: accepted and without effect, their column reads wait for no lock)"
+                    => fn limit_statements(&mut self, limits: StatementLimits) -> Result<()>;
                 ReplicationSlotExists: "replication_slot_exists tells a slot of the server from a name that is none (every engine but PostgreSQL: refused with RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED)"
                     => fn replication_slot_exists(&mut self, slot: &str) -> Result<bool>;
                 IntrospectForChunking: "introspect_for_chunking names the single integer key, the keyset keys with the primary key first, the integer columns and the row count; a keyless table has none of the keys (MongoDB: refused, it has no chunked mode)"
@@ -40,6 +42,8 @@ macro_rules! source_methods {
             Catalog {
                 TypeMappings: "the catalog's type_mappings lists every column of the query in order with a native type and an Arrow type"
                     => fn type_mappings(&mut self, query: &str, column_overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>>;
+                StatementMappings: "the catalog's statement_mappings lists every column of the query in order, typed as a run that sends the query itself reads it (MySQL: a literal is BIGINT there and INT in a derived table)"
+                    => fn statement_mappings(&mut self, query: &str, column_overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>>;
                 PrimaryKey: "the catalog's primary_key answers the key columns in KEY order (a two-column key declared `(b, a)`), and unknown for a table without a key (MongoDB: always `_id`)"
                     => fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>>;
                 ReadableColumns: "the catalog's readable_columns answers every column of a table for an account with no column grants and the SELECT naming them (MongoDB: refused with RIVET_SOURCE_COLUMNS_UNREADABLE for a collection with no column-grant view)"
@@ -50,6 +54,8 @@ macro_rules! source_methods {
                     => fn finer_than_microsecond_columns(&mut self, table: TableName<'_>) -> Result<Vec<String>>;
                 FinerThanMicrosecondInQuery: "the catalog's finer_than_microsecond_in_query names the timestamp columns of a query's result finer than a microsecond (SQL Server datetime2(7), Oracle TIMESTAMP(9)) and none elsewhere"
                     => fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>>;
+                RefuseRead: "the catalog's refuse_read lets a read of a whole table pass, and refuses the one the engine cannot carry (Oracle: a cursor finer than a microsecond, with RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND; MongoDB: a query that names fields, with RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED; the other engines have none)"
+                    => fn refuse_read(&mut self, query: &str, cursor: Option<&IncrementalCursorPlan>) -> Result<()>;
                 NativeColumnTypes: "the catalog's native_column_types adds the full type where the wire metadata lacks it (MySQL `datetime(6)`), and nothing elsewhere"
                     => fn native_column_types(&mut self, table: TableName<'_>) -> Result<Vec<(String, String)>>;
                 CapturedRelations: "the catalog's captured_relations answers the relation a stream's table name stands for, and none for a name that finds nothing on PostgreSQL (Oracle: the name as its catalog spells it; the other engines: an empty list)"
