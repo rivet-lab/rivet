@@ -2,6 +2,7 @@ name: tmp mysql driver
 on:
   push:
     branches: [claude/project-thread-wagsb0]
+    paths: [.github/workflows/tmp-mysql-driver.yml, tmp-mysql-driver/suite.sh]
 permissions:
   contents: read
 jobs:

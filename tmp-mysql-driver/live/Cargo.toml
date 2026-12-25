@@ -1,0 +1,10 @@
+[package]
+name="live"
+version="0.1.0"
+edition="2021"
+[features]
+native=["mysql/native-tls"]
+rustls=["mysql/rustls-tls"]
+[dependencies]
+mysql={path="../../after",default-features=false,features=["minimal"]}
+[workspace]
