@@ -652,12 +652,12 @@ impl TargetLoader for ClickhouseLoader {
                 &TargetLoader::fqtn(self, table),
                 &TargetLoader::fqtn(self, &format!("{table}__changes")),
             ),
-            cdc::CompactOrder::Cursor(column) => cdc::inc_dedup_view_sql(
+            cdc::CompactOrder::Cursor(cursor) => cdc::inc_dedup_view_sql(
                 &crate::clickhouse::ClickHouse,
                 &TargetLoader::fqtn(self, table),
                 &TargetLoader::fqtn(self, &format!("{table}__changes")),
                 pk,
-                column,
+                cursor,
             ),
         };
         self.create_view(table, &sql)
@@ -1600,6 +1600,20 @@ impl Warehouse for ClickHouse {
 
     fn position_order(&self, _engine: crate::config::SourceType) -> Vec<String> {
         vec!["__ver".into()]
+    }
+
+    fn parse_text(&self, text: &str, ty: &TargetType) -> Option<String> {
+        match ty {
+            TargetType::ClickHouse(ChType::Json | ChType::Array(_)) => None,
+            TargetType::ClickHouse(t) => Some(format!(
+                "accurateCastOrNull({text}, {})",
+                literal(&t.to_string())
+            )),
+            TargetType::BigQuery(_)
+            | TargetType::Snowflake(_)
+            | TargetType::DuckDb(_)
+            | TargetType::Unmapped => None,
+        }
     }
 
     fn sorts_null_first_descending(&self) -> bool {

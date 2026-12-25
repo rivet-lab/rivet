@@ -559,7 +559,7 @@ def source_attach(engine: str, url: str) -> tuple[dict, str]:
     if engine == "postgres":
         return {"postgres": url}, "pg.public"
     if engine == "mysql":
-        dsn = f"host={u.hostname} port={u.port} user={u.username} password={u.password} database={db}"
+        dsn = f"host={u.hostname} port={u.port} user={u.username} password={u.password}" + (f" database={db}" if db else "")
         return {"mysql": dsn}, f"my.{db}"
     if engine == "mssql":
         return {"mssql": "mssql://" + url.split("://", 1)[1]}, "ms.dbo"
