@@ -2456,6 +2456,56 @@ fn mssql_checkpoint_on_a_database_restored_from_backup_is_refused() {
     );
 }
 
+/// A column altered while the capture job is stopped: the stored change still has the old type, so the run is refused; the job started, as the refusal says, the change lands as the server converts it.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_a_retype_the_capture_job_has_not_followed_is_refused_until_it_runs() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let db = unique_name("rivet_lag");
+    mssql_cdc_exec(&format!("CREATE DATABASE [{db}]"));
+    let _db = ForkDb(db.clone());
+    mssql_cdc_exec(&format!(
+        "USE [{db}]; EXEC sys.sp_cdc_enable_db;
+         CREATE TABLE dbo.t(id INT PRIMARY KEY, v DATE);
+         EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N't',
+           @role_name=NULL, @capture_instance=N'dbo_t';"
+    ));
+    let rig = Rig::mssql_cdc("t", "dbo_t").source_url(&format!(
+        "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1434/{db}"
+    ));
+    rig.run_ok();
+    mssql_cdc_exec(&format!(
+        "INSERT INTO [{db}].dbo.t VALUES (1, '2024-01-02')"
+    ));
+    wait_on(
+        1434,
+        &format!("SELECT COUNT(*) FROM [{db}].cdc.dbo_t_CT"),
+        1,
+    );
+    mssql_cdc_exec(&format!(
+        "USE [{db}]; EXEC sys.sp_cdc_stop_job @job_type = N'capture';
+         ALTER TABLE dbo.t ALTER COLUMN v VARCHAR(16);"
+    ));
+    let refused = rig.run();
+    assert_refused(
+        &refused,
+        Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1),
+    );
+    let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(
+        said.contains("EXEC sys.sp_cdc_start_job @job_type = N'capture'"),
+        "the refusal names the statement that lets the change through:\n{said}"
+    );
+    mssql_cdc_exec(&format!(
+        "USE [{db}]; EXEC sys.sp_cdc_start_job @job_type = N'capture'"
+    ));
+    rig.run_ok();
+    assert_eq!(
+        delivered_cells(&read_all_parts(&rig.out_dir()), "v"),
+        [("1".to_string(), "2024-01-02".to_string())]
+    );
+}
+
 #[test]
 #[ignore = "live+gate-only: requires the replica-profile availability group :1440/:1441 (dev/mssql-ag/setup.sh)"]
 fn mssql_checkpoint_follows_a_failover_to_the_secondary() {

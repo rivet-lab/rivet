@@ -6,6 +6,7 @@ pub(crate) mod checkpoint_identity;
 mod declared_text;
 pub use declared_text::DeclaredText;
 pub(crate) mod identity;
+pub(crate) mod mysql_retype;
 pub(crate) mod partition_guard;
 /// The routing rule under the name the engines call it by; the file sink is `pipeline::cdc::sink`.
 pub(crate) mod sink {

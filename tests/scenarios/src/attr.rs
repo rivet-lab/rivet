@@ -3380,7 +3380,7 @@ define_scenarios! {
     CdcValueWrittenBeforeATypeChange => {
         matrix: Cdc,
         id: "cdc_value_written_before_a_type_change",
-        what: "a value written under one column type and read after the column was retyped is the value written, not its log form read by the new type: PostgreSQL, SQL Server and MySQL (ENUM and SET labels, MEDIUMINT sign, BINARY padding, BIT, TIMESTAMP); Oracle refuses a change older than the DDL, and MongoDB carries the value in the `document` column.",
+        what: "a value written under one column type and read after the column was retyped is the value the server converts it to, not its log form read by the new type: PostgreSQL over both slot kinds, SQL Server and MySQL; one the new type cannot hold is refused until the column is altered back; Oracle refuses a change older than the DDL, and MongoDB carries the value in the `document` column.",
         codes: &[],
         needs: CDC,
         body: Body::LiveSource(LiveBody {

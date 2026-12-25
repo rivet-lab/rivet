@@ -5522,6 +5522,7 @@ mod tests {
             reprints: |_| false,
             text: |v| v,
             text_is_utf8: false,
+            retyped: |_, _, _| None,
         };
         let int: Arc<[String]> = vec!["int".to_string()].into();
         let bit: Arc<[String]> = vec!["bit(8)".to_string()].into();
