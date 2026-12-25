@@ -1229,7 +1229,7 @@ and the message ends with the [re-baseline](cdc-failure-modes.md#the-shape-of-ev
 | MySQL | the `RENAME TABLE`, `ALTER TABLE ... RENAME` or `DROP TABLE` in the binlog | the cut-over of gh-ost (`_t_gho`) and pt-online-schema-change (`_t_new`, with up to ten leading underscores): one `RENAME TABLE` that takes `t` away and gives its name to the copy in the same database |
 | MongoDB | the `rename` or `drop` event in the change stream | nothing |
 | PostgreSQL | the table's `oid` differs from the one the last run recorded in the state DB | the table after `rivet state accept` |
-| Oracle | the table's `OBJECT_ID` differs from the one the last run recorded in the state DB | nothing: LogMiner names an old change by the table's name of today, so the changes of the two tables cannot be told apart |
+| Oracle | the table's `OBJECT_ID` differs from the one the last run recorded in the state DB, or the redo log holds the `DROP TABLE`, `RENAME` or `ALTER TABLE ... RENAME TO` | nothing: LogMiner names an old change by the table's name of today, so the changes of the two tables cannot be told apart |
 | SQL Server | the capture instance follows the old table (`RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH`, or `RIVET_SOURCE_CDC_PREREQUISITE` when it was dropped with the table, both exit 1) | nothing |
 
 `TRUNCATE`, `VACUUM FULL`, `CLUSTER`, a type change, `ALTER TABLE ... MOVE` and index changes keep the
@@ -1241,7 +1241,7 @@ to the copy after the swap. Do not use it when the new table holds other rows: t
 delivered. The re-baseline there starts by moving the slot past the old table's changes, and the message
 prints the statement.
 
-Not noticed on PostgreSQL and Oracle, where the numbers are compared between runs:
+Not noticed on PostgreSQL, where only the numbers are compared, between runs:
 
 - a swap made before the first run of a release that records the numbers: that run records the table it finds;
 - a swap that is undone before the next run;

@@ -199,7 +199,7 @@ impl Served {
     }
 
     /// The table's name in the warehouse.
-    fn landed(&self) -> String {
+    pub(crate) fn landed(&self) -> String {
         match &self.feed {
             Feed::Batch(..) | Feed::Resume(..) => self.table.clone(),
             Feed::Stream(scn) => scn.landed(),

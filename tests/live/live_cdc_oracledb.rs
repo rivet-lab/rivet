@@ -1253,7 +1253,12 @@ fn oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes() {
     ora_exec(&format!("ALTER TABLE {} MODIFY {PARTS}", parted.name()));
     ora_exec(&format!("INSERT INTO {} VALUES (1)", parent.name()));
     let (x, p, up) = (plain.name(), parted.name(), parent.name());
-    let cases: [(&str, bool, String); 6] = [
+    let cases: [(&str, bool, String); 7] = [
+        (
+            "rename and back",
+            false,
+            "ALTER TABLE {t} RENAME TO {t}_away; ALTER TABLE {t}_away RENAME TO {t}".into(),
+        ),
         (
             "drop partition",
             true,
@@ -1303,7 +1308,9 @@ fn oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes() {
             drop(t);
             Some(logged(OracleTable::create_exact(&name, COLS)))
         } else {
-            ora_exec(&ddl.replace("{t}", &name));
+            for one in ddl.replace("{t}", &name).split("; ") {
+                ora_exec(one);
+            }
             Some(t)
         };
         let t = OracleTable::adopt(name.clone());
