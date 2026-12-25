@@ -10,7 +10,7 @@ pub mod source {
     pub use crate::config::url::url_tls;
     pub use crate::error::StatementDurationTimeout;
     pub use crate::source::{
-        BatchSink, ExportRequest, PG_TEMP_BYTES_KEY, Source, TableIntrospection,
+        BatchSink, CursorEdge, ExportRequest, PG_TEMP_BYTES_KEY, Source, TableIntrospection,
         code_a_missing_relation, code_read_failure, keyset_keys_primary_first,
         missing_relation_refusal, names_a_missing_relation, non_empty_keys, oracle_feature_missing,
         read_export, refuse_decimal_overflow, refuse_non_json, refuse_override_wire_mismatch,

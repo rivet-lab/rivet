@@ -36,6 +36,8 @@ mod prefix_gate;
 mod prefix_verdict;
 pub(crate) mod progress;
 mod reconcile_cmd;
+mod refilled;
+mod renamed;
 pub(crate) mod repair_cmd;
 pub(crate) mod report;
 mod resume_decisions;

@@ -1275,6 +1275,8 @@ services:
       # The named collection the load's server-side pull reads MinIO through.
       - ./dev/clickhouse/named_collections.xml:/etc/clickhouse-server/config.d/named_collections.xml:ro
       - ./dev/clickhouse/rivet_user.xml:/etc/clickhouse-server/users.d/rivet_user.xml:ro
+      # A plain table drops an insert equal to an earlier one, as ClickHouse Cloud and replicated tables do by default.
+      - ./dev/clickhouse/deduplicate.xml:/etc/clickhouse-server/config.d/deduplicate.xml:ro
       - ./dev/clickhouse/https.xml:/etc/clickhouse-server/config.d/https.xml:ro
       - ./dev/clickhouse/tls:/etc/clickhouse-server/tls:ro
     healthcheck:

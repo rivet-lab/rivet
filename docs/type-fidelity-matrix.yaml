@@ -1,104 +1,243 @@
-# Type-fidelity coverage matrix — does a source column TYPE ride through to Parquet
-# (and the warehouse) with correct precision/encoding, per engine? Same shape +
-# drift-guard as the chunking/behaviour matrices. Cell = { test } | { gap } | { na }.
+# Type-fidelity matrix: a source column's value and type survive a batch export to Parquet, mapped to the test that grades it.
+# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
+# (dev/pytools/scenario_matrix.py over `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).
 #
-# Mongo is a JSON-blob model: every value rides a verbatim extended-JSON `document`
-# column, so per-type Parquet fidelity is n/a EXCEPT where a value is explicitly
-# asserted verbatim (large Int64, Decimal128) by the type-fidelity test.
-#
-# Known sub-refinements (not missing type-family coverage, so not gaps): MySQL
-# BINARY(16)-as-uuid (only CHAR(36) uuid text is pinned), MSSQL nvarchar(max) (only
-# bounded NVARCHAR), and the absence of a direct MSSQL parquet-schema assert
-# helper (MSSQL Arrow types are pinned via the DuckDB autoload + checksum guard).
+# Columns = `SourceType::ALL`. A `type_*` row with `reads:` is a kind of `CommonKind::ALL` (tests/scenarios/src/kind.rs) and has a cell per engine whose type table reads a column as that kind;
+# an absent engine has no native type of the kind. MongoDB has no typed column: a value rides inside the extended-JSON `document`, graded by the `mongo_*` rows.
+# Every other row runs once: it names one test and claims only what it asserts, so a new engine does not force a test for it.
+# `oracle:` is the strength of the cell's reader: `independent` reads source and Parquet with something other than rivet's decoder.
+# The CDC side is docs/cdc-type-fidelity-matrix.yaml; which native type an engine maps to which kind is docs/type-capability-matrix.yaml.
 
 axis: SourceType
-engines: [postgres, mysql, mssql, mongo, oracle]
+engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
+  - id: type_bool
+    what: "a boolean is a Parquet BOOLEAN, true, false and NULL told apart"
+    reads: bool
+    postgres: { test: type_bool_postgres, oracle: independent }
+    mysql: { test: type_bool_mysql, oracle: independent }
+    mssql: { test: type_bool_mssql, oracle: independent }
+    oracle: { test: type_bool_oracle, oracle: independent }
+
+  - id: type_int16
+    what: "a 16-bit integer keeps its width and its extremes"
+    reads: int16
+    postgres: { test: type_int16_postgres, oracle: independent }
+    mysql: { test: type_int16_mysql, oracle: independent }
+    mssql: { test: type_int16_mssql, oracle: independent }
+
+  - id: type_int32
+    what: "a 32-bit integer keeps its width and its extremes"
+    reads: int32
+    postgres: { test: type_int32_postgres, oracle: independent }
+    mysql: { test: type_int32_mysql, oracle: independent }
+    mssql: { test: type_int32_mssql, oracle: independent }
+    oracle: { test: type_int32_oracle, oracle: independent }
+
+  - id: type_int64
+    what: "a 64-bit integer keeps its extremes and is never read as a double"
+    reads: int64
+    postgres: { test: type_int64_postgres, oracle: independent }
+    mysql: { test: type_int64_mysql, oracle: independent }
+    mssql: { test: type_int64_mssql, oracle: independent }
+    oracle: { test: type_int64_oracle, oracle: independent }
+
+  - id: type_float32
+    what: "a 32-bit float keeps its width and every digit"
+    reads: float32
+    postgres: { test: type_float32_postgres, oracle: independent }
+    mysql: { test: type_float32_mysql, oracle: independent }
+    mssql: { test: type_float32_mssql, oracle: independent }
+    oracle: { test: type_float32_oracle, oracle: independent }
+
+  - id: type_float64
+    what: "a 64-bit float keeps every digit"
+    reads: float64
+    postgres: { test: type_float64_postgres, oracle: independent }
+    mysql: { test: type_float64_mysql, oracle: independent }
+    mssql: { test: type_float64_mssql, oracle: independent }
+    oracle: { test: type_float64_oracle, oracle: independent }
+
   - id: type_decimal
-    what: "decimal/numeric(p,s) — precision + scale preserved, never floated"
-    postgres: { test: golden_decimal_payments_exact_sums_and_decimal128_types, oracle: independent }
-    mysql:    { test: mysql_golden_decimal_payments_exact_sums_and_decimal128_types, oracle: independent }
-    mssql:    { test: roast_mssql_decimal_scale_survives_all_null_first_batch, oracle: independent }
-    mongo:    { test: mongo_batch_type_fidelity_document_is_verbatim_extjson, oracle: independent }
-    oracle:   { test: oracle_full_export_matches_the_databases_own_rendering_for_every_type, oracle: independent }
+    what: "a decimal keeps its precision and scale and is never floated"
+    reads: decimal
+    postgres: { test: type_decimal_postgres, oracle: independent }
+    mysql: { test: type_decimal_mysql, oracle: independent }
+    mssql: { test: type_decimal_mssql, oracle: independent }
+    oracle: { test: type_decimal_oracle, oracle: independent }
 
-  - id: type_uuid
-    what: "uuid — PG uuid, MySQL CHAR(36), MSSQL uniqueidentifier → canonical value"
-    postgres: { test: golden_uuid_fixed_size_binary_roundtrip_canonical_bytes, oracle: independent }
-    mysql:    { test: mysql_golden_uuid_varchar_utf8_expected_canonical_lower, oracle: independent }
-    mssql:    { test: duckdb_validates_mssql_type_matrix_parquet, oracle: independent }
-    mongo:    { test: mongo_batch_parallel_objectid_and_string_id, oracle: independent }
-    oracle:   { na: "Oracle has no UUID type — SYS_GUID() yields RAW(16), which is type_binary" }
+  - id: type_date
+    what: "a date is a Parquet DATE"
+    reads: date
+    postgres: { test: type_date_postgres, oracle: independent }
+    mysql: { test: type_date_mysql, oracle: independent }
+    mssql: { test: type_date_mssql, oracle: independent }
 
-  - id: type_json
-    what: "json/jsonb — byte/content fidelity through Parquet"
-    postgres: { test: roast_pg_json_column_preserves_source_bytes_through_parquet, oracle: independent }
-    mysql:    { test: mysql_edge_json_content_round_trip, oracle: independent }
-    mssql:    { na: "SQL Server has no native JSON type; the matrix fixture omits it by design" }
-    mongo:    { test: mongo_batch_type_fidelity_document_is_verbatim_extjson, oracle: independent }
-    oracle:   { test: oracle_full_export_matches_the_databases_own_rendering_for_every_type, oracle: independent }
+  - id: type_timestamp
+    what: "a timestamp without a zone keeps its wall clock and gains no zone"
+    reads: timestamp
+    postgres: { test: type_timestamp_postgres, oracle: independent }
+    mysql: { test: type_timestamp_mysql, oracle: independent }
+    mssql: { test: type_timestamp_mssql, oracle: independent }
+    oracle: { test: type_timestamp_oracle, oracle: independent }
 
   - id: type_timestamp_tz
-    what: "timestamp / timestamptz — timezone handling (naive vs UTC instant)"
-    postgres: { test: golden_timestamps_naive_vs_timestamptz_parquet_microsecond_semantics, oracle: independent }
-    mysql:    { test: mysql_golden_datetime_vs_timestamp_parquet_microsecond_semantics, oracle: independent }
-    mssql:    { test: mssql_batch_datetimeoffset_exports_the_utc_instant, oracle: independent }
-    mongo:    { na: "BSON dates ride the verbatim document blob; the extJSON test pins the mechanism" }
-    oracle:   { test: oracle_full_export_matches_the_databases_own_rendering_for_every_type, oracle: independent }
-
-  - id: type_date_time
-    what: "date / time — Date32, Time64(µs)"
-    postgres: { test: duckdb_pg_matrix_per_column_null_profile_matches_source, oracle: independent }
-    mysql:   { test: duckdb_mysql_matrix_per_column_null_profile_matches_source, oracle: independent }
-    mssql:    { test: duckdb_validates_mssql_type_matrix_parquet, oracle: independent }
-    mongo:    { na: "date/time ride the verbatim document blob" }
-    oracle:   { test: oracle_full_export_matches_the_databases_own_rendering_for_every_type, oracle: independent }
-
-  - id: type_binary
-    what: "binary / bytea / varbinary — stays Arrow Binary, not Utf8"
-    postgres: { test: golden_bytea_exact_binary_roundtrip, oracle: independent }
-    mysql:    { test: mysql_golden_fixed_binary_four_is_arrow_binary_not_utf8, oracle: independent }
-    mssql:    { test: duckdb_validates_mssql_type_matrix_parquet, oracle: independent }
-    mongo:    { na: "binary rides the verbatim document blob" }
-    oracle:   { test: oracle_full_export_matches_the_databases_own_rendering_for_every_type, oracle: independent }
-
-  - id: type_array
-    what: "ARRAY / LIST — an Arrow List column, element-by-element. This row did not exist until 2026-08-02, which is why arrays reached NEITHER value-integrity mechanism: `_rivet_row_hash` canonicalised containers from Arrow's DISPLAY TEXT (so `['a, b']` == `['a','b']`, and `[NULL]` == `['']` == `[]`) and the value checksum skipped LIST cells entirely — stubbing `CellSource::list` to `None` passed the whole lib cycle AND the whole live suite. One absent row, two blind oracles. PostgreSQL is the ONLY engine that produces an Arrow List, so one `test` cell and three structural `na`s is full coverage here, not a thin row. The covered element types are narrower than the builder suggests: `build_pg_text_array` has arms for JSON/NUMERIC/INTERVAL arrays, but the pipeline refuses all three upstream (`_numeric` has no mapping; jsonb[] and interval[] fail to decode as a one-dimensional List). Date, time, timestamp, timestamptz, uuid and bytea arrays are native lists in both modes (ledger rows DATE[] … BYTEA[] of docs/type-capability-matrix.yaml), graded by the live ledger test and not yet by the value checksum, which skips those element types with a visible reason; bool/i16/i32/i64/f32/f64/text are what the seed's `array_matrix` carries."
-    postgres: { test: array_columns_reach_the_value_checksum, oracle: independent }
-    mysql:    { na: "MySQL has no array type — the closest is JSON, covered by type_json. Nothing here can build an Arrow List." }
-    mssql:    { na: "SQL Server has no array type either; the same JSON note applies." }
-    mongo:    { na: "a Mongo document exports as exactly two columns (`_id` + one extended-JSON blob), so an in-document array never becomes an Arrow List column — the same fixed-shape reason the drift gate is `na` for this engine." }
-    oracle:   { na: "Oracle has no Arrow List path: a VARRAY / nested-table column maps to RivetType::Unsupported and the export refuses it by name (a_collection_column_is_refused_by_name_and_fails_strict_check), so there is no array value whose fidelity could be graded" }
-
-  - id: type_boolean
-    what: "boolean — incl NULL; MySQL BIT(1)/TINYINT(1) → Boolean, BIT(8) → Int"
-    postgres: { test: duckdb_pg_matrix_per_column_null_profile_matches_source, oracle: independent }
-    mysql:   { test: duckdb_mysql_matrix_per_column_null_profile_matches_source, oracle: independent }
-    mssql:    { test: duckdb_validates_mssql_type_matrix_parquet, oracle: independent }
-    mongo:    { na: "booleans ride the verbatim document blob" }
-    oracle:   { test: oracle_full_export_matches_the_databases_own_rendering_for_every_type, oracle: independent }
-
-  - id: type_integer_families
-    what: "int2/4/8 + unsigned widening (u64 > i64::MAX → UInt64, not overflow)"
-    postgres: { test: duckdb_pg_matrix_per_column_null_profile_matches_source, oracle: independent }
-    mysql:   { test: duckdb_mysql_matrix_per_column_null_profile_matches_source, oracle: independent }
-    mssql:    { test: duckdb_validates_mssql_type_matrix_parquet, oracle: independent }
-    mongo:    { test: mongo_batch_type_fidelity_document_is_verbatim_extjson, oracle: independent }
-    oracle:   { test: oracle_full_export_matches_the_databases_own_rendering_for_every_type, oracle: independent }
+    what: "a timestamp with a zone is delivered as its UTC instant"
+    reads: timestamp_tz
+    postgres: { test: type_timestamp_tz_postgres, oracle: independent }
+    mysql: { test: type_timestamp_tz_mysql, oracle: independent }
+    mssql: { test: type_timestamp_tz_mssql, oracle: independent }
+    oracle: { test: type_timestamp_tz_oracle, oracle: independent }
 
   - id: type_text
-    what: "text / varchar / nvarchar — empty, whitespace, large (100KB), unicode"
-    postgres: { test: pg_edge_string_extremes_round_trip, oracle: independent }
-    mysql:    { test: mysql_edge_string_extremes_round_trip, oracle: independent }
-    mssql:    { test: duckdb_validates_mssql_type_matrix_parquet, oracle: independent }
-    mongo:    { na: "text rides the verbatim document blob" }
-    oracle:   { test: oracle_full_export_matches_the_databases_own_rendering_for_every_type, oracle: independent }
+    what: "text of every width keeps its characters, empty and blank values included"
+    reads: text
+    postgres: { test: type_text_postgres, oracle: independent }
+    mysql: { test: type_text_mysql, oracle: independent }
+    mssql: { test: type_text_mssql, oracle: independent }
+    oracle: { test: type_text_oracle, oracle: independent }
 
-  - id: type_mongo_flat_id_label
-    what: "the flat Mongo `_id` column's `rivet.native_type` / `rivet.fidelity` names the BSON type the collection holds (objectid exact; int, string logical_string; mixed logical_string), in batch and CDC parts"
-    postgres: { na: "a SQL column has one declared type that the catalog names; only the flat Mongo `_id` column holds any BSON type per document" }
-    mysql:    { na: "a SQL column has one declared type that the catalog names; only the flat Mongo `_id` column holds any BSON type per document" }
-    mssql:    { na: "a SQL column has one declared type that the catalog names; only the flat Mongo `_id` column holds any BSON type per document" }
-    mongo:    { test: mongo_batch_flat_id_is_labelled_by_the_bson_types_the_collection_holds, oracle: independent }
-    oracle:   { na: "a SQL column has one declared type that the catalog names; only the flat Mongo `_id` column holds any BSON type per document" }
+  - id: type_binary
+    what: "binary stays bytes and is never read as text"
+    reads: binary
+    postgres: { test: type_binary_postgres, oracle: independent }
+    mysql: { test: type_binary_mysql, oracle: independent }
+    mssql: { test: type_binary_mssql, oracle: independent }
+    oracle: { test: type_binary_oracle, oracle: independent }
+
+  - id: type_json
+    what: "a JSON document is delivered as JSON text of the same document"
+    reads: json
+    postgres: { test: type_json_postgres, oracle: independent }
+    mysql: { test: type_json_mysql, oracle: independent }
+    oracle: { test: type_json_oracle, oracle: independent }
+
+  - id: type_time
+    what: "a time of day keeps its microseconds; a MySQL TIME, which runs past a day, is text"
+    reads: time
+    postgres: { test: type_time_postgres, oracle: independent }
+    mysql: { test: type_time_mysql, oracle: independent }
+    mssql: { test: type_time_mssql, oracle: independent }
+
+  - id: type_uuid
+    what: "a uuid is a Parquet UUID of the same value"
+    reads: uuid
+    postgres: { test: type_uuid_postgres, oracle: independent }
+    mssql: { test: type_uuid_mssql, oracle: independent }
+
+  - id: type_interval
+    what: "an interval is an ISO 8601 duration of the same length"
+    reads: interval
+    postgres: { test: type_interval_postgres, oracle: independent }
+    oracle: { test: type_interval_oracle, oracle: independent }
+
+  - id: pg_payment_decimals
+    what: "PostgreSQL: `numeric(18,2)` payments sum to the exact total and are stored as Decimal128"
+    varies: none
+    cell: { test: golden_decimal_payments_exact_sums_and_decimal128_types, oracle: independent }
+
+  - id: mysql_payment_decimals
+    what: "MySQL: `decimal(18,2)` payments sum to the exact total and are stored as Decimal128"
+    varies: none
+    cell: { test: mysql_golden_decimal_payments_exact_sums_and_decimal128_types, oracle: independent }
+
+  - id: mssql_decimal_scale_after_a_null_batch
+    what: "SQL Server: a decimal keeps its declared scale when its first batch holds only NULL"
+    varies: none
+    cell: { test: roast_mssql_decimal_scale_survives_all_null_first_batch, oracle: independent }
+
+  - id: pg_uuid_bytes
+    what: "PostgreSQL: a `uuid` is 16 fixed bytes in canonical order"
+    varies: none
+    cell: { test: golden_uuid_fixed_size_binary_roundtrip_canonical_bytes, oracle: independent }
+
+  - id: mysql_uuid_in_text
+    what: "MySQL: a uuid kept in `char(36)` stays the lower-case text it was written as"
+    varies: none
+    cell: { test: mysql_golden_uuid_varchar_utf8_expected_canonical_lower, oracle: independent }
+
+  - id: pg_naive_and_zoned_timestamps
+    what: "PostgreSQL: `timestamp` and `timestamptz` keep their microseconds, one with no zone and one in UTC"
+    varies: none
+    cell: { test: golden_timestamps_naive_vs_timestamptz_parquet_microsecond_semantics, oracle: independent }
+
+  - id: mysql_datetime_and_timestamp
+    what: "MySQL: `datetime` and `timestamp` keep their microseconds, one with no zone and one in UTC"
+    varies: none
+    cell: { test: mysql_golden_datetime_vs_timestamp_parquet_microsecond_semantics, oracle: independent }
+
+  - id: mssql_datetimeoffset_instant
+    what: "SQL Server: a `datetimeoffset` with an offset is delivered as its UTC instant"
+    varies: none
+    cell: { test: mssql_batch_datetimeoffset_exports_the_utc_instant, oracle: independent }
+
+  - id: pg_bytea_bytes
+    what: "PostgreSQL: a `bytea` with every awkward byte is delivered byte for byte"
+    varies: none
+    cell: { test: golden_bytea_exact_binary_roundtrip, oracle: independent }
+
+  - id: mysql_fixed_binary
+    what: "MySQL: `binary(4)` is Arrow Binary, not text"
+    varies: none
+    cell: { test: mysql_golden_fixed_binary_four_is_arrow_binary_not_utf8, oracle: independent }
+
+  - id: pg_json_source_bytes
+    what: "PostgreSQL: a `json` column keeps the source's own bytes, key order and spacing included"
+    varies: none
+    cell: { test: roast_pg_json_column_preserves_source_bytes_through_parquet, oracle: independent }
+
+  - id: mysql_json_content
+    what: "MySQL: a `json` document keeps its content through the edge values"
+    varies: none
+    cell: { test: mysql_edge_json_content_round_trip, oracle: independent }
+
+  - id: pg_text_extremes
+    what: "PostgreSQL: empty, blank, 100 KB and non-ASCII text round-trips"
+    varies: none
+    cell: { test: pg_edge_string_extremes_round_trip, oracle: independent }
+
+  - id: mysql_text_extremes
+    what: "MySQL: empty, blank, 100 KB and non-ASCII text round-trips"
+    varies: none
+    cell: { test: mysql_edge_string_extremes_round_trip, oracle: independent }
+
+  - id: pg_null_profile
+    what: "PostgreSQL: every column of the type table holds as many NULLs in Parquet as in the source"
+    varies: none
+    cell: { test: duckdb_pg_matrix_per_column_null_profile_matches_source, oracle: independent }
+
+  - id: mysql_null_profile
+    what: "MySQL: every column of the type table holds as many NULLs in Parquet as in the source"
+    varies: none
+    cell: { test: duckdb_mysql_matrix_per_column_null_profile_matches_source, oracle: independent }
+
+  - id: mssql_type_table
+    what: "SQL Server: DuckDB reads every column of the type table with its type and its values"
+    varies: none
+    cell: { test: duckdb_validates_mssql_type_matrix_parquet, oracle: independent }
+
+  - id: oracle_own_rendering
+    what: "Oracle: a full export of every type equals the database's own rendering of each value"
+    varies: none
+    cell: { test: oracle_full_export_matches_the_databases_own_rendering_for_every_type, oracle: independent }
+
+  - id: pg_array_columns
+    what: "PostgreSQL: an array is an Arrow List and each element reaches the value checksum; no other engine has an array column"
+    varies: none
+    cell: { test: array_columns_reach_the_value_checksum, oracle: independent }
+
+  - id: mongo_document_verbatim
+    what: "MongoDB: the `document` column is the extended JSON of the stored document, a large int64, a decimal128 and a nested value included"
+    varies: none
+    cell: { test: mongo_batch_type_fidelity_document_is_verbatim_extjson, oracle: independent }
+
+  - id: mongo_id_objectid_and_string
+    what: "MongoDB: an ObjectId `_id` and a string `_id` are delivered as written, read in parallel"
+    varies: none
+    cell: { test: mongo_batch_parallel_objectid_and_string_id, oracle: independent }
+
+  - id: mongo_flat_id_label
+    what: "MongoDB: the flat `_id` column's `rivet.native_type` and `rivet.fidelity` name the BSON types the collection holds, in batch and CDC parts"
+    varies: none
+    cell: { test: mongo_batch_flat_id_is_labelled_by_the_bson_types_the_collection_holds, oracle: independent }

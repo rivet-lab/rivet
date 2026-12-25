@@ -449,7 +449,7 @@ fn warn_unbuilt_report(
     }
     log::warn!("type report for '{name}' failed: {err:#}");
     *failed += 1;
-    write_unbuilt_diagnostic(&mut std::io::stdout(), by_export, name)
+    write_unbuilt_diagnostic(&mut rivet_core::facade::console::stdout(), by_export, name)
 }
 
 /// Whether a type report's failure is the catalog verdict that the change stream cannot capture the table, which check stops on as the run does; every other failure stays a warning.

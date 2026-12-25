@@ -169,7 +169,7 @@ pub fn plan_and_admit(
     )
     .and_then(|p| {
         let src = src.as_deref_mut().ok().map(|s| s as &mut dyn Source);
-        refuse_stored_progress(state, &p.plan, config.load.is_some(), src).map(|()| p)
+        refuse_stored_progress(state, config, &p.plan, src).map(|()| p)
     })
     .and_then(|p| refuse_recorded_unit(engines, state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
@@ -195,23 +195,31 @@ pub fn plan_and_admit(
 /// The refusal `run` meets claiming the progress stored for `plan`'s export, read from the state beside the config and written nowhere.
 fn refuse_stored_progress(
     state: Option<&StateStore>,
+    config: &Config,
     plan: &ResolvedRunPlan,
-    loaded: bool,
     src: Option<&mut dyn Source>,
 ) -> Result<()> {
     if !seeded!("check-skips-stored-progress", false, true) {
         return Ok(());
     }
-    super::lost_state::refuse_lost_state(state, plan, loaded)?;
+    super::lost_state::refuse_lost_state(state, plan, config.load.is_some())?;
     let Some(state) = state else {
         return Ok(());
     };
-    let bound = match src {
-        Some(src) => super::incarnation::bound_to_schemas(plan, src)?,
-        None => None,
+    let Some(src) = src else {
+        return refused_by_state(state, config, plan);
     };
+    let bound = super::incarnation::bound_to_schemas(plan, src)?;
     let plan = bound.as_ref().unwrap_or(plan);
-    state.refuse_what_a_run_refuses(plan.progress_key(), plan.strategy.needs_cursor_state())
+    refused_by_state(state, config, plan)?;
+    super::refilled::refuse_progress_past_the_source(state, plan, src)
+}
+
+/// The refusal the stored progress alone gives a run of `plan`.
+fn refused_by_state(state: &StateStore, config: &Config, plan: &ResolvedRunPlan) -> Result<()> {
+    let key = plan.progress_key();
+    super::renamed::refuse_renamed_export(config, state, &key)?;
+    state.refuse_what_a_run_refuses(key, plan.strategy.needs_cursor_state())
 }
 
 /// The recorded-unit refusal `run` meets, read from the state beside the config.

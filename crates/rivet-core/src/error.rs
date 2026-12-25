@@ -1186,6 +1186,11 @@ pub(crate) mod codes {
             "RIVET_STATE_CURSOR_PAST_MANIFEST",
             "`rivet state reset -c <config> --export <name>` starts the cursor over with a full pass",
         );
+        /// No row of the source is at or past the stored cursor: the table was emptied, refilled with lower values, or lost its newest rows.
+        pub const STATE_CURSOR_PAST_SOURCE: Code = refusal(
+            "RIVET_STATE_CURSOR_PAST_SOURCE",
+            "if only the newest rows were deleted, `rivet state accept -c <config> --export <name>` moves the cursor back to the newest row the source holds (the rows up to it are not delivered); if the table was refilled, `rivet state reset -c <config> --export <name>` starts over with a full pass, and a load of it REPLACES the rows in the warehouse that have the same key (to keep them, give the export another name, a destination and a warehouse table of its own first)",
+        );
         /// Stored progress (cursor, keyset high-water, resume anchor) belongs to another table or collection, another schema, or other rows of it.
         pub const STATE_CURSOR_STREAM_MISMATCH: Code = refusal(
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
@@ -1200,6 +1205,11 @@ pub(crate) mod codes {
         pub const STATE_CURSOR_SOURCE_RESPELLED: Code = refusal(
             "RIVET_STATE_CURSOR_SOURCE_RESPELLED",
             "if the two sources are one server, `rivet state accept -c <config> --export <name>` moves the progress onto the source the config names now and the next run continues from it; if they are two servers, `rivet state accept` followed by `rivet state reset -c <config> --export <name>` starts the export over with a full pass (the progress held on the other source is discarded), or give the export a destination of its own",
+        );
+        /// An export with no progress finds the progress of a name its config no longer declares, stored for the same rows and the same destination: a renamed export would read the whole table again.
+        pub const STATE_EXPORT_RENAMED: Code = refusal(
+            "RIVET_STATE_EXPORT_RENAMED",
+            "if the export was renamed, `rivet state accept -c <config> --export <new name>` moves the progress to the new name and the next run continues from it, or put the old name back (the only way for an export with `partition_by`); to start over with a full pass, `rivet state accept` followed by `rivet state reset -c <config> --export <new name>` over an emptied destination; if it is another export, give it a destination of its own",
         );
         /// An export met an unfinished checkpointed run it does not continue: another mode opened it, its checkpoint setting is off now, or its parts are in another format.
         pub const STATE_INTERRUPTED_RUN_OWNER_MISMATCH: Code = refusal(
@@ -1591,11 +1601,11 @@ pub(crate) mod codes {
             "RIVET_CLI_REPORT_INVALID",
             "pass the report `rivet reconcile --format json --output <file>` wrote for this export",
         );
-        /// A plan, report or run artifact file the command writes beside the config could not be written.
+        /// A file the command writes for its caller, or its report on stdout, could not be written.
         pub const CLI_OUTPUT_UNWRITABLE: Code = environment(
             "RIVET_CLI_OUTPUT_UNWRITABLE",
             Retry::ByCause,
-            "check the output path and its directory's write permission",
+            "check the output path, its directory's write permission and the free disk space",
         );
         /// A file passed to the command could not be read.
         pub const CLI_INPUT_UNREADABLE: Code = environment(
