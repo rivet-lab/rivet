@@ -122,6 +122,7 @@ exports:
     let incremental = ProgressKey {
         export_name: "orders".into(),
         source: source.clone(),
+        superseded_source: None,
         stream: "public.orders".into(),
         schema: "public".into(),
         population: String::new(),

@@ -2472,6 +2472,18 @@ define_scenarios! {
             stem: "keyset_parallel_fanout",
         }),
     };
+    ChunkingPauseAfterTheRead => {
+        matrix: Chunking,
+        id: "pause_after_the_read",
+        what: "`tuning.throttle_ms` with `chunk_by_key` or `chunk_column`: the pause falls between chunks, so a chunk whose pauses add up past the source's limit on an open read still delivers every row.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_keyset_parallel.rs",
+            body: "a_chunk_rests_after_its_read_not_inside_it",
+            stem: "pause_after_the_read",
+        }),
+    };
     ChunkingKeysetParallelSamplerBoundedEveryDialect => {
         matrix: Chunking,
         id: "keyset_parallel_sampler_bounded__every_dialect",
@@ -4002,11 +4014,21 @@ define_scenarios! {
     CdcMysqlGrantsStatementNamingACapturedTableIsRefused => {
         matrix: Cdc,
         id: "cdc_mysql_grants_statement_naming_a_captured_table_is_refused",
-        what: "MySQL binlog statements: under `columns_from: grants` an `ADD INDEX` statement naming a captured table stops the stream before it, naming the table and the remedy, and the printed remedy gets past it.",
+        what: "MySQL binlog statements: under `columns_from: grants` a statement that retypes a column of a captured table, or adds one with a default, stops the stream before it, naming the table and the remedy, and the printed remedy gets past it.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_column_grants.rs",
-            test: "an_add_index_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql",
+            test: "a_column_retyped_or_added_with_a_default_is_refused_naming_the_table_and_the_remedy_mysql",
+        }),
+    };
+    CdcMysqlGrantsStatementThatChangesNoColumnIsReadPast => {
+        matrix: Cdc,
+        id: "cdc_mysql_grants_statement_that_changes_no_column_is_read_past",
+        what: "MySQL binlog statements: under `columns_from: grants` a statement naming a captured table that changes no column and no stored value (an index added, renamed or dropped, OPTIMIZE TABLE, a table comment, a nullable column added without a default) is read past, and the changes before and after it are delivered; a column change beside or after such a statement still stops the stream.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants.rs",
+            test: "only_a_statement_that_changes_no_column_and_no_row_is_read_past_under_the_policy_mysql",
         }),
     };
     CdcMysqlGrantsTruncateSpelledInAnotherCaseOrFoldedCharacterIsRefused => {
@@ -5571,6 +5593,18 @@ define_scenarios! {
             stem: "validate_does_not_pass_a_part_whose_bytes_changed",
         }),
     };
+    ContractValidatePartWithoutAChecksum => {
+        matrix: OperatorContract,
+        id: "validate_part_without_a_checksum",
+        what: "`rivet validate` over a manifest that records no fingerprint for a part passes and warns by RIVET_VERIFY_CHECKSUM_NOT_RECORDED how many parts were not compared, in text and in JSON; a manifest that records them all gives no warning",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_names_the_parts_without_a_recorded_checksum",
+            stem: "validate_names_the_parts_without_a_recorded_checksum",
+        }),
+    };
     ContractValidateChangedCdcPart => {
         matrix: OperatorContract,
         id: "validate_changed_cdc_part",
@@ -5902,6 +5936,18 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "a_wave_retry_reruns_the_export_whose_last_run_never_connected",
             stem: "a_wave_retry_reruns_the_export_whose_last_run_never_connected",
+        }),
+    };
+    ContractResumeAfterARunOnAnotherHostFailed => {
+        matrix: OperatorContract,
+        id: "resume_after_a_run_on_another_host_failed",
+        what: "`--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5) and `apply --resume` skips it when the export's newest failed run read another host: the failed run belongs to that source, not to this one",
+        codes: &[codes::DEST_ALREADY_COMPLETE],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_resume_after_a_run_on_another_host_failed_is_refused_as_complete",
+            stem: "a_resume_after_a_run_on_another_host_failed_is_refused_as_complete",
         }),
     };
     ContractResumeForceRemedy => {
@@ -6946,6 +6992,18 @@ define_scenarios! {
             file: "tests/live/live_mode_transition.rs",
             body: "incremental_source_credentials_changed",
             stem: "incremental_source_credentials_changed",
+        }),
+    };
+    TransitionPasswordHoldingAProperty => {
+        matrix: ModeTransition,
+        id: "password_holding_a_property_two_servers",
+        what: "two servers read with one password that holds `;pwd=`, one export name, one state database: the second is a source of its own and its destination holds the table whole",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "a_password_holding_a_property_keeps_two_servers_apart",
+            stem: "a_password_holding_a_property_keeps_two_servers_apart",
         }),
     };
     TransitionIncrementalSourceUrlMovedBetweenSlots => {
