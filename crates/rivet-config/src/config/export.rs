@@ -1,6 +1,5 @@
 //! Per-export configuration: query/table/mode, chunking, format, destination link.
 
-use anyhow::OrCode as _;
 use std::path::Path;
 
 use schemars::JsonSchema;
@@ -587,8 +586,14 @@ impl ExportConfig {
                         );
                     }
                 }
-                let raw = std::fs::read_to_string(&joined)
-                    .or_code(&crate::error::codes::CONFIG_FILE_UNREADABLE)?;
+                let raw = std::fs::read_to_string(&joined).map_err(|e| {
+                    let why = format!(
+                        "export '{}': query_file '{}' cannot be read",
+                        self.name,
+                        joined.display()
+                    );
+                    crate::error::coded_io(crate::error::codes::CONFIG_FILE_UNREADABLE, why, e)
+                })?;
                 resolve_vars(&raw, params).map(|q| (q, Some(raw)))
             }
             (Some(_), Some(_)) => {
@@ -1187,6 +1192,18 @@ mod tests {
         assert_eq!(q, "SELECT id FROM orders");
     }
 
+    /// A query file that is not there is named with its export and its path.
+    #[test]
+    fn a_missing_query_file_is_named_in_the_refusal() {
+        let exp = make_export_direct(None, Some("gone.sql"));
+        let dir = tempfile::tempdir().unwrap();
+        let err = exp.resolve_query(dir.path(), None).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_FILE_UNREADABLE", 1);
+        let path = dir.path().join("gone.sql").display().to_string();
+        let said = format!("{err:#}");
+        assert!(said.contains(&exp.name) && said.contains(&path), "{said}");
+    }
+
     #[test]
     fn resolve_query_inline_with_params_substitutes_vars() {
         let exp = make_export_direct(Some("SELECT ${col} FROM ${table}"), None);
@@ -1322,19 +1339,6 @@ mod tests {
         exp.table = Some("public.y".into());
         let q = exp.resolve_query(Path::new("/tmp"), None).unwrap();
         assert_eq!(q, "SELECT * FROM public.y");
-    }
-
-    #[test]
-    fn resolve_query_file_missing_returns_error() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let exp = make_export_direct(None, Some("nonexistent.sql"));
-        let result = exp.resolve_query(dir.path(), None);
-        assert!(result.is_err());
-        let msg = format!("{:#}", result.unwrap_err());
-        assert!(
-            msg.contains("nonexistent.sql") || msg.contains("No such file"),
-            "got: {msg}"
-        );
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use super::live_cdc_column_grants::a_hidden_cursor_or_chunk_column_is_refused;
 use super::live_cdc_oracledb::cdc_table;
 use crate::common::need::*;
 use crate::common::*;
@@ -402,32 +403,7 @@ fn an_unreadable_key_is_refused_by_code_before_the_anchor_oracle() {
 fn a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_oracle() {
     let _oracle = needs::<InTurn<Oracle>>();
     let t = invisible_table("ogr_cur", HIDDEN_PASS);
-    for (what, mode, lines) in [
-        ("cursor_column", "incremental", &["cursor_column: PASS"][..]),
-        (
-            "chunk_by_key",
-            "chunked",
-            &["chunk_by_key: PASS", "chunk_size: 1"][..],
-        ),
-    ] {
-        let rig = Rig::oracle_cdc(t.name())
-            .source_line("columns_from: grants")
-            .into_full_batch()
-            .restage(mode, lines);
-        let out = rig.run();
-        let said = said_by(&out);
-        assert_refused(&out, Refused::by_code("RIVET_SOURCE_COLUMNS_UNREADABLE", 1));
-        let checked = rig.cli(&["check"]);
-        assert_refused(
-            &checked,
-            Refused::by_code("RIVET_SOURCE_COLUMNS_UNREADABLE", 1),
-        );
-        assert!(
-            said.contains("`PASS`") && said.contains(what),
-            "{what}: the refusal names the column and the setting:\n{said}"
-        );
-        assert_refused_before_any_write(&rig.out_dir(), &rig.checkpoint());
-    }
+    a_hidden_cursor_or_chunk_column_is_refused("PASS", || Rig::oracle_cdc(t.name()));
 }
 
 #[test]

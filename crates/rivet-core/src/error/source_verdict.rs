@@ -20,11 +20,6 @@ pub fn states_code(text: &str, code: &str) -> bool {
     text.split(|c: char| !in_a_name(c)).any(|word| word == code)
 }
 
-/// Whether the types of `err` say the connection was cut, so the server never judged the login or the certificate.
-fn is_cut(err: &anyhow::Error) -> bool {
-    crate::error::retry::is_transient(err) && !crate::unreachable::is_tls_handshake_failure(err)
-}
-
 /// The category of a failed source connect or probe, read from its code, its type, its unreachable marker and then its words.
 pub fn categorize_source_error(err: &anyhow::Error) -> &'static str {
     if is_config_refusal(err) {
@@ -47,7 +42,7 @@ pub fn categorize_source_error(err: &anyhow::Error) -> &'static str {
     {
         return "transient";
     }
-    if is_cut(err) {
+    if crate::error::retry::is_transient(err) {
         return "connectivity error";
     }
     if msg.contains("password")
@@ -84,7 +79,7 @@ pub fn source_error_hint(
     }
     let msg = err.to_string().to_lowercase();
 
-    if !is_cut(err)
+    if !crate::error::retry::is_transient(err)
         && ((msg.contains("tls") && !msg.contains("tls required"))
             || msg.contains("ssl")
             || msg.contains("certificate")

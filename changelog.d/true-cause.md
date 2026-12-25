@@ -7,3 +7,5 @@
 - **`rivet check` and `rivet run` gave two codes for one hidden column.** For a cursor or chunk column the login may not read, `check` said `RIVET_SOURCE_QUERY_FAILED` on MySQL and Oracle where the run said `RIVET_SOURCE_COLUMNS_UNREADABLE`. **Now** both say `RIVET_SOURCE_COLUMNS_UNREADABLE` and name the column.
 
 - **The findings of `rivet validate` are in the code reference.** The 24 `RIVET_VERIFY_*` codes it prints had no row in `docs/reference/errors.md`. **Now** each has one, with what to do, and the text of a failed run in the run history begins with its code.
+
+- **A missing `query_file` was reported without its name.** The run said only `No such file or directory`. **Now** the message names the export and the path; still `RIVET_CONFIG_FILE_UNREADABLE`, exit 1.
