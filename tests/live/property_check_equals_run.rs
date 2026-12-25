@@ -117,10 +117,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         R_WRAP,
     ),
     (
-        "cdc-run pre[exit=1 code=-] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
-        R_UNCODED,
-    ),
-    (
         "check-run pre[exit=0 code=-] run[exit=1 code=RIVET_CONFIG_SOURCE_URL_INVALID]",
         R_URL,
     ),
