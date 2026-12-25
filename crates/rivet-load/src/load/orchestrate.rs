@@ -1894,6 +1894,11 @@ pub fn append_passes<'a>(
             expected_delta: Some(pass.rows),
             outranks_held: pass.rereads,
             cleanup: whole.cleanup.filter(|_| is_last),
+            ownership: seeded!(
+                "later-pass-refuses-its-own-table",
+                whole.ownership,
+                ownership_after_leg(nth, whole.ownership)
+            ),
             ..whole
         })?;
         report.rows_appended += before;
