@@ -14,9 +14,9 @@ dependencies = [
 
 [[package]]
 name = "aes"
-version = "0.9.3"
+version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35f0f96ce78e38c3dc6d8948aa8163d06385be74000f3c7a95bf1eef35d3ea32"
+checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
 dependencies = [
  "cipher",
  "cpubits",
@@ -1386,7 +1386,7 @@ checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
  "curve25519-dalek",
  "ed25519",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "subtle",
  "zeroize",
 ]
@@ -1866,7 +1866,7 @@ dependencies = [
  "idna",
  "ipnet",
  "jni",
- "rand 0.10.3",
+ "rand 0.10.5",
  "thiserror",
  "tinyvec",
  "tokio",
@@ -1886,7 +1886,7 @@ dependencies = [
  "jni",
  "once_cell",
  "prefix-trie",
- "rand 0.10.3",
+ "rand 0.10.5",
  "ring",
  "thiserror",
  "tinyvec",
@@ -1911,7 +1911,7 @@ dependencies = [
  "ndk-context",
  "once_cell",
  "parking_lot",
- "rand 0.10.3",
+ "rand 0.10.5",
  "resolv-conf",
  "smallvec",
  "system-configuration",
@@ -2397,7 +2397,7 @@ dependencies = [
  "rsa",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "signature",
  "simple_asn1",
  "zeroize",
@@ -2698,7 +2698,7 @@ dependencies = [
  "serde_bytes",
  "serde_with",
  "sha1 0.11.0",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "socket2",
  "stringprep",
  "strsim",
@@ -3004,7 +3004,7 @@ dependencies = [
  "reqsign-core",
  "reqsign-file-read-tokio",
  "serde",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "uuid",
 ]
 
@@ -3155,20 +3155,22 @@ dependencies = [
 
 [[package]]
 name = "oracledb"
-version = "26.0.0-beta.4"
+version = "26.0.0-beta.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d729181747bd69ba53cde2956ea9ddc06cf09d0badaf4a9e89944b7c0b7b4397"
+checksum = "4ecc27de77428684ccbe236394838a5caf93d8c60f5c96f9ac22570d3e4efddb"
 dependencies = [
  "aes",
  "base16ct",
  "base64ct",
  "cbc",
- "chrono",
+ "jiff",
+ "md-5",
  "pbkdf2",
  "pkcs8",
- "rand 0.10.3",
+ "rand 0.10.5",
  "rustls",
- "sha2 0.11.1",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
  "uuid",
  "webpki-roots",
  "whoami",
@@ -3194,7 +3196,7 @@ dependencies = [
  "elliptic-curve",
  "primefield",
  "primeorder",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -3208,7 +3210,7 @@ dependencies = [
  "fiat-crypto",
  "primefield",
  "primeorder",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -3383,7 +3385,7 @@ dependencies = [
  "pbkdf2",
  "rand_core 0.10.1",
  "scrypt",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "spki",
 ]
 
@@ -3498,8 +3500,8 @@ dependencies = [
  "hmac",
  "md-5",
  "memchr",
- "rand 0.10.3",
- "sha2 0.11.1",
+ "rand 0.10.5",
+ "sha2 0.11.3",
  "stringprep",
 ]
 
@@ -3616,7 +3618,7 @@ dependencies = [
  "chacha20",
  "core_detect",
  "num-traits",
- "rand 0.10.3",
+ "rand 0.10.5",
  "rand_xorshift",
  "regex-syntax",
  "rusty-fork",
@@ -3670,7 +3672,7 @@ dependencies = [
  "bytes",
  "getrandom 0.4.3",
  "lru-slab",
- "rand 0.10.3",
+ "rand 0.10.5",
  "rand_pcg",
  "ring",
  "rustc-hash",
@@ -3694,7 +3696,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3736,9 +3738,9 @@ dependencies = [
 
 [[package]]
 name = "rand"
-version = "0.10.3"
+version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65c9fb96cbc91e3478eaae79a69fcd3f1ae4ad052e471fe6732fff548984b4af"
+checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
 dependencies = [
  "chacha20",
  "getrandom 0.4.3",
@@ -3975,7 +3977,7 @@ dependencies = [
  "reqsign-core",
  "rsa",
  "sha1 0.11.0",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -4208,7 +4210,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "tiberius",
  "tokio",
  "webpki-root-certs",
@@ -4316,7 +4318,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "jsonwebtoken",
- "rand 0.10.3",
+ "rand 0.10.5",
  "reqwest",
  "rivet-cli-config",
  "rivet-cli-core",
@@ -4325,7 +4327,7 @@ dependencies = [
  "rsa",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "tempfile",
 ]
 
@@ -4348,7 +4350,7 @@ dependencies = [
  "md-5",
  "parquet",
  "proptest",
- "rand 0.10.3",
+ "rand 0.10.5",
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-delivery",
@@ -4376,7 +4378,7 @@ dependencies = [
  "log",
  "mysql",
  "proptest",
- "rand 0.10.3",
+ "rand 0.10.5",
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-delivery",
@@ -4509,7 +4511,7 @@ dependencies = [
  "postgres",
  "postgres-types",
  "proptest",
- "rand 0.10.3",
+ "rand 0.10.5",
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-env",
@@ -4564,7 +4566,7 @@ dependencies = [
  "pkcs1",
  "pkcs8",
  "rand_core 0.10.1",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "signature",
  "spki",
  "zeroize",
@@ -4645,9 +4647,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.46"
+version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "aws-lc-rs",
  "log",
@@ -4818,7 +4820,7 @@ dependencies = [
  "cfg-if",
  "pbkdf2",
  "salsa20",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -5043,9 +5045,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -5492,7 +5494,7 @@ dependencies = [
  "pin-project-lite",
  "postgres-protocol",
  "postgres-types",
- "rand 0.10.3",
+ "rand 0.10.5",
  "socket2",
  "tokio",
  "tokio-util",
@@ -5763,14 +5765,24 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
 name = "uuid"
-version = "1.29.0"
+version = "1.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a0e2d11620c50695fe12bbbfde96b3477fe606e7284c22d505c12ce51214514"
+checksum = "22fba122fa19a06b197404c06a270ca3f71336b6be37e3caacbb1f8060bd844b"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",
  "serde_core",
+ "uuid-rng-internal",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "uuid-rng-internal"
+version = "1.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d90d96a7f8195eef73b28dbfe2934da0b4c8b605407bf8c6abd58d7e00ed68cb"
+dependencies = [
+ "getrandom 0.4.3",
 ]
 
 [[package]]
@@ -5946,9 +5958,9 @@ dependencies = [
 
 [[package]]
 name = "webpki-roots"
-version = "1.0.11"
+version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5f280bbb2b287bc8e7de7e3852945a0ff50d1bbcb5ed42b6c7a568c546df171"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
 ]

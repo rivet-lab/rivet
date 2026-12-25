@@ -4,6 +4,10 @@ use reqwest::Certificate;
 
 /// The compiled-in public roots followed by `extra`; every client asks here first, so this also chooses the process's crypto provider.
 fn roots(extra: Vec<Certificate>) -> reqwest::Result<Vec<Certificate>> {
+    #[expect(
+        deprecated,
+        reason = "one crypto provider for every engine; ring stays"
+    )]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut all = webpki_root_certs::TLS_SERVER_ROOT_CERTS
         .iter()
@@ -61,6 +65,10 @@ mod tests {
     const KEY: &[u8] = include_bytes!("../../../dev/clickhouse/tls/server.key");
 
     /// The URL of a loopback server that shows a certificate the test CA signed and answers `ok` to `requests` connections.
+    #[expect(
+        deprecated,
+        reason = "one crypto provider for every engine; ring stays"
+    )]
     fn tls_server(requests: usize) -> String {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
         use std::io::{Read, Write};

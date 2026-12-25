@@ -70,6 +70,15 @@ scenarios:
     oracle: { test: run_validate_does_not_pass_over_a_manifest_the_store_withholds_oracle }
     mongo: { test: run_validate_does_not_pass_over_a_manifest_the_store_withholds_mongo }
 
+  - id: validate_unread_run_copy
+    what: "RESULTS 2: `rivet validate` of an incremental prefix in S3, GCS or Azure that does not return the manifest copy of an earlier run exits by RIVET_VALIDATE_UNVERIFIED and names the copy, after a run without rows and after one with rows, and passes once the store answers"
+    code: [RIVET_VALIDATE_UNVERIFIED]
+    postgres: { test: validate_does_not_pass_over_a_run_copy_the_store_withholds_postgres }
+    mysql: { test: validate_does_not_pass_over_a_run_copy_the_store_withholds_mysql }
+    mssql: { test: validate_does_not_pass_over_a_run_copy_the_store_withholds_mssql }
+    oracle: { test: validate_does_not_pass_over_a_run_copy_the_store_withholds_oracle }
+    mongo: { test: validate_does_not_pass_over_a_run_copy_the_store_withholds_mongo }
+
   - id: missing_success_marker_is_a_delivery
     what: "an incremental (MongoDB: `resume`) run whose `_SUCCESS` cannot be written exits by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN and moves its cursor: the next run takes no row again and marks the prefix"
     code: [RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN]
@@ -639,10 +648,11 @@ scenarios:
 
   - id: replicated_database__cdc
     what: "a change stream into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source"
-    needs: [mode_cdc, cdc_load]
+    needs: [mode_cdc, cdc_load_clickhouse]
     postgres: { test: a_stream_load_into_a_replicated_database_postgres }
     mysql: { test: a_stream_load_into_a_replicated_database_mysql }
     mssql: { test: a_stream_load_into_a_replicated_database_mssql }
+    oracle: { test: a_stream_load_into_a_replicated_database_oracle }
     mongo: { test: a_stream_load_into_a_replicated_database_mongo }
 
   - id: reserved_source_column_bigquery

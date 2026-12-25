@@ -7,6 +7,7 @@ use std::sync::Arc;
 use chrono::NaiveDateTime;
 use oracledb::{Connection, Cursor, Row};
 
+use super::ddl::{DdlReader, RowMove};
 use super::{Ora, connect};
 use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
@@ -92,7 +93,7 @@ pub(crate) enum ColKind {
 }
 
 impl ColKind {
-    /// The kind for an `ALL_TAB_COLUMNS.DATA_TYPE`, or `None` for a type the preview does not capture.
+    /// The kind for an `ALL_TAB_COLUMNS.DATA_TYPE`, or `None` for a type rivet does not capture.
     pub(crate) fn of(data_type: &str) -> Option<Self> {
         let t = data_type.to_ascii_uppercase();
         Some(match t.as_str() {
@@ -411,6 +412,8 @@ pub(crate) struct OraIdentity {
     pub(crate) resetlogs: String,
     pub(crate) con_name: String,
     pub(crate) con_dbid: String,
+    /// Where the PDB's own incarnation starts; `None` when the account may not read it.
+    pub(crate) pdb_incarnation: Option<String>,
 }
 
 impl OraIdentity {
@@ -422,6 +425,20 @@ impl OraIdentity {
             resetlogs: get("resetlogs_change")?,
             con_name: get("con_name").unwrap_or_default(),
             con_dbid: get("con_dbid").unwrap_or_default(),
+            pdb_incarnation: get("pdb_incarnation"),
+        })
+    }
+
+    /// Why a rewind of this pluggable database goes unseen, and the grant that shows it; `None` when it is seen.
+    fn rewind_unseen(&self) -> Option<String> {
+        (!self.con_name.is_empty() && self.pdb_incarnation.is_none()).then(|| {
+            format!(
+                "oracle cdc: this account cannot read V$PDB_INCARNATION, so rivet cannot see a \
+                 flashback or point-in-time recovery of the pluggable database {}, after which \
+                 the destination keeps changes the database no longer has. As SYSDBA in \
+                 CDB$ROOT: GRANT SELECT ON v_$pdb_incarnation TO the capture user CONTAINER = ALL",
+                self.con_name
+            )
         })
     }
 }
@@ -461,7 +478,24 @@ pub(crate) fn identity_verdict(
             c.con_name, c.con_dbid, server.con_name, server.con_dbid
         ));
     }
-    IdentityVerdict::Ok
+    if let Some(why) = server.rewind_unseen() {
+        return IdentityVerdict::Unverifiable(why);
+    }
+    match (&c.pdb_incarnation, &server.pdb_incarnation) {
+        (Some(was), Some(now)) if was != now => IdentityVerdict::Foreign(format!(
+            "oracle cdc: the pluggable database {} was rewound (flashback or point-in-time \
+             recovery) since this checkpoint was written (incarnation SCN {was} is now {now}). \
+             The destination may hold changes the database no longer has.",
+            server.con_name
+        )),
+        (None, Some(_)) => IdentityVerdict::Unverifiable(format!(
+            "oracle cdc: this checkpoint does not record the incarnation of the pluggable \
+             database {}, so this run cannot tell whether it was rewound since; the next \
+             checkpoint records it",
+            server.con_name
+        )),
+        _ => IdentityVerdict::Ok,
+    }
 }
 
 /// A resume position: mine from `low_water`, deliver only commits after `commit_scn`.
@@ -524,6 +558,9 @@ fn with_identity(position: &Position, id: &OraIdentity) -> Position {
         o.insert("resetlogs_change".into(), id.resetlogs.clone().into());
         o.insert("con_name".into(), id.con_name.clone().into());
         o.insert("con_dbid".into(), id.con_dbid.clone().into());
+        if let Some(at) = &id.pdb_incarnation {
+            o.insert("pdb_incarnation".into(), at.clone().into());
+        }
     }
     Position::new(v)
 }
@@ -718,35 +755,36 @@ struct Captured {
     names: Arc<[String]>,
     /// Whether a row keeps its ROWID for a whole transaction: a heap table without row movement.
     rowid_stable: bool,
+    /// The tables whose truncate or partition DDL can reach this one's rows through a foreign key or a cluster: schema, and name when the account may read it.
+    parents: Vec<(String, Option<String>)>,
 }
 
-/// A mined change's row identity: its ROWID on a table where it is stable, `None` elsewhere.
+/// A mined change's row identity: its ROWID on a table where it is stable, `None` elsewhere and for an UPDATE that changed no value, whose redo names no row.
 pub(crate) fn row_identity(
     rowid: Option<&str>,
     stable: bool,
+    unchanged: bool,
     owner: &str,
     table: &str,
 ) -> Result<Option<String>> {
-    if !stable {
+    let named = rowid.filter(|r| {
+        r.get(6..)
+            .is_some_and(|tail| tail.bytes().any(|b| b != b'A'))
+    });
+    if !stable || (unchanged && named.is_none()) {
         return Ok(None);
     }
-    match rowid {
-        Some(r)
-            if !r
-                .get(6..)
-                .is_some_and(|tail| tail.bytes().all(|b| b == b'A')) =>
-        {
-            Ok(Some(r.to_string()))
-        }
-        other => crate::rivet_bail!(
+    let Some(r) = named else {
+        crate::rivet_bail!(
             crate::error::codes::SOURCE_CDC_UNDECODABLE,
             "oracle cdc: LogMiner gave a change to heap table `{owner}.{table}` no row id ({}). \
              rivet pairs the key moves of one statement by it, so it refuses rather than guess. \
              {}",
-            other.unwrap_or("NULL"),
+            rowid.unwrap_or("NULL"),
             crate::source::cdc::checkpoint_identity::RECOVER
-        ),
-    }
+        );
+    };
+    Ok(Some(r.to_string()))
 }
 
 /// The configured `[owner.]table` split the way routing compares it.
@@ -770,7 +808,10 @@ fn scalar(conn: &Connection, sql: &str) -> Result<Option<String>> {
 }
 
 /// Every row of `sql`, each cell as text.
-fn rows(conn: &Connection, sql: &str) -> Result<Vec<Vec<Option<String>>>> {
+/// A catalog query's rows, every cell as text.
+type TextRows = Vec<Vec<Option<String>>>;
+
+fn rows(conn: &Connection, sql: &str) -> Result<TextRows> {
     let cursor = conn.query(sql, &[]).ora()?;
     let n = cursor.columns().len();
     cursor
@@ -801,14 +842,19 @@ fn container(conn: &Connection) -> Result<(String, String, String)> {
     )?;
     let r = r.into_iter().next().unwrap_or_default();
     let cell = |i: usize| r.get(i).cloned().flatten().unwrap_or_default();
-    match cell(0).as_str() {
-        "0" => Ok((cell(0), String::new(), String::new())),
+    named_container(cell(0), cell(1), cell(2))
+}
+
+/// What [`container`] answers for the session's `CON_ID`, `CON_NAME` and `CON_DBID`; the root itself is refused.
+fn named_container(id: String, name: String, dbid: String) -> Result<(String, String, String)> {
+    match id.as_str() {
+        "0" => Ok((id, String::new(), String::new())),
         "1" => crate::rivet_bail!(
             crate::error::codes::SOURCE_CDC_PREREQUISITE,
             "oracle cdc: the URL connects to CDB$ROOT — point it at the pluggable database \
              that holds the tables (its service name); rivet switches to the root to mine"
         ),
-        _ => Ok((cell(0), cell(1), cell(2))),
+        _ => Ok((id, name, dbid)),
     }
 }
 
@@ -835,7 +881,7 @@ pub fn catalog_columns_sql(owner_pred: &str, table_pred: &str) -> String {
 pub const MAJOR_VERSION_SQL: &str = "SELECT TO_CHAR(MAX(TO_NUMBER(REGEXP_SUBSTR(version, '^[0-9]+')))) \
      FROM product_component_version";
 
-/// Why LogMiner cannot capture `owner.table` whole in this preview, or `None` when it can.
+/// Why LogMiner cannot capture `owner.table` whole, or `None` when it can.
 pub fn unmineable(owner: &str, table: &str, cols: &[CatalogColumn], major: u32) -> Option<String> {
     if owner.len() > MAX_MINED_NAME || table.len() > MAX_MINED_NAME {
         return Some(format!(
@@ -863,7 +909,7 @@ pub fn unmineable(owner: &str, table: &str, cols: &[CatalogColumn], major: u32) 
     }
     if !refused.is_empty() {
         return Some(format!(
-            "oracle cdc: `{owner}.{table}` cannot be captured in this preview: {}. Supported: NUMBER, \
+            "oracle cdc: `{owner}.{table}` cannot be captured: {}. Supported: NUMBER, \
              FLOAT, BINARY_FLOAT/DOUBLE, DATE, TIMESTAMP (any zone form), VARCHAR2, NVARCHAR2, \
              CHAR, NCHAR, RAW. Export the table in batch, or capture a table without them.",
             refused.join(", ")
@@ -871,7 +917,7 @@ pub fn unmineable(owner: &str, table: &str, cols: &[CatalogColumn], major: u32) 
     }
     if cols.len() > MAX_COLUMNS {
         return Some(format!(
-            "oracle cdc: `{owner}.{table}` has {} columns; the preview mines at most {MAX_COLUMNS}",
+            "oracle cdc: `{owner}.{table}` has {} columns; rivet mines at most {MAX_COLUMNS}",
             cols.len()
         ));
     }
@@ -1045,6 +1091,7 @@ fn resolve_tables(
             ),
         )?
         .is_some();
+        let parents = parents_of(&o, &t, &mut |o, t| rows(conn, &parents_sql(o, t)))?;
         out.push(Captured {
             owner: o,
             table: t,
@@ -1053,9 +1100,51 @@ fn resolve_tables(
             columns,
             names,
             rowid_stable,
+            parents,
         });
     }
     Ok(out)
+}
+
+/// The tables one step up from `owner.table` over a cascading or partitioning foreign key, and its cluster.
+fn parents_sql(owner: &str, table: &str) -> String {
+    let (owner, table) = (lit(owner), lit(table));
+    format!(
+        "SELECT c.r_owner, p.table_name FROM all_constraints c LEFT JOIN all_constraints p \
+         ON p.owner = c.r_owner AND p.constraint_name = c.r_constraint_name \
+         WHERE c.owner = {owner} AND c.table_name = {table} AND c.constraint_type = 'R' \
+         AND (c.delete_rule = 'CASCADE' OR c.constraint_name IN (SELECT ref_ptn_constraint_name \
+         FROM all_part_tables WHERE owner = {owner} AND table_name = {table})) \
+         UNION SELECT cluster_owner, cluster_name FROM all_tables \
+         WHERE owner = {owner} AND table_name = {table} AND cluster_name IS NOT NULL"
+    )
+}
+
+/// Every table above `owner.table` whose emptied rows take this one's with them.
+fn parents_of(
+    owner: &str,
+    table: &str,
+    step: &mut dyn FnMut(&str, &str) -> Result<TextRows>,
+) -> Result<Vec<(String, Option<String>)>> {
+    let mut found: Vec<(String, Option<String>)> = Vec::new();
+    let mut open = vec![(owner.to_string(), table.to_string())];
+    while let Some((o, t)) = open.pop() {
+        for row in step(&o, &t)? {
+            let mut cells = row.into_iter();
+            let Some(schema) = cells.next().flatten() else {
+                continue;
+            };
+            let parent = (schema, cells.next().flatten());
+            if found.contains(&parent) {
+                continue;
+            }
+            if let (schema, Some(name)) = &parent {
+                open.push((schema.clone(), name.clone()));
+            }
+            found.push(parent);
+        }
+    }
+    Ok(found)
 }
 
 /// Why a table's redo cannot carry a whole row image, from its supplemental log groups.
@@ -1100,9 +1189,28 @@ fn logging_check(conn: &Connection, tables: &[Captured]) -> Result<Option<String
     Ok(None)
 }
 
+/// The SCN the current incarnation of the connected PDB was opened at; `None` without the grant.
+fn pdb_incarnation(conn: &Connection) -> Result<Option<String>> {
+    none_when_denied(scalar(
+        conn,
+        "SELECT TO_CHAR(MAX(end_resetlogs_scn)) FROM v$pdb_incarnation \
+          WHERE status = 'CURRENT' AND con_id = SYS_CONTEXT('USERENV','CON_ID')",
+    ))
+}
+
+/// `read`, with a view the account may not read as `None`; any other failure stays one.
+fn none_when_denied(read: Result<Option<String>>) -> Result<Option<String>> {
+    match read {
+        Err(e) if super::privilege_denied(&format!("{e:#}")) => Ok(None),
+        other => other,
+    }
+}
+
 /// Switch to the root and read the database identity; refuse a source that cannot be mined.
 fn root_identity(conn: &Connection, con_name: String, con_dbid: String) -> Result<OraIdentity> {
+    let mut incarnation = None;
     if !con_name.is_empty() {
+        incarnation = pdb_incarnation(conn)?;
         conn.execute("ALTER SESSION SET CONTAINER = CDB$ROOT", &[])
             .ora()
             .map_err(|e| {
@@ -1119,16 +1227,29 @@ fn root_identity(conn: &Connection, con_name: String, con_dbid: String) -> Resul
     )?;
     let r = r.into_iter().next().unwrap_or_default();
     let cell = |i: usize| r.get(i).cloned().flatten().unwrap_or_default();
-    if cell(3) != "ARCHIVELOG" {
+    refuse_unminable_database(&cell(3), &cell(4))?;
+    Ok(OraIdentity {
+        dbid: cell(0),
+        db_unique_name: cell(1),
+        resetlogs: cell(2),
+        con_name,
+        con_dbid,
+        pdb_incarnation: incarnation,
+    })
+}
+
+/// Refuse a database LogMiner cannot capture from: not in ARCHIVELOG mode, or without minimal supplemental logging.
+fn refuse_unminable_database(log_mode: &str, supplemental: &str) -> Result<()> {
+    if log_mode != "ARCHIVELOG" {
         crate::rivet_bail!(
             crate::error::codes::SOURCE_CDC_PREREQUISITE,
             "oracle cdc: the database runs in {} mode; LogMiner capture needs ARCHIVELOG so redo \
          survives a log switch. As SYSDBA: SHUTDOWN IMMEDIATE; STARTUP MOUNT; ALTER DATABASE \
          ARCHIVELOG; ALTER DATABASE OPEN;",
-            cell(3)
+            log_mode
         )
     }
-    if cell(4) != "YES" && cell(4) != "IMPLICIT" {
+    if supplemental != "YES" && supplemental != "IMPLICIT" {
         crate::rivet_bail!(
             crate::error::codes::SOURCE_CDC_PREREQUISITE,
             "oracle cdc: minimal supplemental logging is off, so LogMiner cannot decode DML. As a \
@@ -1136,13 +1257,7 @@ fn root_identity(conn: &Connection, con_name: String, con_dbid: String) -> Resul
          stays undecodable)"
         )
     }
-    Ok(OraIdentity {
-        dbid: cell(0),
-        db_unique_name: cell(1),
-        resetlogs: cell(2),
-        con_name,
-        con_dbid,
-    })
+    Ok(())
 }
 
 /// The oldest open transaction's start SCN (or the current SCN), read in the capture's OWN container.
@@ -1179,9 +1294,27 @@ fn low_water_of(current: u64, starts: &[u64]) -> u64 {
         .fold(current, u64::min)
 }
 
+/// Commit an empty transaction and wait for the log writer, so every commit up to now is in the redo files LogMiner reads.
+fn flush_redo(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "DECLARE id VARCHAR2(200); BEGIN id := DBMS_TRANSACTION.LOCAL_TRANSACTION_ID(TRUE); \
+         COMMIT WRITE IMMEDIATE WAIT; END;",
+        &[],
+    )
+    .ora()
+    .map(drop)
+    .map_err(|e| {
+        e.context(
+            "oracle cdc: could not make the server write its redo to disk before mining; without \
+             that, commits still in memory would be skipped",
+        )
+    })
+}
+
 /// `(low_water, bound)`: the low-water mark read first (in the PDB), then the current SCN.
 fn pin_frontier(conn: &Connection, low_water: u64) -> Result<Scns> {
     let commit_scn = scn(conn, "SELECT TO_CHAR(current_scn) FROM v$database")?;
+    flush_redo(conn)?;
     Ok(Scns {
         low_water,
         commit_scn,
@@ -1226,7 +1359,7 @@ fn list_logs(conn: &Connection, resetlogs: &str) -> Result<(Vec<LogFile>, Vec<Lo
 }
 
 /// The contents query's columns ahead of the per-column slots, in select order.
-const FIXED_COLUMNS: [&str; 10] = [
+const FIXED_COLUMNS: [&str; 12] = [
     "TO_CHAR(COMMIT_SCN)",
     "TO_CHAR(SEQUENCE#)",
     "RAWTOHEX(XID)",
@@ -1237,7 +1370,12 @@ const FIXED_COLUMNS: [&str; 10] = [
     "INFO",
     "CASE WHEN OPERATION = 'DDL' THEN SQL_REDO END",
     "ROW_ID",
+    "TO_CHAR(SCN)",
+    "USERNAME",
 ];
+
+/// The operations LogMiner writes for a captured table that change no row of it.
+const ROWLESS_OPERATIONS: &str = "'INTERNAL', 'SELECT_FOR_UPDATE'";
 
 /// Select-list index of column `j`'s `COLUMN_PRESENT` bits.
 fn presence_slot(j: usize) -> usize {
@@ -1310,12 +1448,38 @@ fn contents_sql(tables: &[Captured], con_name: &str, after_commit: u64) -> Strin
     } else {
         format!("SRC_CON_NAME = {} AND ", lit(con_name))
     };
+    let rowless = seeded!(
+        "oracle-direct-insert-skipped",
+        format!("{ROWLESS_OPERATIONS}, 'DIRECT INSERT'"),
+        ROWLESS_OPERATIONS.to_string()
+    );
     format!(
         "SELECT {} FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR ({container}\
-         COMMIT_SCN > {after_commit} AND OPERATION IN ('INSERT', 'UPDATE', 'DELETE', \
-         'UNSUPPORTED', 'DDL') AND (CSF = 0 OR OPERATION = 'DDL') AND ({}))",
+         (COMMIT_SCN > {after_commit} OR (COMMIT_SCN IS NULL AND OPERATION = 'DDL')) AND (OPERATION = 'DDL' OR \
+         (OPERATION NOT IN ({rowless}) AND CSF = 0 AND ({}))))",
         contents_select(tables).join(", "),
         captured.join(" OR ")
+    )
+}
+
+/// Whether a DDL mined at `scn` committed after `after`, or `None` when only its transaction's COMMIT can tell.
+fn ddl_is_after(commit: Option<u64>, scn: Option<u64>, after: u64) -> Option<bool> {
+    commit
+        .map(|commit| commit > after)
+        .or_else(|| (scn > Some(after)).then_some(true))
+}
+
+/// Whether the commit SCN text a transaction's COMMIT gave is past `after`; no COMMIT in the window is not.
+fn commit_is_after(commit: Option<&str>, after: u64) -> bool {
+    commit.and_then(|s| s.parse::<u64>().ok()) > Some(after)
+}
+
+/// The query for the commit SCN of transaction `xid`, its id in hex.
+fn commit_of_sql(xid: &str) -> String {
+    format!(
+        "SELECT TO_CHAR(MAX(SCN)) FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'COMMIT' \
+         AND XID = HEXTORAW({})",
+        lit(xid)
     )
 }
 
@@ -1346,6 +1510,8 @@ pub(crate) struct OracleChangeStream {
     pending_truncate: Option<String>,
     /// An event was handed out since the last ack, so a TRUNCATE must wait for it to be flushed.
     yielded_since_ack: bool,
+    /// The DDL read so far in this window.
+    ddl: DdlReader,
     /// The commit SCN of the last whole commit group queued; a re-mine resumes after it.
     mined_through: u64,
     /// Re-plans spent on a redo log set that changed under LogMiner.
@@ -1360,8 +1526,28 @@ pub(crate) struct OracleChangeStream {
 #[allow(clippy::large_enum_variant)]
 enum Mine {
     Change(Mined),
-    /// The refusal for a TRUNCATE of a captured table.
+    /// The refusal for a DDL that moved a captured table's rows.
     Truncate(String),
+}
+
+/// Whether LogMiner says it could not decode a row: by its operation, or by a non-zero status alone.
+fn not_decoded(operation: &str, status: &str) -> bool {
+    operation == "UNSUPPORTED" || status != "0"
+}
+
+/// Whether a change is an UPDATE whose every column is the `same` before and after.
+fn changes_no_value(op: ChangeOp, same: &[bool]) -> bool {
+    op == ChangeOp::Update && same.iter().all(|s| *s)
+}
+
+/// The row change an operation name stands for, or `None` for a name this reader does not know.
+fn row_operation(name: &str) -> Option<ChangeOp> {
+    Some(match name {
+        "INSERT" | "DIRECT INSERT" => ChangeOp::Insert,
+        "UPDATE" => ChangeOp::Update,
+        "DELETE" => ChangeOp::Delete,
+        _ => return None,
+    })
 }
 
 /// Which image a column value comes from.
@@ -1473,6 +1659,7 @@ impl OracleChangeStream {
             outstanding: None,
             pending_truncate: None,
             yielded_since_ack: false,
+            ddl: DdlReader::default(),
             mined_through: from.commit_scn,
             remines: 0,
             unverified: Vec::new(),
@@ -1523,17 +1710,46 @@ impl OracleChangeStream {
             let text = |i: usize| row.get::<Option<String>>(i).ora();
             if text(3)?.as_deref() == Some("DDL") {
                 let stmt = text(8)?.unwrap_or_default();
-                if ddl_truncates(&stmt) {
-                    let (owner, table) =
-                        (text(4)?.unwrap_or_default(), text(5)?.unwrap_or_default());
-                    return Ok(Some(Mine::Truncate(truncate_refusal_message(
-                        &owner, &table, &stmt,
+                let (owner, table) = (text(4)?.unwrap_or_default(), text(5)?.unwrap_or_default());
+                let user = text(11)?.unwrap_or_default();
+                let moved = self.ddl.read(&stmt);
+                let moved = seeded!(
+                    "cdc-partition-data-change-not-refused",
+                    moved.filter(|m| m.truncate),
+                    moved
+                );
+                if let Some((moved, hit)) = moved.and_then(|m| {
+                    moved_table(&self.tables, &m, (&owner, &table), &user).map(|t| (m, t))
+                }) && self.committed_after_start(&row)?
+                {
+                    return Ok(Some(Mine::Truncate(row_move_refusal_message(
+                        &hit.owner,
+                        &hit.table,
+                        &stmt,
+                        moved.truncate,
                     ))));
                 }
                 continue;
             }
             return self.mined(&row).map(|m| Some(Mine::Change(m)));
         }
+    }
+
+    /// Whether a mined DDL committed after the position this run resumed from; Oracle 21c leaves its COMMIT_SCN empty.
+    fn committed_after_start(&self, row: &Row) -> Result<bool> {
+        let number = |i: usize| -> Result<Option<u64>> {
+            Ok(row
+                .get::<Option<String>>(i)
+                .ora()?
+                .and_then(|s| s.parse().ok()))
+        };
+        let after = self.from.commit_scn;
+        if let Some(known) = ddl_is_after(number(0)?, number(10)?, after) {
+            return Ok(known);
+        }
+        let xid = row.get::<Option<String>>(2).ora()?.unwrap_or_default();
+        let commit = scalar(&self.conn, &commit_of_sql(&xid))?;
+        Ok(commit_is_after(commit.as_deref(), after))
     }
 
     fn mined(&self, row: &Row) -> Result<Mined> {
@@ -1549,7 +1765,7 @@ impl OracleChangeStream {
             )));
         }
         let status = text(6)?.unwrap_or_default();
-        if op == "UNSUPPORTED" || status != "0" {
+        if not_decoded(&op, &status) {
             crate::rivet_bail!(
                 crate::error::codes::SOURCE_CDC_UNDECODABLE,
                 "oracle cdc: LogMiner cannot decode a change to `{owner}.{table}` ({op}, status \
@@ -1569,13 +1785,16 @@ impl OracleChangeStream {
                     format!("oracle cdc: mined a row of unexpected `{owner}.{table}`"),
                 )
             })?;
-        let op = match op.as_str() {
-            "INSERT" => ChangeOp::Insert,
-            "UPDATE" => ChangeOp::Update,
-            _ => ChangeOp::Delete,
-        };
+        let op = row_operation(&op).ok_or_else(|| {
+            crate::source::cdc::checkpoint_identity::undecodable(format!(
+                "oracle cdc: LogMiner wrote a change to `{owner}.{table}` as `{op}`, an operation \
+                 this reader does not know, so it cannot tell which rows it changed. {}",
+                crate::source::cdc::checkpoint_identity::RECOVER
+            ))
+        })?;
         let mut before = Vec::with_capacity(t.columns.len());
         let mut after = Vec::with_capacity(t.columns.len());
+        let mut same = Vec::with_capacity(t.columns.len());
         for (j, (name, kind)) in t.columns.iter().enumerate() {
             let present: u8 = text(presence_slot(j))?
                 .and_then(|s| s.parse().ok())
@@ -1612,6 +1831,9 @@ impl OracleChangeStream {
                     }),
                 }
             };
+            if let (Some(old), Some(new)) = (b, a) {
+                same.push(text(value_slot(j, old))? == text(value_slot(j, new))?);
+            }
             if let Some(side) = b {
                 before.push(value(side)?);
             }
@@ -1620,7 +1842,13 @@ impl OracleChangeStream {
             }
         }
         let commit: u64 = text(0)?.and_then(|s| s.parse().ok()).unwrap_or(0);
-        let row_id = row_identity(text(9)?.as_deref(), t.rowid_stable, &owner, &table)?;
+        let row_id = row_identity(
+            text(9)?.as_deref(),
+            t.rowid_stable,
+            changes_no_value(op, &same),
+            &owner,
+            &table,
+        )?;
         Ok(Mined {
             commit,
             sequence: text(1)?.and_then(|s| s.parse().ok()).unwrap_or(0),
@@ -1810,46 +2038,56 @@ fn start_mining(
     Ok((cursor, reusable))
 }
 
-/// Whether a mined DDL statement removes rows without redo per row.
-pub(crate) fn ddl_truncates(sql: &str) -> bool {
-    let mut s = sql.trim_start();
-    loop {
-        if let Some(rest) = s.strip_prefix("/*") {
-            s = rest.split_once("*/").map_or("", |(_, t)| t).trim_start();
-        } else if let Some(rest) = s.strip_prefix("--") {
-            s = rest.split_once('\n').map_or("", |(_, t)| t).trim_start();
-        } else {
-            break;
-        }
-    }
-    let upper = s.to_ascii_uppercase();
-    let words: Vec<&str> = upper
-        .split(|c: char| c.is_whitespace() || c == ';')
-        .filter(|w| !w.is_empty())
-        .collect();
-    match words.first() {
-        Some(&"TRUNCATE") => true,
-        Some(&"ALTER") => words.windows(2).any(|w| {
-            w[0] == "TRUNCATE"
-                && matches!(
-                    w[1],
-                    "PARTITION" | "PARTITIONS" | "SUBPARTITION" | "SUBPARTITIONS"
-                )
-        }),
-        _ => false,
-    }
+/// The captured table a row-moving DDL reaches: the one LogMiner files it under, one it names, or a child of one it names.
+fn moved_table<'t>(
+    tables: &'t [Captured],
+    moved: &RowMove,
+    filed: (&str, &str),
+    user: &str,
+) -> Option<&'t Captured> {
+    let names = |owner: &str, table: &str| {
+        moved.tables.iter().any(|n| {
+            n.table == table
+                && match &n.schema {
+                    Some(s) => s == owner,
+                    None => owner == filed.0 || owner == user,
+                }
+        })
+    };
+    let from_parent = |t: &Captured| {
+        moved.reaches_children
+            && t.parents.iter().any(|(schema, name)| match name {
+                Some(name) => names(schema, name),
+                None => moved.cascade && schema == filed.0,
+            })
+    };
+    tables.iter().find(|t| {
+        (t.owner == filed.0 && t.table == filed.1) || names(&t.owner, &t.table) || from_parent(t)
+    })
 }
 
-/// Refuse a TRUNCATE of a captured table, naming why re-running cannot fix it and the recovery order.
-pub(crate) fn truncate_refusal_message(owner: &str, table: &str, stmt: &str) -> String {
+/// Refuse a DDL that moved a captured table's rows, naming why re-running cannot fix it and the recovery order.
+pub(crate) fn row_move_refusal_message(
+    owner: &str,
+    table: &str,
+    stmt: &str,
+    truncate: bool,
+) -> String {
+    let stmt = stmt.trim().trim_end_matches(';');
+    let what = if truncate {
+        format!("was TRUNCATEd (`{stmt}`), and this reader cannot represent that as a change")
+    } else {
+        format!(
+            "was dropped, renamed, or had rows taken out or swapped in by a DDL (`{stmt}`), and \
+             this reader cannot represent that as a change"
+        )
+    };
     format!(
-        "oracle cdc: `{owner}.{table}` was TRUNCATEd (`{}`), and this reader cannot represent \
-         that as a change. Skipping it would leave every row the truncate removed sitting in the \
-         destination with no DELETE to retract it — the source empty, the destination not, \
-         permanently, because those rows left the source without events and no later capture \
-         can reconcile them. Every re-run stops here again: the checkpoint sits at the last \
-         commit before the truncate. {}",
-        stmt.trim().trim_end_matches(';'),
+        "oracle cdc: `{owner}.{table}` {what}. Skipping it would leave every row the statement \
+         removed sitting in the destination with no DELETE to retract it, permanently, and every \
+         row it brought in would never be delivered, because those rows moved without events and \
+         no later capture can reconcile them. Every re-run stops here again: the checkpoint sits \
+         at the last commit before the statement. {}",
         crate::source::cdc::checkpoint_identity::RECOVER
     )
 }
@@ -1980,10 +2218,14 @@ pub(crate) fn prerequisites(
         "CDC redo mining",
         root_identity(&conn, con_name, con_dbid)
             .map(|id| {
-                format!(
+                let mined = format!(
                     "ARCHIVELOG + minimal supplemental logging (DBID {})",
                     id.dbid
-                )
+                );
+                match id.rewind_unseen() {
+                    Some(why) => format!("{mined}; {why}"),
+                    None => mined,
+                }
             })
             .map_err(|e| format!("{e:#}")),
     ));
@@ -2049,6 +2291,7 @@ mod tests {
                 .collect(),
             names: Arc::from(cols.iter().map(|c| c.to_string()).collect::<Vec<_>>()),
             rowid_stable: true,
+            parents: Vec::new(),
         }
     }
 
@@ -2131,18 +2374,18 @@ mod tests {
 
     #[test]
     fn the_slot_layout_is_three_per_column_after_the_fixed_columns() {
-        assert_eq!(FIXED_COLUMNS.len(), 10);
+        assert_eq!(FIXED_COLUMNS.len(), 12);
         assert_eq!(
             [presence_slot(0), presence_slot(1), presence_slot(4)],
-            [10, 13, 22]
+            [12, 15, 24]
         );
         assert_eq!(
             [value_slot(0, Side::Redo), value_slot(0, Side::Undo)],
-            [11, 12]
+            [13, 14]
         );
         assert_eq!(
             [value_slot(4, Side::Redo), value_slot(4, Side::Undo)],
-            [23, 24]
+            [25, 26]
         );
     }
 
@@ -2153,8 +2396,8 @@ mod tests {
             captured("O'X", "T", &["K"]),
         ];
         let select = contents_select(&tables);
-        assert_eq!(select.len(), 10 + 3 * 3, "the widest table sizes the list");
-        assert_eq!(select[..10], FIXED_COLUMNS);
+        assert_eq!(select.len(), 12 + 3 * 3, "the widest table sizes the list");
+        assert_eq!(select[..12], FIXED_COLUMNS);
         for (j, col) in ["ID", "NOTE", "AT"].iter().enumerate() {
             let spec = format!("'APP.ORDERS.{col}'");
             let wide = "CASE WHEN SEG_OWNER = 'APP' AND TABLE_NAME = 'ORDERS' THEN";
@@ -2212,15 +2455,16 @@ mod tests {
         );
         assert!(
             sql.ends_with(
-                " FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR (COMMIT_SCN > 7 AND \
-                 OPERATION IN ('INSERT', 'UPDATE', 'DELETE', 'UNSUPPORTED', 'DDL') AND \
-                 (CSF = 0 OR OPERATION = 'DDL') AND ((SEG_OWNER = 'O''X' AND TABLE_NAME = 'T')))"
+                " FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR (\
+                 (COMMIT_SCN > 7 OR (COMMIT_SCN IS NULL AND OPERATION = 'DDL')) AND \
+                 (OPERATION = 'DDL' OR (OPERATION NOT IN ('INTERNAL', 'SELECT_FOR_UPDATE') AND \
+                 CSF = 0 AND ((SEG_OWNER = 'O''X' AND TABLE_NAME = 'T')))))"
             ),
             "{sql}"
         );
         assert!(
             contents_sql(&one, "PDB1", 7)
-                .contains(" OR (SRC_CON_NAME = 'PDB1' AND COMMIT_SCN > 7 AND ")
+                .contains(" OR (SRC_CON_NAME = 'PDB1' AND (COMMIT_SCN > 7 OR ")
         );
     }
 
@@ -2411,39 +2655,115 @@ mod tests {
         assert_eq!(low_water_of(500, &[600]), 500);
     }
 
-    /// Mined DDL text that removes rows is a truncate; every other DDL is not.
+    /// A DDL is placed by its commit, else by its own SCN when that is already past the start; otherwise its COMMIT is asked for.
     #[test]
-    fn only_table_and_partition_truncates_count_as_truncates() {
-        for sql in [
-            "TRUNCATE TABLE ptrunc;",
-            "truncate table   \"RIVET\".\"PTRUNC2\" drop storage;",
-            "  /* nightly */ -- reset\n TRUNCATE TABLE t REUSE STORAGE",
-            "ALTER TABLE ptrunc2 TRUNCATE PARTITION p1;",
-            "alter table t truncate subpartition sp1 update indexes",
-            "ALTER TABLE t TRUNCATE PARTITIONS p1, p2",
-        ] {
-            assert!(ddl_truncates(sql), "{sql}");
-        }
-        for sql in [
-            "",
-            "CREATE TABLE truncate_log (id NUMBER)",
-            "ALTER TABLE ptrunc ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;",
-            "ALTER TABLE t ADD (truncate NUMBER)",
-            "ALTER TABLE t DROP PARTITION p1",
-            "COMMENT ON TABLE t IS 'TRUNCATE PARTITION nightly'",
-            "CREATE UNIQUE INDEX \"RIVET\".\"SYS_C1\" on \"RIVET\".\"T\"(\"ID\")",
-        ] {
-            assert!(!ddl_truncates(sql), "{sql}");
-        }
-        let why = truncate_refusal_message("RIVET", "T", " TRUNCATE TABLE t; ");
-        assert!(
-            why.starts_with("oracle cdc: `RIVET.T` was TRUNCATEd (`TRUNCATE TABLE t`)"),
-            "{why}"
+    fn a_ddl_without_a_commit_scn_is_placed_by_its_own_scn_or_its_commit() {
+        assert_eq!(ddl_is_after(Some(8), Some(5), 7), Some(true));
+        assert_eq!(ddl_is_after(Some(7), Some(5), 7), Some(false));
+        assert_eq!(ddl_is_after(None, Some(8), 7), Some(true));
+        assert_eq!(ddl_is_after(None, Some(7), 7), None);
+        assert_eq!(ddl_is_after(None, None, 7), None);
+        assert_eq!(
+            commit_of_sql("0600A1"),
+            "SELECT TO_CHAR(MAX(SCN)) FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'COMMIT' AND XID = HEXTORAW('0600A1')"
+        );
+    }
+
+    /// A row-moving DDL reaches a captured table by its filing, by name, by the session's user, or through a parent.
+    #[test]
+    fn a_row_moving_ddl_reaches_the_captured_tables_it_empties() {
+        let mut child = captured("APP", "KID", &["ID"]);
+        child.parents = vec![("APP".into(), Some("PAR".into())), ("HID".into(), None)];
+        let tables = [captured("APP", "T", &["ID"]), child];
+        let hit = |sql: &str, filed: (&str, &str), user: &str| {
+            crate::source::oracle::ddl::row_move(sql)
+                .and_then(|m| moved_table(&tables, &m, filed, user))
+                .map(|t| t.table.clone())
+        };
+        let t = Some("T".to_string());
+        let kid = Some("KID".to_string());
+        assert_eq!(hit("DROP TABLE syn", ("APP", "T"), "APP"), t);
+        let swap = "ALTER TABLE part EXCHANGE PARTITION p WITH TABLE t";
+        assert_eq!(hit(swap, ("APP", "PART"), "SYS"), t);
+        assert_eq!(hit(swap, ("OTHER", "PART"), "APP"), t);
+        assert_eq!(hit(swap, ("OTHER", "PART"), "OTHER"), None);
+        assert_eq!(hit("DROP TABLE other.t", ("OTHER", "T"), "APP"), None);
+        assert_eq!(
+            hit("TRUNCATE TABLE par CASCADE", ("APP", "PAR"), "APP"),
+            kid
         );
         assert_eq!(
-            crate::error::error_code(&crate::source::cdc::checkpoint_identity::truncated(why)),
-            Some("RIVET_SOURCE_CDC_TRUNCATED")
+            hit("ALTER TABLE par DROP PARTITION p", ("APP", "X"), "APP"),
+            kid
         );
+        assert_eq!(
+            hit("DROP TABLE par CASCADE CONSTRAINTS", ("APP", "PAR"), "APP"),
+            None
+        );
+        assert_eq!(
+            hit("TRUNCATE TABLE any CASCADE", ("HID", "ANY"), "APP"),
+            kid
+        );
+        assert_eq!(hit("TRUNCATE TABLE any", ("HID", "ANY"), "APP"), None);
+        assert_eq!(
+            hit("TRUNCATE TABLE any CASCADE", ("OTHER", "ANY"), "APP"),
+            None
+        );
+    }
+
+    #[test]
+    fn every_table_above_a_child_is_a_parent_once() {
+        let cell = |s: &str| Some(s.to_string());
+        let mut asked = Vec::new();
+        let found = parents_of("A", "KID", &mut |o, t| {
+            asked.push(format!("{o}.{t}"));
+            Ok(match t {
+                "KID" => vec![vec![cell("A"), cell("PAR")], vec![cell("B"), None]],
+                "PAR" => vec![vec![cell("A"), cell("TOP")], vec![cell("A"), cell("PAR")]],
+                _ => vec![vec![None, None]],
+            })
+        })
+        .unwrap();
+        assert_eq!(asked, ["A.KID", "A.PAR", "A.TOP"]);
+        assert_eq!(
+            found,
+            [
+                ("A".to_string(), cell("PAR")),
+                ("B".to_string(), None),
+                ("A".to_string(), cell("TOP")),
+            ]
+        );
+        let sql = parents_sql("O'X", "T");
+        assert_eq!(sql.matches("owner = 'O''X' AND").count(), 3, "{sql}");
+        assert!(sql.contains("c.delete_rule = 'CASCADE'"), "{sql}");
+    }
+
+    #[test]
+    fn an_operation_this_reader_does_not_know_is_no_row_change() {
+        assert_eq!(row_operation("INSERT"), Some(ChangeOp::Insert));
+        assert_eq!(row_operation("DIRECT INSERT"), Some(ChangeOp::Insert));
+        assert_eq!(row_operation("UPDATE"), Some(ChangeOp::Update));
+        assert_eq!(row_operation("DELETE"), Some(ChangeOp::Delete));
+        assert_eq!(row_operation("LOB_WRITE"), None);
+        assert_eq!(row_operation(""), None);
+    }
+
+    #[test]
+    fn a_row_move_refusal_names_the_table_the_statement_and_the_remedy() {
+        let truncated = row_move_refusal_message("RIVET", "T", " TRUNCATE TABLE t; ", true);
+        assert!(
+            truncated.starts_with("oracle cdc: `RIVET.T` was TRUNCATEd (`TRUNCATE TABLE t`)"),
+            "{truncated}"
+        );
+        let dropped = row_move_refusal_message("RIVET", "T", "DROP TABLE t;", false);
+        assert!(dropped.contains("by a DDL (`DROP TABLE t`)"), "{dropped}");
+        for why in [truncated, dropped] {
+            assert!(why.contains(crate::source::cdc::checkpoint_identity::RECOVER));
+            assert_eq!(
+                crate::error::error_code(&crate::source::cdc::checkpoint_identity::truncated(why)),
+                Some("RIVET_SOURCE_CDC_TRUNCATED")
+            );
+        }
     }
 
     #[test]
@@ -2702,21 +3022,27 @@ mod tests {
     #[test]
     fn a_row_identity_is_the_rowid_of_a_stable_table_and_its_absence_is_refused() {
         assert_eq!(
-            row_identity(Some("AAAVrgAAYAABQk7AAB"), true, "R", "T").unwrap(),
+            row_identity(Some("AAAVrgAAYAABQk7AAB"), true, false, "R", "T").unwrap(),
             Some("AAAVrgAAYAABQk7AAB".to_string())
         );
         for unstable in [Some("AAAVrgAAYAABQk7AAB"), Some("AAAVrnAAAAAAAAAAAA"), None] {
-            assert_eq!(row_identity(unstable, false, "R", "T").unwrap(), None);
+            assert_eq!(
+                row_identity(unstable, false, false, "R", "T").unwrap(),
+                None
+            );
         }
         for missing in [None, Some("AAAVrnAAAAAAAAAAAA"), Some("AAAVrn")] {
-            let e = row_identity(missing, true, "R", "T").expect_err("refused");
+            let e = row_identity(missing, true, false, "R", "T").expect_err("refused");
             assert_eq!(
                 crate::error::error_code(&e),
                 Some("RIVET_SOURCE_CDC_UNDECODABLE"),
                 "{missing:?}"
             );
             assert!(e.to_string().contains("heap table `R.T` no row id"), "{e}");
+            assert_eq!(row_identity(missing, true, true, "R", "T").unwrap(), None);
         }
+        let kept = row_identity(Some("AAAVrgAAYAABQk7AAB"), true, true, "R", "T").unwrap();
+        assert_eq!(kept.as_deref(), Some("AAAVrgAAYAABQk7AAB"));
     }
 
     #[test]
@@ -2753,6 +3079,7 @@ mod tests {
             resetlogs: rl.into(),
             con_name: "PDB".into(),
             con_dbid: con.into(),
+            pdb_incarnation: Some("10".into()),
         }
     }
 
@@ -2774,6 +3101,34 @@ mod tests {
                 "{e}"
             );
         }
+        let at = |scn: Option<&str>| OraIdentity {
+            pdb_incarnation: scn.map(str::to_string),
+            ..id("1", "10", "7")
+        };
+        let rewound = identity_verdict(Some(&at(Some("9"))), &server);
+        assert!(
+            matches!(&rewound, IdentityVerdict::Foreign(why) if why.contains("was rewound")),
+            "{rewound:?}"
+        );
+        for (was, now, needle) in [
+            (Some("10"), None, "v_$pdb_incarnation"),
+            (None, None, "v_$pdb_incarnation"),
+            (None, Some("10"), "does not record the incarnation"),
+        ] {
+            let v = identity_verdict(Some(&at(was)), &at(now));
+            assert!(
+                matches!(&v, IdentityVerdict::Unverifiable(why) if why.contains(needle)),
+                "{v:?}"
+            );
+        }
+        let non_cdb = OraIdentity {
+            con_name: String::new(),
+            ..at(None)
+        };
+        assert_eq!(
+            identity_verdict(Some(&non_cdb), &non_cdb),
+            IdentityVerdict::Ok
+        );
         assert!(matches!(
             identity_verdict(None, &server),
             IdentityVerdict::Unverifiable(_)
@@ -2841,6 +3196,11 @@ mod tests {
         let got = plan_logs(&archived, &online, 250, 350).unwrap();
         let names: Vec<_> = got.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["a2", "o3"]);
+        let from_a_boundary = plan_logs(&archived, &online, 200, 350).unwrap();
+        assert_eq!(
+            from_a_boundary[0].name, "a2",
+            "a log that ends where the window starts holds none of it"
+        );
     }
 
     #[test]
@@ -3192,6 +3552,91 @@ mod error_code_tests {
 mod engine_interface_tests {
     use crate::source::cdc::*;
     use crate::source::oracle::OracleEngine;
+
+    fn code_of(e: &anyhow::Error) -> Option<&'static str> {
+        crate::error::error_code(e)
+    }
+
+    /// A pluggable database is named, a database without containers is not, and the root is refused.
+    #[test]
+    fn the_root_is_refused_and_a_database_without_containers_has_no_name() {
+        let of = |id: &str| super::named_container(id.into(), "PDB".into(), "77".into());
+        let named = |id: &str, name: &str, dbid: &str| (id.into(), name.into(), dbid.into());
+        assert_eq!(of("3").unwrap(), named("3", "PDB", "77"));
+        assert_eq!(of("0").unwrap(), named("0", "", ""));
+        let root = of("1").expect_err("the root holds no captured table");
+        assert_eq!(code_of(&root), Some("RIVET_SOURCE_CDC_PREREQUISITE"));
+    }
+
+    /// Only a denied view means "no incarnation"; a read that failed is not taken for one.
+    #[test]
+    fn an_incarnation_is_absent_only_when_its_view_is_denied() {
+        let read = |e: anyhow::Error| super::none_when_denied(Err(e));
+        assert_eq!(
+            super::none_when_denied(Ok(Some("7".into()))).unwrap(),
+            Some("7".into())
+        );
+        let denied = read(test_anyhow!("oracle: ORA-01031: insufficient privileges"));
+        assert_eq!(denied.unwrap(), None);
+        assert!(read(test_anyhow!("oracle: ORA-03113: end-of-file")).is_err());
+    }
+
+    /// LogMiner needs ARCHIVELOG and minimal supplemental logging, which `ALL COLUMNS` logging implies.
+    #[test]
+    fn a_database_logminer_cannot_read_is_refused() {
+        let vet = super::refuse_unminable_database;
+        vet("ARCHIVELOG", "YES").unwrap();
+        vet("ARCHIVELOG", "IMPLICIT").unwrap();
+        for (mode, supplemental, said) in [
+            ("NOARCHIVELOG", "YES", "runs in NOARCHIVELOG mode"),
+            ("ARCHIVELOG", "NO", "minimal supplemental logging is off"),
+        ] {
+            let err = vet(mode, supplemental).expect_err(said);
+            assert_eq!(code_of(&err), Some("RIVET_SOURCE_CDC_PREREQUISITE"));
+            assert!(format!("{err:#}").contains(said), "{err:#}");
+        }
+    }
+
+    /// A DDL whose transaction committed at the start or never in the window was not made after it.
+    #[test]
+    fn a_ddl_is_after_the_start_only_by_a_later_commit() {
+        let of = [Some("9"), Some("10"), Some("11"), None].map(|c| super::commit_is_after(c, 10));
+        assert_eq!(of, [false, false, true, false]);
+    }
+
+    /// One changed column makes an UPDATE a change; an insert or a delete always is one.
+    #[test]
+    fn only_an_update_of_equal_columns_changes_no_value() {
+        let of = super::changes_no_value;
+        assert!(of(ChangeOp::Update, &[true, true]));
+        assert!(!of(ChangeOp::Update, &[true, false]));
+        assert!(!of(ChangeOp::Update, &[false, true]));
+        assert!(!of(ChangeOp::Insert, &[]));
+        assert!(!of(ChangeOp::Delete, &[]));
+    }
+
+    /// Only a date or a timestamp is printed again as the batch prints it.
+    #[test]
+    fn a_reprinted_type_is_a_date_or_a_timestamp() {
+        let of = [
+            "DATE",
+            "date",
+            "TIMESTAMP(6) WITH TIME ZONE",
+            "NUMBER",
+            "VARCHAR2",
+        ]
+        .map(super::is_stamp_type);
+        assert_eq!(of, [true, true, true, false, false]);
+    }
+
+    /// Either sign alone, the operation or the status, means the row was not decoded.
+    #[test]
+    fn a_row_is_undecoded_by_its_operation_or_by_its_status() {
+        let not = super::not_decoded;
+        assert!(!not("INSERT", "0"));
+        assert!(not("UNSUPPORTED", "0"));
+        assert!(not("INSERT", "2"));
+    }
 
     #[test]
     fn each_read_before_the_first_write_names_the_refused_port() {

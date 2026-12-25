@@ -3,6 +3,7 @@
 mod arrow_convert;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+mod ddl;
 mod doctor;
 mod engine_types;
 mod init;
@@ -28,14 +29,20 @@ use crate::source::{BatchSink, ExportRequest, Source};
 use crate::sql::dialect::SqlEngine;
 use crate::types::{ColumnOverrides, RivetType, TypeMapping};
 
-/// `oracledb::Error` implements only `Debug`; lift it into anyhow.
+/// A driver error and each cause under it as one line; the driver prints only its own.
+fn with_causes(e: &dyn std::error::Error) -> String {
+    let causes = std::iter::successors(e.source(), |c| c.source());
+    causes.fold(e.to_string(), |text, cause| format!("{text}: {cause}"))
+}
+
+/// Lift the driver's error into a coded anyhow one.
 pub(crate) trait Ora<T> {
     fn ora(self) -> Result<T>;
 }
 
 impl<T> Ora<T> for std::result::Result<T, oracledb::Error> {
     fn ora(self) -> Result<T> {
-        self.map_err(|e| driver_failure(format!("{e:?}"), server_verdict(&e)))
+        self.map_err(|e| driver_failure(with_causes(&e), server_verdict(&e)))
     }
 }
 
@@ -80,7 +87,7 @@ fn known_failure_hint(msg: &str) -> Option<&'static str> {
         );
     }
     msg.contains("unknown TTC message type").then_some(
-        "the Oracle thin driver (oracledb 26.0.0-beta.4) lost protocol sync. rivet avoids \
+        "the Oracle thin driver (oracledb 26.0.0-beta.7) lost protocol sync. rivet avoids \
          both known triggers (prefetch_rows=1 for a LOB in a wide row; no statement cache, \
          whose re-execution desyncs on wide rows); please report this query shape",
     )
@@ -208,6 +215,10 @@ fn connect_string(parts: &OracleUrl, tls: Option<&TlsConfig>) -> Result<String> 
 pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> {
     let parts = parse_oracle_url(url)?;
     crate::source::require_tls_or_loopback(url, tls)?;
+    #[expect(
+        deprecated,
+        reason = "one crypto provider for every engine; ring stays"
+    )]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let config = oracledb::Config::default()
         .set_credentials(&parts.user, parts.password.expose())
@@ -588,7 +599,7 @@ fn before_year_one(value: &str, key: SeekKey) -> Option<OracleTimestamp> {
         SeekKey::DatedAsText if t.year() < 0 => t.year(),
         _ => return None,
     };
-    Some(OracleTimestamp::new_timestamp(
+    OracleTimestamp::new_timestamp(
         i16::try_from(year).ok()?,
         u8::try_from(t.month()).ok()?,
         u8::try_from(t.day()).ok()?,
@@ -596,7 +607,8 @@ fn before_year_one(value: &str, key: SeekKey) -> Option<OracleTimestamp> {
         u8::try_from(t.minute()).ok()?,
         u8::try_from(t.second()).ok()?,
         t.nanosecond(),
-    ))
+    )
+    .ok()
 }
 
 /// One row cell as text, whatever its type — for scalar catalog probes.
@@ -616,7 +628,7 @@ fn cell_text(row: &Row, idx: usize) -> Result<Option<String>> {
         OraKind::Date | OraKind::Timestamp => row
             .get::<Option<OracleTimestamp>>(idx)
             .ora()?
-            .map(|t| arrow_convert::timestamp_micros(&t))
+            .map(|t| arrow_convert::timestamp_micros(&arrow_convert::Stamp::of(&t)))
             .transpose()?
             .and_then(chrono::DateTime::from_timestamp_micros)
             .map(|dt| dt.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()),
@@ -1254,6 +1266,19 @@ mod tests {
         assert_eq!(schemas_of_sql(&[]), None);
     }
 
+    /// A closed port's error keeps the socket's own reason, which the driver prints as a cause.
+    #[test]
+    fn a_driver_error_prints_its_cause_after_its_own_line() {
+        let refused = oracledb::Config::default()
+            .set_credentials("u", "p")
+            .set_connect_string("127.0.0.1:1/X")
+            .and_then(oracledb::connect)
+            .unwrap_err();
+        let text = with_causes(&refused);
+        assert!(text.starts_with(&format!("{refused}: ")), "{text}");
+        assert!(text.contains("refused"), "{text}");
+    }
+
     #[test]
     fn a_captured_name_is_looked_up_as_the_catalog_spells_it() {
         let names = |cfg: &str| -> Vec<String> {
@@ -1276,6 +1301,48 @@ mod tests {
             Some(crate::error::codes::SOURCE_COLUMNS_CHANGED_UNDER_READ.id)
         );
         assert!(e.to_string().contains("returned 1 columns"));
+    }
+
+    /// Only the single cursor column that is a date is spelled as one, as text when its override says text.
+    #[test]
+    fn a_seek_key_is_dated_only_for_a_date_cursor_column_read_alone() {
+        use crate::config::IncrementalCursorMode::{Coalesce, SingleColumn};
+        use crate::types::RivetType;
+        let tuning = rivet_config::facade::tuning::SourceTuning::from_config(None);
+        let dates = ["D".to_string()];
+        let key = |column: &str, mode, declared: Option<RivetType>| {
+            let plan = crate::source::cursor_plan::IncrementalCursorPlan {
+                primary_column: column.into(),
+                fallback_column: None,
+                mode,
+                settle: None,
+            };
+            let overrides = declared
+                .map(|t| (column.to_string(), t))
+                .into_iter()
+                .collect();
+            let mut request = super::ExportRequest::unwrapped("q", &tuning, &overrides);
+            request.incremental = Some(&plan);
+            SeekKey::of(&request, &dates)
+        };
+        assert_eq!(key("D", SingleColumn, None), SeekKey::Dated);
+        assert_eq!(
+            key("D", SingleColumn, Some(RivetType::Date)),
+            SeekKey::Dated
+        );
+        assert_eq!(
+            key("D", SingleColumn, Some(RivetType::String)),
+            SeekKey::DatedAsText
+        );
+        assert_eq!(
+            key("D", SingleColumn, Some(RivetType::Text)),
+            SeekKey::DatedAsText
+        );
+        assert_eq!(key("N", SingleColumn, None), SeekKey::Other);
+        assert_eq!(key("D", Coalesce, None), SeekKey::Other);
+        let none = std::iter::empty().collect();
+        let whole = super::ExportRequest::unwrapped("q", &tuning, &none);
+        assert_eq!(SeekKey::of(&whole, &dates), SeekKey::Other);
     }
 
     /// The timestamp a seek value binds as, or `None` when it binds as its text.

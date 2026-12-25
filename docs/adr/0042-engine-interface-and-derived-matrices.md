@@ -74,6 +74,8 @@ Amendment 2026-12-10 (step 2 follow-up): `CdcEngine` and `types::override_table:
 
 Amendment 2026-12-22: `load::cdc::SourceEngine` is deleted. `CompactOrder::Cdc` holds a `SourceType`; `load::cdc::loadable_engine` raises the `CdcLoad` refusal (Oracle); the position order an engine's log has is `SourceType::change_order()`, a row of `rivet-core` `change_order` (moved from `source/cdc/order.rs`, so the target crates read it without `rivet-source`). A compaction reads its partitions from the buffer alone where `SourceType::partition_move_without_old_value()` refuses, the answer `rivet run` gives.
 
+Amendment 2026-12-23: `Capability::CdcLoad` holds the `LoadTargetKind` it asks about, so an engine answers per warehouse: Oracle loads into ClickHouse and BigQuery and refuses Snowflake. The config read raises the refusal; `load::cdc::loadable_engine`, a second raise of the same answer, is deleted.
+
 ### D4 - Capabilities are an exhaustive answer
 
 Each capability (for example CDC, chunked mode, grants, replication slots, a trait method the engine refuses) is answered by a `match` over `SourceType` with no `_` arm, returning `Supported` or `Refused(code, remedy)`. Check and run read the same answer. A new engine fails to compile until every capability is answered for it.
