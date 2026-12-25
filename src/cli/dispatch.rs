@@ -527,8 +527,8 @@ fn dispatch_check(
     let unvalidatable = warn_unvalidatable_exports(&declared);
     report_plan_compatibility(plans, json)?;
     refuse_after_errors(crate::redact::errors_logged())?;
-    if type_clean && !json {
-        println!("{}", next_run_hint(&config, unvalidatable));
+    if let Some(hint) = closing_hint(type_clean, json, &config, unvalidatable) {
+        println!("{hint}");
     }
     Ok(())
 }
@@ -549,6 +549,11 @@ fn warn_unvalidatable_exports(exports: &[crate::config::ExportConfig]) -> bool {
         }
     }
     warned
+}
+
+/// The closing line of a text-mode `check` that ended clean; any other ends without one.
+fn closing_hint(clean: bool, json: bool, config: &str, unvalidatable: bool) -> Option<String> {
+    (clean && !json).then(|| next_run_hint(config, unvalidatable))
 }
 
 /// The closing line of a clean `check`, which offers `--validate` only when no export would refuse it.
@@ -1652,65 +1657,24 @@ mod subcommand_error_tests {
     /// A text-mode `check` closes with the next-run hint only when it ends clean, and offers `--validate` only when no export would refuse it.
     #[test]
     fn only_a_clean_check_prints_the_next_run_hint() {
-        const CLEAN: &str = "rivet_check_hint_child_clean";
-        const UNCLEAN: &str = "rivet_check_hint_child_type_report";
-        const UNMEETABLE: &str = "rivet_check_hint_child_unmeetable";
-        let child = std::env::args().find(|a| [CLEAN, UNCLEAN, UNMEETABLE].contains(&a.as_str()));
-        if let Some(mode) = child {
-            let dir = tempfile::tempdir().unwrap();
-            let cfg = dir.path().join("rivet.yaml");
-            let verify = if mode == UNMEETABLE {
-                "content"
-            } else {
-                "size"
-            };
-            std::fs::write(
-                &cfg,
-                format!(
-                    "source:\n  type: mongo\n  url: \"mongodb://u@127.0.0.1:1/app?serverSelectionTimeoutMS=300\"\n\
-                 \x20 tls: {{ mode: disable }}\n\
-                 exports:\n  - name: orders\n    table: orders\n    mode: cdc\n    format: parquet\n\
-                 \x20   cdc: {{ checkpoint: ./o.ckpt }}\n\
-                 \x20   destination: {{ type: local, path: ./out }}\n\
-                 \x20   verify: {verify}\n"
-                ),
-            )
+        let offered = |verify: &str| {
+            let cfg = crate::config::Config::from_yaml(&format!(
+                "source: {{ type: postgres, url: postgresql://u@127.0.0.1:1/db }}\n\
+                 exports:\n  - name: orders\n    table: orders\n    format: parquet\n\
+                 \x20   destination: {{ type: local, path: ./out }}\n    verify: {verify}\n"
+            ))
             .unwrap();
-            let path = cfg.to_str().unwrap().to_string();
-            super::dispatch_check(path, None, vec![], mode == UNCLEAN, false, false, None).unwrap();
-            return;
-        }
-        for (mode, hinted, offered) in [
-            (CLEAN, true, true),
-            (UNMEETABLE, true, false),
-            (UNCLEAN, false, false),
-        ] {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "cli::dispatch::subcommand_error_tests::only_a_clean_check_prints_the_next_run_hint",
-                    "--nocapture",
-                    "--skip",
-                    mode,
-                ])
-                .output()
-                .unwrap();
-            let said = String::from_utf8_lossy(&out.stdout);
-            assert!(
-                out.status.success() && said.contains("1 passed"),
-                "{said}{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            assert_eq!(
-                said.contains("Looks good. Next: rivet run"),
-                hinted,
-                "{mode}: {said}"
-            );
-            assert_eq!(
-                said.contains(" --validate   # export"),
-                offered,
-                "{mode}: {said}"
-            );
+            let unvalidatable = super::warn_unvalidatable_exports(&cfg.exports);
+            super::closing_hint(true, false, "r.yaml", unvalidatable).unwrap()
+        };
+        let clean = offered("size");
+        assert!(clean.contains("Looks good. Next: rivet run -c r.yaml"));
+        assert!(clean.contains(" --validate   # export"), "{clean}");
+        let unmeetable = offered("content");
+        assert!(unmeetable.contains("Looks good. Next: rivet run -c r.yaml"));
+        assert!(!unmeetable.contains("--validate"), "{unmeetable}");
+        for (clean, json) in [(false, false), (false, true), (true, true)] {
+            assert_eq!(super::closing_hint(clean, json, "r.yaml", false), None);
         }
     }
 }
