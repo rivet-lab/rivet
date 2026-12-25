@@ -7,8 +7,6 @@ use std::sync::Arc;
 use chrono::NaiveDateTime;
 use oracledb::{Connection, Cursor, Row};
 
-use super::ddl::{DdlReader, RowMove};
-use super::{KEYS_SQL, Ora, TextRows, connect, rows_about};
 use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
@@ -16,6 +14,8 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, TxnFramer,
 };
+use crate::source::oracle::ddl::{DdlReader, RowMove};
+use crate::source::oracle::{KEYS_SQL, Ora, TextRows, connect, rows_about, text_rows};
 use crate::types::kind::CommonKind;
 
 /// How an Oracle commit group buffer is named to the operator.
@@ -833,7 +833,7 @@ fn scalar(conn: &Connection, sql: &str) -> Result<Option<String>> {
 
 /// Every row of `sql`, each cell as text.
 fn rows(conn: &Connection, sql: &str) -> Result<TextRows> {
-    super::text_rows(conn.query(sql, &[]).ora()?)
+    text_rows(conn.query(sql, &[]).ora()?)
 }
 
 fn scn(conn: &Connection, sql: &str) -> Result<u64> {
