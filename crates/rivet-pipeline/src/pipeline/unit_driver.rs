@@ -186,14 +186,24 @@ fn read_into_sink(
                 ExportSink::new(plan)?.with_row_progress(handle.clone(), Arc::clone(streamed));
             let export_result = source::read_export(src, request, &mut sink);
             export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
+            rest_the_source(plan, &sink);
             Ok(sink)
         }
         Feed::Page => {
             let mut sink = ExportSink::new(plan)?;
             source::read_export(src, request, &mut sink)?;
+            rest_the_source(plan, &sink);
             Ok(sink)
         }
     }
+}
+
+/// Pause for `tuning.throttle_ms` after a chunk or page, once its read is closed at the source.
+fn rest_the_source(plan: &ResolvedRunPlan, sink: &ExportSink) {
+    std::thread::sleep(
+        plan.tuning
+            .pause_after(sink.total_rows, sink.schema.as_ref()),
+    );
 }
 
 /// A chunk of a chunked export: its index, its key window, and the step its runner runs before the chunk's parts are written.
@@ -301,13 +311,10 @@ pub(super) fn read_chunk(
         cp.by_days.is_some(),
         plan.sql_engine()?,
     );
-    let request = source::ExportRequest::wrapped(
-        &query,
-        &plan.base_query,
-        &plan.tuning,
-        &plan.column_overrides,
-    )
-    .with_catalog_hint_query(plan.catalog_query.as_deref());
+    let tuning = plan.tuning.without_pauses();
+    let request =
+        source::ExportRequest::wrapped(&query, &plan.base_query, &tuning, &plan.column_overrides)
+            .with_catalog_hint_query(plan.catalog_query.as_deref());
     let sink = read_into_sink(src, plan, &request, Feed::Chunk(ticks))?;
     Ok(ReadChunk { sink, chunk })
 }
@@ -469,8 +476,9 @@ pub(crate) fn read_page(
         | ExtractionStrategy::Chunked(_)
         | ExtractionStrategy::TimeWindow { .. } => (&[][..], false),
     };
+    let tuning = plan.tuning.without_pauses();
     let request =
-        source::ExportRequest::unwrapped(&plan.base_query, &plan.tuning, &plan.column_overrides)
+        source::ExportRequest::unwrapped(&plan.base_query, &tuning, &plan.column_overrides)
             .with_catalog_hint_query(plan.catalog_query.as_deref())
             .with_incremental(Some(spec.key_plan))
             .with_cursor(cursor_state.as_ref())

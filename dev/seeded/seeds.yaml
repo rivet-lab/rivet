@@ -10660,3 +10660,20 @@ seeds:
         na: "no replication slot: the command answers that nothing changed"
       mongo:
         na: "no replication slot: the command answers that nothing changed"
+
+  - name: pause-inside-the-read
+    class: "`tuning.throttle_ms` is waited while a chunk's read is open, so the source holds the transaction or the query for the sum of the pauses and a limit of its own on open reads stops the export"
+    history: "2026-12-25 - #1839: a chunk of 1 M rows took 7 s against 2 s on PostgreSQL, and under `profile: safe` it hit its own statement timeout on MySQL, SQL Server and Oracle; v0.34.0 and main alike"
+    scope: source
+    switch: pause-inside-the-read
+    engines:
+      postgres:
+        cells: [pause_after_the_read_postgres]
+      mysql:
+        cells: [pause_after_the_read_mysql]
+      mssql:
+        cells: [pause_after_the_read_mssql]
+      oracle:
+        cells: [pause_after_the_read_oracle]
+      mongo:
+        na: "its reader never slept inside a read: the runner's pause after a page is the only one"
