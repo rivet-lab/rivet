@@ -1338,7 +1338,7 @@ pub(crate) fn refuse_a_lost_position(
     resumed_slot(&mut client, at, prior, checkpoint).map(drop)
 }
 
-/// Refuse a slot whose publication cannot carry a captured table; writes nothing on the server.
+/// Refuse a slot the first run cannot create or read, and one whose publication cannot carry a captured table; writes nothing on the server.
 pub(crate) fn refuse_an_unpublished_table(
     url: &str,
     tls: Option<&TlsConfig>,
@@ -1349,7 +1349,12 @@ pub(crate) fn refuse_an_unpublished_table(
         Some(SlotPlugin::Pgoutput) if !at.tables.is_empty() => {
             super::publication::refuse_a_short_publication(&mut client, at)
         }
-        _ => Ok(()),
+        None => seeded!(
+            "check-skips-the-first-slot",
+            Ok(()),
+            super::pgoutput_stream::rehearse_slot(&mut client, at)
+        ),
+        Some(_) => Ok(()),
     }
 }
 
