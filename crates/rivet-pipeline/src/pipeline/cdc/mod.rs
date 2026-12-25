@@ -55,6 +55,21 @@ pub struct CdcCapture<'a> {
     pub policy: crate::types::policy::TypePolicy,
 }
 
+impl CdcCapture<'_> {
+    /// The change stream this capture reads, opened by `engine`; a refused open is named by `refused_open`.
+    fn opened(
+        &self,
+        engine: &dyn crate::source::engine_interface::EngineInterface,
+    ) -> Result<Box<dyn crate::source::cdc::ChangeStream>> {
+        create_change_stream(engine, &self.cdc_cfg, PeekBound::Sized(self.rollover)).map_err(|e| {
+            match self.refused_open {
+                Some(say) => say(e),
+                None => e,
+            }
+        })
+    }
+}
+
 /// The connection schema resolution reads on: the run's metadata connection lent for the run, or one opened to `source.type`.
 pub enum CaptureMeta<'a> {
     Lent(&'a mut (dyn crate::source::Source + 'static)),
@@ -94,16 +109,9 @@ pub fn run_capture(
     let checkpoint = cap.cdc_cfg.checkpoint.clone();
     let engine = cap.cdc_cfg.opts.engine;
     let open = (engines.of)(engine);
-    let mut stream = match create_change_stream(open, &cap.cdc_cfg, PeekBound::Sized(cap.rollover))
-    {
+    let mut stream = match cap.opened(open) {
         Ok(s) => s,
-        Err(e) => {
-            let said = match cap.refused_open {
-                Some(say) => say(e),
-                None => e,
-            };
-            return (Vec::new(), Err(said));
-        }
+        Err(e) => return (Vec::new(), Err(e)),
     };
     crate::test_hook::maybe_panic_at("cdc_after_open");
     crate::test_hook::maybe_pause_at("cdc_after_open");

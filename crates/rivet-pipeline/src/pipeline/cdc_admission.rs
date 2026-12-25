@@ -31,6 +31,15 @@ pub enum Asker {
     Run { validated: bool },
 }
 
+impl Asker {
+    /// The run started with `opts`.
+    pub(super) fn of_run(opts: &super::RunOptions<'_>) -> Self {
+        Self::Run {
+            validated: opts.validate || opts.reconcile,
+        }
+    }
+}
+
 /// A CDC export that passed every refusal its run meets before the first write; only [`AdmittedStream::of`] makes one, and the run takes nothing else.
 pub struct AdmittedStream<'a> {
     stream: Stream<'a>,

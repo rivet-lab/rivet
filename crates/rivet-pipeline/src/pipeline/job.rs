@@ -2092,9 +2092,7 @@ pub fn run_export_job_inner(
             export,
             config_path,
         };
-        let asker = Asker::Run {
-            validated: opts.validate || opts.reconcile,
-        };
+        let asker = Asker::of_run(opts);
         let admitted = AdmittedStream::of(stream, Some(state), meta.as_deref_mut(), asker)
             .and_then(|admitted| admitted.begin(state).map(|pending| (admitted, pending)));
         let (admitted, pending) = match admitted {
