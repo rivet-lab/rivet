@@ -167,7 +167,7 @@ pub fn run_capture(
             },
             None => match crate::source::catalog::primary_key_or_empty(
                 resolver.source().catalog(),
-                &probe,
+                crate::sql::TableName::written(&probe),
             ) {
                 Ok(k) => k,
                 Err(e) => return (Vec::new(), Err(e)),

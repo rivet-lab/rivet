@@ -11,7 +11,28 @@ pub const SEQ_COLUMN: &str = "__seq";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompactOrder {
     Cdc(SourceType),
-    Cursor(String),
+    Cursor(CursorKey),
+}
+
+/// The cursor column of an incremental load, with the type its values have in the warehouse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CursorKey {
+    pub column: String,
+    /// `Unmapped` when the load does not know it: no repaired row is ranked then.
+    pub ty: TargetType,
+}
+
+impl CursorKey {
+    /// The cursor `column` with its type among `specs`.
+    pub fn of(column: &str, specs: &[TargetColumnSpec]) -> Self {
+        Self {
+            column: column.to_string(),
+            ty: specs
+                .iter()
+                .find(|s| s.column_name == column)
+                .map_or(TargetType::Unmapped, |s| s.target_type.clone()),
+        }
+    }
 }
 
 impl From<SourceType> for CompactOrder {
@@ -38,7 +59,7 @@ impl CompactOrder {
                     .collect::<Vec<_>>()
                     .join(", ")
             }
-            CompactOrder::Cursor(column) => cursor_order_by(warehouse, column),
+            CompactOrder::Cursor(cursor) => cursor_order_by(warehouse, cursor),
         }
     }
 }
@@ -262,16 +283,25 @@ fn build_dedup_view(
     )
 }
 
-/// The latest cursor first (a NULL last); at an equal cursor value, the row the higher `__seq` ranks first ([`TargetLoader::append_changelog`](crate::load::TargetLoader::append_changelog)).
-fn cursor_order_by(warehouse: &dyn Warehouse, cursor_column: &str) -> String {
-    let cur = warehouse.quote_ident(cursor_column);
-    format!("{cur} IS NOT NULL DESC, {cur} DESC, COALESCE(__seq, 0) DESC")
+/// The greatest cursor wins, a NULL last; at an equal one, the row the higher `__seq` ranks first ([`TargetLoader::append_changelog`](crate::load::TargetLoader::append_changelog)). A repaired row (`__pos` and a `__seq` above 0) ranks at the cursor it was written over, below every later one.
+fn cursor_order_by(warehouse: &dyn Warehouse, cursor: &CursorKey) -> String {
+    let cur = warehouse.quote_ident(&cursor.column);
+    let rank = match warehouse.parse_text("__pos", &cursor.ty) {
+        Some(over) => {
+            format!("CASE WHEN __seq IS NULL THEN {cur} ELSE COALESCE({over}, {cur}) END")
+        }
+        None => cur,
+    };
+    format!("{rank} IS NOT NULL DESC, {rank} DESC, COALESCE(__seq, 0) DESC")
 }
 
-/// The statement of a warehouse whose append cannot write `__seq`: every row `log` holds without one gets a rank below 0 (what an appended row counts as) and, `mark` growing, above the ranks given before.
+/// The statement of a warehouse whose append cannot write `__seq`: every row `log` holds that ranks at 0 or above (a loaded row without `__seq` counts as 0, a repaired one is above it) gets a rank below 0 and, `mark` growing, above the ranks given before; a repaired row stays above the loaded ones.
 pub fn rank_held_below_sql(log: &str, mark: i64) -> String {
     let rank = mark.saturating_sub(i64::MAX);
-    format!("UPDATE {log} SET {SEQ_COLUMN} = {rank} WHERE {SEQ_COLUMN} IS NULL")
+    format!(
+        "UPDATE {log} SET {SEQ_COLUMN} = {rank} + COALESCE({SEQ_COLUMN}, 0) \
+         WHERE {SEQ_COLUMN} IS NULL OR {SEQ_COLUMN} > 0"
+    )
 }
 
 /// Build the current-state dedup view for an **incremental** load's change log.
@@ -280,10 +310,10 @@ pub fn inc_dedup_view_sql(
     view_fqtn: &str,
     changes_fqtn: &str,
     pk: &[&str],
-    cursor_column: &str,
+    cursor: &CursorKey,
 ) -> String {
     let partition = quote_partition(warehouse, pk);
-    let order = cursor_order_by(warehouse, cursor_column);
+    let order = cursor_order_by(warehouse, cursor);
     build_dedup_view(
         warehouse,
         view_fqtn,

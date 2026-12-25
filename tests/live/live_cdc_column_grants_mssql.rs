@@ -390,7 +390,7 @@ fn a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql() {
     }
 }
 
-/// The whole table is delivered under the policy, also to a login denied `cdc.ddl_history`, whose run says that a `SWITCH` would go unseen.
+/// The whole table is delivered under the policy, also to a login denied `cdc.ddl_history`, whose run says that a `SWITCH` would go unseen; without the policy, a login denied the table's definition is told it of an ALTER the capture job has not followed.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_login_that_may_read_every_column_delivers_every_column_under_the_policy_mssql() {
@@ -420,6 +420,18 @@ fn a_login_that_may_read_every_column_delivers_every_column_under_the_policy_mss
             && said.contains("may not read cdc.ddl_history")
             && said.contains("GRANT SELECT ON SCHEMA::cdc"),
         "a login that may not look for a SWITCH reads the stream and is told so: {said}"
+    );
+    mssql_cdc_exec(&format!(
+        "DENY VIEW DEFINITION ON dbo.{table} TO [{}]",
+        user.0
+    ));
+    let out = Rig::mssql_cdc(&table, &ci).source_url(&user.url()).run();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success()
+            && said.matches("may not read cdc.captured_columns or").count() == 1
+            && said.contains(&format!("GRANT VIEW DEFINITION ON [dbo].[{table}]")),
+        "a login that may not see the types of the table reads the stream and is told so once: {said}"
     );
     let (names, cells) = names_and_cells(
         &parquet_dirs(&rig.out_dir())

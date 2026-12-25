@@ -135,13 +135,13 @@ scenarios:
     mssql: { test: stand_non_integer_chunk_column_bail_mssql }
     oracle: { test: stand_non_integer_chunk_column_bail_oracle }
 
-  - id: nondefault_schema_chunked_degrades__postgres
+  - id: nondefault_schema_chunked__postgres
     kind: behaviour
-    what: "GARBAGE, PostgreSQL: an unqualified `table:` reached through search_path in a non-default schema makes the introspection probe (which assumes `public`) throw; the run degrades to the fast path with a can't-verify warning and exports every row. SQL Server introspection names the dbo schema, so it has no such probe."
+    what: "PostgreSQL: an unqualified `table:` in a non-default schema, reached through search_path, is probed where it is read: range-chunks every row once with no can't-verify warning."
     varies: none
-    cell: { test: stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres }
+    cell: { test: stand_chunked_nondefault_schema_is_probed_and_exports_all_postgres }
 
-  - id: nondefault_schema_chunked_degrades__oracle_current_schema
+  - id: nondefault_schema_chunked__oracle_current_schema
     kind: behaviour
     what: "Oracle: an unqualified `table:` another schema owns, reached through the session's CURRENT_SCHEMA, range-chunks every row once."
     varies: none

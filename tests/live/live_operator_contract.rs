@@ -803,6 +803,51 @@ fn incremental_with_a_pending_delta(engine: SqlEngine, tag: &str) -> (Rig, Box<d
     (rig, guard)
 }
 
+/// Issue 1350: over the prefix `rig` delivered to, the next run reads past its cursor and is not told to clear the rows it will not read again.
+fn cursor_run_keeps_its_prefix(rig: &Rig, add: &dyn Fn()) {
+    for pass in 0..2 {
+        add();
+        let said = rig.run_ok_capture();
+        assert!(
+            !said.contains("clear the prefix"),
+            "pass {pass}: the prefix holds rows this export never reads again\n{said}"
+        );
+    }
+}
+
+/// [`cursor_run_keeps_its_prefix`] for `mode: incremental` and `keyset_incremental` of `engine`.
+fn sql_cursor_run_keeps_its_prefix(engine: SqlEngine) {
+    for (mode, lines) in [
+        ("incremental", &["cursor_column: id"][..]),
+        ("chunked", KEYSET_INCREMENTAL),
+    ] {
+        let (table, _guard) = id_v_table(engine, "oc_keepprefix", ROWS);
+        let rig = lines
+            .iter()
+            .fold(engine.rig(&table).mode(mode), |r, l| r.export_line(l));
+        rig.run_ok();
+        let next = std::cell::Cell::new(ROWS + 1);
+        cursor_run_keeps_its_prefix(&rig, &|| {
+            let id = next.replace(next.get() + 1);
+            insert_ids(engine, &table, id..=id);
+        });
+    }
+}
+
+/// [`cursor_run_keeps_its_prefix`] for a MongoDB `resume: true` export.
+fn mongo_cursor_run_keeps_its_prefix() {
+    let (url, m, _guard) = mongo_db("oc_keepprefix", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 40, resume: true");
+    rig.run_ok();
+    let next = std::cell::Cell::new(ROWS + 1);
+    cursor_run_keeps_its_prefix(&rig, &|| {
+        let id = next.replace(next.get() + 1);
+        m.append_int_id("t", id, 1);
+    });
+}
+
 /// RESULTS 3: a run over a state it cannot write is refused before it exports, and runs once the state is writable.
 fn read_only_state(engine: SqlEngine) {
     let (rig, _guard) = incremental_with_a_pending_delta(engine, "oc_rostate");
@@ -3070,6 +3115,81 @@ fn validate_does_not_pass_over_a_run_copy_the_store_withholds(kind: SourceType) 
     }
 }
 
+/// One bit changed at each of `spots` places spread over the file `part` of a delivered `rig` fails `rivet validate` with the part's checksum code, and the file put back passes.
+fn each_changed_bit_fails_validate(rig: &Rig, part: &std::path::Path, spots: usize) {
+    let validated = |exit: i32, coded: bool, what: &str| {
+        let out = rig.cli(&["validate"]);
+        let said = text(&out);
+        assert_eq!(
+            (
+                out.status.code(),
+                said.contains("[RIVET_VERIFY_PART_CHECKSUM_MISMATCH]"),
+            ),
+            (Some(exit), coded),
+            "(exit, part named) with {what} in {}\n{said}",
+            part.display()
+        );
+    };
+    let good = std::fs::read(part).unwrap();
+    assert!(good.len() > spots, "fixture: {} bytes", good.len());
+    validated(0, false, "no change");
+    for i in 0..spots {
+        let at = i * good.len() / spots;
+        let mut bad = good.clone();
+        bad[at] ^= 1;
+        std::fs::write(part, bad).unwrap();
+        validated(3, true, &format!("bit 0 of byte {at} changed"));
+    }
+    std::fs::write(part, good).unwrap();
+    validated(0, false, "the file put back");
+}
+
+/// The operator-contract row `validate_changed_part` on the source `kind`.
+fn validate_does_not_pass_a_part_whose_bytes_changed(kind: SourceType) {
+    needs_source::<()>(kind);
+    let graded = |fresh: &dyn Fn() -> Rig| {
+        for format in ["parquet", "csv"] {
+            let rig = fresh().with_format(format);
+            rig.run_ok();
+            let parts = files_with_extension(&rig.out_dir(), format);
+            each_changed_bit_fails_validate(&rig, &parts[0], 24);
+        }
+    };
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, _guard) = id_v_table(engine, "oc_bit", ROWS);
+            graded(&|| engine.rig(&table));
+        }
+        LiveSource::Mongo => {
+            let (url, _m, _guard) = mongo_db("oc_bit", ROWS);
+            graded(&|| Rig::mongo_batch("t").source_url(&url));
+        }
+    }
+}
+
+/// The operator-contract row `validate_changed_cdc_part` on the source `kind`: the baseline's part, and a change part of a run that was not the last.
+fn validate_does_not_pass_a_cdc_part_whose_bytes_changed(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut s = checkpoint_stream(kind, "oc_cdcbit");
+    s.insert(1);
+    s.settle();
+    s.rig.run_ok();
+    let out = s.rig.out_dir();
+    let baseline = files_with_extension(&out.join("snapshot"), "parquet").remove(0);
+    let known = files_with_extension(&out, "parquet");
+    s.insert(3);
+    s.settle();
+    s.rig.run_ok();
+    let mut earlier = files_with_extension(&out, "parquet");
+    earlier.retain(|p| !known.contains(p));
+    s.insert(5);
+    s.settle();
+    s.rig.run_ok();
+    for part in [&baseline, &earlier[0]] {
+        each_changed_bit_fails_validate(&s.rig, part, 24);
+    }
+}
+
 /// The operator-contract row `run_reconcile_failure_is_a_failed_run` on the source `kind`.
 fn a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded(kind: SourceType) {
     WarehouseKind::ClickHouse.needs_source::<()>(kind);
@@ -3361,6 +3481,18 @@ fn run_validate_failure_leaves_a_whole_table_reread_unchanged_postgres() {
     failed_validate_rereads_the_whole_table(pg, "chunked", &keyset);
     let checkpoint = [&keyset[..], &["chunk_checkpoint: true"]].concat();
     failed_validate_rereads_the_whole_table(pg, "chunked", &checkpoint);
+}
+
+/// The operator-contract row `cursor_run_keeps_its_prefix` on the source `kind`.
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            sql_cursor_run_keeps_its_prefix(engine);
+        }
+        LiveSource::Mongo => {
+            mongo_cursor_run_keeps_its_prefix();
+        }
+    }
 }
 
 /// The operator-contract row `read_only_state` on the source `kind`.
@@ -7533,6 +7665,78 @@ fn validate_does_not_pass_over_a_run_copy_the_store_withholds_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_part_whose_bytes_changed_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_does_not_pass_a_part_whose_bytes_changed(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_part_whose_bytes_changed_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_does_not_pass_a_part_whose_bytes_changed(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_part_whose_bytes_changed_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_does_not_pass_a_part_whose_bytes_changed(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_part_whose_bytes_changed_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_does_not_pass_a_part_whose_bytes_changed(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_part_whose_bytes_changed_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_does_not_pass_a_part_whose_bytes_changed(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_cdc_part_whose_bytes_changed_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_does_not_pass_a_cdc_part_whose_bytes_changed(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_cdc_part_whose_bytes_changed_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_does_not_pass_a_cdc_part_whose_bytes_changed(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_cdc_part_whose_bytes_changed_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_does_not_pass_a_cdc_part_whose_bytes_changed(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_cdc_part_whose_bytes_changed_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_does_not_pass_a_cdc_part_whose_bytes_changed(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_does_not_pass_a_cdc_part_whose_bytes_changed_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_does_not_pass_a_cdc_part_whose_bytes_changed(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn a_missing_success_marker_is_a_delivery_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_missing_success_marker_is_a_delivery(SourceType::Postgres)
@@ -7904,6 +8108,42 @@ fn run_validate_failure_holds_the_parallel_keyset_cursor_mssql() {
 fn run_validate_failure_holds_the_parallel_keyset_cursor_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     run_validate_failure_holds_the_parallel_keyset_cursor(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_past_its_cursor_is_not_told_to_clear_its_prefix(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_past_its_cursor_is_not_told_to_clear_its_prefix(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_past_its_cursor_is_not_told_to_clear_its_prefix(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_past_its_cursor_is_not_told_to_clear_its_prefix(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_past_its_cursor_is_not_told_to_clear_its_prefix_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_past_its_cursor_is_not_told_to_clear_its_prefix(SourceType::Mongo)
 }
 
 #[test]

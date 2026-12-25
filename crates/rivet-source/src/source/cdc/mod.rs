@@ -6,6 +6,7 @@ pub(crate) mod checkpoint_identity;
 mod declared_text;
 pub use declared_text::DeclaredText;
 pub(crate) mod identity;
+pub(crate) mod mysql_retype;
 pub(crate) mod partition_guard;
 /// The routing rule under the name the engines call it by; the file sink is `pipeline::cdc::sink`.
 pub(crate) mod sink {
@@ -281,6 +282,9 @@ impl TxnSeq {
         ev.seq = self.next(&ev.position);
     }
 }
+
+/// The changes held in memory at once, `(rows, bytes)`: past it the rest of a transaction goes to disk, and a table's rows go to its open part.
+pub const PORTION: (usize, usize) = (5_000, 16 << 20);
 
 /// Closes a buffered source transaction (#158).
 pub struct TxnFramer;
@@ -879,24 +883,18 @@ pub const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: SQL Serv
 pub const ORACLE_CDC_HINT: &str = "if this is a permissions/setup error: Oracle CDC mines redo with LogMiner from CDB$ROOT — the URL names the pluggable database's service, the user is a COMMON user (C##…) granted CREATE SESSION, SET CONTAINER, LOGMINING, EXECUTE_CATALOG_ROLE and SELECT on V_$DATABASE, V_$ARCHIVED_LOG, V_$LOG, V_$LOGFILE, V_$LOGMNR_CONTENTS, V_$LOGMNR_LOGS, V_$TRANSACTION, V_$PDB_INCARNATION with CONTAINER=ALL, plus SELECT on the captured tables — see the 'Oracle — LogMiner' section of docs/reference/cdc.md";
 pub const MONGO_CDC_HINT: &str = "if this is a setup error: MongoDB change streams require a replica set (a single-node replica set is fine) — a standalone mongod cannot watch(); the reader needs a role that can run changeStream (readAnyDatabase / read on the db) (connect with directConnection=true to a port-mapped single-node set) — see the 'Prerequisites' section of docs/reference/mongodb.md";
 
-/// Where an oversized transaction spills — `None` unless the operator named a directory in `RIVET_CDC_SPILL_DIR`.
+/// The directory `RIVET_CDC_SPILL_DIR` names, or `None` when it is unset, empty or off.
 pub fn spill_dir_for(
     checkpoint: Option<&std::path::Path>,
     config_dir: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
     let raw = crate::host_env::EnvVar::CdcSpillDir.var().ok()?;
     let named = raw.trim();
-    if named.is_empty() {
-        return None;
-    }
-    if ["0", "false", "off", "no"].contains(&named.to_ascii_lowercase().as_str()) {
+    if named.is_empty() || spilling_is_off(named) {
         return None;
     }
     if ["1", "true", "yes", "on"].contains(&named.to_ascii_lowercase().as_str()) {
-        return Some(match checkpoint.and_then(std::path::Path::parent) {
-            Some(dir) if !dir.as_os_str().is_empty() => dir.join(".rivet-spill"),
-            _ => config_dir.join(".rivet").join("spill"),
-        });
+        return Some(own_spill_dir(checkpoint, config_dir));
     }
     let p = std::path::Path::new(named);
     Some(if p.is_absolute() {
@@ -904,6 +902,34 @@ pub fn spill_dir_for(
     } else {
         config_dir.join(p)
     })
+}
+
+/// The spill directory of an engine that spills unless told not to: the named one, else rivet's own.
+pub fn spill_dir_unless_off(
+    checkpoint: Option<&std::path::Path>,
+    config_dir: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let raw = crate::host_env::EnvVar::CdcSpillDir.var();
+    if raw.is_ok_and(|v| spilling_is_off(v.trim())) {
+        return None;
+    }
+    spill_dir_for(checkpoint, config_dir).or_else(|| Some(own_spill_dir(checkpoint, config_dir)))
+}
+
+/// Whether the value of `RIVET_CDC_SPILL_DIR` turns spilling off.
+fn spilling_is_off(named: &str) -> bool {
+    ["0", "false", "off", "no"].contains(&named.to_ascii_lowercase().as_str())
+}
+
+/// Where rivet spills when no directory is named: beside the checkpoint, else under the config's `.rivet`.
+fn own_spill_dir(
+    checkpoint: Option<&std::path::Path>,
+    config_dir: &std::path::Path,
+) -> std::path::PathBuf {
+    match checkpoint.and_then(std::path::Path::parent) {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join(".rivet-spill"),
+        _ => config_dir.join(".rivet").join("spill"),
+    }
 }
 
 /// Open `engine`'s change stream for `cfg` after the checks every engine shares: the URL names a host, dead spills are swept, a continuous run is one the engine can serve and the options are the engine's own.
@@ -914,7 +940,7 @@ pub fn create_change_stream(
 ) -> Result<Box<dyn ChangeStream>> {
     let url = cfg.url.expose();
     crate::source::require_url_has_host(url)?;
-    if let Some(dir) = spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir) {
+    if let Some(dir) = spill_dir_unless_off(cfg.checkpoint.as_deref(), &cfg.config_dir) {
         spill::sweep_dead_spills_now(&dir);
     }
     let asked = cfg.opts.engine;
@@ -1008,8 +1034,10 @@ impl<'s> CdcSchemaResolver<'s> {
         readable: Option<&ReadableColumns>,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         validate_table_ident(table)?;
-        let select =
-            readable.map_or_else(|| format!("SELECT * FROM {table}"), |r| r.select.clone());
+        let select = readable.map_or_else(
+            || crate::sql::TableName::written(table).select_all(),
+            |r| r.select.clone(),
+        );
         let mut mappings = match self
             .source()
             .catalog()
@@ -1051,7 +1079,10 @@ impl<'s> CdcSchemaResolver<'s> {
                 m.column_name
             );
         }
-        let full = self.source().catalog().native_column_types(table)?;
+        let full = self
+            .source()
+            .catalog()
+            .native_column_types(crate::sql::TableName::written(table))?;
         for m in &mut mappings {
             if let Some(ct) = native_type_for(&full, &m.column_name) {
                 m.source_native_type = ct.to_string();
@@ -1272,7 +1303,10 @@ fn grants_moved_under_a_failed_read(
     {
         return err;
     }
-    let Ok(Some(now)) = src.catalog().readable_columns(table) else {
+    let Ok(Some(now)) = src
+        .catalog()
+        .readable_columns(crate::sql::TableName::written(table))
+    else {
         return err;
     };
     let named =
@@ -3287,8 +3321,16 @@ mod tests {
         assert_eq!(
             spill_dir_for(Some(Path::new("/var/lib/rivet/cdc.json")), cfg),
             None,
-            "with nothing named, an oversized transaction must still FAIL — a \
-             silent spill would remove the OOM guard and say nothing"
+            "an engine that spills only when asked was not asked"
+        );
+        assert_eq!(
+            spill_dir_unless_off(Some(Path::new("/var/lib/rivet/cdc.json")), cfg),
+            Some(Path::new("/var/lib/rivet/.rivet-spill").to_path_buf()),
+            "an engine that spills by itself does so beside the checkpoint"
+        );
+        assert_eq!(
+            spill_dir_unless_off(None, cfg),
+            Some(Path::new("/etc/rivet/.rivet/spill").to_path_buf())
         );
 
         for off in ["0", "false", "FALSE", "off", "no", "  "] {
@@ -3298,6 +3340,11 @@ mod tests {
                 None,
                 "`RIVET_CDC_SPILL_DIR={off:?}` must mean OFF, not a directory of \
                  that name"
+            );
+            assert_eq!(
+                spill_dir_unless_off(None, cfg).is_none(),
+                !off.trim().is_empty(),
+                "{off:?} turns off an engine's own spilling, an empty value does not"
             );
         }
         for on in ["1", " 1 ", "true", "yes", "ON"] {
@@ -3318,6 +3365,10 @@ mod tests {
         guard.set("/mnt/big/spill");
         assert_eq!(
             spill_dir_for(Some(Path::new("/var/lib/rivet/cdc.json")), cfg),
+            Some(Path::new("/mnt/big/spill").to_path_buf()),
+        );
+        assert_eq!(
+            spill_dir_unless_off(None, cfg),
             Some(Path::new("/mnt/big/spill").to_path_buf()),
         );
         guard.set("spill-here");

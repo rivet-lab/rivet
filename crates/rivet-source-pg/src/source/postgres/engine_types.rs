@@ -24,7 +24,7 @@ impl EngineTypes for PostgresEngine {
         self.common_kinds()
     }
 
-    fn reads(&self, _native: &str, src: Kind, tgt: Kind) -> bool {
+    fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool {
         if seeded!(
             "text-over-a-typed-column-refused",
             tgt == Kind::Text && matches!(src, Kind::Bool | Kind::I16 | Kind::I32 | Kind::I64),
@@ -32,7 +32,7 @@ impl EngineTypes for PostgresEngine {
         ) {
             return false;
         }
-        postgres_reads(src, tgt)
+        postgres_reads(src, tgt) || is_untyped_numeric(native, src) && tgt == Kind::Dec
     }
 
     fn reads_unmapped(&self, _native: &str) -> bool {
@@ -94,6 +94,13 @@ fn is_numeric_list(src: &RivetType) -> bool {
         return native_type == "numeric";
     }
     matches!(&**inner, RivetType::Decimal { .. })
+}
+
+/// Whether a column is a `numeric` whose precision no catalog told: declared without one, or an expression of a `query:`.
+fn is_untyped_numeric(native: &str, src: Kind) -> bool {
+    native == "numeric"
+        && src == Kind::Unsupported
+        && seeded!("decimal-over-an-untyped-numeric-refused", false, true)
 }
 
 /// The kinds a PostgreSQL column of kind `src` is read as.
@@ -239,6 +246,35 @@ mod tests {
                     t.label()
                 );
             }
+        }
+    }
+
+    /// A `numeric` of no known precision reads as any decimal of a scale from zero up, and as no other number; no other unmapped type reads as a decimal.
+    #[test]
+    fn an_untyped_numeric_reads_as_a_declared_decimal_only() {
+        let decimal = |precision, scale| RivetType::Decimal { precision, scale };
+        let numeric = unmapped("numeric");
+        let reads = |native: &str, t: &RivetType| {
+            override_is_read(&PostgresEngine, native, &unmapped(native), t)
+        };
+        for t in [decimal(10, 2), decimal(38, 18), decimal(50, 10)] {
+            assert_eq!(
+                resolve_column(
+                    &PostgresEngine,
+                    &ColumnOverrides::from([("v".into(), t.clone())]),
+                    "v",
+                    "numeric",
+                    || numeric.clone()
+                )
+                .unwrap(),
+                t
+            );
+        }
+        for t in [decimal(5, -2), RivetType::Int64, RivetType::Float64] {
+            assert!(!reads("numeric", &t), "numeric -> {}", t.label());
+        }
+        for native in ["money", "_numeric", "inet"] {
+            assert!(!reads(native, &decimal(10, 2)), "{native}");
         }
     }
 

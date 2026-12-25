@@ -3415,7 +3415,7 @@ define_scenarios! {
     CdcValueWrittenBeforeATypeChange => {
         matrix: Cdc,
         id: "cdc_value_written_before_a_type_change",
-        what: "a value written under one column type and read after the column was retyped is the value written, not its log form read by the new type: PostgreSQL, SQL Server and MySQL (ENUM and SET labels, MEDIUMINT sign, BINARY padding, BIT, TIMESTAMP); Oracle refuses a change older than the DDL, and MongoDB carries the value in the `document` column.",
+        what: "a value written under one column type and read after the column was retyped is the value the server converts it to, not its log form read by the new type: PostgreSQL over both slot kinds, SQL Server and MySQL; one the new type cannot hold is refused until the column is altered back; Oracle refuses a change older than the DDL, and MongoDB carries the value in the `document` column.",
         codes: &[],
         needs: CDC,
         body: Body::LiveSource(LiveBody {
@@ -3779,7 +3779,7 @@ define_scenarios! {
     CdcOversizedTransactionBailsLoudMysql => {
         matrix: Cdc,
         id: "cdc_oversized_transaction_bails_loud_mysql",
-        what: "MySQL: a transaction over the per-transaction cap fails the run naming the cap, that it is buffered whole and RIVET_CDC_MAX_TX_ROWS.",
+        what: "MySQL: a transaction over the per-transaction cap fails the run naming the cap, that it is buffered whole and RIVET_CDC_MAX_TX_ROWS, when spilling is off (RIVET_CDC_SPILL_DIR=0).",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mbt.rs",
@@ -4387,19 +4387,19 @@ define_scenarios! {
             stem: "stand_non_integer_chunk_column_bail",
         }),
     };
-    CliNondefaultSchemaProbeDegrades => {
+    CliNondefaultSchemaUnqualifiedPostgres => {
         matrix: CliFlag,
-        id: "nondefault_schema_chunked_degrades__postgres",
-        what: "GARBAGE, PostgreSQL: an unqualified `table:` reached through search_path in a non-default schema makes the introspection probe (which assumes `public`) throw; the run degrades to the fast path with a can't-verify warning and exports every row. SQL Server introspection names the dbo schema, so it has no such probe.",
+        id: "nondefault_schema_chunked__postgres",
+        what: "PostgreSQL: an unqualified `table:` in a non-default schema, reached through search_path, is probed where it is read: range-chunks every row once with no can't-verify warning.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/chunking_stand.rs",
-            test: "stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres",
+            test: "stand_chunked_nondefault_schema_is_probed_and_exports_all_postgres",
         }),
     };
     CliCurrentSchemaUnqualifiedOracle => {
         matrix: CliFlag,
-        id: "nondefault_schema_chunked_degrades__oracle_current_schema",
+        id: "nondefault_schema_chunked__oracle_current_schema",
         what: "Oracle: an unqualified `table:` another schema owns, reached through the session's CURRENT_SCHEMA, range-chunks every row once.",
         codes: &[],
         body: Body::External(External {
@@ -4789,6 +4789,16 @@ define_scenarios! {
         body: Body::External(External {
             file: "src/load_tests/cdc.rs",
             test: "inc_dedup_view_orders_by_cursor_and_never_tombstones_on_every_dialect",
+        }),
+    };
+    LoadIncrementalViewServesARepairedRow => {
+        matrix: LoadMode,
+        id: "incremental_view_serves_a_repaired_row",
+        what: "incremental: on every warehouse a log row with `__pos` and `__seq` set ranks at the cursor in `__pos`, so it wins over the versions up to there and loses to a later load; the ClickHouse live cell is `a_repaired_row_of_an_incremental_log_wins_until_the_next_load`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/cdc.rs",
+            test: "a_repaired_row_ranks_at_the_cursor_it_was_written_over_on_every_dialect",
         }),
     };
     LoadIncrementalViewQuotesIdentifiers => {
@@ -5549,6 +5559,30 @@ define_scenarios! {
             stem: "validate_does_not_pass_over_a_run_copy_the_store_withholds",
         }),
     };
+    ContractValidateChangedPart => {
+        matrix: OperatorContract,
+        id: "validate_changed_part",
+        what: "`rivet validate` of a Parquet or CSV part with one bit changed, wherever in the file, exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH and never crashes, and passes once the file is put back",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_does_not_pass_a_part_whose_bytes_changed",
+            stem: "validate_does_not_pass_a_part_whose_bytes_changed",
+        }),
+    };
+    ContractValidateChangedCdcPart => {
+        matrix: OperatorContract,
+        id: "validate_changed_cdc_part",
+        what: "`rivet validate` of a CDC export with one bit changed in the baseline's part or in a change part of an earlier run exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH, and passes once the file is put back",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_does_not_pass_a_cdc_part_whose_bytes_changed",
+            stem: "validate_does_not_pass_a_cdc_part_whose_bytes_changed",
+        }),
+    };
     ContractMissingSuccessMarker => {
         matrix: OperatorContract,
         id: "missing_success_marker_is_a_delivery",
@@ -5679,6 +5713,18 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "run_validate_failure_holds_the_parallel_keyset_cursor",
             stem: "run_validate_failure_holds_the_parallel_keyset_cursor",
+        }),
+    };
+    ContractCursorRunKeepsItsPrefix => {
+        matrix: OperatorContract,
+        id: "cursor_run_keeps_its_prefix",
+        what: "issue 1350: a run that reads past its stored cursor (incremental, keyset_incremental, MongoDB resume) is not told to clear the prefix that holds the rows of its earlier runs",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_past_its_cursor_is_not_told_to_clear_its_prefix",
+            stem: "a_run_past_its_cursor_is_not_told_to_clear_its_prefix",
         }),
     };
     ContractReadOnlyState => {
@@ -7594,7 +7640,7 @@ define_scenarios! {
             ),
             (
                 SourceType::Mongo,
-                "no live mid-stream cut cell: live_mongo_retry_and_faults covers latency only; retries were never observed on a Mongo cut even with retry disabled; not reproduced on 2026-11-06",
+                "graded under a name this row does not read: mongo_export_recovers_after_mid_stream_connection_cut_with_retries (tests/live/live_mongo_retry_and_faults.rs) cuts a MongoDB reply and requires a retry and every document once",
             ),
             (
                 SourceType::Oracle,
