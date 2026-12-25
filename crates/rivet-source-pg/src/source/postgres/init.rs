@@ -53,6 +53,14 @@ fn hidden(client: &mut Client, schema: &str, table: &str) -> Result<bool> {
     Ok(row.get(0))
 }
 
+/// The scale of a `numeric(p,s)` as declared: PostgreSQL 15 and later report a negative one as an 11-bit value (-2 as 2046), and no declared scale exceeds 1000.
+fn declared_scale(reported: i32) -> i32 {
+    match reported {
+        1001..=2047 => reported.saturating_sub(2048),
+        _ => reported,
+    }
+}
+
 fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::Introspected> {
     let row_estimate: i64 = client
         .query_opt(
@@ -125,7 +133,7 @@ fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::In
                 is_primary_key,
                 is_nullable: is_nullable_str.eq_ignore_ascii_case("YES"),
                 numeric_precision: numeric_precision.map(|v| v as u32),
-                numeric_scale: numeric_scale.map(|v| v as u32),
+                numeric_scale: numeric_scale.map(declared_scale),
                 ..Default::default()
             }
         })
@@ -306,6 +314,13 @@ pub(super) fn answers() -> init::InitEngine {
 #[cfg(test)]
 mod tests {
     use super::LEADING_BTREE_KEY_SQL;
+
+    /// A scale PostgreSQL reports in 11 bits is read back as the negative one it was declared with.
+    #[test]
+    fn a_reported_scale_is_the_declared_one() {
+        let declared = [0, 7, 1000, 2046, 1048].map(super::declared_scale);
+        assert_eq!(declared, [0, 7, 1000, -2, -1000]);
+    }
 
     /// H26: a non-leading, INCLUDE, hash/gin/brin, partial or invalid index position does not make a column range-seekable, so init must not call it indexed (preflight's leading-btree rule).
     #[test]

@@ -8242,6 +8242,23 @@ seeds:
       oracle:
         cells: ["lib:a_hostile_catalog_name_is_scaffolded_as_the_relation_it_names"]
 
+  - name: init-decimal-as-declared
+    class: "`rivet init` copies a declared `numeric(p,s)` into `columns:` when no decimal of that shape exists (scale past the precision, precision past 76), and the run refuses the config init wrote"
+    history: "2026-12-25 - #1883: NUMBER(5,7) scaffolded as `decimal(5,7)`, exit 1 RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID; v0.34.0 and main alike"
+    scope: source
+    switch: init-decimal-as-declared
+    engines:
+      postgres:
+        cells: [init_pg_writes_decimals_its_run_accepts]
+      oracle:
+        cells: [init_oracle_writes_decimals_its_run_accepts]
+      mysql:
+        na: "the server refuses a DECIMAL whose scale is negative or larger than its precision"
+      mssql:
+        na: "the server refuses a DECIMAL whose scale is negative or larger than its precision"
+      mongo:
+        na: "a collection declares no numeric type, so init writes no decimal for it"
+
   - name: init-column-key-unquoted
     class: "`rivet init` writes a catalog column name as a bare YAML map key in the decimal override: a name such as `#tag` is read as a comment (the override is dropped), `x ` collapses onto `x` and `&a x` loses its anchor, so a numeric column is exported under no override or under its twin's"
     history: "found 2026-11-10 by a hunt for sites of audit finding H5-F1 (PyYAML: `c:` with `#tag: d` and `x: e` loads as only `x`); RED on main 2026-11-10 (`a_decimal_override_key_is_exactly_the_column_it_names`: no columns override for `#tag`)"
