@@ -306,6 +306,23 @@ seeds:
           - "lib:a_coded_refusal_in_one_worker_decides_the_runs_exit_and_code"
           - "lib:the_most_stop_worthy_coded_unit_failure_decides"
 
+  - name: keyset-connection-per-range
+    class: "a parallel `chunk_by_key` run opens a new source connection for every key range (16 ranges per worker) instead of one per worker, so `parallel: 4` costs the server 66 connections"
+    history: "2026-12-25 #1531: 66 connections at `parallel: 4` on PostgreSQL, MySQL, SQL Server and Oracle, on 0.34.0 and on main; the chunked runner already kept its connections"
+    scope: source
+    switch: keyset-connection-per-range
+    engines:
+      postgres:
+        cells: [keyset_parallel_fanout_postgres]
+      mysql:
+        cells: [keyset_parallel_fanout_mysql]
+      mssql:
+        cells: [keyset_parallel_fanout_mssql]
+      oracle:
+        cells: [keyset_parallel_fanout_oracle]
+      mongo:
+        na: "no `chunk_by_key`: a parallel `mode: full` reads its `_id` ranges through its own runner, 6 connections at `parallel: 1` and at 4"
+
   - name: keyset-anchor-kept-without-a-part
     class: a keyset run that stops before its first part keeps its resume anchor, so the run of another mode the refusal names as the remedy is refused as continuing an interrupted run
     history: "Sweep 14, 2026-10-12: a resumed MongoDB keyset run refused for a mixed-type `_id` left its claim on the cursor row; removing `page_size` (the remedy it names) was refused RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH, exit 5 (v0.31.0)"
@@ -10661,19 +10678,21 @@ seeds:
       mongo:
         na: "no replication slot: the command answers that nothing changed"
 
-  - name: keyset-connection-per-range
-    class: "a parallel `chunk_by_key` run opens a new source connection for every key range (16 ranges per worker) instead of one per worker, so `parallel: 4` costs the server 66 connections"
-    history: "2026-12-25 #1531: 66 connections at `parallel: 4` on PostgreSQL, MySQL, SQL Server and Oracle, on 0.34.0 and on main; the chunked runner already kept its connections"
+  - name: pg-fetch-sized-without-rounding
+    class: "a FETCH is sized by the plain row width while the server rounds each held row up to a power of two, so every FETCH outgrows `work_mem` and the source writes the table to temp files"
+    history: "2026-12-25 - #1861: a 60 MB table cost PostgreSQL 55 MB of temp files at the default work_mem, v0.34.0 and main alike"
     scope: source
-    switch: keyset-connection-per-range
+    switch: pg-fetch-sized-without-rounding
     engines:
       postgres:
-        cells: [keyset_parallel_fanout_postgres]
+        cells:
+          - a_chunked_run_writes_no_temp_files_on_the_source
+          - "lib:the_fetch_cap_keeps_the_cursor_under_work_mem"
       mysql:
-        cells: [keyset_parallel_fanout_mysql]
+        na: "the reader streams one SELECT - no FETCH is held by the server"
       mssql:
-        cells: [keyset_parallel_fanout_mssql]
+        na: "the reader streams one SELECT - no FETCH is held by the server"
       oracle:
-        cells: [keyset_parallel_fanout_oracle]
+        na: "the reader fetches from an open query - the server holds no fetched rows"
       mongo:
-        na: "no `chunk_by_key`: a parallel `mode: full` reads its `_id` ranges through its own runner, 6 connections at `parallel: 1` and at 4"
+        na: "a cursor's getMore returns documents as they are read - the server holds no batch in a sort area"

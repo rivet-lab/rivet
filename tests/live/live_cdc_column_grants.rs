@@ -256,7 +256,7 @@ fn a_column_grant_account_is_refused_without_the_policy_or_without_the_key_mysql
         .run();
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_QUERY_FAILED", 1));
     assert!(
-        said_by(&out).contains("1142"),
+        said_by(&out).contains("ERROR 1142"),
         "without `columns_from: grants` the account's `SELECT *` is refused by the server:\n{}",
         said_by(&out)
     );
@@ -1513,7 +1513,7 @@ fn a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_mysql() {
         let said = said_by(&out);
         assert_refused(&out, Refused::by_code("RIVET_SOURCE_COLUMNS_UNREADABLE", 1));
         assert!(
-            said.contains("`pass`") && said.contains(what) && !said.contains("1054"),
+            said.contains("`pass`") && said.contains(what) && !said.contains("ERROR 1054"),
             "{what}: the refusal names the column and the setting, not the server's error:\n{said}"
         );
         assert_refused_before_any_write(&rig.out_dir(), &rig.checkpoint());

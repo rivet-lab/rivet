@@ -26,6 +26,7 @@ use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::source::{BatchSink, ExportRequest, Source};
+use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
 use crate::types::{ColumnOverrides, RivetType, TypeMapping};
 
@@ -938,7 +939,7 @@ impl Catalog for OracleSource {
         )
     }
 
-    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
+    fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         let (owner, name) = crate::sql::oracle_catalog_preds(table);
         let sql = format!(
             "SELECT cc.column_name \
@@ -950,8 +951,8 @@ impl Catalog for OracleSource {
         Ok(crate::source::non_empty_keys(self.query_list(&sql)?))
     }
 
-    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
-        column_grants::readable_relation(self, table)
+    fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
+        column_grants::readable_relation(self, table.as_written())
             .map(|(_, _, r)| r)
             .map(Some)
     }
@@ -960,7 +961,7 @@ impl Catalog for OracleSource {
         self.described_nullable(query, column)
     }
 
-    fn finer_than_microsecond_columns(&mut self, table: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_columns(&mut self, table: TableName<'_>) -> Result<Vec<String>> {
         let (owner, table) = crate::sql::oracle_catalog_preds(table);
         Ok(declared_wider_columns(self, &owner, &table)?
             .into_iter()
@@ -978,7 +979,7 @@ impl Catalog for OracleSource {
             .collect())
     }
 
-    fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
+    fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
     }
 
@@ -1035,7 +1036,7 @@ impl OracleSource {
             })
             .collect::<Vec<_>>()
             .join(".");
-        let (owner, table) = crate::sql::oracle_catalog_preds(&qualified);
+        let (owner, table) = crate::sql::oracle_catalog_preds(TableName::written(&qualified));
         let base = match crate::sql::bare_column_source(query, column) {
             _ if seeded!(
                 "cursor-nullability-not-traced-to-its-source-column",
@@ -1082,7 +1083,7 @@ impl Source for OracleSource {
 
     fn introspect_for_chunking(
         &mut self,
-        qualified_table: &str,
+        qualified_table: TableName<'_>,
     ) -> Result<crate::source::TableIntrospection> {
         introspect_oracle_on(self, qualified_table)
     }
@@ -1148,8 +1149,8 @@ impl Source for OracleSource {
         )
     }
 
-    fn refuse_unstreamable(&mut self, table: &str) -> Result<()> {
-        cdc::refuse_unmineable_by(table, |sql| self.query_rows(sql))
+    fn refuse_unstreamable(&mut self, table: TableName<'_>) -> Result<()> {
+        cdc::refuse_unmineable_by(table.as_written(), |sql| self.query_rows(sql))
     }
 }
 
@@ -1213,7 +1214,7 @@ pub fn declared_wider_columns(
 /// Catalog facts the planner needs to chunk or keyset-page `qualified_table`.
 fn introspect_oracle_on(
     src: &mut OracleSource,
-    qualified_table: &str,
+    qualified_table: TableName<'_>,
 ) -> Result<crate::source::TableIntrospection> {
     let (owner, table) = crate::sql::oracle_catalog_preds(qualified_table);
     let row_estimate = src

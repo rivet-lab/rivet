@@ -111,7 +111,10 @@ fn introspect(conn: &mut MssqlSource, schema: &str, table: &str) -> Result<init:
         &ColumnOverrides::default(),
     );
     let unreadable = init::probe_keyset_refusals(SourceType::Mssql, &mut columns, probe, || {
-        super::finer_than_microsecond_columns(conn, &super::bracketed([schema, table]))
+        super::finer_than_microsecond_columns(
+            conn,
+            crate::sql::TableName::written(&super::bracketed([schema, table])),
+        )
     })?;
 
     let info = TableInfo {
