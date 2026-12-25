@@ -3002,13 +3002,35 @@ fn run_missing_config_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>) {
     }
 }
 
-/// The cells only engine `e` has: a grant gap, the path and destination settings, a query over documents.
+/// The first run of a PostgreSQL stream over a table without a key, which the server does not let it publish.
+fn run_keyless_stream_cell(rows: &mut Vec<String>, codes: &BTreeSet<String>) {
+    let key = "postgres/cdc/keyless-table/-";
+    let made = caught(|| {
+        let sc = CdcScenario::pg_with("pm_cer_nokey", "id INT, v BIGINT", |r, _| ungraded(r));
+        drop(Slot::new(slot_of(&sc.rig)));
+        sc
+    });
+    let sc = match made {
+        Ok(s) => s,
+        Err(why) => {
+            let why = format!("{NO_FIXTURE} {why}");
+            return emit(rows, key, Outcome::NotGraded, &why);
+        }
+    };
+    for (pair, o, ev) in grade_cell(&cdc_harness(&sc.rig), Expect::Refuse, codes) {
+        let (o, ev) = provoked(o, ev, "RIVET_SOURCE_CDC_PREREQUISITE");
+        emit(rows, &format!("{key}/{pair}"), o, &ev);
+    }
+}
+
+/// The cells only engine `e` has: a grant gap, the path and destination settings, a stream over a table without a key, a query over documents.
 fn run_one_engine_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceType) {
     match e {
         SourceType::Mysql => run_mysql_grant_gap(rows, codes),
         SourceType::Postgres => {
             run_path_cells(rows, codes);
             run_dest_cells(rows, codes);
+            run_keyless_stream_cell(rows, codes);
         }
         SourceType::Mongo => {
             let code = "RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED";
