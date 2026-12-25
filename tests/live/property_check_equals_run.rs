@@ -3043,6 +3043,23 @@ fn run_missing_config_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>) {
     }
 }
 
+/// The cells only engine `e` has: a grant gap, the path and destination settings, a query over documents.
+fn run_one_engine_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceType) {
+    match e {
+        SourceType::Mysql => run_mysql_grant_gap(rows, codes),
+        SourceType::Postgres => {
+            run_path_cells(rows, codes);
+            run_dest_cells(rows, codes);
+        }
+        SourceType::Mongo => {
+            let code = "RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED";
+            let case = ("query", "query: SELECT 1", "type: local, path: out", code);
+            run_refused_config_cell(rows, codes, e, case);
+        }
+        SourceType::Mssql | SourceType::Oracle => {}
+    }
+}
+
 #[test]
 #[ignore = "live: every engine, takes the stand through dev/pytools/live_slot.py"]
 fn the_live_matrix_agrees() {
@@ -3088,17 +3105,8 @@ fn the_live_matrix_agrees() {
         run_type_cells(&mut rows, &codes, e);
         run_override_cells(&mut rows, &codes, e);
     }
-    if selected_engines().contains(&SourceType::Mysql) {
-        run_mysql_grant_gap(&mut rows, &codes);
-    }
-    if selected_engines().contains(&SourceType::Mongo) {
-        let code = "RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED";
-        let case = ("query", "query: SELECT 1", "type: local, path: out", code);
-        run_refused_config_cell(&mut rows, &codes, SourceType::Mongo, case);
-    }
-    if selected_engines().contains(&SourceType::Postgres) {
-        run_path_cells(&mut rows, &codes);
-        run_dest_cells(&mut rows, &codes);
+    for e in selected_engines() {
+        run_one_engine_cells(&mut rows, &codes, e);
     }
     run_raw_cells(false, &live_url, &mut rows, &codes);
     run_missing_config_cells(&mut rows, &codes);

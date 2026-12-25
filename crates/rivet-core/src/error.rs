@@ -959,7 +959,7 @@ pub(crate) mod codes {
             "key the keyset on another unique column, or use `mode: full` for this table",
         );
         /// `cursor_column` matches a result-set column only when case is ignored, so the cursor never advances.
-        pub(crate) const CONFIG_CURSOR_COLUMN_CASE: Code = usage(
+        pub const CONFIG_CURSOR_COLUMN_CASE: Code = usage(
             "RIVET_CONFIG_CURSOR_COLUMN_CASE",
             "spell `cursor_column` exactly as the result set names the column",
         );
@@ -1956,7 +1956,7 @@ pub(crate) mod codes {
             "name columns the export projects under `quality:`, or add them to the query",
         );
         /// A `columns:` override type rivet does not parse, or a decimal precision or scale out of range.
-        pub(crate) const CONFIG_COLUMN_OVERRIDE_TYPE_INVALID: Code = usage(
+        pub const CONFIG_COLUMN_OVERRIDE_TYPE_INVALID: Code = usage(
             "RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID",
             "give the `columns:` override one of the type names the message lists, with `decimal(precision,scale)` in range",
         );

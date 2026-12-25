@@ -110,4 +110,4 @@ Each limit lands as a lint at zero hits, after the types over it are split; unti
 
 ### State of the amendment
 
-Built with it: the shape-bound accepted list (D6.6), setting cases that must provoke their own code (D6.5), six more offline probes, and the CI job (D6.7). Not built yet: the phase and the cell name in the injector table (D6.1, D6.2) and the comparison in the live rig (D6.3, D6.4). They land after the product fixes, because they start with no exception list.
+Built with it: the phase of every code and the cell of every code decided before the run (D6.1, D6.2; the injector table names a graded scenario row that holds the code, checked when it compiles), the shape-bound accepted list (D6.6), setting cases that must provoke their own code (D6.5), six more offline probes, and the CI job (D6.7). Not built yet: the comparison in the live rig (D6.3, D6.4). It lands after the product fixes, because it starts with no exception list.
