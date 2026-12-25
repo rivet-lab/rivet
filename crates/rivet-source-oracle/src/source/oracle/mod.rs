@@ -917,7 +917,7 @@ fn owner_and_table(name: &[crate::sql::NamePart]) -> Option<(Option<String>, Str
     match name {
         [table] => Some((None, spelled(table))),
         [owner, table] => Some((Some(spelled(owner)), spelled(table))),
-        _ => None,
+        [] | [_, _, _, ..] => None,
     }
 }
 

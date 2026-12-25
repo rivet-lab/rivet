@@ -1096,14 +1096,16 @@ fn resolve_tables(
         )?;
         let (ev_schema, ev_table) = event_spelling(cfg);
         let names: Arc<[String]> = columns.iter().map(|(n, _)| n.clone()).collect();
-        let rowid_stable = !rows_about(
+        let rowid_stable = rows_about(
             conn,
             "SELECT 'Y' FROM all_tables WHERE owner = :own AND table_name = :tab \
                 AND row_movement = 'DISABLED' AND iot_type IS NULL",
             Some(&o),
             &t,
         )?
-        .is_empty();
+        .iter()
+        .flatten()
+        .any(Option::is_some);
         let parents = parents_of(&o, &t, &mut |o, t| parents_step(conn, o, t))?;
         out.push(Captured {
             owner: o,
