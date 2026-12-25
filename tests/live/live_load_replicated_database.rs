@@ -99,10 +99,10 @@ fn a_log_on_one_replica_is_walked_out(served: Option<Served>) {
         return;
     };
     r.s.two_rounds_loaded();
-    let log = format!("{}__changes", r.s.table);
+    let log = format!("{}__changes", r.s.landed());
     r.keep_on_one_replica(&log);
     r.s.export_a_round();
-    let (db, view) = (r.db.clone(), r.s.table.clone());
+    let (db, view) = (r.db.clone(), r.s.landed());
     let held = || clickhouse_run_sql_json(&format!("SELECT count() AS n FROM {db}.{log}"));
     let before = held();
     let sentence = format!("Drop `{db}.{log}` and `{db}.{view}`, then start the log over");
@@ -282,6 +282,14 @@ fn a_stream_load_into_a_replicated_database_mssql() {
     a_stream_load_into_a_replicated_database(SourceType::Mssql)
 }
 
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_into_a_replicated_database_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_load_into_a_replicated_database(SourceType::Oracle)
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_stream_load_into_a_replicated_database_mongo() {
@@ -337,6 +345,14 @@ fn a_stream_load_over_a_log_on_one_replica_mysql() {
 fn a_stream_load_over_a_log_on_one_replica_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_stream_load_over_a_log_on_one_replica(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_a_log_on_one_replica_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_load_over_a_log_on_one_replica(SourceType::Oracle)
 }
 
 #[test]

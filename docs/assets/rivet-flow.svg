@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 300" width="1000" height="300" role="img" aria-label="PostgreSQL, MySQL, SQL Server, MongoDB and Oracle (preview) flow through rivet, batch or CDC with no Kafka or connectors, to S3, GCS, Azure Blob or local disk, then into BigQuery (load and compact), Snowflake (load) or ClickHouse (run and load)">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 300" width="1000" height="300" role="img" aria-label="PostgreSQL, MySQL, SQL Server, MongoDB and Oracle flow through rivet, batch or CDC with no Kafka or connectors, to S3, GCS, Azure Blob or local disk, then into BigQuery (load and compact), Snowflake (load) or ClickHouse (run and load)">
   <defs>
     <linearGradient id="steel" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#cfe2ff"/>
@@ -44,7 +44,7 @@
   <rect class="pill" x="30" y="182" width="170" height="34" rx="17"/>
   <text class="label" x="115" y="204" text-anchor="middle">MongoDB</text>
   <rect class="pill" x="30" y="228" width="170" height="34" rx="17"/>
-  <text class="label" x="115" y="250" text-anchor="middle">Oracle <tspan class="muted">preview</tspan></text>
+  <text class="label" x="115" y="250" text-anchor="middle">Oracle</text>
 
   <!-- sources converge on rivet -->
   <path class="edge" d="M200,61 C265,61 270,153 328,153"/>

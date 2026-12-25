@@ -138,26 +138,19 @@ pub(crate) fn split_unit_manifests(
     prefix: &str,
     canonical: crate::manifest::RunManifest,
 ) -> Result<Vec<crate::manifest::RunManifest>> {
-    use crate::manifest::RunManifest;
-    use crate::manifest::census::{ManifestCensus, is_copy_key};
+    use crate::manifest::census::ManifestCensus;
+    use crate::pipeline::validate_manifest::read_run_copies;
     if canonical.export_family.is_empty() {
         return Ok(vec![canonical]);
     }
-    let mut keyed: Vec<(String, RunManifest)> = Vec::new();
-    for meta in dest.list_prefix(prefix)? {
-        if !is_copy_key(&meta.key) {
-            continue;
-        }
-        if let Ok(bytes) = dest.read(&meta.key)
-            && let Ok(m) = serde_json::from_slice::<RunManifest>(&bytes)
-        {
-            keyed.push((meta.key, m));
-        }
+    let copies = read_run_copies(dest, &dest.list_prefix(prefix)?);
+    if let Some((key, e)) = copies.unread.into_iter().next() {
+        return Err(e.context(format!("run manifest '{key}' was not read")));
     }
     let mut seen = std::collections::BTreeSet::from([canonical.run_id.clone()]);
     let family = canonical.export_family.clone();
     let mut out = vec![canonical];
-    for unit in ManifestCensus::new(&keyed).completed_split_units(&family) {
+    for unit in ManifestCensus::new(&copies.read).completed_split_units(&family) {
         if seen.insert(unit.manifest.run_id.clone()) {
             out.push(unit.manifest.clone());
         }

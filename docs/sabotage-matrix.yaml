@@ -576,10 +576,11 @@ scenarios:
   - id: warehouse_table_dropped__cdc
     what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a change stream were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and a new `destination.prefix`, `rivet run`, then load deliver the source"
     code: [RIVET_LOAD_TARGET_MISSING]
-    needs: [mode_cdc, cdc_load]
+    needs: [mode_cdc, cdc_load_clickhouse]
     postgres: { test: a_stream_load_over_a_dropped_table_postgres }
     mysql: { test: a_stream_load_over_a_dropped_table_mysql }
     mssql: { test: a_stream_load_over_a_dropped_table_mssql }
+    oracle: { test: a_stream_load_over_a_dropped_table_oracle }
     mongo: { test: a_stream_load_over_a_dropped_table_mongo }
 
   - id: warehouse_database_changed__incremental
@@ -600,10 +601,11 @@ scenarios:
   - id: warehouse_database_changed__cdc
     what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: `load.database` of a change stream names another database and the staged files of its loaded runs are gone; the loads there are refused, exit 5, and create nothing, the first database put back loads what is new, and in the new one a new `destination.prefix`, `rivet run`, then load deliver the source"
     code: [RIVET_LOAD_TARGET_MISSING]
-    needs: [mode_cdc, cdc_load]
+    needs: [mode_cdc, cdc_load_clickhouse]
     postgres: { test: a_stream_load_into_another_database_postgres }
     mysql: { test: a_stream_load_into_another_database_mysql }
     mssql: { test: a_stream_load_into_another_database_mssql }
+    oracle: { test: a_stream_load_into_another_database_oracle }
     mongo: { test: a_stream_load_into_another_database_mongo }
 
   - id: warehouse_table_emptied__incremental
@@ -621,10 +623,11 @@ scenarios:
 
   - id: warehouse_table_emptied__cdc
     what: "a change stream whose loaded ClickHouse table was emptied by TRUNCATE: the next load goes on with a warning and holds the new rows only"
-    needs: [mode_cdc, cdc_load]
+    needs: [mode_cdc, cdc_load_clickhouse]
     postgres: { test: a_stream_load_over_an_emptied_table_postgres }
     mysql: { test: a_stream_load_over_an_emptied_table_mysql }
     mssql: { test: a_stream_load_over_an_emptied_table_mssql }
+    oracle: { test: a_stream_load_over_an_emptied_table_oracle }
     mongo: { test: a_stream_load_over_an_emptied_table_mongo }
 
   - id: warehouse_log_on_one_replica__incremental
@@ -645,10 +648,11 @@ scenarios:
   - id: warehouse_log_on_one_replica__cdc
     what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the change log of a change stream is a plain table in a `Replicated` database, as an earlier rivet created it, so the other replica holds none of its rows; two loads are refused, exit 5, and write nothing, and the log and its view dropped, a new `destination.prefix`, `rivet run`, then load deliver the source to both replicas"
     code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
-    needs: [mode_cdc, cdc_load]
+    needs: [mode_cdc, cdc_load_clickhouse]
     postgres: { test: a_stream_load_over_a_log_on_one_replica_postgres }
     mysql: { test: a_stream_load_over_a_log_on_one_replica_mysql }
     mssql: { test: a_stream_load_over_a_log_on_one_replica_mssql }
+    oracle: { test: a_stream_load_over_a_log_on_one_replica_oracle }
     mongo: { test: a_stream_load_over_a_log_on_one_replica_mongo }
 
   - id: refusal_load_target_not_rivets
@@ -696,10 +700,11 @@ scenarios:
   - id: refusal_load_rebaseline_over_changes
     what: "RIVET_LOAD_REBASELINE_OVER_CHANGES into ClickHouse: a row is deleted at the source and a second CDC baseline is taken under a new `destination.prefix`, while the change log holds only the first baseline; two loads are refused, exit 5, and append nothing, another run leaves the refusal, a load that dies after its append is refused again, and the printed TRUNCATE, then load deliver the source without the deleted row"
     code: [RIVET_LOAD_REBASELINE_OVER_CHANGES]
-    needs: [mode_cdc, cdc_load]
+    needs: [mode_cdc, cdc_load_clickhouse]
     postgres: { test: a_second_baseline_waits_for_an_emptied_log_postgres }
     mysql: { test: a_second_baseline_waits_for_an_emptied_log_mysql }
     mssql: { test: a_second_baseline_waits_for_an_emptied_log_mssql }
+    oracle: { test: a_second_baseline_waits_for_an_emptied_log_oracle }
     mongo: { test: a_second_baseline_waits_for_an_emptied_log_mongo }
 
   - id: refusal_load_cdc_position_unorderable

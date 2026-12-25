@@ -16,7 +16,7 @@
 <h3 align="center">Production database → your warehouse, without hurting either.</h3>
 
 <p align="center">
-One ~30 MB Rust binary. <b>PostgreSQL · MySQL · SQL Server · MongoDB · Oracle</b> (preview) → Parquet/CSV on <b>S3 · GCS · Azure · local</b> → <b>BigQuery · Snowflake · ClickHouse</b>.<br>
+One ~30 MB Rust binary. <b>PostgreSQL · MySQL · SQL Server · MongoDB · Oracle</b> → Parquet/CSV on <b>S3 · GCS · Azure · local</b> → <b>BigQuery · Snowflake · ClickHouse</b>.<br>
 Batch snapshots or log-based change data capture. Resumable, verifiable, source-safe.
 </p>
 
@@ -48,14 +48,14 @@ rivet init --source-env DATABASE_URL -o rivet.yaml   # discovers tables, keys, c
 rivet run  -c rivet.yaml                             # typed Parquet in ./output/
 ```
 
-**Change data capture** — every INSERT / UPDATE / DELETE from the MySQL binlog, a PostgreSQL logical slot, SQL Server change tables, a MongoDB change stream or Oracle LogMiner (preview; bounded runs to files):
+**Change data capture** — every INSERT / UPDATE / DELETE from the MySQL binlog, a PostgreSQL logical slot, SQL Server change tables, a MongoDB change stream or Oracle LogMiner (bounded runs):
 
 ```bash
 rivet init --source-env DATABASE_URL --mode cdc -o cdc.yaml   # MySQL / PostgreSQL `public`: one stream (a single pageable table: one export + recipe); otherwise one export per table
 rivet run  -c cdc.yaml                                        # first run: baseline snapshot; every run: drain to the log's current end, then exit
 ```
 
-Every CDC scaffold takes a first-run baseline. MySQL and PostgreSQL `public` take the baseline through batch recipes (`cdc.backfill: auto`): two or more tables get one stream with a recipe per table, and a single table that can be paged by a key gets one CDC export plus its recipe. SQL Server, MongoDB, Oracle, a non-`public` PostgreSQL schema or a single table that cannot be paged get one export per table with `cdc.initial: snapshot`. Oracle CDC does not load into a warehouse yet (ADR-0037): init writes no `load:` block for it and says why in the file.
+Every CDC scaffold takes a first-run baseline. MySQL and PostgreSQL `public` take the baseline through batch recipes (`cdc.backfill: auto`): two or more tables get one stream with a recipe per table, and a single table that can be paged by a key gets one CDC export plus its recipe. SQL Server, MongoDB, Oracle, a non-`public` PostgreSQL schema or a single table that cannot be paged get one export per table with `cdc.initial: snapshot`. Oracle CDC loads into ClickHouse and BigQuery (ADR-0037): for Snowflake init writes no `load:` block and says why in the file.
 
 **All the way into the warehouse** — generate the config with a bucket and a dataset, then one cycle per schedule tick:
 
@@ -120,7 +120,7 @@ Running the test suites: [CONTRIBUTING.md § Running tests](CONTRIBUTING.md#runn
 | Start here | [getting started](docs/getting-started.md) · [concepts](docs/concepts.md) · [who is this for](docs/who-is-this-for.md) · [all docs](docs/README.md) |
 | Run it in production | [pilot guide](docs/pilot/README.md) · [production checklist](docs/pilot/production-checklist.md) · [best practices](docs/best-practices/) · [recipes](docs/recipes/) |
 | CDC and the warehouse | [CDC reference](docs/reference/cdc.md) · [full cycle](docs/cdc-full-cycle.md) · [BigQuery load](docs/cdc-bigquery-load.md) · [ClickHouse load](docs/recipes/clickhouse-load.md) |
-| Reference | [config](docs/reference/config.md) · [CLI](docs/reference/cli.md) · [tuning](docs/reference/tuning.md) · [init](docs/reference/init.md) · [destinations](docs/destinations/) · [Oracle source](docs/reference/oracle.md) (preview) |
+| Reference | [config](docs/reference/config.md) · [CLI](docs/reference/cli.md) · [tuning](docs/reference/tuning.md) · [init](docs/reference/init.md) · [destinations](docs/destinations/) · [Oracle source](docs/reference/oracle.md) |
 | Trust | [semantics](docs/semantics.md) · [reliability matrix](docs/reliability-matrix.md) · [security](SECURITY.md) · [cloud permissions](docs/cloud-permissions.md) · [benchmarks](docs/bench/) |
 | Internals | [architecture](docs/architecture.md) · [ADRs](docs/adr/) · [contributing](CONTRIBUTING.md) |
 

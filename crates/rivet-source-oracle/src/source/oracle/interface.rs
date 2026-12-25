@@ -254,4 +254,19 @@ mod load_probe_tests {
                 .is_none()
         );
     }
+
+    /// Doctor's source check fails on a server that does not answer.
+    #[test]
+    fn a_dead_server_fails_the_source_check() {
+        use crate::source::preflight::EngineDoctor;
+        let asked = OracleEngine.check_source_auth("oracle://u:p@127.0.0.1:1/app", None, None);
+        assert!(asked.is_err());
+    }
+
+    /// Oracle names no column in a denial, so none is taken from the text.
+    #[test]
+    fn a_denial_names_no_column() {
+        let denied = test_anyhow!("oracle: ORA-01031: insufficient privileges on \"T\".\"C\"");
+        assert_eq!(OracleEngine.column_denied_by_server(&denied), None);
+    }
 }
