@@ -2078,8 +2078,8 @@ fn rebaseline_steps(slot: &str) -> String {
          those rows again first."
     );
     format!(
-        "Re-baseline the stream in this order: {drop_slot}move every file out of the export's \
-         destination, delete the export's `cdc_snapshot` rows, {truncate}give it \
+        "Re-baseline the stream in this order: {drop_slot}delete the checkpoint file \
+         if there is one, move every file out of the export's destination, delete the export's `cdc_snapshot` rows, {truncate}give it \
          `cdc.initial: snapshot`, and re-run. The new baseline reads the table as it is now, \
          under the column's current type.{late}"
     )
@@ -3697,8 +3697,8 @@ mod tests {
             order: first drop its slot (`SELECT pg_drop_replication_slot('the_slot')` on the \
             source): a PostgreSQL stream resumes from its slot, not from a checkpoint file, and a \
             re-baseline that keeps the slot reads the same log from the same position and \
-            refuses again; then move every file out of the export's destination, delete the \
-            export's `cdc_snapshot` rows, truncate its `<table>__changes` table if a warehouse \
+            refuses again; then delete the checkpoint file if there is one, move every file out \
+            of the export's destination, delete the export's `cdc_snapshot` rows, truncate its `<table>__changes` table if a warehouse \
             load consumes the stream, give it `cdc.initial: snapshot`, and re-run. The new \
             baseline reads the table as it is now, under the column's current type. If a \
             re-baseline already ran before the slot was dropped, it wrote a snapshot into the \
@@ -4836,7 +4836,10 @@ mod tests {
                     "first drop its slot (`SELECT pg_drop_replication_slot('s1')` on the source)"
                 )
                 && why.contains("resumes from its slot, not from a checkpoint file")
-                && why.contains("move every file out of the export's destination")
+                && why.contains(
+                    "refuses again; then delete the checkpoint file if there is one, move every \
+                     file out of the export's destination"
+                )
                 && why.contains("delete the export's `cdc_snapshot` rows")
                 && why.contains(
                     "delete the export's `cdc_snapshot` rows, truncate its `<table>__changes` table \
@@ -4844,8 +4847,7 @@ mod tests {
                 )
                 && why.contains("`cdc.initial: snapshot`")
                 && why.contains("If a re-baseline already ran before the slot was dropped")
-                && why.contains("RIVET_SOURCE_CDC_LOG_GAP")
-                && !why.contains("delete the checkpoint"),
+                && why.contains("RIVET_SOURCE_CDC_LOG_GAP"),
             "{why}"
         );
         assert_eq!(ev.after.unwrap()[0], RivetValue::Int(1));
