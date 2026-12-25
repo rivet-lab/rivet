@@ -8644,6 +8644,14 @@ mod engine_interface_tests {
         }
     }
 
+    /// A first run whose server gives no answer is not one the server would accept.
+    #[test]
+    fn a_first_slot_nobody_answers_for_is_not_accepted() {
+        let at = crate::source::postgres::pgoutput_stream::SlotRef::from("s");
+        let asked = super::refuse_an_unpublished_table("postgresql://u:p@127.0.0.1:1/db", None, at);
+        assert!(asked.is_err(), "no server has answered");
+    }
+
     #[test]
     fn pg_cdc_open_names_the_refused_port() {
         let open = super::PgChangeStream::open(

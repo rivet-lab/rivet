@@ -4305,7 +4305,7 @@ fn first_stream_is_one_verdict(case: &str, rig: &Rig, cure: impl FnOnce()) {
         );
     }
     cure();
-    for command in ["check", "doctor", "run"] {
+    for command in ["check", "doctor"] {
         let out = rig.cli(&[command]);
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -4313,6 +4313,7 @@ fn first_stream_is_one_verdict(case: &str, rig: &Rig, cure: impl FnOnce()) {
             "{case}, cured: rivet {command}:\n{said}"
         );
     }
+    rig.run_ok();
 }
 
 /// A PostgreSQL stream whose slot or publication the server would refuse (a table without a replica identity, a publication of the operator's own that is short, an account without the rights): `check`, `doctor` and `run` give one refusal, and all three pass once it is cured.
@@ -4446,10 +4447,19 @@ fn a_table_postgres_cannot_add_to_a_stream_is_refused_by_every_command() {
         .tables(&["a"]);
     rig.run_ok();
     let rig = rig.tables(&["a", "b"]);
+    assert_refused(
+        &rig.run_args(&[]),
+        Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1),
+    );
     first_stream_is_one_verdict("not the owner of the added table", &rig, || {
         c.batch_execute(&format!("ALTER TABLE b OWNER TO {}", role.name))
             .unwrap()
     });
+    let published: i64 = c
+        .query_one("SELECT count(*) FROM pg_publication_tables", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(published, 2, "the publication carries both tables");
 }
 
 /// A TRUNCATE on a captured table must FAIL the run, not vanish.
