@@ -530,9 +530,12 @@ pub(crate) fn read_run_copies(dest: &dyn Destination, listing: &[ObjectMeta]) ->
                     copies.read.push((meta.key.clone(), m));
                 }
             }
-            Err(_) if seeded!("unread-run-copy-ignored", true, false) => {}
             Err(_) if matches!(dest.head(&meta.key), Ok(None)) => {}
-            Err(e) => copies.unread.push((meta.key.clone(), e)),
+            Err(e) => seeded!(
+                "unread-run-copy-ignored",
+                (),
+                copies.unread.push((meta.key.clone(), e))
+            ),
         }
     }
     copies
@@ -1782,7 +1785,12 @@ mod tests {
             m.run_id = name.into();
             m
         };
-        for last in [vec![], vec![part(1, 10, 4, "xxh3:1111111111111111")]] {
+        for rows in [false, true] {
+            let last = if rows {
+                vec![part(1, 10, 4, "xxh3:1111111111111111")]
+            } else {
+                vec![]
+            };
             let dir = tempfile::tempdir().unwrap();
             write_dataset(
                 dir.path(),
@@ -1796,7 +1804,18 @@ mod tests {
             std::fs::write(dir.path().join("part-000002.parquet"), b"BBBB").unwrap();
 
             let healthy = verify_at_destination(&local_dest(dir.path()), "", ValidateDepth::Full);
-            assert!(healthy.unwrap().passed, "fixture: every copy is read");
+            let healthy = healthy.unwrap();
+            let strays: Vec<&str> = healthy
+                .failures
+                .iter()
+                .map(|f| match f {
+                    Failure::UntrackedObject { key, .. } => key.as_str(),
+                    other => other.error_code(),
+                })
+                .collect();
+            let undeclared = ["part-000001.parquet"];
+            let strays_wanted = if rows { &[][..] } else { &undeclared[..] };
+            assert!(healthy.passed && strays == strays_wanted, "{healthy:?}");
             let dest = ManifestReadFails(local_dest(dir.path()), "manifest-");
             let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
             assert!(v.manifest_found && !v.passed, "{v:?}");
