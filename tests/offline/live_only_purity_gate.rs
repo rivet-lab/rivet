@@ -322,7 +322,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         "crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint",
         0,
         0,
-        2,
+        1,
         0,
     ),
     (
