@@ -26,16 +26,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
-use postgres::Client;
 use postgres::types::Type;
+use postgres::{Client, GenericClient, Transaction};
 
 use crate::config::TlsConfig;
 pub use crate::connect::postgres::connect_client;
 use crate::connect::postgres::{
-    PgTxnGuard, detect_pg_transaction_pooler, read_pinned_within, set_local_limits,
+    PgTxnGuard, TXN_FORMATS, detect_pg_transaction_pooler, read_pinned_within, set_local_limits,
 };
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -244,7 +244,7 @@ impl PostgresSource {
 
 /// Prepare `sql` under a text no earlier call sent, so the description is the one this parse fixes.
 pub(crate) fn prepare_fresh(
-    client: &mut Client,
+    client: &mut impl GenericClient,
     sql: &str,
 ) -> std::result::Result<postgres::Statement, postgres::Error> {
     use rand::RngExt;
@@ -263,88 +263,8 @@ fn fresh_text(sql: &str, nonce: u64) -> String {
     format!("{sql} /* rivet {nonce:016x} */")
 }
 
-/// The read's prepared `FETCH n FROM _rivet`.
-fn fetch_statement<'a>(
-    client: &mut Client,
-    prepared: &'a mut Vec<(usize, postgres::Statement)>,
-    n: usize,
-) -> std::result::Result<&'a postgres::Statement, postgres::Error> {
-    let at = match prepared.iter().position(|(size, _)| *size == n) {
-        Some(at) => at,
-        None => {
-            let statement = prepare_fresh(client, &format!("FETCH {n} FROM _rivet"))?;
-            prepared.push((n, statement));
-            prepared.len() - 1
-        }
-    };
-    Ok(&prepared[at].1)
-}
-
 const SERVER_TEXT_SESSION: &str = "SET LOCAL datestyle = 'ISO, MDY'; SET LOCAL bytea_output = 'hex'; \
      SET LOCAL intervalstyle = 'postgres'; SET LOCAL extra_float_digits = 3; SET LOCAL TimeZone = 'UTC';";
-
-/// Re-declare `_rivet` over the text projection of `built_sql` when a column has no Rivet mapping; the statement the server first described, or `None` when the cursor stands.
-fn declare_server_text(
-    client: &mut Client,
-    built_sql: &str,
-    column_overrides: &ColumnOverrides,
-    numeric_hints: Option<&HashMap<String, (u8, i8)>>,
-    fetches: &mut Vec<(usize, postgres::Statement)>,
-    n: usize,
-) -> Result<Option<postgres::Statement>> {
-    let declared = fetch_statement(client, fetches, n)?.clone();
-    let columns = pg_text_columns(
-        declared.columns().iter().map(|c| (c.name(), c.type_())),
-        column_overrides,
-        numeric_hints,
-    );
-    let Some(text_sql) = pg_server_text_query(built_sql, &columns) else {
-        return Ok(None);
-    };
-    client.batch_execute(&format!(
-        "{SERVER_TEXT_SESSION} CLOSE _rivet; DECLARE _rivet NO SCROLL CURSOR FOR {text_sql}"
-    ))?;
-    fetches.clear();
-    Ok(Some(declared))
-}
-
-/// Probe `SHOW work_mem` and return the value in bytes.
-fn pg_fetch_work_mem_bytes(client: &mut Client) -> Option<i64> {
-    let raw: Option<String> = client
-        .query_one("SHOW work_mem", &[])
-        .ok()
-        .and_then(|r| r.try_get::<_, String>(0).ok());
-    raw.as_deref().and_then(parse_work_mem)
-}
-
-/// Parse a `SHOW work_mem` value like `"4MB"`, `"16384kB"`, `"1GB"`, or a bare number-of-kB string (the older PG default unit) into a byte count.
-fn parse_work_mem(raw: &str) -> Option<i64> {
-    let s = raw.trim();
-    let mut split = 0;
-    for (i, ch) in s.char_indices() {
-        if !ch.is_ascii_digit() && ch != '.' && ch != '-' {
-            split = i;
-            break;
-        }
-        split = i + ch.len_utf8();
-    }
-    if split == 0 {
-        return None;
-    }
-    let (num_str, unit) = s.split_at(split);
-    let num: f64 = num_str.parse().ok()?;
-    let unit = unit.trim().to_ascii_lowercase();
-    let multiplier: f64 = match unit.as_str() {
-        "" | "kb" => 1024.0,
-        "mb" => 1024.0 * 1024.0,
-        "gb" => 1024.0 * 1024.0 * 1024.0,
-        "tb" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
-        _ => return None,
-    };
-    #[expect(clippy::as_conversions)]
-    let bytes = (num * multiplier) as i64;
-    (bytes > 0).then_some(bytes)
-}
 
 /// Sample requested-checkpoint pressure, version-portably.
 fn checkpoints_req_sql(has_checkpointer: bool) -> &'static str {
@@ -356,7 +276,7 @@ fn checkpoints_req_sql(has_checkpointer: bool) -> &'static str {
 }
 
 /// Read the requested-checkpoint counter off a LIVE server connection.
-fn pg_sample_checkpoints_req(client: &mut Client) -> Option<i64> {
+fn pg_sample_checkpoints_req(client: &mut impl GenericClient) -> Option<i64> {
     let _ = client.execute("SELECT pg_stat_clear_snapshot()", &[]);
     let has_checkpointer = client
         .query_one(
@@ -574,7 +494,41 @@ fn introspect_pg_on(
     })
 }
 
-/// Run the full export transaction against an open Postgres client.
+/// The most rows one portion can ask for: the protocol counts them in 31 bits.
+fn portion(rows: usize) -> i32 {
+    i32::try_from(rows).unwrap_or(i32::MAX)
+}
+
+/// `sql` under a row limit the planner cannot see, so it plans for the first rows as it does for a cursor and does not sort where an index gives the order.
+fn read_in_portions(sql: &str) -> String {
+    format!("SELECT * FROM ({sql}\n) AS _rivet_read LIMIT (SELECT NULL::bigint)")
+}
+
+/// No parallel plan: a portal read in portions runs one without its workers.
+const NO_PARALLEL_PLAN: &str = "; SET LOCAL max_parallel_workers_per_gather = 0";
+
+/// Prepare the read, over its text projection when a column has no Rivet mapping: the statement to run and the one that describes the columns.
+fn prepare_read(
+    txn: &mut Transaction<'_>,
+    built_sql: &str,
+    column_overrides: &ColumnOverrides,
+    numeric_hints: Option<&HashMap<String, (u8, i8)>>,
+) -> Result<(postgres::Statement, postgres::Statement)> {
+    let described = prepare_fresh(txn, built_sql)?;
+    let columns = pg_text_columns(
+        described.columns().iter().map(|c| (c.name(), c.type_())),
+        column_overrides,
+        numeric_hints,
+    );
+    let text_sql = pg_server_text_query(built_sql, &columns);
+    if text_sql.is_some() {
+        txn.batch_execute(SERVER_TEXT_SESSION)?;
+    }
+    let read_sql = read_in_portions(text_sql.as_deref().unwrap_or(built_sql));
+    Ok((prepare_fresh(txn, &read_sql)?, described))
+}
+
+/// Run the full export transaction against an open Postgres client: one portal, read a portion at a time, so the server holds no fetched rows.
 fn pg_run_export(
     client: &mut Client,
     built_sql: &str,
@@ -583,97 +537,71 @@ fn pg_run_export(
     sink: &mut dyn super::BatchSink,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> Result<(usize, bool)> {
-    let mut guard = PgTxnGuard::begin_with(client, &set_local_limits(tuning.limits()))?;
-    let work_mem_bytes = pg_fetch_work_mem_bytes(guard.client_mut());
+    let mut txn = client.transaction()?;
+    txn.batch_execute(&format!(
+        "{TXN_FORMATS}{NO_PARALLEL_PLAN}{}",
+        set_local_limits(tuning.limits())
+    ))?;
 
-    guard
-        .client_mut()
-        .batch_execute(&format!("DECLARE _rivet NO SCROLL CURSOR FOR {built_sql}"))?;
-
-    let configured_batch_size = tuning.batch_size;
-    let mut ctl = AdaptiveBatchController::new(tuning, configured_batch_size);
+    let mut ctl = AdaptiveBatchController::new(tuning, tuning.batch_size);
     ctl.seed_pressure(if tuning.adaptive {
         #[expect(clippy::as_conversions)]
-        pg_sample_checkpoints_req(guard.client_mut()).map(|v| v as u64)
+        pg_sample_checkpoints_req(&mut txn).map(|v| v as u64)
     } else {
         None
     });
     let mut schema: Option<SchemaRef> = None;
-    let mut columns_cache: Option<Vec<(String, Type)>> = None;
     let mut total_rows: usize = 0;
     let max_value_bytes = tuning.max_value_bytes();
 
-    let mut first_fetch_done = false;
-    let mut fetches: Vec<(usize, postgres::Statement)> = Vec::new();
-    let text_columns = declare_server_text(
-        guard.client_mut(),
-        built_sql,
-        column_overrides,
-        numeric_hints,
-        &mut fetches,
-        ctl.target(),
-    )?;
+    let (read, described) = prepare_read(&mut txn, built_sql, column_overrides, numeric_hints)?;
+    let columns: Vec<(String, Type)> = read
+        .columns()
+        .iter()
+        .map(|c| (c.name().to_string(), c.type_().clone()))
+        .collect();
+    let portal = txn.bind(&read, &[])?;
+    let mut first_portion_done = false;
     loop {
         let requested = ctl.target();
-        let fetch = fetch_statement(guard.client_mut(), &mut fetches, requested)?;
-        let rows = guard.client_mut().query(fetch, &[])?;
-        if !first_fetch_done {
-            first_fetch_done = true;
+        let rows = txn.query_portal(&portal, portion(requested))?;
+        if !first_portion_done {
+            first_portion_done = true;
             crate::test_hook::maybe_pause_at("pg_after_snapshot_open");
         }
         if rows.is_empty() {
             break;
         }
 
-        if schema.is_none() {
-            let stmt_cols: Vec<(String, Type)> = rows[0]
-                .columns()
-                .iter()
-                .map(|c| (c.name().to_string(), c.type_().clone()))
-                .collect();
-            let s = Arc::new(pg_columns_to_schema(
-                text_columns
-                    .as_ref()
-                    .map_or(rows[0].columns(), |declared| declared.columns()),
-                column_overrides,
-                numeric_hints,
-            )?);
-            sink.on_schema(s.clone())?;
-            if work_mem_bytes.is_none() {
-                ctl.cap_to_estimate(tuning.effective_batch_size(Some(&s)));
+        let s = match &schema {
+            Some(s) => s.clone(),
+            None => {
+                let s = Arc::new(pg_columns_to_schema(
+                    described.columns(),
+                    column_overrides,
+                    numeric_hints,
+                )?);
+                sink.on_schema(s.clone())?;
+                schema = Some(s.clone());
+                s
             }
-            schema = Some(s);
-            columns_cache = Some(stmt_cols);
-        }
+        };
 
         let row_count = rows.len();
         total_rows += row_count;
-
-        #[expect(clippy::expect_used)]
-        let s = schema.as_ref().expect("schema set on first iteration");
-        #[expect(clippy::expect_used)]
-        let cols = columns_cache
-            .as_ref()
-            .expect("columns set on first iteration");
-        let batch = rows_to_record_batch_typed(s, cols, &rows, max_value_bytes)?;
+        let batch = rows_to_record_batch_typed(&s, &columns, &rows, max_value_bytes)?;
         drop(rows);
 
-        if let Some(wm) = work_mem_bytes {
-            ctl.cap_from_first_batch(
-                FirstBatch::of(&batch),
-                &CapRule::for_engine(
-                    SqlEngine::Postgres,
-                    tuning.batch_size_memory_mb,
-                    Some(pg_server_limit(wm)),
-                ),
-            );
-        }
+        ctl.cap_from_first_batch(
+            FirstBatch::of(&batch),
+            &CapRule::for_engine(SqlEngine::Postgres, tuning.batch_size_memory_mb),
+        );
 
         sink.on_batch(&batch)?;
 
         #[expect(clippy::as_conversions)]
         if let Some((new, under_pressure)) =
-            ctl.after_batch(|| pg_sample_checkpoints_req(guard.client_mut()).map(|v| v as u64))
+            ctl.after_batch(|| pg_sample_checkpoints_req(&mut txn).map(|v| v as u64))
         {
             log::info!(target: "rivet::source::postgres",
                 "adaptive batch size → {} ({})",
@@ -688,15 +616,14 @@ fn pg_run_export(
 
         log::info!(target: "rivet::source::postgres", "fetched {} rows so far...", total_rows);
 
-        if is_short_fetch(row_count, requested) {
+        if is_last_portion(row_count, requested) {
             break;
         }
         ctl.throttle(row_count);
     }
 
-    drop(fetches);
-    guard.client_mut().batch_execute("CLOSE _rivet")?;
-    guard.commit()?;
+    drop(portal);
+    txn.commit()?;
     Ok((total_rows, schema.is_some()))
 }
 
@@ -1036,18 +963,8 @@ fn catalog_numeric_to_decimal_params(precision: i32, scale: i32) -> Option<(u8, 
     Some((precision_u, scale_i))
 }
 
-/// The server ceiling of Postgres: a FETCH held under `work_mem × 0.9`, a PG row read as 1.2 × its Arrow row and counted twice, since the server rounds each held row up to a power of two.
-#[expect(clippy::as_conversions)]
-fn pg_server_limit(work_mem: i64) -> ServerLimit {
-    ServerLimit {
-        bytes: ((work_mem as f64) * 0.9) as usize,
-        width_percent: seeded!("pg-fetch-sized-without-rounding", 120, 240),
-        min_row_bytes: 144,
-    }
-}
-
-/// A FETCH that returned fewer rows than asked for drained the cursor.
-fn is_short_fetch(row_count: usize, requested: usize) -> bool {
+/// A portion of fewer rows than asked for is the last one of its read.
+fn is_last_portion(row_count: usize, requested: usize) -> bool {
     row_count < requested
 }
 
@@ -1267,42 +1184,13 @@ mod tests {
         );
     }
 
-    fn pg_cap(
-        arrow_bytes: usize,
-        rows: usize,
-        work_mem: i64,
-        budget_mb: Option<usize>,
-    ) -> Option<usize> {
-        use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
-        use crate::sql::dialect::SqlEngine;
-        let tuning = crate::tuning::SourceTuning::from_config(None);
-        let mut ctl = AdaptiveBatchController::new(&tuning, usize::MAX);
-        ctl.cap_from_first_batch(
-            FirstBatch::measured(arrow_bytes, rows),
-            &CapRule::for_engine(
-                SqlEngine::Postgres,
-                budget_mb,
-                Some(super::pg_server_limit(work_mem)),
-            ),
-        )
-    }
-
     #[test]
-    fn the_fetch_cap_keeps_the_cursor_under_work_mem() {
-        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, None), Some(1572));
-        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, Some(1)), Some(1048));
-        assert_eq!(pg_cap(10, 10, 4 << 20, None), Some(26_214));
-        assert_eq!(pg_cap(1_000_000, 1_000, 1024, None), Some(100));
-        assert_eq!(pg_cap(1_000_000_000, 10, 4 << 20, Some(1)), Some(100));
-    }
-
-    #[test]
-    fn a_short_fetch_drains_the_cursor() {
-        use super::is_short_fetch;
-        assert!(is_short_fetch(9, 10));
+    fn a_short_portion_ends_the_read() {
+        use super::is_last_portion;
+        assert!(is_last_portion(9, 10));
         assert!(
-            !is_short_fetch(10, 10),
-            "a full fetch may have more behind it"
+            !is_last_portion(10, 10),
+            "a full portion may have more behind it"
         );
     }
 
@@ -1378,27 +1266,5 @@ mod tests {
         assert!(!names_no_database("postgresql://u:p@h:5432/db"));
         assert!(!names_no_database("postgresql://u:p@h:5432?dbname=db"));
         assert!(!names_no_database("not a url"));
-    }
-
-    #[test]
-    fn parse_work_mem_handles_pg_units() {
-        use super::parse_work_mem;
-        assert_eq!(parse_work_mem("4MB"), Some(4 * 1024 * 1024));
-        assert_eq!(parse_work_mem("16384kB"), Some(16384 * 1024));
-        assert_eq!(parse_work_mem("1GB"), Some(1024 * 1024 * 1024));
-        assert_eq!(parse_work_mem("  4MB  "), Some(4 * 1024 * 1024));
-        assert_eq!(parse_work_mem("4mb"), Some(4 * 1024 * 1024));
-        assert_eq!(parse_work_mem("65536"), Some(65536 * 1024));
-        assert_eq!(parse_work_mem(""), None);
-        assert_eq!(parse_work_mem("garbage"), None);
-        assert_eq!(parse_work_mem("4s"), None);
-        assert_eq!(
-            parse_work_mem("2TB"),
-            Some(2 * 1024 * 1024 * 1024 * 1024),
-            "terabytes are 1024^4"
-        );
-        assert_eq!(parse_work_mem("0.5MB"), Some(512 * 1024));
-        assert_eq!(parse_work_mem("0"), None);
-        assert_eq!(parse_work_mem("0MB"), None);
     }
 }

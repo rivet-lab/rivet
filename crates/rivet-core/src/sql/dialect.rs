@@ -232,25 +232,23 @@ pub fn before_year_one_suffix(engine: SqlEngine) -> Option<&'static str> {
     }
 }
 
-/// What the memory cap holds for one engine: the fewest rows a batch is cut to, the narrowest row width it divides by, and whether an unset budget means the default one.
+/// What the memory cap holds for one engine: the fewest rows a batch is cut to and the narrowest row width it divides by.
 pub struct CapFloors {
     pub rows: usize,
     pub arrow_row_bytes: usize,
-    pub default_budget: bool,
 }
 
-/// The floors of `engine`'s memory cap: Oracle 1 row, MySQL and MSSQL the probe size, Postgres 100 rows with no width floor and no default budget (`work_mem` holds it).
+/// The floors of `engine`'s memory cap: Oracle 1 row, MySQL and MSSQL the probe size, Postgres 100 rows.
 pub fn cap_floors(engine: SqlEngine) -> CapFloors {
-    let (rows, arrow_row_bytes, default_budget) = match engine {
-        SqlEngine::Postgres => (100, 1, false),
-        SqlEngine::Mysql => (PROBE_BATCH_SIZE, 64, true),
-        SqlEngine::Mssql => (PROBE_BATCH_SIZE, 64, true),
-        SqlEngine::Oracle => (1, 64, true),
+    let (rows, arrow_row_bytes) = match engine {
+        SqlEngine::Postgres => (100, 64),
+        SqlEngine::Mysql => (PROBE_BATCH_SIZE, 64),
+        SqlEngine::Mssql => (PROBE_BATCH_SIZE, 64),
+        SqlEngine::Oracle => (1, 64),
     };
     CapFloors {
         rows,
         arrow_row_bytes,
-        default_budget,
     }
 }
 
@@ -399,12 +397,12 @@ mod tests {
     fn each_engine_names_its_own_cap_floors() {
         let floors = |e| {
             let f = cap_floors(e);
-            (f.rows, f.arrow_row_bytes, f.default_budget)
+            (f.rows, f.arrow_row_bytes)
         };
-        assert_eq!(floors(SqlEngine::Postgres), (100, 1, false));
-        assert_eq!(floors(SqlEngine::Mysql), (500, 64, true));
-        assert_eq!(floors(SqlEngine::Mssql), (500, 64, true));
-        assert_eq!(floors(SqlEngine::Oracle), (1, 64, true));
+        assert_eq!(floors(SqlEngine::Postgres), (100, 64));
+        assert_eq!(floors(SqlEngine::Mysql), (500, 64));
+        assert_eq!(floors(SqlEngine::Mssql), (500, 64));
+        assert_eq!(floors(SqlEngine::Oracle), (1, 64));
     }
 
     /// Every engine, its identifier and the quoted form it must produce.
