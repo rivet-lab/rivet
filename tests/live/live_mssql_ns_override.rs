@@ -577,7 +577,7 @@ const CDC_TYPED_TEXT_REFUSED: &[(&str, &str, &str)] = &[
 #[ignore = "live: requires docker compose stand"]
 fn a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column() {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
-    for (ty, values, oracle) in CDC_TYPED_TEXT {
+    for (ty, values, server_text) in CDC_TYPED_TEXT {
         let label = ty.split('(').next().unwrap_or(ty).to_lowercase();
         let mut scn = CdcScenario::mssql_with(
             &format!("cdctyp_{label}"),
@@ -602,7 +602,7 @@ fn a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column() 
         scn.settle();
         scn.rig.run_ok();
         let want: std::collections::BTreeSet<String> =
-            mssql_cdc_query_strings(&format!("SELECT DISTINCT {oracle} FROM dbo.{t}"))
+            mssql_cdc_query_strings(&format!("SELECT DISTINCT {server_text} FROM dbo.{t}"))
                 .into_iter()
                 .collect();
         let delivered = |col: &str| -> Vec<Option<String>> {

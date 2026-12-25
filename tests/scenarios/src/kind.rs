@@ -1,4 +1,4 @@
-//! The `type_*` rows of the type matrices, derived: a row per `CommonKind`, a cell per engine that reads a column as the kind.
+//! The `type_*` rows of the type matrices, derived: a row per `CommonKind`, a cell per engine that reads a column as the kind or captures one.
 
 use rivet::config::SourceType;
 use rivet::types::kind::CommonKind;
@@ -52,6 +52,33 @@ pub fn engines(kind: CommonKind) -> Vec<SourceType> {
 /// The generated test of the cell of `kind` on `engine`.
 pub fn test(kind: CommonKind, engine: SourceType) -> String {
     format!("{}_{}", row_id(kind), engine.label())
+}
+
+/// What a captured column of `kind` must keep, in the row's words.
+pub fn what_a_stream_delivers(kind: CommonKind) -> String {
+    let kind = kind.label();
+    format!(
+        "a column read as `{kind}` is delivered by the change stream with the type and values of the source, as batch delivers it"
+    )
+}
+
+/// The engines whose change stream captures some column read as `kind`, asked of each engine.
+pub fn cdc_engines(kind: CommonKind) -> Vec<SourceType> {
+    SourceType::ALL
+        .iter()
+        .copied()
+        .filter(|&e| {
+            rivet::engines::of(e)
+                .types()
+                .cdc_common_kinds()
+                .contains(&kind)
+        })
+        .collect()
+}
+
+/// The test that captures a column of every kind from `engine`.
+pub fn cdc_test(engine: SourceType) -> String {
+    format!("{}_cdc_delivers_values_as_batch_does", engine.label())
 }
 
 /// What the CSV text of a value of `kind` must be, in the row's words.
