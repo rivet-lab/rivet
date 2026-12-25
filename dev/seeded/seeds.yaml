@@ -9299,6 +9299,25 @@ seeds:
       lib:
         cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
 
+  - name: mysql-check-describes-a-derived-table
+    class: "`check` describes a query as a derived table where the run sends the query itself, so a literal column is typed otherwise than the run delivers it"
+    history: "2026-12-25 - known red since 2026-11-24: `SELECT NULL AS g` passed `check` and the run refused it; `SELECT 1` was reported INT and delivered BIGINT"
+    scope: source
+    switch: mysql-check-describes-a-derived-table
+    engines:
+      postgres:
+        na: "a literal has one type in the statement and in a derived table"
+      mysql:
+        cells:
+          - a_mysql_null_literal_column_is_refused_by_check_like_the_run
+          - source_statement_mappings_mysql
+      mssql:
+        na: "the server describes the statement itself"
+      oracle:
+        na: "the describe call names the statement itself"
+      mongo:
+        na: "a document store has no literal column"
+
   - name: check-run-refusal-split
     class: "check, plan and doctor pass a batch export that run then refuses by code: a column the export's format cannot write (csv of a nested list; parquet of a negative-scale decimal) and a column no Arrow type carries and no `columns:` entry declares, because those two refusals were raised only where run opens its writer or converts a row"
     history: "issues #912 and #918; RED on main 2026-11-19 by the no_silent_null matrix CHECK_RUN_SPLIT verdict (batch full tier: mssql 10 pairs, mysql 19, oracle 19, postgres 24)"
@@ -9308,7 +9327,8 @@ seeds:
       postgres:
         na: "2026-11-24: a PostgreSQL type with no Arrow mapping is delivered as the server's text and an array is always a flat list, so no Postgres column reaches the format refusal or the unmapped refusal (measured: the declared-type cell stays green under the seed); reopens if a Postgres type or a declared override gains an Arrow type csv/parquet cannot write, or if an undeclared unmapped type stops being server text"
       mysql:
-        na: "2026-11-24: the only MySQL column that reaches the unmapped refusal is a NULL literal (SELECT NULL AS g, wire type NULL), which check reads as binary and run refuses RIVET_TYPE_UNSAFE_MAPPING, so its cell is red without the seed (open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run) and cannot grade it; closes when check reads the NULL wire type as run does"
+        cells:
+          - a_mysql_null_literal_column_is_refused_by_check_like_the_run
       mssql:
         na: "2026-11-25: xml is now delivered as text and ColumnType::Null (a typeless NULL, never a table column) is the only SQL Server wire type left without an Arrow mapping, so no SQL Server column reaches the unmapped refusal or the format refusal; reopens if a SQL Server wire type loses its Arrow mapping"
       oracle:

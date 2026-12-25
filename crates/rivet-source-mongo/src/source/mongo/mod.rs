@@ -661,6 +661,14 @@ impl Catalog for MongoSource {
         self.flat_mappings(crate::sql::strip_select_star_from(query), column_overrides)
     }
 
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<crate::types::TypeMapping>> {
+        self.type_mappings(query, column_overrides)
+    }
+
     fn primary_key(&mut self, _table: TableName<'_>) -> Result<Option<Vec<String>>> {
         Ok(Some(vec!["_id".to_string()]))
     }

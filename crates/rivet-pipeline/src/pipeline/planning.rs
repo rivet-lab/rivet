@@ -112,7 +112,7 @@ pub(crate) fn admit_columns(
     )?;
     let mappings = match crate::plan::type_probe::probe_mappings(
         src,
-        crate::plan::type_probe::is_stream(export),
+        crate::plan::type_probe::ReadAs::of(export),
         &plan.base_query,
         &plan.column_overrides,
     ) {
