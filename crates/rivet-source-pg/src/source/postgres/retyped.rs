@@ -468,7 +468,6 @@ pub(crate) fn place(casts: &mut Vec<Cast>, cast: Cast) -> usize {
 }
 
 /// The cast a column needs: `None` when it stays as written, `Some(None)` when only its type is renamed.
-#[allow(clippy::option_option)]
 fn cast_of(c: &Column, to: &TypeNow, names: &HashMap<u32, String>) -> Option<Option<Cast>> {
     if (c.type_oid, c.type_modifier) == (to.oid, to.modifier) {
         return None;

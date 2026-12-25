@@ -1319,6 +1319,48 @@ fn refused_until_altered_back(mut scn: CdcScenario, exec: &dyn Fn(&str), alter: 
     assert_eq!(values, ["abc", "abcdefgh"], "every change, once");
 }
 
+/// The capture job of the CDC database, stopped until this is dropped.
+struct StoppedCapture;
+
+impl StoppedCapture {
+    fn now() -> Self {
+        mssql_cdc_exec("EXEC sys.sp_cdc_stop_job @job_type = N'capture'");
+        StoppedCapture
+    }
+}
+
+impl Drop for StoppedCapture {
+    fn drop(&mut self) {
+        mssql_cdc_try_exec("EXEC sys.sp_cdc_start_job @job_type = N'capture'");
+    }
+}
+
+/// A column altered while the capture job is stopped: the stored change still has the old type, so the run is refused; the job started, as the refusal says, the change lands as the server converts it.
+fn refused_until_the_capture_job_follows(mut scn: CdcScenario, alter: &str) {
+    let t = scn.table.clone();
+    scn.sql(&insert_into(&t, "id, v", "1, '2024-01-02'"));
+    scn.settle();
+    {
+        let _stopped = StoppedCapture::now();
+        mssql_cdc_exec(&retype(alter, &t, "v", "VARCHAR(16)"));
+        let refused = scn.rig.run();
+        assert_refused(
+            &refused,
+            Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1),
+        );
+        let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(
+            said.contains("EXEC sys.sp_cdc_start_job @job_type = N'capture'"),
+            "the refusal names the statement that lets the change through:\n{said}"
+        );
+    }
+    scn.rig.run_ok();
+    assert_eq!(
+        delivered_cells(&read_all_parts(&scn.rig.out_dir()), "v"),
+        [("1".to_string(), "2024-01-02".to_string())]
+    );
+}
+
 /// The CDC row `cdc_value_written_before_a_type_change` on the source `kind`.
 fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
     needs_stream::<()>(kind);
@@ -1432,31 +1474,38 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
                 ALTER,
             );
         }
-        LiveSource::Sql(SqlEngine::Mssql) => written_before_the_retype(
-            |cols| CdcScenario::mssql("pre_type_ms", cols),
-            &|q| mssql_cdc_exec(q),
-            "ALTER COLUMN {c} {t}",
-            &[
-                ("SMALLINT", "BIGINT", "-1", "-1"),
-                ("INT", "VARCHAR(16)", "-1", "-1"),
-                ("DECIMAL(10,2)", "VARCHAR(16)", "1.50", "1.50"),
-                ("BIT", "VARCHAR(16)", "1", "1"),
-                ("DATE", "VARCHAR(16)", "'2024-01-02'", "2024-01-02"),
-                ("TIME(0)", "VARCHAR(16)", "'03:04:05'", "03:04:05"),
-                (
-                    "DATETIMEOFFSET(0)",
-                    "VARCHAR(40)",
-                    "'2024-01-02 03:04:05 +03:00'",
-                    "2024-01-02 03:04:05 +03:00",
-                ),
-                (
-                    "UNIQUEIDENTIFIER",
-                    "VARCHAR(40)",
-                    "'0a1b2c3d-0000-4000-8000-000000000001'",
-                    "0A1B2C3D-0000-4000-8000-000000000001",
-                ),
-            ],
-        ),
+        LiveSource::Sql(SqlEngine::Mssql) => {
+            const ALTER: &str = "ALTER COLUMN {c} {t}";
+            written_before_the_retype(
+                |cols| CdcScenario::mssql("pre_type_ms", cols),
+                &|q| mssql_cdc_exec(q),
+                ALTER,
+                &[
+                    ("SMALLINT", "BIGINT", "-1", "-1"),
+                    ("INT", "VARCHAR(16)", "-1", "-1"),
+                    ("DECIMAL(10,2)", "VARCHAR(16)", "1.50", "1.50"),
+                    ("BIT", "VARCHAR(16)", "1", "1"),
+                    ("DATE", "VARCHAR(16)", "'2024-01-02'", "2024-01-02"),
+                    ("TIME(0)", "VARCHAR(16)", "'03:04:05'", "03:04:05"),
+                    (
+                        "DATETIMEOFFSET(0)",
+                        "VARCHAR(40)",
+                        "'2024-01-02 03:04:05 +03:00'",
+                        "2024-01-02 03:04:05 +03:00",
+                    ),
+                    (
+                        "UNIQUEIDENTIFIER",
+                        "VARCHAR(40)",
+                        "'0a1b2c3d-0000-4000-8000-000000000001'",
+                        "0A1B2C3D-0000-4000-8000-000000000001",
+                    ),
+                ],
+            );
+            refused_until_the_capture_job_follows(
+                CdcScenario::mssql("lag_type_ms", "id BIGINT PRIMARY KEY, v DATE"),
+                ALTER,
+            );
+        }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
             let mut scn = CdcScenario::oracle_with("pre_type_or", |r, _| r);

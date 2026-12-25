@@ -2,10 +2,6 @@
 
 use crate::error::Result;
 
-/// The way to deliver every change written under a type its column no longer has.
-pub const ALTER_BACK: &str = "To lose no change, alter the column back to the type it was \
-     written as, run until the stream has caught up, then alter it again. If that is not possible:";
-
 /// The re-baseline remedy every CDC data-loss message ends with, in the order the product runs it.
 pub const RECOVER: &str = "Re-baseline the stream in one run: delete the checkpoint \
      file if there is one; move every file out of the export's destination (for a `tables:` \
@@ -27,6 +23,10 @@ fn refusal(code: crate::error::Code, why: impl Into<String>) -> anyhow::Error {
     }
     anyhow::Error::new(crate::error::CodedError::new(code, why))
 }
+
+/// The way to deliver every change written under a type its column no longer has.
+pub const ALTER_BACK: &str = "To lose no change, alter the column back to the type it was \
+     written as, run until the stream has caught up, then alter it again. If that is not possible:";
 
 /// Refuse a checkpoint that cannot be resumed.
 pub fn checkpoint_invalid(why: String) -> anyhow::Error {

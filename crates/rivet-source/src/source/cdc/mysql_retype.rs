@@ -113,6 +113,8 @@ enum Step {
     YearRange,
     /// The value stands when it fits this many bits.
     Bits(usize),
+    /// The number the text spells in digits, when it fits this many bits.
+    Digits(usize),
     /// The value stands when it is one of these labels as declared.
     Label(Vec<String>),
     /// The value stands when it is a list of these labels in their order.
@@ -134,6 +136,8 @@ pub struct Retyped {
     room: Option<Room>,
     written: String,
     now: String,
+    /// What reads the binlog's form of the value before it.
+    read: Option<MysqlCellFix>,
     /// The fix the value takes after it.
     pub(super) then: Option<MysqlCellFix>,
 }
@@ -152,9 +156,10 @@ fn step(from: &Spelled<'_>, to: &Spelled<'_>) -> Option<Step> {
         }
         (K::Char | K::Text, K::Datetime | K::Timestamp) => Some(Step::Fraction(to.n)),
         (K::Bit, K::Bit) => (from.n > to.n).then_some(Step::Bits(to.n)),
-        (K::Int, K::Bit) => Some(Step::Bits(to.n)),
+        (K::Int | K::Year, K::Bit) => Some(Step::Bits(to.n)),
+        (K::Char | K::Text | K::Json, K::Bit) => Some(Step::Digits(to.n)),
         (a, b) if a == b => None,
-        (K::Int | K::Char | K::Text, K::Year) => Some(Step::YearRange),
+        (K::Int | K::Char | K::Text | K::Binary, K::Year) => Some(Step::YearRange),
         (K::Char | K::Text, K::Enum) => Some(Step::Label(labels())),
         (K::Char | K::Text, K::Set) => Some(Step::Members(labels())),
         (K::Char | K::Text, K::Json) => Some(Step::JsonText),
@@ -179,7 +184,9 @@ fn step(from: &Spelled<'_>, to: &Spelled<'_>) -> Option<Step> {
         (K::Year, K::Int | K::Decimal | K::Float | K::Double | K::Json) => None,
         (K::Bit, K::Int | K::Decimal | K::Float | K::Double) => None,
         (K::Decimal | K::Float | K::Double, K::Int | K::Decimal | K::Float | K::Double) => None,
-        (K::Char | K::Text | K::Json, K::Int | K::Decimal | K::Float | K::Double) => None,
+        (K::Char | K::Text | K::Json | K::Binary, K::Int | K::Decimal | K::Float | K::Double) => {
+            None
+        }
         (K::Int | K::Decimal | K::Json | K::Binary, K::Char | K::Text) => None,
         (K::Char | K::Text | K::Json | K::Decimal, K::Binary) => None,
         (K::Spatial, K::Binary) => (to.room.is_some()).then_some(Step::Refuse),
@@ -212,6 +219,8 @@ pub fn retyped(written: &str, now: &str, then: Option<MysqlCellFix>) -> Option<R
     if step.is_none() && room.is_none() && !trim {
         return None;
     }
+    let reads = from.kind == Kind::Year || matches!(then, Some(MysqlCellFix::MediumIntSign));
+    let (read, then) = if reads { (then, None) } else { (None, then) };
     let then = then.filter(|_| !matches!(step, Some(Step::Print(..))));
     Some(Retyped {
         step: step.unwrap_or(Step::Keep),
@@ -219,6 +228,7 @@ pub fn retyped(written: &str, now: &str, then: Option<MysqlCellFix>) -> Option<R
         room,
         written: written.trim_end_matches(LOCAL_ZONE).to_string(),
         now: now.to_string(),
+        read,
         then,
     })
 }
@@ -234,9 +244,9 @@ impl Retyped {
         if *v == RivetValue::Null {
             return Ok(RivetValue::Null);
         }
-        let v = match &self.then {
-            Some(sign @ MysqlCellFix::MediumIntSign) => &sign.apply(v)?,
-            _ => v,
+        let v = match &self.read {
+            Some(read) => &read.apply(v)?,
+            None => v,
         };
         self.converted(v)
             .map(|v| if self.trim { trimmed(v) } else { v })
@@ -263,19 +273,11 @@ impl Retyped {
     /// Whether the column's length now holds `v`.
     fn has_room(&self, v: &RivetValue) -> bool {
         let Some(room) = self.room else { return true };
-        let printed;
-        #[expect(clippy::wildcard_enum_match_arm)]
-        let bytes: &[u8] = match v {
-            RivetValue::Bytes(b) => b,
-            RivetValue::Int(i) => {
-                printed = i.to_string();
-                printed.as_bytes()
-            }
-            RivetValue::UInt(u) => {
-                printed = u.to_string();
-                printed.as_bytes()
-            }
-            _ => return false,
+        let printed = number_text(v);
+        let bytes = match (&printed, v) {
+            (Some(text), _) => text.as_bytes(),
+            (None, RivetValue::Bytes(b)) => b,
+            (None, _) => return false,
         };
         match room {
             Room::Bytes(n) => bytes.len() <= n,
@@ -294,10 +296,19 @@ impl Retyped {
             Step::Keep => Some(v.clone()),
             Step::Print(kind, digits) => printed(*kind, *digits, v).map(text),
             Step::Fraction(digits) => stands(fraction_fits(v, *digits)?),
-            Step::YearRange => stands((1901..=2155).contains(&whole(v)?)),
+            Step::YearRange => {
+                let year = whole(v)?;
+                stands((1901..=2155).contains(&year) || (year == 0 && utf8(v).is_none()))
+            }
             Step::Bits(bits) => {
                 let bits = u32::try_from(*bits).ok()?;
                 stands(u64::BITS - word(v)?.leading_zeros() <= bits)
+            }
+            Step::Digits(bits) => {
+                let digits = utf8(v).filter(|t| t.bytes().all(|b| b.is_ascii_digit()))?;
+                let number: u64 = digits.parse().ok()?;
+                let bits = u32::try_from(*bits).ok()?;
+                (u64::BITS - number.leading_zeros() <= bits).then_some(RivetValue::UInt(number))
             }
             Step::Label(labels) => stands(labels.iter().any(|l| l == utf8(v).unwrap_or("\0"))),
             Step::Members(labels) => stands(is_member_list(utf8(v)?, labels)),
@@ -331,43 +342,45 @@ fn trimmed(v: RivetValue) -> RivetValue {
     }
 }
 
+/// The text of an integer cell.
+fn number_text(v: &RivetValue) -> Option<String> {
+    if let RivetValue::Int(i) = v {
+        Some(i.to_string())
+    } else if let RivetValue::UInt(u) = v {
+        Some(u.to_string())
+    } else {
+        None
+    }
+}
+
 /// The integer a cell is, or spells in exactly four digits.
 fn whole(v: &RivetValue) -> Option<i64> {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match v {
-        RivetValue::Int(i) => Some(*i),
-        RivetValue::UInt(u) => i64::try_from(*u).ok(),
-        RivetValue::Bytes(b) if b.len() == 4 && b.iter().all(u8::is_ascii_digit) => {
-            utf8(v)?.parse().ok()
-        }
-        _ => None,
+    match number_text(v) {
+        Some(number) => number.parse().ok(),
+        None => utf8(v)
+            .filter(|t| t.len() == 4 && t.bytes().all(|b| b.is_ascii_digit()))?
+            .parse()
+            .ok(),
     }
 }
 
 /// The bits of a BIT cell or of an integer that is not negative.
 fn word(v: &RivetValue) -> Option<u64> {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match v {
-        RivetValue::Int(i) => u64::try_from(*i).ok(),
-        RivetValue::UInt(u) => Some(*u),
-        RivetValue::Bytes(b) if b.len() <= 8 => {
-            Some(b.iter().fold(0, |word, x| (word << 8) | u64::from(*x)))
-        }
-        _ => None,
+    if let RivetValue::Bytes(b) = v {
+        return (b.len() <= 8).then(|| b.iter().fold(0, |word, x| (word << 8) | u64::from(*x)));
     }
+    number_text(v)?.parse().ok()
 }
 
 /// Whether the fraction of a time, a date and time or its text has no digit past `digits`.
 fn fraction_fits(v: &RivetValue, digits: usize) -> Option<bool> {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    let micros = match v {
-        RivetValue::DateTime(d) => u64::from(d.nanosecond() / 1_000),
-        RivetValue::TimeMicros(us) => us.unsigned_abs() % 1_000_000,
-        RivetValue::Bytes(_) => {
-            let fraction = utf8(v)?.split_once('.').map_or("", |(_, f)| f);
-            return Some(fraction.trim_end_matches('0').len() <= digits);
-        }
-        _ => return None,
+    let micros = if let RivetValue::DateTime(d) = v {
+        u64::from(d.nanosecond() / 1_000)
+    } else if let RivetValue::TimeMicros(us) = v {
+        us.unsigned_abs() % 1_000_000
+    } else {
+        let fraction = utf8(v)?.split_once('.').map_or("", |(_, f)| f);
+        return Some(fraction.trim_end_matches('0').len() <= digits);
     };
     let kept = u32::try_from(digits.min(6)).ok()?;
     Some(micros % 10u64.pow(6 - kept) == 0)
@@ -390,6 +403,19 @@ fn cut_fraction(text: &str, digits: usize) -> Option<String> {
 
 /// The text MySQL stores for a temporal or floating value turned into a string.
 fn printed(kind: Kind, digits: usize, v: &RivetValue) -> Option<String> {
+    if let RivetValue::Float(f) = v {
+        return if kind == Kind::Float {
+            float_text(*f)
+        } else {
+            double_text(*f)
+        };
+    }
+    if let RivetValue::TimeMicros(us) = v {
+        return cut_fraction(&crate::types::time_beyond_day(*us), digits);
+    }
+    if kind == Kind::Year {
+        return whole(v).map(|year| format!("{year:04}"));
+    }
     let stamp = |d: chrono::NaiveDateTime| {
         crate::types::mysql_datetime_text(
             (d.year(), d.month(), d.day()),
@@ -397,39 +423,24 @@ fn printed(kind: Kind, digits: usize, v: &RivetValue) -> Option<String> {
             d.nanosecond() / 1_000,
         )
     };
+    let text = if let RivetValue::DateTime(d) = v {
+        stamp(*d)
+    } else {
+        utf8(v)?.to_string()
+    };
+    if kind == Kind::Date {
+        return text.get(..10).map(str::to_string);
+    }
     if kind == Kind::Timestamp {
-        let RivetValue::Bytes(b) = v else { return None };
-        let text = match epoch_text(b)? {
-            (0, 0) => "0000-00-00 00:00:00.000000".to_string(),
-            (secs, micros) => {
-                stamp(chrono::DateTime::from_timestamp(secs, micros * 1_000)?.naive_utc())
-            }
+        let (secs, micros) = epoch_text(text.as_bytes())?;
+        let text = if (secs, micros) == (0, 0) {
+            "0000-00-00 00:00:00.000000".to_string()
+        } else {
+            stamp(chrono::DateTime::from_timestamp(secs, micros * 1_000)?.naive_utc())
         };
         return cut_fraction(&text, digits);
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match (kind, v) {
-        (Kind::Float, RivetValue::Float(f)) => float_text(*f),
-        (Kind::Double, RivetValue::Float(f)) => double_text(*f),
-        (Kind::Year, _) => {
-            utf8(v).map(|year| if year == "1900" { "0000" } else { year }.to_string())
-        }
-        (Kind::Time, RivetValue::TimeMicros(us)) => {
-            cut_fraction(&crate::types::time_beyond_day(*us), digits)
-        }
-        (Kind::Date | Kind::Datetime, _) => {
-            let text = match v {
-                RivetValue::DateTime(d) => stamp(*d),
-                _ => utf8(v)?.to_string(),
-            };
-            if kind == Kind::Date {
-                text.get(..10).map(str::to_string)
-            } else {
-                cut_fraction(&text, digits)
-            }
-        }
-        _ => None,
-    }
+    cut_fraction(&text, digits)
 }
 
 /// The significant digits and the decimal exponent of `f`.
@@ -468,7 +479,11 @@ fn float_text(f: f64) -> Option<String> {
 
 /// The JSON text of a number turned into JSON; `None` where MySQL's own parse of its text may round it.
 fn json_number(kind: Kind, v: &RivetValue) -> Option<String> {
-    let text = printed(kind, 0, v).or_else(|| utf8(v).map(str::to_string))?;
+    let text = if kind == Kind::Decimal {
+        utf8(v)?.to_string()
+    } else {
+        printed(kind, 0, v)?
+    };
     let digits = text.bytes().filter(u8::is_ascii_digit).count();
     if digits > 15 || text.starts_with("-0") && text.bytes().all(|b| b"-0.".contains(&b)) {
         return None;
@@ -664,6 +679,28 @@ mod tests {
     }
 
     #[test]
+    fn a_number_in_text_or_a_year_becomes_the_bits_of_the_number() {
+        for (written, v, want) in [
+            ("varchar(8)", "007", Some(7)),
+            ("json", "5", Some(5)),
+            ("varchar(8)", "8", None),
+            ("varchar(8)", "1.0", None),
+            ("varchar(8)", "", None),
+        ] {
+            assert_eq!(
+                brought(written, "bit(3)", &text(v)),
+                want.map(RivetValue::UInt),
+                "{written} {v}"
+            );
+        }
+        assert_eq!(
+            brought("year", "bit(1)", &text("1900")),
+            Some(RivetValue::Int(0))
+        );
+        assert_eq!(brought("year", "bit(8)", &text("2024")), None);
+    }
+
+    #[test]
     fn a_value_stands_only_where_the_new_type_holds_it_as_it_is() {
         use RivetValue as V;
         for (written, now, holds, refused) in [
@@ -683,6 +720,8 @@ mod tests {
             ("int", "year", V::Int(1901), V::Int(1900)),
             ("int", "year", V::Int(2155), V::Int(2156)),
             ("varchar(8)", "year", text("2024"), text("24")),
+            ("int", "year", V::Int(0), V::Int(12)),
+            ("varbinary(8)", "year", text("2155"), text("0")),
             ("int", "bit(3)", V::Int(7), V::Int(8)),
             ("bigint unsigned", "bit(3)", V::UInt(7), V::UInt(8)),
             ("int", "bit(64)", V::Int(1), V::Int(-1)),
@@ -787,6 +826,8 @@ mod tests {
             ("datetime(0)", "datetime(6)"),
             ("date local", "datetime(0)"),
             ("varchar(8)", "varchar(16)"),
+            ("binary(4)", "int"),
+            ("varbinary(8)", "decimal(10,2)"),
             ("varchar(8)", "longtext"),
             ("char(6)", "varchar(64)"),
             ("varbinary(8)", "varchar(8)"),
