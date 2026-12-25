@@ -3779,7 +3779,7 @@ define_scenarios! {
     CdcOversizedTransactionBailsLoudMysql => {
         matrix: Cdc,
         id: "cdc_oversized_transaction_bails_loud_mysql",
-        what: "MySQL: a transaction over the per-transaction cap fails the run naming the cap, that it is buffered whole and RIVET_CDC_MAX_TX_ROWS.",
+        what: "MySQL: a transaction over the per-transaction cap fails the run naming the cap, that it is buffered whole and RIVET_CDC_MAX_TX_ROWS, when spilling is off (RIVET_CDC_SPILL_DIR=0).",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mbt.rs",
@@ -4377,19 +4377,19 @@ define_scenarios! {
             stem: "stand_non_integer_chunk_column_bail",
         }),
     };
-    CliNondefaultSchemaProbeDegrades => {
+    CliNondefaultSchemaUnqualifiedPostgres => {
         matrix: CliFlag,
-        id: "nondefault_schema_chunked_degrades__postgres",
-        what: "GARBAGE, PostgreSQL: an unqualified `table:` reached through search_path in a non-default schema makes the introspection probe (which assumes `public`) throw; the run degrades to the fast path with a can't-verify warning and exports every row. SQL Server introspection names the dbo schema, so it has no such probe.",
+        id: "nondefault_schema_chunked__postgres",
+        what: "PostgreSQL: an unqualified `table:` in a non-default schema, reached through search_path, is probed where it is read: range-chunks every row once with no can't-verify warning.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/chunking_stand.rs",
-            test: "stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres",
+            test: "stand_chunked_nondefault_schema_is_probed_and_exports_all_postgres",
         }),
     };
     CliCurrentSchemaUnqualifiedOracle => {
         matrix: CliFlag,
-        id: "nondefault_schema_chunked_degrades__oracle_current_schema",
+        id: "nondefault_schema_chunked__oracle_current_schema",
         what: "Oracle: an unqualified `table:` another schema owns, reached through the session's CURRENT_SCHEMA, range-chunks every row once.",
         codes: &[],
         body: Body::External(External {
@@ -5547,6 +5547,30 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "validate_does_not_pass_over_a_run_copy_the_store_withholds",
             stem: "validate_does_not_pass_over_a_run_copy_the_store_withholds",
+        }),
+    };
+    ContractValidateChangedPart => {
+        matrix: OperatorContract,
+        id: "validate_changed_part",
+        what: "`rivet validate` of a Parquet or CSV part with one bit changed, wherever in the file, exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH and never crashes, and passes once the file is put back",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_does_not_pass_a_part_whose_bytes_changed",
+            stem: "validate_does_not_pass_a_part_whose_bytes_changed",
+        }),
+    };
+    ContractValidateChangedCdcPart => {
+        matrix: OperatorContract,
+        id: "validate_changed_cdc_part",
+        what: "`rivet validate` of a CDC export with one bit changed in the baseline's part or in a change part of an earlier run exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH, and passes once the file is put back",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_does_not_pass_a_cdc_part_whose_bytes_changed",
+            stem: "validate_does_not_pass_a_cdc_part_whose_bytes_changed",
         }),
     };
     ContractMissingSuccessMarker => {

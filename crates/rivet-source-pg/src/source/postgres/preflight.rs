@@ -81,7 +81,7 @@ fn facts_pg(
     let base_table = base_table_owned.as_deref();
 
     let auto_pk: Option<String> = auto_pk_probe_target(export, base_table)
-        .and_then(|t| super::single_int_pk_on(client, t).ok()?);
+        .and_then(|t| super::single_int_pk_on(client, crate::sql::TableName::written(t)).ok()?);
 
     let range_col = preflight_range_col_resolved(export, auto_pk.as_deref());
 

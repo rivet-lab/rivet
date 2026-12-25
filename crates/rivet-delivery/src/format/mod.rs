@@ -17,6 +17,8 @@ pub trait FormatWriter {
     fn note(&mut self, _key: &str, _value: &str);
     /// Approximate bytes written so far (for file-size splitting).
     fn bytes_written(&self) -> u64;
+    /// Write out the rows the writer still buffers once they take more than `bytes` of memory.
+    fn release_past(&mut self, bytes: usize) -> Result<()>;
 }
 
 pub trait Format {
