@@ -4,7 +4,7 @@ use arrow::datatypes::SchemaRef;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::memory::{compute_batch_size_from_memory, estimate_row_bytes};
+use super::memory::{DEFAULT_BATCH_TARGET_MB, compute_batch_size_from_memory, estimate_row_bytes};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceTuning {
@@ -210,9 +210,17 @@ impl SourceTuning {
         tuning
     }
 
-    /// `rows` as the batch size of the default profile where `config` names none.
+    /// The budget one batch is sized by: `batch_size_memory_mb`, and half of a `max_batch_memory_mb` that is tighter, so a wider row later still fits.
+    pub fn batch_budget_mb(&self) -> usize {
+        let budget = self.batch_size_memory_mb.unwrap_or(DEFAULT_BATCH_TARGET_MB);
+        self.max_batch_memory_mb
+            .map_or(budget, |max| budget.min(max.div_ceil(2)))
+    }
+
+    /// `rows` as the batch size of the default profile where `config` names neither one nor a batch limit it was chosen under.
     pub fn with_default_rows(mut self, config: Option<&TuningConfig>, rows: usize) -> Self {
-        let named = config.is_some_and(|c| c.batch_size.is_some());
+        let named =
+            config.is_some_and(|c| c.batch_size.is_some() || c.max_batch_memory_mb.is_some());
         if !named && self.configured_profile == TuningProfile::Balanced {
             self.batch_size = rows;
         }
@@ -594,6 +602,10 @@ mod tests {
             batch_size: Some(700),
             ..Default::default()
         };
+        let limited = TuningConfig {
+            max_batch_memory_mb: Some(8),
+            ..Default::default()
+        };
         let budget = TuningConfig {
             batch_size_memory_mb: Some(8),
             ..Default::default()
@@ -601,9 +613,26 @@ mod tests {
         assert_eq!(rows(TuningConfig::default()), 50_000);
         assert_eq!(rows(budget), 50_000);
         assert_eq!(rows(named), 700);
+        assert_eq!(rows(limited), 10_000);
         assert_eq!(rows(safe), 2_000);
         let unset = SourceTuning::from_config(None).with_default_rows(None, 50_000);
         assert_eq!(unset.batch_size, 50_000);
+    }
+
+    #[test]
+    fn a_batch_is_sized_under_half_of_a_tighter_batch_limit() {
+        let mb = |budget, max| {
+            SourceTuning {
+                batch_size_memory_mb: budget,
+                max_batch_memory_mb: max,
+                ..SourceTuning::from_config(None)
+            }
+            .batch_budget_mb()
+        };
+        assert_eq!(mb(Some(16), None), 16);
+        assert_eq!(mb(None, None), DEFAULT_BATCH_TARGET_MB);
+        assert_eq!(mb(Some(16), Some(9)), 5);
+        assert_eq!(mb(Some(16), Some(64)), 16);
     }
 
     #[test]

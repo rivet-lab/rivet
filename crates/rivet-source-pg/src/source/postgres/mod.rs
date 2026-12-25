@@ -663,7 +663,7 @@ fn pg_run_export(
 
         ctl.cap_from_first_batch(
             FirstBatch::of(&batch),
-            &CapRule::for_engine(SqlEngine::Postgres, tuning.batch_size_memory_mb),
+            &CapRule::for_engine(SqlEngine::Postgres, Some(tuning.batch_budget_mb())),
         );
 
         sink.on_batch(&batch)?;
