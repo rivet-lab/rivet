@@ -894,25 +894,22 @@ fn never_a_duplicate() -> [(&'static str, String); 2] {
 
 /// The HTTP client, trusting `ca_file`'s certificates beside the built-in roots.
 fn http_client(ca_file: Option<&str>) -> Result<reqwest::blocking::Client> {
-    let mut builder = reqwest::blocking::Client::builder()
-        .timeout(HTTP_TIMEOUT)
-        .pool_max_idle_per_host(0);
+    let mut extra = Vec::new();
     if let Some(path) = ca_file {
         let pem = std::fs::read(path)
             .with_context(|| format!("ClickHouse load: cannot read `load.ca_file` {path}"))?;
-        let certs = reqwest::Certificate::from_pem_bundle(&pem)
+        extra = reqwest::Certificate::from_pem_bundle(&pem)
             .with_context(|| format!("ClickHouse load: `load.ca_file` {path} is not PEM"))?;
-        if certs.is_empty() {
+        if extra.is_empty() {
             crate::rivet_bail!(
                 crate::error::codes::LOAD_TLS_CA_INVALID,
                 "ClickHouse load: `load.ca_file` {path} holds no PEM certificate"
             );
         }
-        for cert in certs {
-            builder = builder.add_root_certificate(cert);
-        }
     }
-    builder
+    crate::http::blocking_client(extra)?
+        .timeout(HTTP_TIMEOUT)
+        .pool_max_idle_per_host(0)
         .build()
         .context("building the ClickHouse HTTP client")
 }

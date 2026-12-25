@@ -97,17 +97,16 @@ Caveats:
 
 ### Path C — `aws_profile` (only for static-key profiles)
 
-Rivet has a `aws_profile: <name>` config option that uses reqsign's
-`AwsDefaultLoader` to read credentials from `~/.aws/config` +
-`~/.aws/credentials`.
+Rivet has a `aws_profile: <name>` config option that reads
+credentials from `~/.aws/config` + `~/.aws/credentials`.
 
 **This works only when the named profile carries plain static
 `aws_access_key_id` + `aws_secret_access_key` lines** (the format AWS
 CLI v1 wrote, and AWS CLI v2's "IAM user" mode still writes).
 
 It does **not** work for AWS Login / SSO profiles that store
-short-lived sessions in `~/.aws/login/cache/` — reqsign 0.16's loader
-doesn't read that format. Rivet stops at start-up with
+short-lived sessions in `~/.aws/login/cache/`: a named profile is read for its
+static keys or its web identity role only. Rivet stops at start-up with
 `RIVET_DEST_CREDENTIALS_INVALID` naming the profile, before any request.
 
 If you have an AWS Login profile, use **Path B** instead.
