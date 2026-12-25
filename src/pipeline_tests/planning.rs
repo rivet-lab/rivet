@@ -32,12 +32,11 @@ fn the_plan_coder_names_a_missing_relation_and_keeps_any_other_error() {
 /// A source that cannot connect stops a `columns_from: grants` plan, refuses an export whose `columns:` it could not admit, and lets an export with no override go on.
 #[test]
 fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
-    let dir = Path::new(".");
     let grants = one_export_config("mysql", ", columns_from: grants").unwrap();
     let err = plan_run(
         crate::engines::ENGINES,
         &grants,
-        dir,
+        "rivet.yaml",
         None,
         None,
         PlanFlags::default(),
@@ -50,7 +49,7 @@ fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
     let planned = plan_run(
         crate::engines::ENGINES,
         &plain,
-        dir,
+        "rivet.yaml",
         None,
         None,
         PlanFlags::default(),
@@ -65,7 +64,7 @@ fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
     let mut planned = plan_run(
         crate::engines::ENGINES,
         &over,
-        dir,
+        "rivet.yaml",
         None,
         None,
         PlanFlags::default(),
@@ -132,10 +131,14 @@ fn the_stream_verdict_reaches_every_cdc_export_and_no_batch_export() {
     let marker = out.join("a/snapshot/_SUCCESS");
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
     std::fs::write(&marker, b"").unwrap();
-    let pending: Vec<String> = crate::pipeline::cdc_job::pending_snapshot_legs(
-        crate::engines::ENGINES,
-        &config,
-        &config.exports[0],
+    let pending: Vec<String> = crate::pipeline::cdc_admission::pending_legs(
+        crate::pipeline::cdc_admission::Stream {
+            engines: crate::engines::ENGINES,
+            config: &config,
+            export: &config.exports[0],
+            config_path: "rivet.yaml",
+        },
+        None,
     )
     .unwrap()
     .into_iter()
@@ -165,7 +168,7 @@ fn the_stream_verdict_reaches_every_cdc_export_and_no_batch_export() {
     assert_eq!(names, [("multi", false), ("single", true)]);
 }
 
-/// `check` and `doctor` ask a stream-only CDC export the prerequisites `run` asks; a source that asks none adds no verdict.
+/// `check` and `doctor` ask a stream-only CDC export the prerequisites `run` asks.
 #[test]
 fn a_stream_only_cdc_export_is_asked_the_runs_prerequisites() {
     let cdc_config = |source_type: &str| {
@@ -186,7 +189,7 @@ fn a_stream_only_cdc_export_is_asked_the_runs_prerequisites() {
         plan_run(
             crate::engines::ENGINES,
             config,
-            Path::new("."),
+            "rivet.yaml",
             None,
             None,
             PlanFlags::default(),
@@ -194,7 +197,7 @@ fn a_stream_only_cdc_export_is_asked_the_runs_prerequisites() {
         )
         .expect("the selection resolves")
     };
-    for source_type in ["postgres", "mysql", "mssql"] {
+    for source_type in ["postgres", "mysql", "mssql", "mongo"] {
         let config = cdc_config(source_type);
         let asked = plan(&config, true);
         assert_eq!(asked.len(), 1, "{source_type}: {}", asked.len());
@@ -213,7 +216,6 @@ fn a_stream_only_cdc_export_is_asked_the_runs_prerequisites() {
             "{source_type}: plan reads no CDC export"
         );
     }
-    assert!(plan(&cdc_config("mongo"), true).is_empty());
 }
 
 /// The verdict of planning an incremental export of `source_type` whose cursor `k` is detected as `detected` and declared `declared`.
