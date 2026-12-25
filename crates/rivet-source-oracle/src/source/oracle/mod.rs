@@ -1541,7 +1541,7 @@ mod tests {
     /// The error [`connect`] returns from a server that answers the client's messages with `replies`, one each.
     fn refused_by(replies: Vec<Vec<u8>>) -> anyhow::Error {
         use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = rivet_core::facade::test_stub::bind();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
             let (mut client, _) = listener.accept().unwrap();
