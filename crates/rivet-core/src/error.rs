@@ -54,9 +54,13 @@ macro_rules! test_ensure {
     };
 }
 
+mod absent;
 pub(crate) mod retry;
 mod source_verdict;
 
+#[cfg(feature = "oracle")]
+pub use absent::oracle_absent;
+pub use absent::{AbsentObject, absent_object};
 pub use source_verdict::{ConnectHints, categorize_source_error, source_error_hint, states_code};
 
 /// Machine-actionable exit-code taxonomy.
@@ -562,6 +566,7 @@ pub struct CodedError {
     code: Code,
     message: String,
     cause: Option<retry::RetryClass>,
+    absent: Option<AbsentObject>,
     rule: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
@@ -572,6 +577,7 @@ impl CodedError {
             code,
             message: message.into(),
             cause: None,
+            absent: None,
             rule: None,
         }
     }
@@ -591,6 +597,17 @@ impl CodedError {
     pub fn over(mut self, cause: retry::RetryClass) -> Self {
         self.cause = Some(cause);
         self
+    }
+
+    /// This stop over a cause that names `absent` as an object the server does not hold.
+    pub fn naming(mut self, absent: Option<AbsentObject>) -> Self {
+        self.absent = absent;
+        self
+    }
+
+    /// The object the cause of this stop named as absent, when the site that raised it kept one.
+    pub(crate) fn absent(&self) -> Option<AbsentObject> {
+        self.absent
     }
 
     /// The verdict of the cause this stop wraps, when the site that raised it kept one.
@@ -627,9 +644,13 @@ pub fn coded_io(code: Code, message: impl Into<String>, source: std::io::Error) 
     anyhow::Error::new(source).context(CodedError::new(code, message))
 }
 
-/// [`coded`] over `cause`, whose typed verdict the stop keeps for its exit.
+/// [`coded`] over `cause`, whose typed verdict and absent object the stop keeps.
 pub fn coded_over(code: Code, message: impl Into<String>, cause: &anyhow::Error) -> anyhow::Error {
-    anyhow::Error::new(CodedError::new(code, message).over(retry::classify_error(cause)))
+    anyhow::Error::new(
+        CodedError::new(code, message)
+            .over(retry::classify_error(cause))
+            .naming(absent_object(cause)),
+    )
 }
 
 /// [`coded_over`] a driver error `cause`, the message `what: cause`.

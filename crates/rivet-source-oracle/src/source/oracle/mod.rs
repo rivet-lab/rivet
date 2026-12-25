@@ -42,31 +42,34 @@ pub(crate) trait Ora<T> {
 
 impl<T> Ora<T> for std::result::Result<T, oracledb::Error> {
     fn ora(self) -> Result<T> {
-        self.map_err(|e| driver_failure(with_causes(&e), server_verdict(&e)))
+        self.map_err(|e| driver_failure(with_causes(&e), server_number(&e)))
     }
 }
 
-/// The verdict of the server's own number in `e`, `None` when it is not a database error or the number is not typed.
-fn server_verdict(e: &oracledb::Error) -> Option<crate::error::retry::RetryClass> {
+/// The server's own number in `e`, `None` when it is not a database error.
+fn server_number(e: &oracledb::Error) -> Option<usize> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match e.kind() {
-        oracledb::ErrorKind::DbError(db) => crate::error::retry::oracle_number_class(db.code()),
+        oracledb::ErrorKind::DbError(db) => Some(db.code()),
         _ => None,
     }
 }
 
-/// An actionable hint for failures whose cause rivet has measured.
-fn driver_failure(msg: String, verdict: Option<crate::error::retry::RetryClass>) -> anyhow::Error {
+/// The coded failure of a driver error `msg` whose server number is `number`, with a hint where rivet has measured the cause.
+fn driver_failure(msg: String, number: Option<usize>) -> anyhow::Error {
     let code = driver_failure_code(&msg);
     let text = match known_failure_hint(&msg) {
         Some(hint) => format!("oracle: {msg}\n  hint: {hint}"),
         None => format!("oracle: {msg}"),
     };
-    let stop = crate::error::CodedError::new(code, text);
-    anyhow::Error::new(match verdict {
-        Some(class) => stop.over(class),
-        None => stop,
-    })
+    let stop = crate::error::CodedError::new(code, text)
+        .naming(number.and_then(crate::error::oracle_absent));
+    anyhow::Error::new(
+        match number.and_then(crate::error::retry::oracle_number_class) {
+            Some(class) => stop.over(class),
+            None => stop,
+        },
+    )
 }
 
 /// Connect-time failures (listener, credentials, a connection closed during setup) against statement-time ones.
@@ -1508,6 +1511,56 @@ mod tests {
     }
     use super::*;
 
+    /// One packet of the Oracle network protocol; after the accept its length takes four bytes.
+    fn packet(kind: u8, accepted: bool, body: &[u8]) -> Vec<u8> {
+        let len = u32::try_from(body.len() + 8).unwrap();
+        let size = if accepted { len } else { len << 16 };
+        [&size.to_be_bytes(), &[kind, 0, 0, 0], body].concat()
+    }
+
+    /// The error [`connect`] returns from a server that answers the client's messages with `replies`, one each.
+    fn refused_by(replies: Vec<Vec<u8>>) -> anyhow::Error {
+        use std::io::{Read, Write};
+        let listener = rivet_core::facade::test_stub::bind();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            let mut asked = [0; 16384];
+            for reply in replies {
+                assert!(client.read(&mut asked).unwrap() > 0, "the client hung up");
+                client.write_all(&reply).unwrap();
+            }
+        });
+        let err = connect(&format!("oracle://u:p@127.0.0.1:{port}/svc"), None).map(drop);
+        server.join().unwrap();
+        err.expect_err("the server refused")
+    }
+
+    /// A listener's accept, then the server's answer to the login: the database error `number`.
+    fn database_error(number: u16) -> Vec<Vec<u8>> {
+        let mut accept = [0; 41];
+        accept[..2].copy_from_slice(&318u16.to_be_bytes());
+        accept[24..28].copy_from_slice(&8192u32.to_be_bytes());
+        accept[33..37].copy_from_slice(&0x1000_0000u32.to_be_bytes());
+        let text = format!("ORA-{number:05}: said by the server");
+        let mut error = vec![0, 0, 4];
+        error.extend([0; 28]);
+        error.push(2);
+        error.extend(number.to_be_bytes());
+        error.extend([0; 3]);
+        error.push(u8::try_from(text.len()).unwrap());
+        error.extend(text.as_bytes());
+        vec![packet(2, false, &accept), packet(6, true, &error)]
+    }
+
+    /// The number a real driver error carries reaches the stop, so the missing table is told by it.
+    #[test]
+    fn a_database_error_of_the_driver_gives_the_stop_its_number() {
+        let absent = |number| crate::error::absent_object(&refused_by(database_error(number)));
+        assert_eq!(absent(942), Some(crate::error::AbsentObject::Relation));
+        assert_eq!(absent(1031), None);
+    }
+
     #[test]
     fn a_protocol_desync_carries_the_driver_hint_and_nothing_else_does() {
         let hint = known_failure_hint("internal error: unknown TTC message type 1 at packet 1");
@@ -1774,7 +1827,6 @@ mod error_code_tests {
     /// A statement failure whose server number is typed permanent exits 1 whatever transient word the identifier it quotes holds.
     #[test]
     fn a_typed_permanent_oracle_number_exits_1_whatever_the_name_it_quotes_holds() {
-        use crate::error::retry::oracle_number_class;
         for (number, message) in [
             (904, "ORA-00904: \"DEADLOCK_FLAG\": invalid identifier"),
             (904, "ORA-00904: \"login_timeout\": invalid identifier"),
@@ -1787,7 +1839,7 @@ mod error_code_tests {
             (936, "ORA-00936: missing expression near timeout"),
             (900, "ORA-00900: invalid SQL statement dns"),
         ] {
-            let err = driver_failure(message.into(), oracle_number_class(number));
+            let err = driver_failure(message.into(), Some(number));
             crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
         }
     }
@@ -1795,7 +1847,6 @@ mod error_code_tests {
     /// A failure whose number is transient, or not typed, is decided exactly as before.
     #[test]
     fn an_oracle_failure_that_is_not_a_typed_permanent_number_is_decided_as_before() {
-        use crate::error::retry::oracle_number_class;
         for (number, message, exit) in [
             (12541, "ORA-12541: TNS:no listener", 2),
             (3113, "ORA-03113: end-of-file on communication channel", 2),
@@ -1809,7 +1860,7 @@ mod error_code_tests {
                 2,
             ),
         ] {
-            let err = driver_failure(message.into(), oracle_number_class(number));
+            let err = driver_failure(message.into(), Some(number));
             assert_eq!(crate::error::classify_exit(&err), exit, "{message}");
         }
     }

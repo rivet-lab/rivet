@@ -821,6 +821,7 @@ mod pipeline_answer_tests {
                 checkpoint: None,
                 tls: None,
                 prior: Default::default(),
+                export_args: None,
             };
             assert_eq!(
                 e.move_cdc_slot(&at).ok(),
