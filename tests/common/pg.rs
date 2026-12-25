@@ -299,6 +299,10 @@ pub fn text_slot(client: &mut postgres::Client, slot: &str) {
     make_slot(client, slot, "test_decoding");
 }
 
+/// The two ways a cell makes its slot: read through `pgoutput`, and through `test_decoding`.
+pub const SLOT_KINDS: [fn(&mut postgres::Client, &str, &[&str]); 2] =
+    [anchor_slot, |client, slot, _| text_slot(client, slot)];
+
 /// Create a logical slot with `plugin`.
 fn make_slot(client: &mut postgres::Client, slot: &str, plugin: &str) {
     client

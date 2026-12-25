@@ -1860,13 +1860,10 @@ fn advance_the_slot(rig: &mut Rig) {
 /// A PostgreSQL stream not run yet, on a `test_decoding` slot, or with no slot, so its first run makes the slot and the publication.
 fn pg_on_its_own_slot(tag: &str, text: bool) -> CdcScenario {
     let s = CdcScenario::pg_with(tag, "id BIGINT PRIMARY KEY, v BIGINT", |r, _| r);
-    let slot = slot_of(&s.rig);
-    drop(Slot::new(slot.clone()));
     if text {
-        let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
-            .expect("connect postgres-cdc");
-        text_slot(&mut c, &slot);
+        return s.on_text_slot();
     }
+    drop(Slot::new(slot_of(&s.rig)));
     s
 }
 

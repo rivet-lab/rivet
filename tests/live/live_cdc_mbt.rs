@@ -1727,13 +1727,29 @@ fn pg_cdc_pk_changing_update_captures_and_does_not_brick() {
     );
 }
 
-/// `(op, id, v)` of every row a PostgreSQL capture of `tbl` delivers after `changes`, in `__seq` order.
+type CapturedOps = Vec<(String, Option<i32>, Option<String>)>;
+
+/// `(op, id, v)` of every row a PostgreSQL capture of `tbl` delivers after `changes`, in `__seq` order, the same over each slot kind.
 fn pg_capture_ops(
     tbl: &str,
     create: &str,
     changes: &str,
-    adjust: impl FnOnce(Rig) -> Rig,
-) -> Vec<(String, Option<i32>, Option<String>)> {
+    adjust: impl Fn(Rig) -> Rig,
+) -> CapturedOps {
+    let [ops, over_text] =
+        SLOT_KINDS.map(|make_slot| pg_capture_ops_over(make_slot, tbl, create, changes, &adjust));
+    assert_eq!(over_text, ops, "test_decoding against pgoutput");
+    ops
+}
+
+/// [`pg_capture_ops`] over the slot `make_slot` creates.
+fn pg_capture_ops_over(
+    make_slot: fn(&mut postgres::Client, &str, &[&str]),
+    tbl: &str,
+    create: &str,
+    changes: &str,
+    adjust: impl Fn(Rig) -> Rig,
+) -> CapturedOps {
     use postgres::NoTls;
     let slot = unique_name("rivet_pkabs_slot");
     let _slot = Slot::new(slot.clone());
@@ -1741,7 +1757,7 @@ fn pg_capture_ops(
     c.batch_execute(&format!("DROP TABLE IF EXISTS {tbl}; {create}"))
         .unwrap();
     let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.to_string());
-    anchor_slot(&mut c, &slot, &[tbl]);
+    make_slot(&mut c, &slot, &[tbl]);
     c.batch_execute(changes).unwrap();
     let rig = adjust(pg_mbt_cfg(tbl, &slot));
     let out = rig.out_dir();

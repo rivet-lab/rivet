@@ -129,12 +129,13 @@ fn pg_cdc_cli_writes_csv_parts_and_stops_at_the_cap_on_a_commit() {
     capped_csv_drain_defers_the_rest(pg("cli_csv"), None);
 }
 
-/// The same drain at `--rollover 1`: the pending commits must still be delivered.
+/// The same drain at `--rollover 1` over each slot kind: the pending commits must still be delivered.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_cdc_cli_rollover_1_delivers_the_pending_changes() {
     let _postgres_cdc = needs::<PostgresCdc>();
     capped_csv_drain_defers_the_rest(pg("cli_roll1"), Some("1"));
+    capped_csv_drain_defers_the_rest(pg("cli_roll1td").on_text_slot(), Some("1"));
 }
 
 #[test]

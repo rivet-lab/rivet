@@ -1969,25 +1969,30 @@ fn pg_table_added_to_tables_mid_stream_is_baselined() {
     );
 }
 
-/// `rollover: 1` in config mode.
+/// `rollover: 1` in config mode, over each slot kind.
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
 fn pg_cdc_rollover_1_delivers_the_commits_behind_an_idle_runs_barrier() {
     let _postgres_cdc = needs::<PostgresCdc>();
-    let mut s = CdcScenario::pg_with("cdc_roll1", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
-        r.cdc("rollover: 1")
-    });
-    s.rig.run_ok();
-    s.rig.run_ok();
-    for id in 1..=3 {
-        s.insert(id);
+    for text in [false, true] {
+        let mut s = CdcScenario::pg_with("cdc_roll1", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
+            r.cdc("rollover: 1")
+        });
+        if text {
+            s = s.on_text_slot();
+        }
+        s.rig.run_ok();
+        s.rig.run_ok();
+        for id in 1..=3 {
+            s.insert(id);
+        }
+        s.rig.run_ok();
+        assert_eq!(
+            dir_parquet_id_set(&s.rig.out_dir()),
+            [1, 2, 3].into(),
+            "three single-row commits behind two idle runs' barriers"
+        );
     }
-    s.rig.run_ok();
-    assert_eq!(
-        dir_parquet_id_set(&s.rig.out_dir()),
-        [1, 2, 3].into(),
-        "three single-row commits behind two idle runs' barriers"
-    );
 }
 
 /// A changes-only stream `s` that ran once and whose checkpoint is deleted is refused by code on two runs, and the re-baseline remedy it prints delivers the row written meanwhile; returns the rig for the caller to grade its snapshot.
@@ -3245,48 +3250,50 @@ fn roast_pg_cdc_crash_in_a_re_drain_pass_stays_at_least_once() {
 #[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_large_transaction_is_atomic_across_a_mid_flush_crash() {
     let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
-    use postgres::NoTls;
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("rivet_cdc_pgatomic");
-    let slot = unique_name("rivet_atomic_slot");
-    let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
-    ))
-    .unwrap();
-    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    anchor_slot(&mut c, &slot, &[&tbl]);
-    c.execute(
-        &format!("INSERT INTO {tbl} SELECT g, g FROM generate_series(0, 11) g"),
-        &[],
-    )
-    .unwrap();
+    for make_slot in SLOT_KINDS {
+        let d = tempfile::tempdir().unwrap();
+        let tbl = unique_name("rivet_cdc_pgatomic");
+        let slot = unique_name("rivet_atomic_slot");
+        let _slot = Slot::new(slot.clone());
+        let mut c = postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls)
+            .expect("connect postgres");
+        c.batch_execute(&format!(
+            "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
+        ))
+        .unwrap();
+        let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
+        make_slot(&mut c, &slot, &[&tbl]);
+        c.execute(
+            &format!("INSERT INTO {tbl} SELECT g, g FROM generate_series(0, 11) g"),
+            &[],
+        )
+        .unwrap();
 
-    let out = d.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    let rig = Rig::pg_cdc(&tbl, &slot)
-        .cdc("rollover: 5")
-        .dest_path(out.clone());
-    let crashed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", "cdc_after_ack")]);
-    assert!(
-        !crashed.status.success(),
-        "the injected crash must fail run 1"
-    );
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let rig = Rig::pg_cdc(&tbl, &slot)
+            .cdc("rollover: 5")
+            .dest_path(out.clone());
+        let crashed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", "cdc_after_ack")]);
+        assert!(
+            !crashed.status.success(),
+            "the injected crash must fail run 1"
+        );
 
-    let rig2 = Rig::pg_cdc(&tbl, &slot).dest_path(out.clone());
-    run_rivet_ok(&rig2.config_path());
+        let rig2 = Rig::pg_cdc(&tbl, &slot).dest_path(out.clone());
+        run_rivet_ok(&rig2.config_path());
 
-    let got: std::collections::BTreeSet<i64> =
-        duckdb_dir_parquet_i64(&out, "id").into_iter().collect();
-    let want: std::collections::BTreeSet<i64> = (0..12).collect();
-    assert_eq!(
-        got,
-        want,
-        "the 12-row transaction must survive the mid-flush crash whole — got {} ids \
+        let got: std::collections::BTreeSet<i64> =
+            duckdb_dir_parquet_i64(&out, "id").into_iter().collect();
+        let want: std::collections::BTreeSet<i64> = (0..12).collect();
+        assert_eq!(
+            got,
+            want,
+            "the 12-row transaction must survive the mid-flush crash whole — got {} ids \
          (a mid-transaction ack advanced the slot past the commit and lost the tail)",
-        got.len()
-    );
+            got.len()
+        );
+    }
 }
 
 #[test]
@@ -8726,43 +8733,45 @@ fn pg_wire_row(op: &str, cells: &[Option<&str>]) -> (String, Vec<Option<String>>
 #[ignore = "live: requires docker compose stand"]
 fn pg_cdc_a_relation_name_holding_colon_space_is_delivered_not_dropped() {
     let _postgres_cdc = needs::<PostgresCdc>();
-    let cdc_db = CdcDb::new("cdc_wire_rel");
-    let slot = unique_name("rivet_wire_rel_slot").to_lowercase();
-    let _slot = Slot::new(slot.clone());
-    let mut c = cdc_db.connect();
-    c.batch_execute(&format!(
-        "CREATE SCHEMA \"s: x\"; \
+    for make_slot in SLOT_KINDS {
+        let cdc_db = CdcDb::new("cdc_wire_rel");
+        let slot = unique_name("rivet_wire_rel_slot").to_lowercase();
+        let _slot = Slot::new(slot.clone());
+        let mut c = cdc_db.connect();
+        c.batch_execute(&format!(
+            "CREATE SCHEMA \"s: x\"; \
          CREATE TABLE \"s: x\".orders (id int primary key, v text); \
          ALTER DATABASE {} SET search_path TO \"s: x\", public",
-        cdc_db.name()
-    ))
-    .unwrap();
-    anchor_slot(&mut c, &slot, &["\"s: x\".orders"]);
-    c.batch_execute(
-        "INSERT INTO \"s: x\".orders VALUES (1,'a'),(2,'b'),(3,'c'); \
+            cdc_db.name()
+        ))
+        .unwrap();
+        make_slot(&mut c, &slot, &["\"s: x\".orders"]);
+        c.batch_execute(
+            "INSERT INTO \"s: x\".orders VALUES (1,'a'),(2,'b'),(3,'c'); \
          UPDATE \"s: x\".orders SET v = 'a2' WHERE id = 1; \
          DELETE FROM \"s: x\".orders WHERE id = 2",
-    )
-    .unwrap();
-    let rig = Rig::pg_cdc("orders", &slot).source_url(cdc_db.url());
-    let batches = rig.run_and_read();
-    assert_eq!(
-        batches.iter().map(|b| b.num_rows()).sum::<usize>(),
-        5,
-        "three inserts, an update and a delete reach the destination"
-    );
-    let got = pg_wire_cells(&batches, &["id", "v"]);
-    assert_eq!(
-        got,
-        vec![
-            pg_wire_row("delete", &[Some("2"), None]),
-            pg_wire_row("insert", &[Some("1"), Some("a")]),
-            pg_wire_row("insert", &[Some("2"), Some("b")]),
-            pg_wire_row("insert", &[Some("3"), Some("c")]),
-            pg_wire_row("update", &[Some("1"), Some("a2")]),
-        ],
-        "every change of the relation reaches the destination"
-    );
+        )
+        .unwrap();
+        let rig = Rig::pg_cdc("orders", &slot).source_url(cdc_db.url());
+        let batches = rig.run_and_read();
+        assert_eq!(
+            batches.iter().map(|b| b.num_rows()).sum::<usize>(),
+            5,
+            "three inserts, an update and a delete reach the destination"
+        );
+        let got = pg_wire_cells(&batches, &["id", "v"]);
+        assert_eq!(
+            got,
+            vec![
+                pg_wire_row("delete", &[Some("2"), None]),
+                pg_wire_row("insert", &[Some("1"), Some("a")]),
+                pg_wire_row("insert", &[Some("2"), Some("b")]),
+                pg_wire_row("insert", &[Some("3"), Some("c")]),
+                pg_wire_row("update", &[Some("1"), Some("a2")]),
+            ],
+            "every change of the relation reaches the destination"
+        );
+    }
 }
 
 /// Column names holding `[`, `]:` and quotes come back as the names the table has, with their own values.
@@ -8770,40 +8779,42 @@ fn pg_cdc_a_relation_name_holding_colon_space_is_delivered_not_dropped() {
 #[ignore = "live: requires docker compose stand"]
 fn pg_cdc_column_names_holding_brackets_are_delivered_under_their_own_names() {
     let _postgres_cdc = needs::<PostgresCdc>();
-    let cdc_db = CdcDb::new("cdc_wire_col");
-    let slot = unique_name("rivet_wire_col_slot").to_lowercase();
-    let _slot = Slot::new(slot.clone());
-    let mut c = cdc_db.connect();
-    c.batch_execute(
-        "CREATE TABLE public.t (v text, \"k[1\" int primary key, \"a[b]:c\" text, \
+    for make_slot in SLOT_KINDS {
+        let cdc_db = CdcDb::new("cdc_wire_col");
+        let slot = unique_name("rivet_wire_col_slot").to_lowercase();
+        let _slot = Slot::new(slot.clone());
+        let mut c = cdc_db.connect();
+        c.batch_execute(
+            "CREATE TABLE public.t (v text, \"k[1\" int primary key, \"a[b]:c\" text, \
          \"x]: y\" int, \"q\"\"r'\" text)",
-    )
-    .unwrap();
-    anchor_slot(&mut c, &slot, &["public.t"]);
-    c.batch_execute(
-        "INSERT INTO public.t VALUES ('r',3,'zz',12,'p'),('q',2,'yy',11,'o'); \
+        )
+        .unwrap();
+        make_slot(&mut c, &slot, &["public.t"]);
+        c.batch_execute(
+            "INSERT INTO public.t VALUES ('r',3,'zz',12,'p'),('q',2,'yy',11,'o'); \
          UPDATE public.t SET \"a[b]:c\" = 's1new' WHERE \"k[1\" = 3; \
          DELETE FROM public.t WHERE \"k[1\" = 2",
-    )
-    .unwrap();
-    let rig = Rig::pg_cdc("public.t", &slot).source_url(cdc_db.url());
-    let batches = rig.run_and_read();
-    assert_eq!(
-        batches.iter().map(|b| b.num_rows()).sum::<usize>(),
-        4,
-        "two inserts, an update and a delete reach the destination"
-    );
-    let got = pg_wire_cells(&batches, &["k[1", "a[b]:c", "x]: y", "q\"r'"]);
-    assert_eq!(
-        got,
-        vec![
-            pg_wire_row("delete", &[Some("2"), None, None, None]),
-            pg_wire_row("insert", &[Some("2"), Some("yy"), Some("11"), Some("o")]),
-            pg_wire_row("insert", &[Some("3"), Some("zz"), Some("12"), Some("p")]),
-            pg_wire_row("update", &[Some("3"), Some("s1new"), Some("12"), Some("p")]),
-        ],
-        "each cell sits under the column the source gave it"
-    );
+        )
+        .unwrap();
+        let rig = Rig::pg_cdc("public.t", &slot).source_url(cdc_db.url());
+        let batches = rig.run_and_read();
+        assert_eq!(
+            batches.iter().map(|b| b.num_rows()).sum::<usize>(),
+            4,
+            "two inserts, an update and a delete reach the destination"
+        );
+        let got = pg_wire_cells(&batches, &["k[1", "a[b]:c", "x]: y", "q\"r'"]);
+        assert_eq!(
+            got,
+            vec![
+                pg_wire_row("delete", &[Some("2"), None, None, None]),
+                pg_wire_row("insert", &[Some("2"), Some("yy"), Some("11"), Some("o")]),
+                pg_wire_row("insert", &[Some("3"), Some("zz"), Some("12"), Some("p")]),
+                pg_wire_row("update", &[Some("3"), Some("s1new"), Some("12"), Some("p")]),
+            ],
+            "each cell sits under the column the source gave it"
+        );
+    }
 }
 
 /// Types whose test_decoding text IS the server's text keep arriving as that text, beside names and values that hold the wire's separators.

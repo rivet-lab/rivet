@@ -1201,6 +1201,18 @@ impl CdcScenario {
         }
     }
 
+    /// The PostgreSQL scenario with its slot made again as a `test_decoding` one, which rivet reads with its text parser.
+    pub fn on_text_slot(mut self) -> Self {
+        let argv = self.rig.cdc_cli_argv(false);
+        let at = argv.iter().position(|a| a == "--slot").expect("--slot");
+        let ScnExec::Pg(client) = &mut self.exec else {
+            panic!("only a PostgreSQL scenario has a slot")
+        };
+        drop(super::pg::Slot::new(argv[at + 1].clone()));
+        super::pg::text_slot(client, &argv[at + 1]);
+        self
+    }
+
     /// MongoDB (replica set :27018): a fresh database, one uniquely named collection, unpinned and
     /// shaped — see [`Self::mysql_with`]. The scenario's `_id`s are `i64`.
     pub fn mongo_with(label: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
