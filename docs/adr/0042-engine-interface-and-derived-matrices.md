@@ -299,7 +299,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | attestation | R | published claims, each tagged on the test that grades it | none | none | none |
 | behaviour | P | deleted as a matrix: `mode_*` rows fold into cycle (`ExportMode`, `crates/rivet-config/src/config/export.rs:864`); `config_*` rows into cross-config; `incremental_settle` and `query_text_non_ascii` become scenario rows of cross-config. Done 2026-12-23: the tests of the `mode_*` rows were already rows of chunking and cli-flag, so nothing moved to cycle | - | - | none |
 | cdc-axis | A | config fields from `schema_for!(CdcExportConfig)` (`crates/rivet-config/src/config/cdc.rs:42`, derives `JsonSchema`); crash points from `CdcPhase::ALL` (to add); shape axes as scenario rows | none; coverage from the scenario attribute of each body | none | none |
-| cdc-cli-surface | P | the `cdc` arguments of the clap tree (`Commands`, `src/cli/args.rs:62`) | `SourceType::ALL` (`crates/rivet-core/src/engine.rs:39`) | `Capability::Mode(Cdc)`; an engine-owned flag by `CdcOption::owner` (to add) | none |
+| cdc-cli-surface | A | `CdcFlag::ALL` (`tests/scenarios/src/cdc_flag.rs`), a harness axis (decision 1): one variant per flag of `rivet cdc`; `the_cdc_flag_rows_are_the_flags_of_the_command` holds it equal to the clap tree through the generated reference | `SourceType::ALL` (`crates/rivet-core/src/engine.rs:39`) | `CdcFlag::engines`: an option of one engine's stream has that engine's cell only (`only:`); the command accepts it on every other engine and does not read it | none |
 | cdc-evidence | R | seeded recall over `dev/seeded` | engines from `SourceType::answer(Capability::Mode(Cdc))`, not file presence | capability answer | none |
 | cdc | S | scenario attribute; op rows from `ChangeOp::ALL` (to add on `crates/rivet-source/src/source/cdc/mod.rs:123`) | `SourceType::ALL` | `Capability::Mode(Cdc)`, `CdcMultiTable`, `CdcPublication`, `ContinuousCdc` | none |
 | cdc-type-fidelity | A | `CommonKind::ALL`, derived in `tests/scenarios/src/kind.rs`; a `RivetType` that is no common kind and the hand value tests as scenario rows | `SourceType::ALL` | no column of that kind the change stream captures: `EngineTypes::cdc_common_kinds` does not list it | none |
@@ -343,7 +343,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | `CdcPhase` with `ALL`, one variant per crash point | `rivet-core`, beside `test_hook` (`crates/rivet-core/src/test_hook.rs:77`) | the seven `maybe_panic_at("cdc_…")` strings (`src/pipeline/cdc/mod.rs:95`, `:100`; `src/pipeline/cdc/sink.rs:388`, `:412`, `:414`, `:416`, `:606`) | cdc-axis, durability-ordering |
 | `Runner` {batch runner, CDC}, done 2026-12-24 in the harness over the product's `BatchRunner::ALL`; no product enum, which only a test would read | `tests/scenarios` | the hand `cdc` column beside `BatchRunner::ALL` | durability-ordering, runner-coverage |
 | `ChangeOp::ALL` through `enum_with_all!` | `rivet-source` | hand op rows | cdc |
-| `CdcOption` with `ALL` and `owner() -> Option<SourceType>` | `rivet-config`, beside `CdcExportConfig` | the hand engine column of engine-owned `cdc` flags (`--slot`, `--server-id`, `--capture-instance`) | cdc-cli-surface |
+| `CdcFlag` with `ALL` and `engines()`, done 2026-12-25 in the harness; no product `CdcOption`, which only a test would read | `tests/scenarios` | the hand engine column of engine-owned `cdc` flags (`--slot`, `--server-id`, `--capture-instance`) | cdc-cli-surface |
 | `SourceMethod` with `ALL`, done 2026-12-25 in the harness; no product `EngineStep`, which only a test would read | `tests/scenarios` | the hand method rows | source-conformance |
 | `FuzzTarget` with `ALL`, done 2026-12-25 in the harness; no product enum, which only a test would read | `tests/scenarios` | the hand fuzz rows | fuzz |
 | a connection-URL capability | `rivet-config`, `Capability` | hand "driver owns the parse" `na` | none yet: the url-safety rows need no engine column (2026-12-22); it is added with its first product reader (decision 2) |
@@ -377,7 +377,7 @@ A report's guard checks that the file equals its generator's output and that eve
 
 | Group | First lands | Matrices, one PR each | Waits for ADR-0044 |
 |---|---|---|---|
-| 0 | nothing; types exist | mode-transition (pair rows), resilience (crash rows), sabotage (refusal and kill rows), cross-config with behaviour, cdc-cli-surface after `CdcOption` | no |
+| 0 | nothing; types exist | mode-transition (pair rows), resilience (crash rows), sabotage (refusal and kill rows), cross-config with behaviour, cdc-cli-surface over `CdcFlag` | no |
 | 1 | scenario attribute in `tests/scenarios` | cdc (with `ChangeOp::ALL`), chunking, cli-flag, cli-surface, destination, load-mode, operator-contract, pool-split, scenario-artifact, url-safety; then the scenario rows of the group 0 and 2 matrices; fail-loud landed in this group on 2026-12-21 | no |
 | 2 | `CommonKind::ALL` | type-fidelity, warehouse-load, cdc-type-fidelity, csv-fidelity | no |
 | 3 | `EngineTypes::native_types` | type-capability | no |
@@ -396,7 +396,7 @@ Groups 0 to 6 may run in parallel within the WIP cap.
 **Owner decisions, 2026-12-21.**
 
 1. The 13 S matrices and the scenario rows are accepted as harness axes. No product enum is added only for a test to read.
-2. `EngineStep`, the connection-URL capability and `CdcOption::owner` are accepted. Each is read by product code, not only by a test. (2026-12-25: `EngineStep` found no product reader, so by this rule it is not added; source-conformance derives its rows from the traits instead.)
+2. `EngineStep`, the connection-URL capability and `CdcOption::owner` are accepted. Each is read by product code, not only by a test. (2026-12-25: `EngineStep` found no product reader, so by this rule it is not added; source-conformance derives its rows from the traits instead.) (2026-12-25: `CdcOption::owner` is not added either: no product code asks which engine owns a `rivet cdc` option; the command passes every option to every engine.)
 3. (2026-12-21, after the first fail-loud generator was found vacuous) fail-loud moves from P to S: its rows are the conditions, each a scenario body that triggers the condition through the product and declares the code it must raise, and a body never constructs the error it grades. Completeness comes from `codes::ALL`: a code whose `ErrorKind` is Refusal, Integrity or Internal with no row turns the guard RED, and no exception list stands in for a missing condition test.
 
 ### D9 - Enforcement

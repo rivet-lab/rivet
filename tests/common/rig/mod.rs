@@ -27,7 +27,7 @@ pub use invoke::Spawned;
 mod materialize;
 mod oracle;
 mod remedy;
-pub use remedy::{Refused, Remedy, Then, Walk, assert_refused};
+pub use remedy::{Refused, Remedy, Then, Walk, assert_names_the_columns_left_out, assert_refused};
 mod sabotage;
 pub use sabotage::{Damage, Stopped, Survived};
 mod stop;
@@ -1188,12 +1188,7 @@ impl CdcScenario {
         let sguard = super::pg::Slot::new(slot.clone());
         let mut client = postgres::Client::connect(super::env::postgres_cdc_url(), postgres::NoTls)
             .expect("connect postgres-cdc");
-        client
-            .batch_execute(&format!(
-                "DROP TABLE IF EXISTS {table}; CREATE TABLE {table} ({cols})"
-            ))
-            .unwrap();
-        let tguard = super::pg::PgTable::adopt_on(super::env::postgres_cdc_url(), table.clone());
+        let tguard = super::pg::pg_table_on(super::env::postgres_cdc_url(), &table, cols);
         let rows: Vec<String> = ids.map(|i| format!("({i}, {i})")).collect();
         if !rows.is_empty() {
             let values = rows.join(", ");
@@ -1478,6 +1473,29 @@ impl CdcScenario {
             |m, table| m.insert_many(table, vec![mongodb::bson::doc! { "_id": id, "v": id }]),
             |t| insert_into(t, "id, v", &format!("{id}, {id}")),
         );
+    }
+
+    /// Rows `ids`, each `(id, id)`, inserted in one transaction.
+    pub fn insert_together(&mut self, ids: &[i64]) {
+        let dual = if self.pk() == "ID" { " FROM DUAL" } else { "" };
+        let rows: Vec<String> = ids
+            .iter()
+            .map(|id| format!("SELECT {id}, {id}{dual}"))
+            .collect();
+        let values: Vec<String> = ids.iter().map(i64::to_string).collect();
+        self.churn(
+            |m, table| {
+                let ops = ids
+                    .iter()
+                    .zip(&values)
+                    .map(|(id, v)| (*id, "v", v.as_str()));
+                m.txn_updates(table, &ops.collect::<Vec<_>>());
+            },
+            |t| format!("INSERT INTO {t} (id, v) {}", rows.join(" UNION ALL ")),
+        );
+        if let ScnExec::Mssql { changes, .. } = &mut self.exec {
+            ids.iter().skip(1).for_each(|_| *changes += 1);
+        }
     }
 
     /// SQL Server's change table holds an UPDATE as two rows, so the count `settle` waits for rises by one more.

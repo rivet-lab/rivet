@@ -237,6 +237,7 @@ mod tests {
         let readable = ReadableColumns {
             columns: s(&["id"]),
             select: "SELECT \"id\" FROM \"t\"".into(),
+            unreadable: Vec::new(),
         };
         let mut src =
             ScriptedSource::over(ScriptedCatalog::default().readable("t", readable.clone()));
@@ -328,6 +329,7 @@ mod tests {
         let readable = |c: &[&str]| ReadableColumns {
             columns: s(c),
             select: String::new(),
+            unreadable: Vec::new(),
         };
         let resolved = HashMap::from([("t".to_string(), readable(&["id", "a"]))]);
         let configured = s(&["t"]);
@@ -376,7 +378,14 @@ mod tests {
     fn shown(columns: &[&str]) -> HashMap<String, ReadableColumns> {
         let columns = s(columns);
         let select = projection_sql(SqlEngine::Mysql, Some("db"), "t", &columns);
-        HashMap::from([("t".to_string(), ReadableColumns { columns, select })])
+        HashMap::from([(
+            "t".to_string(),
+            ReadableColumns {
+                columns,
+                select,
+                unreadable: Vec::new(),
+            },
+        )])
     }
 
     fn check(
