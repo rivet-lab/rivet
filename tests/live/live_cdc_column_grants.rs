@@ -194,12 +194,16 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql() {
         format!("UPDATE rivet.{table} SET pass = '{SECRET}a' WHERE id = 1"),
         format!("UPDATE rivet.{table} SET pass = '{SECRET}b', name = 'ann2' WHERE id = 1"),
         format!("INSERT INTO rivet.{table} VALUES (2, 'bob', '{SECRET}ins')"),
-        format!("INSERT INTO rivet.{table} VALUES (3, 'cid', '{SECRET}c')"),
+        format!("ALTER TABLE rivet.{table} ADD COLUMN note VARCHAR(20)"),
+        format!("UPDATE rivet.{table} SET note = '{SECRET}note' WHERE id = 1"),
+        format!("INSERT INTO rivet.{table} VALUES (3, 'cid', '{SECRET}c', '{SECRET}new')"),
         format!("DELETE FROM rivet.{table} WHERE id = 2"),
     ] {
         c.query_drop(sql).unwrap();
     }
-    rig.run_ok();
+    let run = rig.run_args(&[]);
+    assert_names_the_columns_left_out(&run, &table, "`pass`");
+    assert_names_the_columns_left_out(&run, &table, "`pass`, `note`");
 
     let parts: Vec<_> = parquet_dirs(&rig.out_dir())
         .iter()
@@ -207,8 +211,10 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql() {
         .collect();
     let (names, cells) = names_and_cells(&parts);
     assert!(
-        !names.iter().any(|n| n.eq_ignore_ascii_case("pass")),
-        "`pass` is a column of the delivered parts: {names:?}"
+        !names
+            .iter()
+            .any(|n| ["pass", "note"].iter().any(|h| n.eq_ignore_ascii_case(h))),
+        "a hidden column is one of the delivered parts: {names:?}"
     );
     assert!(
         !cells.iter().any(|v| v.contains(SECRET)),

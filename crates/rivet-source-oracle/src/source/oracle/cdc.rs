@@ -2441,6 +2441,7 @@ mod tests {
             ReadableColumns {
                 select: String::new(),
                 columns,
+                unreadable: Vec::new(),
             },
         )])
     }

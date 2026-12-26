@@ -887,6 +887,33 @@ impl MysqlChangeStream {
         Ok(read)
     }
 
+    /// Under the grants policy, the positions in `names` a change of `schema.table` keeps (`Some(None)`: not captured); the columns it leaves out are said.
+    fn kept_positions(
+        &mut self,
+        schema: &str,
+        table: &str,
+        names: &[String],
+    ) -> Option<Option<Vec<usize>>> {
+        let readable = self.readable.as_mut()?;
+        let kept = self
+            .configured_tables
+            .iter()
+            .find(|cfg| {
+                crate::source::cdc::sink::table_matches(
+                    crate::config::SourceType::Mysql,
+                    cfg,
+                    schema,
+                    table,
+                )
+            })
+            .and_then(|cfg| Some((cfg, readable.get_mut(cfg)?)))
+            .map(|(cfg, r)| {
+                say_left_out(r, cfg, names);
+                grants::kept_positions(names, &r.columns, NAMES_MATCH)
+            });
+        Some(kept)
+    }
+
     /// Re-read the grants for the privilege statements met since the last re-read.
     fn refuse_changed_grants(&mut self) -> Result<()> {
         let Some((file, log_pos)) = self.grants_pending.take() else {
@@ -1539,20 +1566,7 @@ impl MysqlChangeStream {
                         }
                     }
                 }
-                let captured_keep = self.readable.as_ref().map(|readable| {
-                    self.configured_tables
-                        .iter()
-                        .find(|cfg| {
-                            crate::source::cdc::sink::table_matches(
-                                crate::config::SourceType::Mysql,
-                                cfg,
-                                &schema,
-                                &table,
-                            )
-                        })
-                        .and_then(|cfg| readable.get(cfg))
-                        .map(|r| grants::kept_positions(&image_names, &r.columns, NAMES_MATCH))
-                });
+                let captured_keep = self.kept_positions(&schema, &table, &image_names);
                 let captured = seeded!(
                     "cdc-partial-image-projected",
                     false,
@@ -2917,6 +2931,23 @@ pub(crate) fn xa_prepare_refusal_message(schema: &str, table: &str) -> String {
          full` meanwhile.",
         crate::source::cdc::checkpoint_identity::RECOVER
     )
+}
+
+/// Warn, once for each new set of them, of the columns `table` logs in `names` and the account may not read: MySQL's catalog does not list them to it.
+fn say_left_out(readable: &mut crate::source::cdc::ReadableColumns, table: &str, names: &[String]) {
+    let hidden: Vec<&String> = names
+        .iter()
+        .filter(|n| !readable.columns.iter().any(|c| NAMES_MATCH(c, n)))
+        .collect();
+    if hidden.iter().copied().eq(&readable.unreadable) {
+        return;
+    }
+    readable.unreadable = hidden.into_iter().cloned().collect();
+    if seeded!("column-grants-left-out-unsaid", false, true)
+        && let Some(said) = readable.left_out(table)
+    {
+        log::warn!("{said}");
+    }
 }
 
 /// Whether a pending grants re-read is taken at this event: it can carry a row of a captured table or change what is captured.
@@ -6695,6 +6726,29 @@ mod quiet_end_tests {
         }
     }
 
+    /// The columns the log names and the account may not read are kept in table order, whatever the case of a name; a later set replaces them.
+    #[test]
+    fn the_hidden_columns_are_the_logged_ones_the_account_may_not_read() {
+        let mut readable = crate::source::cdc::ReadableColumns {
+            columns: vec!["id".into(), "Name".into()],
+            select: String::new(),
+            unreadable: Vec::new(),
+        };
+        let logged = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        for (names, hidden) in [
+            (logged(&["id", "name"]), logged(&[])),
+            (logged(&["id", "pass", "name"]), logged(&["pass"])),
+            (
+                logged(&["id", "pass", "name", "note"]),
+                logged(&["pass", "note"]),
+            ),
+            (logged(&["id", "name"]), logged(&[])),
+        ] {
+            super::say_left_out(&mut readable, "t", &names);
+            assert_eq!(readable.unreadable, hidden, "{names:?}");
+        }
+    }
+
     /// A grant change met in the log is not passed over when the server cannot be asked again; with none met, or no grants to hold to, nothing is asked.
     #[test]
     fn a_met_grant_change_stops_the_stream_when_the_grants_cannot_be_read_again() {
@@ -6719,6 +6773,7 @@ mod quiet_end_tests {
         let readable = ReadableColumns {
             columns: vec!["id".into()],
             select: String::new(),
+            unreadable: Vec::new(),
         };
         stream.readable = Some([("t".to_string(), readable)].into());
         assert!(stream.refuse_changed_grants().is_ok(), "no change met");

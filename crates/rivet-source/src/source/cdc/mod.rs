@@ -641,6 +641,26 @@ pub struct ReadableColumns {
     pub columns: Vec<String>,
     /// A `SELECT` of exactly those columns, every identifier quoted.
     pub select: String,
+    /// The columns the server lists but does not let the account read; a server or a view that lists none leaves it empty.
+    pub unreadable: Vec<String>,
+}
+
+impl ReadableColumns {
+    /// What the run says of the columns of `table` it leaves out; `None` when the server named none.
+    pub fn left_out(&self, table: &str) -> Option<String> {
+        (!self.unreadable.is_empty()).then(|| {
+            format!(
+                "columns_from: grants - `{table}`: not delivered, because this account may not \
+                 SELECT them: {}. A value written before a GRANT covers its column is not \
+                 delivered later",
+                self.unreadable
+                    .iter()
+                    .map(|c| format!("`{c}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+    }
 }
 
 /// What a capture run asks of its engine; the config and the command line fill every field, and an engine reads the ones it has a use for.
@@ -1709,7 +1729,20 @@ mod mod_decisions {
         ReadableColumns {
             columns: columns.iter().map(|c| c.to_string()).collect(),
             select: format!("SELECT {} FROM d.t", columns.join(", ")),
+            unreadable: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_run_names_the_columns_it_leaves_out_and_says_nothing_when_there_are_none() {
+        let mut t = readable(&["id"]);
+        assert_eq!(t.left_out("d.t"), None);
+        t.unreadable = vec!["pass".into(), "note".into()];
+        let said = t.left_out("d.t").expect("two columns are left out");
+        assert!(
+            said.contains("`d.t`: not delivered") && said.contains("`pass`, `note`."),
+            "{said}"
+        );
     }
 
     #[test]

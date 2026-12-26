@@ -891,6 +891,7 @@ mod tests {
         let readable = crate::source::cdc::ReadableColumns {
             columns: vec!["id".into()],
             select: "SELECT id FROM t".into(),
+            unreadable: Vec::new(),
         };
         let ask = |catalog: ScriptedCatalog, grants: bool| {
             let mut src = ScriptedSource::over(catalog);
