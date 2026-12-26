@@ -2968,6 +2968,44 @@ seeds:
       lib:
         cells: ["lib:only_a_committed_open_ended_last_range_leaves_a_tail_to_read"]
 
+  - name: resumed-keyset-trusts-its-stored-ranges
+    class: a resumed parallel keyset run reads the ranges its state holds even when they leave a hole in the key span or count a committed range twice
+    history: "2026-12-26, sabotage row corrupt_keyset_range_rows - a deleted pending range left 193 of 200 rows and a raised lower bound 195, exit 0 on main on every SQL engine"
+    scope: source
+    switch: resumed-keyset-trusts-its-stored-ranges
+    engines:
+      postgres:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_postgres]
+      mysql:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_mysql]
+      mssql:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_mssql]
+      mongo:
+        na: "a MongoDB parallel read keeps no per-range checkpoint (`keyset_range` is written by the SQL keyset runner only)"
+      oracle:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_oracle]
+      lib:
+        cells: ["lib:a_damaged_range_set_starts_a_fresh_pass_and_a_moved_cursor_does_not"]
+
+  - name: resumed-keyset-trusts-its-done-marks
+    class: a resumed parallel keyset run skips a range marked done that logged no part
+    history: "2026-12-26, sabotage row corrupt_keyset_range_rows - a pending range marked done left 194 of 200 rows, exit 0 on main"
+    scope: source
+    switch: resumed-keyset-trusts-its-done-marks
+    engines:
+      postgres:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_postgres]
+      mysql:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_mysql]
+      mssql:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_mssql]
+      mongo:
+        na: "a MongoDB parallel read keeps no per-range checkpoint (`keyset_range` is written by the SQL keyset runner only)"
+      oracle:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_oracle]
+      lib:
+        cells: ["lib:a_range_marked_done_without_a_part_is_read_again"]
+
   - name: cursor-continued-into-another-destination
     class: an export that continues from a stored cursor keeps it when its destination or its format was edited, so the new location holds only the rows past the cursor
     history: "2026-10-08, sabotage rows edit_destination_path_incremental and edit_format_incremental - a moved `destination.path` held 3 of 43 rows under a success manifest, and a changed `format` left parquet and csv parts in one prefix, exit 0 on main 95bef44a and on v0.31.0"
