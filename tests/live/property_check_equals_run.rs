@@ -2547,42 +2547,85 @@ fn run_prior_batch_cell(
     }
 }
 
-/// A table that gained a column since the last full run under `on_schema_drift: fail`.
-fn run_column_added_cell(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceType) {
-    let key = format!(
-        "{}/full/{}/-",
-        engine_key(e),
-        recipe_key(Recipe::ColumnAdded)
-    );
-    let Some(eng) = sql_of(e) else {
-        let why = "a collection is read as the same two columns whatever its documents hold";
-        return emit(rows, &key, Outcome::NotGraded, why);
-    };
-    let dir = tempfile::tempdir().expect("dir").keep();
-    let made = caught(|| {
-        let fx = fixture(e, ExportMode::Full).expect("a table");
-        let yaml = format!(
-            "source:\n  type: {}\n  url_env: {URL_ENV}\nexports:\n  - name: pm_check_equals_run\n    table: {}\n    mode: full\n    on_schema_drift: fail\n    format: parquet\n    destination: {{ type: local, path: \"{}\" }}\n",
-            engine_label(e),
-            fx.table,
-            dir.join("out").display()
-        );
-        let h = raw_harness(yaml, dir.clone(), Some(live_url(e)));
-        let v = guarded(|| (h.run)());
-        assert_eq!(v.exit, 0, "the prior run failed: {}", v.first);
-        eng.exec(&format!("ALTER TABLE {} ADD extra INT", fx.table));
-        (h, fx)
-    });
-    let (h, _fx) = match made {
-        Ok(made) => made,
-        Err(why) => {
-            let why = format!("{NO_FIXTURE} {why}");
-            return emit(rows, &key, Outcome::NotGraded, &why);
+/// A batch export of a fixture table that `run` refuses by `code`: its lines, and the SQL that changes the table after a first run that delivers.
+struct CatalogCase {
+    mode: &'static str,
+    key: &'static str,
+    lines: String,
+    after_a_run: Option<fn(&str) -> String>,
+    code: &'static str,
+}
+
+/// The [`CatalogCase`]s of the source `e`.
+fn catalog_cases(e: SourceType) -> [CatalogCase; 3] {
+    let id = spell(e, "id");
+    let other_case = if id == "id" { "ID" } else { "id" };
+    [
+        CatalogCase {
+            mode: "full",
+            key: recipe_key(Recipe::ColumnAdded),
+            lines: "on_schema_drift: fail".to_string(),
+            after_a_run: Some(|t| format!("ALTER TABLE {t} ADD extra INT")),
+            code: "RIVET_RUN_SCHEMA_DRIFT",
+        },
+        CatalogCase {
+            mode: "incremental",
+            key: "prior-table-dropped",
+            lines: format!("cursor_column: {id}"),
+            after_a_run: Some(|t| format!("DROP TABLE {t}")),
+            code: "RIVET_SOURCE_TABLE_NOT_FOUND",
+        },
+        CatalogCase {
+            mode: "full",
+            key: "override-key-other-case",
+            lines: format!("columns: {{ {other_case}: int64 }}"),
+            after_a_run: None,
+            code: "RIVET_CONFIG_COLUMN_OVERRIDE_CASE",
+        },
+    ]
+}
+
+/// The cells of [`catalog_cases`], graded on every pre-run command.
+fn run_catalog_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceType) {
+    for case in catalog_cases(e) {
+        let key = format!("{}/{}/{}/-", engine_key(e), case.mode, case.key);
+        let Some(eng) = sql_of(e) else {
+            let why = "a collection is read as the same two columns whatever its documents hold, and in full mode only";
+            emit(rows, &key, Outcome::NotGraded, why);
+            continue;
+        };
+        between_steps();
+        let dir = tempfile::tempdir().expect("dir").keep();
+        let made = caught(|| {
+            let fx = fixture(e, ExportMode::Full).expect("a table");
+            let yaml = format!(
+                "source:\n  type: {}\n  url_env: {URL_ENV}\nexports:\n  - name: pm_check_equals_run\n    table: {}\n    mode: {}\n    {}\n    format: parquet\n    destination: {{ type: local, path: \"{}\" }}\n",
+                engine_label(e),
+                fx.table,
+                case.mode,
+                case.lines,
+                dir.join("out").display()
+            );
+            let h = raw_harness(yaml, dir.clone(), Some(live_url(e)));
+            if let Some(change) = case.after_a_run {
+                let v = guarded(|| (h.run)());
+                assert_eq!(v.exit, 0, "the prior run failed: {}", v.first);
+                eng.exec(&change(&fx.table));
+            }
+            (h, fx)
+        });
+        let (h, _fx) = match made {
+            Ok(made) => made,
+            Err(why) => {
+                let why = format!("{NO_FIXTURE} {why}");
+                emit(rows, &key, Outcome::NotGraded, &why);
+                continue;
+            }
+        };
+        for (pair, o, ev) in grade_cell(&h, Expect::Refuse, codes) {
+            let (o, ev) = provoked(o, ev, case.code);
+            emit(rows, &format!("{key}/{pair}"), o, &ev);
         }
-    };
-    for (pair, o, ev) in grade_cell(&h, Expect::Refuse, codes) {
-        let (o, ev) = provoked(o, ev, "RIVET_RUN_SCHEMA_DRIFT");
-        emit(rows, &format!("{key}/{pair}"), o, &ev);
     }
 }
 
@@ -2685,7 +2728,7 @@ fn run_prior_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceTy
             | Recipe::TableRejoined
             | Recipe::TableReplaced
             | Recipe::CheckpointUnusable => run_prior_cdc_cell(rows, codes, e, r),
-            Recipe::ColumnAdded => run_column_added_cell(rows, codes, e),
+            Recipe::ColumnAdded => run_catalog_cells(rows, codes, e),
             Recipe::CursorSwitched | Recipe::DestinationMoved => {
                 run_prior_batch_cell(rows, codes, e, r)
             }
