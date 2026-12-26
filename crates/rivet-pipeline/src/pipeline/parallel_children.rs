@@ -19,8 +19,9 @@ use crate::host_env::EnvVar;
 fn adopt_child_event(line: &str, retries_seen: &mut u64) -> serde_json::Result<ChildEvent> {
     let ev: ChildEvent = serde_json::from_str(line)?;
     if let ChildEvent::Finished { dest_retries, .. } = &ev {
-        crate::destination::add_transient_retries(dest_retries.saturating_sub(*retries_seen));
-        *retries_seen = (*retries_seen).max(*dest_retries);
+        let seen = (*dest_retries).max(*retries_seen);
+        crate::destination::add_transient_retries(seen - *retries_seen);
+        *retries_seen = seen;
     }
     Ok(ev)
 }
@@ -403,7 +404,7 @@ pub(super) fn representative_error(
     if n < threshold {
         return None;
     }
-    let more = failed.len().saturating_sub(n);
+    let more = failed.len() - n;
     let tail = if more > 0 {
         format!(" (and {more} more child failure(s), not all this class)")
     } else {

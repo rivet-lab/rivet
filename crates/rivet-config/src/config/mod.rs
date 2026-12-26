@@ -1036,6 +1036,8 @@ impl Config {
         }
         Knob::workers(&scope, export.parallel)?;
         Knob::megabytes(&scope, "chunk_size_memory_mb", export.chunk_size_memory_mb)?;
+        let budget = export.destination.oneshot_budget_mb;
+        Knob::megabytes(&scope, "destination.oneshot_budget_mb", budget)?;
         if let Some(p) = &export.parquet {
             p.check_ceilings(&scope)?;
         }

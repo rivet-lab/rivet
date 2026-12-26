@@ -1260,7 +1260,12 @@ fn pool_worker(w: &PoolWorker<'_>) {
         let pair = match StateStore::open(config_path) {
             Ok(st) => {
                 let mut unit_opts = opts;
-                unit_opts.resume = super::split::unit_resume(export, resume, &st);
+                unit_opts.resume = crate::pipeline::split::unit_resume(
+                    export,
+                    &config.source.state_key(),
+                    resume,
+                    &st,
+                );
                 job::run_export_job(config_path, config, export, &st, config_dir, &unit_opts)
             }
             Err(e) => {
@@ -1319,6 +1324,7 @@ impl PoolTally {
 /// Predict the pool's per-export cost, print the makespan line, and return the dispatch order and predicted makespan.
 fn predict_and_announce_pool(
     state: &StateStore,
+    source: &str,
     effective: &[ExportConfig],
     realized: Option<&super::split::Realized>,
     m: usize,
@@ -1326,6 +1332,7 @@ fn predict_and_announce_pool(
     let no_seeds = std::collections::BTreeMap::new();
     let predicted = super::pool::predict_items(
         state,
+        source,
         effective
             .iter()
             .map(|e| (e.name.as_str(), is_parallel_safe(e))),
@@ -1429,6 +1436,7 @@ pub(crate) fn run_pool(
     let predicted_pre: Vec<(super::pool::PoolItem, super::pool::PredictedFrom)> =
         super::pool::predict_items(
             &state,
+            &config.source.state_key(),
             effective
                 .iter()
                 .map(|e| (e.name.as_str(), is_parallel_safe(e))),
@@ -1462,8 +1470,13 @@ pub(crate) fn run_pool(
         }
     }
 
-    let (order, predicted_secs) =
-        predict_and_announce_pool(&state, &effective, realized.as_ref(), m);
+    let (order, predicted_secs) = predict_and_announce_pool(
+        &state,
+        &config.source.state_key(),
+        &effective,
+        realized.as_ref(),
+        m,
+    );
 
     let pending: Vec<&ExportConfig> = effective.iter().collect();
     {
@@ -2254,7 +2267,7 @@ mod pool_harm_tests {
         let at = waves
             .find("degenerate_parallel_warning(")
             .expect("run_waves must call the diagnostic");
-        let statement = &waves[at.saturating_sub(200)..waves.len().min(at + 400)];
+        let statement = &waves[at.max(200) - 200..waves.len().min(at + 400)];
         assert!(
             statement.contains("log::warn!"),
             "the diagnostic must be emitted at WARN — the default log filter is \

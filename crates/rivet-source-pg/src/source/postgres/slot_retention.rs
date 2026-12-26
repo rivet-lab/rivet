@@ -63,7 +63,7 @@ pub(crate) fn pg_foreign_slots_warning(
         })
         .collect::<Vec<_>>()
         .join(", ");
-    let more = foreign.len().saturating_sub(10);
+    let more = foreign.len() - foreign.len().min(10);
     let tail = if more > 0 {
         format!(" and {more} more")
     } else {

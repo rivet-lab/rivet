@@ -301,6 +301,7 @@ fn unique_cap_emits_warn_issue_not_fail() {
     set.insert(0u64);
     set.insert(1u64);
     sink.quality.unique_sets.insert("id".into(), set);
+    sink.quality.unique_non_null_counts.insert("id".into(), 2);
     let issues = sink.run_quality_checks();
     assert_eq!(issues.len(), 1);
     assert_eq!(issues[0].severity, crate::quality::Severity::Warn);

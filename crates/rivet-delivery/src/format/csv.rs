@@ -459,8 +459,14 @@ fn write_timestamp(
     Ok(())
 }
 
+/// The data rows of a CSV part: its records less the header, none in a file without one.
+pub fn csv_data_rows(path: &Path) -> Result<usize> {
+    let records = count_csv_records(path)?;
+    Ok(records - records.min(1))
+}
+
 /// Counts RFC-4180 records by streaming the file.
-pub fn count_csv_records(path: &Path) -> Result<usize> {
+fn count_csv_records(path: &Path) -> Result<usize> {
     let file = std::fs::File::open(path).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     let mut reader = std::io::BufReader::new(file);
     let mut records = 0usize;

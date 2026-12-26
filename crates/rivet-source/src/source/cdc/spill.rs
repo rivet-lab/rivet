@@ -2144,13 +2144,12 @@ mod event_cost {
             v.push(narrow(i, &names, &pos));
         }
         let after = rss_bytes();
-        let per =
-            crate::test_num::f64_of(after.saturating_sub(before)) / crate::test_num::f64_of(N);
+        let per = crate::test_num::f64_of(after.max(before) - before) / crate::test_num::f64_of(N);
         let estimated: usize = v.iter().map(ChangeEvent::estimated_bytes).sum();
         println!(
             "{N} narrow events: RSS +{:.0} MB -> {per:.0} B/event | \
              estimated_bytes says {:.0} B/event | the cap under-counts {:.1}x",
-            crate::test_num::f64_of(after.saturating_sub(before)) / 1e6,
+            crate::test_num::f64_of(after.max(before) - before) / 1e6,
             crate::test_num::f64_of(estimated) / crate::test_num::f64_of(N),
             per / (crate::test_num::f64_of(estimated) / crate::test_num::f64_of(N)),
         );
@@ -2160,8 +2159,8 @@ mod event_cost {
         let end = rss_bytes();
         println!(
             "{N} cloned positions alone: RSS +{:.0} MB -> {:.0} B/clone",
-            crate::test_num::f64_of(end.saturating_sub(mid)) / 1e6,
-            crate::test_num::f64_of(end.saturating_sub(mid)) / crate::test_num::f64_of(N),
+            crate::test_num::f64_of(end.max(mid) - mid) / 1e6,
+            crate::test_num::f64_of(end.max(mid) - mid) / crate::test_num::f64_of(N),
         );
         assert_eq!(v.len(), usize::try_from(N).unwrap());
         assert_eq!(shared.len(), usize::try_from(N).unwrap());

@@ -239,10 +239,10 @@ impl MovedIn {
         self.held.values().map(|h| h.at).min().unwrap_or(len)
     }
 
-    /// The first `rows` of the open part were written out and left it.
+    /// The first `rows` of the open part, no more than [`Self::settled`], were written out and left it.
     pub fn written(&mut self, rows: usize) {
         for h in self.held.values_mut() {
-            h.at = h.at.saturating_sub(rows);
+            h.at -= rows;
         }
     }
 
