@@ -5179,6 +5179,27 @@ mod tests {
         }
     }
 
+    /// The connection's own database is the server's answer, empty for a URL without one.
+    #[test]
+    fn the_own_database_is_what_the_server_says() {
+        for (answer, own_db) in [(Some("shop"), "shop"), (None, "")] {
+            let url = crate::mysql::fake_server::answering("DATABASE()", answer);
+            let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
+            assert_eq!(MysqlChangeStream::own_db_on(&mut conn).unwrap(), own_db);
+        }
+    }
+
+    /// A bare name whose lookup the server does not answer is an error; a qualified one is not looked up.
+    #[test]
+    fn a_bare_name_the_server_does_not_look_up_is_an_error() {
+        let url = crate::mysql::fake_server::answering("nothing", None);
+        let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
+        let mut databases =
+            |name: &str| MysqlChangeStream::bare_name_databases(&mut conn, "db", &[name.into()]);
+        assert!(databases("db.t").unwrap().is_empty());
+        assert!(databases("t").is_err());
+    }
+
     /// Live: every question of the open, asked on a session the server has killed, stops the open.
     #[test]
     #[ignore = "live: requires docker compose mysql (binlog_format=ROW)"]

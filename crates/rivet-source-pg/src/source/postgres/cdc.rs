@@ -559,16 +559,18 @@ impl PgChangeStream {
               WHERE c.relkind IN ('r', 'p')",
             &[&tables],
         );
-        let rows = match read {
-            Err(_) if seeded!("cdc-open-check-error-read-as-no", true, false) => Vec::new(),
-            read => read.map_err(|e| {
-                crate::error::coded_driver(
-                    crate::error::codes::SOURCE_QUERY_FAILED,
-                    "pg cdc: reading the replica identity of the captured tables",
-                    e,
-                )
-            })?,
-        };
+        let rows = seeded!(
+            "cdc-open-check-error-read-as-no",
+            read.or_else(|_| Ok(Vec::new())),
+            read
+        )
+        .map_err(|e: postgres::Error| {
+            crate::error::coded_driver(
+                crate::error::codes::SOURCE_QUERY_FAILED,
+                "pg cdc: reading the replica identity of the captured tables",
+                e,
+            )
+        })?;
         Ok(rows
             .iter()
             .map(|r| {
