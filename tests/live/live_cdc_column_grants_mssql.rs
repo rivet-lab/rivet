@@ -17,7 +17,7 @@ is seen when rivet reads each batch of the change table, not when it happens: th
 and nothing of that batch is delivered, but a REVOKE undone before the next read is not seen.";
 
 /// A login that may SELECT only `columns` of `dbo.table`; dropped with it.
-struct GrantLogin(String);
+pub(crate) struct GrantLogin(pub(crate) String);
 
 impl GrantLogin {
     /// A login with `grant` on the table, the documented `cdc` schema read and the performance-state read `rivet check` probes.
@@ -40,11 +40,11 @@ impl GrantLogin {
     }
 
     /// As `new`, with `SELECT` on the whole table.
-    fn whole_table(table: &str) -> Self {
+    pub(crate) fn whole_table(table: &str) -> Self {
         Self::with(&format!("GRANT SELECT ON dbo.{table}"))
     }
 
-    fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         mssql_cdc_url().replace("sa:Rivet_Passw0rd!@", &format!("{}:{PW}@", self.0))
     }
 }

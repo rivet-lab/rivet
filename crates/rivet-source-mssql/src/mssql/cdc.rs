@@ -13,7 +13,8 @@ use super::MssqlClient;
 use super::arrow_convert::{
     cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text, utf8_is_rendered,
 };
-use super::capture_lag::{STEP, STEPS, Types, types_sql};
+use super::capture_lag::{Column, STEP, STEPS, Types, types_sql};
+use super::instance_catalog::{all_rows, captured_names, first_rows, literal};
 use super::partition_switch::{
     RecordedDdl, first_switch, history_sql, is_denied, refusal, unread_warning,
 };
@@ -21,7 +22,9 @@ use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
 use crate::source::cdc::value::RivetValue;
-use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position};
+use crate::source::cdc::{
+    ChangeEvent, ChangeOp, ChangeStream, DrainMode, MSSQL_CDC_HINT, Position, with_setup_hint,
+};
 use crate::source::require_tls_or_loopback;
 use crate::types::hex_bytes;
 
@@ -37,41 +40,47 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
     };
 
 /// The query for the table's columns the capture instance carries by name vs all it must carry, as `name:got/all`; `all` is the table's column count, or the readable count under `columns_from: grants`.
-fn row_image_sql(capture_instance: &str, readable: Option<usize>) -> String {
+pub(super) fn row_image_sql(capture_instance: &str, readable: Option<usize>) -> String {
     let all = match readable {
         Some(n) => n.to_string(),
-        None => "(SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = t.object_id)".into(),
+        None => "(SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = @source)".into(),
     };
+    if seeded!("mssql-catalog-read-joins-the-cdc-tables", true, false) {
+        return format!(
+            "SELECT t.name + ':' + CAST((SELECT COUNT(*) FROM sys.columns sc \
+                 WHERE sc.object_id = t.object_id AND sc.name IN \
+                   (SELECT cc.column_name FROM cdc.captured_columns cc \
+                     WHERE cc.object_id = ct.object_id)) AS varchar(12)) + '/' + \
+                 CAST((SELECT COUNT(*) FROM sys.columns sc \
+                        WHERE sc.object_id = t.object_id) AS varchar(12)) \
+             FROM cdc.change_tables ct JOIN sys.tables t ON t.object_id = ct.source_object_id \
+             WHERE ct.capture_instance = {}",
+            literal(capture_instance),
+        );
+    }
     let carried = seeded!(
         "mssql-row-image-counts-columns",
-        "(SELECT COUNT(*) FROM cdc.captured_columns cc WHERE cc.object_id = ct.object_id)",
-        "(SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = t.object_id \
-          AND sc.name IN (SELECT cc.column_name FROM cdc.captured_columns cc \
-                          WHERE cc.object_id = ct.object_id))"
+        "(SELECT COUNT(*) FROM @captured)",
+        "(SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = @source \
+          AND sc.name IN (SELECT name FROM @captured))"
     );
     format!(
-        "SELECT t.name + ':' + CAST({carried} AS varchar(12)) + '/' + \
-                CAST({all} AS varchar(12)) \
-         FROM cdc.change_tables ct \
-         JOIN sys.tables t ON t.object_id = ct.source_object_id \
-         WHERE ct.capture_instance = '{ci}'",
-        ci = capture_instance.replace('\'', "''"),
+        "{} SELECT @table + ':' + CAST({carried} AS varchar(12)) + '/' + \
+                CAST({all} AS varchar(12)) WHERE @table IS NOT NULL",
+        captured_names(&literal(capture_instance)),
     )
 }
 
 /// The query for captured char/varchar/text columns whose codepage differs from the database's, as `schema.table.column`.
-fn lossy_columns_sql(capture_instance: &str) -> String {
+pub(super) fn lossy_columns_sql(capture_instance: &str) -> String {
     format!(
-        "SELECT s.name + '.' + t.name + '.' + sc.name \
-         FROM cdc.change_tables ct \
-         JOIN sys.tables t ON t.object_id = ct.source_object_id \
-         JOIN sys.schemas s ON s.schema_id = t.schema_id \
-         JOIN cdc.captured_columns cc ON cc.object_id = ct.object_id \
-         JOIN sys.columns sc ON sc.object_id = t.object_id AND sc.name = cc.column_name \
-         WHERE ct.capture_instance = '{ci}' AND sc.system_type_id IN (35, 167, 175) \
+        "{} SELECT @schema + '.' + @table + '.' + sc.name \
+         FROM sys.columns sc \
+         WHERE sc.object_id = @source AND sc.name IN (SELECT name FROM @captured) \
+           AND sc.system_type_id IN (35, 167, 175) \
            AND COLLATIONPROPERTY(sc.collation_name, 'CodePage') <> \
                COLLATIONPROPERTY(CONVERT(sysname, DATABASEPROPERTYEX(DB_NAME(), 'Collation')), 'CodePage')",
-        ci = capture_instance.replace('\'', "''"),
+        captured_names(&literal(capture_instance)),
     )
 }
 
@@ -131,50 +140,62 @@ pub(crate) fn row_image_verdict(
     }
 }
 
-/// The first column of a query's rows as text; `None` when the query fails.
+/// The first column of a query's rows as text; none when the login may not read what it names, an error when the server did not answer.
 fn first_column_on(
     rt: &tokio::runtime::Runtime,
     client: &mut MssqlClient,
     sql: String,
-) -> Option<Vec<String>> {
-    let rows = rt
-        .block_on(async { client.simple_query(sql).await?.into_first_result().await })
-        .ok()?;
-    Some(
-        rows.iter()
-            .filter_map(|r| r.get::<&str, _>(0).map(str::to_string))
-            .collect(),
-    )
+) -> Result<Vec<String>> {
+    let read = first_rows(rt, client, &sql);
+    let rows = match read {
+        Ok(rows) => rows,
+        Err(e) if is_denied(e.code()) => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(with_setup_hint(
+                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+                MSSQL_CDC_HINT,
+            ));
+        }
+    };
+    Ok(rows
+        .iter()
+        .filter_map(|r| r.get::<&str, _>(0).map(str::to_string))
+        .collect())
 }
 
 /// The row-image verdict of a capture instance from the answers of `ask`, counting columns only when `count_columns`.
 fn row_image_with(
-    ask: &mut dyn FnMut(String) -> Option<Vec<String>>,
+    ask: &mut dyn FnMut(String) -> Result<Vec<String>>,
     capture_instance: &str,
     readable: Option<usize>,
     count_columns: bool,
-) -> crate::source::cdc::RowImage {
+) -> Result<crate::source::cdc::RowImage> {
+    let mut answer = |sql: String| {
+        let read = ask(sql);
+        seeded!(
+            "cdc-open-check-error-read-as-no",
+            Ok(read.as_ref().map(Clone::clone).unwrap_or_default()),
+            read
+        )
+    };
     let named = if count_columns {
-        match ask(row_image_sql(capture_instance, readable)) {
-            Some(named) => named,
-            None => return crate::source::cdc::RowImage::Whole,
-        }
+        answer(row_image_sql(capture_instance, readable))?
     } else {
         Vec::new()
     };
-    let lossy = ask(lossy_columns_sql(capture_instance)).unwrap_or_default();
-    row_image_verdict(&named, &lossy, readable.is_some())
+    let lossy = answer(lossy_columns_sql(capture_instance))?;
+    Ok(row_image_verdict(&named, &lossy, readable.is_some()))
 }
 
 /// The refusal of a partial row image from the answers of `ask`; the column count is asked unless `columns_from: grants` judges the readable columns instead.
 fn refuse_partial_with(
-    ask: &mut dyn FnMut(String) -> Option<Vec<String>>,
+    ask: &mut dyn FnMut(String) -> Result<Vec<String>>,
     capture_instance: &str,
     columns_from_grants: bool,
 ) -> Result<()> {
     crate::source::cdc::refuse_a_partial_image(
         crate::config::SourceType::Mssql,
-        row_image_with(ask, capture_instance, None, !columns_from_grants),
+        row_image_with(ask, capture_instance, None, !columns_from_grants)?,
     )
 }
 
@@ -250,13 +271,34 @@ CDC change-table retention (the cleanup job removed it). Resuming would silently
     )
 }
 
+/// The rows of the answer of [`types_sql`], whichever of its reads gave them.
+fn types_in(sets: &[Vec<tiberius::Row>]) -> Types {
+    let rows: Vec<Column> = sets
+        .iter()
+        .flatten()
+        .filter_map(|r| {
+            let text = |i: usize| r.get::<&str, _>(i).map(str::to_string);
+            Some(Column {
+                side: text(0)?,
+                name: text(1)?,
+                id: r.get(2)?,
+                system_type: r.get(3)?,
+                spelled: text(4)?,
+            })
+        })
+        .collect();
+    Types::of(&rows)
+}
+
 /// A failed poll: a position below retention by its own code, anything else with the setup hint.
 fn poll_failure(e: tiberius::error::Error) -> anyhow::Error {
     if is_retention_gap(e.code()) {
         crate::error::CodedError::new(crate::error::codes::SOURCE_CDC_LOG_GAP, e.to_string()).into()
     } else {
-        anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
-            .context(crate::source::cdc::MSSQL_CDC_HINT)
+        with_setup_hint(
+            anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+            MSSQL_CDC_HINT,
+        )
     }
 }
 
@@ -724,7 +766,7 @@ pub(crate) fn refuse_a_lost_position(
         poll_floor(capture_instance, &after(&lsn)),
         refuse_below_floor()
     );
-    rt.block_on(async { client.simple_query(ask).await?.into_results().await })
+    all_rows(&rt, &mut client, &ask)
         .map(drop)
         .map_err(poll_failure)
 }
@@ -756,7 +798,13 @@ fn captured_relation(
             .get::<&str, _>(0)
             .zip(row.get::<&str, _>(1))
             .map(|(s, t)| (s.to_string(), t.to_string())),
-        Err(_) => None,
+        Err(e) if is_denied(e.code()) => None,
+        Err(e) => {
+            return Err(with_setup_hint(
+                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+                MSSQL_CDC_HINT,
+            ));
+        }
     };
     let (schema, table) = meta.unwrap_or_else(|| {
         ci.split_once('_')
@@ -931,7 +979,7 @@ impl MssqlChangeStream {
         }
         let sql = history_sql(&self.capture_instance, self.from_lsn.as_deref());
         let Self { rt, client, .. } = self;
-        let read = rt.block_on(async { client.simple_query(sql).await?.into_first_result().await });
+        let read = first_rows(rt, client, &sql);
         let history = match read {
             Ok(history) => history,
             Err(e) if is_denied(e.code()) => {
@@ -940,8 +988,10 @@ impl MssqlChangeStream {
                 return Ok(());
             }
             Err(e) => {
-                return Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
-                    .context(crate::source::cdc::MSSQL_CDC_HINT));
+                return Err(with_setup_hint(
+                    anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+                    MSSQL_CDC_HINT,
+                ));
             }
         };
         let history = history.iter().filter_map(|r| {
@@ -992,17 +1042,14 @@ impl MssqlChangeStream {
         }
         let sql = types_sql(&self.capture_instance);
         let Self { rt, client, .. } = self;
-        let read = rt.block_on(async { client.simple_query(sql).await?.into_first_result().await });
-        match read {
-            Ok(rows) if !rows.is_empty() => {
-                return Ok(Some(Types::of(rows.iter().filter_map(|r| {
-                    let text = |i: usize| r.get::<&str, _>(i).map(str::to_string);
-                    Some((text(0)?, text(1)?, text(2)?))
-                }))));
-            }
+        let read = all_rows(rt, client, &sql);
+        match read.map(|sets| types_in(&sets)) {
+            Ok(types) if !types.is_empty() => return Ok(Some(types)),
             Err(e) if !is_denied(e.code()) => {
-                return Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
-                    .context(crate::source::cdc::MSSQL_CDC_HINT));
+                return Err(with_setup_hint(
+                    anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+                    MSSQL_CDC_HINT,
+                ));
             }
             Ok(_) | Err(_) => {}
         }
@@ -1014,8 +1061,7 @@ impl MssqlChangeStream {
     /// The rows of one poll as the change table holds them.
     fn read_poll(&mut self, sql: &str) -> Result<Vec<tiberius::Row>> {
         let Self { rt, client, .. } = self;
-        rt.block_on(async { client.simple_query(sql).await?.into_first_result().await })
-            .map_err(poll_failure)
+        first_rows(rt, client, sql).map_err(poll_failure)
     }
 
     /// Poll ONE **bounded batch** of the change table into `pending`.
@@ -1151,10 +1197,10 @@ impl MssqlChangeStream {
 }
 
 impl ChangeStream for MssqlChangeStream {
-    fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
+    fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
         use crate::source::cdc::RowImage;
         if seeded!("cdc-stdout-partial-image", _tables.is_empty(), false) {
-            return RowImage::Whole;
+            return Ok(RowImage::Whole);
         }
         let readable = self.readable_count();
         let Self {
@@ -1993,11 +2039,11 @@ mod tests {
     fn the_row_image_query_names_the_capture_instance_and_escapes_it() {
         let sql = row_image_sql("dbo_orders", None);
         assert!(
-            sql.contains("WHERE ct.capture_instance = 'dbo_orders'"),
+            sql.contains("WHERE capture_instance = 'dbo_orders'"),
             "{sql}"
         );
         assert!(
-            row_image_sql("a'b", None).contains("ct.capture_instance = 'a''b'"),
+            row_image_sql("a'b", None).contains("capture_instance = 'a''b'"),
             "a quote in the instance name is doubled"
         );
     }
@@ -2005,7 +2051,7 @@ mod tests {
     /// The denominator is the table's column count, or the readable count under `columns_from: grants`.
     #[test]
     fn the_row_image_query_counts_against_the_table_or_the_readable_columns() {
-        let table = "'/' + CAST((SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = t.object_id) AS varchar(12))";
+        let table = "'/' + CAST((SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = @source) AS varchar(12))";
         assert!(row_image_sql("ci", None).contains(table));
         let grants = row_image_sql("ci", Some(2));
         assert!(grants.contains("'/' + CAST(2 AS varchar(12))"), "{grants}");
@@ -2017,10 +2063,7 @@ mod tests {
     fn the_row_image_query_counts_the_tables_columns_the_instance_carries_by_name() {
         for sql in [row_image_sql("ci", None), row_image_sql("ci", Some(2))] {
             assert!(
-                sql.contains(
-                    "AND sc.name IN (SELECT cc.column_name FROM cdc.captured_columns cc \
-                          WHERE cc.object_id = ct.object_id)"
-                ),
+                sql.contains("sc.object_id = @source AND sc.name IN (SELECT name FROM @captured)"),
                 "{sql}"
             );
             assert!(!sql.contains("GROUP BY"), "{sql}");
@@ -2101,7 +2144,7 @@ mod tests {
                 &mut |sql: String| {
                     let codepage = sql.contains("COLLATIONPROPERTY");
                     asked.push(codepage);
-                    Some(if codepage {
+                    Ok(if codepage {
                         lossy.iter().map(|c| c.to_string()).collect()
                     } else {
                         vec![columns.to_string()]
@@ -2127,11 +2170,12 @@ mod tests {
             let why = format!("{:#}", out.expect_err("a lossy codepage must refuse"));
             assert!(why.contains("dbo.t.v"), "{why}");
         }
-        let mut dead = |_: String| None;
-        assert!(
-            refuse_partial_with(&mut dead, "dbo_t", false).is_ok(),
-            "an unanswered query is no evidence of a partial image"
-        );
+        for grants in [false, true] {
+            let mut deadlocked = |_: String| Err(test_anyhow!("deadlock victim"));
+            let why = refuse_partial_with(&mut deadlocked, "dbo_t", grants)
+                .expect_err("a question the server did not answer is not a no");
+            assert_eq!(why.to_string(), "deadlock victim");
+        }
     }
 
     /// A delete row refuses by code only when it carries a legacy LOB column; the meta columns never count.
