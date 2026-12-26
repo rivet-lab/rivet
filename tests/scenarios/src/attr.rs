@@ -5713,6 +5713,30 @@ define_scenarios! {
             stem: "a_repair_the_manifest_does_not_name_is_still_owed",
         }),
     };
+    ContractQualityContinued => {
+        matrix: OperatorContract,
+        id: "quality_continued",
+        what: "a run stopped part-way and continued with `--resume` grades `quality:` on every part, the stopped run's too: a repeated value and a NULL in them fail it (exit 3, no `_SUCCESS`), clean data passes, and CSV parts, where empty and NULL look alike, stop it; MongoDB's two columns cannot be NULL or repeat",
+        codes: &[codes::RUN_QUALITY_UNVERIFIED],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_continued_run_is_graded_on_every_part",
+            stem: "a_continued_run_is_graded_on_every_part",
+        }),
+    };
+    ContractQualityUnderSplit => {
+        matrix: OperatorContract,
+        id: "quality_under_split",
+        what: "`apply --pool --split` grades `quality:` over the whole export: `row_count_min` of the whole passes, and a value repeated in two units fails the run and leaves no `_SUCCESS`, also under `--resume`",
+        codes: &[],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_split_export_is_graded_as_one",
+            stem: "a_split_export_is_graded_as_one",
+        }),
+    };
     ContractCdcBaselineUnderReconcile => {
         matrix: OperatorContract,
         id: "cdc_baseline_under_reconcile",

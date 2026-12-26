@@ -434,6 +434,8 @@ Splits a `full`, `chunked` or `incremental` export's rows into Hive-style
 | `unique_columns` | list of strings | Fail if values are not unique |
 | `unique_max_entries` | integer | Cap on distinct values tracked per column during uniqueness checks. When reached, a `Warn` is emitted and checking stops for that column; duplicates already found before the cap still fail the run. Prevents unbounded memory growth on high-cardinality columns (UUIDs, email addresses, event IDs). |
 
+The rules are graded once over the whole export: a run continued after a crash reads the earlier Parquet parts back for `null_ratio_max` and `unique_columns` (CSV parts end it with `RIVET_RUN_QUALITY_UNVERIFIED`), and `apply --pool --split` grades all units together.
+
 Uniqueness tracking uses typed xxHash3-64 internally — numeric and binary columns are hashed directly from raw bytes without string formatting. `unique_max_entries` is the primary knob to control memory on very large tables.
 
 Example:

@@ -26,6 +26,8 @@ pub struct RunOptions<'a> {
     pub strict: bool,
     /// The engine assembly the bin hands to the run.
     pub engines: crate::source::engine_interface::Engines,
+    /// The quality measurements the units of a split export share.
+    pub(crate) split_quality: Option<&'a crate::pipeline::quality_readback::SplitQuality>,
 }
 
 impl RunOptions<'_> {
@@ -44,6 +46,7 @@ impl RunOptions<'_> {
             parallel_snapshots: false,
             strict: false,
             engines,
+            split_quality: None,
         }
     }
 }
@@ -402,6 +405,7 @@ pub fn run(
         parallel_snapshots,
         strict,
         engines,
+        split_quality: None,
     };
 
     let name_floor = exports
@@ -1451,8 +1455,10 @@ pub(crate) fn run_pool(
         },
     )?;
 
+    let mut done_units = Vec::new();
     if per_unit_skip_applies(split, resume) {
-        super::split::skip_completed(&config, realized.as_ref(), &mut effective, &state);
+        done_units =
+            super::split::skip_completed(&config, realized.as_ref(), &mut effective, &state);
         if effective.is_empty() {
             if let Some(r) = &realized {
                 finalize::repair_missing_split_marker(&r.dest, &r.family)?;
@@ -1461,6 +1467,14 @@ pub(crate) fn run_pool(
             return Ok(());
         }
     }
+
+    let split_quality = realized
+        .as_ref()
+        .map(|r| crate::pipeline::split::share_quality(r, &effective, done_units));
+    let opts = RunOptions {
+        split_quality: split_quality.as_ref(),
+        ..opts
+    };
 
     let (order, predicted_secs) =
         predict_and_announce_pool(&state, &effective, realized.as_ref(), m);
@@ -1520,11 +1534,15 @@ pub(crate) fn run_pool(
 
     #[expect(clippy::unwrap_used)]
     let PoolTally {
-        summaries,
+        mut summaries,
         mut failures,
         pool_windows,
         oks,
     } = PoolTally::from_outcomes(collected.into_inner().unwrap());
+    if let (Some(r), Some(quality)) = (&realized, &split_quality) {
+        let failed = crate::pipeline::split::fail_units_of_a_refused_export;
+        failures.extend(failed(r, quality, &mut summaries, &state).err());
+    }
     if let Some(r) = &realized {
         let outcomes = summaries.iter().zip(oks.iter().copied());
         failures.extend(super::split::seal(r, outcomes).err());

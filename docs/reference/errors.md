@@ -194,6 +194,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_DEST_PART_ROWS_MISMATCH` | integrity | 3 | stop and report it: a writer bug or a damaged disk; the part was not committed |
 | `RIVET_RUN_UNITS_FAILED` | environment | 2 if its cause is transient, else 1 | fix the first cause the message names and run again; a checkpointed run resumes from where it stopped |
 | `RIVET_RUN_RECONCILE_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run the export again, or drop `--reconcile`; the parts are at the destination, but the run is recorded failed and `rivet load` does not read them |
+| `RIVET_RUN_QUALITY_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run the export again from the start, without `--resume`; the run is recorded failed and `rivet load` does not read it |
 | `RIVET_INTERNAL_RUN_INVARIANT` | internal | 6 | a run invariant did not hold — a bug; report it with the message |
 | `RIVET_CONFIG_SOURCE_URL_INVALID` | usage | 1 | write the source URL in the form the message shows (`<scheme>://user:password@host:port/<database or service>`) |
 | `RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED` | usage | 1 | remove the setting the message names: this source type does not support it |

@@ -1352,6 +1352,8 @@ struct TailPolicy<'a> {
     force: bool,
     /// The snapshot leg of a change-stream export.
     cdc_leg: bool,
+    /// The quality measurements the units of a split export share.
+    split_quality: Option<&'a crate::pipeline::quality_readback::SplitQuality>,
 }
 
 /// Does this run's reconcile leg run?
@@ -1749,7 +1751,12 @@ fn execute_resolved_plan(
     });
     let data_complete = result.is_ok();
     let result = match result {
-        Ok(()) => super::finalize::finalize_export(plan, Some(state), &mut summary),
+        Ok(()) => crate::pipeline::finalize::finalize_export(
+            plan,
+            Some(state),
+            tail.split_quality,
+            &mut summary,
+        ),
         Err(e) => {
             super::finalize::finalize_export_records(&mut summary);
             Err(coded_read_failure(e, plan, tail.cdc_leg, &meta))
@@ -2224,6 +2231,7 @@ pub fn run_export_job_inner(
                 false,
                 export.snapshot_parent.is_some()
             ),
+            split_quality: opts.split_quality,
         },
         meta,
     )
@@ -2273,6 +2281,7 @@ pub(crate) fn run_export_job_with_chunk_source(
             strict: false,
             force: false,
             cdc_leg: false,
+            split_quality: None,
         },
         MetaConn::open(engines, &plan.source),
     )
@@ -2344,6 +2353,7 @@ mod snapshot_leg_tests {
                     strict: false,
                     force: false,
                     cdc_leg: false,
+                    split_quality: None,
                 },
                 MetaConn::open(crate::pipeline::TEST_ENGINES, &plan.source),
             );
@@ -2391,6 +2401,7 @@ mod snapshot_leg_tests {
                 strict: false,
                 force: false,
                 cdc_leg: false,
+                split_quality: None,
             },
             MetaConn::open(crate::pipeline::TEST_ENGINES, &plan.source),
         );
@@ -2636,6 +2647,7 @@ mod tests {
             parallel_snapshots: false,
             strict: false,
             engines: crate::pipeline::TEST_ENGINES,
+            split_quality: None,
         };
         let export = &config.exports[0];
         let (result, summary) =
@@ -2669,6 +2681,7 @@ mod tests {
             parallel_snapshots: false,
             strict: false,
             engines: crate::pipeline::TEST_ENGINES,
+            split_quality: None,
         };
         let export = &config.exports[0];
         let (result, summary) =

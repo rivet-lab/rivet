@@ -28,6 +28,16 @@ pub(in crate::pipeline) fn adopt_part(
     true
 }
 
+/// The parts of `parts` a prior run committed: those `integrity` records no commit unit of this run for.
+pub(in crate::pipeline) fn adopted_parts<'a>(
+    parts: &'a [crate::manifest::ManifestPart],
+    integrity: &Integrity,
+) -> impl Iterator<Item = &'a crate::manifest::ManifestPart> {
+    parts
+        .iter()
+        .filter(|p| !integrity.part_units.contains_key(&p.part_id))
+}
+
 /// ADR-0029: the COMMIT UNIT a durable part and its Form-B checksum contribution both belong to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum UnitId {
