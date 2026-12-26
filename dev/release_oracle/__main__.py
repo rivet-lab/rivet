@@ -49,7 +49,7 @@ from .core import DEVBOX, cleared_rivet_env, GATE_FAILURES, HALVES, HOSTED, REPL
 from ..pytools.release import CANONICAL_CONFIG, ISLAND_GATE, binary_is_tree
 from ..pytools.shell import find_keg_tools, loopback_publish, mysql_client
 from . import seed_charset, typed_seed
-from .halves import FULL_TIER, LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, LIVE_REPLICAS_STAGE, OWN_RUNNERS, half_seeds, live_slices, parse_live_shard, stage_half, stage_slices
+from .halves import FULL_TIER, LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, LIVE_REPLICAS_STAGE, OWN_RUNNERS, half_seeds, live_slices, parse_live_shard, slice_stack, stage_half, stage_slices
 from . import (
     bigquery,
     blessed_flow,
@@ -288,6 +288,12 @@ def gate_kind(ns: argparse.Namespace, config: dict | None = None) -> str:
 def live_shard(ns: argparse.Namespace) -> tuple[int, int] | None:
     """The (i, n) `--live-shard` names, or None."""
     return parse_live_shard(ns.live_shard) if ns.live_shard else None
+
+
+def run_stack(ns: argparse.Namespace) -> str | None:
+    """The stand stack the runner of this run's slice holds, or None for a run that is not one slice."""
+    shard = live_shard(ns)
+    return slice_stack(*shard) if shard else None
 
 
 def runs_live_modules(ns: argparse.Namespace) -> bool:
@@ -1516,13 +1522,16 @@ def _self_test() -> int:
         "only a run with no live modules may log no rig oracle verdict"
     assert "led.close_known_red(known_red.ISLAND if ns.island else known_red.GATE, island_keys(table))" in inspect.getsource(main), \
         "a full run closes the known reds its own lane owes, the island its own tier included"
-    steps = [inspect.getsource(main).find(step) for step in ("readiness.preflight(halves=run_halves(ns))", "stand = ask_stand(ns)", "led = Ledger()")]
+    steps = [inspect.getsource(main).find(step) for step in ("readiness.preflight(halves=run_halves(ns), stack=run_stack(ns))", "stand = ask_stand(ns)", "led = Ledger()")]
     assert -1 < steps[0] < steps[1] < steps[2], \
         "the gate must bring up the profiles of the run's halves, then ask the servers the run needs, before any cell"
     started = {mode: set(readiness.profiles_for(run_halves(parse_args(argv)))) for mode, argv in
                {"hosted": ["--half", HOSTED], "devbox": ["--half", DEVBOX], "whole": [], "island": ["--island"]}.items()}
     assert "pg18-batch" not in started["hosted"] and "pg18-batch" not in started["island"] and all("pg18-batch" in started[m] for m in ("devbox", "whole")), \
         f"a profile the registry places in the devbox half is started only where that half runs: {started}"
+    sliced = {i: set(readiness.profiles_for({HOSTED}, run_stack(parse_args(["--half", HOSTED, "--live-shard", f"{i}/12"])))) for i in (0, 1, 8)}
+    assert sliced[0] == sliced[1] == started["hosted"] and {"minio", "mongo-rs"} <= sliced[8] and "governor" not in sliced[8], \
+        f"a slice's runner starts the profiles of its own stack and no other: {sliced}"
     assert inspect.getsource(main).count("stand_images.record_to_target()") == 2 and "stand_images.record_to_target()" in inspect.getsource(bring_up), \
         "the gate must record the stand's images at the start, after every bring-up and at the end"
     sunk = Ledger(colour=False)
@@ -3078,7 +3087,7 @@ def main(argv: list[str] | None = None) -> int:
     from . import stand_sweep
     for line in stand_sweep.sweep():
         print(f"  {line}")
-    refused = readiness.preflight(halves=run_halves(ns))
+    refused = readiness.preflight(halves=run_halves(ns), stack=run_stack(ns))
     if refused:
         print(refused, file=sys.stderr)
         return 3
