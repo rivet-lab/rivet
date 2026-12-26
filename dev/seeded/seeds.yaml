@@ -6780,7 +6780,7 @@ seeds:
     switch: cleanup-removes-a-pointer-that-changed-hands
     engines:
       postgres:
-        na: "the load driver never reads the source engine: one code path (maybe_cleanup), graded by the lib cells"
+        na: "the load driver never reads the source engine: one code path (StagedCleanup::run), graded by the lib cells"
       mysql:
         na: "the load driver never reads the source engine: one code path (maybe_cleanup), graded by the lib cells"
       mssql:
