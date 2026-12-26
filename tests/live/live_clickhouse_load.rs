@@ -8,6 +8,7 @@ use crate::common::MysqlCdcTable as Table;
 use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable;
+use rivet::config::SourceType;
 
 const BUCKET: &str = "rivet-qa-clickhouse-load";
 const PASSWORD_ENV: &str = "RIVET_TEST_CH_PASSWORD";
@@ -6204,3 +6205,97 @@ fn an_oracle_cdc_config_init_writes_loads_as_written() {
     }
     clickhouse_rows_are_the_source(&db, &s.table, "1");
 }
+
+/// A `query:` export of a decimal column read through a join, and of an expression over it, loads into ClickHouse with every digit the source holds, in each batch mode; PostgreSQL delivers such a column as text unless `columns:` declares it.
+fn a_joined_decimal_loads_into_clickhouse_with_every_digit(kind: SourceType) {
+    let _stand = needs_source::<(ClickHouse, FakeGcs)>(kind);
+    let e = sql(kind);
+    ensure_gcs_bucket(BUCKET);
+    let key = if e.folds_upper() {
+        "NUMBER(18)"
+    } else {
+        e.int64()
+    };
+    let (table, _guard) = e.create(
+        "ch_digits",
+        &format!("id {key} PRIMARY KEY, amount {}", e.decimal(10, 2)),
+    );
+    for (id, amount) in [(1, "1.25"), (2, "2.75")] {
+        e.exec(&format!(
+            "INSERT INTO {table} (id, amount) VALUES ({id}, {amount})"
+        ));
+    }
+    let query = format!(
+        "SELECT a.id, b.amount, CAST(b.amount * 3 AS {}) AS thrice FROM {table} a JOIN {table} b ON b.id = a.id",
+        e.decimal(12, 3)
+    );
+    let named = |name: &str| match e.folds_upper() {
+        true => name.to_uppercase(),
+        false => name.to_string(),
+    };
+    let (id, amount, thrice) = (named("id"), named("amount"), named("thrice"));
+    let modes: [(&str, &[&str]); 3] = [
+        ("full", &[]),
+        ("incremental", &["cursor_column: id"]),
+        ("chunked", &["chunk_column: id", "chunk_size: 1"]),
+    ];
+    for (mode, lines) in modes {
+        let db = Db::new("rivet_chtest");
+        let mut rig = e.staged(e.rig(&table).query(&query), mode, lines);
+        if matches!(e, SqlEngine::Pg) {
+            rig =
+                rig.export_line(r#"columns: { amount: "decimal(10,2)", thrice: "decimal(12,3)" }"#);
+        }
+        let rig = rig
+            .dest_gcs(BUCKET, &unique_name("chload"), FAKE_GCS_ENDPOINT)
+            .top_line(&format!(
+                "load: {{ target: clickhouse, url: \"{}\", database: {}, \
+                 user: {CLICKHOUSE_USER}, password_env: {PASSWORD_ENV}, pk: [{id}] }}",
+                db.1, db.0
+            ));
+        rig.run_ok();
+        load(&rig);
+        assert_eq!(
+            clickhouse_rows_tsv(&format!(
+                "SELECT toFloat64({amount}), toFloat64({thrice}) FROM {}.{} ORDER BY {id} FORMAT TSV",
+                db.0,
+                rig.export_name()
+            )),
+            "1.25\t3.75\n2.75\t8.25",
+            "{mode}: the digits of the source"
+        );
+    }
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_joined_decimal_loads_into_clickhouse_with_every_digit_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_joined_decimal_loads_into_clickhouse_with_every_digit(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_joined_decimal_loads_into_clickhouse_with_every_digit_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_joined_decimal_loads_into_clickhouse_with_every_digit(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_joined_decimal_loads_into_clickhouse_with_every_digit_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_joined_decimal_loads_into_clickhouse_with_every_digit(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_joined_decimal_loads_into_clickhouse_with_every_digit_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_joined_decimal_loads_into_clickhouse_with_every_digit(SourceType::Oracle)
+}
+
+// @generated end

@@ -756,7 +756,7 @@ pub(crate) use crate::destination::dest_for_table;
 /// Build the capture from the config and export; drive it through [`crate::source::cdc::run_capture`].
 #[allow(clippy::too_many_arguments)]
 /// The schema-baseline key of one captured table.
-fn cdc_drift_key(export: &str, table: &str, multi: bool) -> String {
+pub(super) fn cdc_drift_key(export: &str, table: &str, multi: bool) -> String {
     if multi {
         format!("{export}/{table}")
     } else {

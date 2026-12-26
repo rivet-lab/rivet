@@ -437,8 +437,66 @@ impl MssqlSource {
         }
     }
 
-    /// The catalog facts of a simple single-table `SELECT … FROM [schema.]table`: declared decimal `(precision, scale)` and the `datetime2` / `datetimeoffset` columns finer than a microsecond.
+    /// The declared facts of the columns `query` returns: the catalog's for a table read whole, and the server's description of any other statement over them.
     fn mssql_catalog_hints_opt(&mut self, query: &str) -> Option<Arc<arrow_convert::CatalogHints>> {
+        let table = self.table_catalog_hints(query);
+        if table.is_some() && crate::sql::strip_select_star_from(query).is_some()
+            || seeded!("mssql-expression-type-unread-by-the-probe", true, false)
+        {
+            return table;
+        }
+        if let Some(hints) = self.catalog_hints.get(query) {
+            return Some(Arc::clone(hints));
+        }
+        let described = match self.described_result_columns(query) {
+            Ok(columns) if !columns.is_empty() => columns,
+            Ok(_) => return table,
+            Err(e) => {
+                log::debug!(target: "rivet::source::mssql", "mssql: the query was not described: {e:#}");
+                return table;
+            }
+        };
+        let decimals = table.map(|t| t.decimals.clone()).unwrap_or_default();
+        let hints = Arc::new(arrow_convert::CatalogHints::described(decimals, &described));
+        self.catalog_hints
+            .insert(query.to_string(), Arc::clone(&hints));
+        Some(hints)
+    }
+
+    /// The name, system type and scale of each column the server says `query` returns; empty when it cannot describe it.
+    fn described_result_columns(&mut self, query: &str) -> Result<Vec<(String, i32, u8)>> {
+        let sql = format!(
+            "SELECT name, system_type_id, scale \
+             FROM sys.dm_exec_describe_first_result_set(N'{}', NULL, 0) \
+             WHERE name IS NOT NULL AND system_type_id IS NOT NULL",
+            query.replace('\'', "''")
+        );
+        let failed = |e| {
+            crate::error::coded_driver(
+                crate::error::codes::SOURCE_QUERY_FAILED,
+                "mssql: describing the query's columns failed",
+                e,
+            )
+        };
+        let (rt, client) = self.session()?;
+        let rows = rt.block_on(async {
+            let answer = client.query(sql.as_str(), &[]).await.map_err(failed)?;
+            answer.into_first_result().await.map_err(failed)
+        })?;
+        Ok(rows
+            .iter()
+            .filter_map(|row| {
+                Some((
+                    row.try_get::<&str, _>(0).ok()??.to_string(),
+                    row.try_get(1).ok()??,
+                    row.try_get(2).ok()??,
+                ))
+            })
+            .collect())
+    }
+
+    /// The catalog facts of a simple single-table `SELECT … FROM [schema.]table`: declared decimal `(precision, scale)` and the `datetime2` / `datetimeoffset` columns finer than a microsecond.
+    fn table_catalog_hints(&mut self, query: &str) -> Option<Arc<arrow_convert::CatalogHints>> {
         let table = parse_mssql_simple_from_table(query)?;
         let cached = seeded!(
             "mssql-catalog-hints-per-chunk",
@@ -490,8 +548,10 @@ impl MssqlSource {
         };
         let hints = Arc::new(arrow_convert::CatalogHints {
             decimals,
+            scales: HashMap::new(),
             fine_timestamps,
             fine_times,
+            from_statement: false,
         });
         if seeded!("mssql-catalog-hints-failed-lookup-cached", true, complete) {
             self.catalog_hints.insert(table, Arc::clone(&hints));

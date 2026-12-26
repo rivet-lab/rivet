@@ -2127,6 +2127,7 @@ mod tests {
                 warnings: Vec::new(),
                 delivery: crate::types::Delivery::Native,
                 refusal: None,
+                once_probed_as: None,
             };
             rules.column_fix(&ev, &m, &dt).is_some()
         };

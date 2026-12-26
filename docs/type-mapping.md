@@ -542,8 +542,9 @@ CDC (change streams) emits the same two-column shape prefixed with the
    so the 7th fractional digit (the 100 ns tick) is kept. Arrow nanosecond timestamps are i64 ns
    and span only **1677-09-21 .. 2262-04-11**, while `datetime2` spans 0001–9999, so a value outside
    that window is refused by code (below), never written as NULL or clamped. The scale comes from the
-   catalog for a single-table `SELECT` (and for every CDC table); a query that is not one is read from
-   its first non-null value, and a first batch that is all NULL stays microseconds with a warning.
+   catalog for a single-table `SELECT` (and for every CDC table), and from the server's description of the
+   statement for any other query; only a statement the server cannot describe is read from its first non-null
+   value, and there a first batch that is all NULL stays microseconds with a warning.
    `datetime2(0..6)`, `datetime` and `smalldatetime` are microseconds as before, lossless.
 
    To get **microseconds over the full 0001..9999 range** instead (dropping the 100 ns tick), declare

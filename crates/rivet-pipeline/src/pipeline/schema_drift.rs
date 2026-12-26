@@ -70,6 +70,28 @@ pub(super) fn check_from_type_mappings(
     )
 }
 
+/// The refusal `on_schema_drift: fail` gives over the columns an export opens on, asked by `run`, `check`, `doctor` and `plan` before a row is read; nothing is held as a new baseline.
+pub(super) fn refuse_open_drift(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    mappings: &[crate::types::TypeMapping],
+    summary: &mut RunSummary,
+) -> Result<()> {
+    if plan.schema_drift_policy != SchemaDriftPolicy::Fail
+        || seeded!("open-drift-not-refused", true, false)
+    {
+        return Ok(());
+    }
+    judge_mappings(
+        state,
+        &plan.export_name,
+        (mappings, BaselineOf::by(&plan.strategy)),
+        SchemaDriftPolicy::Fail,
+        &mut PendingBaselines::default(),
+        summary,
+    )
+}
+
 /// Adapter — CDC: one captured table's probed columns, judged before any change is read.
 pub(super) fn check_from_cdc_mappings(
     state: &StateStore,
@@ -78,6 +100,25 @@ pub(super) fn check_from_cdc_mappings(
     policy: SchemaDriftPolicy,
     pending: &mut PendingBaselines,
 ) -> Result<()> {
+    judge_mappings(
+        state,
+        key,
+        (mappings, BaselineOf::Stream),
+        policy,
+        pending,
+        &mut RunSummary::default(),
+    )
+}
+
+/// Judge the probed columns of `key` over its baseline, migrated first.
+fn judge_mappings(
+    state: &StateStore,
+    key: &str,
+    (mappings, of): (&[crate::types::TypeMapping], BaselineOf),
+    policy: SchemaDriftPolicy,
+    pending: &mut PendingBaselines,
+    summary: &mut RunSummary,
+) -> Result<()> {
     let fields: Vec<arrow::datatypes::Field> = mappings
         .iter()
         .filter_map(crate::types::build_arrow_field)
@@ -85,23 +126,33 @@ pub(super) fn check_from_cdc_mappings(
     if fields.is_empty() {
         return Ok(());
     }
-    migrate_baseline(state, pending, key, mappings, AbsentColumns::Adopt);
+    migrate_baseline(state, pending, key, mappings, of);
     let columns = crate::state::arrow_schema_to_columns(&arrow::datatypes::Schema::new(fields));
-    judge(
-        state,
-        pending,
-        key,
-        &columns,
-        policy,
-        &mut RunSummary::default(),
-    )
+    judge(state, pending, key, &columns, policy, summary)
 }
 
-/// Whether a column the baseline never recorded may be adopted into it: only a CDC baseline omitted an unbuildable column, a batch baseline did not.
+/// What a baseline was recorded from, and so what an earlier rivet left wrong in it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum AbsentColumns {
-    Adopt,
-    Drift,
+pub(super) enum BaselineOf {
+    /// A change stream: it omitted an unbuildable column, so one it never recorded may be adopted.
+    Stream,
+    /// The rows a batch run wrote.
+    Written,
+    /// The column probe of a chunked run, whose types may be those an earlier probe guessed.
+    Probed,
+}
+
+impl BaselineOf {
+    /// The baseline of a batch export read by `strategy`.
+    pub(super) fn by(strategy: &crate::plan::ExtractionStrategy) -> Self {
+        match strategy {
+            crate::plan::ExtractionStrategy::Chunked(_) => Self::Probed,
+            crate::plan::ExtractionStrategy::Snapshot
+            | crate::plan::ExtractionStrategy::Incremental(_)
+            | crate::plan::ExtractionStrategy::Keyset(_)
+            | crate::plan::ExtractionStrategy::TimeWindow { .. } => Self::Written,
+        }
+    }
 }
 
 /// Hold the baseline of `key` with every column now delivered as server text rewritten, so no run reads that as drift.
@@ -110,14 +161,14 @@ pub(super) fn migrate_baseline(
     pending: &mut PendingBaselines,
     key: &str,
     mappings: &[crate::types::TypeMapping],
-    absent: AbsentColumns,
+    of: BaselineOf,
 ) {
     if seeded!("upgrade-baseline-not-migrated", true, false) {
         return;
     }
     match pending.effective(state, key) {
         Ok(Some(stored)) => {
-            if let Some(migrated) = migrate_upgrade_labels(&stored, mappings, absent) {
+            if let Some(migrated) = migrate_upgrade_labels(&stored, mappings, of) {
                 pending.set(key, migrated);
             }
         }
@@ -152,6 +203,12 @@ pub(super) fn is_upgrade_label_migration(
     }
 }
 
+/// Whether `stored` is the type an earlier rivet's probe guessed for `m`, and not the one it has.
+fn was_probed_as(m: &crate::types::TypeMapping, stored: &str) -> bool {
+    let named = |t: &Option<arrow::datatypes::DataType>| t.as_ref().map(|t| format!("{t:?}"));
+    named(&m.once_probed_as).as_deref() == Some(stored) && m.once_probed_as != m.arrow_type
+}
+
 /// The label a run that refused a MySQL spatial column recorded: the native name of a wire type rivet did not map.
 const REFUSED_SPATIAL_BASELINE: &str = "unknown";
 
@@ -159,19 +216,24 @@ const REFUSED_SPATIAL_BASELINE: &str = "unknown";
 fn migrate_upgrade_labels(
     stored: &[SchemaColumn],
     mappings: &[crate::types::TypeMapping],
-    absent: AbsentColumns,
+    of: BaselineOf,
 ) -> Option<Vec<SchemaColumn>> {
     let mut out = stored.to_vec();
     let mut moved = false;
     for m in mappings {
         let held = out.iter_mut().find(|c| c.name == m.column_name);
         if held.is_none()
-            && absent == AbsentColumns::Drift
+            && of != BaselineOf::Stream
             && seeded!("batch-absent-column-adopted", false, true)
         {
             continue;
         }
-        if !is_upgrade_label_migration(held.as_deref(), m) {
+        let guessed = of == BaselineOf::Probed
+            && held
+                .as_deref()
+                .is_some_and(|c| was_probed_as(m, &c.data_type))
+            && seeded!("guessed-probe-type-read-as-drift", false, true);
+        if !guessed && !is_upgrade_label_migration(held.as_deref(), m) {
             continue;
         }
         let Some(field) = crate::types::build_arrow_field(m) else {
@@ -260,6 +322,15 @@ fn hold_or_refuse(
             pending.set(export_name, columns.to_vec());
             summary.schema_changed = Some(false);
             return Ok(());
+        }
+        Err(e)
+            if policy == SchemaDriftPolicy::Fail
+                && seeded!("unread-baseline-passes-the-fail-policy", false, true) =>
+        {
+            return Err(e.context(format!(
+                "export '{export_name}': the columns of its last run could not be read, so \
+                 `on_schema_drift: fail` has nothing to compare with"
+            )));
         }
         Err(e) => {
             log::warn!("schema tracking error: {e:#}");
@@ -351,6 +422,70 @@ mod tests {
         }
     }
 
+    /// Under `fail` a baseline that cannot be read is refused by its own code; the other policies log it and go on.
+    #[test]
+    fn an_unread_baseline_is_refused_under_fail_alone() {
+        let st = StateStore::open_in_memory().unwrap();
+        st.store_schema("k", &[col("id", "Int64")]).unwrap();
+        st.exec_for_test("UPDATE export_schema SET columns_json = '{broken'");
+        let ask = |policy| {
+            let pending = &mut PendingBaselines::default();
+            let cols = [mapping("id", "bigint", crate::types::RivetType::Int64)];
+            check_from_cdc_mappings(&st, "k", &cols, policy, pending)
+        };
+        assert!(ask(SchemaDriftPolicy::Warn).is_ok());
+        assert!(ask(SchemaDriftPolicy::Continue).is_ok());
+        let refused = ask(SchemaDriftPolicy::Fail).unwrap_err();
+        crate::error::assert_coded(&refused, "RIVET_STATE_RECORD_UNREADABLE", 1);
+    }
+
+    /// The open check compares under `fail` alone, holds no baseline, and marks the summary it is given.
+    #[test]
+    fn the_open_check_refuses_a_changed_table_under_fail_alone() {
+        let st = StateStore::open_in_memory().unwrap();
+        let mut plan = crate::plan::test_support::test_plan();
+        st.store_schema(&plan.export_name, &[col("id", "Int64")])
+            .unwrap();
+        let same = [mapping("id", "bigint", crate::types::RivetType::Int64)];
+        let added = [
+            same[0].clone(),
+            mapping("x", "bigint", crate::types::RivetType::Int64),
+        ];
+        let mut ask = |policy, mappings: &[crate::types::TypeMapping]| {
+            plan.schema_drift_policy = policy;
+            let mut run = summary();
+            let said = refuse_open_drift(&st, &plan, mappings, &mut run);
+            (said, run.schema_changed)
+        };
+        assert!(ask(SchemaDriftPolicy::Warn, &added).0.is_ok());
+        assert!(ask(SchemaDriftPolicy::Fail, &same).0.is_ok());
+        let (said, changed) = ask(SchemaDriftPolicy::Fail, &added);
+        crate::error::assert_coded(&said.unwrap_err(), "RIVET_RUN_SCHEMA_DRIFT", 4);
+        assert_eq!(changed, Some(true));
+        let stored = st.get_stored_schema(&plan.export_name).unwrap().unwrap();
+        assert_eq!(stored, vec![col("id", "Int64")]);
+    }
+
+    /// A type an earlier probe guessed is taken as the baseline of a chunked export alone, and only when it is that guess.
+    #[test]
+    fn a_guessed_type_is_no_drift_for_a_probed_baseline_alone() {
+        let decimal = |scale| crate::types::RivetType::Decimal {
+            precision: 38,
+            scale,
+        };
+        let mut c = mapping("c", "numericn", decimal(3));
+        c.once_probed_as = crate::types::rivet_type_to_arrow(&decimal(0));
+        let cols = [c];
+        let after = |stored: &str, of| {
+            migrate_upgrade_labels(&[col("c", stored)], &cols, of).map(|m| m[0].data_type.clone())
+        };
+        let (guess, real) = ("Decimal128(38, 0)", "Decimal128(38, 3)");
+        assert_eq!(after(guess, BaselineOf::Probed).as_deref(), Some(real));
+        assert_eq!(after(guess, BaselineOf::Written), None);
+        assert_eq!(after(real, BaselineOf::Probed), None);
+        assert_eq!(after("Decimal128(38, 2)", BaselineOf::Probed), None);
+    }
+
     /// The baseline a refused run left, taken by `migrate_baseline` under `fail`; a typed column and a genuinely retyped one are not.
     #[test]
     fn a_baseline_a_refused_run_left_is_migrated_for_every_batch_mode_too() {
@@ -379,7 +514,7 @@ mod tests {
             ),
         ];
         let mut pending = PendingBaselines::default();
-        migrate_baseline(&st, &mut pending, "k", &cols, AbsentColumns::Drift);
+        migrate_baseline(&st, &mut pending, "k", &cols, BaselineOf::Written);
         assert_eq!(
             st.get_stored_schema("k").unwrap().unwrap().len(),
             4,
@@ -398,7 +533,7 @@ mod tests {
         );
         let again = st.get_stored_schema("k").unwrap();
         let mut second = PendingBaselines::default();
-        migrate_baseline(&st, &mut second, "k", &cols, AbsentColumns::Drift);
+        migrate_baseline(&st, &mut second, "k", &cols, BaselineOf::Written);
         second.commit(&st);
         assert_eq!(st.get_stored_schema("k").unwrap(), again, "idempotent");
     }
@@ -430,7 +565,7 @@ mod tests {
         let batch = StateStore::open_in_memory().unwrap();
         batch.store_schema("k", &[col("id", "Int64")]).unwrap();
         let mut held = PendingBaselines::default();
-        migrate_baseline(&batch, &mut held, "k", &cols, AbsentColumns::Drift);
+        migrate_baseline(&batch, &mut held, "k", &cols, BaselineOf::Written);
         held.commit(&batch);
         assert_eq!(
             batch.get_stored_schema("k").unwrap().unwrap(),
@@ -439,7 +574,7 @@ mod tests {
         let cdc = StateStore::open_in_memory().unwrap();
         cdc.store_schema("k", &[col("id", "Int64")]).unwrap();
         let mut held = PendingBaselines::default();
-        migrate_baseline(&cdc, &mut held, "k", &cols, AbsentColumns::Adopt);
+        migrate_baseline(&cdc, &mut held, "k", &cols, BaselineOf::Stream);
         held.commit(&cdc);
         assert_eq!(
             cdc.get_stored_schema("k").unwrap().unwrap(),
@@ -516,10 +651,10 @@ mod tests {
         );
         let cols = vec![mapping("id", "int", crate::types::RivetType::Int32), v];
         let refused = vec![col("id", "Int32"), col("v", "ssvariant")];
-        let first = migrate_upgrade_labels(&refused, &cols, AbsentColumns::Adopt)
+        let first = migrate_upgrade_labels(&refused, &cols, BaselineOf::Stream)
             .expect("the first run migrates the refused baseline");
         assert_eq!(first, vec![col("id", "Int32"), col("v", "Utf8")]);
-        for absent in [AbsentColumns::Adopt, AbsentColumns::Drift] {
+        for absent in [BaselineOf::Stream, BaselineOf::Written] {
             assert_eq!(
                 migrate_upgrade_labels(&first, &cols, absent),
                 None,

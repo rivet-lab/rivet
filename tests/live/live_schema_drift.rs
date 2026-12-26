@@ -12,7 +12,7 @@
 //! `crates/rivet-state/tests/schema_evolution.rs` (offline); this file proves the pipeline
 //! calls it correctly under real source conditions.
 
-use crate::common::need::{DuckDb, Postgres, needs};
+use crate::common::need::{DuckDb, Mssql, Postgres, needs};
 use crate::common::*;
 use postgres::NoTls;
 
@@ -177,10 +177,6 @@ fn keyset_export_enforces_on_schema_drift_fail() {
     let export_name = unique_name("keyset_drift_exp");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&table_name)
-        .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog],
-            "the drift gate fails the run after its parts are written",
-        )
         .export_named(&export_name)
         .mode("chunked")
         .export_line("chunk_by_key: k")
@@ -232,10 +228,6 @@ fn keyset_parallel_export_enforces_on_schema_drift_fail() {
     let export_name = unique_name("keyset_par_drift_exp");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&table_name)
-        .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog],
-            "the drift gate fails the run after its parts are written",
-        )
         .export_named(&export_name)
         .mode("chunked")
         .export_line("chunk_by_key: k")
@@ -341,6 +333,62 @@ fn chunked_export_enforces_on_schema_drift_fail_mssql() {
 #[ignore = "live: requires docker compose oracle"]
 fn chunked_export_enforces_on_schema_drift_fail_oracle() {
     chunked_export_enforces_on_schema_drift_fail(SqlEngine::Oracle);
+}
+
+/// A SQL Server join whose decimals and 100 ns times are known from the statement alone reads no drift under `on_schema_drift: fail`, from its first run on and over the baseline an earlier rivet guessed; an all-NULL first batch keeps the scale, and a real retype is still refused.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_join_of_decimals_and_fine_times_reads_no_drift_mssql() {
+    let _stand = needs::<(Mssql, DuckDb)>();
+    let e = SqlEngine::Mssql;
+    let cols = "id BIGINT PRIMARY KEY, amount DECIMAL(10,2), at DATETIME2(7)";
+    let (table, _guard) = e.create("expr_drift", cols);
+    e.exec(&format!(
+        "WITH n AS (SELECT TOP 601 ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS i FROM sys.all_objects) \
+         INSERT {table} SELECT i, CASE WHEN i = 601 THEN 123.45 END, \
+         CASE WHEN i = 601 THEN CAST('2026-01-01 00:00:00.1234567' AS DATETIME2(7)) END FROM n"
+    ));
+    let query = format!(
+        "SELECT a.id, b.amount, b.amount * 1.5 AS more, b.at, CAST(NULL AS DECIMAL(9,3)) AS none \
+         FROM {table} a JOIN {table} b ON b.id = a.id"
+    );
+    let modes: [(&str, &[&str]); 3] = [
+        ("full", &[]),
+        ("incremental", &["cursor_column: id"]),
+        ("chunked", &["chunk_column: id", "chunk_size: 1000"]),
+    ];
+    for (mode, lines) in modes {
+        let mut lines = lines.to_vec();
+        lines.push("on_schema_drift: fail");
+        let rig = e.rig(&table).query(&query).restage(mode, &lines);
+        rig.run_ok();
+        let delivered =
+            duckdb_declared_dir_scalar(&rig.out_dir(), "sum(CAST(amount * 100 AS BIGINT))");
+        assert_eq!(
+            delivered, 12_345,
+            "{mode}: the scale outlives an all-NULL first batch"
+        );
+        assert!(rig.cli(&["check"]).status.success(), "{mode}");
+        if mode == "chunked" {
+            let guessed = "UPDATE export_schema SET columns_json = REPLACE(REPLACE(REPLACE(REPLACE(columns_json, \
+                 'Decimal128(38, 2)', 'Decimal128(38, 0)'), 'Decimal128(38, 3)', 'Decimal128(38, 0)'), \
+                 'Decimal128(38, 4)', 'Decimal128(38, 0)'), 'Nanosecond', 'Microsecond') \
+                 WHERE export_name = '{export}' AND columns_json LIKE '%Nanosecond%'";
+            rig.edit_state(guessed, 1);
+            assert!(rig.cli(&["check"]).status.success(), "the guessed baseline");
+        }
+        rig.run_ok();
+        e.exec(&format!(
+            "ALTER TABLE {table} ALTER COLUMN amount DECIMAL(12,4)"
+        ));
+        for command in ["check", "run"] {
+            let out = rig.cli(&[command]);
+            assert_refused(&out, Refused::by_code("RIVET_RUN_SCHEMA_DRIFT", 4));
+        }
+        e.exec(&format!(
+            "ALTER TABLE {table} ALTER COLUMN amount DECIMAL(10,2)"
+        ));
+    }
 }
 
 /// The stored baseline of the rig's export, as the columns it names, read from the state the run used.
@@ -503,7 +551,7 @@ fn stable_schema_across_runs_reports_no_drift() {
 /// failed). RED pre-fix on both assertions.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn drift_failed_keyset_run_still_records_observed_fingerprint_and_form_b() {
+fn a_drifted_keyset_run_refused_after_its_data_records_the_observed_fingerprint_and_form_b() {
     let _pg = needs::<Postgres>();
     let table_name = unique_name("keyset_drift_rec");
     let mut c = pg_connect();
@@ -516,16 +564,15 @@ fn drift_failed_keyset_run_still_records_observed_fingerprint_and_form_b() {
 
     let export_name = unique_name("keyset_drift_rec_exp");
     let out = tempfile::tempdir().unwrap();
-    let rig = Rig::pg_batch(&table_name)
+    let mut rig = Rig::pg_batch(&table_name)
         .a_failed_run_may_leave(
             &[Leftover::OrphanPart, Leftover::FileLog],
-            "the drift gate fails the run after its parts are written",
+            "the quality gate fails the run after its parts are written",
         )
         .export_named(&export_name)
         .mode("chunked")
         .export_line("chunk_by_key: k")
         .export_line("chunk_size: 2")
-        .export_line("on_schema_drift: fail")
         .dest_path(out.path().to_path_buf());
 
     assert!(
@@ -544,10 +591,11 @@ fn drift_failed_keyset_run_still_records_observed_fingerprint_and_form_b() {
     c.batch_execute(&format!("ALTER TABLE {table_name} DROP COLUMN tmp_col;"))
         .unwrap();
 
+    rig.amend_export_lines(&["quality:", "  row_count_min: 1000"]);
     let r2 = rig.run_args(&["--export", &export_name]);
     assert!(
         !r2.status.success(),
-        "run 2 must FAIL on the drift gate (the fixture's premise)"
+        "run 2 must FAIL on the quality gate (the fixture's premise)"
     );
 
     let m2: serde_json::Value = serde_json::from_str(
@@ -567,7 +615,7 @@ fn drift_failed_keyset_run_still_records_observed_fingerprint_and_form_b() {
         .expect("run-2 fingerprint");
     assert_ne!(
         fp2, fp1,
-        "a drift-FAILED run's manifest must record the fingerprint it OBSERVED \
+        "a drifted, FAILED run's manifest must record the fingerprint it OBSERVED \
          (post-DROP), not fall back to the stale baseline run 1 stored — the \
          durable parts carry the new schema and the manifest must describe them"
     );
@@ -577,7 +625,7 @@ fn drift_failed_keyset_run_still_records_observed_fingerprint_and_form_b() {
     let checks = m2["column_checksums"].as_array();
     assert!(
         checks.is_some_and(|c| !c.is_empty()),
-        "a drift-FAILED keyset run must still record Form-B checksums for its \
+        "a drifted, FAILED keyset run must still record Form-B checksums for its \
          durable parts (it did before ADR-0028 unified the tail); got: {:?}",
         m2["column_checksums"]
     );
@@ -603,19 +651,7 @@ fn drift_failed_run_holds_the_cursor(label: &str, mode: &str, strategy: &[&str])
     for line in strategy {
         rig = rig.export_line(line);
     }
-    let mut rig = rig
-        .export_line("on_schema_drift: fail")
-        .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog],
-            "the drift gate fails the run after its parts are written",
-        )
-        .duckdb_oracle();
-    if strategy.contains(&"keyset_incremental: true") {
-        rig = rig.a_failed_run_may_leave(
-            &[Leftover::ChunkCheckpoint, Leftover::ResumePoint],
-            "keyset_incremental checkpoints each page: the failed run keeps its page cursor, resume_run_id and the run_shape it was opened with as the anchor run 3 adopts (the hazard of that anchor is TRIAGE P-06)",
-        );
-    }
+    let mut rig = rig.export_line("on_schema_drift: fail").duckdb_oracle();
 
     assert!(
         rig.run_args(&["--export", &export_name]).status.success(),

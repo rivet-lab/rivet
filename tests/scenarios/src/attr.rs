@@ -6701,6 +6701,42 @@ define_scenarios! {
             stem: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
         }),
     };
+    ContractJoinedDecimalLoadsEveryDigit => {
+        matrix: OperatorContract,
+        id: "joined_decimal_loads_every_digit",
+        what: "2026-12-26 finding: `rivet load` made the ClickHouse column of a SQL Server decimal read through a join or an expression without a fraction, so 1.25 became 1 at exit 0; a `query:` export of such columns lands every digit the source holds, in full, incremental and chunked mode",
+        codes: &[],
+        needs: TIME_WINDOW,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_clickhouse_load.rs",
+            body: "a_joined_decimal_loads_into_clickhouse_with_every_digit",
+            stem: "a_joined_decimal_loads_into_clickhouse_with_every_digit",
+        }),
+    };
+    ContractDriftIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "drift_is_one_verdict",
+        what: "2026-12-26 finding: `on_schema_drift: fail` over a table with a column added, dropped or retyped since the last run: `check`, `doctor` and `plan` said good and `run` refused after writing its files; over a column list it could not read `run` wrote the rows and said good; `check`, `doctor`, `plan` and `run` now give one refusal before a row is read",
+        codes: &[codes::RUN_SCHEMA_DRIFT, codes::STATE_RECORD_UNREADABLE],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_table_changed_since_the_last_run_is_refused_by_every_command",
+            stem: "a_table_changed_since_the_last_run_is_refused_by_every_command",
+        }),
+    };
+    ContractStreamDriftIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "stream_drift_is_one_verdict",
+        what: "2026-12-26 finding: a change stream under `on_schema_drift: fail` whose table gained a column since the last run: `check` and `doctor` said good and `run` refused; over a column list it could not read `run` said good; `check`, `doctor` and `run` now give one refusal",
+        codes: &[codes::RUN_SCHEMA_DRIFT, codes::STATE_RECORD_UNREADABLE],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stream_changed_since_the_last_run_is_refused_by_every_command",
+            stem: "a_stream_changed_since_the_last_run_is_refused_by_every_command",
+        }),
+    };
     ContractStreamPlaceIsOneVerdict => {
         matrix: OperatorContract,
         id: "stream_place_is_one_verdict",

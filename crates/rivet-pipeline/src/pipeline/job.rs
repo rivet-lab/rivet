@@ -163,7 +163,7 @@ fn capture_open_forensics(
                 &mut summary.pending_baselines,
                 &summary.export_name,
                 &mappings,
-                schema_drift::AbsentColumns::Drift,
+                schema_drift::BaselineOf::by(&plan.strategy),
             );
             let cols: Vec<crate::state::SchemaColumn> = mappings
                 .iter()
@@ -1711,6 +1711,7 @@ fn refuse_an_empty_read_of_a_refilled_source(
 /// The refusals a run meets after its record is opened and before it reads a row, a binding question its source did not answer among them.
 fn refused_before_reading(
     plan: &ResolvedRunPlan,
+    state: &StateStore,
     summary: &mut RunSummary,
     strict: bool,
     unresolved: Option<anyhow::Error>,
@@ -1719,6 +1720,14 @@ fn refused_before_reading(
     let answered = asked.told_to(summary);
     warn_then_check_settle(plan, summary.open_mappings.as_deref())
         .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, strict, unresolved))
+        .and_then(|()| match summary.open_mappings.take() {
+            Some(open) => {
+                let said = schema_drift::refuse_open_drift(state, plan, &open, summary);
+                summary.open_mappings = Some(open);
+                said
+            }
+            None => Ok(()),
+        })
         .and_then(|()| frame::RunnerFrame::refuse_cross_shape_prefix(plan))
         .and(answered)
 }
@@ -1774,7 +1783,7 @@ fn execute_resolved_plan(
         });
     }
 
-    let gate = refused_before_reading(plan, &mut summary, tail.strict, cause, bound.asked);
+    let gate = refused_before_reading(plan, state, &mut summary, tail.strict, cause, bound.asked);
     let result = match gate {
         Err(e) => Err(e),
         Ok(()) => run_batch_runner(
@@ -2432,8 +2441,9 @@ mod snapshot_leg_tests {
     #[test]
     fn a_run_whose_tables_are_not_known_reads_nothing() {
         let mut plan = crate::plan::test_support::test_plan();
+        let state = StateStore::open_in_memory().unwrap();
         let refused = |plan: &ResolvedRunPlan, asked| {
-            refused_before_reading(plan, &mut RunSummary::new(plan), false, None, asked)
+            refused_before_reading(plan, &state, &mut RunSummary::new(plan), false, None, asked)
         };
         assert!(refused(&plan, Default::default()).is_ok());
         plan.source.source_type = crate::config::SourceType::Postgres;
@@ -4218,6 +4228,7 @@ mod tests {
             warnings: Vec::new(),
             delivery: crate::types::Delivery::Native,
             refusal: None,
+            once_probed_as: None,
         };
         let mappings = [
             mapping("id", "bigint", RivetType::Int64),
