@@ -158,7 +158,13 @@ impl<'a> AdmittedStream<'a> {
                 export,
                 ..
             } = self.stream;
-            super::cdc_added::refuse_ahead(engines, config, export, state, &self.pending)?;
+            crate::pipeline::cdc_added::refuse_ahead(
+                engines,
+                config,
+                export,
+                state,
+                &self.pending,
+            )?;
         }
         Ok(legs)
     }

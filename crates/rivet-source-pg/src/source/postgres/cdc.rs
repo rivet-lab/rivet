@@ -3259,7 +3259,7 @@ mod tests {
         let bytes = |t: &str| Some(RivetValue::Bytes(t.as_bytes().to_vec()));
         let json = r#"[["n","7",23,"integer",null],["b","101",1560,"bit",null],["w","it''s",25,"text",null],
             ["l","{1,NULL}",1007,"integer[]","b"],["r",null,701,"double precision",null]]"#;
-        let read = super::held_defaults(json).unwrap();
+        let read = crate::source::postgres::cdc::held_defaults(json).unwrap();
         let want = [
             ("n", Some(RivetValue::Int(7))),
             ("b", bytes("101")),
@@ -3275,7 +3275,7 @@ mod tests {
         ];
         let got: Vec<_> = read.into_iter().map(|f| (f.column, f.value)).collect();
         assert_eq!(got, want.map(|(c, v)| (c.to_string(), v)));
-        assert!(super::held_defaults("{}").is_err());
+        assert!(crate::source::postgres::cdc::held_defaults("{}").is_err());
     }
 
     /// A failed slot drop is retried, pausing once per retry, until it succeeds.
