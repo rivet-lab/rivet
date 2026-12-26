@@ -240,12 +240,14 @@ pub(crate) fn completed_units_tile(
         .values()
         .map(|m| m.split_window.clone().expect("filtered Some"))
         .collect();
-    if windows[0].lo.is_some() || windows[n - 1].hi.is_some() {
+    if windows.first().is_some_and(|w| w.lo.is_some())
+        || windows.last().is_some_and(|w| w.hi.is_some())
+    {
         return false;
     }
     windows
         .windows(2)
-        .all(|w| w[0].hi.is_some() && w[0].hi == w[1].lo)
+        .all(|w| matches!(w, [a, b] if a.hi.is_some() && a.hi == b.lo))
 }
 
 /// The Success unit names under the split prefix — the per-unit resume skip set.

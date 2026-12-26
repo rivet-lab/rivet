@@ -311,7 +311,8 @@ impl OpenPart {
 fn warn_of_nulled_dates(parts: &[ClosedPart]) {
     let mut nulled = std::collections::BTreeMap::<&str, u64>::new();
     for (name, n) in parts.iter().flat_map(|p| &p.held.nulled) {
-        *nulled.entry(name).or_insert(0) += n;
+        let held = nulled.entry(name).or_insert(0);
+        *held += *n;
     }
     for (name, n) in nulled {
         if seeded!("mysql-zero-date-null-without-warn", false, true) {
@@ -544,12 +545,13 @@ impl TableSink<'_> {
     }
 
     /// Buffer one routed change of `bytes` resident bytes.
-    fn buffer(&mut self, ev: ChangeEvent, moved_in: bool, bytes: usize) {
+    fn buffer(&mut self, ev: ChangeEvent, moved_in: bool, bytes: usize) -> Result<()> {
         self.buf
             .moved
-            .push(&mut self.buf.rows, ev, &self.out.key, moved_in);
+            .push(&mut self.buf.rows, ev, &self.out.key, moved_in)?;
         self.buf.bytes += bytes;
         self.buf.fresh = (self.buf.fresh.0 + 1, self.buf.fresh.1 + bytes);
+        Ok(())
     }
 
     /// Buffer the changes one event was routed to, adding their bytes to `total`, and count them.
@@ -557,14 +559,14 @@ impl TableSink<'_> {
         &mut self,
         routed: Vec<(ChangeEvent, bool)>,
         total: &mut ResidentBytes,
-    ) -> usize {
+    ) -> Result<usize> {
         let added = routed.len();
         for (ev, moved_in) in routed {
             let before = total.bytes();
             total.add(&ev);
-            self.buffer(ev, moved_in, total.bytes().saturating_sub(before));
+            self.buffer(ev, moved_in, total.bytes().saturating_sub(before))?;
         }
-        added
+        Ok(added)
     }
 
     /// Encode the buffered changes into the open part once they are a portion, keeping those a later change of the transaction may still reorder.
@@ -644,7 +646,8 @@ impl TableSink<'_> {
         }
         if let Some(part) = &mut self.open {
             for (name, n) in nulled {
-                *part.held.nulled.entry(name).or_insert(0) += n;
+                let held = part.held.nulled.entry(name).or_insert(0);
+                *held += n;
             }
         }
         Ok(())
@@ -859,7 +862,7 @@ impl FileSink<'_, '_> {
             }
             None => vec![(ev, false)],
         };
-        let added = sink.buffer_routed(routed, &mut self.held_bytes);
+        let added = sink.buffer_routed(routed, &mut self.held_bytes)?;
         self.held += added;
         drain.count(added);
         if !self.roll_is_due(committed) {
@@ -3361,7 +3364,7 @@ mod tests {
             assert!(!sink.has_rows(), "nothing was buffered yet");
             for i in 1..=rows {
                 assert_eq!(sink.buf.rows.len(), i - 1, "no portion is due yet");
-                sink.buffer(insert(1), false, bytes);
+                sink.buffer(insert(1), false, bytes).unwrap();
                 sink.take_portion(&run).unwrap();
             }
             assert!(sink.buf.rows.is_empty());
@@ -3483,7 +3486,7 @@ mod tests {
                 let mut ev = in_one_transaction(i64::try_from(i).unwrap());
                 ev.seq = u64::try_from(i).unwrap();
                 ev.row_id = Some(format!("row {i}"));
-                sink.buffer(ev, i == 10, 1_000);
+                sink.buffer(ev, i == 10, 1_000).unwrap();
                 sink.take_portion(&sink_run(caps))?;
             }
             Ok(())
@@ -3505,7 +3508,7 @@ mod tests {
             seq: u64::try_from(PORTION.0).unwrap(),
             ..in_one_transaction(10)
         };
-        sink.buffer(delete, false, 1);
+        sink.buffer(delete, false, 1).unwrap();
         let (first, last) = (
             sink.buf.rows.first().unwrap(),
             sink.buf.rows.last().unwrap(),

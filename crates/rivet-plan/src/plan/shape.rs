@@ -88,11 +88,9 @@ impl ResolvedRunPlan {
     /// What shapes the bytes this plan writes: a digest per field that is not listed as non-shaping, by the config key that sets it.
     pub(crate) fn run_shape(&self) -> RunShape {
         #[expect(clippy::expect_used)]
-        let Value::Object(mut fields) = serde_json::to_value(self)
-            .expect("a plan serializes: sealed plans hold the same bytes")
-        else {
-            unreachable!("a plan serializes as an object");
-        };
+        let mut fields: serde_json::Map<String, Value> = serde_json::to_value(self)
+            .and_then(serde_json::from_value)
+            .expect("a plan serializes as an object: sealed plans hold the same bytes");
         fields.insert(
             "base_query".into(),
             Value::from(self.query_template.as_deref().unwrap_or(&self.base_query)),
