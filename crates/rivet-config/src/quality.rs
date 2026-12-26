@@ -201,11 +201,7 @@ impl QualityTracker {
         }
         self.unique_capped.extend(unique_capped);
         for (col, set) in unique_sets {
-            let own_dupes = unique_non_null_counts
-                .get(&col)
-                .copied()
-                .unwrap_or(0)
-                .saturating_sub(set.len());
+            let own_dupes = unique_non_null_counts.get(&col).copied().unwrap_or(0) - set.len();
             let mine = self.unique_sets.entry(col.clone()).or_default();
             let mut folded = 0;
             for h in set {
@@ -265,7 +261,7 @@ impl QualityTracker {
             }
             if let Some(set) = self.unique_sets.get(col) {
                 let non_null = self.unique_non_null_counts.get(col).copied().unwrap_or(0);
-                let dupes = non_null.saturating_sub(set.len());
+                let dupes = non_null - set.len();
                 if dupes > 0 {
                     let at_least = if capped { "at least " } else { "" };
                     issues.push(QualityIssue {

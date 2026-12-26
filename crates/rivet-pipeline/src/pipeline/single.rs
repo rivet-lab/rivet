@@ -36,7 +36,7 @@ pub(crate) fn run_with_reconnect(
                 .map(classify_error)
                 .unwrap_or(RetryClass::Permanent);
             if class.needs_reconnect() {
-                summary.reconnects = summary.reconnects.saturating_add(1);
+                summary.reconnects += 1;
             }
             let backoff = super::retry::retry_backoff_ms(
                 plan.tuning.retry_backoff_ms,
@@ -471,7 +471,7 @@ mod tests {
         let mut s = base.clone();
         s.total_rows = 1000;
         s.files_committed = 3;
-        s.files_adopted = 3;
+        s.adopted = ["p", "q", "r"].map(String::from).into();
         s.manifest_parts.push(crate::manifest::ManifestPart {
             part_id: 0,
             path: "p".into(),
@@ -490,7 +490,7 @@ mod tests {
         let events = s.journal.entries.len();
         super::reset_for_retry(&mut s, &base);
         assert_eq!(
-            (s.total_rows, s.files_committed, s.files_adopted),
+            (s.total_rows, s.files_committed, s.adopted.len()),
             (0, 0, 0)
         );
         assert!(s.manifest_parts.is_empty());
@@ -502,7 +502,7 @@ mod tests {
     fn adopted_parts_are_not_parts_this_run_committed() {
         let mut s = RunSummary {
             files_committed: 3,
-            files_adopted: 3,
+            adopted: ["p", "q", "r"].map(String::from).into(),
             ..Default::default()
         };
         assert_eq!(s.files_committed_here(), 0);

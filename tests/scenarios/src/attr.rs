@@ -8751,7 +8751,8 @@ define_scenarios! {
         id: "corrupt_keyset_range_rows",
         what: "the `keyset_range` rows of an unfinished parallel keyset run edited: the resume delivers the source or refuses",
         codes: &[],
-        body: Body::OpenSource("not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` / `mongo_parallel_worker` crash points) and edits of its range rows"),
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_resume_over_edited_keyset_ranges_delivers_or_refuses", stem: "a_resume_over_edited_keyset_ranges_delivers_or_refuses" }),
     };
     SabotageTakeawaySourceSessionFull => {
         matrix: Sabotage,

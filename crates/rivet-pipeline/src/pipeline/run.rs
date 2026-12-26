@@ -2267,7 +2267,7 @@ mod pool_harm_tests {
         let at = waves
             .find("degenerate_parallel_warning(")
             .expect("run_waves must call the diagnostic");
-        let statement = &waves[at.saturating_sub(200)..waves.len().min(at + 400)];
+        let statement = &waves[at.max(200) - 200..waves.len().min(at + 400)];
         assert!(
             statement.contains("log::warn!"),
             "the diagnostic must be emitted at WARN — the default log filter is \

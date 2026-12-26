@@ -746,6 +746,28 @@ fn chunk_run_marked_completed(engine: SqlEngine) {
     });
 }
 
+/// One range row of a parallel keyset run that failed at its range 5 alone, damaged by `edit`; a plain re-run then delivers the source or refuses, and a delivered export validates.
+fn keyset_ranges_edited(engine: SqlEngine, edit: &str) {
+    let (_table, rig, _guard) = shaped(engine, "sab_ranges", Shape::KeysetCheckpointParallel);
+    let out = rig.run_with_env("RIVET_TEST_ERROR_AT", "keyset_parallel_worker:5");
+    assert_eq!(out.status.code(), Some(1), "fixture: range 5 fails the run");
+    let pending = "SELECT COUNT(*) FROM keyset_range WHERE export_name = '{export}' AND done = 0";
+    assert_eq!(
+        rig.state_count(pending),
+        1,
+        "fixture: range 5 alone is left"
+    );
+    rig.edit_state(&format!("{edit} AND export_name = '{{export}}'"), 1);
+    if rig.delivers_or_refuses(RERUN, &[]) == Survived::Delivered {
+        assert_eq!(
+            declared_ids(&rig),
+            (1..=LIVE_ROWS).collect::<Vec<_>>(),
+            "after `{edit}`"
+        );
+        ok(rig.cli(&["validate"]));
+    }
+}
+
 /// The parts the crashed run committed, oldest first.
 fn committed_parts(rig: &Rig) -> Vec<std::path::PathBuf> {
     let mut parts = files_with_extension(&rig.out_dir(), "parquet");
@@ -3895,6 +3917,19 @@ fn a_resume_over_a_task_marked_completed_delivers_or_refuses(kind: SourceType) {
     task_marked_completed(engine, RERUN);
 }
 
+/// The sabotage row `corrupt_keyset_range_rows` on the source `kind`.
+fn a_resume_over_edited_keyset_ranges_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    for edit in [
+        "UPDATE keyset_range SET done = 1 WHERE range_index = 5",
+        "UPDATE keyset_range SET lo = hi WHERE range_index = 5",
+        "DELETE FROM keyset_range WHERE range_index = 5",
+        "UPDATE keyset_range SET done = 0, max_key = NULL WHERE range_index = 0",
+    ] {
+        keyset_ranges_edited(engine, edit);
+    }
+}
+
 /// The sabotage row `corrupt_chunk_task_bounds` on the source `kind`.
 fn a_resume_over_edited_task_bounds_delivers_or_refuses(kind: SourceType) {
     let engine = sql(kind);
@@ -6278,6 +6313,35 @@ fn a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_mssql() {
 fn a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_edited_keyset_ranges_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_resume_over_edited_keyset_ranges_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_edited_keyset_ranges_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_resume_over_edited_keyset_ranges_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_edited_keyset_ranges_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_resume_over_edited_keyset_ranges_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_edited_keyset_ranges_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_resume_over_edited_keyset_ranges_delivers_or_refuses(SourceType::Oracle)
 }
 
 #[test]
