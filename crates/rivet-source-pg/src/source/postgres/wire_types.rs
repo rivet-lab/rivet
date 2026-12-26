@@ -164,7 +164,7 @@ fn list_elements(raw: &[u8]) -> Option<Vec<Option<&[u8]>>> {
 
 /// The number of types with a binary decoder that read `raw` as a value, after it was read as a message and as a list; for the fuzz target.
 pub fn read_any_bytes(raw: &[u8]) -> usize {
-    let _ = super::pgoutput::decode(raw);
+    let _ = crate::source::postgres::pgoutput::decode(raw);
     let _ = list_elements(raw);
     (16..=3802)
         .filter(|oid| value_from_binary(*oid, raw).is_ok())
