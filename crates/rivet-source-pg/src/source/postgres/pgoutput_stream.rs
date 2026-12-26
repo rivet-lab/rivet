@@ -8,9 +8,8 @@ use postgres::Client;
 use postgres::error::SqlState;
 
 use super::cdc::{
-    PgChangeStream, SlotPlugin, TxDisposition, is_a_foreign_twin, later_lsn, owed_after_yield,
-    parse_lsn, past_the_bound, routes, slot_plugin_refusal, truncate_refusal_message,
-    tx_disposition,
+    PgChangeStream, SlotPlugin, TxDisposition, is_a_foreign_twin, later_lsn, parse_lsn,
+    past_the_bound, slot_plugin_refusal, truncate_refusal_message, tx_disposition,
 };
 use super::pgoutput::{Assembler, ForeignTwin, KeepColumns, Message, decode, is_our_barrier};
 use super::publication::{self, server_version_num};
@@ -136,11 +135,47 @@ fn new_slot_plugin(version: i32, publishable: impl FnOnce() -> Result<bool>) -> 
     })
 }
 
+/// Refuse a slot this account or server may not read, by asking the server for the changes of one that does not exist yet.
+fn refuse_an_unreadable_slot(client: &mut Client, slot: &str) -> Result<()> {
+    let asked = client.query(
+        "SELECT 1 FROM pg_logical_slot_peek_changes($1, NULL, 1)",
+        &[&slot],
+    );
+    let Err(e) = asked else { return Ok(()) };
+    match e.as_db_error() {
+        Some(said) if *said.code() == SqlState::UNDEFINED_OBJECT => Ok(()),
+        Some(said) => Err(crate::error::coded(
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            format!(
+                "pg cdc: the first run creates replication slot '{slot}', and the server refuses to read one: {}. \
+                 It needs wal_level=logical and a role with the REPLICATION attribute; see the 'PostgreSQL — the \
+                 logical slot' section of docs/reference/cdc.md.",
+                said.message()
+            ),
+        )),
+        None => Err(e.into()),
+    }
+}
+
+/// The plugin the slot of `at` is created with; refused when the slot could not be read.
+fn plugin_of_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotPlugin> {
+    refuse_an_unreadable_slot(client, at.slot)?;
+    new_slot_plugin(server_version_num(client)?, || {
+        Ok(!at.tables.is_empty() && publication::unpublishable(client, at.tables)?.is_none())
+    })
+}
+
+/// Refuse what [`create_slot`] would be refused; writes nothing.
+pub(crate) fn rehearse_slot(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
+    match plugin_of_a_new_slot(client, at)? {
+        SlotPlugin::Pgoutput => publication::rehearse_for_a_new_slot(client, at),
+        SlotPlugin::TestDecoding | SlotPlugin::Other(_) => Ok(()),
+    }
+}
+
 /// Create the slot and the publication it is read through; a stream `pgoutput` cannot carry gets a `test_decoding` slot.
 pub(crate) fn create_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotPlugin> {
-    let plugin = new_slot_plugin(server_version_num(client)?, || {
-        Ok(!at.tables.is_empty() && publication::unpublishable(client, at.tables)?.is_none())
-    })?;
+    let plugin = plugin_of_a_new_slot(client, at)?;
     let created =
         plugin == SlotPlugin::Pgoutput && publication::publish_for_a_new_slot(client, at)?;
     let made = client.execute(
@@ -257,53 +292,53 @@ impl PgoutputReader {
 }
 
 impl PgChangeStream {
-    /// Peek one bounded batch of a `pgoutput` slot into `pending` without consuming it.
+    /// Peek one bounded batch of a `pgoutput` slot into `held` without consuming it.
     pub(crate) fn fill_pgoutput(&mut self, reader: &mut PgoutputReader) -> Result<()> {
-        let horizon: Option<String> = if self.bound.is_none() {
+        let horizon: Option<String> = if self.window.bound.is_none() {
             self.client.query_one(HORIZON_SQL, &[])?.get(0)
         } else {
             None
         };
         let mut batch = self.peek_pgoutput(reader)?;
         self.refuse_grants_moved()?;
-        if self.bound.is_none() {
+        if self.window.bound.is_none() {
             let at = SlotRef {
-                slot: &self.slot,
+                slot: &self.slot.name,
                 publication: &reader.publication,
-                tables: &self.configured_tables,
+                tables: &self.scope.tables,
                 export_args: None,
             };
             publication::refuse_a_table_that_left(&mut self.client, at, &reader.published)?;
         }
-        let full = i32::try_from(batch.len()).map_or(true, |n| n >= self.batch_limit);
+        let full = i32::try_from(batch.len()).map_or(true, |n| n >= self.slot.batch_limit);
         let assembler = &reader.assembler;
         reader.retyped.bring_up(
             &mut self.client,
             &mut batch,
-            &|s, t| routes(&self.configured_tables, &self.bare_schema, s, t),
+            &|s, t| self.scope.routes(s, t),
             &|s, t, c| assembler.hides(s, t, c),
-            self.bound.is_none(),
+            self.window.bound.is_none(),
         )?;
         let types = &mut reader.assembler.types;
         types.learn(&mut self.client, relation_types(&batch))?;
         let cells = types.cells_for_the_server(&batch);
         types.render(&mut self.client, cells)?;
         reader.assembler.reopen();
-        let before = self.frontier;
+        let before = self.window.frontier;
         let mut rest = batch.into_iter();
         while let Some(next) = rest.next() {
             if let Step::Stop = self.take_message(&mut reader.assembler, next, &mut rest, before)? {
                 return Ok(());
             }
         }
-        if self.frontier != before {
+        if self.window.frontier != before {
             reader.released = false;
         }
         if !full && !reader.released && horizon.is_some() {
-            self.frontier_text = horizon;
+            self.window.frontier_text = horizon;
             reader.released = true;
         }
-        self.exhausted = true;
+        self.window.exhausted = true;
         Ok(())
     }
 
@@ -311,17 +346,20 @@ impl PgChangeStream {
     fn peek_pgoutput(&mut self, reader: &PgoutputReader) -> Result<Vec<(String, Message)>> {
         reader.skipped.take();
         let rows = read_pinned_text(&mut self.client, |c| {
-            c.query(PEEK_SQL, &[&self.slot, &self.batch_limit, &reader.option])
+            c.query(
+                PEEK_SQL,
+                &[&self.slot.name, &self.slot.batch_limit, &reader.option],
+            )
         })
         .map_err(|e| {
             if e.code() == Some(&SqlState::UNDEFINED_OBJECT) {
-                publication_gap(&self.slot, &reader.publication)
+                publication_gap(&self.slot.name, &reader.publication)
             } else {
                 e.into()
             }
         })?;
         if reader.skipped.take() {
-            return Err(publication_gap(&self.slot, &reader.publication));
+            return Err(publication_gap(&self.slot.name, &reader.publication));
         }
         rows.into_iter()
             .map(|r| Ok((r.get(0), decode(r.get(1))?)))
@@ -337,12 +375,13 @@ impl PgChangeStream {
         before: u64,
     ) -> Result<Step> {
         if self
-            .barrier_nonce
+            .window
+            .barrier
             .as_deref()
             .is_some_and(|n| is_our_barrier(&msg, n))
         {
-            self.frontier_text = Some(lsn);
-            self.exhausted = true;
+            self.window.frontier_text = Some(lsn);
+            self.window.exhausted = true;
             return Ok(Step::Stop);
         }
         if let Message::Logical {
@@ -350,41 +389,35 @@ impl PgChangeStream {
             ..
         } = &msg
         {
-            if past_the_bound(&lsn, self.bound) {
-                self.exhausted = true;
+            if past_the_bound(&lsn, self.window.bound) {
+                self.window.exhausted = true;
                 return Ok(Step::Stop);
             }
-            self.frontier_text = Some(later_lsn(self.frontier_text.take(), lsn));
+            self.window.frontier_text = Some(later_lsn(self.window.frontier_text.take(), lsn));
             return Ok(Step::Next);
         }
         if let Message::Truncate { relation_ids } = &msg {
             let named = assembler.relation_names(relation_ids);
-            let ours = named
-                .iter()
-                .find(|(s, t)| routes(&self.configured_tables, &self.bare_schema, s, t));
+            let ours = named.iter().find(|(s, t)| self.scope.routes(s, t));
             let Some((schema, table)) = ours else {
                 return Ok(Step::Next);
             };
             let past = rest
                 .find(|(_, m)| matches!(m, Message::Commit { .. }))
                 .map_or(lsn, |(end, _)| end);
-            let why = truncate_refusal_message(&self.slot, &past, schema, table);
-            if self.frontier == before {
-                return Err(crate::source::cdc::checkpoint_identity::truncated(why));
-            }
-            self.pending_truncate_refusal = Some(why);
-            self.exhausted = true;
+            let why = truncate_refusal_message(&self.slot.name, &past, schema, table);
+            self.stop_at_a_truncate(why, self.window.frontier != before)?;
             return Ok(Step::Stop);
         }
         if let Message::Commit { end_lsn, .. } = &msg {
-            match tx_disposition(*end_lsn, self.frontier, self.bound) {
+            match tx_disposition(*end_lsn, self.window.frontier, self.window.bound) {
                 TxDisposition::Yield => {}
                 TxDisposition::AlreadyYielded => {
                     assembler.reopen();
                     return Ok(Step::Next);
                 }
                 TxDisposition::PastBound => {
-                    self.exhausted = true;
+                    self.window.exhausted = true;
                     return Ok(Step::Stop);
                 }
             }
@@ -393,17 +426,12 @@ impl PgChangeStream {
             return Ok(Step::Next);
         };
         let commit_lsn = parse_lsn(&lsn).unwrap_or(0);
-        let spilled = closed.tail.is_some();
-        self.owed_through =
-            owed_after_yield(self.owed_through, commit_lsn, closed.head.len(), spilled);
-        self.pending.extend(closed.head);
-        self.frontier = commit_lsn;
-        self.frontier_text = Some(lsn);
-        if spilled {
-            self.spooled = closed.tail;
-            return Ok(Step::Stop);
-        }
-        Ok(Step::Next)
+        Ok(
+            match self.hand_out(commit_lsn, lsn, closed.head, closed.tail) {
+                true => Step::Stop,
+                false => Step::Next,
+            },
+        )
     }
 }
 
@@ -637,6 +665,7 @@ mod tests {
         let readable = crate::source::cdc::ReadableColumns {
             columns: vec!["id".to_string()],
             select: String::new(),
+            unreadable: Vec::new(),
         };
         let resolved = Arc::new(HashMap::from([("public.t".to_string(), readable)]));
         let configured = ["public.t".to_string()];

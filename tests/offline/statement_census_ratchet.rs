@@ -62,7 +62,8 @@ const WRITE_VERBS: &str = r"\b((?:insert\s+(?:ignore\s+)?(?:all\s+)?into|update(
 // 1005 -> 1003 (2026-12-25): the live cells create their own ClickHouse tables by one helper.
 // 1003 -> 1001 (2026-12-25): three PostgreSQL CDC cells of the ClickHouse load share one seeded table.
 // 1001 -> 1000 (2026-12-25): the bounded scalar read of MySQL takes its table from the engine helper.
-const CREATE_TABLE_PIN: usize = 1000; // ratchet-pin: statement-create-table (review 2027-02-01)
+// 1000 -> 996 (2026-12-25): the `rivet cdc` flag cells are generated over one body per command.
+const CREATE_TABLE_PIN: usize = 996; // ratchet-pin: statement-create-table (review 2027-02-01)
 
 // 0 -> 1500 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 folds the seed paths into one seed per engine and step 4 fills the probes from the seed.
 // 1499 -> 1482 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
@@ -73,7 +74,8 @@ const CREATE_TABLE_PIN: usize = 1000; // ratchet-pin: statement-create-table (re
 // 1461 -> 1460 (2026-12-24): the dropped-table CDC cells of three engines share one seeded body.
 // 1460 -> 1459 (2026-12-25): the two declared-numeric CDC cells share one body.
 // 1459 -> 1458 (2026-12-25): the bounded scalar read of MySQL seeds through the engine helper.
-const INSERT_PIN: usize = 1458; // ratchet-pin: statement-insert (review 2027-02-01)
+// 1458 -> 1455 (2026-12-25): the `rivet cdc` flag cells are generated over one body per command.
+const INSERT_PIN: usize = 1455; // ratchet-pin: statement-insert (review 2027-02-01)
 
 // 0 -> 822 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 drops only clones named by the S4 grammar, which the sweep owns.
 // 820 -> 812 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
@@ -85,7 +87,8 @@ const INSERT_PIN: usize = 1458; // ratchet-pin: statement-insert (review 2027-02
 // 800 -> 799 (2026-12-24): the two PostgreSQL stream scenarios make their table in one place.
 // 799 -> 798 (2026-12-25): the dropped-table CDC cells of three engines share one seeded body.
 // 795 -> 793 (2026-12-25): the bounded scalar read of MySQL leaves the drop to the table's guard.
-const DROP_PIN: usize = 793; // ratchet-pin: statement-drop (review 2027-02-01)
+// 793 -> 791 (2026-12-25): the `rivet cdc` flag cells are generated over one body per command.
+const DROP_PIN: usize = 791; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
 const CREATE_USER_PIN: usize = 64; // ratchet-pin: statement-create-user (review 2027-02-01)

@@ -443,6 +443,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             started_at: now,
             state: None,
             schema_gate: None,
+            refused_open: None,
             policy: crate::types::policy::TypePolicy::warn_only(),
             meta: crate::pipeline::cdc::CaptureMeta::Open(crate::engines::of(source_type)),
         },
