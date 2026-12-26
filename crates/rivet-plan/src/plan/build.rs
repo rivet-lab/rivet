@@ -3469,6 +3469,7 @@ mod tests {
             crate::source::cdc::ReadableColumns {
                 columns: vec!["id".into(), "name".into()],
                 select: "SELECT `id`, `name` FROM `orders`".into(),
+                unreadable: Vec::new(),
             },
         );
         let got = project_table_read(Some(&mut probe), engines, &source, &export)

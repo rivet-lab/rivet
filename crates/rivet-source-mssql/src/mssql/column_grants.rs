@@ -60,7 +60,7 @@ fn read_columns(
             )
         })?;
     let mut relation: Option<(String, String)> = None;
-    let mut columns = Vec::new();
+    let (mut columns, mut unreadable) = (Vec::new(), Vec::new());
     for row in &rows {
         let (Some(schema), Some(table), Some(name)) = (
             row.get::<&str, _>(0),
@@ -76,6 +76,8 @@ fn read_columns(
             row.get::<i32, _>(3) == Some(1)
         ) {
             columns.push(name.to_string());
+        } else {
+            unreadable.push(name.to_string());
         }
     }
     Ok(relation
@@ -87,7 +89,12 @@ fn read_columns(
                 &table,
                 &columns,
             );
-            (schema, table, ReadableColumns { columns, select })
+            let readable = ReadableColumns {
+                columns,
+                select,
+                unreadable,
+            };
+            (schema, table, readable)
         }))
 }
 
@@ -370,6 +377,20 @@ mod tests {
             table: "t".into(),
             columns: s(columns),
         }
+    }
+
+    /// The grants read for a table are the ones it is checked against, and a table whose grants were not read is refused.
+    #[test]
+    fn a_table_is_checked_against_its_own_grants_or_refused() {
+        let own = ReadableColumns {
+            columns: s(&["id", "name"]),
+            select: String::new(),
+            unreadable: Vec::new(),
+        };
+        let read = HashMap::from([("dbo.t".to_string(), own)]);
+        assert_eq!(readable_columns_of(&read, "dbo.t").unwrap(), ["id", "name"]);
+        let err = readable_columns_of(&read, "dbo.other").unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_SOURCE_INVARIANT", 6);
     }
 
     #[test]
