@@ -42,7 +42,8 @@ struct Part {
 
 /// The partitions a file or batch writes: its span's buckets, one more for the NULL partition, and never more than its rows.
 fn budgeted(key: &PartitionKey, span: Span, rows: i64, has_nulls: bool) -> i64 {
-    (partitions_touched(key, span) + i64::from(has_nulls)).min(rows)
+    i64::try_from(partitions_touched(key, span) + i128::from(has_nulls))
+        .map_or(rows, |n| n.min(rows))
 }
 
 /// Refuse a load one of whose files alone spans more partitions than one BigQuery job may write.
@@ -364,20 +365,21 @@ fn to_seconds(v: i64, unit: Unit) -> i64 {
 }
 
 /// How many partitions of `key` the values in `span` fall into.
-fn partitions_touched(key: &PartitionKey, span: Span) -> i64 {
+fn partitions_touched(key: &PartitionKey, span: Span) -> i128 {
     match key {
-        PartitionKey::Time { granularity, .. } => buckets_between(
+        PartitionKey::Time { granularity, .. } => i128::from(buckets_between(
             *granularity,
             to_seconds(span.lo, span.unit),
             to_seconds(span.hi, span.unit),
-        ),
+        )),
         PartitionKey::Range {
             start,
             end,
             interval,
             ..
         } => {
-            let bucket = |v: i64| (v - start).div_euclid(*interval);
+            let bucket =
+                |v: i64| crate::source::partition_bucket::range_index(v, *start, *interval);
             let inside = |v: i64| v >= *start && v < *end;
             let (lo, hi) = (span.lo.max(*start), span.hi.min(end - 1));
             let within = if lo <= hi {
@@ -385,7 +387,7 @@ fn partitions_touched(key: &PartitionKey, span: Span) -> i64 {
             } else {
                 0
             };
-            let outside = i64::from(!inside(span.lo) || !inside(span.hi));
+            let outside = i128::from(!inside(span.lo) || !inside(span.hi));
             within + outside
         }
     }
@@ -1307,6 +1309,25 @@ mod tests {
         );
         assert!(err.contains("widen `range.interval`"), "{err}");
         assert!(check(dir.path(), &["n.parquet"], &range(2)).is_ok());
+    }
+
+    /// A range wider than an `i64` counts its partitions, and more of them than an `i64` holds are bounded by the rows.
+    #[test]
+    fn a_range_wider_than_an_i64_is_counted() {
+        let key = |interval| PartitionKey::Range {
+            column: "n".into(),
+            start: i64::MIN,
+            end: i64::MAX,
+            interval,
+        };
+        let span = Span {
+            lo: i64::MIN,
+            hi: i64::MAX - 1,
+            unit: Unit::Plain,
+        };
+        assert_eq!(budgeted(&key(1 << 62), span, 1_000, false), 4);
+        assert_eq!(budgeted(&key(1 << 62), span, 1_000, true), 5);
+        assert_eq!(budgeted(&key(1), span, 1_000, true), 1_000);
     }
 
     /// A narrower integer column (PG `integer`, MySQL `int`) is stored as INT32 with the same statistics.

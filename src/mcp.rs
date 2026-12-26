@@ -290,10 +290,10 @@ fn pg_val(row: &postgres::Row, idx: usize) -> String {
 }
 
 fn pg_rows_to_table(rows: &[postgres::Row]) -> String {
-    if rows.is_empty() {
+    let Some(first) = rows.first() else {
         return "(no rows)".into();
-    }
-    let headers: Vec<String> = rows[0]
+    };
+    let headers: Vec<String> = first
         .columns()
         .iter()
         .map(|c| c.name().to_string())
@@ -629,13 +629,10 @@ fn pgbouncer_query(sql: &str) -> anyhow::Result<String> {
 // ─── ASCII table formatter ─────────────────────────────────────────────────
 
 fn ascii_table(headers: &[impl AsRef<str>], rows: &[Vec<String>]) -> String {
-    let ncols = headers.len();
     let mut widths: Vec<usize> = headers.iter().map(|h| h.as_ref().len()).collect();
     for row in rows {
-        for (i, cell) in row.iter().enumerate() {
-            if i < ncols {
-                widths[i] = widths[i].max(cell.len());
-            }
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.len());
         }
     }
 

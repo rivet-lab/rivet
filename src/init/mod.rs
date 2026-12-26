@@ -879,7 +879,7 @@ fn init_yaml(
     mode_override: Option<&str>,
 ) -> Result<(yaml_scaffold::Scaffold, Vec<crate::state::StrategySnapshot>)> {
     if let Some(t) = table {
-        let (st, info) = introspect_single_table(
+        let (st, mut info) = introspect_single_table(
             engine,
             tls,
             source_url,
@@ -887,14 +887,16 @@ fn init_yaml(
             schema,
             probes_mineability(mode_override),
         )?;
-        let mut infos = vec![info];
-        read_source_keys(&mut infos, st, dest, mode_override, |kind| {
-            crate::engines::connect(kind, source_url, tls, None)
-        });
-        let info = &infos[0];
-        let snaps = vec![snapshot_of(info, mode_override, st)];
+        read_source_keys(
+            std::slice::from_mut(&mut info),
+            st,
+            dest,
+            mode_override,
+            |kind| crate::engines::connect(kind, source_url, tls, None),
+        );
+        let snaps = vec![snapshot_of(&info, mode_override, st)];
         let scaffold =
-            yaml_scaffold::scaffold_table(info, st, provenance, dest, mode_override, tls)?;
+            yaml_scaffold::scaffold_table(&info, st, provenance, dest, mode_override, tls)?;
         return Ok((scaffold, snaps));
     }
     let st = known(engine, source_url)?;

@@ -157,7 +157,10 @@ fn pg_cell<'a, T: PgFromSql<'a>>(
     declared: &str,
 ) -> Result<Option<T>> {
     row.try_get::<_, Option<T>>(col_idx).map_err(|e| {
-        let c = &row.columns()[col_idx];
+        let c = match pg_column(row, col_idx) {
+            Ok(c) => c,
+            Err(narrow) => return narrow,
+        };
         let cause = std::error::Error::source(&e).unwrap_or(&e);
         pg_cell_error(c.name(), c.type_(), declared, cause)
     })
@@ -182,12 +185,25 @@ fn narrow_int<T: TryFrom<i64>>(v: i64, col: &str, wire: &str, declared: &str) ->
     })
 }
 
+/// The column `col_idx` of `row`, or the coded stop of a row narrower than its schema.
+fn pg_column(row: &Row, col_idx: usize) -> Result<&postgres::Column> {
+    row.columns().get(col_idx).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+            format!(
+                "postgres: the schema reads column {col_idx} of a row that holds {}",
+                row.columns().len()
+            ),
+        )
+    })
+}
+
 /// An integer cell narrowed to the declared width, refusing a value that does not fit.
 fn pg_int_cell<T: TryFrom<i64>>(row: &Row, col_idx: usize, declared: &str) -> Result<Option<T>> {
     match pg_cell::<PgInt>(row, col_idx, declared)? {
         None => Ok(None),
         Some(PgInt(v)) => {
-            let c = &row.columns()[col_idx];
+            let c = pg_column(row, col_idx)?;
             narrow_int(v, c.name(), &c.type_().to_string(), declared).map(Some)
         }
     }
@@ -584,16 +600,17 @@ impl<'a> postgres_types::FromSql<'a> for PgInterval {
         _ty: &postgres_types::Type,
         raw: &'a [u8],
     ) -> std::result::Result<Self, Box<dyn std::error::Error + Sync + Send>> {
-        if raw.len() != 16 {
+        let fields = raw.split_first_chunk().and_then(|(micros, rest)| {
+            let (days, months) = rest.split_first_chunk()?;
+            Some((micros, days, months.try_into().ok()?))
+        });
+        let Some((micros, days, months)) = fields else {
             return Err(format!("expected 16-byte interval, got {}", raw.len()).into());
-        }
-        let microseconds = i64::from_be_bytes(raw[0..8].try_into()?);
-        let days = i32::from_be_bytes(raw[8..12].try_into()?);
-        let months = i32::from_be_bytes(raw[12..16].try_into()?);
+        };
         Ok(Self {
-            microseconds,
-            days,
-            months,
+            microseconds: i64::from_be_bytes(*micros),
+            days: i32::from_be_bytes(*days),
+            months: i32::from_be_bytes(months),
         })
     }
     fn accepts(ty: &postgres_types::Type) -> bool {
@@ -658,31 +675,44 @@ struct PgCellSource<'a> {
     rows: &'a [Row],
 }
 
+impl<'a> PgCellSource<'a> {
+    /// The row at `row`.
+    fn row(&self, row: usize) -> Option<&'a Row> {
+        <[Row]>::get(self.rows, row)
+    }
+
+    /// The type the server declared for column `col`.
+    fn column_type(&self, col: usize) -> Option<&Type> {
+        <[(String, Type)]>::get(self.columns, col).map(|(_, declared)| declared)
+    }
+}
+
 impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
     fn num_rows(&self) -> usize {
         self.rows.len()
     }
     fn int16(&self, col: usize, row: usize) -> Option<i16> {
-        side_a(pg_int_cell(&self.rows[row], col, "int2"))
+        side_a(pg_int_cell(self.row(row)?, col, "int2"))
     }
     fn int32(&self, col: usize, row: usize) -> Option<i32> {
-        side_a(pg_int_cell(&self.rows[row], col, "int4"))
+        side_a(pg_int_cell(self.row(row)?, col, "int4"))
     }
     fn int64(&self, col: usize, row: usize) -> Option<i64> {
-        side_a(pg_int_cell(&self.rows[row], col, "int8"))
+        side_a(pg_int_cell(self.row(row)?, col, "int8"))
     }
     fn uint64(&self, _col: usize, _row: usize) -> Option<u64> {
         None
     }
     fn float32(&self, col: usize, row: usize) -> Option<f32> {
-        side_a(pg_cell(&self.rows[row], col, "float4"))
+        side_a(pg_cell(self.row(row)?, col, "float4"))
     }
     fn float64(&self, col: usize, row: usize) -> Option<f64> {
-        side_a(pg_cell(&self.rows[row], col, "float8"))
+        side_a(pg_cell(self.row(row)?, col, "float8"))
     }
     fn decimal128(&self, col: usize, row: usize, scale: i8) -> Option<i128> {
-        let Ok(wire) = self.rows[row].try_get::<_, Option<PgNumericWire<'_>>>(col) else {
-            let PgDecimalFallback(t) = self.rows[row]
+        let Ok(wire) = self.row(row)?.try_get::<_, Option<PgNumericWire<'_>>>(col) else {
+            let PgDecimalFallback(t) = self
+                .row(row)?
                 .try_get::<_, Option<PgDecimalFallback>>(col)
                 .ok()
                 .flatten()?;
@@ -695,7 +725,8 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
         bigdecimal::num_traits::ToPrimitive::to_i128(&scaled.into_bigint_and_exponent().0)
     }
     fn date32(&self, col: usize, row: usize) -> Option<i32> {
-        let d = self.rows[row]
+        let d = self
+            .row(row)?
             .try_get::<_, Option<chrono::NaiveDate>>(col)
             .ok()
             .flatten()?;
@@ -705,14 +736,14 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
         Some((d - epoch).num_days() as i32)
     }
     fn ts_micros(&self, col: usize, row: usize) -> Option<i64> {
-        if self.columns[col].1 == Type::TIMESTAMPTZ {
-            self.rows[row]
+        if *self.column_type(col)? == Type::TIMESTAMPTZ {
+            self.row(row)?
                 .try_get::<_, Option<chrono::DateTime<chrono::Utc>>>(col)
                 .ok()
                 .flatten()
                 .map(|ts| ts.timestamp_micros())
         } else {
-            self.rows[row]
+            self.row(row)?
                 .try_get::<_, Option<chrono::NaiveDateTime>>(col)
                 .ok()
                 .flatten()
@@ -720,14 +751,14 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
         }
     }
     fn boolean(&self, col: usize, row: usize) -> Option<bool> {
-        side_a(pg_cell(&self.rows[row], col, "bool"))
+        side_a(pg_cell(self.row(row)?, col, "bool"))
     }
     fn binary(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
-        side_a(pg_cell::<Vec<u8>>(&self.rows[row], col, "bytes")).map(Cow::Owned)
+        side_a(pg_cell::<Vec<u8>>(self.row(row)?, col, "bytes")).map(Cow::Owned)
     }
     fn utf8(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
-        let r = &self.rows[row];
-        match self.columns[col].1 {
+        let r = self.row(row)?;
+        match *self.column_type(col)? {
             Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME => {
                 side_a(pg_cell::<&str>(r, col, "string")).map(|t| Cow::Borrowed(t.as_bytes()))
             }
@@ -756,21 +787,21 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
         }
     }
     fn time64_micros(&self, col: usize, row: usize) -> Option<i64> {
-        self.rows[row]
+        self.row(row)?
             .try_get::<_, Option<chrono::NaiveTime>>(col)
             .ok()
             .flatten()
             .map(naive_time_to_micros)
     }
     fn fixed_binary(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
-        match self.rows[row].try_get::<_, Option<PgUuidBytes>>(col) {
+        match self.row(row)?.try_get::<_, Option<PgUuidBytes>>(col) {
             Ok(Some(PgUuidBytes(b))) => Some(Cow::Owned(b.to_vec())),
             _ => None,
         }
     }
     fn decimal256(&self, col: usize, row: usize, scale: i8) -> Option<arrow::datatypes::i256> {
         use crate::types::decimal::decimal_str_to_scaled_i256;
-        match pg_numeric_optional_plain(&self.rows[row], col) {
+        match pg_numeric_optional_plain(self.row(row)?, col) {
             Ok(Some(t)) => decimal_str_to_scaled_i256(&t, scale),
             _ => None,
         }
@@ -782,7 +813,7 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
         elem: &DataType,
     ) -> Option<Vec<crate::source::value_checksum::ListElem>> {
         use crate::source::value_checksum::ListElem as E;
-        let r = &self.rows[row];
+        let r = self.row(row)?;
         macro_rules! l {
             ($T:ty, $mk:expr) => {
                 r.try_get::<_, Option<Vec<Option<$T>>>>(col)
@@ -800,13 +831,13 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
             DataType::Boolean => l!(bool, E::Bool),
             DataType::Int16 => l!(i16, E::I16),
             DataType::Int32 => l!(i32, E::I32),
-            DataType::Int64 if is_oid_array(&self.columns[col].1) => {
+            DataType::Int64 if is_oid_array(self.column_type(col)?) => {
                 l!(PgInt, |v: PgInt| E::I64(v.0))
             }
             DataType::Int64 => l!(i64, E::I64),
             DataType::Float32 => l!(f32, E::F32),
             DataType::Float64 => l!(f64, E::F64),
-            DataType::Utf8 => read_utf8_list(&self.columns[col].1, r, col)
+            DataType::Utf8 => read_utf8_list(self.column_type(col)?, r, col)
                 .ok()
                 .flatten()
                 .map(|v| {
@@ -1340,7 +1371,7 @@ fn pg_numeric_optional_plain(row: &Row, col_idx: usize) -> Result<Option<String>
         Err(_) => match row.try_get::<_, Option<PgDecimalFallback>>(col_idx) {
             Ok(v) => Ok(v.and_then(|PgDecimalFallback(t)| non_empty_text(t))),
             Err(_) => {
-                let c = &row.columns()[col_idx];
+                let c = pg_column(row, col_idx)?;
                 crate::rivet_bail!(
                     crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
                     "postgres: column `{}` is declared decimal by a `columns:` override but \

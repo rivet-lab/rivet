@@ -194,10 +194,9 @@ impl PostgresSource {
                 statement_timeout_s,
             )
         })?;
-        if rows.is_empty() {
+        let Some(row) = rows.first() else {
             return Ok(None);
-        }
-        let row = &rows[0];
+        };
         if let Ok(Some(v)) = row.try_get::<_, Option<i64>>(0) {
             return Ok(Some(v.to_string()));
         }
@@ -245,7 +244,12 @@ impl PostgresSource {
         crate::rivet_bail!(
             crate::error::codes::SOURCE_PROBE_UNREADABLE,
             "{}",
-            unreadable_probe(row.columns()[0].type_().name(), sql)
+            unreadable_probe(
+                row.columns()
+                    .first()
+                    .map_or("unknown", |c| c.type_().name()),
+                sql
+            )
         )
     }
 }
@@ -272,20 +276,17 @@ fn fresh_text(sql: &str, nonce: u64) -> String {
 }
 
 /// The read's prepared `FETCH n FROM _rivet`.
-fn fetch_statement<'a>(
+fn fetch_statement(
     client: &mut Client,
-    prepared: &'a mut Vec<(usize, postgres::Statement)>,
+    prepared: &mut Vec<(usize, postgres::Statement)>,
     n: usize,
-) -> std::result::Result<&'a postgres::Statement, postgres::Error> {
-    let at = match prepared.iter().position(|(size, _)| *size == n) {
-        Some(at) => at,
-        None => {
-            let statement = prepare_fresh(client, &format!("FETCH {n} FROM _rivet"))?;
-            prepared.push((n, statement));
-            prepared.len() - 1
-        }
-    };
-    Ok(&prepared[at].1)
+) -> std::result::Result<postgres::Statement, postgres::Error> {
+    if let Some((_, held)) = prepared.iter().find(|(size, _)| *size == n) {
+        return Ok(held.clone());
+    }
+    let statement = prepare_fresh(client, &format!("FETCH {n} FROM _rivet"))?;
+    prepared.push((n, statement.clone()));
+    Ok(statement)
 }
 
 const SERVER_TEXT_SESSION: &str = "SET LOCAL datestyle = 'ISO, MDY'; SET LOCAL bytea_output = 'hex'; \
@@ -300,9 +301,7 @@ fn declare_server_text(
     fetches: &mut Vec<(usize, postgres::Statement)>,
     n: usize,
 ) -> Result<Option<postgres::Statement>> {
-    let declared = fetch_statement(client, fetches, n)
-        .or_code(&codes::SOURCE_QUERY_FAILED)?
-        .clone();
+    let declared = fetch_statement(client, fetches, n).or_code(&codes::SOURCE_QUERY_FAILED)?;
     let columns = pg_text_columns(
         declared.columns().iter().map(|c| (c.name(), c.type_())),
         column_overrides,
@@ -643,18 +642,18 @@ fn pg_run_export(
             .or_code(&codes::SOURCE_QUERY_FAILED)?;
         let rows = guard
             .client_mut()
-            .query(fetch, &[])
+            .query(&fetch, &[])
             .or_code(&codes::SOURCE_QUERY_FAILED)?;
         if !first_fetch_done {
             first_fetch_done = true;
             crate::test_hook::maybe_pause_at("pg_after_snapshot_open");
         }
-        if rows.is_empty() {
+        let Some(first) = rows.first() else {
             break;
-        }
+        };
 
         if schema.is_none() {
-            let stmt_cols: Vec<(String, Type)> = rows[0]
+            let stmt_cols: Vec<(String, Type)> = first
                 .columns()
                 .iter()
                 .map(|c| (c.name().to_string(), c.type_().clone()))
@@ -662,7 +661,7 @@ fn pg_run_export(
             let s = Arc::new(pg_columns_to_schema(
                 text_columns
                     .as_ref()
-                    .map_or(rows[0].columns(), |declared| declared.columns()),
+                    .map_or(first.columns(), |declared| declared.columns()),
                 column_overrides,
                 numeric_hints,
             )?);

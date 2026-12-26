@@ -195,11 +195,10 @@ pub fn runs_older_than<'a>(
     newest_first: &'a [(String, String)],
     pinned: &str,
 ) -> &'a [(String, String)] {
-    let start = newest_first
-        .iter()
-        .position(|(_, id)| id == pinned)
-        .map_or(newest_first.len(), |i| i + 1);
-    &newest_first[start..]
+    newest_first
+        .splitn(2, |(_, id)| id == pinned)
+        .nth(1)
+        .unwrap_or_default()
 }
 
 /// The older runs this load will read alongside the pinned one.

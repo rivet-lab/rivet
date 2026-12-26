@@ -70,7 +70,7 @@ pub(super) fn prepare_chunk_plan(
     state: Option<&StateStore>,
     summary: &mut RunSummary,
 ) -> Result<Vec<(i64, i64)>> {
-    let ranges = chunk_windows(src, plan, chunked_plan(plan))?;
+    let ranges = chunk_windows(src, plan, chunked_plan(plan)?)?;
     if let Some(st) = state {
         super::schema_drift::check_from_type_mappings(src, st, plan, summary)?;
     }
@@ -143,14 +143,14 @@ pub(crate) fn stored_windows(
         windows.push((start, end));
     }
     windows.sort_unstable();
-    match windows.windows(2).find(|pair| {
-        pair[1].0 <= pair[0].1 && seeded!("resume-accepts-overlapping-windows", false, true)
-    }) {
-        Some(pair) => Err(format!(
-            "put keys {}..={} in two windows",
-            pair[1].0,
-            pair[0].1.min(pair[1].1)
-        )),
+    let shared = windows.windows(2).find_map(|pair| match pair {
+        [a, b] if b.0 <= a.1 && seeded!("resume-accepts-overlapping-windows", false, true) => {
+            Some((b.0, a.1.min(b.1)))
+        }
+        _ => None,
+    });
+    match shared {
+        Some((from, to)) => Err(format!("put keys {from}..={to} in two windows")),
         None => Ok(windows),
     }
 }
@@ -234,11 +234,16 @@ impl IdleSources {
 }
 
 /// Extract the `ChunkedPlan` from a `ResolvedRunPlan`.
-pub(super) fn chunked_plan(plan: &ResolvedRunPlan) -> &ChunkedPlan {
+pub(super) fn chunked_plan(plan: &ResolvedRunPlan) -> Result<&ChunkedPlan> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
-        ExtractionStrategy::Chunked(cp) => cp,
-        _ => unreachable!("chunked runner called with non-chunked plan"),
+        ExtractionStrategy::Chunked(cp) => Ok(cp),
+        _ => crate::rivet_bail!(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            "export '{}': the chunked runner was given a {} plan",
+            plan.export_name,
+            plan.strategy.mode_label()
+        ),
     }
 }
 
@@ -1138,7 +1143,7 @@ mod tests {
     fn a_resume_extends_the_stored_plan_to_the_ranges_detected_now() {
         let state = StateStore::open_in_memory().unwrap();
         let mut plan = make_plan("orders");
-        let cp = chunked_plan(&plan).clone();
+        let cp = chunked_plan(&plan).unwrap().clone();
         let mut summary = make_summary(&plan, "run-1");
         let claim = state.claim(plan.progress_key()).unwrap();
         let mut ensure = |plan: &ResolvedRunPlan, chunks: &[(i64, i64)]| {
@@ -1216,7 +1221,7 @@ mod tests {
         let resumed = |export: &str, crashed_mid_chunk: bool| {
             let state = StateStore::open_in_memory().unwrap();
             let mut plan = make_plan(export);
-            let cp = chunked_plan(&plan).clone();
+            let cp = chunked_plan(&plan).unwrap().clone();
             let mut summary = make_summary(&plan, "run-1");
             let claim = state.claim(plan.progress_key()).unwrap();
             let mut ensure = |plan: &ResolvedRunPlan| {
@@ -1281,7 +1286,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
         let plan = make_plan("orders");
-        let cp = chunked_plan(&plan).clone();
+        let cp = chunked_plan(&plan).unwrap().clone();
         let mut summary = make_summary(&plan, "run-1");
         let progress = state.claim(plan.progress_key()).unwrap();
         ensure_chunk_checkpoint_plan(
@@ -1323,7 +1328,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
         let plan = make_plan("orders");
-        let cp = chunked_plan(&plan).clone();
+        let cp = chunked_plan(&plan).unwrap().clone();
         let mut summary = make_summary(&plan, "run-1");
         state.exec_for_test(
             "CREATE TRIGGER fail_task BEFORE INSERT ON chunk_task \

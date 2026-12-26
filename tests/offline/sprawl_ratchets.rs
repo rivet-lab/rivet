@@ -71,7 +71,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
-        272,
+        270,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/chunked/resume_m8.rs::apply_m8_resume_decisions#1",
@@ -128,7 +128,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/preflight/mod.rs::check#1", 186),
     (
         "crates/rivet-source-mssql/src/mssql/arrow_convert.rs::build_array#1",
-        220,
+        216,
     ),
     (
         "crates/rivet-source-mysql/src/mysql/arrow_convert.rs::build_array#1",

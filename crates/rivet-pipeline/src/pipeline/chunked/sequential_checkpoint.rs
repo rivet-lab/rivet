@@ -24,7 +24,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
     chunk_source: ChunkSource,
     progress: &crate::state::ProgressClaim<'_>,
 ) -> Result<()> {
-    let cp = chunked_plan(plan);
+    let cp = chunked_plan(plan)?;
 
     {
         let _ = crate::pipeline::frame::RunnerFrame::open(plan)?;

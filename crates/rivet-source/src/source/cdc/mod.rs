@@ -517,8 +517,11 @@ pub(crate) fn ndjson_line(ev: &ChangeEvent) -> serde_json::Value {
         "pos": ev.position.json(),
         "seq": ev.seq,
     });
-    if let Some(names) = &ev.before_names {
-        line["before_columns"] = serde_json::json!(names.as_ref());
+    if let (Some(names), Some(fields)) = (&ev.before_names, line.as_object_mut()) {
+        fields.insert(
+            "before_columns".to_string(),
+            serde_json::json!(names.as_ref()),
+        );
     }
     line
 }
@@ -963,7 +966,7 @@ pub fn create_change_stream(
 #[cfg(any(test, feature = "testkit"))]
 pub fn assert_names_refused_port(open: anyhow::Result<()>, hint: &'static str) {
     let Err(e) = open else {
-        panic!("nothing listens on 127.0.0.1:1, yet the open succeeded");
+        test_panic!("nothing listens on 127.0.0.1:1, yet the open succeeded");
     };
     let shown = format!("{:#}", crate::source::cdc::with_setup_hint(e, hint));
     assert!(
