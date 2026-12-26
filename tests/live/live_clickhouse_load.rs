@@ -5013,42 +5013,40 @@ fn a_postgres_stored_generated_column_loads_as_the_source_has_it() {
 
 /// The body of the cell above for a table keyed by `key`, on a slot made here as a text one or by the first run.
 fn a_stored_generated_column_loads(text: bool, key: &str) {
-    let tbl = unique_name("rivet_ch_pggen");
-    let slot = unique_name("rivet_ch_gen_slot");
-    let _slot = Slot::new(slot.clone());
-    let mut pg = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
-    pg.batch_execute(&format!(
-        "CREATE TABLE {tbl} (id BIGINT NOT NULL, v BIGINT, \
-           x BIGINT GENERATED ALWAYS AS (id * 100) STORED, \
-           s BIGINT GENERATED ALWAYS AS (v + 1) STORED, PRIMARY KEY ({key})); \
-         INSERT INTO {tbl} (id, v) SELECT g, g FROM generate_series(1, 3) g"
-    ))
-    .expect("seed");
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
-    if text {
-        text_slot(&mut pg, &slot);
-    }
     let db = Db::new("rivet_chtest");
     let line = load_line(CLICKHOUSE_HTTP_URL.get(), &db, "").replace("[id]", &format!("[{key}]"));
-    let rig = staged_at(Rig::pg_cdc(&tbl, &slot), &unique_name("chgen")).top_line(&line);
-    rig.run_ok();
-    load(&rig);
-    pg.batch_execute(&format!(
-        "UPDATE {tbl} SET v = 10 WHERE id = 1; INSERT INTO {tbl} (id, v) VALUES (4, 4); \
-         DELETE FROM {tbl} WHERE id = 3"
-    ))
-    .expect("changes");
-    rig.run_ok();
-    load(&rig);
+    let cols = format!(
+        "id BIGINT NOT NULL, v BIGINT, x BIGINT GENERATED ALWAYS AS (id * 100) STORED, \
+         s BIGINT GENERATED ALWAYS AS (v + 1) STORED, PRIMARY KEY ({key})"
+    );
+    let shape = |r: Rig, _: &str| staged_at(r, &unique_name("chgen")).top_line(&line);
+    let made = CdcScenario::pg_with("rivet_ch_pggen", &cols, shape);
+    let mut scn = if text {
+        made.on_text_slot()
+    } else {
+        made.without_slot().0
+    };
+    scn.insert_together(&[1, 2, 3]);
+    scn.rig.run_ok();
+    load(&scn.rig);
+    scn.update(1);
+    scn.insert(4);
+    scn.delete(3);
+    scn.rig.run_ok();
+    load(&scn.rig);
     let row = "concat_ws(' ', id::text, v::text, x::text, s::text)";
-    let source: String = pg
+    let source: String = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("pg")
         .query_one(
-            &format!("SELECT string_agg({row}, ', ' ORDER BY id) FROM {tbl}"),
+            &format!(
+                "SELECT string_agg({row}, ', ' ORDER BY id) FROM {}",
+                scn.table
+            ),
             &[],
         )
         .expect("read source")
         .get(0);
-    let view = format!("{}.{tbl}", db.0);
+    let view = format!("{}.{}", db.0, scn.table);
     let live = ch(&format!(
         "SELECT concat_ws(' ', toString(id), ifNull(toString(v), 'NULL'), ifNull(toString(x), 'NULL'), \
                 ifNull(toString(s), 'NULL')) FROM {view} WHERE NOT __is_deleted ORDER BY id FORMAT TSVRaw"
