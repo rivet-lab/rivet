@@ -28,6 +28,11 @@ runs:
         uv run --frozen python -m dev.release_oracle.stand_stacks up "$STACK"
         sudo chmod -R 0777 tests/.live-tmp
 
+    - name: Build the SQL Server availability group, which no healthcheck passes without
+      if: ${{ inputs.stack == 'replicas' }}
+      shell: bash
+      run: dev/mssql-ag/setup.sh
+
     - name: Wait for services
       if: ${{ inputs.stack != 'none' }}
       shell: bash

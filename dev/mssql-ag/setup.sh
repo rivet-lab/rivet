@@ -8,6 +8,7 @@ PW='Rivet_Passw0rd!'
 sql() { docker exec "$1" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$PW" -C -b -Q "$2"; }
 
 for c in "$P" "$S"; do
+  for i in $(seq 1 90); do sql "$c" "SELECT 1" >/dev/null 2>&1 && break; sleep 2; done
   n=${c#"$PROJECT"-}; n=${n%-1}
   sql "$c" "IF NOT EXISTS (SELECT 1 FROM sys.symmetric_keys WHERE name = '##MS_DatabaseMasterKey##') CREATE MASTER KEY ENCRYPTION BY PASSWORD = '$PW';
             IF NOT EXISTS (SELECT 1 FROM sys.certificates WHERE name = '${n//-/_}_cert') CREATE CERTIFICATE ${n//-/_}_cert WITH SUBJECT = '$n';"
