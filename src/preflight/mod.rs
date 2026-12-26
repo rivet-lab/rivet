@@ -186,7 +186,7 @@ fn refuse_source_decided_exports(
     config: &Config,
     exports: &[&ExportConfig],
     config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
     strategies: &PlannedStrategies,
 ) -> Result<()> {
     for export in exports {
@@ -216,7 +216,7 @@ fn refuse_source_decided_exports(
 pub fn check(
     config_path: &str,
     export_name: Option<&str>,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
     show_type_report: bool,
     strict: bool,
     json_output: bool,
@@ -561,8 +561,9 @@ mod tests {
         use crate::error::{coded, codes};
         let by_export = std::collections::HashMap::new();
         let mut failed = 0usize;
-        let mut settle =
-            |e: anyhow::Error| super::warn_unbuilt_report(e, "x", &by_export, &mut failed);
+        let mut settle = |e: anyhow::Error| {
+            crate::preflight::warn_unbuilt_report(e, "x", &by_export, &mut failed)
+        };
         let stopped = settle(coded(codes::SOURCE_CDC_TABLE_UNSUPPORTED, "no")).unwrap_err();
         assert_eq!(
             crate::error::code_of(&stopped),
@@ -597,9 +598,9 @@ mod tests {
 
     #[test]
     fn strict_fails_on_unbuilt_reports_only_under_strict() {
-        assert!(super::strict_fails_on_unbuilt_reports(true, 1));
-        assert!(!super::strict_fails_on_unbuilt_reports(true, 0));
-        assert!(!super::strict_fails_on_unbuilt_reports(false, 3));
+        assert!(crate::preflight::strict_fails_on_unbuilt_reports(true, 1));
+        assert!(!crate::preflight::strict_fails_on_unbuilt_reports(true, 0));
+        assert!(!crate::preflight::strict_fails_on_unbuilt_reports(false, 3));
     }
 
     /// The preflight must refuse exactly what the planner refuses — no more.
@@ -723,7 +724,7 @@ mod tests {
             d.mode = "full".into();
             d.row_estimate = Some(7);
         }
-        super::overlay_history(
+        crate::preflight::overlay_history(
             &mut diagnostics,
             &[&config.exports[1]],
             &config,
@@ -1908,18 +1909,21 @@ mod tests {
     fn check_reprobes_only_what_the_plan_did_not_admit() {
         use crate::config::ExportMode;
         use crate::plan::ExtractionStrategy;
-        let strategies: super::PlannedStrategies =
+        let strategies: crate::preflight::PlannedStrategies =
             [("planned".to_string(), ExtractionStrategy::Snapshot)].into();
         let planned = crate::config::sample_export("planned");
         let unplanned = crate::config::sample_export("refused");
         let mut stream = crate::config::sample_export("planned");
         stream.mode = ExportMode::Cdc;
-        assert!(super::admitted_by_plan(&planned, &strategies));
-        assert!(!super::admitted_by_plan(&unplanned, &strategies));
-        assert!(!super::admitted_by_plan(&stream, &strategies));
+        assert!(crate::preflight::admitted_by_plan(&planned, &strategies));
+        assert!(!crate::preflight::admitted_by_plan(&unplanned, &strategies));
+        assert!(!crate::preflight::admitted_by_plan(&stream, &strategies));
         let mut partitioned = crate::config::sample_export("planned");
         partitioned.partition_by = Some("d".to_string());
-        assert!(!super::admitted_by_plan(&partitioned, &strategies));
+        assert!(!crate::preflight::admitted_by_plan(
+            &partitioned,
+            &strategies
+        ));
     }
 
     /// The source-decided refusals read the source for an export the plan did not admit and skip it for one the plan admitted.
@@ -1963,11 +1967,17 @@ exports:
             [&config.exports[0], &config.exports[1], &config.exports[2]];
         let dir = std::path::Path::new(".");
         let run = |exports: &[&ExportConfig], planned: &[&str]| {
-            let strategies: super::PlannedStrategies = planned
+            let strategies: crate::preflight::PlannedStrategies = planned
                 .iter()
                 .map(|n| (n.to_string(), crate::plan::ExtractionStrategy::Snapshot))
                 .collect();
-            super::refuse_source_decided_exports(&config, exports, dir, None, &strategies)
+            crate::preflight::refuse_source_decided_exports(
+                &config,
+                exports,
+                dir,
+                None,
+                &strategies,
+            )
         };
         let unadmitted = run(&[overridden], &[]).unwrap_err();
         assert!(
@@ -2000,24 +2010,27 @@ exports:
         let mut unplanned = crate::config::sample_export("stream");
         unplanned.mode = ExportMode::Chunked;
         unplanned.chunk_column = Some("id".into());
-        let strategies: super::PlannedStrategies =
+        let strategies: crate::preflight::PlannedStrategies =
             [("small".to_string(), ExtractionStrategy::Snapshot)].into();
 
-        let planned = super::exports_as_planned(&[&chunked, &unplanned], &strategies);
+        let planned = crate::preflight::exports_as_planned(&[&chunked, &unplanned], &strategies);
         assert_eq!(planned[0].mode, ExportMode::Full);
         assert_eq!(planned[1].mode, ExportMode::Chunked);
         assert_eq!(planned[1].chunk_column.as_deref(), Some("id"));
 
         assert_eq!(
-            super::one_pass_note(&chunked, strategies.get("small")).as_deref(),
+            crate::preflight::one_pass_note(&chunked, strategies.get("small")).as_deref(),
             Some(
                 "full (`mode: chunked` runs as one pass: the table's row estimate fits one chunk)"
             )
         );
-        assert_eq!(super::one_pass_note(&unplanned, None), None);
+        assert_eq!(crate::preflight::one_pass_note(&unplanned, None), None);
         let mut full = chunked.clone();
         full.mode = ExportMode::Full;
-        assert_eq!(super::one_pass_note(&full, strategies.get("small")), None);
+        assert_eq!(
+            crate::preflight::one_pass_note(&full, strategies.get("small")),
+            None
+        );
         let keyset = ExtractionStrategy::Keyset(crate::plan::KeysetPlan {
             key_column: "id".into(),
             chunk_size: 10,
@@ -2026,6 +2039,9 @@ exports:
             parallel: 1,
             key_rest: Vec::new(),
         });
-        assert_eq!(super::one_pass_note(&chunked, Some(&keyset)), None);
+        assert_eq!(
+            crate::preflight::one_pass_note(&chunked, Some(&keyset)),
+            None
+        );
     }
 }

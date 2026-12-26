@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use arrow::array::*;
 use arrow::datatypes::{DataType, Field, Schema};
 
-use super::Format as _;
+use crate::format::Format as _;
 use crate::types::kind::CommonKind;
 use crate::types::rivet_type_to_arrow;
 
@@ -170,7 +170,7 @@ fn file_of(column: ArrayRef) -> String {
     let [n, after] = around;
     let batch = RecordBatch::try_new(schema.clone(), vec![n, column, after]).unwrap();
     let out = Shared::default();
-    let mut writer = super::csv::CsvFormat
+    let mut writer = crate::format::csv::CsvFormat
         .create_writer(&schema, Box::new(out.clone()))
         .unwrap();
     writer.write_batch(&batch).unwrap();

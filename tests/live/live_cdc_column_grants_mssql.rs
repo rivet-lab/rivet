@@ -461,6 +461,102 @@ fn a_login_that_may_read_every_column_delivers_every_column_under_the_policy_mss
     );
 }
 
+/// Under the policy a computed column whose formula reads a column the instance leaves out is refused by `check`, `doctor` and `run` before a baseline, never delivered as NULL.
+pub(crate) fn a_computed_column_over_a_column_left_out_of_the_capture_is_refused() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let table = seeded_table("cg_over");
+    mssql_cdc_exec(&format!(
+        "ALTER TABLE dbo.{table} ADD masked AS (LEFT(pass, 2))"
+    ));
+    let ci = format!("dbo_{table}");
+    capture(&table, &ci, Some("id, name, masked"));
+    let _table = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    let user = GrantLogin::new(&table, "id, name, masked");
+    mssql_cdc_exec(&format!(
+        "GRANT VIEW DEFINITION ON dbo.{table} TO [{}]",
+        user.0
+    ));
+    let rig = Rig::mssql_cdc(&table, &ci)
+        .source_url(&user.url())
+        .cdc("initial: snapshot")
+        .source_line("columns_from: grants");
+    for out in [rig.cli(&["check"]), rig.cli(&["doctor"]), rig.run()] {
+        assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+        let said = said_by(&out);
+        assert!(
+            said.contains("[masked]") && said.contains("'pass'"),
+            "{said}"
+        );
+    }
+    assert!(
+        parquet_dirs(&rig.out_dir()).is_empty(),
+        "nothing is written"
+    );
+}
+
+/// A login that may not see the formula of a computed column is refused by `check`, `doctor` and `run`, before a baseline, with the grant that lets the stream deliver the value.
+pub(crate) fn a_computed_column_is_refused_without_its_formula_and_delivered_after_the_printed_grant()
+ {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let table = seeded_table("cg_comp");
+    mssql_cdc_exec(&format!("ALTER TABLE dbo.{table} ADD twice AS (id * 2)"));
+    let ci = format!("dbo_{table}");
+    capture(&table, &ci, None);
+    let _table = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    let user = GrantLogin::whole_table(&table);
+    let rig = Rig::mssql_cdc(&table, &ci)
+        .source_url(&user.url())
+        .cdc("initial: snapshot");
+    let grant = format!("GRANT VIEW DEFINITION ON [dbo].[{table}]");
+    let refused = |out: &std::process::Output, denied: &str| {
+        assert_refused(out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+        let said = said_by(out);
+        assert!(
+            said.contains("[twice]") && said.contains(&grant),
+            "{denied}: {said}"
+        );
+    };
+    for command in ["check", "doctor"] {
+        refused(&rig.cli(&[command]), command);
+    }
+    refused(&rig.run(), "run");
+    let changes_only = Rig::mssql_cdc(&table, &ci).source_url(&user.url());
+    let on_table = format!("VIEW DEFINITION ON dbo.{table}");
+    for denied in [on_table.as_str(), "SELECT ON cdc.captured_columns"] {
+        mssql_cdc_exec(&format!("DENY {denied} TO [{}]", user.0));
+        for command in ["check", "run"] {
+            refused(&changes_only.cli(&[command]), denied);
+        }
+        mssql_cdc_exec(&format!("REVOKE {denied} TO [{}]", user.0));
+    }
+    for refused in [&rig, &changes_only] {
+        assert!(
+            parquet_dirs(&refused.out_dir()).is_empty(),
+            "nothing is written"
+        );
+    }
+    mssql_cdc_exec(&format!("{grant} TO [{}]", user.0));
+    rig.run_ok();
+    mssql_cdc_exec(&format!("UPDATE dbo.{table} SET id = 21 WHERE id = 3"));
+    wait_for_capture(&ci, 1);
+    rig.run_ok();
+    let parts: Vec<_> = parquet_dirs(&rig.out_dir())
+        .iter()
+        .flat_map(|d| read_all_parts(d))
+        .collect();
+    let (_, cells) = names_and_cells(&parts);
+    assert!(
+        cells.iter().any(|v| v == "42"),
+        "21 * 2 is delivered: {cells:?}"
+    );
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_column_revoked_between_runs_is_refused_by_the_next_run_mssql() {
@@ -823,6 +919,6 @@ pub(crate) fn a_stream_waits_for_each_right() {
         let on_the_server = |sql: &str| mssql_cdc_exec(&sql.replace("{login}", &login.0));
         on_the_server(taken);
         let rig = Rig::mssql_cdc(&table, &ci).source_url(&login.url());
-        refused_until(right, &rig, || on_the_server(given));
+        unreadable_until(right, &rig, || on_the_server(given));
     }
 }

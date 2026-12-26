@@ -1,9 +1,11 @@
 //! Range sub-export synthesis for `apply --pool --split` (#167).
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::pipeline::keyset;
+use crate::pipeline::planning;
 use std::path::Path;
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::config::capability::Capability;
 use crate::config::{Config, ExportConfig, ExportMode, SourceType, SplitSynth};
@@ -114,7 +116,7 @@ pub fn probe_and_synthesize(
     let Some(key) = splittable_key(giant) else {
         return Ok(None);
     };
-    let plan = super::planning::build_plan_coded(engines, config, giant, config_dir, None)?;
+    let plan = planning::build_plan_coded(engines, config, giant, config_dir, None)?;
     let mut src = engines.create_source(&plan.source)?;
     if probes_null_keys(giant) {
         let probe = crate::sql::null_key_probe_sql(plan.sql_engine()?, &key, &plan.base_query);
@@ -131,7 +133,7 @@ pub fn probe_and_synthesize(
             );
         }
     }
-    let bounds = super::keyset::sample_key_boundaries(src.as_mut(), &plan, &key, n, n, None, None)?;
+    let bounds = keyset::sample_key_boundaries(src.as_mut(), &plan, &key, n, n, None, None)?;
     if bounds.is_empty() {
         return Ok(None);
     }
@@ -206,8 +208,7 @@ pub(crate) fn completed_units_tile(
 ) -> bool {
     let keyed = list_split_prefix(dest_config, family).unwrap_or_default();
     let census = crate::manifest::census::ManifestCensus::new(&keyed);
-    let mut latest: std::collections::BTreeMap<usize, &crate::manifest::RunManifest> =
-        Default::default();
+    let mut latest: BTreeMap<usize, &crate::manifest::RunManifest> = Default::default();
     for run in census.completed_split_units(family) {
         let m = run.manifest;
         if m.split_window.is_none() {
@@ -306,7 +307,7 @@ fn reconstruct_units_from_manifests(
     splittable_key(giant)?;
     let prefix = format!("{}#", giant.name);
     let mut key: Option<String> = None;
-    let mut bmap: std::collections::BTreeMap<usize, String> = std::collections::BTreeMap::new();
+    let mut bmap: BTreeMap<usize, String> = BTreeMap::new();
     let mut manifested: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for m in manifests {
         let (Some(w), Some(ord)) = (
@@ -369,7 +370,7 @@ fn reconstruct_units_from_manifests(
 pub(crate) struct Realized {
     pub(crate) dest: crate::config::DestinationConfig,
     pub(crate) family: String,
-    pub(crate) seeds: HashMap<String, PredictedFrom>,
+    pub(crate) seeds: BTreeMap<String, PredictedFrom>,
 }
 
 /// Drop the in-progress checkpoints (keyset anchor + chunk run) of every unit that runs over a new window.
@@ -746,7 +747,7 @@ mod tests {
                 ..Default::default()
             },
             family: "orders".into(),
-            seeds: HashMap::new(),
+            seeds: BTreeMap::new(),
         };
         let with = |name: &str, status: &str| {
             let mut s = RunSummary::stub_for_testing("r", name);
@@ -793,7 +794,7 @@ mod tests {
         let realized = Realized {
             dest,
             family: "orders".into(),
-            seeds: HashMap::new(),
+            seeds: BTreeMap::new(),
         };
         skip_completed(
             &crate::pipeline::finalize::tests::pg_config(),

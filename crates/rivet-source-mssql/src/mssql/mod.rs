@@ -4,6 +4,7 @@ mod arrow_convert;
 mod capture_lag;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+mod computed_columns;
 mod doctor;
 mod engine_types;
 mod init;
@@ -1576,8 +1577,8 @@ fn introspect_mssql_on(src: &mut MssqlSource, table: TableName<'_>) -> Result<Ta
 
 #[cfg(test)]
 mod tls_posture_tests {
-    use super::mssql_trusts_cert_without_verify;
     use crate::config::{TlsConfig, TlsMode};
+    use crate::mssql::mssql_trusts_cert_without_verify;
 
     fn cfg(mode: TlsMode, accept: bool) -> TlsConfig {
         TlsConfig {
@@ -1590,8 +1591,8 @@ mod tls_posture_tests {
 
     #[test]
     fn incremental_read_isolation_prefers_rcsi_then_snapshot_then_locking() {
-        use super::IncrementalReadIsolation::*;
-        use super::incremental_read_isolation;
+        use crate::mssql::IncrementalReadIsolation::*;
+        use crate::mssql::incremental_read_isolation;
         assert_eq!(incremental_read_isolation(0, true), StatementSnapshot);
         assert_eq!(incremental_read_isolation(1, true), StatementSnapshot);
         assert_eq!(incremental_read_isolation(1, false), Snapshot);
@@ -1610,7 +1611,7 @@ mod tls_posture_tests {
 
     #[test]
     fn locking_read_warning_quotes_the_database_identifier() {
-        let w = super::locking_incremental_read_warning("a]b");
+        let w = crate::mssql::locking_incremental_read_warning("a]b");
         assert!(
             w.contains("`ALTER DATABASE [a]]b] SET ALLOW_SNAPSHOT_ISOLATION ON`"),
             "{w}"
@@ -1658,7 +1659,7 @@ mod tests {
             .expect("mssql url built from fields")
             .expose()
             .to_string();
-        let parsed = super::parse_mssql_url(&url).expect("built mssql url must parse back");
+        let parsed = crate::mssql::parse_mssql_url(&url).expect("built mssql url must parse back");
         assert_eq!(parsed.user, r"dom\svc", "user round-trips");
         assert_eq!(
             parsed.password, "p:a/s@s?w#d!%x",
@@ -1670,7 +1671,7 @@ mod tests {
     /// No emitted rows leaves the cap open; the first batch caps once, at the SQL Server floor.
     #[test]
     fn the_first_batch_caps_once_and_an_empty_one_leaves_the_cap_open() {
-        use super::{AdaptiveBatchController, FirstBatch, cap_first_batch};
+        use crate::mssql::{AdaptiveBatchController, FirstBatch, cap_first_batch};
         let tuning = crate::tuning::SourceTuning::from_config(None);
         let mut ctl = AdaptiveBatchController::new(&tuning, 100_000);
         assert_eq!(cap_first_batch(&mut ctl, None, Some(1)), None);
@@ -1687,7 +1688,7 @@ mod tests {
 
     #[test]
     fn a_narrow_first_batch_raises_the_probe_size_to_the_configured_one() {
-        use super::{AdaptiveBatchController, FirstBatch, cap_first_batch};
+        use crate::mssql::{AdaptiveBatchController, FirstBatch, cap_first_batch};
         let tuning = crate::tuning::SourceTuning::from_config(None);
         let mut ctl = AdaptiveBatchController::new(&tuning, 1_000);
         let narrow = FirstBatch::measured(500 * 64, 500);
@@ -1700,7 +1701,7 @@ mod tests {
     /// A missing minimum LSN is a missing instance, an unreadable one or an unscanned one, by the catalog and the login's rights alone.
     #[test]
     fn an_instance_without_a_floor_is_classified_by_catalog_and_permission() {
-        use super::{InstanceState, classify_instance};
+        use crate::mssql::{InstanceState, classify_instance};
         let floor = || Some("0x0000002800".to_string());
         assert_eq!(
             classify_instance(floor(), true, true),
@@ -1724,7 +1725,7 @@ mod tests {
     /// One minimum-LSN ask reads a zero or NULL floor by the catalog row and the login's rights, never by the floor alone.
     #[test]
     fn an_ask_row_is_read_into_the_state_the_catalog_and_the_rights_say() {
-        use super::{InstanceState, instance_state_of_row as read};
+        use crate::mssql::{InstanceState, instance_state_of_row as read};
         assert_eq!(
             read(Some("0x0000002800"), Some(1), Some(1)),
             InstanceState::Floor("0x0000002800".into())
@@ -1739,7 +1740,7 @@ mod tests {
         );
     }
 
-    use super::{
+    use crate::mssql::{
         catalog_decimal_to_params, parse_mssql_simple_from_table, parse_mssql_url, scalar_text,
     };
 
@@ -1993,7 +1994,7 @@ mod tests {
 
     #[test]
     fn numeric_display_inserts_the_point_exactly() {
-        use super::numeric_to_display as n;
+        use crate::mssql::numeric_to_display as n;
         assert_eq!(n(12345, 2), "123.45");
         assert_eq!(n(5, 3), "0.005", "zero-pad below 1");
         assert_eq!(n(-12345, 2), "-123.45");
@@ -2111,7 +2112,7 @@ mod tests {
 
 #[cfg(test)]
 mod key_probe_sql_tests {
-    use super::{
+    use crate::mssql::{
         describe_error_sql, describe_refusal, finer_than_microsecond_in_query_sql,
         finer_than_microsecond_sql, finer_time_sql, keyset_keys_sql, object_id, row_count_sql,
         schemas_of_sql, single_int_pk_sql, split_char31,
@@ -2259,7 +2260,7 @@ mod error_code_tests {
             "sqlserver://u:p@h:zz/db",
             "sqlserver://u:p@h",
         ] {
-            let err = super::parse_mssql_url(url).err().expect(url);
+            let err = crate::mssql::parse_mssql_url(url).err().expect(url);
             crate::error::assert_coded(&err, "RIVET_CONFIG_SOURCE_URL_INVALID", 1);
         }
     }

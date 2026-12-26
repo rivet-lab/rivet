@@ -1,6 +1,6 @@
-use super::cdc::ReadableColumns;
-use super::cursor_plan::IncrementalCursorPlan;
 use crate::error::Result;
+use crate::source::cdc::ReadableColumns;
+use crate::source::cursor_plan::IncrementalCursorPlan;
 use crate::sql::{FoundRelation, NamePart, TableName};
 use crate::types::{ColumnOverrides, TypeMapping};
 
@@ -79,9 +79,9 @@ pub(crate) mod scripted;
 
 #[cfg(test)]
 mod tests {
-    use super::scripted::ScriptedCatalog;
     use super::*;
     use crate::error::codes;
+    use crate::source::catalog::scripted::ScriptedCatalog;
 
     fn refusal() -> anyhow::Error {
         anyhow::Error::new(crate::error::CodedError::new(

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 use crate::plan::ResolvedRunPlan;
 
-use super::prioritization::{CampaignRecommendation, ExportRecommendation};
+use crate::plan::prioritization::{CampaignRecommendation, ExportRecommendation};
 
 /// Fully self-contained plan artifact written by `rivet plan` and consumed by `rivet apply`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -507,7 +507,7 @@ fn format_rows(n: i64) -> String {
 mod legacy_wire_compat {
     //! Every frozen plan artifact must still DESERIALIZE through the current `PlanArtifact`.
 
-    use super::PlanArtifact;
+    use crate::plan::artifact::PlanArtifact;
 
     #[test]
     fn every_frozen_plan_artifact_still_deserializes() {
@@ -578,6 +578,7 @@ mod tests {
     use super::*;
     use crate::config::{CompressionType, DestinationConfig, DestinationType, SourceConfig};
     use crate::plan::ExtractionStrategy;
+    use crate::plan::artifact;
     use crate::plan::contract::ChunkedPlan;
     use crate::plan::test_support::test_plan;
 
@@ -803,9 +804,9 @@ mod tests {
 
     #[test]
     fn format_rows_basic() {
-        assert_eq!(super::format_rows(1000), "1,000");
-        assert_eq!(super::format_rows(1_000_000), "1,000,000");
-        assert_eq!(super::format_rows(42), "42");
+        assert_eq!(artifact::format_rows(1000), "1,000");
+        assert_eq!(artifact::format_rows(1_000_000), "1,000,000");
+        assert_eq!(artifact::format_rows(42), "42");
     }
 
     #[test]

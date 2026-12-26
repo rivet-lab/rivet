@@ -3,7 +3,7 @@ use crate::error::codes;
 use crate::journal::RunJournal;
 use anyhow::OrCode as _;
 
-use super::StateStore;
+use crate::state::StateStore;
 
 impl StateStore {
     /// Persist a completed `RunJournal` to the state DB.

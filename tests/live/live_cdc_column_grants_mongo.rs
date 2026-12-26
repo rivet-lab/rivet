@@ -583,7 +583,7 @@ pub(crate) fn a_stream_waits_for_each_right() {
     account.admin.seed_int_id("base", 1);
     account.grant(vec![account.privilege("", &["listCollections", "find"])]);
     let rig = Rig::mongo_cdc("base").source_url(&account.url());
-    refused_until("changeStream", &rig, || {
+    unreadable_until("changeStream", &rig, || {
         let whole = account.privilege("", &["listCollections", "find", "changeStream"]);
         account.on_admin(doc! { "updateRole": &account.role, "privileges": [whole] });
     });

@@ -115,7 +115,7 @@ pub fn source_error_hint(
 
 #[cfg(test)]
 mod tests {
-    use super::{ConnectHints, categorize_source_error, source_error_hint};
+    use crate::error::source_verdict::{ConnectHints, categorize_source_error, source_error_hint};
 
     const HINTS: ConnectHints = ConnectHints {
         tls: "the engine's TLS hint",
@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn a_code_is_stated_only_as_a_number_of_its_own() {
-        use super::states_code;
+        use crate::error::source_verdict::states_code;
         for said in [
             "status: 403, x",
             "403 Forbidden",

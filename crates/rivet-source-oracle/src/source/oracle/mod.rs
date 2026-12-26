@@ -1372,6 +1372,7 @@ fn introspect_oracle_on(
 
 #[cfg(test)]
 mod tests {
+    use crate::source::oracle;
     use crate::source::oracle::{SeekBind, SeekKey, described_columns, owner_and_table, seek_bind};
 
     /// A bare name has no owner, a qualified one its own, unquoted parts in upper case; a name of three parts is not asked.
@@ -1406,7 +1407,7 @@ mod tests {
     #[test]
     fn a_captured_name_is_looked_up_as_the_catalog_spells_it() {
         let names = |cfg: &str| -> Vec<String> {
-            let parts = super::captured_relation(cfg);
+            let parts = oracle::captured_relation(cfg);
             assert!(parts.iter().all(|p| p.quoted));
             parts.into_iter().map(|p| p.name).collect()
         };
@@ -1445,7 +1446,7 @@ mod tests {
                 .map(|t| (column.to_string(), t))
                 .into_iter()
                 .collect();
-            let mut request = super::ExportRequest::unwrapped("q", &tuning, &overrides);
+            let mut request = oracle::ExportRequest::unwrapped("q", &tuning, &overrides);
             request.incremental = Some(&plan);
             SeekKey::of(&request, &dates)
         };
@@ -1465,7 +1466,7 @@ mod tests {
         assert_eq!(key("N", SingleColumn, None), SeekKey::Other);
         assert_eq!(key("D", Coalesce, None), SeekKey::Other);
         let none = std::iter::empty().collect();
-        let whole = super::ExportRequest::unwrapped("q", &tuning, &none);
+        let whole = oracle::ExportRequest::unwrapped("q", &tuning, &none);
         assert_eq!(SeekKey::of(&whole, &dates), SeekKey::Other);
     }
 
@@ -1536,19 +1537,19 @@ mod tests {
     /// A catalog TIMESTAMP is finer than a microsecond from its seventh fractional digit.
     #[test]
     fn a_catalog_timestamp_is_finer_than_a_microsecond_from_its_seventh_digit() {
-        assert!(super::is_sub_microsecond_type(
+        assert!(oracle::is_sub_microsecond_type(
             "TIMESTAMP(9) WITH TIME ZONE",
             Some(9)
         ));
-        assert!(super::is_sub_microsecond_type("TIMESTAMP(7)", Some(7)));
-        assert!(!super::is_sub_microsecond_type("TIMESTAMP(6)", Some(6)));
-        assert!(!super::is_sub_microsecond_type("DATE", None));
+        assert!(oracle::is_sub_microsecond_type("TIMESTAMP(7)", Some(7)));
+        assert!(!oracle::is_sub_microsecond_type("TIMESTAMP(6)", Some(6)));
+        assert!(!oracle::is_sub_microsecond_type("DATE", None));
     }
 
     /// A catalog NUMBER with a scale and a FLOAT are inexact; an integer or bare NUMBER and every other type are not.
     #[test]
     fn a_catalog_number_with_a_scale_or_a_float_is_inexact_and_nothing_else() {
-        use super::is_inexact_number_type as w;
+        use crate::source::oracle::is_inexact_number_type as w;
         for (t, p, s) in [
             ("NUMBER", Some(10), Some(0)),
             ("NUMBER", Some(38), Some(0)),
@@ -1587,17 +1588,17 @@ mod tests {
             ("INS", true, "timestamp(9)"),
         ];
         assert_eq!(
-            super::sub_micro_cursor_refusal(Some(&plan(None)), &cols),
+            oracle::sub_micro_cursor_refusal(Some(&plan(None)), &cols),
             None
         );
         let why =
-            super::sub_micro_cursor_refusal(Some(&plan(Some("ins"))), &cols).expect("refused");
+            oracle::sub_micro_cursor_refusal(Some(&plan(Some("ins"))), &cols).expect("refused");
         assert!(
             why.starts_with("oracle: incremental cursor column INS is TIMESTAMP(9)"),
             "{why}"
         );
         assert_eq!(
-            super::sub_micro_cursor_refusal(None, &cols),
+            oracle::sub_micro_cursor_refusal(None, &cols),
             None,
             "not incremental"
         );
@@ -1607,12 +1608,12 @@ mod tests {
     #[test]
     fn result_columns_keep_the_coalesce_cursor_and_skip_the_lob_flags() {
         let all = ["A", "B", "C", "FLAG_B", "_rivet_coalesced_cursor"];
-        let (idx, metas) = super::result_columns(&all, 3, &[None, Some(3), None]).unwrap();
+        let (idx, metas) = oracle::result_columns(&all, 3, &[None, Some(3), None]).unwrap();
         assert_eq!(idx, vec![0, 1, 2, 4]);
         assert_eq!(metas, vec!["A", "B", "C", "_rivet_coalesced_cursor"]);
-        let (idx, metas) = super::result_columns(&["A", "FLAG_A"], 1, &[Some(1)]).unwrap();
+        let (idx, metas) = oracle::result_columns(&["A", "FLAG_A"], 1, &[Some(1)]).unwrap();
         assert_eq!((idx, metas), (vec![0], vec!["A"]));
-        let (idx, _) = super::result_columns(&["A", "B"], 2, &[None, None]).unwrap();
+        let (idx, _) = oracle::result_columns(&["A", "B"], 2, &[None, None]).unwrap();
         assert_eq!(idx, vec![0, 1]);
     }
 
@@ -1620,15 +1621,15 @@ mod tests {
     #[test]
     fn a_result_narrower_than_its_probe_has_no_column_layout() {
         assert_eq!(
-            super::result_columns(&["A", "B"], 3, &[None, None, None]),
+            oracle::result_columns(&["A", "B"], 3, &[None, None, None]),
             None
         );
         assert_eq!(
-            super::result_columns(&["A", "B"], 2, &[None, Some(2)]),
+            oracle::result_columns(&["A", "B"], 2, &[None, Some(2)]),
             None
         );
-        assert_eq!(super::result_columns::<&str>(&[], 1, &[None]), None);
-        assert!(super::result_columns(&["A", "B", "C"], 2, &[None, None]).is_some());
+        assert_eq!(oracle::result_columns::<&str>(&[], 1, &[None]), None);
+        assert!(oracle::result_columns(&["A", "B", "C"], 2, &[None, None]).is_some());
     }
     use super::*;
 

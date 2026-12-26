@@ -1168,7 +1168,7 @@ impl Entry {
         };
         text.parse()
             .map(Some)
-            .map_err(|_| bad(&self.service, var, &text))
+            .map_err(|_not_a_port| bad(&self.service, var, &text))
     }
 
     /// The host port of the primary endpoint with the process's `port_env` override applied; a refused override stops the test.

@@ -13,7 +13,7 @@ mod source_state_key_authority;
 mod source_state_key_golden;
 mod validation;
 
-use super::*;
+use crate::config::*;
 
 const MINIMAL_YAML: &str = r#"
 source:
@@ -801,7 +801,7 @@ fn env_var_substitution_in_url() {
 #[test]
 fn param_substitution_overrides_env() {
     crate::host_env::set("RIVET_TEST_PARAM", "from_env");
-    let mut params = std::collections::HashMap::new();
+    let mut params = std::collections::BTreeMap::new();
     params.insert("RIVET_TEST_PARAM".into(), "from_param".into());
     let resolved = resolve_vars("val=${RIVET_TEST_PARAM}", Some(&params)).unwrap();
     assert_eq!(resolved, "val=from_param");
@@ -811,7 +811,7 @@ fn param_substitution_overrides_env() {
 #[test]
 fn param_substitution_falls_back_to_env() {
     crate::host_env::set("RIVET_TEST_FALLBACK", "env_val");
-    let params = std::collections::HashMap::new();
+    let params = std::collections::BTreeMap::new();
     let resolved = resolve_vars("v=${RIVET_TEST_FALLBACK}", Some(&params)).unwrap();
     assert_eq!(resolved, "v=env_val");
     crate::host_env::remove("RIVET_TEST_FALLBACK");

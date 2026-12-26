@@ -1,6 +1,6 @@
 //! The export's quality gate: the declared rules, the streaming tracker the sink feeds every batch, and the operator-facing failure contract.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use arrow::array::Array;
 use arrow::datatypes::Schema;
@@ -90,10 +90,10 @@ pub(crate) fn check_row_count(actual: usize, config: &QualityConfig) -> Vec<Qual
 #[derive(Debug, Clone, Default)]
 pub struct QualityTracker {
     pub columns: Option<QualityConfig>,
-    pub null_counts: HashMap<String, usize>,
-    pub unique_sets: HashMap<String, HashSet<u64>>,
+    pub null_counts: BTreeMap<String, usize>,
+    pub unique_sets: BTreeMap<String, HashSet<u64>>,
     /// Per-column count of non-NULL values seen by uniqueness tracking, the base duplicates are computed against.
-    pub unique_non_null_counts: HashMap<String, usize>,
+    pub unique_non_null_counts: BTreeMap<String, usize>,
     /// Columns whose unique-entry tracking stopped because `unique_max_entries` was reached.
     pub unique_capped: HashSet<String>,
     /// Column index caches, built once when the dest schema resolves.
@@ -203,14 +203,22 @@ impl QualityTracker {
         for (col, set) in unique_sets {
             let own_dupes = unique_non_null_counts.get(&col).copied().unwrap_or(0) - set.len();
             let mine = self.unique_sets.entry(col.clone()).or_default();
-            let mut folded = 0;
-            for h in set {
-                if cap.is_some_and(|c| mine.len() >= c) {
-                    self.unique_capped.insert(col.clone());
-                    break;
+            let mut folded = set.len();
+            match cap {
+                Some(c) => {
+                    let mut hashes: Vec<u64> = set.into_iter().collect();
+                    hashes.sort_unstable();
+                    folded = 0;
+                    for h in hashes {
+                        if mine.len() >= c {
+                            self.unique_capped.insert(col.clone());
+                            break;
+                        }
+                        mine.insert(h);
+                        folded += 1;
+                    }
                 }
-                mine.insert(h);
-                folded += 1;
+                None => mine.extend(set),
             }
             *self.unique_non_null_counts.entry(col).or_default() += own_dupes + folded;
         }
@@ -314,7 +322,7 @@ mod tests {
         let cfg = QualityConfig {
             row_count_min: Some(5),
             row_count_max: Some(100),
-            null_ratio_max: HashMap::new(),
+            null_ratio_max: BTreeMap::new(),
             unique_columns: vec![],
             unique_max_entries: None,
         };
@@ -326,7 +334,7 @@ mod tests {
         let cfg = QualityConfig {
             row_count_min: Some(100),
             row_count_max: None,
-            null_ratio_max: HashMap::new(),
+            null_ratio_max: BTreeMap::new(),
             unique_columns: vec![],
             unique_max_entries: None,
         };
@@ -341,7 +349,7 @@ mod tests {
         let cfg = QualityConfig {
             row_count_min: None,
             row_count_max: Some(10),
-            null_ratio_max: HashMap::new(),
+            null_ratio_max: BTreeMap::new(),
             unique_columns: vec![],
             unique_max_entries: None,
         };
@@ -355,7 +363,7 @@ mod tests {
         let cfg = QualityConfig {
             row_count_min: Some(5),
             row_count_max: Some(5),
-            null_ratio_max: HashMap::new(),
+            null_ratio_max: BTreeMap::new(),
             unique_columns: vec![],
             unique_max_entries: None,
         };
@@ -368,7 +376,7 @@ mod tests {
         let mut t = QualityTracker::new(Some(QualityConfig {
             row_count_min: None,
             row_count_max: None,
-            null_ratio_max: HashMap::new(),
+            null_ratio_max: BTreeMap::new(),
             unique_columns: vec![col.into()],
             unique_max_entries: None,
         }));
@@ -548,7 +556,7 @@ mod tests {
         let qc = QualityConfig {
             row_count_min: None,
             row_count_max: None,
-            null_ratio_max: HashMap::new(),
+            null_ratio_max: BTreeMap::new(),
             unique_columns: vec!["id".into()],
             unique_max_entries: Some(4),
         };
@@ -574,13 +582,59 @@ mod tests {
         );
     }
 
+    /// The values kept at the cap do not depend on the order a hash set yields them in, so neither does the verdict.
+    #[test]
+    fn a_capped_merge_keeps_the_same_values_every_time() {
+        let sink = |ids: std::ops::Range<u64>, cap: usize| {
+            let mut t = QualityTracker::new(Some(QualityConfig {
+                row_count_min: None,
+                row_count_max: None,
+                null_ratio_max: BTreeMap::new(),
+                unique_columns: vec!["id".into()],
+                unique_max_entries: Some(cap),
+            }));
+            t.unique_non_null_counts
+                .insert("id".into(), ids.clone().count());
+            t.unique_sets.insert("id".into(), ids.collect());
+            t
+        };
+        for _ in 0..8 {
+            let mut merged = sink(0..10, 20);
+            merged.merge(sink(5..105, 20));
+            let mut kept: Vec<u64> = merged.unique_sets["id"].iter().copied().collect();
+            kept.sort_unstable();
+            assert_eq!(kept, (0..20).collect::<Vec<u64>>());
+            assert_eq!(
+                fails(&merged.issues(110)),
+                vec!["column 'id': at least 5 duplicate values out of 110 rows"]
+            );
+        }
+    }
+
+    /// Failing null ratios are listed by column name, the same way on every run.
+    #[test]
+    fn null_ratio_failures_are_listed_by_column_name() {
+        let names = ["h", "c", "f", "a", "g", "b", "e", "d"];
+        let mut t = QualityTracker::new(Some(QualityConfig {
+            row_count_min: None,
+            row_count_max: None,
+            null_ratio_max: names.iter().map(|n| (n.to_string(), 0.1)).collect(),
+            unique_columns: vec![],
+            unique_max_entries: None,
+        }));
+        t.null_counts = names.iter().map(|n| (n.to_string(), 5)).collect();
+        let issues = t.issues(10);
+        let listed: Vec<&str> = fails(&issues).iter().map(|m| &m[8..9]).collect();
+        assert_eq!(listed, ["a", "b", "c", "d", "e", "f", "g", "h"]);
+    }
+
     #[test]
     fn validate_quality_columns_ok_when_all_present() {
         let cfg = QualityConfig {
             row_count_min: None,
             row_count_max: None,
             null_ratio_max: {
-                let mut m = HashMap::new();
+                let mut m = BTreeMap::new();
                 m.insert("name".into(), 0.5);
                 m
             },
@@ -596,7 +650,7 @@ mod tests {
         let cfg = QualityConfig {
             row_count_min: None,
             row_count_max: None,
-            null_ratio_max: HashMap::new(),
+            null_ratio_max: BTreeMap::new(),
             unique_columns: vec!["ghost".into()],
             unique_max_entries: None,
         };

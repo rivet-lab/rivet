@@ -5,9 +5,12 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig, MongoConfig, TlsConfig};
 use crate::error::Result;
 use crate::source::engine_interface::EngineInterface;
+use crate::source::mongo;
+use crate::source::mongo::cdc;
+use crate::source::mongo::id_types;
 use crate::source::preflight::{DoctorCheck, EngineDoctor, HarmNote, restore_or_recover};
 
-impl EngineDoctor for super::MongoEngine {
+impl EngineDoctor for mongo::MongoEngine {
     fn check_source_auth(
         &self,
         url: &str,
@@ -41,7 +44,7 @@ impl EngineDoctor for super::MongoEngine {
 }
 
 /// The replica-set requirement and the declared capture-fidelity tier of a probed server.
-fn mongo_capability_verdicts(cap: &super::cdc::MongoCdcCapability) -> Vec<DoctorCheck> {
+fn mongo_capability_verdicts(cap: &cdc::MongoCdcCapability) -> Vec<DoctorCheck> {
     let replica_set = DoctorCheck::new(
         "CDC replica set".into(),
         cap.is_replica_set,
@@ -80,7 +83,7 @@ fn mongo_checks(
     config_dir: &Path,
     checks: &mut Vec<DoctorCheck>,
 ) -> Result<()> {
-    let cap = super::cdc::probe_capability(url, tls)?;
+    let cap = cdc::probe_capability(url, tls)?;
 
     for e in exports {
         let Some(raw) = e.cdc.as_ref().and_then(|c| c.checkpoint.as_deref()) else {
@@ -95,10 +98,10 @@ fn mongo_checks(
                 Some("not written yet — the first run pins its own anchor".into()),
                 None,
             )),
-            Ok(Some(pos)) => match super::cdc::decode_resume_token(&pos.0) {
+            Ok(Some(pos)) => match cdc::decode_resume_token(&pos.0) {
                 Ok(_) => {
-                    let seen = super::id_types::IdTypes::from_checkpoint(&pos.0);
-                    let mixed = super::id_types::keyed_tables(config, e)
+                    let seen = id_types::IdTypes::from_checkpoint(&pos.0);
+                    let mixed = id_types::keyed_tables(config, e)
                         .into_iter()
                         .find_map(|t| seen.refuse_if_mixed(&t).err());
                     match mixed {

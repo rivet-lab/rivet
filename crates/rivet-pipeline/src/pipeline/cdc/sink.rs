@@ -1517,7 +1517,8 @@ fn build_manifest(
 
 #[cfg(test)]
 mod partition_budget_tests {
-    use super::unbudgetable_partition_warning;
+    use crate::pipeline::cdc::sink;
+    use crate::pipeline::cdc::sink::unbudgetable_partition_warning;
 
     /// A full disk names the temporary directory and keeps its cause; an error that is not the disk's stays as it was.
     #[test]
@@ -1564,7 +1565,7 @@ mod partition_budget_tests {
         )
         .unwrap();
         assert_eq!(
-            super::slice_column_sums(&batch, &[col("a"), col("b")]),
+            sink::slice_column_sums(&batch, &[col("a"), col("b")]),
             vec![
                 ("a".to_string(), array_checksum(arrays[3].as_ref())),
                 ("b".to_string(), array_checksum(arrays[4].as_ref())),
@@ -1619,6 +1620,7 @@ mod partition_budget_tests {
 #[cfg(test)]
 mod tests {
     use crate::config::SourceType;
+    use crate::pipeline::cdc::sink;
     use std::collections::VecDeque;
 
     use super::*;
@@ -6063,9 +6065,9 @@ mod tests {
         };
         let dest = local_dest(&out);
         let mut c = cfg(dest.as_ref(), &cols, FormatType::Parquet, 10);
-        c.outputs[0].partition_guard = Some(super::partition_guard::PartitionGuard {
+        c.outputs[0].partition_guard = Some(sink::partition_guard::PartitionGuard {
             column: "v".into(),
-            unit: super::partition_guard::GuardUnit::Range {
+            unit: sink::partition_guard::GuardUnit::Range {
                 start: 0,
                 end: 100,
                 interval: 10,

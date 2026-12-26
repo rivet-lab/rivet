@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::error::{Result, codes};
 
-use super::{StateRef, StateStore};
+use crate::state::{StateRef, StateStore};
 
 /// One holder at a time per key (a warehouse table, an export's checkpointed run).
 pub struct LoadLease<'a> {
@@ -227,7 +227,7 @@ struct Keeper {
 impl Keeper {
     /// Connect to `url` and start renewing; no lease is kept by a keeper that could not connect.
     fn start(url: &str, ttl: u64) -> Result<Self> {
-        let client = super::connect_pg(url)?;
+        let client = crate::state::connect_pg(url)?;
         let shared = Arc::new(Shared {
             ttl,
             alive: AtomicBool::new(true),

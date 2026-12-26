@@ -2,6 +2,7 @@
 
 use crate::error::Result;
 use crate::error::codes;
+use crate::source::cdc;
 use anyhow::OrCode as _;
 
 /// The re-baseline remedy every CDC data-loss message ends with, in the order the product runs it.
@@ -153,7 +154,7 @@ fn still_reads(owner: &CheckpointOwner, ckpt: &std::path::Path) -> bool {
             && e.cdc
                 .as_ref()
                 .and_then(|c| c.checkpoint.as_deref())
-                .is_some_and(|raw| same(&super::resolve_checkpoint(raw, dir)))
+                .is_some_and(|raw| same(&cdc::resolve_checkpoint(raw, dir)))
     })
 }
 

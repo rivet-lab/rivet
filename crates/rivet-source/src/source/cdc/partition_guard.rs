@@ -1,14 +1,15 @@
 //! An UPDATE that moves its row: to another primary key, or to another partition of a base-and-buffer table.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Result;
 
-use super::value::{CellRules, RivetValue};
-use super::{ChangeEvent, ChangeOp, SourceType};
 use crate::config::capability::{Answer, EngineCapabilities as _};
 use crate::config::load::{Granularity, PartitionForm};
+use crate::source::cdc;
+use crate::source::cdc::value::{CellRules, RivetValue};
+use crate::source::cdc::{ChangeEvent, ChangeOp, SourceType};
 use crate::types::TypeMapping;
 
 /// The partition key of a base-and-buffer table, as the stream checks it.
@@ -203,8 +204,8 @@ fn same_row(
 /// The keys key moves gave rows in the open transaction's part, so a per-statement renumber's delete precedes the moved-in insert (ADR-0030).
 #[derive(Default)]
 pub struct MovedIn {
-    at: Option<super::Position>,
-    held: HashMap<String, Held>,
+    at: Option<cdc::Position>,
+    held: BTreeMap<String, Held>,
 }
 
 /// A moved-in row: its image's names, the image, its row identity, and its index in the open part.
@@ -375,6 +376,8 @@ fn shown(v: &RivetValue, zoned: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::source::cdc;
+
     use super::*;
 
     fn at(s: &str) -> RivetValue {
@@ -490,9 +493,7 @@ mod tests {
             table: "t".into(),
             before: before.map(|b| vec![RivetValue::Int(1), ts(b)]),
             after: Some(vec![RivetValue::Int(1), ts(after)]),
-            position: super::super::Position::new(
-                serde_json::json!({"file": "binlog.000001", "pos": 4}),
-            ),
+            position: cdc::Position::new(serde_json::json!({"file": "binlog.000001", "pos": 4})),
             committed: true,
             image_names: Some(std::sync::Arc::from(vec![
                 "id".to_string(),
@@ -893,7 +894,7 @@ mod tests {
     /// [`applied`] with the engine's row identity: `row_ids[i]` rides change `i`.
     fn applied_by_row(changes: &[Change], row_ids: &[&str]) -> Vec<(i64, i64)> {
         let key = vec!["id".to_string()];
-        let mut seq = super::super::TxnSeq::default();
+        let mut seq = cdc::TxnSeq::default();
         let (mut moved, mut buf) = (MovedIn::default(), Vec::new());
         for (i, (op, b, a)) in changes.iter().enumerate() {
             let mut ev = ChangeEvent {
@@ -929,7 +930,7 @@ mod tests {
         }
         let seqs: Vec<u64> = buf.iter().map(|e| e.seq).collect();
         assert!(seqs.is_sorted(), "the part stays in __seq order: {seqs:?}");
-        let mut last: HashMap<i64, (u64, Option<i64>)> = HashMap::new();
+        let mut last: BTreeMap<i64, (u64, Option<i64>)> = BTreeMap::new();
         for e in &buf {
             let img = e.after.as_ref().or(e.before.as_ref()).unwrap();
             let RivetValue::Int(id) = img[0] else {
@@ -1040,7 +1041,7 @@ mod tests {
         let (mut moved, mut buf) = (MovedIn::default(), Vec::new());
         let ev = |pos: &str| ChangeEvent {
             op: ChangeOp::Insert,
-            position: super::super::Position::new(serde_json::json!(pos)),
+            position: cdc::Position::new(serde_json::json!(pos)),
             ..row(&["id", "v"], None, vec![2, 10])
         };
         assert_eq!(moved.settled(3), 3, "nothing is held");
