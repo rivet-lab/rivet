@@ -72,15 +72,41 @@ pub fn lob_delete_refusal(schema: &str, table: &str, cols: &[String]) -> anyhow:
         format!(
             "sqlserver cdc: {schema}.{table}: a delete carries no value for the legacy column(s) \
              {}: the change table holds NULL for `text`, `ntext` and `image` on a delete, so the \
-             row cannot be delivered without fabricating those cells as NULL. Convert the \
-             column(s) to `varchar(max)`, `nvarchar(max)` or `varbinary(max)`, create a new \
-             capture instance over the table (`sp_cdc_enable_table` with a new \
-             `@capture_instance`), point the export's `cdc.capture_instance` at it, and \
+             row cannot be delivered without fabricating those cells as NULL. {LEGACY_LOB_REMEDY}, and \
              re-baseline: this delete stays in the old capture instance. {}",
             cols.join(", "),
             checkpoint_identity::RECOVER
         ),
     )
+}
+
+/// How a table leaves the legacy LOB types.
+const LEGACY_LOB_REMEDY: &str = "Convert the column(s) to `varchar(max)`, `nvarchar(max)` or \
+     `varbinary(max)`, create a new capture instance over the table (`sp_cdc_enable_table` with a \
+     new `@capture_instance`), point the export's `cdc.capture_instance` at it";
+
+/// The warning, before any delete, that the stream of `table` stops at its first one over the columns of `columns` whose native type `stops` it ([`crate::types::EngineTypes::stops_a_delete`]); `None` when there is none.
+pub fn stopped_delete_warning(
+    export: &str,
+    table: &str,
+    stops: impl Fn(&str) -> bool,
+    columns: &[crate::types::TypeMapping],
+) -> Option<String> {
+    let cols: Vec<&str> = columns
+        .iter()
+        .filter(|m| stops(&m.source_native_type))
+        .map(|m| m.column_name.as_str())
+        .collect();
+    if cols.is_empty() || seeded!("check-silent-on-a-stopped-delete", true, false) {
+        return None;
+    }
+    Some(format!(
+        "export '{export}': the first delete in `{table}` stops the stream with {}: the change table \
+         holds no value for the legacy column(s) {} (`text`, `ntext` or `image`) on a delete. \
+         {LEGACY_LOB_REMEDY}. Inserts and updates are delivered as before.",
+        crate::error::codes::SOURCE_CDC_PREREQUISITE.id,
+        cols.join(", ")
+    ))
 }
 
 /// The refusal of a stream whose image does not carry every column of a captured table, at open and at the end of a drain.
@@ -2334,6 +2360,39 @@ mod tests {
     use crate::source::cdc;
     use crate::source::cdc::value;
 
+    /// A stream over a column its deletes hold no value of is warned of by the names of those columns, and any other is not.
+    #[test]
+    fn a_stream_that_stops_at_a_delete_is_warned_of_by_its_columns() {
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        let column = |name: &str, native: &str| {
+            TypeMapping::from_source(&SourceColumn::simple(name, native, true), RivetType::String)
+        };
+        let warned = |columns: &[TypeMapping]| {
+            crate::source::cdc::stopped_delete_warning(
+                "e",
+                "dbo.t",
+                |native| native == "ntext",
+                columns,
+            )
+        };
+        assert_eq!(warned(&[column("v", "nvarchar")]), None);
+        let said = warned(&[
+            column("v", "nvarchar"),
+            column("a", "ntext"),
+            column("b", "ntext"),
+        ]);
+        let said = said.expect("a warning");
+        for part in [
+            "export 'e'",
+            "`dbo.t`",
+            "RIVET_SOURCE_CDC_PREREQUISITE",
+            "legacy column(s) a, b (",
+            "`varchar(max)`",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    }
+
     /// A successful open against a refused port is itself a failure of the assertion.
     #[test]
     #[should_panic(expected = "yet the open succeeded")]
@@ -3161,6 +3220,7 @@ mod tests {
                 warnings: vec![],
                 delivery: crate::types::Delivery::Native,
                 refusal: None,
+                once_probed_as: None,
             })
             .collect();
         let k = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();

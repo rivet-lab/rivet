@@ -3,7 +3,6 @@
 use crate::config::{ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::source::Source;
-use crate::source::catalog::Catalog;
 use crate::source::oracle;
 use crate::source::oracle::OracleSource;
 use crate::source::preflight::{
@@ -78,8 +77,6 @@ fn facts_oracle(
     {
         return Err(fail);
     }
-
-    override_case_fail_oracle(conn, export, base_query)?;
 
     let base_table_owned = strip_select_star_from(base_query)
         .map(std::borrow::Cow::Borrowed)
@@ -182,24 +179,6 @@ fn oracle_schema_verdict(e: anyhow::Error, export: &ExportConfig) -> Option<anyh
         )
         .into_error(),
     )
-}
-
-/// Refuse a `columns:` key spelled in another case than the result column it means, as the run does.
-fn override_case_fail_oracle(
-    conn: &mut OracleSource,
-    export: &ExportConfig,
-    base_query: &str,
-) -> Result<()> {
-    let all = crate::types::parse_column_overrides(&export.columns, &export.name)?;
-    let keys: Vec<String> = crate::types::overrides_for_unit(&all, export.table.as_deref())
-        .into_keys()
-        .collect();
-    if keys.is_empty() {
-        return Ok(());
-    }
-    let mappings = Catalog::type_mappings(conn, base_query, &Default::default())?;
-    let names: Vec<&str> = mappings.iter().map(|m| m.column_name.as_str()).collect();
-    crate::types::refuse_override_case_miss(&keys, &names)
 }
 
 /// The columns the export's strategy pages or tracks by, as written in the config.
