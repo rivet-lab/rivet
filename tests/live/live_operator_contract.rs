@@ -2157,6 +2157,20 @@ fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command(kind: SourceTy
     s.rig.run_ok();
 }
 
+/// A change stream whose login lacks a right to read the log: check, doctor and run give one refusal, and pass once it is granted.
+fn a_stream_its_login_may_not_read_is_refused_by_every_command(kind: SourceType) {
+    match kind {
+        SourceType::Postgres => crate::live_cdc::a_stream_waits_for_each_right(),
+        SourceType::Mysql => crate::live_cdc_column_grants::a_stream_waits_for_each_right(),
+        SourceType::Mssql => crate::live_cdc_column_grants_mssql::a_stream_waits_for_each_right(),
+        #[cfg(not(feature = "oracle"))]
+        SourceType::Oracle => unreachable!("the Oracle cell needs the `oracle` feature"),
+        #[cfg(feature = "oracle")]
+        SourceType::Oracle => crate::live_cdc_column_grants_oracle::a_stream_waits_for_each_right(),
+        SourceType::Mongo => crate::live_cdc_column_grants_mongo::a_stream_waits_for_each_right(),
+    }
+}
+
 /// A stream over a column whose name is lower case and starts with an underscore delivers its changes.
 fn a_stream_over_an_underscored_column_is_delivered(kind: SourceType) {
     needs_stream::<()>(kind);
@@ -9928,6 +9942,42 @@ fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_oracle() {
 fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_stream_keyed_by_a_missing_column_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_its_login_may_not_read_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_its_login_may_not_read_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_its_login_may_not_read_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_its_login_may_not_read_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_its_login_may_not_read_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_its_login_may_not_read_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_its_login_may_not_read_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_its_login_may_not_read_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_its_login_may_not_read_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_its_login_may_not_read_is_refused_by_every_command(SourceType::Mongo)
 }
 
 #[test]

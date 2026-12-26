@@ -6629,6 +6629,18 @@ define_scenarios! {
             stem: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
         }),
     };
+    ContractLogRightsAreOneVerdict => {
+        matrix: OperatorContract,
+        id: "log_rights_are_one_verdict",
+        what: "2026-12-25 finding: a login without a right to read the change log (`REPLICATION`; `REPLICATION SLAVE` or `REPLICATION CLIENT`; SELECT on the `cdc` schema or the gating role; LOGMINING, `DBMS_LOGMNR` or the `V_$` views, which an earlier `run` with nothing to mine passed too; `changeStream`): `check` said good and `run` refused; `check`, `doctor` and `run` now give one refusal and pass once the right is granted",
+        codes: &[codes::SOURCE_CDC_PREREQUISITE],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stream_its_login_may_not_read_is_refused_by_every_command",
+            stem: "a_stream_its_login_may_not_read_is_refused_by_every_command",
+        }),
+    };
     ContractFirstStreamIsOneVerdict => {
         matrix: OperatorContract,
         id: "first_stream_is_one_verdict",
