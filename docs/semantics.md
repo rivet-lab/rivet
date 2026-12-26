@@ -42,8 +42,8 @@ It does not cover database / network / disk failures whose mode is external to R
 The pipeline is one straight line per export (see [architecture.md § Data flow](architecture.md#data-flow)):
 
 ```
-begin_query → FETCH batch → write batch to temp file
-                          → next FETCH
+begin_query → read batch  → write batch to temp file
+                          → next batch
                           → ...
             → finalize writer
             → destination.write(temp_file)

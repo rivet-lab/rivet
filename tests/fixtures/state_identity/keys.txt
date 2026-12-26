@@ -2,6 +2,7 @@ source chunk_run.source *
 source export_load_spec.source *
 source export_state.prefix *
 source run_status.source *
+store export_state.destination e_cdc
 store export_state.destination e_snap
 uri run_status.prefix e_cdc
 uri run_status.prefix e_chunk

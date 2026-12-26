@@ -6,6 +6,7 @@ use crate::config::{Config, DestinationConfig, ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::error::retry::RetryClass;
 use crate::manifest::{MANIFEST_FILENAME, MANIFEST_MAX_BYTES, RunManifest, SUCCESS_FILENAME};
+use crate::pipeline::commit;
 use crate::pipeline::finalize;
 use crate::pipeline::validate_manifest;
 use crate::state::{RunScope, StateStore};
@@ -156,16 +157,8 @@ fn logged_delivery(
         return Ok(None);
     }
     let parts = (0u32..)
-        .zip(files.iter())
-        .map(|(part_id, f)| crate::manifest::ManifestPart {
-            part_id,
-            path: f.file_name.clone(),
-            rows: f.row_count,
-            size_bytes: u64::try_from(f.bytes).unwrap_or_default(),
-            content_fingerprint: String::new(),
-            content_md5: String::new(),
-            status: crate::manifest::PartStatus::Committed,
-        })
+        .zip(files)
+        .map(|(part_id, f)| commit::logged_part(part_id, f))
         .collect();
     Ok(Some(RunManifest {
         run_id: run.to_string(),
@@ -464,6 +457,8 @@ mod tests {
                             format: "parquet",
                             compression: None,
                             cursor_high: None,
+                            content_fingerprint: "",
+                            content_md5: "",
                         })
                         .unwrap();
                 }

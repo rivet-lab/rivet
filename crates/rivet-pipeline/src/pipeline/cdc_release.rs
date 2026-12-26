@@ -491,6 +491,8 @@ mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         }));

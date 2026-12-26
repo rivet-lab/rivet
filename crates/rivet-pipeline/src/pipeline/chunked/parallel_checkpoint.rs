@@ -189,26 +189,25 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                         }
                         (result, _) => result,
                     };
+                    let part_row = crate::state::DurablePart {
+                        run_id: run_id_arc.as_str(),
+                        export_name: &plan_w.export_name,
+                        file_name: "",
+                        rows: 0,
+                        bytes: 0,
+                        format: fmt_label_w,
+                        compression: Some(comp_label_w),
+                        mode: mode_label_w,
+                        cursor_high: None,
+                        content_fingerprint: "",
+                        content_md5: "",
+                    };
                     match result {
                         Ok(landed) => {
                             let rows = landed.rows();
                             let fname_for_state: Option<String> =
                                 landed.parts().first().map(|first| first.file_name.clone());
-                            record_durable_parts(
-                                &st,
-                                crate::state::DurablePart {
-                                    run_id: run_id_arc.as_str(),
-                                    export_name: &plan_w.export_name,
-                                    file_name: "",
-                                    rows: 0,
-                                    bytes: 0,
-                                    format: fmt_label_w,
-                                    compression: Some(comp_label_w),
-                                    mode: mode_label_w,
-                                    cursor_high: None,
-                                },
-                                landed.parts(),
-                            );
+                            record_durable_parts(&st, part_row, landed.parts());
                             landed.give_to_fan(fan_r, chunk_index);
                             crate::test_hook::maybe_panic_at_chunk("after_chunk_file", chunk_index);
                             fan_r.fail_on_err(
@@ -228,26 +227,10 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                         }
                         Err(e) => {
                             let msg = crate::redact::redact_error(&e);
-                            if !debris.is_empty() {
-                                record_durable_parts(
-                                    &st,
-                                    crate::state::DurablePart {
-                                        run_id: run_id_arc.as_str(),
-                                        export_name: &plan_w.export_name,
-                                        file_name: "",
-                                        rows: 0,
-                                        bytes: 0,
-                                        format: fmt_label_w,
-                                        compression: Some(comp_label_w),
-                                        mode: mode_label_w,
-                                        cursor_high: None,
-                                    },
-                                    &debris,
-                                );
-                                let unit = UnitId::Chunk(chunk_index);
-                                for rec in debris.drain(..) {
-                                    fan_r.part(unit, rec);
-                                }
+                            record_durable_parts(&st, part_row, &debris);
+                            let unit = UnitId::Chunk(chunk_index);
+                            for rec in debris.drain(..) {
+                                fan_r.part(unit, rec);
                             }
                             fan_r.fail_on_err(
                                 &format!("chunk {chunk_index} state"),
@@ -312,6 +295,8 @@ fn record_durable_parts(
             file_name: &rec.file_name,
             rows: rec.rows,
             bytes: rec.bytes as i64,
+            content_fingerprint: &rec.fingerprint,
+            content_md5: &rec.md5,
             ..template
         }) {
             log::warn!(
@@ -338,8 +323,8 @@ mod tests {
             file_name: name.into(),
             rows,
             bytes: 10,
-            fingerprint: String::new(),
-            md5: String::new(),
+            fingerprint: format!("xxh3:{name}"),
+            md5: format!("md5:{name}"),
         };
         parallel_checkpoint::record_durable_parts(
             &store,
@@ -353,16 +338,33 @@ mod tests {
                 compression: None,
                 mode: "chunked",
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             },
             &[part("a.parquet", 3), part("b.parquet", 4)],
         );
-        let mut got: Vec<(String, i64)> = store
+        let mut got: Vec<_> = store
             .list_files_for_run("r1")
             .unwrap()
             .into_iter()
-            .map(|f| (f.file_name, f.row_count))
+            .map(|f| {
+                (
+                    f.file_name,
+                    f.row_count,
+                    f.content_fingerprint,
+                    f.content_md5,
+                )
+            })
             .collect();
         got.sort();
-        assert_eq!(got, vec![("a.parquet".into(), 3), ("b.parquet".into(), 4)]);
+        let logged = |name: &str, rows| {
+            (
+                name.to_string(),
+                rows,
+                format!("xxh3:{name}"),
+                format!("md5:{name}"),
+            )
+        };
+        assert_eq!(got, [logged("a.parquet", 3), logged("b.parquet", 4)]);
     }
 }

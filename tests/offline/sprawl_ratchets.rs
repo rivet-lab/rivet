@@ -67,7 +67,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
-        270,
+        253,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/chunked/resume_m8.rs::apply_m8_resume_decisions#1",
@@ -95,7 +95,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset_parallel#1",
-        306,
+        302,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/parallel_children.rs::run_exports_as_child_processes#1",
