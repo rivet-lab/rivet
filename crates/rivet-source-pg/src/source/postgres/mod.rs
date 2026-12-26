@@ -66,6 +66,35 @@ pub(crate) fn primary_key_sql(table: TableName<'_>) -> String {
     )
 }
 
+/// The columns of `table` that a row may hold a value of with no change in the log, as a JSON list: one the server fills on read, with the value it fills in, and one with a value of its own in every row: an identity, a generated one, or one with a default in a table whose file was rewritten.
+fn filled_without_a_change_sql(table: TableName<'_>) -> String {
+    format!(
+        "WITH RECURSIVE f AS ( \
+            SELECT a.attname::pg_catalog.text AS name, a.attnum AS at, a.atttypid AS top, \
+                   CASE WHEN a.atthasmissing \
+                        THEN (a.attmissingval::pg_catalog.text::pg_catalog.text[])[1] END AS value \
+              FROM pg_catalog.pg_class c \
+              JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid \
+              JOIN pg_catalog.pg_type y ON y.oid = a.atttypid \
+             WHERE c.oid = pg_catalog.to_regclass('{}') AND a.attnum > 0 AND NOT a.attisdropped \
+               AND (a.atthasmissing OR a.attidentity <> '' OR a.attgenerated <> '' \
+                    OR ((a.atthasdef OR y.typdefault IS NOT NULL) \
+                        AND pg_catalog.pg_relation_filenode(c.oid) IS DISTINCT FROM c.oid))), \
+         d(name, at, value, oid) AS ( \
+            SELECT name, at, value, top FROM f \
+            UNION ALL \
+            SELECT d.name, d.at, d.value, t.typbasetype FROM d JOIN pg_catalog.pg_type t ON t.oid = d.oid \
+             WHERE t.typtype = 'd') \
+         SELECT pg_catalog.json_agg(pg_catalog.json_build_array(d.name, d.value, \
+                    t.oid::pg_catalog.int8, pg_catalog.format_type(t.oid, NULL), \
+                    e.typtype::pg_catalog.text) ORDER BY d.at)::pg_catalog.text \
+           FROM d JOIN pg_catalog.pg_type t ON t.oid = d.oid \
+           LEFT JOIN pg_catalog.pg_type e ON e.oid = t.typelem AND t.typcategory = 'A' \
+          WHERE t.typtype <> 'd'",
+        table.as_written().replace('\'', "''")
+    )
+}
+
 /// The relation the name in `$1` means, found through the `search_path` as the login's own `SELECT` finds it; an absent one is the server's missing-relation error.
 pub(crate) const NAMED_RELATION: &str = "$1::pg_catalog.text::pg_catalog.regclass";
 
@@ -841,6 +870,28 @@ impl Catalog for PostgresSource {
 
     fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
+    }
+
+    fn filled_without_a_change(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+        _under_grants: bool,
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        let sql = filled_without_a_change_sql(table);
+        let json: Option<String> = read_pinned_within(&mut self.client, self.limits, |client| {
+            client.batch_execute(SERVER_TEXT_SESSION)?;
+            let asked = prepare_fresh(client, &sql)?;
+            client.query_one(&asked, &[])?.try_get(0)
+        })
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        let Some(json) = json else {
+            return Ok(Vec::new());
+        };
+        Ok(cdc::held_defaults(&json)?
+            .into_iter()
+            .filter(|f| added.contains(&f.column))
+            .collect())
     }
 
     fn captured_relations(

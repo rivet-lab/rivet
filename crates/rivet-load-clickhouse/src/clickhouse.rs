@@ -10,6 +10,7 @@ use anyhow::{Context, OrCode as _, Result};
 use crate::load::cdc;
 use crate::load::target::Warehouse;
 use crate::load::{GcsStore, ObjectKind, TargetLoader};
+use crate::types::FillValue;
 use crate::types::target::{ChType, TargetColumnSpec, TargetType};
 
 /// HTTP timeout for one ClickHouse call (20 min); one part's INSERT is seconds on a LAN.
@@ -364,15 +365,15 @@ impl ClickhouseLoader {
         &self,
         target: &str,
         uris: &[String],
-        rows: &[u64],
+        parts: &[Part],
         repeat: Repeat,
         read: Option<&PartRead>,
     ) -> Result<u64> {
         uris.iter()
-            .zip(rows)
+            .zip(parts)
             .enumerate()
-            .map(|(i, (uri, rows))| {
-                let rows = self.insert_one(target, uri, *rows, repeat, read)?;
+            .map(|(i, (uri, part))| {
+                let rows = self.insert_one(target, uri, part, repeat, read)?;
                 #[expect(clippy::as_conversions)]
                 crate::test_hook::maybe_panic_at_chunk("clickhouse_after_part", i as i64);
                 Ok(rows)
@@ -380,12 +381,12 @@ impl ClickhouseLoader {
             .sum()
     }
 
-    /// Insert one part of `rows` rows into `target`; a pushed part's own footer is checked again.
+    /// Insert one part into `target`, its row count; a pushed part's own footer is checked again.
     fn insert_one(
         &self,
         target: &str,
         uri: &str,
-        rows: u64,
+        part: &Part,
         repeat: Repeat,
         read: Option<&PartRead>,
     ) -> Result<u64> {
@@ -404,8 +405,9 @@ impl ClickhouseLoader {
                             crate::load::scheme_of(uri),
                             bucket,
                             key,
-                            Some(&r.structure),
+                            Some(&r.structure(part)),
                         ),
+                        part,
                     ),
                     None => format!(
                         "INSERT INTO {target} SELECT * FROM {}",
@@ -424,7 +426,11 @@ impl ClickhouseLoader {
                 let insert = match read {
                     Some(r) => format!(
                         "{} FORMAT Parquet",
-                        r.insert_sql(target, &format!("input({})", literal(&r.structure)))
+                        r.insert_sql(
+                            target,
+                            &format!("input({})", literal(&r.structure(part))),
+                            part
+                        )
                     ),
                     None => format!("INSERT INTO {target} FORMAT Parquet"),
                 };
@@ -439,7 +445,7 @@ impl ClickhouseLoader {
         ];
         self.post(&params, body, repeat)
             .with_context(|| format!("inserting {uri} into {target}"))?;
-        Ok(rows)
+        Ok(part.rows)
     }
 
     /// Why the existing table `name` cannot take this load as its change log, read from the catalog; `restart` says how to start over without it.
@@ -478,6 +484,7 @@ impl ClickhouseLoader {
             .zip(canonical.split('\t'))
             .collect();
         let held = TargetLoader::fqtn(self, name);
+        let other_fill = self.column_of_another_fill(name, full)?;
         for warning in zone_less_columns(&held, &existing, &wanted) {
             log::warn!(target: "rivet::load::clickhouse", "{warning}");
         }
@@ -491,6 +498,15 @@ impl ClickhouseLoader {
             &wanted,
         )
         .or_else(|| {
+            other_fill.map(|column| {
+                format!(
+                    "column `{column}` of `{held}` was there before the source added the column of that \
+                     name it has now, so the rows already loaded would show the old column's values. \
+                     Nothing was written. {restart}"
+                )
+            })
+        })
+        .or_else(|| {
             on_one_replica(engine, replicated).then(|| {
                 format!(
                     "{} Nothing was written. {restart}",
@@ -498,6 +514,55 @@ impl ClickhouseLoader {
                 )
             })
         }))
+    }
+
+    /// The first column of `table` whose rows without a value of it read otherwise than `specs` say.
+    fn column_of_another_fill(
+        &self,
+        table: &str,
+        specs: &[TargetColumnSpec],
+    ) -> Result<Option<String>> {
+        for spec in specs {
+            let wanted = default_clause(spec);
+            let Some(wanted) = wanted.strip_prefix(DEFAULT) else {
+                continue;
+            };
+            let held = self.query(&format!(
+                "SELECT 1, default_expression FROM system.columns WHERE {} AND name = {} FORMAT TSVRaw",
+                self.system_filter(table, "table"),
+                literal(&spec.column_name)
+            ))?;
+            let same = match held.trim_end().split_once('\t') {
+                None => held.trim().is_empty(),
+                Some((_, held)) => {
+                    let asked = format!("SELECT toString({held}) = toString({wanted}) FORMAT TSV");
+                    self.query(&asked)?.trim() == "1"
+                }
+            };
+            if !same {
+                return Ok(Some(spec.column_name.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The columns of `table`, each with its type, that rows without a value read a default in and that `specs` no longer have.
+    fn filled_columns_gone(
+        &self,
+        table: &str,
+        specs: &[TargetColumnSpec],
+    ) -> Result<Vec<(String, String)>> {
+        let held = self.query(&format!(
+            "SELECT name, type FROM system.columns WHERE {} AND default_kind = 'DEFAULT' FORMAT TSVRaw",
+            self.system_filter(table, "table")
+        ))?;
+        let gone = |name: &str| !specs.iter().any(|s| s.column_name == name);
+        Ok(held
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .filter(|(name, _)| gone(name))
+            .map(|(name, held_as)| (name.to_string(), held_as.to_string()))
+            .collect())
     }
 
     /// The engine `system.tables` names for `table`; empty when there is none.
@@ -548,7 +613,7 @@ impl TargetLoader for ClickhouseLoader {
                 ),
             ));
         }
-        let part_rows = crate::load::before_write(checked_part_rows(
+        let parts = crate::load::before_write(checked_parts(
             || self.store(),
             uris,
             self.role(PartRole::CdcBaseline),
@@ -565,8 +630,8 @@ impl TargetLoader for ClickhouseLoader {
             &order_by(&self.cluster_by),
         ))?;
         crate::test_hook::maybe_panic_at("clickhouse_full_after_swap_created");
-        let read = PartRead::of(specs, &[], None);
-        self.insert_uris(&swap, uris, &part_rows, Repeat::Undelivered, read.as_ref())?;
+        let read = PartRead::of(specs, &[], None, &[]);
+        self.insert_uris(&swap, uris, &parts, Repeat::Undelivered, read.as_ref())?;
         let rows = self.number(&format!(
             "SELECT count() FROM {swap} SETTINGS select_sequential_consistency = 1"
         ))?;
@@ -593,7 +658,7 @@ impl TargetLoader for ClickhouseLoader {
         pk: &[String],
         over_held: Option<i64>,
     ) -> Result<u64> {
-        let part_rows = crate::load::before_write(checked_part_rows(
+        let parts = crate::load::before_write(checked_parts(
             || self.store(),
             uris,
             self.role(PartRole::CdcChangeLog),
@@ -628,11 +693,12 @@ impl TargetLoader for ClickhouseLoader {
             self.query(&alter)
                 .with_context(|| format!("adding new columns to `{table}__changes`"))?;
         }
-        let read = changelog_read(specs, shape.not_null, over_held);
+        let gone = self.filled_columns_gone(&log, &full)?;
+        let read = changelog_read(specs, shape.not_null, over_held, &gone);
         self.insert_uris(
             &changes,
             uris,
-            &part_rows,
+            &parts,
             changelog_repeat(self.cdc),
             read.as_ref(),
         )
@@ -749,7 +815,7 @@ impl TargetLoader for ClickhouseLoader {
             pk,
             &changelog_specs(specs),
         )?)?;
-        checked_part_rows(|| self.store(), uris, self.role(PartRole::CdcChangeLog)).map(|_| ())
+        checked_parts(|| self.store(), uris, self.role(PartRole::CdcChangeLog)).map(|_| ())
     }
 
     fn adopt_as_changelog(&self, table: &str) -> Result<()> {
@@ -960,8 +1026,9 @@ fn changelog_read(
     specs: &[TargetColumnSpec],
     not_null: &[String],
     seq: Option<i64>,
+    gone: &[(String, String)],
 ) -> Option<PartRead> {
-    PartRead::of(&changelog_specs(specs), not_null, seq)
+    PartRead::of(&changelog_specs(specs), not_null, seq, gone)
 }
 
 /// The engine, key and version column of a change log (ADR-0035 CH2, CH10).
@@ -1274,9 +1341,10 @@ fn columns_ddl(specs: &[TargetColumnSpec], not_null: &[String]) -> String {
         .iter()
         .map(|s| {
             format!(
-                "  `{}` {}",
+                "  `{}` {}{}",
                 s.column_name,
-                column_type(s, not_null.contains(&s.column_name))
+                column_type(s, not_null.contains(&s.column_name)),
+                default_clause(s)
             )
         })
         .collect::<Vec<_>>()
@@ -1305,6 +1373,52 @@ fn typed(spec: &TargetColumnSpec, not_null: bool, land: fn(&ChType) -> ChType) -
     } else {
         format!("Nullable({t})")
     }
+}
+
+/// What a column's default follows in its declaration.
+const DEFAULT: &str = " DEFAULT ";
+
+/// ` DEFAULT …` for a column whose value in the rows written without it is known.
+fn default_clause(spec: &TargetColumnSpec) -> String {
+    match (&spec.fill, &spec.target_type) {
+        (Some(fill), TargetType::ClickHouse(t)) => {
+            format!("{DEFAULT}{}", fill_sql(fill, &landed_type(t)))
+        }
+        _ => String::new(),
+    }
+}
+
+/// `fill` as an expression of type `t`, which the server refuses when it is none.
+fn fill_sql(fill: &FillValue, t: &ChType) -> String {
+    let cast = |value: String| format!("CAST({value}, {})", literal(&t.to_string()));
+    match (fill, t) {
+        (FillValue::Null, _) => "NULL".to_string(),
+        (FillValue::Text(text), ChType::Decimal64(_)) => cast(literal(
+            &seconds_of_day(text).unwrap_or_else(|| text.clone()),
+        )),
+        (FillValue::Text(text), _) => cast(literal(text)),
+        (FillValue::Hex(hex), ChType::Uuid) => {
+            format!(
+                "toUUID(UUIDNumToString({}))",
+                fill_sql(&FillValue::Hex(hex.clone()), &ChType::FixedString16)
+            )
+        }
+        (FillValue::Hex(hex), _) => cast(format!("unhex({})", literal(hex))),
+        (FillValue::List(items), _) => {
+            let item = if let ChType::Array(item) = t { item } else { t };
+            let items: Vec<String> = items.iter().map(|i| fill_sql(i, item)).collect();
+            cast(format!("[{}]", items.join(", ")))
+        }
+    }
+}
+
+/// `HH:MM:SS[.fraction]` as the seconds of the day, the number a time column lands as.
+fn seconds_of_day(time: &str) -> Option<String> {
+    let (whole, fraction) = time.split_once('.').unwrap_or((time, "0"));
+    let seconds = whole.split(':').try_fold(0_u32, |sum, part| {
+        sum.checked_mul(60)?.checked_add(part.parse().ok()?)
+    })?;
+    Some(format!("{seconds}.{fraction}"))
 }
 
 /// A resolved type with JSON, also as an Array element, replaced by what it lands as.
@@ -1354,61 +1468,118 @@ fn uuid_from_bytes(expr: &str, depth: usize) -> String {
     )
 }
 
-/// How a part is read that is not inserted as it is: one whose rows get a `__seq`, or one holding UUID columns, as ClickHouse's Parquet reader hands a UUID over as `FixedString(16)`, which no direct insert into a `UUID` column accepts.
-struct PartRead {
-    columns: String,
+/// How a part is read into its table column by column, instead of as it is.
+struct PartRead(Vec<PartColumn>);
+
+/// One column of a [`PartRead`].
+struct PartColumn {
+    name: String,
+    /// The value inserted.
     select: String,
-    structure: String,
+    /// The type the part's column is read as.
+    file_type: String,
+    lacking: Lacking,
+}
+
+/// What the rows of a part without a column get.
+enum Lacking {
+    /// What the reader makes of it: NULL.
+    Read,
+    /// The default the table has for the rows written before the column was there.
+    TableDefault,
+    /// This value: the source no longer has the column, so the table's default is not theirs.
+    Value(String),
 }
 
 impl PartRead {
-    /// The read for `specs`, or `None` when none holds a UUID and no row gets a `seq` (the part is inserted as it is).
-    fn of(specs: &[TargetColumnSpec], not_null: &[String], seq: Option<i64>) -> Option<Self> {
+    /// The read for `specs`, or `None` when none holds a UUID or a known fill, `gone` names no column (with its type) the table fills and the source no longer has, and no row gets a `seq`: the part is inserted as it is.
+    fn of(
+        specs: &[TargetColumnSpec],
+        not_null: &[String],
+        seq: Option<i64>,
+        gone: &[(String, String)],
+    ) -> Option<Self> {
         #[expect(clippy::wildcard_enum_match_arm)]
         let depth = |s: &TargetColumnSpec| match &s.target_type {
             TargetType::ClickHouse(t) => uuid_depth(t),
             _ => None,
         };
+        let filled = |s: &TargetColumnSpec| {
+            s.fill.is_some()
+                && seeded!(
+                    "clickhouse-part-without-a-filled-column-left-null",
+                    false,
+                    true
+                )
+        };
         let converts = specs
             .iter()
             .any(|s| depth(s).is_some() && seeded!("clickhouse-uuid-lands-as-bytes", false, true));
-        (converts || seq.is_some()).then(|| {
-            let quoted: Vec<String> = specs
-                .iter()
-                .map(|s| ClickHouse.quote_ident(&s.column_name))
-                .collect();
-            let select = specs
-                .iter()
-                .zip(&quoted)
-                .map(|(s, q)| match (depth(s), seq) {
+        let as_is = !converts && !specs.iter().any(filled) && seq.is_none() && gone.is_empty();
+        let known = specs.iter().map(|s| {
+            let q = ClickHouse.quote_ident(&s.column_name);
+            PartColumn {
+                name: s.column_name.clone(),
+                select: match (depth(s), seq) {
                     (_, Some(seq)) if s.column_name == cdc::SEQ_COLUMN => seq.to_string(),
-                    (Some(d), _) => format!("{} AS {q}", uuid_from_bytes(q, d)),
-                    (None, _) => q.clone(),
-                })
-                .collect::<Vec<_>>();
-            let structure = specs
-                .iter()
-                .zip(&quoted)
-                .map(|(s, q)| {
-                    format!(
-                        "{q} {}",
-                        file_column_type(s, not_null.contains(&s.column_name))
-                    )
-                })
-                .collect::<Vec<_>>();
-            Self {
-                columns: quoted.join(", "),
-                select: select.join(", "),
-                structure: structure.join(", "),
+                    (Some(d), _) => format!("{} AS {q}", uuid_from_bytes(&q, d)),
+                    (None, _) => q,
+                },
+                file_type: file_column_type(s, not_null.contains(&s.column_name)),
+                lacking: if filled(s) {
+                    Lacking::TableDefault
+                } else {
+                    Lacking::Read
+                },
             }
-        })
+        });
+        let gone = gone.iter().map(|(name, held_as)| {
+            let q = ClickHouse.quote_ident(name);
+            PartColumn {
+                name: name.clone(),
+                select: if held_as.contains("UUID") {
+                    let depth = held_as.matches("Array(").count();
+                    format!("{} AS {q}", uuid_from_bytes(&q, depth))
+                } else {
+                    q
+                },
+                file_type: held_as.replace("UUID", "FixedString(16)"),
+                lacking: Lacking::Value(format!("defaultValueOfTypeName({})", literal(held_as))),
+            }
+        });
+        (!as_is).then(|| Self(known.chain(gone).collect()))
     }
 
-    /// `INSERT INTO target (columns) SELECT … FROM source`, the UUID columns converted.
-    fn insert_sql(&self, target: &str, source: &str) -> String {
+    /// The structure `part` is read under.
+    fn structure(&self, part: &Part) -> String {
+        let read = self
+            .0
+            .iter()
+            .filter(|c| matches!(c.lacking, Lacking::Read) || part.columns.contains(&c.name));
+        read.map(|c| format!("{} {}", ClickHouse.quote_ident(&c.name), c.file_type))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// `INSERT INTO target (columns) SELECT … FROM source` for `part`, the UUID columns converted.
+    fn insert_sql(&self, target: &str, source: &str, part: &Part) -> String {
+        let (columns, values): (Vec<String>, Vec<&str>) = self
+            .0
+            .iter()
+            .filter_map(|c| {
+                let value = match &c.lacking {
+                    Lacking::Read => &c.select,
+                    _ if part.columns.contains(&c.name) => &c.select,
+                    Lacking::TableDefault => return None,
+                    Lacking::Value(value) => value,
+                };
+                Some((ClickHouse.quote_ident(&c.name), value.as_str()))
+            })
+            .unzip();
         format!(
             "INSERT INTO {target} ({}) SELECT {} FROM {source}",
-            self.columns, self.select
+            columns.join(", "),
+            values.join(", ")
         )
     }
 }
@@ -1426,9 +1597,10 @@ fn alter_add_columns_sql(
         .iter()
         .map(|s| {
             format!(
-                "ADD COLUMN IF NOT EXISTS `{}` {}",
+                "ADD COLUMN IF NOT EXISTS `{}` {}{}",
                 s.column_name,
-                column_type(s, not_null.contains(&s.column_name))
+                column_type(s, not_null.contains(&s.column_name)),
+                default_clause(s)
             )
         })
         .collect::<Vec<_>>()
@@ -1468,12 +1640,18 @@ enum PartRole {
     CdcChangeLog,
 }
 
-/// The row count of every part in `uris`, in order, each checked for a date or timestamp, or a NULL list, ClickHouse cannot hold and, for a change log, the head of `__pos` for a position it cannot version.
-fn checked_part_rows<'s>(
+/// What a load knows of one part from its footer.
+struct Part {
+    rows: u64,
+    columns: Vec<String>,
+}
+
+/// Every part in `uris`, in order, each checked for a date or timestamp, or a NULL list, ClickHouse cannot hold and, for a change log, the head of `__pos` for a position it cannot version.
+fn checked_parts<'s>(
     store: impl FnOnce() -> Result<&'s GcsStore>,
     uris: &[String],
     role: PartRole,
-) -> Result<Vec<u64>> {
+) -> Result<Vec<Part>> {
     if uris.is_empty() {
         return Ok(Vec::new());
     }
@@ -1484,7 +1662,11 @@ fn checked_part_rows<'s>(
         if role == PartRole::CdcChangeLog {
             refuse_unorderable_positions(store, key, meta, uri)?;
         }
-        footer_rows(meta)
+        let fields = meta.file_metadata().schema().get_fields().iter();
+        Ok(Part {
+            rows: footer_rows(meta)?,
+            columns: fields.map(|f| f.name().to_string()).collect(),
+        })
     })
 }
 
@@ -1855,51 +2037,157 @@ mod tests {
         );
     }
 
+    /// A part of one row that holds `columns`.
+    fn part(columns: &[&str]) -> Part {
+        Part {
+            rows: 1,
+            columns: columns.iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    /// The row counts of [`checked_parts`].
+    fn checked_part_rows<'s>(
+        store: impl FnOnce() -> Result<&'s GcsStore>,
+        uris: &[String],
+        role: PartRole,
+    ) -> Result<Vec<u64>> {
+        let parts = checked_parts(store, uris, role)?;
+        Ok(parts.iter().map(|p| p.rows).collect())
+    }
+
+    /// A column whose earlier rows hold a known value is declared with it, and a part without the column leaves it to the table; once the source has the column no more, such a part gets NULL.
+    #[test]
+    fn a_known_fill_is_the_columns_default_and_lands_only_where_it_belongs() {
+        let mut x = spec("x", RivetType::Int32);
+        x.fill = Some(FillValue::Text("7".into()));
+        let specs = [spec("id", RivetType::Int64), x];
+        let declared = "`x` Nullable(Int32) DEFAULT CAST('7', 'Int32')";
+        assert!(columns_ddl(&specs, &[]).contains(declared));
+        let alter = alter_add_columns_sql("t", &specs, &[]).expect("one ALTER");
+        assert!(
+            alter.contains(&format!("ADD COLUMN IF NOT EXISTS {declared}")),
+            "{alter}"
+        );
+        let read = PartRead::of(&specs, &[], None, &[]).expect("a known fill");
+        let (without, with) = (part(&["id"]), part(&["id", "x"]));
+        assert_eq!(
+            read.insert_sql("t", "s", &without),
+            "INSERT INTO t (`id`) SELECT `id` FROM s"
+        );
+        assert_eq!(read.structure(&without), "`id` Nullable(Int64)");
+        assert_eq!(
+            read.insert_sql("t", "s", &with),
+            "INSERT INTO t (`id`, `x`) SELECT `id`, `x` FROM s"
+        );
+        assert_eq!(
+            read.structure(&with),
+            "`id` Nullable(Int64), `x` Nullable(Int32)"
+        );
+        let gone = [("x".to_string(), "Nullable(Int32)".to_string())];
+        let read = PartRead::of(&specs[..1], &[], None, &gone).expect("a column gone");
+        assert_eq!(
+            read.insert_sql("t", "s", &without),
+            "INSERT INTO t (`id`, `x`) SELECT `id`, defaultValueOfTypeName('Nullable(Int32)') FROM s"
+        );
+        assert_eq!(read.structure(&without), "`id` Nullable(Int64)");
+        assert_eq!(
+            read.insert_sql("t", "s", &with),
+            "INSERT INTO t (`id`, `x`) SELECT `id`, `x` FROM s"
+        );
+        let ids = [("u".to_string(), "Array(Nullable(UUID))".to_string())];
+        let read = PartRead::of(&specs[..1], &[], None, &ids).expect("a column gone");
+        let held = part(&["id", "u"]);
+        assert!(
+            read.structure(&held)
+                .ends_with("`u` Array(Nullable(FixedString(16)))")
+        );
+        assert!(
+            read.insert_sql("t", "s", &held)
+                .contains("arrayMap(x1 -> toUUID(")
+        );
+    }
+
+    /// Each kind of value is spelled as the type its column lands as.
+    #[test]
+    fn a_fill_is_spelled_as_its_columns_type() {
+        let text = |t: &str| FillValue::Text(t.into());
+        for (fill, ty, want) in [
+            (text("it's"), RivetType::String, r"CAST('it\'s', 'String')"),
+            (
+                text("12:34:56.5"),
+                RivetType::Time {
+                    unit: crate::types::TimeUnit::Microsecond,
+                },
+                "CAST('45296.5', 'Decimal64(6)')",
+            ),
+            (
+                FillValue::Hex("00ff".into()),
+                RivetType::Binary,
+                "CAST(unhex('00ff'), 'String')",
+            ),
+            (
+                FillValue::Hex("aa".into()),
+                RivetType::Uuid,
+                "toUUID(UUIDNumToString(CAST(unhex('aa'), 'FixedString(16)')))",
+            ),
+            (
+                FillValue::List(vec![text("1"), FillValue::Null]),
+                list(RivetType::Int32),
+                "CAST([CAST('1', 'Int32'), NULL], 'Array(Nullable(Int32))')",
+            ),
+        ] {
+            let mut s = spec("c", ty);
+            s.fill = Some(fill);
+            assert_eq!(default_clause(&s), format!("{DEFAULT}{want}"));
+        }
+        assert_eq!(default_clause(&spec("c", RivetType::Int32)), "");
+    }
+
     /// A part with a UUID column is read as its bytes and converted; a part without one is inserted as it always was.
     #[test]
     fn a_part_with_uuid_columns_is_converted_and_one_without_is_untouched() {
+        let bare = part(&[]);
         let specs = [
             spec("id", RivetType::Int64),
             spec("u", RivetType::Uuid),
             spec("us", list(RivetType::Uuid)),
             spec("name", RivetType::String),
         ];
-        let read = PartRead::of(&specs, &["id".to_string()], None).expect("holds a uuid");
+        let read = PartRead::of(&specs, &["id".to_string()], None, &[]).expect("holds a uuid");
         assert_eq!(
-            read.structure,
+            read.structure(&bare),
             "`id` Int64, `u` Nullable(FixedString(16)), \
              `us` Array(Nullable(FixedString(16))), `name` Nullable(String)"
         );
         assert_eq!(
-            read.insert_sql("d.t", "input('s')"),
+            read.insert_sql("d.t", "input('s')", &bare),
             "INSERT INTO d.t (`id`, `u`, `us`, `name`) SELECT `id`, \
              toUUID(UUIDNumToString(`u`)) AS `u`, \
              arrayMap(x1 -> toUUID(UUIDNumToString(x1)), `us`) AS `us`, `name` FROM input('s')"
         );
-        let log = changelog_read(&specs, &["id".to_string()], None).expect("holds a uuid");
+        let log = changelog_read(&specs, &["id".to_string()], None, &[]).expect("holds a uuid");
+        let log = log.insert_sql("t", "s", &bare);
         assert!(
-            log.columns.starts_with("`__op`, `__pos`, `__seq`, `id`")
-                && log.select.starts_with("`__op`, `__pos`, `__seq`, `id`"),
-            "{} / {}",
-            log.columns,
-            log.select
+            log.starts_with("INSERT INTO t (`__op`, `__pos`, `__seq`, `id`")
+                && log.contains("SELECT `__op`, `__pos`, `__seq`, `id`"),
+            "{log}"
         );
         let plain = [spec("id", RivetType::Int64)];
-        assert!(changelog_read(&plain, &[], None).is_none());
-        let ranked = changelog_read(&plain, &[], Some(7)).expect("each row gets a rank");
-        assert_eq!(ranked.columns, "`__op`, `__pos`, `__seq`, `id`");
-        assert_eq!(ranked.select, "`__op`, `__pos`, 7, `id`");
-        let key = PartRead::of(&specs, &["u".to_string()], None).expect("holds a uuid");
-        assert!(
-            key.structure.contains("`u` FixedString(16)"),
-            "{}",
-            key.structure
+        assert!(changelog_read(&plain, &[], None, &[]).is_none());
+        let ranked = changelog_read(&plain, &[], Some(7), &[]).expect("each row gets a rank");
+        assert_eq!(
+            ranked.insert_sql("t", "s", &bare),
+            "INSERT INTO t (`__op`, `__pos`, `__seq`, `id`) SELECT `__op`, `__pos`, 7, `id` FROM s"
         );
+        let key = PartRead::of(&specs, &["u".to_string()], None, &[]).expect("holds a uuid");
+        let key = key.structure(&bare);
+        assert!(key.contains("`u` FixedString(16)"), "{key}");
         assert!(
             PartRead::of(
                 &[spec("id", RivetType::Int64), spec("j", RivetType::Json)],
                 &[],
-                None
+                None,
+                &[]
             )
             .is_none()
         );

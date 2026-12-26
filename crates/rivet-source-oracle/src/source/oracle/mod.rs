@@ -1,5 +1,6 @@
 //! Oracle Database source (19c+) over Oracle's pure-Rust thin driver `oracledb`.
 
+mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
@@ -1073,6 +1074,15 @@ impl Catalog for OracleSource {
 
     fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
+    }
+
+    fn filled_without_a_change(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+        _under_grants: bool,
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        added_columns::filled_without_a_change(self, table, added)
     }
 
     fn captured_relations(

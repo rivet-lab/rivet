@@ -13,7 +13,6 @@ use crate::pipeline::job::classify_error_message;
 use crate::pipeline::manifest_writer;
 use crate::pipeline::manifest_writer::is_unmarked;
 use crate::pipeline::run;
-use crate::pipeline::schema_drift;
 use crate::pipeline::summary;
 use crate::pipeline::summary::RunSummary;
 use crate::source::cdc::{CdcConfig, CdcOpts, DrainMode};
@@ -756,7 +755,7 @@ pub(crate) use crate::destination::dest_for_table;
 /// Build the capture from the config and export; drive it through [`crate::source::cdc::run_capture`].
 #[allow(clippy::too_many_arguments)]
 /// The schema-baseline key of one captured table.
-fn cdc_drift_key(export: &str, table: &str, multi: bool) -> String {
+pub(super) fn cdc_drift_key(export: &str, table: &str, multi: bool) -> String {
     if multi {
         format!("{export}/{table}")
     } else {
@@ -881,10 +880,18 @@ fn run_cdc_inner(
     }
 
     let pending = std::sync::Mutex::new(crate::state::PendingBaselines::default());
-    let schema_gate = |table: &str, cols: &[crate::types::TypeMapping]| {
+    let schema_gate = |table: &str,
+                       relation: &str,
+                       cols: &[crate::types::TypeMapping],
+                       catalog: &mut dyn crate::source::catalog::Catalog| {
         let key = cdc_drift_key(&export.name, table, export.tables.is_some());
         let mut held = pending.lock().unwrap_or_else(|p| p.into_inner());
-        schema_drift::check_from_cdc_mappings(state, &key, cols, export.on_schema_drift, &mut held)
+        let asked = crate::pipeline::cdc_added::Asked {
+            config,
+            relation,
+            overrides: &crate::types::overrides_for_unit(&all_overrides, Some(table)),
+        };
+        asked.judge((state, &mut held), (export, table, &key), cols, catalog)
     };
     let captured = run_capture(
         engines,

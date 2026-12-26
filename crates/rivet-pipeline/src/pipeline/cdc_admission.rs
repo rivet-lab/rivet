@@ -150,9 +150,24 @@ impl<'a> AdmittedStream<'a> {
     }
 
     /// What the run would go on to refuse when it reads its log, else its baseline legs; writes nothing.
-    pub(super) fn rehearse(self) -> Result<Vec<ExportConfig>> {
+    pub(super) fn rehearse(self, state: Option<&StateStore>) -> Result<Vec<ExportConfig>> {
         let legs = self.legs(None)?;
         self.at_its_anchor(|engine, at| engine.refuse_a_removed_cdc_table(at))?;
+        if let Some(state) = state {
+            let Stream {
+                engines,
+                config,
+                export,
+                ..
+            } = self.stream;
+            crate::pipeline::cdc_added::refuse_ahead(
+                engines,
+                config,
+                export,
+                state,
+                &self.pending,
+            )?;
+        }
         Ok(legs)
     }
 

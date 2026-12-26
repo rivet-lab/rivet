@@ -101,11 +101,12 @@ pub mod error {
             RUN_RECONCILE_UNVERIFIED, RUN_RETRY_WOULD_DUPLICATE, RUN_SCHEMA_DRIFT,
             RUN_UNITS_FAILED, SOURCE_CDC_ANCHOR_NOT_RELEASED, SOURCE_CDC_CELL_UNSUPPORTED,
             SOURCE_CDC_CHECKPOINT_INVALID, SOURCE_CDC_CHECKPOINT_NOT_STORED,
-            SOURCE_CDC_CHECKPOINT_SHARED, SOURCE_CDC_FOREIGN_CHECKPOINT, SOURCE_CDC_GRANTS_CHANGED,
-            SOURCE_CDC_LOG_GAP, SOURCE_CDC_LOG_SET_CHANGED, SOURCE_CDC_PREREQUISITE,
-            SOURCE_CDC_SPILL_UNLOCKABLE, SOURCE_CDC_SPILL_UNWRITABLE, SOURCE_CDC_TABLE_UNRESOLVED,
-            SOURCE_CDC_TABLE_UNSUPPORTED, SOURCE_CDC_TRANSACTION_TOO_LARGE, SOURCE_CDC_TRUNCATED,
-            SOURCE_CDC_UNDECODABLE, SOURCE_COLLECTION_NOT_FOUND, SOURCE_COLUMNS_CHANGED_UNDER_READ,
+            SOURCE_CDC_CHECKPOINT_SHARED, SOURCE_CDC_COLUMN_NOT_LOGGED,
+            SOURCE_CDC_FOREIGN_CHECKPOINT, SOURCE_CDC_GRANTS_CHANGED, SOURCE_CDC_LOG_GAP,
+            SOURCE_CDC_LOG_SET_CHANGED, SOURCE_CDC_PREREQUISITE, SOURCE_CDC_SPILL_UNLOCKABLE,
+            SOURCE_CDC_SPILL_UNWRITABLE, SOURCE_CDC_TABLE_UNRESOLVED, SOURCE_CDC_TABLE_UNSUPPORTED,
+            SOURCE_CDC_TRANSACTION_TOO_LARGE, SOURCE_CDC_TRUNCATED, SOURCE_CDC_UNDECODABLE,
+            SOURCE_COLLECTION_NOT_FOUND, SOURCE_COLUMNS_CHANGED_UNDER_READ,
             SOURCE_COLUMNS_UNREADABLE, SOURCE_CONNECT_FAILED, SOURCE_CURSOR_FINER_THAN_MICROSECOND,
             SOURCE_ID_TYPES_MIXED, SOURCE_KEYSET_KEY_COARSE, SOURCE_KEYSET_KEY_UNORDERED,
             SOURCE_OVERRIDE_WIRE_MISMATCH, SOURCE_PROBE_UNREADABLE,
@@ -243,14 +244,14 @@ pub mod test_stub {
 }
 pub mod types {
     pub use crate::types::{
-        ColumnOverrides, CursorState, Delivery, EngineTypes, META_TEXT_FORM, MICROS_PER_DAY,
-        NANOSECOND_RANGE, RivetType, SourceColumn, TargetOutcome, TextForm, TimeUnit, TypeFidelity,
-        TypeMapping, UnreadTypes, build_arrow_field, decimal_plain, derive_fidelity, hex_bytes,
-        is_time_of_day, is_zoned_timestamp_label, iso_timestamp_nanos, iso8601_duration,
-        mysql_datetime_text, oracle_fields_text, oracle_timestamp_text, overrides_for_table,
-        overrides_for_unit, parse_column_overrides, parse_type_str, plan_columns,
-        refuse_cursor_case_miss, refuse_override_case_miss, resolve_column, rivet_type_to_arrow,
-        text_remedy, time_beyond_day, timestamp_nanos_or_refuse, uuid36,
+        ColumnOverrides, CursorState, Delivery, EngineTypes, FillValue, META_TEXT_FORM,
+        MICROS_PER_DAY, NANOSECOND_RANGE, RivetType, SourceColumn, TargetOutcome, TextForm,
+        TimeUnit, TypeFidelity, TypeMapping, UnreadTypes, build_arrow_field, decimal_plain,
+        derive_fidelity, hex_bytes, is_time_of_day, is_zoned_timestamp_label, iso_timestamp_nanos,
+        iso8601_duration, mysql_datetime_text, oracle_fields_text, oracle_timestamp_text,
+        overrides_for_table, overrides_for_unit, parse_column_overrides, parse_type_str,
+        plan_columns, refuse_cursor_case_miss, refuse_override_case_miss, resolve_column,
+        rivet_type_to_arrow, text_remedy, time_beyond_day, timestamp_nanos_or_refuse, uuid36,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub mod characterization {
