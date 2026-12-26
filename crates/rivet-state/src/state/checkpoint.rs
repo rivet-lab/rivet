@@ -942,72 +942,32 @@ mod tests {
         assert_eq!(s.count_chunk_tasks_total("run_a").unwrap(), 1001);
     }
 
-    /// A sibling store that holds the write lock 4 ms at a time and takes it again at once must not starve a replan; each replan starts beside a sibling that has written since the last one.
-    #[test]
-    fn a_replan_beside_a_writer_that_never_lets_go_gets_its_turn() {
-        let (dir, s) = store_on_disk();
-        s.create_chunk_run("run_a", "orders", "deadbeef", 2)
-            .unwrap();
-        s.create_chunk_run("run_b", "other", "deadbeef", 2).unwrap();
-        s.insert_chunk_tasks("run_b", &[(1, 5)]).unwrap();
-        let cfg = dir.path().join("rivet.yaml");
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let writes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let writer = {
-            let (stop, writes) = (stop.clone(), writes.clone());
-            std::thread::spawn(move || {
-                let other = StateStore::open(cfg.to_str().unwrap()).expect("second store");
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    other
-                        .transaction(|| {
-                            other.fail_chunk_task("run_b", 0, "x", true)?;
-                            std::thread::sleep(std::time::Duration::from_millis(4));
-                            Ok(())
-                        })
-                        .expect("the sibling");
-                    writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-            })
-        };
-        let mut slow = Vec::new();
-        for i in 0..5i64 {
-            let seen = writes.load(std::sync::atomic::Ordering::Relaxed);
-            while writes.load(std::sync::atomic::Ordering::Relaxed) < seen + 2
-                && !writer.is_finished()
-            {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            let t0 = std::time::Instant::now();
-            let r = s.replan_chunk_tasks("run_a", false, &[(10 + i, 10 + i)]);
-            if r.is_err() || t0.elapsed() > std::time::Duration::from_secs(2) {
-                slow.push(format!("{i}: {r:?} after {:?}", t0.elapsed()));
-            }
+    /// The most writes of a sibling that may land while one replan waits: one or two with turns, also on a disk of 0.7 s per fsync; 98 and more without them.
+    const SIBLING_WRITES_AHEAD: u64 = 20;
+
+    /// Stops the sibling when dropped, so a replan that panics ends the test instead of hanging it.
+    struct StopOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
+
+    impl Drop for StopOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
         }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        writer.join().unwrap();
-        assert!(slow.is_empty(), "starved: {slow:?}");
-        assert_eq!(
-            s.count_chunk_tasks_total("run_a").unwrap(),
-            5,
-            "every replan landed"
-        );
     }
-    /// The same sibling, each of its transactions held past the turn queue's patience (a slow or descheduled writer, the CI load of #660).
-    #[test]
-    fn a_replan_beside_a_writer_slower_than_the_turn_patience_gets_its_turn() {
+
+    /// `replans` replans of one run beside a sibling store that holds the write lock for `hold` and takes it again at once: each lands with at most [`SIBLING_WRITES_AHEAD`] writes of the sibling ahead of it.
+    fn replans_get_their_turn_beside_a_sibling(hold: std::time::Duration, replans: u32) {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
         let (dir, s) = store_on_disk();
         s.create_chunk_run("run_a", "orders", "deadbeef", 2)
             .unwrap();
         s.create_chunk_run("run_b", "other", "deadbeef", 2).unwrap();
         s.insert_chunk_tasks("run_b", &[(1, 5)]).unwrap();
         let cfg = dir.path().join("rivet.yaml");
-        let hold = write_turn::PATIENCE * 2;
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let writer = {
-            let stop = stop.clone();
-            std::thread::spawn(move || {
+        let (stop, writes) = (AtomicBool::new(false), AtomicU64::new(0));
+        let starved = std::thread::scope(|sc| {
+            let writer = sc.spawn(|| {
                 let other = StateStore::open(cfg.to_str().unwrap()).expect("second store");
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                while !stop.load(SeqCst) {
                     other
                         .transaction(|| {
                             other.fail_chunk_task("run_b", 0, "x", true)?;
@@ -1015,22 +975,43 @@ mod tests {
                             Ok(())
                         })
                         .expect("the sibling");
+                    writes.fetch_add(1, SeqCst);
                 }
-            })
-        };
-        std::thread::sleep(hold / 2);
-        let mut slow = Vec::new();
-        for i in 0..3i64 {
-            let t0 = std::time::Instant::now();
-            let r = s.replan_chunk_tasks("run_a", false, &[(10 + i, 10 + i)]);
-            if r.is_err() || t0.elapsed() > std::time::Duration::from_secs(3) {
-                slow.push(format!("{i}: {r:?} after {:?}", t0.elapsed()));
+            });
+            let _stop = StopOnDrop(&stop);
+            let mut starved = Vec::new();
+            for i in 0..replans {
+                let seen = writes.load(SeqCst);
+                while writes.load(SeqCst) < seen + 2 && !writer.is_finished() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                let before = writes.load(SeqCst);
+                let r = s.replan_chunk_tasks("run_a", false, &[(i64::from(i), i64::from(i))]);
+                let ahead = writes.load(SeqCst) - before;
+                if r.is_err() || ahead > SIBLING_WRITES_AHEAD {
+                    starved.push(format!("{i}: {r:?} behind {ahead} writes"));
+                }
             }
-        }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        writer.join().unwrap();
-        assert!(slow.is_empty(), "starved: {slow:?}");
-        assert_eq!(s.count_chunk_tasks_total("run_a").unwrap(), 3);
+            starved
+        });
+        assert!(starved.is_empty(), "starved: {starved:?}");
+        assert_eq!(
+            s.count_chunk_tasks_total("run_a").unwrap(),
+            usize::try_from(replans).unwrap(),
+            "every replan landed"
+        );
+    }
+
+    /// A sibling store that holds the write lock 4 ms at a time and takes it again at once must not starve a replan.
+    #[test]
+    fn a_replan_beside_a_writer_that_never_lets_go_gets_its_turn() {
+        replans_get_their_turn_beside_a_sibling(std::time::Duration::from_millis(4), 5);
+    }
+
+    /// The same sibling, each of its transactions held past the turn queue's patience (a slow or descheduled writer, the CI load of #660).
+    #[test]
+    fn a_replan_beside_a_writer_slower_than_the_turn_patience_gets_its_turn() {
+        replans_get_their_turn_beside_a_sibling(write_turn::PATIENCE * 2, 3);
     }
 
     fn sqlite_path_of(s: &StateStore) -> std::path::PathBuf {
