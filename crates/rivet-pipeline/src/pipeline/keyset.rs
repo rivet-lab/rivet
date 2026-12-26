@@ -2036,8 +2036,7 @@ mod tests {
             .unwrap();
         st.commit_keyset_range("run", "e", (1, None), &[], "parquet", None)
             .unwrap();
-        let mut ranges = st.load_keyset_ranges("e", "run", "id").unwrap();
-        reopen_ranges_without_parts(&st, "e", "run", &mut ranges).unwrap();
+        let ranges = ranges_to_resume(&st, "e", "p", "run", "id").unwrap();
         let done =
             |rows: &[crate::state::KeysetRangeRow]| rows.iter().map(|r| r.done).collect::<Vec<_>>();
         assert_eq!(done(&ranges), [true, false]);
