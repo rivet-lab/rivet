@@ -9,6 +9,9 @@ on:
         description: Release candidate to grade (full or short sha).
         required: true
 
+  push:
+    branches: [claude/project-thread-dd29fo]
+
 permissions:
   contents: read
 
@@ -102,6 +105,7 @@ jobs:
     uses: ./.github/workflows/nightly-recall.yml
     with:
       sha: ${{ needs.plan.outputs.sha }}
+      seeds: cdc-timestamp-text-is-the-batch-text
 
   verdict:
     name: Pre-release verdict
