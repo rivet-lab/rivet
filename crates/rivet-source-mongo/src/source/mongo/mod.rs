@@ -1212,7 +1212,7 @@ mod tests {
     /// A URL the driver cannot parse is refused before any server is asked, so nothing says a server gave no answer.
     #[test]
     fn a_url_the_driver_refuses_is_not_a_silent_server() {
-        let url = "mongodb://127.0.0.1:1/db?maxPoolSize=x";
+        let url = "mongodb://127.0.0.1:1/db?serverSelectionTimeoutMS=300&maxPoolSize=x";
         let err = MongoSession::connect(url, None).err().expect("no session");
         let said = format!("{err:#}");
         assert!(said.contains("maxpoolsize"), "{said}");
