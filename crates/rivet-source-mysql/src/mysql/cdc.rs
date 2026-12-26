@@ -6940,6 +6940,76 @@ mod quiet_end_tests {
 }
 
 #[cfg(test)]
+mod scope_and_place_tests {
+    use super::{GrantWatch, LogPlace, QuietEnd, Scope};
+    use crate::source::cdc::ReadableColumns;
+
+    /// The first commit past the open-time ceiling ends the drain and marks it whole.
+    #[test]
+    fn a_commit_past_the_ceiling_ends_the_drain() {
+        let mut place = LogPlace {
+            file: "binlog.000007".into(),
+            bound: Some(("binlog.000007".into(), 400)),
+            past_bound: false,
+            quiet: QuietEnd::default(),
+            identity: ("uuid".into(), String::new()),
+        };
+        for (at, past) in [(400, false), (401, true)] {
+            assert_eq!(place.ends_before(at), past, "{at}");
+            assert_eq!((place.past_bound, place.quiet.drained), (past, past));
+        }
+    }
+
+    /// A bare name takes the rows of the database it resolved to, and with none resolved only those of the connection's own.
+    #[test]
+    fn a_bare_name_reads_one_database() {
+        let scope = Scope {
+            tables: vec!["found".into(), "unknown".into(), "db.full".into()],
+            own_db: "own".into(),
+            bare_db: [("found".to_string(), "db".to_string())].into(),
+            databases: Vec::new(),
+            fold_names: false,
+        };
+        for (schema, table, read) in [
+            ("db", "found", true),
+            ("other", "found", false),
+            ("own", "unknown", true),
+            ("db", "full", true),
+        ] {
+            assert_eq!(
+                scope.reads(schema, table).unwrap(),
+                read,
+                "{schema}.{table}"
+            );
+        }
+        let refused = scope.reads("other", "unknown").unwrap_err();
+        crate::error::assert_coded(&refused, "RIVET_SOURCE_CDC_TABLE_UNRESOLVED", 1);
+        assert!(scope.owns(Some(("db", "full"))) && scope.owns(None));
+        assert!(!scope.owns(Some(("db", "stranger"))));
+    }
+
+    /// Without column grants every column is kept; with them only the readable ones of a captured table.
+    #[test]
+    fn the_kept_columns_are_the_readable_ones_of_a_captured_table() {
+        let ours = ["db.t".to_string()];
+        let names = ["id", "pass", "name"].map(String::from);
+        let mut watch = GrantWatch::default();
+        assert_eq!(watch.kept(&ours, ("db", "t"), &names), None);
+        let readable = ReadableColumns {
+            columns: vec!["id".into(), "name".into()],
+            select: String::new(),
+            unreadable: Vec::new(),
+        };
+        watch.readable = Some([("db.t".to_string(), readable)].into());
+        assert_eq!(
+            watch.kept(&ours, ("db", "t"), &names),
+            Some(Some(vec![0, 2]))
+        );
+        assert_eq!(watch.kept(&ours, ("db", "other"), &names), Some(None));
+    }
+}
+
+#[cfg(test)]
 mod commit_fingerprint {
     use super::{BinlogEventAt, CheckpointIdentity, IdentityVerdict, commit_verdict};
     use serde_json::json;

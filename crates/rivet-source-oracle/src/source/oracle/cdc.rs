@@ -3407,6 +3407,42 @@ mod tests {
 }
 
 #[cfg(test)]
+mod owed_tests {
+    use super::Owed;
+    use crate::source::cdc::{ChangeEvent, ChangeOp, Position};
+
+    /// Something is owed from the first event handed out until the last commit handed out is acknowledged.
+    #[test]
+    fn an_ack_of_the_last_commit_clears_what_is_owed() {
+        let at = |scn: u64| Position::new(serde_json::json!({ "commit_scn": scn }));
+        let event = |scn: u64, committed: bool| ChangeEvent {
+            op: ChangeOp::Insert,
+            schema: "O".into(),
+            table: "T".into(),
+            before: None,
+            after: Some(Vec::new()),
+            position: at(scn),
+            committed,
+            image_names: None,
+            seq: 0,
+            poison: None,
+            row_id: None,
+            before_names: None,
+            before_poison: None,
+        };
+        let mut owed = Owed::default();
+        owed.note(&event(1, false));
+        assert_eq!((owed.yielded, &owed.outstanding), (true, &None));
+        owed.note(&event(1, true));
+        owed.note(&event(2, true));
+        owed.ack(&at(1));
+        assert_eq!((owed.yielded, &owed.outstanding), (true, &Some(at(2))));
+        owed.ack(&at(2));
+        assert_eq!((owed.yielded, &owed.outstanding), (false, &None));
+    }
+}
+
+#[cfg(test)]
 mod renderer_twins {
     use super::canonical_number;
     use crate::types::decimal_plain;
