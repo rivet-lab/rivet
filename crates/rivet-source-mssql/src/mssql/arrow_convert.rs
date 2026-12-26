@@ -2060,6 +2060,15 @@ mod tests {
         assert_eq!(hints.scales.get("cash"), None);
         assert!(hints.only_described("sum") && !hints.only_described("own"));
         assert!(!CatalogHints::default().only_described("sum"));
+        let column = |name: &str| Column::new(name.to_string(), ColumnType::Decimaln);
+        let mapped = mssql_type_mappings(
+            &[column("sum"), column("own")],
+            &ColumnOverrides::new(),
+            Some(&hints),
+        )
+        .unwrap();
+        assert!(mapped[0].once_probed_as.is_some());
+        assert_eq!(mapped[1].once_probed_as, None);
         let decimal = |precision, scale| RivetType::Decimal { precision, scale };
         let none = ColumnOverrides::new();
         let of = |name: &str| resolve_catalog_type(decimal(38, 0), name, &none, Some(&hints), None);
