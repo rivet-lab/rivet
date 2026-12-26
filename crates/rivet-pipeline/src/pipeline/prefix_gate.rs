@@ -155,7 +155,7 @@ fn logged_delivery(
     }
     let parts = (0u32..)
         .zip(files)
-        .map(|(part_id, f)| super::commit::logged_part(part_id, f))
+        .map(|(part_id, f)| crate::pipeline::commit::logged_part(part_id, f))
         .collect();
     Ok(Some(RunManifest {
         run_id: run.to_string(),
@@ -454,6 +454,8 @@ mod tests {
                             format: "parquet",
                             compression: None,
                             cursor_high: None,
+                            content_fingerprint: "",
+                            content_md5: "",
                         })
                         .unwrap();
                 }

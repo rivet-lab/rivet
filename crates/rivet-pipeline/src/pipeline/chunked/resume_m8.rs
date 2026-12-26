@@ -210,8 +210,8 @@ pub(crate) fn rehydrate_manifest_parts_probed(
             }
         }
         next_id += 1;
-        let part = super::super::commit::logged_part(next_id, f);
-        let adopted = super::super::commit::adopt_part(summary, part);
+        let part = crate::pipeline::commit::logged_part(next_id, f);
+        let adopted = crate::pipeline::commit::adopt_part(summary, part);
         if adopted {
             rehydrated += 1;
         }
@@ -376,7 +376,7 @@ pub(crate) fn apply_m8_resume_decisions(
             ResumeDecision::Skip => {
                 stats.skipped += 1;
                 if let Some(p) = manifest_part_by_path.get(path.as_str()) {
-                    super::super::commit::adopt_part(summary, (*p).clone());
+                    crate::pipeline::commit::adopt_part(summary, (*p).clone());
                 }
             }
             ResumeDecision::Rewrite => {

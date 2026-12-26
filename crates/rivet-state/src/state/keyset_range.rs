@@ -185,8 +185,8 @@ impl StateStore {
                         format.into(),
                         compression.into(),
                         now.as_str().into(),
-                        super::file_log::recorded(&p.content_fingerprint).into(),
-                        super::file_log::recorded(&p.content_md5).into(),
+                        crate::state::file_log::recorded(&p.content_fingerprint).into(),
+                        crate::state::file_log::recorded(&p.content_md5).into(),
                     ],
                 )?;
             }
