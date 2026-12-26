@@ -3,8 +3,9 @@
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
 
-use super::{MIGRATIONS, PG_MIGRATIONS, ensure_schema_version_table};
 use crate::config::Config;
+use crate::state::migrations;
+use crate::state::migrations::{MIGRATIONS, PG_MIGRATIONS, ensure_schema_version_table};
 use crate::state::{Landing, ProgressKey, StateStore};
 
 /// The text this test compares the bytes with.
@@ -174,7 +175,7 @@ exports:
 #[test]
 fn the_persisted_state_is_the_recorded_bytes() {
     let last = Connection::open_in_memory().unwrap();
-    super::migrate(&last).unwrap();
+    migrations::migrate(&last).unwrap();
     let actual = [
         vec!["# ladder".to_string()],
         ladder_lines(),

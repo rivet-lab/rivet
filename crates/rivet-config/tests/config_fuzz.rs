@@ -53,7 +53,7 @@ fn pathological_placeholder_inputs_do_not_panic() {
         ("${nested ${value}}", Some("?}")),
         ("${🚀}", None),
     ];
-    let mut params = std::collections::HashMap::new();
+    let mut params = std::collections::BTreeMap::new();
     params.insert("A".into(), "a".into());
     params.insert("B".into(), "b".into());
     params.insert("C".into(), "c".into());

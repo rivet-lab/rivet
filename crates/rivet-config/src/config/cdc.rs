@@ -1,12 +1,13 @@
 //! CDC export config: the `cdc:` block's types, the baseline pairing, and every rule that validates a `mode.
 
-use super::quantity::Knob;
 use crate::config::capability::EngineCapabilities as _;
+use crate::config::export;
+use crate::config::quantity::Knob;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::capability::{Capability, Refusal, TableNames, cdc_resources, table_names};
-use super::{Config, DestinationType, ExportConfig, ExportMode, overlapping_table_pair};
+use crate::config::capability::{Capability, Refusal, TableNames, cdc_resources, table_names};
+use crate::config::{Config, DestinationType, ExportConfig, ExportMode, overlapping_table_pair};
 
 /// `until_current` defaults to `true` — the OSS model is the BOUNDED, scheduler- driven drain ("read to the log end and exit").
 fn default_true() -> bool {
@@ -163,7 +164,7 @@ pub enum CdcBackfill {
 fn backfill_written_means_a_value<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<CdcBackfill>, D::Error> {
-    CdcBackfill::deserialize(d).map(Some).map_err(|_| {
+    CdcBackfill::deserialize(d).map(Some).map_err(|_shape| {
         serde::de::Error::custom(
             "`cdc.backfill` must be `auto` or a list of export names (`[orders, customers]`); \
              leave the key out for a stream with no baseline",
@@ -282,8 +283,8 @@ pub(crate) fn baseline_checkpoint_refusal(
 pub fn effective_columns(
     export: &ExportConfig,
     all: &[ExportConfig],
-) -> std::collections::HashMap<String, String> {
-    let mut merged = std::collections::HashMap::new();
+) -> std::collections::BTreeMap<String, String> {
+    let mut merged = std::collections::BTreeMap::new();
     for (table, recipe) in resolve_backfill(export, all).unwrap_or_default() {
         for (k, v) in recipe.columns.iter().filter(|(k, _)| !k.contains('.')) {
             merged.insert(format!("{}.{k}", bare(&table)), v.clone());
@@ -353,7 +354,7 @@ pub fn any_declares_columns(exports: &[ExportConfig]) -> bool {
 
 /// The exports an invocation was asked for: one named export, or the whole config minus the CDC backfill recipes.
 pub fn declared_exports(
-    config: &super::Config,
+    config: &crate::config::Config,
     export_name: Option<&str>,
 ) -> crate::error::Result<Vec<ExportConfig>> {
     match export_name {
@@ -697,7 +698,7 @@ impl Config {
                     );
                 }
                 if export.destination.destination_type == DestinationType::Local
-                    && let Some((a, b)) = super::case_colliding_table_pair(ts)
+                    && let Some((a, b)) = crate::config::case_colliding_table_pair(ts)
                 {
                     crate::config_bail!(
                         crate::error::codes::CONFIG_CDC_SHAPE_INVALID,
@@ -842,7 +843,7 @@ impl Config {
                 if names == TableNames::Qualified
                     && let Some(t) = recipe.table.as_deref()
                 {
-                    super::export::validate_table_shortcut_ident(&recipe.name, t)?;
+                    export::validate_table_shortcut_ident(&recipe.name, t)?;
                 }
                 crate::types::parse_column_overrides(&recipe.columns, &recipe.name)?;
                 refuse_backfill_type_conflict(export, table, recipe)?;
@@ -1198,9 +1199,9 @@ mod tests {
     /// A schema-qualified capture (`dbo.orders`.
     #[test]
     fn effective_columns_reach_the_stream_for_a_schema_qualified_capture() {
-        use std::collections::HashMap;
+        use std::collections::BTreeMap;
         let mut orders = recipe("orders", "dbo.orders");
-        orders.columns = HashMap::from([("price".to_string(), "decimal(12,4)".to_string())]);
+        orders.columns = BTreeMap::from([("price".to_string(), "decimal(12,4)".to_string())]);
         let auto = stream(&["dbo.orders"], CdcBackfill::Auto(AutoWord::Auto));
         let all = vec![orders, auto.clone()];
 
@@ -1217,19 +1218,19 @@ mod tests {
     /// One map for the leg, the stream and the spec.
     #[test]
     fn effective_columns_qualifies_each_recipe_to_its_table_and_lets_the_stream_win() {
-        use std::collections::HashMap;
+        use std::collections::BTreeMap;
         let mut orders = recipe("orders", "orders");
-        orders.columns = HashMap::from([
+        orders.columns = BTreeMap::from([
             ("price".to_string(), "decimal(12,4)".to_string()),
             ("orders.note".to_string(), "string".to_string()),
         ]);
         let mut history = recipe("hist", "ext_ref_id_history");
-        history.columns = HashMap::from([("price".to_string(), "decimal(8,2)".to_string())]);
+        history.columns = BTreeMap::from([("price".to_string(), "decimal(8,2)".to_string())]);
         let mut auto = stream(
             &["orders", "ext_ref_id_history"],
             CdcBackfill::Auto(AutoWord::Auto),
         );
-        auto.columns = HashMap::from([("flag".to_string(), "bool".to_string())]);
+        auto.columns = BTreeMap::from([("flag".to_string(), "bool".to_string())]);
         let all = vec![orders.clone(), history.clone(), auto.clone()];
 
         let m = effective_columns(&auto, &all);
@@ -1268,7 +1269,7 @@ mod tests {
         assert_eq!(effective_columns(&plain, &all), plain.columns);
 
         let mut twin = orders.clone();
-        twin.columns = std::collections::HashMap::from([
+        twin.columns = std::collections::BTreeMap::from([
             ("price".to_string(), "decimal(8,2)".to_string()),
             ("orders.price".to_string(), "decimal(12,4)".to_string()),
         ]);

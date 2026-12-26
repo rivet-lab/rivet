@@ -1,6 +1,7 @@
-use super::diagnostic::HealthVerdict;
 use crate::config::quantity::Knob;
 use crate::config::{ExportConfig, ExportMode};
+use crate::plan::diagnostic;
+use crate::plan::diagnostic::HealthVerdict;
 pub(crate) use crate::plan::diagnostic::{Severity, Warning};
 use crate::source::preflight::{ProbeFacts, Reading, auto_resolved_chunk_pk};
 
@@ -116,7 +117,7 @@ fn measured_this_source(
 }
 
 pub fn overlay_measured_rows(
-    diag: &mut super::diagnostic::ExportDiagnostic,
+    diag: &mut diagnostic::ExportDiagnostic,
     export: &ExportConfig,
     source: crate::config::SourceType,
     source_key: &str,
@@ -680,7 +681,7 @@ pub fn build_suggestion(
 pub(crate) fn assemble_diagnostic(
     export: &ExportConfig,
     facts: ProbeFacts,
-) -> super::diagnostic::ExportDiagnostic {
+) -> diagnostic::ExportDiagnostic {
     let ProbeFacts {
         reading,
         auto_pk,
@@ -733,7 +734,7 @@ pub(crate) fn assemble_diagnostic(
         )
     };
 
-    super::diagnostic::ExportDiagnostic {
+    diagnostic::ExportDiagnostic {
         row_source: None,
         export_name: export.name.clone(),
         strategy,
@@ -779,6 +780,7 @@ mod tests {
 
     use super::*;
     use crate::config::ExportConfig;
+    use crate::plan::diagnostic;
 
     fn cfg(extra_yaml: &str) -> ExportConfig {
         let yaml = format!(
@@ -849,8 +851,8 @@ mod tests {
         assert_eq!(src, "catalog estimate");
     }
 
-    fn scope_diag() -> super::super::diagnostic::ExportDiagnostic {
-        super::super::diagnostic::ExportDiagnostic {
+    fn scope_diag() -> diagnostic::ExportDiagnostic {
+        diagnostic::ExportDiagnostic {
             export_name: "rivet_type_matrix".into(),
             strategy: "full-scan".into(),
             mode: "full".into(),
@@ -862,7 +864,7 @@ mod tests {
             cursor_max: None,
             scan_type: None,
             uses_index: false,
-            verdict: super::super::diagnostic::HealthVerdict::Degraded,
+            verdict: diagnostic::HealthVerdict::Degraded,
             warnings: Vec::new(),
             recommended_profile: "balanced",
             recommended_parallel: (1, "test"),
@@ -963,7 +965,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let mut diag = super::super::diagnostic::ExportDiagnostic {
+        let mut diag = diagnostic::ExportDiagnostic {
             export_name: "versioned_giant".into(),
             strategy: "chunked(id, size=100000)".into(),
             mode: "chunked (column: id, size: 100000)".into(),
@@ -975,7 +977,7 @@ mod tests {
             cursor_max: None,
             scan_type: None,
             uses_index: true,
-            verdict: super::super::diagnostic::HealthVerdict::Efficient,
+            verdict: diagnostic::HealthVerdict::Efficient,
             warnings: Vec::new(),
             recommended_profile: "balanced",
             recommended_parallel: (1, "test"),
@@ -1024,7 +1026,7 @@ mod tests {
             .unwrap();
         let export =
             cfg("table: t\nmode: chunked\nchunk_column: id\nchunk_size: 100000\nparallel: 4\n");
-        let mut diag = super::super::diagnostic::ExportDiagnostic {
+        let mut diag = diagnostic::ExportDiagnostic {
             export_name: "big_chunked".into(),
             strategy: "chunked(id, size=100000)".into(),
             mode: "chunked (column: id, size: 100000)".into(),
@@ -1036,7 +1038,7 @@ mod tests {
             cursor_max: None,
             scan_type: None,
             uses_index: true,
-            verdict: super::super::diagnostic::HealthVerdict::Efficient,
+            verdict: diagnostic::HealthVerdict::Efficient,
             warnings: Vec::new(),
             recommended_profile: "fast",
             recommended_parallel: (4, "test"),
@@ -1076,7 +1078,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let mut diag = super::super::diagnostic::ExportDiagnostic {
+        let mut diag = diagnostic::ExportDiagnostic {
             export_name: "mongo_coll".into(),
             strategy: "full".into(),
             mode: "full".into(),
@@ -1088,7 +1090,7 @@ mod tests {
             cursor_max: None,
             scan_type: None,
             uses_index: false,
-            verdict: super::super::diagnostic::HealthVerdict::Degraded,
+            verdict: diagnostic::HealthVerdict::Degraded,
             warnings: Vec::new(),
             recommended_profile: "safe",
             recommended_parallel: (1, "test"),
@@ -1135,7 +1137,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let mut diag = super::super::diagnostic::ExportDiagnostic {
+        let mut diag = diagnostic::ExportDiagnostic {
             export_name: "big_incremental".into(),
             strategy: "incremental".into(),
             mode: "incremental (cursor: updated_at)".into(),
@@ -1147,7 +1149,7 @@ mod tests {
             cursor_max: None,
             scan_type: None,
             uses_index: true,
-            verdict: super::super::diagnostic::HealthVerdict::Efficient,
+            verdict: diagnostic::HealthVerdict::Efficient,
             warnings: Vec::new(),
             recommended_profile: "balanced",
             recommended_parallel: (1, "test"),

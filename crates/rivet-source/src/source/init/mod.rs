@@ -115,11 +115,11 @@ pub fn oracle_without_driver() -> InitEngine {
     InitEngine {
         introspect_table: |req| {
             let _ = req.cdc;
-            Err(super::oracle_feature_missing())
+            Err(crate::source::oracle_feature_missing())
         },
         scan: |req, _| {
             let _ = req.cdc;
-            Err(super::oracle_feature_missing())
+            Err(crate::source::oracle_feature_missing())
         },
         schema_scope: oracle_schema_scope,
         table_scope: quoted_schema_table,

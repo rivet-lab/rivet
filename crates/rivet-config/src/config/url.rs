@@ -1,6 +1,6 @@
 //! Pure readers of a connection URL: whether it stays on the box and its `sslmode`.
 
-use super::TlsConfig;
+use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::secret::Secret;
 use crate::url_text::host_port_span;
@@ -132,7 +132,7 @@ pub(crate) fn require_https_or_loopback(
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
             && !host_is_loopback(url),
         parsed.scheme() == "http"
-            && !super::is_loopback_host(host)
+            && !crate::config::is_loopback_host(host)
             && seeded!("remote-plaintext-every-sink", sink.is_empty(), true)
     ) {
         let shown = match parsed.port() {
@@ -189,8 +189,8 @@ pub fn require_https_bigquery_endpoint(url: &str) -> Result<()> {
 
 #[cfg(test)]
 mod url_tls_tests {
-    use super::url_tls;
     use crate::config::TlsMode;
+    use crate::config::url::url_tls;
 
     fn mode(url: &str) -> Option<TlsMode> {
         url_tls(url).1.map(|t| t.mode)
@@ -288,7 +288,7 @@ mod url_tls_tests {
 
 #[cfg(test)]
 mod loopback_tests {
-    use super::{host_is_loopback, host_port_span};
+    use crate::config::url::{host_is_loopback, host_port_span};
 
     #[test]
     fn loopback_variants_are_loopback() {
@@ -346,7 +346,7 @@ mod loopback_tests {
 
 #[cfg(test)]
 mod plaintext_gate_tests {
-    use super::require_https_or_loopback;
+    use crate::config::url::require_https_or_loopback;
 
     fn gate(url: &str) -> crate::error::Result<()> {
         require_https_or_loopback(url, "sink", "secrets", "Use https.")
@@ -501,7 +501,7 @@ mod plaintext_gate_tests {
         ) {
             let clear_remote = reqwest::Url::parse(&url).ok().is_some_and(|u| {
                 u.scheme() == "http"
-                    && !super::super::is_loopback_host(u.host_str().unwrap_or_default())
+                    && !crate::config::is_loopback_host(u.host_str().unwrap_or_default())
             });
             let unparseable = reqwest::Url::parse(&url).is_err();
             proptest::prop_assert_eq!(gate(&url).is_err(), clear_remote || unparseable);

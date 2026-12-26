@@ -6001,6 +6001,26 @@ seeds:
       mongo:
         na: "the capture-instance catalog (cdc.captured_columns) and the server's refusal of a reader of an over-wide instance are SQL Server only; MongoDB has no capture instance"
 
+  - name: mssql-computed-column-read-as-stored
+    class: "a computed column of a captured SQL Server table is read from the change table, which holds NULL for it: every inserted, updated and deleted row carries NULL there at exit 0, and a table keyed by such a column cannot be loaded"
+    history: "2026-12-26 - rows wrong in ClickHouse with the built binary of main 8b8f2dd4, persisted or not, also through a config `rivet init` wrote; v0.34.0 the same"
+    scope: source
+    switch: mssql-computed-column-read-as-stored
+    engines:
+      mssql:
+        cells:
+          - a_sql_server_computed_column_loads_as_the_source_has_it
+          - a_stream_its_login_may_not_read_is_refused_by_every_command_mssql
+          - "lib:only_a_table_with_a_computed_column_is_polled_by_name"
+      postgres:
+        na: "no change table: a stored generated column is sent in the row image or read through test_decoding, a separate defect"
+      mysql:
+        na: "the binlog row image holds generated columns, STORED and VIRTUAL"
+      oracle:
+        na: "a stream over a virtual column is refused by name"
+      mongo:
+        na: "a document store: the engine has no computed columns"
+
   - name: column-grants-mssql-every-column-read-as-readable
     class: "the readable set of a SQL Server table under `columns_from: grants` is every column of `sys.columns` instead of the columns HAS_PERMS_BY_NAME allows: the explicit column list names a hidden column and the server denies the read (or the change stream compares against the wrong set)"
     history: "issue #713 (2026-11-15); RED from this patch: SELECT denied on the hidden column on every read of a column-grant login"

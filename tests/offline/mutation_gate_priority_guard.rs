@@ -89,7 +89,7 @@ fn scratch(tag: &str) -> std::path::PathBuf {
 /// below looks for. A gate satisfiable by a doc comment is not hypothetical
 /// here — `runner_frame_gate` was, and passed while grading nothing.
 fn job_shell(job: &str, floor: usize) -> String {
-    let text = super::nonvacuity::subject_text(CI);
+    let text = crate::nonvacuity::subject_text(CI);
     let doc: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&text).unwrap_or_else(|e| panic!("parse {CI}: {e}"));
     let steps = doc["jobs"][job]["steps"].as_sequence().unwrap_or_else(|| {
@@ -105,7 +105,7 @@ fn job_shell(job: &str, floor: usize) -> String {
         .filter(|l| !l.trim_start().starts_with('#'))
         .collect::<Vec<_>>()
         .join("\n");
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         shell.lines().count(),
         floor,
         &format!("non-comment shell lines in mutants.yml's `{job}` job"),
@@ -123,7 +123,7 @@ fn reach_script() -> String {
             "{CI}: job `{job}` does not run {REACH}, so its diff is never partitioned"
         );
     }
-    super::nonvacuity::subject_text(REACH)
+    crate::nonvacuity::subject_text(REACH)
 }
 
 /// The classifier's own unit checks — executed, so they have a call site here
@@ -281,7 +281,7 @@ fn only_a_function_measured_at_zero_leaves_the_graded_class() {
 fn the_mutation_gate_actually_invokes_the_prioritiser() {
     reach_script();
     let mutate = job_shell("mutants-in-diff", 40);
-    super::nonvacuity::require_needle(
+    crate::nonvacuity::require_needle(
         &mutate,
         "mutants.yml's `mutants-in-diff` shell",
         "audit p2.txt",
@@ -290,8 +290,8 @@ fn the_mutation_gate_actually_invokes_the_prioritiser() {
          audit run's caught.txt directly counts kills on mutants cargo-mutants could not exclude from that run as proof \
          the classification lied.",
     );
-    super::nonvacuity::require_gate_self_test(CLASSIFY);
-    super::nonvacuity::require_gate_self_test(REACH);
+    crate::nonvacuity::require_gate_self_test(CLASSIFY);
+    crate::nonvacuity::require_gate_self_test(REACH);
 }
 
 /// The graded set and the exclusions a shard applies are decided once, in the plan.
@@ -334,7 +334,7 @@ fn every_state_the_prioritiser_can_publish_is_handled_by_the_workflow() {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         states.len(),
         4,
         "states published by mutants_classify.py --states",

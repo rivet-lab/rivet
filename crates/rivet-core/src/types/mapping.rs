@@ -7,7 +7,7 @@ use arrow_schema::extension::{Json as ArrowJson, Uuid as ArrowUuid};
 use serde::Serialize;
 use std::sync::Arc;
 
-use super::{Delivery, RivetType, SourceColumn, TextForm, TimeUnit, TypeFidelity};
+use crate::types::{Delivery, RivetType, SourceColumn, TextForm, TimeUnit, TypeFidelity};
 
 /// Arrow field-metadata key carrying the native database type name.
 pub(crate) const META_NATIVE_TYPE: &str = "rivet.native_type";

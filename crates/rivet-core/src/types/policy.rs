@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use super::{RivetType, TypeFidelity, TypeMapping};
+use crate::types::{RivetType, TypeFidelity, TypeMapping};
 
 /// What to do when a mapping is classified as lossy or unsupported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

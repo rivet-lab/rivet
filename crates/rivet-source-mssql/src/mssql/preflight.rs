@@ -1,8 +1,8 @@
 //! SQL Server preflight probe for `rivet check` / `rivet plan`.
 
-use super::MssqlSource;
 use crate::config::{ExportConfig, ExportMode};
 use crate::error::Result;
+use crate::mssql::MssqlSource;
 use crate::source::Source;
 use crate::source::preflight::{
     ExportProbe, PreflightSchemaError, ProbeFacts, ProbedSource, Reading, auto_pk_probe_target,
@@ -153,7 +153,7 @@ fn mssql_error_code(msg: &str) -> Option<u16> {
 }
 
 fn row_estimate_mssql(conn: &mut MssqlSource, qualified_table: TableName<'_>) -> Option<i64> {
-    match conn.query_scalar(&super::row_count_sql(qualified_table)) {
+    match conn.query_scalar(&crate::mssql::row_count_sql(qualified_table)) {
         Ok(opt) => opt.and_then(|s| s.parse::<i64>().ok()).map(|n| n.max(0)),
         Err(e) => {
             log::debug!(
@@ -170,7 +170,7 @@ fn avg_row_bytes_mssql(conn: &mut MssqlSource, qualified_table: TableName<'_>) -
                 THEN SUM(p.used_page_count) * 8192 / SUM(p.row_count) ELSE NULL END \
          FROM sys.dm_db_partition_stats p \
          WHERE p.object_id = {} AND p.index_id IN (0,1)",
-        super::object_id(qualified_table),
+        crate::mssql::object_id(qualified_table),
     );
     match conn.query_scalar(&sql) {
         Ok(opt) => opt.and_then(|s| s.parse::<i64>().ok()).filter(|n| *n > 0),
@@ -215,7 +215,7 @@ fn range_min_max_mssql(
 
 /// `Some(true)` when `column` is the single leading key of *some* index on `[schema.]table`, `Some(false)` when the catalog probe ran cleanly and found none, `None` when the probe itself failed.
 fn single_int_pk_mssql(conn: &mut MssqlSource, qualified_table: TableName<'_>) -> Option<String> {
-    conn.query_scalar(&super::single_int_pk_sql(qualified_table))
+    conn.query_scalar(&crate::mssql::single_int_pk_sql(qualified_table))
         .ok()
         .flatten()
 }
@@ -231,7 +231,7 @@ fn column_has_index_mssql(
          JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
          WHERE ic.key_ordinal = 1 AND i.index_id > 0 \
            AND i.object_id = {} AND c.name = N'{}'",
-        super::object_id(qualified_table),
+        crate::mssql::object_id(qualified_table),
         column.replace('\'', "''"),
     );
     match conn.query_scalar(&sql) {

@@ -19,12 +19,15 @@
 
 use std::collections::HashMap;
 
-use super::env::{CLICKHOUSE_DB, CLICKHOUSE_HTTP_URL, CLICKHOUSE_PASSWORD, CLICKHOUSE_USER};
+use crate::common::env;
+use crate::common::env::{
+    CLICKHOUSE_DB, CLICKHOUSE_HTTP_URL, CLICKHOUSE_PASSWORD, CLICKHOUSE_USER,
+};
 
 /// Re-exported under the historical `clickhouse_*` names so existing call
 /// sites keep working. Implementations live in [`super::env`].
-pub use super::env::live_container_path as clickhouse_container_path;
-pub use super::env::live_shared_workdir as clickhouse_shared_workdir;
+pub use crate::common::env::live_container_path as clickhouse_container_path;
+pub use crate::common::env::live_shared_workdir as clickhouse_shared_workdir;
 
 /// Run a ClickHouse query via HTTP and return its JSON body. Its default
 /// format is `JSONEachRow`, so each result row is a self-contained object; this
@@ -38,7 +41,7 @@ pub fn clickhouse_run_sql_json_at(url: &str, sql: &str) -> Vec<serde_json::Value
     // rivet writes Parquet as 0600/owner-only; ClickHouse reads as uid 101 and
     // would hit EACCES on Linux. Relax the test-owned files first (no-op on
     // macOS where Docker Desktop virtualises ownership).
-    super::env::make_shared_world_readable();
+    env::make_shared_world_readable();
 
     let resp = reqwest::blocking::Client::new()
         .post(format!(

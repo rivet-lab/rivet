@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::error::Result;
 
-use super::StateStore;
+use crate::state::StateStore;
 
 /// What the shape field of a table's number in the source's catalog is named with, before the table.
 const SOURCE_TABLE: &str = "source table ";

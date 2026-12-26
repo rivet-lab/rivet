@@ -42,7 +42,7 @@ pub use rivet_type::{RivetType, TimeUnit};
 pub use source_column::SourceColumn;
 
 /// Per-export column type overrides from the `columns:` map of `rivet.yaml` (column name to declared [`RivetType`]), passed to the `export` method of the source trait.
-pub type ColumnOverrides = std::collections::HashMap<String, RivetType>;
+pub type ColumnOverrides = std::collections::BTreeMap<String, RivetType>;
 
 /// Microseconds in one day: an Arrow/Parquet `Time64` holds `[0, MICROS_PER_DAY)`.
 pub const MICROS_PER_DAY: i64 = 86_400_000_000;
@@ -82,30 +82,24 @@ pub fn timestamp_nanos_or_refuse(
 
 /// Narrow an override map to one table: a bare key applies to every table, a qualified key (`orders.amount`) to its own and wins.
 pub fn overrides_for_table<V: Clone>(
-    all: &std::collections::HashMap<String, V>,
+    all: &std::collections::BTreeMap<String, V>,
     table: &str,
-) -> std::collections::HashMap<String, V> {
-    let mut out = std::collections::HashMap::new();
-    for (k, v) in all {
-        if !k.contains('.') {
-            out.insert(k.clone(), v.clone());
-        }
-    }
-    for (k, v) in all {
-        if let Some((t, col)) = k.split_once('.')
-            && t == table
-        {
-            out.insert(col.to_string(), v.clone());
-        }
-    }
+) -> std::collections::BTreeMap<String, V> {
+    let bare = all.iter().filter(|(k, _)| !k.contains('.'));
+    let mut out: std::collections::BTreeMap<String, V> =
+        bare.map(|(k, v)| (k.clone(), v.clone())).collect();
+    out.extend(all.iter().filter_map(|(k, v)| {
+        let (t, col) = k.split_once('.')?;
+        (t == table).then(|| (col.to_string(), v.clone()))
+    }));
     out
 }
 
 /// The overrides that apply to one resolution unit, its schema part stripped; `None` (a `query:` export) passes the map whole.
 pub fn overrides_for_unit<V: Clone>(
-    all: &std::collections::HashMap<String, V>,
+    all: &std::collections::BTreeMap<String, V>,
     unit_table: Option<&str>,
-) -> std::collections::HashMap<String, V> {
+) -> std::collections::BTreeMap<String, V> {
     match unit_table {
         Some(t) => overrides_for_table(all, t.rsplit('.').next().unwrap_or(t)),
         None => all.clone(),

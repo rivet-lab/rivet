@@ -2,7 +2,8 @@
 
 use crate::error::Result;
 
-use super::StateStore;
+use crate::state::StateStore;
+use crate::state::file_log;
 
 /// One persisted range of a parallel keyset run.
 #[derive(Debug, Clone)]
@@ -185,8 +186,8 @@ impl StateStore {
                         format.into(),
                         compression.into(),
                         now.as_str().into(),
-                        crate::state::file_log::recorded(&p.content_fingerprint).into(),
-                        crate::state::file_log::recorded(&p.content_md5).into(),
+                        file_log::recorded(&p.content_fingerprint).into(),
+                        file_log::recorded(&p.content_md5).into(),
                     ],
                 )?;
             }

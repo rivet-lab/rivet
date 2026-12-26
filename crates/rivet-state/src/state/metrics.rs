@@ -1,8 +1,8 @@
 use crate::error::Result;
 
 #[cfg(any(test, feature = "testkit"))]
-use super::StateConn;
-use super::StateStore;
+use crate::state::StateConn;
+use crate::state::StateStore;
 use crate::state::run_status_store::{RunScope, RunTable};
 
 /// One row from `export_metrics`.

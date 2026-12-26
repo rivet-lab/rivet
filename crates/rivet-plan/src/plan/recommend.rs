@@ -1,6 +1,6 @@
 //! Deterministic per-export prioritization scoring (ADR-0006).
 
-use super::{
+use crate::plan::{
     CostClass, CursorQuality, ExportRecommendation, PlanDiagnostics, PrioritizationInputs,
     PrioritizationStrategyKind, PriorityClass, RecommendationReason, RecommendationReasonKind,
     RiskClass, SourceFreshnessHint,

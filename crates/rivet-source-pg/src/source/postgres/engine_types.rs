@@ -1,11 +1,12 @@
 //! What PostgreSQL knows about its own column types, as the override table asks it.
 
 use crate::config::SourceType;
+use crate::source::postgres::arrow_convert;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::{Kind, TEXTS, is_xml_native, kind_of};
 use crate::types::{EngineTypes, RivetType};
 
-use super::PostgresEngine;
+use crate::source::postgres::PostgresEngine;
 
 impl EngineTypes for PostgresEngine {
     fn engine_name(&self) -> &dyn std::fmt::Debug {
@@ -13,11 +14,11 @@ impl EngineTypes for PostgresEngine {
     }
 
     fn common_kinds(&self) -> Vec<CommonKind> {
-        super::arrow_convert::common_kinds()
+        arrow_convert::common_kinds()
     }
 
     fn native_types(&self) -> Vec<String> {
-        super::arrow_convert::native_types()
+        arrow_convert::native_types()
     }
 
     fn cdc_common_kinds(&self) -> Vec<CommonKind> {

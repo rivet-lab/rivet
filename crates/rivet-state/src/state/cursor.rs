@@ -1,9 +1,10 @@
 use crate::error::Result;
+use crate::state::checkpoint;
 use crate::types::CursorState;
 
-use super::row::StateParam;
-use super::run_shape::table_of_field;
-use super::{RunShape, StateStore};
+use crate::state::row::StateParam;
+use crate::state::run_shape::table_of_field;
+use crate::state::{RunShape, StateStore};
 
 /// How many exports one `reset_all` statement names.
 const RESET_BATCH: usize = 100;
@@ -1462,7 +1463,7 @@ impl StateStore {
         let mut chunked_here: std::collections::BTreeMap<String, bool> = Default::default();
         for (name, stored) in chunk_runs {
             *chunked_here.entry(name).or_default() |=
-                super::checkpoint::chunk_run_is_of(source, stored.as_deref());
+                checkpoint::chunk_run_is_of(source, stored.as_deref());
         }
         let mut names: std::collections::BTreeSet<String> = cursor_of
             .iter()
