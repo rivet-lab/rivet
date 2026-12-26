@@ -4405,15 +4405,12 @@ version = "0.34.0"
 dependencies = [
  "arrow",
  "arrow-schema",
- "bigdecimal",
- "byteorder",
  "chrono",
  "flate2",
  "libc",
  "log",
  "mysql",
  "parquet",
- "postgres-types",
  "proptest",
  "reqwest",
  "rivet-cli-config",
@@ -4512,6 +4509,7 @@ version = "0.34.0"
 dependencies = [
  "arrow",
  "bigdecimal",
+ "byteorder",
  "chrono",
  "log",
  "postgres",

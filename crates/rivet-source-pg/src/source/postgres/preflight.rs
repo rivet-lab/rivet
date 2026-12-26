@@ -109,12 +109,9 @@ fn facts_pg(
                 ),
             };
             match read_pinned(client, |c| c.query(&range_query, &[])) {
-                Ok(rows) if !rows.is_empty() => {
-                    let min_val: Option<String> = rows[0].get(0);
-                    let max_val: Option<String> = rows[0].get(1);
-                    (min_val, max_val)
-                }
-                Ok(_) => (None, None),
+                Ok(rows) => rows
+                    .first()
+                    .map_or((None, None), |row| (row.get(0), row.get(1))),
                 Err(e) => {
                     log::debug!(
                     target: "rivet::preflight::postgres",
@@ -203,8 +200,7 @@ fn schema_fail_pg(e: postgres::Error, export: &ExportConfig) -> Option<anyhow::E
 
 fn parse_pg_row_estimate(plan: &str) -> Option<i64> {
     for line in plan.lines() {
-        if let Some(idx) = line.find("rows=") {
-            let after = &line[idx + 5..];
+        if let Some((_, after)) = line.split_once("rows=") {
             let num_str: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
             if let Ok(n) = num_str.parse::<i64>() {
                 return Some(n);
@@ -217,8 +213,7 @@ fn parse_pg_row_estimate(plan: &str) -> Option<i64> {
 /// Parse the estimated row `width=` (bytes) from an EXPLAIN plan.
 fn parse_pg_row_width(plan: &str) -> Option<i64> {
     for line in plan.lines() {
-        if let Some(idx) = line.find("width=") {
-            let after = &line[idx + 6..];
+        if let Some((_, after)) = line.split_once("width=") {
             let num_str: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
             if let Ok(n) = num_str.parse::<i64>() {
                 return Some(n);
@@ -245,12 +240,9 @@ fn get_cursor_range_pg(
         }
     };
     match read_pinned(client, |c| c.query(&range_query, &[])) {
-        Ok(rows) if !rows.is_empty() => {
-            let min_val: Option<String> = rows[0].get(0);
-            let max_val: Option<String> = rows[0].get(1);
-            (min_val, max_val)
-        }
-        Ok(_) => (None, None),
+        Ok(rows) => rows
+            .first()
+            .map_or((None, None), |row| (row.get(0), row.get(1))),
         Err(e) => {
             log::debug!(
                 target: "rivet::preflight::postgres","preflight: cursor range probe on '{cursor_col}' failed: {e}");

@@ -423,7 +423,7 @@ fn select_list(cols: &[(&str, OraKind)]) -> SelectList {
     let mut rewritten = false;
     let mut exprs = Vec::with_capacity(cols.len());
     let mut flags = Vec::new();
-    let mut empty_flags = vec![None; cols.len()];
+    let mut empty_flags = Vec::with_capacity(cols.len());
     for (i, (name, k)) in cols.iter().enumerate() {
         let quoted = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Oracle, name);
         match k.projection(&quoted) {
@@ -433,9 +433,10 @@ fn select_list(cols: &[(&str, OraKind)]) -> SelectList {
             }
             None => exprs.push(quoted.clone()),
         }
-        if k.needs_empty_flag() {
+        let flagged = k.needs_empty_flag();
+        empty_flags.push(flagged.then(|| cols.len() + flags.len()));
+        if flagged {
             rewritten = true;
-            empty_flags[i] = Some(cols.len() + flags.len());
             let alias = unique_alias(&format!("_rivet_empty_{i}"), &names);
             flags.push(format!(
                 "CASE WHEN DBMS_LOB.GETLENGTH({quoted}) = 0 THEN 1 END \"{alias}\""
@@ -778,7 +779,7 @@ impl OracleSource {
             );
         };
         let mut native = projection.native.clone();
-        native.extend(metas[projection.native.len()..].iter().map(native_type));
+        native.extend(metas.iter().skip(projection.native.len()).map(native_type));
         refuse_sub_micro_cursor(request.incremental, &metas, &native)?;
         let empty_flags = projection.empty_flags.clone();
         let schema: SchemaRef = Arc::new(arrow_convert::oracle_schema(

@@ -1,5 +1,9 @@
 //! Rivet's MongoDB source engine (ADR-0044): its session, document reader, catalog and change-stream reader, under its old path `source::mongo`.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::unreachable, clippy::indexing_slicing, clippy::string_slice)
+)]
 #![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
 #![deny(
     clippy::disallowed_methods,

@@ -31,7 +31,7 @@ pub mod error {
         worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
-    pub use crate::error::{assert_coded, test_error};
+    pub use crate::error::{assert_coded, test_error, test_failed};
     pub use anyhow::{Context, OrCode};
     pub mod codes {
         pub use crate::error::codes::{

@@ -220,8 +220,14 @@ pub(crate) fn compute_part_checksums(path: &Path) -> Result<(String, String)> {
         if n == 0 {
             break;
         }
-        xxh.update(&buf[..n]);
-        md5.update(&buf[..n]);
+        let read = buf.get(..n).ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                format!("a read of a part file returned {n} bytes into a smaller buffer"),
+            )
+        })?;
+        xxh.update(read);
+        md5.update(read);
     }
     Ok((
         format!("xxh3:{:016x}", xxh.digest()),

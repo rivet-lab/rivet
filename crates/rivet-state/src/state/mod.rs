@@ -64,17 +64,11 @@ const STATE_DB_NAME: &str = ".rivet_state.db";
 
 /// Convert SQLite `?N` placeholders to PostgreSQL `$N` style.
 pub(super) fn pg_sql(sql: &str) -> String {
-    let bytes = sql.as_bytes();
     let mut out = String::with_capacity(sql.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'?' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
-            out.push('$');
-        } else {
-            #[expect(clippy::as_conversions)]
-            out.push(bytes[i] as char);
-        }
-        i += 1;
+    let mut chars = sql.chars().peekable();
+    while let Some(c) = chars.next() {
+        let numbered = c == '?' && chars.peek().is_some_and(char::is_ascii_digit);
+        out.push(if numbered { '$' } else { c });
     }
     out
 }
@@ -578,7 +572,8 @@ impl StateStore {
     #[cfg(any(test, feature = "testkit"))]
     pub fn exec_for_test(&self, sql: &str) {
         if let StateConn::Sqlite(c) = &self.conn {
-            c.execute_batch(sql).unwrap_or_else(|e| panic!("{e:?}"));
+            c.execute_batch(sql)
+                .unwrap_or_else(|e| test_panic!("{e:?}"));
         }
     }
 

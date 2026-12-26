@@ -178,11 +178,11 @@ impl AdcCredentials {
     /// [`Self::user_for_test`] whose grant is POSTed to `token_uri`.
     #[cfg(any(test, feature = "testkit"))]
     pub fn user_at_for_test(token_uri: &str) -> Self {
-        let Self::User(mut u) = Self::user_for_test("cid", "csec", "rtoken") else {
-            unreachable!("user_for_test builds a user credential")
-        };
-        u.token_uri = token_uri.to_string();
-        Self::User(u)
+        let mut made = Self::user_for_test("cid", "csec", "rtoken");
+        if let Self::User(u) = &mut made {
+            u.token_uri = token_uri.to_string();
+        }
+        made
     }
 
     /// Which credential shape this is — for logs and `Debug`. Never a secret.
@@ -593,9 +593,17 @@ impl ProvideCredential for AdcUserTokenLoader {
         let minted = self.live_token(&client).await.map_err(refused)?;
         let left =
             Duration::from_secs(minted.expires_in_secs).saturating_sub(minted.minted_at.elapsed());
+        let expires_at = reqsign::time::Timestamp::now()
+            .checked_add(left)
+            .ok_or_else(|| {
+                refused(crate::error::coded(
+                    crate::error::codes::DEST_CREDENTIALS_INVALID,
+                    "the `expires_in` of the ADC token is past the calendar",
+                ))
+            })?;
         Ok(Some(GoogleCredential::with_token(GoogleToken {
             access_token: minted.token.expose().to_string(),
-            expires_at: Some(reqsign::time::Timestamp::now() + left),
+            expires_at: Some(expires_at),
         })))
     }
 }
@@ -1978,6 +1986,22 @@ mod token_endpoint_tests {
         let now = reqsign::time::Timestamp::now();
         assert!(ends > now + Duration::from_secs(3000), "{ends:?}");
         assert!(ends <= now + Duration::from_secs(3600), "{ends:?}");
+    }
+
+    /// A grant whose `expires_in` no calendar holds is refused, not a panic.
+    #[test]
+    fn a_token_that_expires_past_the_calendar_is_refused() {
+        let endless = format!(r#"{{"access_token":"t","expires_in":{}}}"#, u64::MAX);
+        let stand = Stand::start(move |_, _| json(200, &endless));
+        let creds = user_at(&url_of(&stand));
+        let given = within(move || {
+            let loader = isolated_loader_for_test(creds);
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(loader.provide_credential(&reqsign::Context::new()))
+                .map(|_| ())
+        });
+        let refused = format!("{:?}", given.unwrap_err());
+        assert!(refused.contains("past the calendar"), "{refused}");
     }
 
     fn user_at(url: &str) -> AdcCredentials {

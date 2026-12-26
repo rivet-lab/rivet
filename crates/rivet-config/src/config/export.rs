@@ -14,51 +14,58 @@ use crate::tuning::TuningConfig;
 
 /// A keyset key: one column, or a composite primary key's columns in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChunkKey(Vec<String>);
+pub struct ChunkKey {
+    lead: String,
+    columns: Vec<String>,
+}
 
 impl ChunkKey {
     /// A key over these columns; `None` when the list is empty.
     pub fn new(columns: Vec<String>) -> Option<Self> {
-        (!columns.is_empty()).then_some(Self(columns))
+        let lead = columns.first()?.clone();
+        Some(Self { lead, columns })
     }
 
     /// The first column, which orders the seek and names the cursor.
     pub fn lead(&self) -> &str {
-        &self.0[0]
+        &self.lead
     }
 
     /// The columns after the lead, empty for a single-column key.
     pub fn rest(&self) -> &[String] {
-        &self.0[1..]
+        self.columns.split_first().map_or(&[], |(_, rest)| rest)
     }
 
     /// Every key column in order.
     pub fn columns(&self) -> &[String] {
-        &self.0
+        &self.columns
     }
 
     /// True when the key spans more than one column.
     pub fn is_composite(&self) -> bool {
-        self.0.len() > 1
+        self.columns.len() > 1
     }
 }
 
 impl From<&str> for ChunkKey {
     fn from(c: &str) -> Self {
-        Self(vec![c.to_string()])
+        Self::from(c.to_string())
     }
 }
 
 impl From<String> for ChunkKey {
     fn from(c: String) -> Self {
-        Self(vec![c])
+        Self {
+            columns: vec![c.clone()],
+            lead: c,
+        }
     }
 }
 
 impl std::fmt::Display for ChunkKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.is_composite() {
-            write!(f, "[{}]", self.0.join(", "))
+            write!(f, "[{}]", self.columns.join(", "))
         } else {
             f.write_str(self.lead())
         }
@@ -74,7 +81,7 @@ impl<'de> Deserialize<'de> for ChunkKey {
             List(Vec<String>),
         }
         match Raw::deserialize(d)? {
-            Raw::One(c) => Ok(Self(vec![c])),
+            Raw::One(c) => Ok(Self::from(c)),
             Raw::List(cols) => Self::new(cols).ok_or_else(|| {
                 serde::de::Error::custom("chunk_by_key list must name at least one column")
             }),
@@ -85,7 +92,7 @@ impl<'de> Deserialize<'de> for ChunkKey {
 impl Serialize for ChunkKey {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         if self.is_composite() {
-            self.0.serialize(s)
+            self.columns.serialize(s)
         } else {
             self.lead().serialize(s)
         }
@@ -805,7 +812,7 @@ pub(crate) fn parse_settle_after(raw: &str) -> crate::error::Result<u64> {
         'd' => 86_400,
         _ => return Err(bad()),
     };
-    let digits = &s[..s.len() - unit.len_utf8()];
+    let digits = s.strip_suffix(unit).unwrap_or_default();
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return Err(bad());
     }
