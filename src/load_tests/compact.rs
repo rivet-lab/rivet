@@ -297,8 +297,11 @@ mod compact_gate_tests {
             crate::error::error_code(&e),
             Some("RIVET_LOAD_COMPACT_BASE_MISSING")
         );
-        let uncoded = several_failed(1, 2, &failures[..1]);
-        assert_eq!(crate::error::error_code(&uncoded), None);
+        let by_words = several_failed(1, 2, &failures[..1]);
+        assert_eq!(
+            crate::error::error_code(&by_words),
+            Some("RIVET_RUN_UNITS_FAILED")
+        );
     }
 
     /// The VIEW refusal names the layout lever that actually DECIDES.

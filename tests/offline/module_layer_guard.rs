@@ -12,6 +12,7 @@ const LAYERS: &[(&str, &str)] = &[
         "host_env",
         "EnvVar, every env name the product reads, and the one module that reads the environment",
     ),
+    ("test_fail", "the one way test support fails a test"),
     ("error", "error type, exit codes and the bail macros"),
     (
         "seeded",
@@ -144,7 +145,7 @@ const EXCEPTIONS: &[&str] = &[
     // ratchet-pin: module-layer-exceptions (review 2027-02-01) strings
     // 2026-12-12: error calls the `#[macro_use]` seeded macros and seeded.rs uses error (seeded.rs:39-40, :73); both move to rivet-core at step 1; closes when both seeded.rs uses are cut (ADR-0044)
     "error -> seeded::seeded",
-    "error -> seeded::seeded_resolver_text_arm",
+    "error -> seeded::seeded_words_say_retry",
     "notify -> pipeline::RunSummary",
 ]; // ratchet-pin: end
 

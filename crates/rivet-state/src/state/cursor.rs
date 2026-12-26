@@ -239,15 +239,17 @@ fn fills(template: &str, text: &str) -> bool {
 
 /// Whether `text` is `parts` in order with some text between each two.
 fn joins(parts: &[String], text: &str) -> bool {
-    let (first, last) = (&parts[0], &parts[parts.len() - 1]);
+    let [first, inner @ .., last] = parts else {
+        return false;
+    };
     let between = text.strip_prefix(first.as_str());
     let Some(between) = between.and_then(|t| t.strip_suffix(last.as_str())) else {
         return false;
     };
-    let mut inner = parts[1..parts.len() - 1].iter();
     inner
+        .iter()
         .try_fold(between, |rest, part| {
-            rest.find(part.as_str()).map(|at| &rest[at + part.len()..])
+            rest.split_once(part.as_str()).map(|(_, tail)| tail)
         })
         .is_some()
 }
@@ -1536,7 +1538,7 @@ impl StateStore {
                         "DELETE FROM export_progression WHERE export_name IN ({})",
                         placeholders(1, batch.len())
                     ),
-                    &params[1..],
+                    params.get(1..).unwrap_or_default(),
                 )?;
             }
             Ok(())

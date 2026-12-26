@@ -230,11 +230,11 @@ fn apply_edits(text: &str, edits: &[Edit]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     for &(start, end, token) in edits {
-        out.push_str(&text[copied..start]);
+        out.push_str(text.get(copied..start).unwrap_or(MASK));
         out.push_str(token);
         copied = end;
     }
-    out.push_str(&text[copied..]);
+    out.push_str(text.get(copied..).unwrap_or(MASK));
     out
 }
 
@@ -251,11 +251,14 @@ fn mask_spans(text: &str, spans: &[(usize, usize)]) -> String {
 /// The three scanners, in the order they run, each reading the text the one before left.
 const SCANNERS: [fn(&str) -> Vec<Edit>; 3] = [keyword_edits, url_edits, query_edits];
 
-/// `text` through every scanner, then each of the ordered, disjoint `spans` of it masked; a span a scanner's edit cut is dropped, its mask standing in the edit's token.
+/// `text` through every scanner, then each of the ordered, disjoint `spans` of it masked; a span a scanner's edit cut is dropped, its mask standing in the edit's token; the mask alone when the positions and the text part.
 fn scan_around(text: &str, spans: &[(usize, usize)]) -> String {
     let mut ids = vec![0usize; text.len()];
     for (id, &(start, end)) in spans.iter().enumerate() {
-        ids[start..end].fill(id + 1);
+        ids.iter_mut()
+            .take(end)
+            .skip(start)
+            .for_each(|slot| *slot = id + 1);
     }
     let mut cut = std::collections::HashSet::<usize>::new();
     let mut held = text.to_string();
@@ -264,22 +267,25 @@ fn scan_around(text: &str, spans: &[(usize, usize)]) -> String {
         let mut next = Vec::with_capacity(ids.len());
         let mut at = 0;
         for &(start, end, token) in &edits {
-            next.extend_from_slice(&ids[at..start]);
-            cut.extend(&ids[start..end]);
+            next.extend_from_slice(ids.get(at..start).unwrap_or_default());
+            cut.extend(ids.get(start..end).unwrap_or_default());
             next.extend(std::iter::repeat_n(0, token.len()));
             at = end;
         }
-        next.extend_from_slice(&ids[at..]);
+        next.extend_from_slice(ids.get(at..).unwrap_or_default());
         (held, ids) = (apply_edits(&held, &edits), next);
+    }
+    if ids.len() != held.len() {
+        return MASK.to_string();
     }
     let mut out = String::with_capacity(held.len());
     let mut rest = held.as_str();
     for run in ids.chunk_by(|a, b| a == b) {
         let (piece, tail) = rest.split_at(run.len());
-        match run[0] {
-            0 => out.push_str(piece),
-            id if !cut.contains(&id) => out.push_str(MASK),
-            _ => {}
+        match run.first() {
+            None | Some(0) => out.push_str(piece),
+            Some(id) if !cut.contains(id) => out.push_str(MASK),
+            Some(_) => {}
         }
         rest = tail;
     }
@@ -292,8 +298,8 @@ fn mask_formed(text: &str, nfa: &NFA) -> String {
     let mut out = Vec::with_capacity(text.len());
     #[expect(clippy::expect_used)]
     let mut states = vec![nfa.start_state(Anchored::No).expect("an unanchored start")];
-    while let Some(byte) = pending.pop() {
-        let state = nfa.next_state(Anchored::No, states[states.len() - 1], byte);
+    while let (Some(byte), Some(&last)) = (pending.pop(), states.last()) {
+        let state = nfa.next_state(Anchored::No, last, byte);
         out.push(byte);
         states.push(state);
         let lens: Vec<usize> = if nfa.is_match(state) {
@@ -312,12 +318,16 @@ fn mask_formed(text: &str, nfa: &NFA) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The byte ranges of `text` that the scanners in turn mask reading `text` with the `spans` starred, and the `spans` themselves, merged where they overlap.
+/// The byte ranges of `text` that the scanners in turn mask reading `text` with the `spans` starred, and the `spans` themselves, merged where they overlap; all of it when the positions and the text part.
 fn hidden_ranges(text: &str, spans: &[(usize, usize)]) -> Vec<(usize, usize)> {
     let mut bytes = text.as_bytes().to_vec();
     let mut hidden = vec![false; bytes.len()];
     for &(start, end) in spans {
-        bytes[start..end].fill(b'*');
+        bytes
+            .iter_mut()
+            .take(end)
+            .skip(start)
+            .for_each(|byte| *byte = b'*');
     }
     let mut held = String::from_utf8_lossy(&bytes).into_owned();
     let mut origin: Vec<Option<usize>> = (0..text.len()).map(Some).collect();
@@ -326,21 +336,25 @@ fn hidden_ranges(text: &str, spans: &[(usize, usize)]) -> Vec<(usize, usize)> {
         let mut next = Vec::with_capacity(origin.len());
         let mut at = 0;
         for &(start, end, token) in &edits {
-            next.extend_from_slice(&origin[at..start]);
-            origin[start..end]
-                .iter()
-                .flatten()
-                .for_each(|&from| hidden[from] = true);
+            next.extend_from_slice(origin.get(at..start).unwrap_or_default());
+            for &from in origin.iter().take(end).skip(start).flatten() {
+                if let Some(byte) = hidden.get_mut(from) {
+                    *byte = true;
+                }
+            }
             next.extend(std::iter::repeat_n(None, token.len()));
             at = end;
         }
-        next.extend_from_slice(&origin[at..]);
+        next.extend_from_slice(origin.get(at..).unwrap_or_default());
         (held, origin) = (apply_edits(&held, &edits), next);
+    }
+    if origin.len() != held.len() {
+        return vec![(0, text.len())];
     }
     let mut ranges = spans.to_vec();
     let mut at = 0;
     for run in hidden.chunk_by(|a, b| a == b) {
-        if run[0] {
+        if run.first() == Some(&true) {
             ranges.push((at, at + run.len()));
         }
         at += run.len();
@@ -384,7 +398,7 @@ pub fn redact_artifact_url(raw: &str) -> (String, bool) {
     let keyword = redact_keyword_passwords(raw);
     let span = crate::url_text::credential_span(&keyword, crate::url_text::Mask::AnyUserinfo);
     let userinfo = match span {
-        Some((start, at)) => format!("{}REDACTED{}", &keyword[..start], &keyword[at..]),
+        Some((start, at)) => apply_edits(&keyword, &[(start, at, "REDACTED")]),
         None => keyword.clone(),
     };
     let query = redact_query_secrets(&userinfo);
@@ -433,8 +447,12 @@ fn is_password_keyword(key: &str) -> bool {
         key.len() >= word.len()
             && seeded!(
                 "redact-key-cut-at-byte-offset",
-                key[key.len() - word.len()..].eq_ignore_ascii_case(word),
-                key.as_bytes()[key.len() - word.len()..].eq_ignore_ascii_case(word.as_bytes())
+                key.split_at(key.len() - word.len())
+                    .1
+                    .eq_ignore_ascii_case(word),
+                key.as_bytes()
+                    .get(key.len() - word.len()..)
+                    .is_some_and(|tail| tail.eq_ignore_ascii_case(word.as_bytes()))
             )
     })
 }
@@ -444,30 +462,34 @@ fn password_pairs(s: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     let bytes = s.as_bytes();
     let is_blank = |b: &&u8| matches!(**b, b' ' | b'\t');
     s.match_indices('=').filter_map(move |(eq, _)| {
-        let key_end = eq - bytes[..eq].iter().rev().take_while(is_blank).count();
+        let before = |at: usize| bytes.get(..at).unwrap_or_default();
+        let after = bytes.get(eq + 1..).unwrap_or_default();
+        let key_end = eq - before(eq).iter().rev().take_while(is_blank).count();
         let key_start = key_end
-            - bytes[..key_end]
+            - before(key_end)
                 .iter()
                 .rev()
                 .take_while(|b| is_keyword_byte(**b))
                 .count();
-        let in_query = key_start > 0 && matches!(bytes[key_start - 1], b'?' | b'&');
-        let value_start = eq + 1 + bytes[eq + 1..].iter().take_while(is_blank).count();
-        (!in_query && is_password_keyword(&s[key_start..key_end]))
+        let in_query = matches!(before(key_start).last(), Some(b'?' | b'&'));
+        let value_start = eq + 1 + after.iter().take_while(is_blank).count();
+        (!in_query && s.get(key_start..key_end).is_some_and(is_password_keyword))
             .then_some((key_start, value_start))
     })
 }
 
 /// Length of the value starting at `value_start`, given the first `;` or line break at or after it (`stop`): the longer of its quoted and its unquoted reading, so a quote character that is not a quote in the string's grammar leaks nothing.
 fn keyword_value_len(s: &str, key_start: usize, value_start: usize, stop: usize) -> usize {
-    let rest = &s[value_start..];
+    let rest = s.get(value_start..).unwrap_or_default();
     let quoted = match rest.chars().next() {
         Some('\'') => quoted_value_len(rest, '\''),
         Some('"') => quoted_value_len(rest, '"'),
         Some('{') => quoted_value_len(rest, '}'),
         _ => 0,
     };
-    let after_semicolon = s[..key_start].trim_end_matches([' ', '\t']).ends_with(';');
+    let after_semicolon = s
+        .get(..key_start)
+        .is_some_and(|head| head.trim_end_matches([' ', '\t']).ends_with(';'));
     quoted.max(bare_value_len(rest, stop - value_start, after_semicolon))
 }
 
@@ -483,7 +505,7 @@ fn bare_value_len(rest: &str, stop: usize, after_semicolon: bool) -> usize {
     if after_semicolon {
         return stop;
     }
-    let semicolon = if rest[stop..].starts_with(';') {
+    let semicolon = if rest.get(stop..).is_some_and(|tail| tail.starts_with(';')) {
         stop
     } else {
         0
@@ -536,7 +558,9 @@ fn query_edits(s: &str) -> Vec<Edit> {
         let lower = key.to_ascii_lowercase();
         let family = |f: &str| {
             lower == f
-                || (lower.ends_with(f) && lower[..lower.len() - f.len()].ends_with(['_', '-']))
+                || lower
+                    .strip_suffix(f)
+                    .is_some_and(|head| head.ends_with(['_', '-']))
         };
         let keyword = seeded!(
             "query-password-key-by-suffix-family",
@@ -550,7 +574,7 @@ fn query_edits(s: &str) -> Vec<Edit> {
         if edits.last().is_some_and(|&(_, end, _)| q < end) {
             continue;
         }
-        let rest = &s[q + 1..];
+        let rest = s.get(q + 1..).unwrap_or_default();
         #[expect(clippy::as_conversions)]
         let key_end = rest
             .find(|c: char| {
@@ -561,17 +585,17 @@ fn query_edits(s: &str) -> Vec<Edit> {
                 )
             })
             .unwrap_or(rest.len());
+        let (written, tail) = rest.split_at_checked(key_end).unwrap_or((rest, ""));
         let key = seeded!(
             "query-secret-percent-key-unmasked",
-            std::borrow::Cow::Borrowed(&rest[..key_end]),
-            percent_encoding::percent_decode_str(&rest[..key_end]).decode_utf8_lossy()
+            std::borrow::Cow::Borrowed(written),
+            percent_encoding::percent_decode_str(written).decode_utf8_lossy()
         );
-        if key_end < rest.len() && rest.as_bytes()[key_end] == b'=' && is_secret_key(&key) {
-            let after = &rest[key_end + 1..];
-            let val_len = after
-                .find(|c: char| matches!(c, '&' | '\'' | '"' | ')' | ';') || c.is_whitespace())
-                .unwrap_or(after.len());
-            edits.push(edit_of(s, &after[..val_len], MASK));
+        if let Some(after) = tail.strip_prefix('=').filter(|_| is_secret_key(&key)) {
+            let ends_value =
+                |c: char| matches!(c, '&' | '\'' | '"' | ')' | ';') || c.is_whitespace();
+            let value = after.split(ends_value).next().unwrap_or(after);
+            edits.push(edit_of(s, value, MASK));
         }
     }
     edits
@@ -635,6 +659,14 @@ pub fn error_object(err: &anyhow::Error) -> serde_json::Value {
         "action": code.map(|c| c.action),
         "message": sanitize_terminal(&redact_error(err)),
     })
+}
+
+/// The failure as the run history and the last line of a command give it: `[CODE] text`, redacted.
+pub fn coded_line(e: &anyhow::Error) -> String {
+    match crate::error::error_code(e) {
+        Some(code) => format!("[{code}] {}", redact_error(e)),
+        None => redact_error(e),
+    }
 }
 
 /// Convenience: format an `anyhow::Error` with `{:#}` and redact the
@@ -766,6 +798,19 @@ mod logger_tests {
 
 #[cfg(test)]
 mod tests {
+    /// The line the run history keeps begins with the code and hides a password; an error without a code is its text alone.
+    #[test]
+    fn a_coded_line_begins_with_the_code_and_keeps_no_secret() {
+        let text = "cannot reach postgresql://u:hunter2@db/x";
+        let coded = crate::error::coded(crate::error::codes::SOURCE_CONNECT_FAILED, text);
+        let line = coded_line(&coded);
+        assert!(
+            line.starts_with("[RIVET_SOURCE_CONNECT_FAILED] cannot reach"),
+            "{line}"
+        );
+        assert!(!line.contains("hunter2"), "{line}");
+        assert_eq!(coded_line(&test_anyhow!("plain")), "plain");
+    }
 
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig {

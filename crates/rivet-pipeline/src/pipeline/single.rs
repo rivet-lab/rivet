@@ -8,7 +8,7 @@ use super::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
 use super::retry::{RetryClass, classify_error};
 use super::unit_driver::runner_of;
 use crate::config::capability::EngineCapabilities as _;
-use crate::error::{DataIntegrityError, Result};
+use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::plan::ResolvedRunPlan;
 use crate::source::{self, Source};
@@ -182,15 +182,15 @@ fn decide_export_retry(
         return ExportRetry::BailOriginal;
     }
     if files_committed > 0 {
-        return ExportRetry::BailDuplicateGuard(
-            DataIntegrityError::new(format!(
+        return ExportRetry::BailDuplicateGuard(crate::error::coded(
+            crate::error::codes::RUN_RETRY_WOULD_DUPLICATE,
+            format!(
                 "export '{}': transient error after {} file(s) written to destination \
                  — cannot safely retry (would duplicate rows). \
                  Run `rivet reconcile` to verify state. Original error: {:#}",
                 export_name, files_committed, err
-            ))
-            .into(),
-        );
+            ),
+        ));
     }
     ExportRetry::Retry
 }
@@ -387,13 +387,11 @@ pub(crate) fn attach_connect_hint(
 }
 
 fn is_port_closed(e: &anyhow::Error) -> bool {
-    let m = format!("{e:#}").to_ascii_lowercase();
-    m.contains("connection refused")
-        || m.contains("no route to host")
-        || m.contains("network unreachable")
+    use crate::error::UnreachableKind::{Refused, Unresolvable};
+    crate::pipeline::retry::is_address_dead(e)
         || matches!(
             crate::error::unreachable_marker_kind(e),
-            Some(crate::error::UnreachableKind::Unresolvable)
+            Some(Unresolvable | Refused)
         )
 }
 
@@ -561,7 +559,10 @@ mod tests {
     }
 
     fn transient_err() -> anyhow::Error {
-        test_anyhow!("connection reset by peer")
+        crate::test_stub::socket_failed(
+            std::io::ErrorKind::ConnectionReset,
+            "connection reset by peer",
+        )
     }
 
     fn permanent_err() -> anyhow::Error {
@@ -571,7 +572,10 @@ mod tests {
     /// The CONNECT decisions, which `is_port_closed`'s own test does not reach.
     #[test]
     fn a_dead_endpoint_bails_on_the_first_attempt_and_a_blip_still_retries() {
-        let dead = test_anyhow!("connection refused");
+        let dead = crate::test_stub::socket_failed(
+            std::io::ErrorKind::ConnectionRefused,
+            "connection refused",
+        );
 
         assert!(
             should_fail_fast_on_connect(0, &dead),
@@ -630,20 +634,18 @@ mod tests {
                 panic!("expected BailDuplicateGuard, got {other:?}")
             }
         };
-        assert!(
-            synth.downcast_ref::<DataIntegrityError>().is_some(),
-            "duplicate-guard bail must carry the DataIntegrityError marker"
-        );
-        assert_eq!(crate::error::classify_exit(&synth), 3);
+        crate::error::assert_coded(&synth, "RIVET_RUN_RETRY_WOULD_DUPLICATE", 3);
     }
 
     #[test]
     fn decide_retry_a_quality_stop_named_like_a_timeout_bails_original() {
-        let err: anyhow::Error = DataIntegrityError::new(crate::quality::failure_message(
-            "session_timeouts",
-            &["column 'timeout_ms': 3 duplicate values"],
-        ))
-        .into();
+        let err: anyhow::Error = crate::error::coded(
+            crate::error::codes::RUN_QUALITY_FAILED,
+            crate::quality::failure_message(
+                "session_timeouts",
+                &["column 'timeout_ms': 3 duplicate values"],
+            ),
+        );
         let d = decide_export_retry(0, 3, 0, "session_timeouts", &err);
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
     }
@@ -674,33 +676,28 @@ mod tests {
 
     #[test]
     fn is_port_closed_fast_bails_dead_endpoints_not_transient_blips() {
-        assert!(is_port_closed(&test_anyhow!(
-            "error connecting to server: Connection refused (os error 61)"
-        )));
-        assert!(is_port_closed(&test_anyhow!(
-            "No route to host (os error 65)"
-        )));
+        use std::io::ErrorKind as K;
+        let failed = |kind| crate::test_stub::socket_failed(kind, "x");
+        for dead in [
+            K::ConnectionRefused,
+            K::HostUnreachable,
+            K::NetworkUnreachable,
+        ] {
+            assert!(is_port_closed(&failed(dead)), "{dead:?}");
+        }
         let unresolved = crate::unreachable::describe_unreachable(
             "postgresql://rivet-no-such-host.invalid:5432/db",
             crate::unreachable::Surface::Source,
-            test_anyhow!(
-                "dns error: failed to lookup address information: Name or service not known"
-            ),
+            failed(K::Other),
         );
         assert!(is_port_closed(&unresolved), "{unresolved:#}");
+        for blip in [K::ConnectionReset, K::BrokenPipe, K::Other] {
+            assert!(!is_port_closed(&failed(blip)), "{blip:?}");
+        }
         assert!(
-            !is_port_closed(&test_anyhow!(
-                "dns error: failed to lookup address information: Name or service not known"
-            )),
-            "the seam's marker, not the words of an error, says the host did not resolve"
+            !is_port_closed(&test_anyhow!("Connection refused (os error 61)")),
+            "the type of the error, not its words, says nothing listens"
         );
-        assert!(!is_port_closed(&test_anyhow!(
-            "connection reset by peer (os error 54)"
-        )));
-        assert!(!is_port_closed(&test_anyhow!("broken pipe")));
-        assert!(!is_port_closed(&test_anyhow!(
-            "db error: FATAL: the database system is starting up"
-        )));
     }
 
     #[test]

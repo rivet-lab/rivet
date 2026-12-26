@@ -362,7 +362,7 @@ fn the_census_counts_the_guards_this_repo_actually_holds() {
     assert!(
         n("guards", "convention_cops") < n("guards", "guard_files"),
         "EVERY guard file counted as a convention cop — this repo has offline tests that read \
-         no checked-in subject at all (config_fuzz, retry_integration, …), so a census that \
+         no checked-in subject at all (config_fuzz, …), so a census that \
          finds a repo path in all of them is matching comments or matching everything"
     );
 }

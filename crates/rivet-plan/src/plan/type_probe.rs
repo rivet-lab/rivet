@@ -262,8 +262,14 @@ pub fn resolved_units(
             Ok(None) => Unresolved::NoRow,
             Err(_) => Unresolved::Unreadable,
         };
-        let why = match &resolved {
-            Ok(Some(_)) => None,
+        let why = match resolved {
+            Ok(Some(relation)) => {
+                for unit in units.iter_mut().filter(|u| u.table.is_none()) {
+                    unit.query = crate::sql::TableName::written(&relation).select_all();
+                    unit.relation = Some(relation.clone());
+                }
+                None
+            }
             Ok(None) => Some(format!(
                 "capture instance '{ci}' is not in cdc.change_tables (CDC not enabled \
                  yet, disabled since, or a typo)"
@@ -272,25 +278,18 @@ pub fn resolved_units(
                 "could not read cdc.change_tables for '{ci}': {e:#}"
             )),
         };
-        match (resolved, why) {
-            (Ok(Some(relation)), _) => {
-                for unit in units.iter_mut().filter(|u| u.table.is_none()) {
-                    unit.query = crate::sql::TableName::written(&relation).select_all();
-                    unit.relation = Some(relation.clone());
-                }
-            }
-            (_, Some(why)) => {
-                let configured = export.table.as_deref();
-                if unresolved_capture_is_fatal(on_unresolved, configured) {
-                    let remedy = if matches!(resolved_kind, Unresolved::NoRow) {
-                        "Enable capture on the table (`sys.sp_cdc_enable_table`) or \
+        if let Some(why) = why {
+            let configured = export.table.as_deref();
+            if unresolved_capture_is_fatal(on_unresolved, configured) {
+                let remedy = if matches!(resolved_kind, Unresolved::NoRow) {
+                    "Enable capture on the table (`sys.sp_cdc_enable_table`) or \
                          correct `capture_instance:`"
-                    } else {
-                        "Restore this login's SELECT on the cdc schema"
-                    };
-                    crate::rivet_bail!(
-                        crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
-                        "mssql: {why}, and `table: {}` is a BARE name — which relation it \
+                } else {
+                    "Restore this login's SELECT on the cdc schema"
+                };
+                crate::rivet_bail!(
+                    crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
+                    "mssql: {why}, and `table: {}` is a BARE name — which relation it \
                          means depends on the connection's default schema, so rivet cannot \
                          say what these artifacts hold. The warehouse schema is planned \
                          from this report, so guessing would create the load table with \
@@ -300,30 +299,32 @@ pub fn resolved_units(
                          the warehouse table name is derived from it (a dot folds to an \
                          underscore), so the load would start writing to a DIFFERENT, \
                          empty table and leave the current one behind.",
-                        configured.unwrap_or("<none>")
-                    );
-                }
-                log::warn!(
-                    target: "rivet::preflight::type_report",
-                    "mssql: {why} — typing `{}` as the connection resolves it. {}",
-                    configured.unwrap_or("the export"),
-                    if degrade_is_unambiguous(configured) {
-                        "The name is schema-qualified, so it means one relation on any \
-                         connection — but rivet could not confirm it is the one the \
-                         capture instance emits; `rivet run` checks that against the \
-                         catalog and will refuse if they disagree."
-                    } else {
-                        "The name is BARE, so this is whatever the connection's default \
-                         schema resolves it to — qualify it as `schema.table` if the \
-                         captured relation lives elsewhere (note that changes the \
-                         warehouse table name, which is derived from it)."
-                    }
+                    configured.unwrap_or("<none>")
                 );
             }
-            (Err(_), None) | (Ok(None), None) => unreachable!("every non-resolution has a reason"),
+            log::warn!(
+                target: "rivet::preflight::type_report",
+                "mssql: {why} — typing `{}` as the connection resolves it. {}",
+                configured.unwrap_or("the export"),
+                if degrade_is_unambiguous(configured) {
+                    "The name is schema-qualified, so it means one relation on any \
+                     connection — but rivet could not confirm it is the one the \
+                     capture instance emits; `rivet run` checks that against the \
+                     catalog and will refuse if they disagree."
+                } else {
+                    "The name is BARE, so this is whatever the connection's default \
+                     schema resolves it to — qualify it as `schema.table` if the \
+                     captured relation lives elsewhere (note that changes the \
+                     warehouse table name, which is derived from it)."
+                }
+            );
         }
     }
-    if config.source.columns_from_grants() {
+    if seeded!(
+        "check-type-report-probes-the-base-under-grants",
+        false,
+        config.source.columns_from_grants()
+    ) {
         let tables: Vec<String> = units.iter().filter_map(|u| u.relation.clone()).collect();
         let readable = engines(config.source.source_type).readable_columns(url, tls, &tables)?;
         for unit in &mut units {

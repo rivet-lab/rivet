@@ -262,13 +262,16 @@ impl ResolvedRunPlan {
 }
 
 impl ExtractionStrategy {
+    /// The label of a time-window run, whatever its column and days.
+    pub const TIME_WINDOW_LABEL: &'static str = "timewindow";
+
     pub fn mode_label(&self) -> &'static str {
         match self {
             ExtractionStrategy::Snapshot => "full",
             ExtractionStrategy::Incremental(_) => "incremental",
             ExtractionStrategy::Chunked(_) => PagedMode::Chunked.label(),
             ExtractionStrategy::Keyset(_) => PagedMode::Keyset.label(),
-            ExtractionStrategy::TimeWindow { .. } => "timewindow",
+            ExtractionStrategy::TimeWindow { .. } => Self::TIME_WINDOW_LABEL,
         }
     }
 

@@ -35,7 +35,6 @@ Each integration file under `tests/` or `crates/*/tests/` maps to one domain:
 | `state_compat.rs` | Corrupted DB handling + cross-version migration | Task 1.3, 1.4 |
 | `schema_evolution.rs` | Schema drift detection algorithm | – |
 | `chunked_sparse_ids.rs` | Sparse-ID chunk planner edge cases | – |
-| `retry_integration.rs` | `classify_error` classifier table | Task 4.3 |
 | `format_golden.rs` | CSV + Parquet writer goldens including extreme values | Task 2.4 |
 | `parquet_bytes_golden.rs` | Parquet file bytes of ten writer shapes pinned to the digests of the v0.32.2 tag (`tests/fixtures/parquet_bytes_0_32_2.txt`, regenerated only by `dev/pytools/parquet_golden.py` as a deliberate byte change) | – |
 | `format_fuzz.rs` | Deterministic fuzz-smoke for format serialization | Task 4A.3 |
@@ -239,7 +238,7 @@ enters review with its interaction tests or not at all.
 bottom-to-top order (`LAYERS`, one line per module saying what the layer is for). A
 module may reference only the modules below it:
 
-`engine < host_env < error < seeded < console < test_hook < skip_log < object_name < test_num < test_budget < test_arrow < test_stub < scalar < durable < resource < workers < runner < url_text < unreachable < redact < secret < change_order < sql < tuning < types < http < gcp_auth < config < enrich < quality < journal < state < connect < source < mssql < mysql < engines < format < destination < manifest < load_settings < rollover < type_report < key_admission < plan < preflight < init < load < bq_rest < bigquery < snowflake_rest < snowflake < clickhouse < targets < load_tests < notify < pipeline < pipeline_tests < cli < mcp < fuzz < lib < main < bin`
+`engine < host_env < test_fail < error < seeded < console < test_hook < skip_log < object_name < test_num < test_budget < test_arrow < test_stub < scalar < durable < resource < workers < runner < url_text < unreachable < redact < secret < change_order < sql < tuning < types < http < gcp_auth < config < enrich < quality < journal < state < connect < source < mssql < mysql < engines < format < destination < manifest < load_settings < rollover < type_report < key_admission < plan < preflight < init < load < bq_rest < bigquery < snowflake_rest < snowflake < clickhouse < targets < load_tests < notify < pipeline < pipeline_tests < cli < mcp < fuzz < lib < main < bin`
 
 A reference is a path written in product code that resolves to another top-level
 module: `crate::m::…` anywhere (a type, a call, an attribute argument, a serde

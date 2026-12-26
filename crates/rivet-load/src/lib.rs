@@ -1,5 +1,9 @@
 //! Rivet's shared load layer (ADR-0044): the warehouse target interface, the load driver, planning, the ledger and the type report.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::unreachable, clippy::indexing_slicing, clippy::string_slice)
+)]
 #![deny(
     clippy::disallowed_methods,
     clippy::print_stdout,
@@ -26,6 +30,8 @@ pub(crate) use rivet_config::facade::enrich;
 pub(crate) use rivet_core::facade::engine;
 pub(crate) use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::redact;
+#[cfg(feature = "seeded")]
+pub(crate) use rivet_core::facade::seeded;
 pub(crate) use rivet_core::facade::test_hook;
 pub(crate) use rivet_core::facade::types;
 pub(crate) use rivet_core::facade::workers;

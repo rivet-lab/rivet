@@ -1,3 +1,5 @@
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::path::{Component, Path, PathBuf};
 
 use crate::config::DestinationConfig;
@@ -101,13 +103,14 @@ fn stage(src: &Path, target: &Path, file_name: &str) -> Result<(PathBuf, std::fs
         let mut out = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp)?;
+            .open(&tmp)
+            .or_code(&codes::DEST_REQUEST_FAILED)?;
         let copied = (|| -> Result<bool> {
-            if !lock_live(&out)? {
+            if !lock_live(&out).or_code(&codes::DEST_REQUEST_FAILED)? {
                 return Ok(false);
             }
-            let mut input = std::fs::File::open(src)?;
-            std::io::copy(&mut input, &mut out)?;
+            let mut input = std::fs::File::open(src).or_code(&codes::DEST_REQUEST_FAILED)?;
+            std::io::copy(&mut input, &mut out).or_code(&codes::DEST_REQUEST_FAILED)?;
             Ok(true)
         })();
         match copied {
@@ -245,20 +248,21 @@ fn absent_is_removed(r: std::io::Result<()>) -> std::io::Result<()> {
 }
 
 /// `None` for an entry removed or renamed since its directory was read; every other error stays.
-fn unless_gone<T>(r: std::io::Result<T>) -> std::io::Result<Option<T>> {
-    match r {
+fn unless_gone<T>(r: std::io::Result<T>) -> Result<Option<T>> {
+    let kept = match r {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             seeded!("vanished-entry-fails-the-local-listing", Err(e), Ok(None))
         }
         r => r.map(Some),
-    }
+    };
+    kept.or_code(&codes::DEST_REQUEST_FAILED)
 }
 
 impl super::Destination for LocalDestination {
     fn write(&self, local_path: &Path, remote_key: &str) -> Result<super::WriteOutcome> {
         let target = self.safe_join(remote_key)?;
         if let Some(parent) = target.parent() {
-            crate::durable::create_dir_all(parent)?;
+            crate::durable::create_dir_all(parent).or_code(&codes::DEST_REQUEST_FAILED)?;
             sweep_once(parent);
         }
         let file_name = target
@@ -277,7 +281,7 @@ impl super::Destination for LocalDestination {
         unlock(&staged);
         if let Err(e) = published {
             remove_staging(&tmp);
-            return Err(e.into());
+            return Err(anyhow::Error::surfaced(&codes::DEST_REQUEST_FAILED, e));
         }
         log::info!(target: "rivet::destination::local", "wrote {}", target.display());
         Ok(super::WriteOutcome::opaque())
@@ -344,7 +348,7 @@ impl super::Destination for LocalDestination {
 
     fn read(&self, key: &str) -> Result<Vec<u8>> {
         let path = self.safe_join(key)?;
-        Ok(std::fs::read(path)?)
+        std::fs::read(path).or_code(&codes::DEST_REQUEST_FAILED)
     }
 
     fn head(&self, key: &str) -> Result<Option<super::ObjectMeta>> {
@@ -357,23 +361,23 @@ impl super::Destination for LocalDestination {
             })),
             Ok(_) => Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(anyhow::Error::surfaced(&codes::DEST_REQUEST_FAILED, e)),
         }
     }
 
     fn remove(&self, key: &str) -> Result<()> {
-        Ok(absent_is_removed(std::fs::remove_file(
-            self.safe_join(key)?,
-        ))?)
+        absent_is_removed(std::fs::remove_file(self.safe_join(key)?))
+            .or_code(&codes::DEST_REQUEST_FAILED)
     }
 
     fn r#move(&self, from: &str, to: &str) -> Result<()> {
         let src = self.safe_join(from)?;
         let dst = self.safe_join(to)?;
         if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent).or_code(&codes::DEST_REQUEST_FAILED)?;
         }
-        Ok(rename_or_copy(&src, &dst, |a, b| std::fs::rename(a, b))?)
+        rename_or_copy(&src, &dst, |a, b| std::fs::rename(a, b))
+            .or_code(&codes::DEST_REQUEST_FAILED)
     }
 }
 
@@ -957,7 +961,8 @@ mod tests {
         let of = |kind: ErrorKind| unless_gone::<()>(Err(Error::from(kind)));
         assert!(matches!(of(ErrorKind::NotFound), Ok(None)));
         let refused = of(ErrorKind::PermissionDenied).unwrap_err();
-        assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+        let kind = refused.downcast_ref::<Error>().map(Error::kind);
+        assert_eq!(kind, Some(ErrorKind::PermissionDenied));
         assert!(matches!(unless_gone(Ok(7)), Ok(Some(7))));
     }
 
