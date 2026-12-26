@@ -13,6 +13,7 @@ use rivet_scenarios::attr::{
     Axis, Body, Column, Decl, External, ExternalPerSource, Matrix, Ran, Scenario,
     codes_without_a_row, matrix_columns,
 };
+use rivet_scenarios::cdc_flag::{self, CdcFlag};
 use rivet_scenarios::csv::CsvPromise;
 use rivet_scenarios::fuzz::{FuzzTarget, UNFUZZED};
 use rivet_scenarios::leftover::column_runner;
@@ -77,15 +78,43 @@ fn registry() -> serde_json::Value {
     serde_json::json!({ "matrices": matrices, "artifacts": artifacts(), "runners": runners() })
 }
 
-/// Every derived row of `matrix`: the common kinds, the partition forms, the source methods or the fuzz targets it lists.
+/// Every derived row of `matrix`: the common kinds, the partition forms, the source methods, the fuzz targets or the `rivet cdc` flags it lists.
 fn derived(matrix: Matrix) -> Vec<serde_json::Value> {
     [
         kinds(matrix),
         partitions(matrix),
         methods(matrix),
         fuzzed(matrix),
+        cdc_flags(matrix),
     ]
     .concat()
+}
+
+/// The flag rows of the cdc-cli-surface matrix, each with a generated live cell per engine that reads the flag; none for another matrix.
+fn cdc_flags(matrix: Matrix) -> Vec<serde_json::Value> {
+    if matrix != Matrix::CdcCliSurface {
+        return Vec::new();
+    }
+    let row = |&f: &CdcFlag| {
+        let cell = |e: SourceType| {
+            let command = f.command(e);
+            let live = serde_json::json!({ "file": cdc_flag::FILE, "body": cdc_flag::BODY, "variant": format!("{e:?}"), "kind": format!("CdcCommand::{command:?}") });
+            serde_json::json!({ "column": e.label(), "test": command.test(e), "wrapper": null, "live": live })
+        };
+        let engines = f.engines();
+        let only = (engines.len() < SourceType::ALL.len()).then(|| engines[0].label());
+        let cells: Vec<_> = engines.into_iter().map(cell).collect();
+        serde_json::json!({ "id": f.name(), "what": f.what(), "axis": Axis::Source.kind(), "only": only, "cells": cells })
+    };
+    CdcFlag::ALL.iter().map(row).collect()
+}
+
+/// The flag rows and the flags clap gives `rivet cdc` are one set, named once each.
+#[test]
+fn the_cdc_flag_rows_are_the_flags_of_the_command() {
+    let rows: BTreeSet<String> = CdcFlag::ALL.iter().map(|f| f.name().into()).collect();
+    assert_eq!(rows, super::cli_reference::subcommand_flags("cdc"));
+    assert_eq!(rows.len(), CdcFlag::ALL.len(), "a flag is named twice");
 }
 
 /// The rows of the fuzz matrix, a target each and then a gap per parser with none; none for another matrix.
