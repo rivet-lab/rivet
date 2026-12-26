@@ -13,7 +13,7 @@ use super::arrow_convert::{
     cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text, utf8_is_rendered,
 };
 use super::capture_lag::{Column, STEP, STEPS, Types, types_sql};
-use super::instance_catalog::{captured_names, literal};
+use super::instance_catalog::{all_rows, captured_names, first_rows, literal};
 use super::partition_switch::{
     RecordedDdl, first_switch, history_sql, is_denied, refusal, unread_warning,
 };
@@ -145,7 +145,7 @@ fn first_column_on(
     client: &mut Client<Compat<TcpStream>>,
     sql: String,
 ) -> Result<Vec<String>> {
-    let read = rt.block_on(async { client.simple_query(sql).await?.into_first_result().await });
+    let read = first_rows(rt, client, &sql);
     let rows = match read {
         Ok(rows) => rows,
         Err(e) if is_denied(e.code()) => return Ok(Vec::new()),
@@ -759,7 +759,7 @@ pub(crate) fn refuse_a_lost_position(
         poll_floor(capture_instance, &after(&lsn)),
         refuse_below_floor()
     );
-    rt.block_on(async { client.simple_query(ask).await?.into_results().await })
+    all_rows(&rt, &mut client, &ask)
         .map(drop)
         .map_err(poll_failure)
 }
@@ -965,7 +965,7 @@ impl MssqlChangeStream {
         }
         let sql = history_sql(&self.capture_instance, self.from_lsn.as_deref());
         let Self { rt, client, .. } = self;
-        let read = rt.block_on(async { client.simple_query(sql).await?.into_first_result().await });
+        let read = first_rows(rt, client, &sql);
         let history = match read {
             Ok(history) => history,
             Err(e) if is_denied(e.code()) => {
@@ -1023,7 +1023,7 @@ impl MssqlChangeStream {
         }
         let sql = types_sql(&self.capture_instance);
         let Self { rt, client, .. } = self;
-        let read = rt.block_on(async { client.simple_query(sql).await?.into_results().await });
+        let read = all_rows(rt, client, &sql);
         match read.map(|sets| types_in(&sets)) {
             Ok(types) if !types.is_empty() => return Ok(Some(types)),
             Err(e) if !is_denied(e.code()) => {
@@ -1039,8 +1039,7 @@ impl MssqlChangeStream {
     /// The rows of one poll as the change table holds them.
     fn read_poll(&mut self, sql: &str) -> Result<Vec<tiberius::Row>> {
         let Self { rt, client, .. } = self;
-        rt.block_on(async { client.simple_query(sql).await?.into_first_result().await })
-            .map_err(poll_failure)
+        first_rows(rt, client, sql).map_err(poll_failure)
     }
 
     /// Poll ONE **bounded batch** of the change table into `pending`.

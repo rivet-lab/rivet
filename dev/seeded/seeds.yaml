@@ -849,7 +849,7 @@ seeds:
         cells: [mssql_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run]
       oracle:
         switch: capped-run-skips-remainder
-        cells: [oracle_cdc_cli_writes_csv_parts_and_stops_at_the_cap_on_a_commit]
+        cells: [cdc_command_capped_csv_oracle]
 
   - name: remedy-does-not-recover
     class: a CDC data-loss message prescribes a re-baseline that cannot be followed from the state that printed it
@@ -3211,6 +3211,7 @@ seeds:
       postgres:
         switch: message-only-window-ends-the-drain
         cells:
+          - cdc_command_capped_csv_postgres
           - pg_cdc_cli_rollover_1_delivers_the_pending_changes
           - pg_cdc_rollover_1_delivers_the_commits_behind_an_idle_runs_barrier
       mysql:
@@ -11296,13 +11297,32 @@ seeds:
       mysql:
         na: "the seed is a T-SQL catalog read; the MySQL open reads server variables and the data dictionary, not a table another session writes"
       mssql:
-        cells: [mssql_a_partial_capture_instance_is_refused_beside_an_alter]
+        na: "a read the server ends as the victim is run again, so the joined read still answers, only later; the unit cell reads the statements"
       mongo:
         na: "the seed is a T-SQL catalog read; MongoDB has no capture catalog to join"
       oracle:
         na: "the seed is a T-SQL catalog read; Oracle readers take no lock on what they read"
       lib:
         cells: ["lib:each_catalog_statement_names_one_table"]
+
+  - name: mssql-cdc-read-ends-as-a-victim
+    class: "a CDC read the server ended as a deadlock victim (1205) ends the run, though the server only asks for it again"
+    history: "2026-12-26 - a poll beside an `ALTER`: sys.fn_cdc_get_min_lsn checks the caller's access over cdc.captured_columns and the table's columns in one statement of the server's own, which rivet cannot split; the run exited 2"
+    scope: source
+    switch: mssql-cdc-read-ends-as-a-victim
+    engines:
+      postgres:
+        na: "the seed is the reader of SQL Server batches (crates/rivet-source-mssql/src/mssql/instance_catalog.rs)"
+      mysql:
+        na: "the seed is the reader of SQL Server batches (crates/rivet-source-mssql/src/mssql/instance_catalog.rs)"
+      mssql:
+        na: "which session the server ends, and whether it has to, is timing: mssql_cdc_a_run_beside_an_alter_waits_and_delivers meets it in some runs only, so the unit cell hands the reader the error"
+      mongo:
+        na: "the seed is the reader of SQL Server batches (crates/rivet-source-mssql/src/mssql/instance_catalog.rs)"
+      oracle:
+        na: "the seed is the reader of SQL Server batches (crates/rivet-source-mssql/src/mssql/instance_catalog.rs)"
+      lib:
+        cells: ["lib:a_read_the_server_ended_as_a_deadlock_victim_is_run_again"]
 
   - name: cdc-open-check-error-read-as-no
     class: "a check of the CDC open whose question the server did not answer counts as passed, so the run goes on without its guard"
