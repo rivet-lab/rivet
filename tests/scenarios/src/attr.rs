@@ -782,6 +782,9 @@ const CHUNKED_AND_INCREMENTAL: &[Capability] = &[
     Capability::Mode(ExportMode::Incremental),
 ];
 
+/// What a row over a time window needs.
+const TIME_WINDOW: &[Capability] = &[Capability::Mode(ExportMode::TimeWindow)];
+
 /// What a row that switches from a time window to a cursor needs.
 const TIME_WINDOW_AND_INCREMENTAL: &[Capability] = &[
     Capability::Mode(ExportMode::TimeWindow),
@@ -5698,6 +5701,18 @@ define_scenarios! {
             stem: "repair_settles_a_failed_run_reconcile",
         }),
     };
+    ContractRepairOwedUntilListed => {
+        matrix: OperatorContract,
+        id: "repair_owed_until_listed",
+        what: "a `repair --execute` that cannot update `manifest.json` leaves its chunk owed: `reconcile` still flags it and the repair run again lists what the source holds; MongoDB has no range chunks to repair",
+        codes: &[codes::DEST_CONTROL_ARTIFACT_INVALID],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_repair_the_manifest_does_not_name_is_still_owed",
+            stem: "a_repair_the_manifest_does_not_name_is_still_owed",
+        }),
+    };
     ContractCdcBaselineUnderReconcile => {
         matrix: OperatorContract,
         id: "cdc_baseline_under_reconcile",
@@ -8486,6 +8501,82 @@ define_scenarios! {
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_replicated_database.rs", body: "a_stream_load_over_a_log_on_one_replica", stem: "a_stream_load_over_a_log_on_one_replica" }),
     };
+    SabotageFirstLedgerRowLostFull => {
+        matrix: Sabotage,
+        id: "first_ledger_row_lost__full",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of a full export landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_full_load_whose_first_ledger_row_was_lost", stem: "a_full_load_whose_first_ledger_row_was_lost" }),
+    };
+    SabotageFirstLedgerRowLostIncremental => {
+        matrix: Sabotage,
+        id: "first_ledger_row_lost__incremental",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of an incremental export landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "an_incremental_load_whose_first_ledger_row_was_lost", stem: "an_incremental_load_whose_first_ledger_row_was_lost" }),
+    };
+    SabotageFirstLedgerRowLostKeysetIncremental => {
+        matrix: Sabotage,
+        id: "first_ledger_row_lost__keyset_incremental",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of a `keyset_incremental` export landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_keyset_incremental_load_whose_first_ledger_row_was_lost", stem: "a_keyset_incremental_load_whose_first_ledger_row_was_lost" }),
+    };
+    SabotageFirstLedgerRowLostResume => {
+        matrix: Sabotage,
+        id: "first_ledger_row_lost__resume",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of a MongoDB `resume: true` export landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        body: Body::External(External { file: "tests/live/live_load_lost_ledger_row.rs", test: "a_resume_load_whose_first_ledger_row_was_lost" }),
+    };
+    SabotageFirstLedgerRowLostCdc => {
+        matrix: Sabotage,
+        id: "first_ledger_row_lost__cdc",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of a change stream landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_stream_load_whose_first_ledger_row_was_lost", stem: "a_stream_load_whose_first_ledger_row_was_lost" }),
+    };
+    SabotageLaterLedgerRowLostFull => {
+        matrix: Sabotage,
+        id: "later_ledger_row_lost__full",
+        what: "the third load of a full export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_full_load_whose_later_ledger_row_was_lost", stem: "a_full_load_whose_later_ledger_row_was_lost" }),
+    };
+    SabotageLaterLedgerRowLostIncremental => {
+        matrix: Sabotage,
+        id: "later_ledger_row_lost__incremental",
+        what: "the third load of an incremental export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "an_incremental_load_whose_later_ledger_row_was_lost", stem: "an_incremental_load_whose_later_ledger_row_was_lost" }),
+    };
+    SabotageLaterLedgerRowLostKeysetIncremental => {
+        matrix: Sabotage,
+        id: "later_ledger_row_lost__keyset_incremental",
+        what: "the third load of a `keyset_incremental` export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_keyset_incremental_load_whose_later_ledger_row_was_lost", stem: "a_keyset_incremental_load_whose_later_ledger_row_was_lost" }),
+    };
+    SabotageLaterLedgerRowLostResume => {
+        matrix: Sabotage,
+        id: "later_ledger_row_lost__resume",
+        what: "the third load of a MongoDB `resume: true` export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_load_lost_ledger_row.rs", test: "a_resume_load_whose_later_ledger_row_was_lost" }),
+    };
+    SabotageLaterLedgerRowLostCdc => {
+        matrix: Sabotage,
+        id: "later_ledger_row_lost__cdc",
+        what: "the third load of a change stream into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once",
+        codes: &[],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_stream_load_whose_later_ledger_row_was_lost", stem: "a_stream_load_whose_later_ledger_row_was_lost" }),
+    };
     SabotageRefusalLoadTargetNotRivets => {
         matrix: Sabotage,
         id: "refusal_load_target_not_rivets",
@@ -9731,6 +9822,21 @@ define_scenarios! {
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers", stem: "a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers" }),
+    };
+    SabotageDeadRunClosedByTheOperator => {
+        matrix: Sabotage,
+        id: "dead_run_closed_by_the_operator",
+        what: "a `mode: full` run dies with parts published and `rivet state finish-run` closes its row: the next full run still removes those parts, and the destination holds the source once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/property_no_debris_after_stop_published.rs", body: "a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run", stem: "a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run" }),
+    };
+    SabotageDeadRunClosedByATimeWindowRun => {
+        matrix: Sabotage,
+        id: "dead_run_closed_by_a_time_window_run",
+        what: "a `mode: full` run dies with parts published and a `mode: time_window` run of the export, which keeps them, closes its row: the next full run still removes those parts and keeps the delivery of the window",
+        codes: &[],
+        needs: TIME_WINDOW,
+        body: Body::LiveSource(LiveBody { file: "tests/live/property_no_debris_after_stop_published.rs", body: "a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run", stem: "a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run" }),
     };
     SabotageSigkillCdcStream => {
         matrix: Sabotage,

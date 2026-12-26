@@ -164,14 +164,14 @@ fn migrate_upgrade_labels(
     let mut out = stored.to_vec();
     let mut moved = false;
     for m in mappings {
-        let at = out.iter().position(|c| c.name == m.column_name);
-        if at.is_none()
+        let held = out.iter_mut().find(|c| c.name == m.column_name);
+        if held.is_none()
             && absent == AbsentColumns::Drift
             && seeded!("batch-absent-column-adopted", false, true)
         {
             continue;
         }
-        if !is_upgrade_label_migration(at.map(|i| &out[i]), m) {
+        if !is_upgrade_label_migration(held.as_deref(), m) {
             continue;
         }
         let Some(field) = crate::types::build_arrow_field(m) else {
@@ -191,8 +191,8 @@ fn migrate_upgrade_labels(
                 _ => "native",
             }
         );
-        match at {
-            Some(i) => out[i] = col,
+        match held {
+            Some(held) => *held = col,
             None => out.push(col),
         }
         moved = true;

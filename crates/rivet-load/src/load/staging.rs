@@ -224,6 +224,56 @@ pub fn cleanup_target_leased<'a>(
     (Some((store, keys)), lease)
 }
 
+/// One load's `cleanup_source` delete: planned under the prefix lease before the warehouse is written, run after the ledger row.
+pub(crate) struct StagedCleanup<'a> {
+    plan: &'a load::plan::LoadPlan,
+    target: Option<(&'a GcsStore, Cleanup)>,
+    writing: RunIds,
+    _prefix_lease: Option<crate::state::LoadLease<'a>>,
+}
+
+impl<'a> StagedCleanup<'a> {
+    /// What this load may delete, as its fetch saw the prefix.
+    pub(crate) fn planned(
+        plan: &'a load::plan::LoadPlan,
+        store: &'a GcsStore,
+        state: Option<&'a StateStore>,
+        inputs: &load::orchestrate::LoadInputs,
+    ) -> Self {
+        let writing = still_writing(
+            &inputs.active_at_fetch,
+            &inputs.marker_active,
+            state.is_some(),
+        );
+        let (target, lease) =
+            cleanup_target_leased(plan, store, state, &inputs.cleanable, writing.as_ref());
+        Self {
+            plan,
+            target,
+            writing: writing.unwrap_or_default(),
+            _prefix_lease: lease,
+        }
+    }
+
+    /// Delete the staged files unless the ledger lost one of the runs they hold; returns whether it did.
+    pub(crate) fn run(self, unrecorded: &[String]) -> bool {
+        let lost = unrecorded
+            .iter()
+            .filter(|id| !self.writing.contains(*id))
+            .count();
+        if self.target.is_some() && lost > 0 {
+            eprintln!(
+                "  cleanup [{}]: SKIPPED — the state database did not record {lost} run(s) of this \
+                 load as loaded, so the staged files stay in {}; the next load that completes \
+                 delivers those runs again and removes them.",
+                self.plan.table, self.plan.gcs_prefix
+            );
+            return false;
+        }
+        maybe_cleanup(self.target.as_ref().map(|(s, c)| (*s, c)))
+    }
+}
+
 /// The run a directory's canonical `manifest.json` describes, if it can be read.
 fn canonical_run_id(store: &GcsStore, dir: &str) -> Option<String> {
     let bytes = store
@@ -252,15 +302,6 @@ pub struct Cleanup {
 }
 
 impl Cleanup {
-    /// A cleanup of exactly `keys`, with no canonical pointer to retire.
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn plain(keys: Vec<String>) -> Self {
-        Self {
-            keys,
-            ..Self::default()
-        }
-    }
-
     /// The directories whose canonical pointer is retired when it still names a cleaned run.
     #[cfg(test)]
     pub(super) fn canonical_dirs(&self) -> &[String] {

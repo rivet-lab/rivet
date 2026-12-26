@@ -658,10 +658,12 @@ fn url_search_path(url: &str) -> String {
     let Some(value) = rest.trim_start().strip_prefix('=') else {
         return String::new();
     };
-    let end = value
-        .find(|c: char| c.is_whitespace() || matches!(c, '&' | '#'))
-        .unwrap_or(value.len());
-    value[..end].trim_matches(['\'', '"']).to_lowercase()
+    value
+        .split(|c: char| c.is_whitespace() || matches!(c, '&' | '#'))
+        .next()
+        .unwrap_or(value)
+        .trim_matches(['\'', '"'])
+        .to_lowercase()
 }
 
 /// The structured `source:` block lacks `field` (`host`, `user` or `database`).

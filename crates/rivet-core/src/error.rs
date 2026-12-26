@@ -34,6 +34,27 @@ macro_rules! test_anyhow {
     };
 }
 
+/// Fail the running test with `args` and the caller printed and as the unwind payload, the one home behind `test_panic!`.
+#[cfg(any(test, feature = "testkit"))]
+#[track_caller]
+pub fn test_failed(args: std::fmt::Arguments<'_>) -> ! {
+    let at = std::panic::Location::caller();
+    let _ = std::io::Write::write_fmt(
+        &mut std::io::stderr(),
+        format_args!("test support failed at {at}: {args}\n"),
+    );
+    std::panic::resume_unwind(Box::new(std::fmt::format(args)))
+}
+
+/// Fail the running test from test support, as `panic!` does.
+#[cfg(any(test, feature = "testkit"))]
+#[macro_export]
+macro_rules! test_panic {
+    ($($arg:tt)+) => {
+        $crate::facade::error::test_failed(format_args!($($arg)+))
+    };
+}
+
 /// Return an uncoded error, as `bail!` does.
 #[cfg(any(test, feature = "testkit"))]
 #[macro_export]
@@ -444,7 +465,9 @@ pub enum ManifestInconsistency {
     UnsupportedVersion { found: u32, supported: u32 },
     PartCountMismatch { declared: u32, actual: usize },
     RowCountMismatch { declared: i64, actual: i64 },
+    RowCountOverflow,
     DuplicatePartId(u32),
+    PartIdsExhausted,
 }
 
 impl std::fmt::Display for ManifestInconsistency {
@@ -462,9 +485,19 @@ impl std::fmt::Display for ManifestInconsistency {
                 f,
                 "row_count declares {declared} rows but committed parts sum to {actual}"
             ),
+            Self::RowCountOverflow => write!(
+                f,
+                "the rows of its parts add up past {}, the largest count rivet holds",
+                i64::MAX
+            ),
             Self::DuplicatePartId(id) => {
                 write!(f, "duplicate part_id {id} in manifest.parts")
             }
+            Self::PartIdsExhausted => write!(
+                f,
+                "a part has part_id {}, so no id is left for the next part",
+                u32::MAX
+            ),
         }
     }
 }
@@ -804,7 +837,8 @@ pub(crate) fn stop_class(err: &anyhow::Error) -> Option<ExitClass> {
 /// exits the process on the scariest reason rather than whichever export happened
 /// to fail first. Returns `None` for an empty slice.
 pub fn representative_failure_idx(failures: &[anyhow::Error]) -> Option<usize> {
-    (0..failures.len()).max_by_key(|&i| failure_rank(&failures[i]))
+    let ranked = failures.iter().enumerate();
+    ranked.max_by_key(|(_, e)| failure_rank(e)).map(|(i, _)| i)
 }
 
 /// The [`ExitClass::stop_rank`] of the class `err` exits by; of equals, a delivery that lacks only `_SUCCESS` ranks below what was not delivered.
@@ -817,14 +851,16 @@ fn failure_rank(err: &anyhow::Error) -> (u8, bool) {
 
 /// Index of the most stop-worthy failure that carries a code or a typed class (the last of equals), `None` when none does.
 pub fn worst_typed_failure_idx(failures: &[anyhow::Error]) -> Option<usize> {
-    (0..failures.len())
-        .filter(|&i| {
-            let e = &failures[i];
+    failures
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
             error_code(e).is_some()
                 || stop_class(e).is_some()
                 || e.downcast_ref::<PreclassifiedExit>().is_some()
         })
-        .max_by_key(|&i| failure_rank(&failures[i]))
+        .max_by_key(|(_, e)| failure_rank(e))
+        .map(|(i, _)| i)
 }
 
 /// Stable, greppable error codes carried by [`CodedError`]. A scheduler / CI step
@@ -2723,6 +2759,14 @@ mod stop_marker_tests {
                 actual: 7
             }),
             "row_count declares 10 rows but committed parts sum to 7"
+        );
+        assert_eq!(
+            shown(ManifestInconsistency::RowCountOverflow),
+            "the rows of its parts add up past 9223372036854775807, the largest count rivet holds"
+        );
+        assert_eq!(
+            shown(ManifestInconsistency::PartIdsExhausted),
+            "a part has part_id 4294967295, so no id is left for the next part"
         );
         assert_eq!(
             shown(ManifestInconsistency::DuplicatePartId(4)),

@@ -110,12 +110,20 @@ fn cached_table_map(
     (std::sync::Arc::new(tme), names, labels, types)
 }
 
-/// The entries of `all` at the positions `keep`; every one when there is no projection.
-fn kept_of(all: std::sync::Arc<[String]>, keep: Option<&[usize]>) -> std::sync::Arc<[String]> {
-    match keep {
-        Some(k) => k.iter().map(|&i| all[i].clone()).collect(),
-        None => all,
-    }
+/// The column names of a row image and, when the table map tells them, the column types.
+type NamesAndTypes = (std::sync::Arc<[String]>, Option<std::sync::Arc<[String]>>);
+
+/// The `names` and the `types` at the positions `keep`; all of them when there is no projection.
+fn kept_of(
+    names: std::sync::Arc<[String]>,
+    types: Option<std::sync::Arc<[String]>>,
+    keep: Option<&[usize]>,
+) -> Result<NamesAndTypes> {
+    let Some(keep) = keep else {
+        return Ok((names, types));
+    };
+    let types = types.map(|t| project_names(&t, keep)).transpose()?;
+    Ok((project_names(&names, keep)?, types))
 }
 
 /// The checkpoint key holding the start time of a file named with no commit in it, which tells it from a later file of the same name.
@@ -1645,8 +1653,7 @@ impl MysqlChangeStream {
             matches!(kept, Some(Some(_)))
         );
         let keep = kept.map(Option::unwrap_or_default);
-        let names = kept_of(all_names.clone(), keep.as_deref());
-        let types = types.map(|t| kept_of(t, keep.as_deref()));
+        let (names, types) = kept_of(all_names.clone(), types, keep.as_deref())?;
         let project = |r| match &keep {
             Some(k) => grants::project_row(r, k),
             None => r,
@@ -2229,13 +2236,25 @@ pub(crate) fn classify_mysql_routing(
     }
 }
 
+/// The column `names` at the positions `keep`.
+fn project_names(names: &[String], keep: &[usize]) -> Result<std::sync::Arc<[String]>> {
+    keep.iter()
+        .map(|&i| names.get(i).cloned())
+        .collect::<Option<_>>()
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                format!(
+                    "positions {keep:?} were kept of a row of {} columns",
+                    names.len()
+                ),
+            )
+        })
+}
+
 /// The `sql_mode` a QUERY event was logged under; the default lexing when the event carries none.
 fn event_mode(qe: &QueryEvent<'_>) -> SqlMode {
-    mode_of(seeded!(
-        "cdc-sql-mode-not-read",
-        &qe.status_vars_raw()[..0],
-        qe.status_vars_raw()
-    ))
+    mode_of(seeded!("cdc-sql-mode-not-read", &[], qe.status_vars_raw()))
 }
 
 /// The `sql_mode` among the raw status variables of a QUERY event; the default lexing when there is none.
@@ -2522,7 +2541,7 @@ fn is_schema_change_copy(copy: &str, table: &str) -> bool {
         .is_some_and(copies);
     gh_ost
         || copy.strip_suffix("_new").is_some_and(|stem| {
-            let led = stem.len() - stem.trim_start_matches('_').len();
+            let led = stem.bytes().take_while(|&b| b == b'_').count();
             (1..=led.min(10)).any(|n| stem.get(n..).is_some_and(copies))
         })
 }
@@ -2832,7 +2851,8 @@ pub(crate) fn drop_table_targets(
     }
     let at = 2 + 2 * usize::from(word_is(&toks, 2, "if") && word_is(&toks, 3, "exists"));
     Some(
-        toks[at..]
+        toks.get(at..)
+            .unwrap_or_default()
             .split(|t| *t == Tok::Punct(','))
             .map(|group| {
                 let group = match group {
@@ -2989,12 +3009,14 @@ pub(crate) fn statement_dml_target(
         "load" => return Some(None),
         _ => return None,
     };
-    let at = 1 + toks[1..]
+    let at = toks
         .iter()
+        .skip(1)
         .take_while(
             |t| matches!(t, Tok::Word(w) if skip.contains(&w.to_ascii_lowercase().as_str())),
         )
-        .count();
+        .count()
+        + 1;
     if at >= toks.len() {
         return None;
     }
@@ -3563,8 +3585,19 @@ mod tests {
     #[test]
     fn a_projection_keeps_the_entries_at_its_positions() {
         let all: std::sync::Arc<[String]> = vec!["a".to_string(), "b".into(), "c".into()].into();
-        assert_eq!(kept_of(all.clone(), None), all);
-        assert_eq!(kept_of(all, Some(&[0, 2]))[..], ["a", "c"]);
+        let both = Some(all.clone());
+        assert_eq!(
+            kept_of(all.clone(), both.clone(), None).unwrap(),
+            (all.clone(), both.clone())
+        );
+        let (names, types) = kept_of(all.clone(), both, Some(&[0, 2])).unwrap();
+        assert_eq!(names[..], ["a", "c"]);
+        assert_eq!(types.unwrap()[..], ["a", "c"]);
+        let refused = kept_of(all, None, Some(&[0, 3])).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&refused),
+            Some(crate::error::codes::INTERNAL_SOURCE_INVARIANT)
+        );
     }
 
     #[test]
@@ -6926,6 +6959,18 @@ mod refusal_text_tests {
 #[cfg(test)]
 mod error_code_tests {
     use super::*;
+
+    /// Names are cut to the kept positions in order, and a position past the row is refused with a code.
+    #[test]
+    fn names_follow_the_kept_positions_and_a_position_past_the_row_is_refused() {
+        let names = ["id", "secret", "note"].map(str::to_string);
+        assert_eq!(*project_names(&names, &[0, 2]).unwrap(), ["id", "note"]);
+        let err = project_names(&names, &[0, 3]).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err),
+            Some(crate::error::codes::INTERNAL_SOURCE_INVARIANT)
+        );
+    }
 
     /// An anchor refused because the identity query failed keeps the query's own code when it has one, else the query-failed code.
     #[test]

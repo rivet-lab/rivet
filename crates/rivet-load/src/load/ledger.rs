@@ -3,12 +3,20 @@
 use crate::load;
 use crate::state::{LoadStatus, StateStore};
 
-/// Whether the ledger holds a successful rivet load into `fqtn`; `Unreadable` (warned) when the probe fails.
+/// Whether the ledger holds a successful rivet load into `fqtn`, or only one it never saw finish; `Unreadable` (warned) when the probe fails.
 pub fn ownership_of(state: Option<&StateStore>, fqtn: &str, op: &str) -> load::Ownership {
     match state {
-        Some(s) => match s.has_landed_load(fqtn) {
-            Ok(true) => load::Ownership::Own,
-            Ok(false) => load::Ownership::Foreign,
+        Some(s) => match s
+            .has_landed_load(fqtn)
+            .and_then(|landed| Ok((landed, s.has_unfinished_load(fqtn)?)))
+        {
+            Ok((true, _)) => load::Ownership::Own,
+            Ok((false, true)) => seeded!(
+                "unfinished-first-load-reads-as-foreign",
+                load::Ownership::Foreign,
+                load::Ownership::Unfinished
+            ),
+            Ok((false, false)) => load::Ownership::Foreign,
             Err(e) => {
                 log::warn!(
                     target: "rivet::load::ledger", "{op}: the ownership probe for {fqtn} failed ({e:#}) — refusing rather \

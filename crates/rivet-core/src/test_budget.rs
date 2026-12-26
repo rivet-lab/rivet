@@ -33,8 +33,8 @@ pub fn ceiling(ceiling: Duration) -> Duration {
 fn thread_cpu() -> Duration {
     let at = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
     Duration::new(
-        u64::try_from(at.tv_sec).unwrap_or_else(|e| panic!("{e:?}")),
-        u32::try_from(at.tv_nsec).unwrap_or_else(|e| panic!("{e:?}")),
+        u64::try_from(at.tv_sec).unwrap_or_else(|e| test_panic!("{e:?}")),
+        u32::try_from(at.tv_nsec).unwrap_or_else(|e| test_panic!("{e:?}")),
     )
 }
 
@@ -52,11 +52,11 @@ fn resident_now() -> u64 {
     let out = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &std::process::id().to_string()])
         .output()
-        .unwrap_or_else(|e| panic!("ps must run to measure resident memory: {e:?}"));
+        .unwrap_or_else(|e| test_panic!("ps must run to measure resident memory: {e:?}"));
     let kib: u64 = String::from_utf8_lossy(&out.stdout)
         .trim()
         .parse()
-        .unwrap_or_else(|e| panic!("ps prints this process's resident KiB: {e:?}"));
+        .unwrap_or_else(|e| test_panic!("ps prints this process's resident KiB: {e:?}"));
     kib * 1024
 }
 
@@ -85,7 +85,7 @@ pub(crate) fn hang_guard<T: Send + 'static>(
     });
     result
         .recv_timeout(HANG_GUARD)
-        .unwrap_or_else(|why| panic!("{label}: no answer, {why}"))
+        .unwrap_or_else(|why| test_panic!("{label}: no answer, {why}"))
 }
 
 /// The CPU cost of `run` over `small` (the median of `RUNS`) and over `large` (the fastest of up to `RUNS`), with the output of each.
@@ -111,7 +111,10 @@ fn cost_of_both<I: Send + 'static, R: Send + 'static>(
                 break;
             }
         }
-        (small_median, best.unwrap_or_else(|| panic!("a large run")))
+        (
+            small_median,
+            best.unwrap_or_else(|| test_panic!("a large run")),
+        )
     })
 }
 
