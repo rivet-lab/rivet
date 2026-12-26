@@ -27,10 +27,10 @@ pub(crate) const ADAPTIVE_MIN_BATCH: usize = 500;
 /// - Under pressure: shrink to 75 %, but never below [`ADAPTIVE_MIN_BATCH`] —
 ///   and NEVER above `current`. The floor is a brake on shrinking, not a target:
 ///   below 500 the bare `.max(floor)` turned "shrink under pressure" into "grow
-///   under pressure", overriding both a user `batch_size < 500` and PG's
-///   work_mem safety cap (`.max(100)` puts wide-row exports at 100–400, so the
-///   first pressure sample GREW the fetch up to 5× past the cap it exists to
-///   respect — cursor spill to pgsql_tmp on a source already under write load).
+///   under pressure", overriding both a user `batch_size < 500` and the
+///   memory cap (PostgreSQL's floor of 100 rows puts wide-row exports at 100–400, so the
+///   first pressure sample GREW the batch up to 5× past the cap it exists to
+///   respect, on a source already under write load).
 /// - Otherwise: grow to 125 %, but never above the schema-chosen `base` ceiling
 ///   (so we recover toward the initial fetch size without overshooting it).
 ///
@@ -541,10 +541,10 @@ mod tests {
     }
 
     /// BELOW the floor — the only region where `.max(floor)` inverts the
-    /// operator. A work_mem-capped PG export enters at 100; a user batch_size
+    /// operator. A memory-capped PG export enters at 100; a user batch_size
     /// can legitimately sit at 40 for huge rows. Pressure must never GROW the
-    /// batch: growing past the work_mem cap spills the cursor to pgsql_tmp on a
-    /// source already under write pressure — the exact harm the cap prevents.
+    /// batch: growing past the memory cap on a source already under write
+    /// pressure is the exact harm the cap prevents.
     /// RED against the pre-fix bare `.max(ADAPTIVE_MIN_BATCH)`.
     #[test]
     fn pressure_never_grows_a_batch_already_below_the_floor() {

@@ -583,6 +583,32 @@ fn push_meta_columns(
     Ok(())
 }
 
+/// The target column of one resolved column of `export`.
+fn spec_of(
+    export: &str,
+    load: &LoadSection,
+    c: crate::type_report::TypeReportRow,
+) -> Result<TargetColumnSpec> {
+    let (Some(target_type), Some(status)) = (c.target_type, c.target_status) else {
+        crate::rivet_bail!(
+            crate::error::codes::INTERNAL_LOAD_INVARIANT,
+            "export `{export}` column `{}`: the type resolver returned no {} type — \
+             refusing to guess one",
+            c.column,
+            load.target.name()
+        );
+    };
+    Ok(TargetColumnSpec {
+        column_name: c.column,
+        autoload_type: c.autoload_type.unwrap_or_else(|| target_type.clone()),
+        target_type,
+        status,
+        note: c.target_note,
+        cast_sql: c.cast_sql,
+        fill: None,
+    })
+}
+
 /// The export of `cfg` whose name a report or a plan `recorded`.
 fn recorded_export<'c>(
     cfg: &'c crate::config::Config,
@@ -650,26 +676,7 @@ pub fn build_plans_keyed(
         let mut specs: Vec<TargetColumnSpec> = report
             .columns
             .into_iter()
-            .map(|c| {
-                let (Some(target_type), Some(status)) = (c.target_type, c.target_status) else {
-                    crate::rivet_bail!(
-                        crate::error::codes::INTERNAL_LOAD_INVARIANT,
-                        "export `{}` column `{}`: the type resolver returned no {} type — \
-                         refusing to guess one",
-                        export.name,
-                        c.column,
-                        load.target.name()
-                    );
-                };
-                Ok(TargetColumnSpec {
-                    column_name: c.column,
-                    autoload_type: c.autoload_type.unwrap_or_else(|| target_type.clone()),
-                    target_type,
-                    status,
-                    note: c.target_note,
-                    cast_sql: c.cast_sql,
-                })
-            })
+            .map(|c| spec_of(&export.name, load, c))
             .collect::<Result<_>>()?;
 
         let source_table = unit.as_deref().or(export.table.as_deref());

@@ -664,16 +664,16 @@ guarantees:
   - id: postgres_full_is_one_transaction_and_chunked_is_one_per_page
     stated:
       - file: docs/why/source-safe-under-load.md
-        sentence: "one transaction, with the cursor's snapshot, stays open until the last row"
+        sentence: "one transaction, with the portal's snapshot, stays open until the last row"
       - file: docs/why/source-safe-under-load.md
         sentence: "there PostgreSQL opens one transaction per page as well."
     held_by:
-      postgres: { test: mode_full_reads_in_one_transaction_and_chunked_in_one_per_page_postgres, asserts: "cursor transactions holding {per:?} FETCH statements" }
+      postgres: { test: mode_full_reads_in_one_transaction_and_chunked_in_one_per_page_postgres, asserts: "transactions of {per:?} portions" }
 
   - id: mode_full_is_one_streaming_select
     stated:
       - file: docs/partitioning.md
-        sentence: "**Postgres:** server-side cursor, bounded memory, but a single long-running transaction (watch vacuum / replication lag)."
+        sentence: "**Postgres:** protocol portal, bounded memory, but a single long-running transaction (watch vacuum / replication lag)."
       - file: docs/partitioning.md
         sentence: "the cost is the query staying visible (`Sending data`) for the whole drain."
     held_by:

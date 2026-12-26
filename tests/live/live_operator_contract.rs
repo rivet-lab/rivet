@@ -2218,19 +2218,20 @@ fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command(kind: SourceTy
 /// What `on_schema_drift: fail` says of a table changed since the last run.
 const DRIFTED: Refused = Refused::by_code("RIVET_RUN_SCHEMA_DRIFT", 4);
 
-/// The export of `rig`, whose last run left an unreadable column list: check, doctor, plan (a batch export) and run give one refusal under `fail`, and `run` passes under `warn`.
-fn an_unreadable_column_list_is_refused_until_warned(rig: &mut Rig, batch: bool) {
+/// The export of `rig`, whose last run left an unreadable column list: check, doctor, plan (a batch export) and run give one refusal under `fail`; under `warn` a batch `run` passes, and a stream, which could not tell a column added since, is refused again.
+fn an_unreadable_column_list_is_refused(rig: &mut Rig, batch: bool) {
     rig.edit_state(
         "UPDATE export_schema SET columns_json = '{broken' WHERE export_name = '{export}'",
         1,
     );
-    every_command_refuses(
-        rig,
-        batch,
-        Refused::by_code("RIVET_STATE_RECORD_UNREADABLE", 1),
-    );
+    let unreadable = || Refused::by_code("RIVET_STATE_RECORD_UNREADABLE", 1);
+    every_command_refuses(rig, batch, unreadable());
     rig.replace_export_line("on_schema_drift", "on_schema_drift: warn");
-    rig.run_ok();
+    if batch {
+        rig.run_ok();
+    } else {
+        every_command_refuses(rig, batch, unreadable());
+    }
 }
 
 /// `on_schema_drift: fail` over a table with a column added, dropped or retyped since the last run, with or without new rows, and over a column list that cannot be read: check, doctor, plan and run give one refusal, `run` writes no file, and the table put back passes.
@@ -2240,7 +2241,7 @@ fn a_table_changed_since_the_last_run_is_refused_by_every_command(kind: SourceTy
         let (rig, _, _guard) = full_rig(kind, "oc_drift", 3);
         let mut rig = rig.export_line("on_schema_drift: fail");
         rig.run_ok();
-        return an_unreadable_column_list_is_refused_until_warned(&mut rig, true);
+        return an_unreadable_column_list_is_refused(&mut rig, true);
     };
     let narrow = engine.int32();
     let modes: [(&str, &[&str]); 4] = [
@@ -2278,7 +2279,7 @@ fn a_table_changed_since_the_last_run_is_refused_by_every_command(kind: SourceTy
         check_passes(&rig);
         engine.widen_to_int64(&table, "v");
         refused(&rig);
-        an_unreadable_column_list_is_refused_until_warned(&mut rig, true);
+        an_unreadable_column_list_is_refused(&mut rig, true);
     }
 }
 
@@ -2299,7 +2300,7 @@ fn a_stream_changed_since_the_last_run_is_refused_by_every_command(kind: SourceT
         s.sql(&format!("ALTER TABLE {table} {change}"));
         every_command_refuses(&s.rig, false, DRIFTED);
     }
-    an_unreadable_column_list_is_refused_until_warned(&mut s.rig, false);
+    an_unreadable_column_list_is_refused(&mut s.rig, false);
 }
 
 /// `rivet check`, `doctor` and `run` pass the stream of `rig`.

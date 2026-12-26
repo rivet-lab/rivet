@@ -537,42 +537,26 @@ fn wire_to(port: u16) -> (u16, Answers, Asked) {
     (via, answers, asked)
 }
 
-/// How many times the FETCH statements in `sent` were run: one prepared under a name (`s<digits>`) once per Bind of that name, any other once.
-fn fetch_executions(sent: &[u8]) -> usize {
-    let mut runs = 0;
-    for at in 0..sent.len().max(5) - 5 {
-        if &sent[at..at + 6] != b"FETCH " {
-            continue;
+/// The portions a PostgreSQL client asked of each named portal: the Execute messages for `p<digits>`, a portal of one transaction.
+fn portions_per_portal(asked: &[u8]) -> Vec<usize> {
+    let mut runs = std::collections::BTreeMap::new();
+    for at in asked
+        .windows(6)
+        .enumerate()
+        .filter(|(_, w)| w[..4] == *b"E\0\0\0" && w[5] == b'p')
+        .map(|(at, _)| at)
+    {
+        let name: Vec<u8> = asked[at + 6..]
+            .iter()
+            .copied()
+            .take_while(u8::is_ascii_digit)
+            .collect();
+        let frame = 4 + 1 + name.len() + 1 + 4;
+        if !name.is_empty() && usize::from(asked[at + 4]) == frame {
+            *runs.entry(name).or_insert(0) += 1;
         }
-        let name = at
-            .checked_sub(1)
-            .filter(|&end| sent[end] == 0)
-            .and_then(|end| {
-                let start = sent[..end].iter().rposition(|b| !b.is_ascii_digit())?;
-                (sent[start] == b's' && end - start > 1).then(|| &sent[start..end])
-            });
-        runs += match name {
-            Some(name) => {
-                let bind = [&[0u8][..], name, &[0u8][..]].concat();
-                sent.windows(bind.len()).filter(|w| *w == &bind[..]).count()
-            }
-            None => 1,
-        };
     }
-    runs
-}
-
-/// The FETCH executions a PostgreSQL client sent inside each transaction that declared rivet's cursor, up to its COMMIT.
-fn fetches_per_cursor_transaction(asked: &[u8]) -> Vec<usize> {
-    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
-    let (mut out, mut rest) = (Vec::new(), asked);
-    while let Some(at) = find(rest, b"DECLARE _rivet") {
-        rest = &rest[at + 1..];
-        let end = find(rest, b"COMMIT\0").unwrap_or(rest.len());
-        out.push(fetch_executions(&rest[..end]));
-        rest = &rest[end..];
-    }
-    out
+    runs.into_values().collect()
 }
 
 /// The longest single answer and the bytes of all of them.
@@ -668,7 +652,7 @@ fn the_longest_statement_of_a_paged_export_is_one_page(engine: SqlEngine) {
 }
 
 /// docs/partitioning.md against the same sentence: what `mode: full` holds on the source. An
-/// engine read through a cursor answers one fetch at a time; the others answer the whole table
+/// engine read through a portal answers one portion at a time; the others answer the whole table
 /// to a single statement.
 fn mode_full_documents_the_longest_statement_it_holds(engine: SqlEngine, holds: Holds) {
     let (table, _guard) = wire_table(engine);
@@ -690,7 +674,7 @@ fn mode_full_documents_the_longest_statement_it_holds(engine: SqlEngine, holds: 
 
 /// docs/why/source-safe-under-load.md: on PostgreSQL `mode: full` reads the whole table inside
 /// one transaction, and a chunked export opens one per page. Counted in what the rivet process
-/// sent: the transactions that declare its cursor, and the FETCH statements inside each.
+/// sent: its portals, each alive in one transaction only, and the portions asked of each.
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn mode_full_reads_in_one_transaction_and_chunked_in_one_per_page_postgres() {
@@ -700,10 +684,10 @@ fn mode_full_reads_in_one_transaction_and_chunked_in_one_per_page_postgres() {
         .rig(&table)
         .export_line(&format!("tuning: {{batch_size: {WIRE_PAGE}}}"));
     let asked = a_run_on_the_wire(full, engine.url(), engine.default_port()).1;
-    let per = fetches_per_cursor_transaction(&asked);
+    let per = portions_per_portal(&asked);
     assert!(
         per.len() == 1 && u64::try_from(per[0]).unwrap() >= WIRE_PAGES,
-        "mode: full read the table in {} cursor transactions holding {per:?} FETCH statements, \
+        "mode: full read the table in {} transactions of {per:?} portions, \
          not in one holding all {WIRE_PAGES} pages",
         per.len()
     );
@@ -711,10 +695,10 @@ fn mode_full_reads_in_one_transaction_and_chunked_in_one_per_page_postgres() {
     for key in ["chunk_by_key: id", "chunk_column: id"] {
         let rig = engine.staged(engine.rig(&table), "chunked", &[key, &size]);
         let asked = a_run_on_the_wire(rig, engine.url(), engine.default_port()).1;
-        let per = fetches_per_cursor_transaction(&asked);
+        let per = portions_per_portal(&asked);
         assert!(
             u64::try_from(per.len()).unwrap() >= WIRE_PAGES,
-            "{key}: {} cursor transactions for {WIRE_PAGES} pages, not one per page ({per:?})",
+            "{key}: {} transactions for {WIRE_PAGES} pages, not one per page ({per:?})",
             per.len()
         );
     }
@@ -971,21 +955,13 @@ fn an_answer_ends_at_the_next_request_and_two_pages_are_not_one() {
     }
     assert_eq!(*answers.lock().unwrap(), vec![300, 7]);
     assert!(asked.lock().unwrap().starts_with(b"??"));
-    let one =
-        b"Q BEGIN\0 Q DECLARE _rivet .. P FETCH 2 FROM _rivet P FETCH 2 FROM _rivet Q COMMIT\0";
-    assert_eq!(fetches_per_cursor_transaction(one), vec![2]);
-    assert_eq!(
-        fetches_per_cursor_transaction(&[&one[..], b" P FETCH 9 ", &one[..]].concat()),
-        vec![2, 2],
-        "a FETCH outside a cursor transaction is not counted"
-    );
-    assert!(fetches_per_cursor_transaction(b"Q BEGIN\0 Q SELECT 1 Q COMMIT\0").is_empty());
-    let prepared_once = b"Q DECLARE _rivet .. P\0\0\0\x20s7\0FETCH 2 FROM _rivet\0 \
-                          B\0\0\0\x10\0s7\0 E B\0\0\0\x10\0s7\0 E B\0\0\0\x10\0s7\0 E Q COMMIT\0";
-    assert_eq!(
-        fetches_per_cursor_transaction(prepared_once),
-        vec![3],
-        "a FETCH prepared once and run three times is three fetches"
+    let one = b"B\0\0\0\x10p7\0s2\0 E\0\0\0\x0bp7\0\0\0\0\x02 E\0\0\0\x0bp7\0\0\0\0\x02";
+    assert_eq!(portions_per_portal(one), vec![2]);
+    let two = [&one[..], b" E\0\0\0\x0cp12\0\0\0\0\x02"].concat();
+    assert_eq!(portions_per_portal(&two), vec![1, 2]);
+    assert!(
+        portions_per_portal(b"Q SELECT 1\0 E\0\0\0\x09\0\0\0\0\0 E\0\0\0\x0dpage\0").is_empty(),
+        "an Execute of the unnamed portal is not a portion"
     );
     assert_eq!(longest_and_total(&[300, 7]), (300, 307));
     assert!(is_one_page(1000, 20_000, 20) && is_one_page(1500, 20_000, 20));
