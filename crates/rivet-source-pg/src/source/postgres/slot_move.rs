@@ -123,7 +123,7 @@ pub(crate) fn check_for_an_interrupted_move(
 pub(crate) fn move_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotMove> {
     let slot = at.slot;
     let held = holding_slot(slot);
-    let mut names = TableNames::quiet();
+    let mut names = TableNames::default();
     refuse_a_slot_of_another_database(client, slot, &held)?;
     match next(
         slot_plugin_on(client, slot)?,

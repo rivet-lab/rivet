@@ -26,14 +26,9 @@ pub(crate) struct TableNames {
 }
 
 impl TableNames {
-    /// Names nobody has asked about, whose notes are left to the open.
-    pub(crate) fn quiet() -> Self {
-        Self::default()
-    }
-
-    /// [`Self::quiet`] names with `tables` listed ahead.
+    /// Names whose notes are left to the open, with `tables` listed ahead.
     pub(crate) fn quiet_of(client: &mut Client, tables: &[String]) -> Self {
-        let mut names = Self::quiet();
+        let mut names = Self::default();
         names.list(client, tables);
         names
     }
@@ -247,8 +242,9 @@ mod tests {
             ["s.k", "z", "k", "r", "p", ""],
             ["i", "public", "i", "i", "p", "on path"],
             ["pg_class", "pg_catalog", "pg_class", "r", "p", "on path"],
+            ["far", "other", "far", "r", "p", ""],
         ]);
-        let tables = ["t", "s.k", "i", "pg_class", "gone"].map(String::from);
+        let tables = ["t", "s.k", "i", "pg_class", "far", "gone"].map(String::from);
         let mut names = TableNames::quiet_of(&mut client, &tables);
         let found: Vec<NamedTable> = tables
             .iter()
@@ -265,6 +261,7 @@ mod tests {
                 named(Some(("s", "k")), None),
                 named(None, None),
                 named(None, Some("pg_catalog")),
+                named(Some(("other", "far")), None),
                 named(None, None),
             ]
         );
@@ -315,7 +312,6 @@ mod tests {
     #[test]
     fn only_the_open_says_the_notes() {
         let (mut client, _queries) = listing(&[]);
-        assert!(!TableNames::quiet().say_notes);
         assert!(!TableNames::quiet_of(&mut client, &[]).say_notes);
         assert!(TableNames::saying_notes(&mut client, &[]).say_notes);
     }

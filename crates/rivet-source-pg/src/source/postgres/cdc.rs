@@ -5865,7 +5865,7 @@ mod tests {
                     vec![]
                 },
             }]);
-            let mut names = TableNames::quiet();
+            let mut names = TableNames::default();
             for _ in 0..2 {
                 let named = names.of(&mut stream.client, "t").unwrap();
                 assert_eq!(named.elected, held.then(|| ("public".into(), "t".into())));
@@ -8960,6 +8960,39 @@ mod engine_interface_tests {
         let at = crate::source::postgres::pgoutput_stream::SlotRef::from("s");
         let asked = cdc::refuse_an_unpublished_table("postgresql://u:p@127.0.0.1:1/db", None, at);
         assert!(asked.is_err(), "no server has answered");
+    }
+
+    /// The publication of a slot in use is asked about only for tables it has to carry.
+    #[test]
+    fn a_publication_is_asked_about_only_for_captured_tables() {
+        use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
+        use postgres::types::Type;
+        let text = |s: &str| Some(s.as_bytes().to_vec());
+        for tables in [vec![], vec!["t".to_string()]] {
+            let mut columns = vec![Type::TEXT.oid(); 5];
+            columns.push(Type::BOOL.oid());
+            let relation = ["t", "public", "t", "r", "p"].map(text);
+            let (url, _queries) = answering_server(Answer::Scripted(vec![
+                Script {
+                    statement: "SELECT plugin::pg_catalog.text FROM pg_replication_slots",
+                    params: vec![Type::NAME.oid()],
+                    columns: vec![Type::TEXT.oid()],
+                    rows: vec![vec![text("pgoutput")]],
+                },
+                Script {
+                    statement: "AS on_search_path",
+                    params: vec![Type::TEXT_ARRAY.oid(); 2],
+                    columns,
+                    rows: vec![relation.into_iter().chain([Some(vec![1])]).collect()],
+                },
+            ]));
+            let at = crate::source::postgres::pgoutput_stream::SlotRef {
+                tables: &tables,
+                ..crate::source::postgres::pgoutput_stream::SlotRef::from("s")
+            };
+            let asked = cdc::refuse_an_unpublished_table(&url, None, at);
+            assert_eq!(asked.is_err(), !tables.is_empty(), "{tables:?}: {asked:?}");
+        }
     }
 
     #[test]

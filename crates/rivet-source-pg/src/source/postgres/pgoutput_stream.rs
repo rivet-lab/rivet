@@ -1572,7 +1572,7 @@ mod tests {
             client.query_one(table_list, &[]).unwrap().get::<_, i64>(0)
         };
         let before = read(&mut p.client);
-        publication::publish_for_a_slot_in_use(&mut p.client, at, &mut TableNames::quiet())
+        publication::publish_for_a_slot_in_use(&mut p.client, at, &mut TableNames::default())
             .unwrap();
         let checked = read(&mut p.client);
         PgChangeStream::old_images_on(&mut p.client, &tables).unwrap();
@@ -1638,15 +1638,18 @@ mod tests {
                     .batch_execute(&format!("CREATE PUBLICATION \"The Pub\" {made}"))
                     .unwrap();
             }
-            let err =
-                publication::publish_for_a_slot_in_use(&mut p.client, at, &mut TableNames::quiet())
-                    .unwrap_err();
+            let err = publication::publish_for_a_slot_in_use(
+                &mut p.client,
+                at,
+                &mut TableNames::default(),
+            )
+            .unwrap_err();
             for sql in printed(&format!("{err:#}")) {
                 p.client
                     .batch_execute(&sql)
                     .unwrap_or_else(|e| panic!("{made}: {sql} : {e:?}"));
             }
-            publication::publish_for_a_slot_in_use(&mut p.client, at, &mut TableNames::quiet())
+            publication::publish_for_a_slot_in_use(&mut p.client, at, &mut TableNames::default())
                 .unwrap();
             p.client
                 .batch_execute("DROP PUBLICATION \"The Pub\"")
@@ -1925,7 +1928,7 @@ mod tests {
             crate::source::postgres::publication::publish_for_a_slot_in_use(
                 &mut p.client,
                 at,
-                &mut TableNames::quiet(),
+                &mut TableNames::default(),
             )
             .unwrap();
         }
