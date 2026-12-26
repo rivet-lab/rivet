@@ -182,7 +182,8 @@ pub(crate) fn decode(kind: ColKind, text: &str) -> std::result::Result<RivetValu
             let (wall, offset) = text.trim().rsplit_once(' ').ok_or_else(bad)?;
             let wall = parse_datetime(wall).ok_or_else(bad)?;
             let secs = parse_offset(offset).ok_or_else(bad)?;
-            RivetValue::DateTime(wall - chrono::Duration::seconds(secs))
+            let utc = wall.checked_sub_signed(chrono::Duration::seconds(secs));
+            RivetValue::DateTime(utc.ok_or_else(bad)?)
         }
         ColKind::Text => RivetValue::Bytes(text.as_bytes().to_vec()),
         ColKind::Raw => RivetValue::Bytes(decode_hex(text.trim()).ok_or_else(bad)?),
@@ -191,13 +192,21 @@ pub(crate) fn decode(kind: ColKind, text: &str) -> std::result::Result<RivetValu
             let (wall, offset) = text.trim().rsplit_once(' ').ok_or_else(bad)?;
             let wall = stamp_fields(wall).ok_or_else(bad)?;
             let secs = parse_offset(offset).ok_or_else(bad)?;
-            wall.minus_seconds(secs).text()
+            wall.minus_seconds(secs).ok_or_else(bad)?.text()
         }
         ColKind::RawText => {
             decode_hex(text.trim()).ok_or_else(bad)?;
             RivetValue::Bytes(text.trim().to_ascii_uppercase().into_bytes())
         }
     })
+}
+
+/// The number of kinds `text` reads as a value of, for the fuzz target.
+pub fn read_any_text(text: &str) -> usize {
+    ColKind::ALL
+        .into_iter()
+        .filter(|kind| decode(*kind, text).is_ok())
+        .count()
 }
 
 /// The plain fields of a mined date or timestamp, on Oracle's own calendar (Julian before 1582-10-15, no year 0).
@@ -261,18 +270,26 @@ impl StampFields {
         )
     }
 
-    /// These fields `secs` earlier, a time-zone offset of less than one day.
-    fn minus_seconds(self, secs: i64) -> Self {
+    /// These fields `secs` earlier, a time-zone offset of less than one day; `None` when that is another day and these fields name none.
+    fn minus_seconds(self, secs: i64) -> Option<Self> {
         let moved = self.second_of_day - secs;
         let day = match moved.div_euclid(86_400) {
             0 => self,
+            _ if !self.is_a_day() => return None,
             ..0 => self.day_before(),
             _ => self.day_after(),
         };
-        Self {
+        Some(Self {
             second_of_day: moved.rem_euclid(86_400),
             ..day
-        }
+        })
+    }
+
+    /// Whether the year, month and day are a day of Oracle's calendar.
+    fn is_a_day(self) -> bool {
+        (-99_999..=99_999).contains(&self.year)
+            && (1..=12).contains(&self.month)
+            && (1..=days_in_month(self.year, self.month)).contains(&self.day)
     }
 
     /// The next day of Oracle's calendar, which goes from 1582-10-04 to 1582-10-15 and from year -1 to year 1.
@@ -341,6 +358,9 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// The largest power of ten of a mined NUMBER, which holds 1E-130 to 9.99E+125 in up to 40 digits.
+const MAX_NUMBER_EXPONENT: u64 = 170;
+
 /// Oracle's number text (`-.5`, `1.0E+125`) in the plain form the batch export writes (`-0.5`, `1` and 125 zeros).
 pub(crate) fn canonical_number(text: &str) -> Option<String> {
     let t = text.trim();
@@ -352,6 +372,9 @@ pub(crate) fn canonical_number(text: &str) -> Option<String> {
         Some((m, e)) => (m, e.parse::<i64>().ok()?),
         None => (t, 0),
     };
+    if exp.unsigned_abs() > MAX_NUMBER_EXPONENT {
+        return None;
+    }
     let (int, frac) = mant.split_once('.').unwrap_or((mant, ""));
     if int.is_empty() && frac.is_empty()
         || !int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit())
@@ -418,7 +441,7 @@ pub(crate) fn parse_datetime(text: &str) -> Option<NaiveDateTime> {
     dt.checked_add_signed(chrono::Duration::nanoseconds(nanos.into()))
 }
 
-/// `+HH:MM` / `-HH:MM` as seconds east of UTC.
+/// `+HH:MM` / `-HH:MM` as seconds east of UTC, less than one day.
 fn parse_offset(text: &str) -> Option<i64> {
     let (sign, rest) = match text.as_bytes().first()? {
         b'+' => (1, &text[1..]),
@@ -426,7 +449,8 @@ fn parse_offset(text: &str) -> Option<i64> {
         _ => return None,
     };
     let (h, m) = rest.split_once(':')?;
-    Some(sign * (h.parse::<i64>().ok()? * 3600 + m.parse::<i64>().ok()? * 60))
+    let (h, m) = (h.parse::<u8>().ok()?, m.parse::<u8>().ok()?);
+    (h < 24 && m < 60).then(|| sign * (i64::from(h) * 3600 + i64::from(m) * 60))
 }
 
 /// The database a checkpoint belongs to; the container fields are empty on a non-CDB.
@@ -2866,6 +2890,68 @@ mod tests {
     }
 
     #[test]
+    fn a_number_or_an_offset_no_oracle_value_has_is_refused() {
+        for (kind, mined) in [
+            (ColKind::Number, "1E9223372036854775807"),
+            (ColKind::Number, "1E-9223372036854775808"),
+            (ColKind::Number, "1E+000171"),
+            (
+                ColKind::TimestampTz,
+                "2024-01-01T00:00:00 +00:9223372036854775807",
+            ),
+            (
+                ColKind::TimestampTz,
+                "2024-01-01T00:00:00 +99999999999999:00",
+            ),
+            (ColKind::TimestampTz, "2024-01-01T00:00:00 +24:00"),
+            (ColKind::TimestampTz, "2024-01-01T00:00:00 +00:60"),
+            (ColKind::StampTzText, "2147483647-12-31T23:00:00 -02:00"),
+            (ColKind::StampTzText, "2024-00-01T00:00:00 +01:00"),
+            (ColKind::StampTzText, "2024-01-00T00:00:00 +01:00"),
+        ] {
+            assert_eq!(
+                decode(kind, mined),
+                Err(format!("unreadable {kind:?} value {mined:?}"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_at_the_edge_of_oracles_range_is_read() {
+        let max = format!("9.{}E+125", "9".repeat(39));
+        for (mined, digits) in [("1E+125", 126), ("1E-130", 132), (max.as_str(), 126)] {
+            let read = decode(ColKind::Number, mined).unwrap();
+            assert!(
+                matches!(&read, RivetValue::Bytes(b) if b.len() == digits),
+                "{read:?}"
+            );
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn any_text_is_a_value_of_a_kind_or_an_error(
+            free in "\\PC{0,40}",
+            number in "[-+]?[0-9]{0,5}[.]?[0-9]{0,5}[eE][-+]?[0-9]{1,20}",
+            stamp in "-?[0-9]{1,10}-[0-9]{1,2}-[0-9]{1,2}T[0-9]{1,2}:[0-9]{1,2}:[0-9]{1,10}([.][0-9]{0,12})? [-+][0-9]{1,20}:[0-9]{1,20}",
+            near in "-?[0-9]{1,10}-[01]?[0-9]-[0-3]?[0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9] [-+][01][0-9]:[0-5][0-9]",
+        ) {
+            for text in [&free, &number, &stamp, &near] {
+                for kind in ColKind::ALL {
+                    let refusal = format!("unreadable {kind:?} value {text:?}");
+                    proptest::prop_assert!(decode(kind, text).map_or_else(|e| e == refusal, |_| true));
+                }
+            }
+        }
+    }
+
+    /// The fuzz entry reads its text as every kind: digits are more than one of them, a broken number is text alone.
+    #[test]
+    fn the_fuzz_entry_counts_the_kinds_that_read_a_text() {
+        assert_eq!([read_any_text("12"), read_any_text("1,5")], [7, 1]);
+    }
+
+    #[test]
     fn numbers_read_back_in_the_batch_exports_plain_form() {
         for (mined, plain) in [
             ("-.5", "-0.5"),
@@ -2883,6 +2969,9 @@ mod tests {
         ] {
             assert_eq!(canonical_number(mined).as_deref(), Some(plain), "{mined}");
         }
+        let widest = format!("1{}", "0".repeat(170));
+        assert_eq!(canonical_number("1E170"), Some(widest));
+        assert_eq!(canonical_number("1E171"), None);
         assert_eq!(canonical_number("1,5"), None);
         assert_eq!(canonical_number(""), None);
     }
