@@ -529,7 +529,9 @@ pub(crate) fn a_computed_column_is_refused_without_its_formula_and_delivered_aft
     let on_table = format!("VIEW DEFINITION ON dbo.{table}");
     for denied in [on_table.as_str(), "SELECT ON cdc.captured_columns"] {
         mssql_cdc_exec(&format!("DENY {denied} TO [{}]", user.0));
-        refused(&changes_only.run(), denied);
+        for command in ["check", "run"] {
+            refused(&changes_only.cli(&[command]), denied);
+        }
         mssql_cdc_exec(&format!("REVOKE {denied} TO [{}]", user.0));
     }
     for refused in [&rig, &changes_only] {

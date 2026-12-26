@@ -189,14 +189,22 @@ fn seen_types(sets: &[Vec<Row>], relation: &Relation) -> Result<Types> {
     ))
 }
 
+/// What the server answered, `None` when the login may not ask it; any other failure stays one, with the setup hint.
+fn unless_denied<T>(asked: tiberius::Result<T>) -> Result<Option<T>> {
+    match asked {
+        Ok(answer) => Ok(Some(answer)),
+        Err(e) if is_denied(e.code()) => Ok(None),
+        Err(e) => Err(with_setup_hint(e.into(), MSSQL_CDC_HINT)),
+    }
+}
+
 /// Refuse computed columns the login may not ask the server for; a login that may not read the capture catalog has none.
 fn refuse_uncomputable(session: &mut Session, relation: &Relation) -> Result<()> {
     let ci = &relation.capture_instance;
-    let types = match session.sets(&types_sql(ci)) {
-        Ok(sets) => seen_types(&sets, relation)?,
-        Err(e) if is_denied(e.code()) => return refuse_unlisted_computed(session, relation),
-        Err(e) => return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT)),
+    let Some(sets) = unless_denied(session.sets(&types_sql(ci)))? else {
+        return refuse_unlisted_computed(session, relation);
     };
+    let types = seen_types(&sets, relation)?;
     if types.captured.computed().is_empty() {
         return Ok(());
     }
@@ -350,6 +358,15 @@ fn poll_failure(e: tiberius::error::Error) -> anyhow::Error {
     }
 }
 
+/// Whether `failure` is of the formulas of `computed`: it does not pass by itself, and the same read succeeds without them.
+fn formula_at_fault(
+    computed: &[&str],
+    failure: &anyhow::Error,
+    reads_without: impl FnOnce() -> bool,
+) -> bool {
+    !computed.is_empty() && !crate::error::retry::is_transient(failure) && reads_without()
+}
+
 /// The rows of the read `sql_of` gives for a select list, with the computed columns of `captured` in it; when only that list fails, the formulas are refused with the server's words.
 fn read_computed(
     session: &mut Session,
@@ -362,10 +379,7 @@ fn read_computed(
         Err(e) => (e.to_string(), poll_failure(e)),
     };
     let computed = captured.computed();
-    if computed.is_empty()
-        || crate::error::retry::is_transient(&failure)
-        || session.rows(&sql_of("*")).is_err()
-    {
+    if !formula_at_fault(&computed, &failure, || session.rows(&sql_of("*")).is_ok()) {
         return Err(failure);
     }
     let Relation { schema, table, .. } = relation;
@@ -1193,17 +1207,14 @@ impl MssqlChangeStream {
             return Ok(None);
         }
         let sql = types_sql(&self.relation.capture_instance);
-        match self.session.sets(&sql) {
-            Ok(sets) => {
+        match unless_denied(self.session.sets(&sql))? {
+            Some(sets) => {
                 let types = seen_types(&sets, &self.relation)?;
                 if !types.is_empty() {
                     return Ok(Some(types));
                 }
             }
-            Err(e) if is_denied(e.code()) => {
-                refuse_unlisted_computed(&mut self.session, &self.relation)?;
-            }
-            Err(e) => return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT)),
+            None => refuse_unlisted_computed(&mut self.session, &self.relation)?,
         }
         self.types.unread = true;
         log::warn!(target: "rivet::source::mssql::cdc", "{}", crate::mssql::capture_lag::unread_warning(&self.relation.schema, &self.relation.table));
@@ -2367,6 +2378,37 @@ mod tests {
                  anything invents an operation"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod computed_read_tests {
+    use crate::mssql::cdc::{formula_at_fault, unless_denied};
+    use tiberius::error::{Error, IoErrorKind};
+
+    /// Only the server's refusal of the right to ask is no answer; a failed read stays a failure.
+    #[test]
+    fn a_failed_catalog_read_is_not_a_missing_right() {
+        assert_eq!(unless_denied(Ok(7)).unwrap(), Some(7));
+        let cut: tiberius::Result<i32> = Err(Error::Protocol("cut short".into()));
+        let said = format!("{:#}", unless_denied(cut).unwrap_err());
+        assert!(said.contains("cut short"), "{said}");
+    }
+
+    /// The formulas are blamed only for a lasting failure that the same read without them does not have.
+    #[test]
+    fn a_formula_is_blamed_only_when_the_read_without_it_succeeds() {
+        let lasting = || anyhow::Error::from(Error::Protocol("no such column".into()));
+        let passing = || {
+            anyhow::Error::from(Error::Io {
+                kind: IoErrorKind::ConnectionReset,
+                message: "connection reset by peer".into(),
+            })
+        };
+        assert!(formula_at_fault(&["x"], &lasting(), || true));
+        assert!(!formula_at_fault(&["x"], &lasting(), || false));
+        assert!(!formula_at_fault(&["x"], &passing(), || true));
+        assert!(!formula_at_fault(&[], &lasting(), || true));
     }
 }
 
