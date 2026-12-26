@@ -3156,8 +3156,7 @@ dependencies = [
 [[package]]
 name = "oracledb"
 version = "26.0.0-beta.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ecc27de77428684ccbe236394838a5caf93d8c60f5c96f9ac22570d3e4efddb"
+source = "git+https://github.com/rivet-lab/rust-oracledb?rev=e8b3d042a5f1ae1af6f77969cf28b0c574989b3e#e8b3d042a5f1ae1af6f77969cf28b0c574989b3e"
 dependencies = [
  "aes",
  "base16ct",
@@ -4211,6 +4210,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "tempfile",
  "tiberius",
  "tokio",
  "webpki-root-certs",

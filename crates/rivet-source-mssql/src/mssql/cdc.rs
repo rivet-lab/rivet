@@ -874,6 +874,8 @@ struct Window {
     from_lsn: Option<String>,
     /// Open-time max-LSN ceiling (bare hex) for a bounded run.
     bound: Option<String>,
+    /// The log end (bare hex) the last poll of an unbounded run read up to.
+    head: Option<String>,
     /// Max changes to pull per poll — bounds drain memory to O(batch) instead of O(total change-table window).
     batch_limit: i64,
     /// A poll that returns no rows has drained the window up to the current max LSN.
@@ -892,7 +894,7 @@ impl Window {
             columns,
             from_expr: &from_expr,
             batch: self.batch_limit,
-            bound: self.bound.as_deref(),
+            bound: self.bound.as_deref().or(self.head.as_deref()),
         })
     }
 
@@ -1103,8 +1105,8 @@ fn captured_relation(session: &mut Session, ci: &str, tables: &[String]) -> Resu
     Ok(relation)
 }
 
-/// The log end now (bare hex): what a bounded run drains up to.
-fn open_bound(Session { rt, client }: &mut Session) -> Result<Option<String>> {
+/// The log end now (bare hex): what a bounded run, or one poll of an unbounded one, reads up to.
+fn log_end(Session { rt, client }: &mut Session) -> Result<Option<String>> {
     let max: Option<String> = rt.block_on(async {
         Ok::<_, anyhow::Error>(
             client
@@ -1126,7 +1128,7 @@ fn open_bound(Session { rt, client }: &mut Session) -> Result<Option<String>> {
     {
         crate::rivet_bail!(
             crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-            "mssql cdc: malformed open-time max LSN {hex:?}"
+            "mssql cdc: malformed max LSN {hex:?}"
         );
     }
     Ok(max)
@@ -1145,7 +1147,7 @@ impl MssqlChangeStream {
         let relation = captured_relation(&mut session, &cfg.capture_instance, configured_tables)?;
         refuse_an_unreadable_log(&mut session, &cfg.capture_instance)?;
         let bound = match mode.is_bounded() {
-            true => open_bound(&mut session)?,
+            true => log_end(&mut session)?,
             false => None,
         };
         Ok(Self {
@@ -1154,6 +1156,7 @@ impl MssqlChangeStream {
             window: Window {
                 from_lsn: cfg.from_lsn.clone(),
                 bound,
+                head: None,
                 batch_limit: i64::try_from(peek.rows_capped())
                     .or_code(&codes::INTERNAL_SOURCE_INVARIANT)?,
                 exhausted: false,
@@ -1329,6 +1332,9 @@ impl MssqlChangeStream {
     /// Poll ONE **bounded batch** of the change table into `held`.
     fn fill(&mut self) -> Result<()> {
         self.refuse_grants_moved()?;
+        if self.window.bound.is_none() {
+            self.window.head = log_end(&mut self.session)?;
+        }
         let rows = self.read_settled()?;
         self.refuse_a_partition_switch()?;
         let mut max_lsn: Option<String> = None;
@@ -1484,13 +1490,22 @@ impl ChangeStream for MssqlChangeStream {
         let Window {
             exhausted,
             bound,
+            head,
             from_lsn,
             ..
         } = &self.window;
-        drained_frontier(*exhausted, bound.as_deref(), from_lsn.as_deref())
+        let quiet = seeded!(
+            "continuous-cdc-quiet-table-leaves-the-checkpoint-behind",
+            None,
+            head.as_deref()
+        );
+        drained_frontier(*exhausted, bound.as_deref().or(quiet), from_lsn.as_deref())
             .map(|lsn| Position::new(json!({ "lsn": lsn })))
     }
 
+    fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+        None
+    }
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
         loop {
             let next = self.held.next(crate::source::cdc::spill::decode_event);
@@ -1825,7 +1840,7 @@ mod tests {
         use crate::mssql::cdc::drained_frontier as f;
         assert_eq!(f(true, Some("00FF"), Some("0010")), Some("00ff".into()));
         assert_eq!(f(false, Some("00ff"), Some("0010")), None, "not drained");
-        assert_eq!(f(true, None, Some("0010")), None, "daemon: no bound");
+        assert_eq!(f(true, None, Some("0010")), None, "no end of the log known");
         assert_eq!(f(true, Some("00ff"), None), None, "no cursor");
         assert_eq!(f(true, Some("00ff"), Some("00ff")), None, "already there");
         assert_eq!(f(true, Some("0010"), Some("00ff")), None, "never backwards");
@@ -2550,6 +2565,7 @@ mod window_tests {
         let mut window = Window {
             from_lsn: None,
             bound: Some("0f".into()),
+            head: Some("0d".into()),
             batch_limit: 7,
             exhausted: false,
         };
@@ -2562,6 +2578,12 @@ mod window_tests {
         assert!(!window.exhausted);
         window.advance(None);
         assert!(window.exhausted && window.from_lsn.as_deref() == Some("0a"));
+        window.bound = None;
+        let unbounded = window.poll_sql("dbo_t", "*");
+        assert!(
+            unbounded.contains("0x0d"),
+            "to the log end it saw: {unbounded}"
+        );
     }
 
     /// A configured name, bare or with its schema, means the captured table and no other.

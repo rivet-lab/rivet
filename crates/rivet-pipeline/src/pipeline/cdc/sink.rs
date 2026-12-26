@@ -886,8 +886,7 @@ impl FileSink<'_, '_> {
                 break;
             }
         }
-        let tables: Vec<String> = self.sinks.iter().map(|s| s.out.table.clone()).collect();
-        drain.close(&tables).map(drop)
+        drain.close().map(drop)
     }
 
     /// Take one change, rolling when a part is due; whether the event cap ends the drain with it.
@@ -1099,8 +1098,10 @@ pub(crate) fn run_to_files(
         held: 0,
         held_bytes: ResidentBytes::default(),
     };
+    let tables: Vec<String> = files.sinks.iter().map(|s| s.out.table.clone()).collect();
     let drained = files.drain(Drain::new(
         stream,
+        &tables,
         cfg.checkpoint.as_deref(),
         cfg.max_events,
     ));
@@ -1775,6 +1776,9 @@ mod tests {
             SourceType::Postgres
         }
 
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
+        }
         fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
             if self.events.is_empty() {
                 runaway_fuse();
@@ -1820,6 +1824,9 @@ mod tests {
     impl ChangeStream for FrontierStream {
         fn engine(&self) -> SourceType {
             SourceType::Mssql
+        }
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
         }
         fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
             self.0.next_change()
@@ -2052,6 +2059,9 @@ mod tests {
             SourceType::Postgres
         }
 
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
+        }
         fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
             runaway_fuse();
             self.events.pop_front().map(Ok)
@@ -2151,6 +2161,9 @@ mod tests {
                 SourceType::Postgres
             }
 
+            fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+                None
+            }
             fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
                 runaway_fuse();
                 match self.events.pop_front() {
@@ -3512,7 +3525,7 @@ mod tests {
             events: VecDeque::new(),
             acked: Vec::new(),
         };
-        let mut drain = Drain::new(&mut stream, None, None);
+        let mut drain = Drain::new(&mut stream, &[], None, None);
         for i in 0..i64::try_from(PORTION.0).unwrap() {
             let capped = files.take(in_one_transaction(i), &mut drain).unwrap();
             assert!(!capped);
@@ -5740,6 +5753,9 @@ mod tests {
     impl ChangeStream for StopStream {
         fn engine(&self) -> SourceType {
             SourceType::Postgres
+        }
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
         }
         fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
             self.0

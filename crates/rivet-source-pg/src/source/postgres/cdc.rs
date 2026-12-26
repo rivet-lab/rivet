@@ -1796,6 +1796,9 @@ impl ChangeStream for PgChangeStream {
         self.scope.readable.as_ref()?.get(configured).cloned()
     }
 
+    fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+        None
+    }
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
         loop {
             while self.held.is_empty() && !self.window.exhausted {

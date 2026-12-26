@@ -180,7 +180,7 @@ Facts at `origin/main` 2e48728. 35 files `docs/*-matrix.yaml` plus `docs/bench/m
 |---|---|---|---|---|---|
 | attestation | hand (published claims) | none; `independence` per row | 17 rows | stays hand | a row is a published number and who checks it; no code type lists them |
 | behaviour | hand | `SourceType`, text | 25 / 0 / 15 / 0 | semi-generated | rows are product behaviours; cells are one body per engine |
-| cdc-axis | `CdcExportConfig` fields and `maybe_panic_at("cdc_…")` sites, text (`cdc_axis_matrix_guard.rs`) | none; `coverage` per row | 29 rows (4 test, 2 gap, 23 swept) | semi-generated | rows are derived already; `coverage` can be read from `dev/pytools/cdc_sweep.py`'s cases |
+| cdc-axis | `CdcExportConfig` fields and `maybe_panic_at("cdc_…")` sites, text (`cdc_axis_matrix_guard.rs`) | none; `coverage` per row | 29 rows (4 test, 2 gap, 23 swept) | fully generated | the rows are the fields and the crash points (delivered 2026-12-25); the 23 swept rows were run by a script no job started, now by live cells |
 | cdc-cli-surface | `rivet cdc` flags from `docs/reference/cli-reference.md`, generated from clap (`cdc_cli_surface_guard.rs`) | `SourceType`, text | 53 / 0 / 12 / 0 | fully generated | both axes come from code |
 | cdc-evidence | hand (mutation shapes) | engines with a `src/source/<engine>/cdc.rs` (`cdc_evidence_matrix_guard.rs`) | 0 / 0 / 19 / 66 sound | stays hand | a cell grades whether a mutant is caught; that is a review verdict |
 | cdc | hand | `SourceType`, text | 152 / 3 / 145 / 0 | semi-generated | some `na` are CDC capabilities |
@@ -298,7 +298,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 |---|---|---|---|---|---|
 | attestation | R | published claims, each tagged on the test that grades it | none | none | none |
 | behaviour | P | deleted as a matrix: `mode_*` rows fold into cycle (`ExportMode`, `crates/rivet-config/src/config/export.rs:864`); `config_*` rows into cross-config; `incremental_settle` and `query_text_non_ascii` become scenario rows of cross-config. Done 2026-12-23: the tests of the `mode_*` rows were already rows of chunking and cli-flag, so nothing moved to cycle | - | - | none |
-| cdc-axis | A | config fields from `schema_for!(CdcExportConfig)` (`crates/rivet-config/src/config/cdc.rs:42`, derives `JsonSchema`); crash points from `CdcPhase::ALL` (to add); shape axes as scenario rows | none; coverage from the scenario attribute of each body | none | none |
+| cdc-axis | A | `CdcField::ALL`, `CdcHook::ALL` and `CdcPromise::ALL` (`tests/scenarios/src/cdc_axis.rs`), harness axes (decision 1); `the_cdc_axis_rows_are_the_fields_and_the_crash_points_of_a_stream` holds the fields equal to `CdcExportConfig` in the published schema and the points equal to the `cdc_…` points of the product | `SourceType::ALL` | `CdcField::engines`: a field of one engine's stream has that engine's cell only (`only:`) | none |
 | cdc-cli-surface | A | `CdcFlag::ALL` (`tests/scenarios/src/cdc_flag.rs`), a harness axis (decision 1): one variant per flag of `rivet cdc`; `the_cdc_flag_rows_are_the_flags_of_the_command` holds it equal to the clap tree through the generated reference | `SourceType::ALL` (`crates/rivet-core/src/engine.rs:39`) | `CdcFlag::engines`: an option of one engine's stream has that engine's cell only (`only:`); the command accepts it on every other engine and does not read it | none |
 | cdc-evidence | R | seeded recall over `dev/seeded` | engines from `SourceType::answer(Capability::Mode(Cdc))`, not file presence | capability answer | none |
 | cdc | S | scenario attribute; op rows from `ChangeOp::ALL` (to add on `crates/rivet-source/src/source/cdc/mod.rs:123`) | `SourceType::ALL` | `Capability::Mode(Cdc)`, `CdcMultiTable`, `CdcPublication`, `ContinuousCdc` | none |
@@ -340,7 +340,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | `CommonKind::ALL` through `enum_with_all!` on `CommonKind` (`crates/rivet-core/src/types/kind.rs:7`), done 2026-12-24, with `EngineTypes::common_kinds`, each engine's own answer read off its type mapping | `rivet-core` | the test-local `const ALL: [CommonKind; 16]` (`crates/rivet-core/src/types/kind_doc.rs:10`) and the hand map `RIVET_TYPE_ROWS`, both deleted | type-fidelity, cdc-type-fidelity, warehouse-load, csv-fidelity |
 | `EngineTypes::native_types`, done 2026-12-24: the names of the native types the engine's own mapping delivers, enumerated from the wire types it reads | each engine crate | the review that a new native type has a type-capability row | type-capability |
 | `PartitionForm::VARIANT_NAMES` and `Granularity::ALL`, done 2026-12-24; no `PartitionKind`, which only a test would read | `rivet-config` | the hand load-spec rows | load-spec |
-| `CdcPhase` with `ALL`, one variant per crash point | `rivet-core`, beside `test_hook` (`crates/rivet-core/src/test_hook.rs:77`) | the seven `maybe_panic_at("cdc_…")` strings (`src/pipeline/cdc/mod.rs:95`, `:100`; `src/pipeline/cdc/sink.rs:388`, `:412`, `:414`, `:416`, `:606`) | cdc-axis, durability-ordering |
+| `CdcHook` with `ALL`, one variant per crash point, done 2026-12-25 in the harness; no product `CdcPhase`, which only a test would read | `tests/scenarios` | the seven `maybe_panic_at("cdc_…")` strings | cdc-axis |
 | `Runner` {batch runner, CDC}, done 2026-12-24 in the harness over the product's `BatchRunner::ALL`; no product enum, which only a test would read | `tests/scenarios` | the hand `cdc` column beside `BatchRunner::ALL` | durability-ordering, runner-coverage |
 | `ChangeOp::ALL` through `enum_with_all!` | `rivet-source` | hand op rows | cdc |
 | `CdcFlag` with `ALL` and `engines()`, done 2026-12-25 in the harness; no product `CdcOption`, which only a test would read | `tests/scenarios` | the hand engine column of engine-owned `cdc` flags (`--slot`, `--server-id`, `--capture-instance`) | cdc-cli-surface |
@@ -382,7 +382,7 @@ A report's guard checks that the file equals its generator's output and that eve
 | 2 | `CommonKind::ALL` | type-fidelity, warehouse-load, cdc-type-fidelity, csv-fidelity | no |
 | 3 | `EngineTypes::native_types` | type-capability | no |
 | 4 | `PartitionForm::VARIANT_NAMES`, `Granularity::ALL` | load-spec | no |
-| 5 | `CdcPhase` | cdc-axis | no |
+| 5 | `CdcField` and `CdcHook`, in `tests/scenarios` | cdc-axis | no |
 | 6 | `SourceMethod`, in `tests/scenarios` | source-conformance | no |
 | 7 | `Runner`, in `tests/scenarios` | durability-ordering, runner-coverage | no |
 | 8 | `FuzzTarget`, in `tests/scenarios` | fuzz | no |

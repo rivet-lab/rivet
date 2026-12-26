@@ -2300,6 +2300,9 @@ impl Drop for OracleChangeStream {
 }
 
 impl ChangeStream for OracleChangeStream {
+    fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+        None
+    }
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
         if self.queue.is_empty()
             && let Some(why) = &self.truncated
@@ -2438,9 +2441,8 @@ pub(crate) fn refuse_unmet_prerequisites(
     seeded!(
         "check-skips-the-right-to-read-the-log",
         Ok(()),
-        enter_the_root(&conn, &con_name).and_then(|()| refuse_an_unreadable_log(&conn))
-    )?;
-    root_identity(&conn, con_name, con_dbid).map(drop)
+        root_identity(&conn, con_name, con_dbid).map(drop)
+    )
 }
 
 /// What the capture reads in the root, as the catalog names it; the login needs a right on each.

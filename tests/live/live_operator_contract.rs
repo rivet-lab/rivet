@@ -910,10 +910,12 @@ fn mongo_read_only_state() {
 fn read_only_state_on(mut rig: Rig) {
     for shape in [Local::State, Local::StateDirectory] {
         let locked = rig.read_only(shape);
+        let refused = Refused::by_code("RIVET_STATE_NOT_WRITABLE", 1);
+        rig.refused_before_the_run(true, SQLITE_STATE, refused);
         let said = rig.refuses_twice_then(
             &["run"],
             SQLITE_STATE,
-            Refused::by_code("RIVET_STATE_NOT_WRITABLE", 1),
+            refused,
             vec![Remedy::new(
                 "Make the state database writable and run again.",
                 Then::DeliversTheSource,
@@ -2010,12 +2012,7 @@ fn corrupt_checkpoint_is_refused_by_code(s: CdcScenario, delete_alone: Then) {
 
 /// `rivet check`, `doctor`, `plan` (a batch export has one) and `run` each refuse the config of `rig` as `want`.
 fn every_command_refuses(rig: &Rig, batch: bool, want: Refused) {
-    for command in ["check", "doctor", "plan"] {
-        if command != "plan" || batch {
-            eprintln!("rivet {command}");
-            assert_refused(&rig.cli(&[command]), want);
-        }
-    }
+    rig.refused_before_the_run(batch, &[], want);
     assert_refused(&rig.run(), want);
 }
 
@@ -2216,6 +2213,42 @@ fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command(kind: SourceTy
     );
     s.rig.set_top_line(&load(s.pk()));
     s.rig.run_ok();
+}
+
+/// A change stream over a state it cannot write, and one over a prefix that holds a batch export's manifest: check, doctor and run give one refusal.
+fn a_stream_with_no_place_to_store_is_refused_by_every_command(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let s = stream_with_column(kind, "oc_streamplace", None, |r| r);
+    s.rig.run_ok();
+    let locked = s.rig.read_only(Local::State);
+    let unwritable = Refused::by_code("RIVET_STATE_NOT_WRITABLE", 1);
+    s.rig
+        .refused_before_the_run(false, SQLITE_STATE, unwritable);
+    assert_refused(&s.rig.run_with_envs(SQLITE_STATE), unwritable);
+    drop(locked);
+    std::fs::write(
+        s.rig.out_dir().join("manifest.json"),
+        br#"{"manifest_version":1,"run_id":"prior-batch","mode":"batch","parts":[]}"#,
+    )
+    .unwrap();
+    every_command_refuses(
+        &s.rig,
+        false,
+        Refused::by_code("RIVET_DEST_PREFIX_MODE_MISMATCH", 5),
+    );
+}
+
+/// A destination that names `{partition}` without `partition_by:`: check, doctor, plan and run give one refusal.
+fn a_partition_token_without_partition_by_is_refused_by_every_command(kind: SourceType) {
+    needs_source::<()>(kind);
+    let (rig, _, _guard) = full_rig(kind, "oc_token", 3);
+    every_command_accepts(&rig, 3);
+    let out = rig.out_dir().join("day={partition}");
+    every_command_refuses(
+        &rig.dest_path(out),
+        true,
+        Refused::by_code("RIVET_PLAN_PARTITION_TOKEN_UNEXPANDED", 1),
+    );
 }
 
 /// A change stream whose login lacks a right to read the log: check, doctor and run give one refusal, and pass once it is granted.
@@ -2888,22 +2921,79 @@ fn both_outputs_drain(files: &Rig, printed: &Rig, changes: usize) {
     );
 }
 
+/// A continuous run of `open` over a table with one waiting change and then silence, while `elsewhere` keeps writing to another table, ends by itself, writes that change and moves its checkpoint. The position it moved to.
+fn a_continuous_run_ends_over_a_silent_table(open: &Rig, mut elsewhere: impl FnMut()) -> String {
+    let at = || std::fs::read_to_string(open.checkpoint()).expect("a checkpoint");
+    let parts = || {
+        crate::common::files_under(&open.out_dir())
+            .iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "parquet"))
+            .count()
+    };
+    let (before, baseline) = (at(), parts());
+    let mut live = open.spawn_mid_run(&[], |_| true);
+    let t0 = std::time::Instant::now();
+    let ended = loop {
+        if let Some(status) = live.try_wait().unwrap() {
+            break status;
+        }
+        if t0.elapsed().as_secs() > 120 {
+            live.kill().unwrap();
+            panic!("a continuous run over a silent table did not end; checkpoint {before}");
+        }
+        elsewhere();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(ended.success(), "silence is not a failure: {ended}");
+    assert_eq!(parts(), baseline + 1, "the change it read is written");
+    assert_ne!(at(), before, "past the log it read");
+    at()
+}
+
+/// A reader that resumes at `position` prints the one change after it.
+fn resumes_with_one_change_at(position: &str, reader: Rig) {
+    std::fs::write(reader.checkpoint(), position).unwrap();
+    assert_eq!(reader.cli_cdc_ndjson(true).len(), 1, "after {position}");
+}
+
+/// `rig` with a baseline first, reading a replica set the cell starts itself.
+fn on_a_replica_set_of_its_own(rig: Rig) -> Rig {
+    rig.cdc("initial: snapshot")
+        .no_oracle("the rig oracle has no reader for a replica set the cell starts itself")
+}
+
 /// MongoDB: the oplog rolled past the resume token is refused as a log gap; rolled past an older token, with a run in between, it is not. Server-wide, hence on a replica set of the cell's own.
 fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     let rs = ThrowawayReplicaSet::start();
-    let mut s = CdcScenario::mongo_on(rs.port, "oc_gap", |r, _| {
-        r.cdc("initial: snapshot")
-            .no_oracle("the rig oracle has no reader for a replica set the cell starts itself")
-    });
+    let mut s = CdcScenario::mongo_on(rs.port, "oc_gap", |r, _| on_a_replica_set_of_its_own(r));
     s.insert(1);
     s.rig.run_ok();
     if after_a_changes_run {
         let printed = Rig::mongo_cdc(s.rig.cdc_table()).source_url(s.rig.cdc_source_url());
+        let reader = || Rig::mongo_cdc(s.rig.cdc_table()).source_url(s.rig.cdc_source_url());
+        let mut open = on_a_replica_set_of_its_own(reader());
+        let resumed = reader();
+        open.run_ok();
+        open.replace_cdc_line("until_current", "until_current: false");
         both_outputs_drain(&s.rig, &printed, 0);
         s.insert(2);
         both_outputs_drain(&s.rig, &printed, 1);
-        rs.roll_the_oplog(&|| both_outputs_drain(&s.rig, &printed, 0));
-        both_outputs_drain(&s.rig, &printed, 0);
+        let moved_to = std::cell::OnceCell::new();
+        let next = std::cell::RefCell::new(&mut s);
+        rs.roll_the_oplog(&|| {
+            both_outputs_drain(&next.borrow().rig, &printed, 0);
+            let mut tick = 0;
+            let path = open.cdc_source_url().rsplit('/').next().unwrap();
+            let other = MongoTest::connect(rs.port, path.split('?').next().unwrap());
+            let at = a_continuous_run_ends_over_a_silent_table(&open, || {
+                tick += 1;
+                other.append_int_id("oc_busy", tick, 1);
+            });
+            next.borrow_mut().insert(4);
+            moved_to.set(at).unwrap();
+        });
+        resumes_with_one_change_at(moved_to.get().unwrap(), resumed);
+        both_outputs_drain(&s.rig, &printed, 1);
     }
     s.update(1);
     s.insert(3);
@@ -2923,7 +3013,7 @@ fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     follow_rebaseline_remedy(&mut s.rig, true);
     assert_eq!(
         parquet_rows(&s.rig.out_dir().join("snapshot")),
-        if after_a_changes_run { 3 } else { 2 },
+        if after_a_changes_run { 4 } else { 2 },
         "the re-baseline run delivered every document the source holds"
     );
 }
@@ -2956,11 +3046,13 @@ fn mysql_binlogs_purged_past_the_checkpoint(after_a_changes_run: bool) {
         crate::live_cdc_replica::ensure_replication();
     }
     let table = unique_name("oc_purge");
-    let _table = ReplicatedTable(table.clone());
-    p.query_drop(format!(
-        "CREATE TABLE {table} (id BIGINT PRIMARY KEY, v BIGINT)"
-    ))
-    .unwrap();
+    let tables = [table.clone(), format!("{table}_busy")].map(ReplicatedTable);
+    for ReplicatedTable(name) in &tables {
+        p.query_drop(format!(
+            "CREATE TABLE {name} (id BIGINT PRIMARY KEY, v BIGINT)"
+        ))
+        .unwrap();
+    }
     let mut seen = 0;
     let mut write = |p: &mut mysql::Conn, r: &mut mysql::Conn, id: i64| {
         p.query_drop(format!("INSERT INTO {table} VALUES ({id}, {id})"))
@@ -2981,9 +3073,9 @@ fn mysql_binlogs_purged_past_the_checkpoint(after_a_changes_run: bool) {
         .source_url(REPLICA_RIVET)
         .cdc("initial: snapshot");
     rig.run_ok();
-    let purge = |r: &mut mysql::Conn, between: &dyn Fn()| {
+    let purge = |r: &mut mysql::Conn, between: &mut dyn FnMut(&mut mysql::Conn)| {
         r.query_drop("FLUSH BINARY LOGS").unwrap();
-        between();
+        between(r);
         let last: mysql::Row = r.query_first("SHOW MASTER STATUS").unwrap().unwrap();
         let file: String = last.get(0).unwrap();
         r.query_drop(format!("PURGE BINARY LOGS TO '{file}'"))
@@ -2992,14 +3084,34 @@ fn mysql_binlogs_purged_past_the_checkpoint(after_a_changes_run: bool) {
     if after_a_changes_run {
         let printed = Rig::mysql_cdc(&table).source_url(REPLICA_RIVET);
         let drain = |changes| both_outputs_drain(&rig, &printed, changes);
+        let mut open = Rig::mysql_cdc(&table)
+            .source_url(REPLICA_RIVET)
+            .cdc("initial: snapshot")
+            .cdc("max_events: 2");
+        open.run_ok();
+        open.replace_cdc_line("until_current", "until_current: false");
         drain(0);
         write(&mut p, &mut r, 2);
         drain(1);
-        purge(&mut r, &|| drain(0));
-        drain(0);
+        let mut moved_to = String::new();
+        purge(&mut r, &mut |r| {
+            drain(0);
+            let mut other = mysql::Conn::new(REPLICA_PRIMARY).unwrap();
+            let mut tick = 0;
+            moved_to = a_continuous_run_ends_over_a_silent_table(&open, || {
+                tick += 1;
+                other
+                    .query_drop(format!("REPLACE INTO {} VALUES (1, {tick})", tables[1].0))
+                    .unwrap();
+            });
+            write(&mut p, r, 4);
+        });
+        let resumed = Rig::mysql_cdc(&table).source_url(REPLICA_RIVET);
+        resumes_with_one_change_at(&moved_to, resumed);
+        drain(1);
     }
     write(&mut p, &mut r, 3);
-    purge(&mut r, &|| ());
+    purge(&mut r, &mut |_| ());
     rig.refuses_twice_and_walks_out(
         &["run"],
         &[],
@@ -10114,6 +10226,78 @@ fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_oracle() {
 fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_stream_keyed_by_a_missing_column_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_no_place_to_store_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_with_no_place_to_store_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_no_place_to_store_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_with_no_place_to_store_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_no_place_to_store_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_with_no_place_to_store_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_no_place_to_store_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_with_no_place_to_store_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_no_place_to_store_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_with_no_place_to_store_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partition_token_without_partition_by_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_partition_token_without_partition_by_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partition_token_without_partition_by_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_partition_token_without_partition_by_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partition_token_without_partition_by_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_partition_token_without_partition_by_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partition_token_without_partition_by_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_partition_token_without_partition_by_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partition_token_without_partition_by_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_partition_token_without_partition_by_is_refused_by_every_command(SourceType::Mongo)
 }
 
 #[test]

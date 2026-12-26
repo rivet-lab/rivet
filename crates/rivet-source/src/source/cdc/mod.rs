@@ -209,13 +209,14 @@ impl Position {
         }
     }
 
-    /// Persist atomically (temp file + rename) so a crash never leaves a torn checkpoint that would resume from a corrupt position.
+    /// Persist atomically and durably (temp file, sync, rename) so neither a crash nor a power loss leaves a torn checkpoint or none.
     pub fn save(&self, path: &Path) -> Result<()> {
         use anyhow::Context as _;
+        use std::io::Write as _;
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)
+            crate::durable::create_dir_all(parent)
                 .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
                 .with_context(|| format!("creating checkpoint directory '{}'", parent.display()))?;
         }
@@ -224,13 +225,12 @@ impl Position {
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
         let tmp = path.with_extension(format!("tmp.{}.{nanos:x}", std::process::id()));
-        std::fs::write(
-            &tmp,
-            serde_json::to_vec(&self.0).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?,
-        )
-        .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
-        .with_context(|| format!("writing checkpoint '{}'", path.display()))?;
-        std::fs::rename(&tmp, path)
+        let bytes = serde_json::to_vec(&self.0).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?;
+        let staged = std::fs::File::create(&tmp)
+            .and_then(|mut f| f.write_all(&bytes).map(|()| f))
+            .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
+            .with_context(|| format!("writing checkpoint '{}'", path.display()))?;
+        crate::durable::publish(&staged, &tmp, path)
             .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
             .with_context(|| format!("committing checkpoint '{}'", path.display()))?;
         Ok(())
@@ -427,7 +427,11 @@ fn raise_deferred(poison: &Option<String>) -> Result<()> {
 
 /// The seam every engine reader satisfies: a blocking pull of canonical changes.
 pub trait ChangeStream {
+    /// The next change; `None` when the stream has ended, or waits for more log ([`ChangeStream::waiting`]).
     fn next_change(&mut self) -> Option<Result<ChangeEvent>>;
+
+    /// The wait a stream that stays up is in after it handed out nothing; `None` once it has ended.
+    fn waiting(&mut self) -> Option<&mut dyn Waiting>;
 
     /// What the capture can supply for `tables`, asked on this stream's own connection; a question the server did not answer is an error, never [`RowImage::Whole`].
     fn row_image(&mut self, _tables: &[String]) -> Result<RowImage>;
@@ -452,6 +456,15 @@ pub trait ChangeStream {
 
     /// Which engine this stream speaks — required, never defaulted.
     fn engine(&self) -> SourceType;
+}
+
+/// A stream that waits for more log, asked outside a transaction and with nothing left to hand out.
+pub trait Waiting {
+    /// Whether the stream has read the log up to where it ended at open.
+    fn caught_up(&self) -> bool;
+
+    /// End the stream where it stands, refused when what it read may no longer be trusted.
+    fn stop(&mut self) -> Result<()>;
 }
 
 /// The resident bytes of the changes one buffer holds.
@@ -542,7 +555,7 @@ pub fn run(
         return Err(open_partial_image_refusal(stream.engine(), &why));
     }
     let eng = stream.engine();
-    let mut drain = Drain::new(stream, checkpoint.as_deref(), max_events);
+    let mut drain = Drain::new(stream, &tables, checkpoint.as_deref(), max_events);
     let printed = emit_ndjson(&mut drain, eng, &tables);
     let acked = seeded!("stdout-drain-never-acks", Ok(()), drain.ack());
     printed?;
@@ -551,7 +564,7 @@ pub fn run(
     if kept_behind {
         return Ok(());
     }
-    drain.close(&tables).map(drop)
+    drain.close().map(drop)
 }
 
 /// The emit loop of [`run`]; the drain's last commit ends at the last commit boundary whose lines were all printed.
@@ -1793,6 +1806,9 @@ mod mod_decisions {
     fn an_adapter_that_resolves_no_identity_returns_none_not_a_fabricated_pair() {
         struct Unresolving;
         impl ChangeStream for Unresolving {
+            fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+                None
+            }
             fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
                 None
             }
@@ -2344,6 +2360,9 @@ mod tests {
                 SourceType::Postgres
             }
 
+            fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+                None
+            }
             fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
                 self.0.pop_front().map(Ok)
             }
@@ -2493,6 +2512,22 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// The source is told of a position only after the disk holds it.
+    #[test]
+    fn a_saved_checkpoint_is_on_the_disk_when_save_returns() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("o.ckpt");
+        let pos = Position::new(serde_json::json!({"lsn": "0/10"}));
+        let steps = crate::durable::steps_of(|| pos.save(&path).unwrap());
+        let [bytes, name, names] = &steps[..] else {
+            panic!("{steps:?}");
+        };
+        assert_eq!(bytes.0, "sync");
+        assert_ne!(bytes.1, path, "the bytes are synced before the rename");
+        assert_eq!(name, &("rename", path.clone()));
+        assert_eq!(names, &("sync", d.path().to_path_buf()));
     }
 
     #[test]
@@ -2659,6 +2694,9 @@ mod tests {
             crate::config::SourceType::Postgres
         }
 
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
+        }
         fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
             self.0.take().map(Ok)
         }
@@ -2731,6 +2769,9 @@ mod tests {
     impl cdc::ChangeStream for Acked {
         fn engine(&self) -> crate::config::SourceType {
             crate::config::SourceType::Postgres
+        }
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
         }
         fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
             self.0.pop_front().map(Ok)
@@ -2887,6 +2928,9 @@ mod tests {
             crate::config::SourceType::Mysql
         }
 
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
+        }
         fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
             self.events.pop_front().map(Ok)
         }
@@ -2929,6 +2973,9 @@ mod tests {
 
         fn row_image(&mut self, _tables: &[String]) -> Result<cdc::RowImage> {
             Ok(self.1.clone())
+        }
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
         }
         fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
             self.0.pop_front().map(Ok)
@@ -3303,6 +3350,9 @@ mod tests {
             crate::config::SourceType::Postgres
         }
 
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
+        }
         fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
             panic!("run must not poll the stream when --max-events 0");
         }
