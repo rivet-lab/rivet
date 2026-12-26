@@ -80,6 +80,15 @@ The removal runs before the new run opens its row, and the dead row is closed on
 rows it finds keep no value. The copy it leaves behind restores v39, and the previous release refuses a
 v40 state until that copy is put back ("Rolling back an upgrade").
 
+## The checksum of every part (v41)
+
+`file_log.content_fingerprint` and `file_log.content_md5` hold the checksums rivet took of a part when it
+wrote it. A run that continues after a crash declares the parts written before the crash with them, so
+`rivet validate` compares every part of the manifest with what rivet wrote, on every destination. A row an
+older release wrote has none, and such a part stays declared without a checksum. The v41 migration only adds
+the two columns. The copy it leaves behind restores v40, and the previous release refuses a v41 state until
+that copy is put back ("Rolling back an upgrade").
+
 ## An upgrade beside a live run of the older release
 
 A migration changes the schema under every process that has the state open, and the older release

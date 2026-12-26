@@ -593,6 +593,30 @@ pub(crate) fn refuse_changed_chunk_plan(
     state.refuse_changed_run_shape(&plan.progress_key(), run_id)
 }
 
+/// Refuse to resume the interrupted chunk run `(id, plan hash)` when `plan` is not the plan it ran or its stored windows are not ones rivet writes.
+pub(super) fn refuse_unresumable_run(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    cp: &ChunkedPlan,
+    (rid, stored_hash): (&str, &str),
+    config_path: &str,
+) -> Result<()> {
+    refuse_changed_chunk_plan(state, plan, rid, cp, stored_hash, "resume", config_path)?;
+    let Err(why) = stored_windows(&state.list_chunk_tasks_for_run(rid)?) else {
+        return Ok(());
+    };
+    crate::rivet_bail!(
+        crate::error::codes::STATE_CHUNK_WINDOWS_BROKEN,
+        "export '{}': the chunk windows stored for interrupted run '{rid}' {why}. \
+         rivet never writes such windows, so the checkpoint was changed outside \
+         rivet, and resuming it would read keys twice or not at all. `rivet state \
+         reset-chunks -c {config_path} -e {}` abandons the run; the next run plans the \
+         export again and reads every key",
+        plan.export_name,
+        plan.export_name
+    )
+}
+
 pub(super) fn ensure_chunk_checkpoint_plan(
     state: &StateStore,
     plan: &ResolvedRunPlan,
@@ -612,27 +636,7 @@ pub(super) fn ensure_chunk_checkpoint_plan(
     if resume {
         match crashed {
             Some((rid, stored_hash)) => {
-                refuse_changed_chunk_plan(
-                    state,
-                    plan,
-                    &rid,
-                    cp,
-                    &stored_hash,
-                    "resume",
-                    config_path,
-                )?;
-                if let Err(why) = stored_windows(&state.list_chunk_tasks_for_run(&rid)?) {
-                    crate::rivet_bail!(
-                        crate::error::codes::STATE_CHUNK_WINDOWS_BROKEN,
-                        "export '{}': the chunk windows stored for interrupted run '{rid}' {why}. \
-                         rivet never writes such windows, so the checkpoint was changed outside \
-                         rivet, and resuming it would read keys twice or not at all. `rivet state \
-                         reset-chunks -c {config_path} -e {}` abandons the run; the next run plans the \
-                         export again and reads every key",
-                        plan.export_name,
-                        plan.export_name
-                    );
-                }
+                refuse_unresumable_run(state, plan, cp, (&rid, &stored_hash), config_path)?;
                 replan_resumed_run(state, &plan.export_name, &rid, chunks)?;
                 summary.run_id = rid.clone();
                 state.set_resume_run_id(progress.key(), &rid)?;

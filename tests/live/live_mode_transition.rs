@@ -137,6 +137,12 @@ fn transition_with(
             assert_eq!(added(), (1..=13).collect::<Vec<_>>());
         }
         Expect::Refused(names) => {
+            for command in ["check", "doctor", "plan"] {
+                let out = rig.cli(&[command]);
+                let said = String::from_utf8_lossy(&out.stderr);
+                assert!(!out.status.success(), "{command} passes a refused run");
+                assert!(said.contains("state reset"), "{command}: {said}");
+            }
             let said = rig.run_expect_fail();
             for n in names {
                 let n = &catalog_names(engine, n);
