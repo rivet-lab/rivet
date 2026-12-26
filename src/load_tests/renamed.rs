@@ -107,6 +107,16 @@ fn a_rename_taken_back_and_no_rename_read_every_part_as_it_is() {
     assert_eq!(none, [(owned(&["gs://b/p/a1"]), owned(&["w"]))]);
 }
 
+/// Only a change stream carries a rename: a full load makes its table anew under the names of now.
+#[test]
+fn a_full_load_carries_no_rename() {
+    let runs = [run("a", 1, &["a1"], &[("w", "x", None)])];
+    let mut full = plan(&["x"]);
+    assert!(!Renames::of(&full, &runs).unwrap().is_empty());
+    full.mode = LoadMode::Full;
+    assert!(Renames::of(&full, &runs).unwrap().is_empty());
+}
+
 /// A told value follows its column to the name it has now.
 #[test]
 fn a_run_names_a_column_as_it_was_when_the_run_ended() {
@@ -200,6 +210,8 @@ fn a_rename_the_table_cannot_take_is_refused() {
         .owed(&unsafe_name, &FakeLoader::default())
         .unwrap_err();
     crate::error::assert_coded(&cannot, CONFLICT, 5);
+    let said = format!("{cannot:#}");
+    assert!(said.contains("`w` to `x y`"), "{said}");
 }
 
 /// Where the source has a new column under the old name, a table with the old name after the new one took the rename in an earlier load.

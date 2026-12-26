@@ -877,6 +877,24 @@ mod tests {
         section(v).unwrap()
     }
 
+    /// ClickHouse sees another type; the timestamps are one type to it.
+    #[test]
+    fn a_load_stops_at_a_retype_only_where_the_warehouse_type_changes() {
+        const MICROS: &str = "Timestamp(Microsecond, None)";
+        const NANOS: &str = "Timestamp(Nanosecond, None)";
+        for (was, now, stops) in [
+            ("Int32", "Int64", true),
+            ("Int32", "Int32", false),
+            (MICROS, NANOS, false),
+            (MICROS, "Utf8", true),
+            ("Utf8", MICROS, true),
+        ] {
+            let clickhouse = LoadTargetKind::Clickhouse.stops_at_a_retype(was, now);
+            assert_eq!(clickhouse, stops, "{was} to {now}");
+            assert!(!LoadTargetKind::Bigquery.stops_at_a_retype(was, now));
+        }
+    }
+
     #[test]
     fn a_load_block_needs_its_own_targets_fields_and_none_of_the_others() {
         let bq = bigquery(serde_json::json!({}));

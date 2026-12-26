@@ -5816,6 +5816,27 @@ mod tests {
         }
     }
 
+    /// The renames of a run follow one another, each told how many of the run's parts were written before it.
+    #[test]
+    fn renames_seen_in_an_open_run_keep_their_place_among_its_parts() {
+        let named = |from: &str, to: &str| {
+            let rename = ColumnRename {
+                from: from.into(),
+                to: to.into(),
+                parts_before: None,
+            };
+            Fills::default().under_new_names(vec![rename])
+        };
+        let first = named("a", "b").after(Fills::default(), 0);
+        let both = named("b", "c").after(first, 2);
+        let told: Vec<_> = both
+            .renamed
+            .iter()
+            .map(|r| (r.from.as_str(), r.to.as_str(), r.parts_before))
+            .collect();
+        assert_eq!(told, [("a", "b", None), ("b", "c", Some(2))]);
+    }
+
     /// The fill of `c`, whose earlier rows hold `old`.
     fn c_was_old() -> Fills {
         let held = vec![("c".to_string(), RivetValue::Bytes(b"old".to_vec()))];

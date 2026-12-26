@@ -881,6 +881,8 @@ mod tests {
         assert_eq!(kept(), Some(1));
         keep_baseline_marks(&state, "e", "t", &[]).unwrap();
         assert_eq!(kept(), Some(0));
+        let of_another = state.get_stored_schema(&baseline_marks_key("e", "u"));
+        assert_eq!(of_another.unwrap(), None);
     }
 
     /// Before the stream's first run the marks kept with the baseline answer.

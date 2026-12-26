@@ -2268,6 +2268,11 @@ fn an_append_reads_a_part_under_the_names_it_holds() {
     let rename = "ALTER TABLE `p.d.t__changes__staging` RENAME COLUMN `w` TO `x`;";
     assert!(sent.iter().any(|s| s == rename), "{sent:#?}");
 
+    let lookalikes = ["id", "x"].map(|name| (format!("\u{456}{name}"), name.to_string()));
+    let of_file = on(&stand).renamed(lookalikes.into()).file_renames(&specs);
+    let want = [("\u{456}id", "id"), ("w", "x")].map(|(held, now)| (held.into(), now.into()));
+    assert_eq!(of_file.unwrap(), want);
+
     let stand = world(&[], |_| Job::Scalar(0));
     let specs = [typed("id", BqType::Int64), held(FileColumn::Absent)];
     let refused = on(&stand).append_changelog("t", &specs, &uris(), &pk, None);
