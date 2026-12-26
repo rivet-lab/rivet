@@ -1183,13 +1183,13 @@ mod tests {
                 std::fs::write(path, serde_json::to_vec(m).unwrap()).unwrap();
             }
             std::fs::write(dir.path().join("manifest.json"), b"{}").unwrap();
-            let realized = Some(Realized {
+            let split = || Realized {
                 dest: local_dest(dir.path()),
                 family: "orders".into(),
                 seeds: std::collections::BTreeMap::new(),
-            });
-            let quality = share_quality(&realized, &[], vec![earlier]).unwrap();
-            let realized = realized.unwrap();
+            };
+            let quality = share_quality(&Some(split()), &[], vec![earlier]).unwrap();
+            let realized = split();
             if refused {
                 quality.refuse();
             }
