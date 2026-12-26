@@ -137,7 +137,7 @@ impl Read for TdsWrapped {
         if self.left == 0 {
             let mut head = [0u8; 8];
             self.inner.read_exact(&mut head)?;
-            self.left = usize::from(u16::from_be_bytes([head[2], head[3]])).saturating_sub(8);
+            self.left = usize::from(u16::from_be_bytes([head[2], head[3]])).max(8) - 8;
         }
         let want = buf.len().min(self.left);
         let n = self.inner.read(&mut buf[..want])?;

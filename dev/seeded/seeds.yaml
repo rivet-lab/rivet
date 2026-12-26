@@ -11448,6 +11448,33 @@ seeds:
           - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
 
 
+  - name: run-history-read-by-export-name
+    class: "a reader of an export's run history asks by the export's name alone, so the runs of another source under the same name are estimated from and graded as this source's: `validate` reports a lost delivery (exit 3) for a source that never delivered there"
+    history: "2026-12-26 - pull request 1467, reproduced on main 5ad186a9: validate exit 3 with RIVET_VERIFY_DELIVERY_ABSENT, and check estimated about 60 rows for a table of 10"
+    scope: source
+    switch: run-history-read-by-export-name
+    engines:
+      postgres:
+        cells:
+          - validate_calls_a_delivery_lost_only_for_its_own_source_postgres
+          - "lib:every_history_reader_leaves_out_the_runs_of_another_source"
+      mysql:
+        cells:
+          - validate_calls_a_delivery_lost_only_for_its_own_source_mysql
+          - "lib:every_history_reader_leaves_out_the_runs_of_another_source"
+      mssql:
+        cells:
+          - validate_calls_a_delivery_lost_only_for_its_own_source_mssql
+          - "lib:every_history_reader_leaves_out_the_runs_of_another_source"
+      oracle:
+        cells:
+          - validate_calls_a_delivery_lost_only_for_its_own_source_oracle
+          - "lib:every_history_reader_leaves_out_the_runs_of_another_source"
+      mongo:
+        cells:
+          - validate_calls_a_delivery_lost_only_for_its_own_source_mongo
+          - "lib:every_history_reader_leaves_out_the_runs_of_another_source"
+
   - name: pg-fetch-sized-without-rounding
     class: "a FETCH is sized by the plain row width while the server rounds each held row up to a power of two, so every FETCH outgrows `work_mem` and the source writes the table to temp files"
     history: "2026-12-25 - #1861: a 60 MB table cost PostgreSQL 55 MB of temp files at the default work_mem, v0.34.0 and main alike"

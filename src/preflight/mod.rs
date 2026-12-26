@@ -136,6 +136,24 @@ fn exports_as_planned(
         .collect()
 }
 
+/// Lay what the last run of each described export measured over its diagnostic; a state that cannot be opened changes nothing.
+fn overlay_history(
+    diagnostics: &mut [ExportDiagnostic],
+    described: &[&ExportConfig],
+    config: &Config,
+    config_path: &str,
+) {
+    let Ok(state) = crate::state::StateStore::open(config_path) else {
+        return;
+    };
+    let source = config.source.state_key();
+    for d in diagnostics {
+        if let Some(e) = described.iter().find(|e| e.name == d.export_name) {
+            analysis::overlay_measured_rows(d, e, config.source.source_type, &source, &state);
+        }
+    }
+}
+
 /// The `Mode:` line of a `mode: chunked` export the planner runs as one unchunked pass; `None` for any other.
 fn one_pass_note(
     export: &ExportConfig,
@@ -234,13 +252,7 @@ pub fn check(
     let described: Vec<&ExportConfig> = planned.iter().collect();
     let mut diagnostics =
         crate::plan::preflight::diagnose_exports(crate::engines::ENGINES, &config, &described)?;
-    if let Ok(state) = crate::state::StateStore::open(config_path) {
-        for d in &mut diagnostics {
-            if let Some(e) = described.iter().find(|e| e.name == d.export_name) {
-                analysis::overlay_measured_rows(d, e, config.source.source_type, &state);
-            }
-        }
-    }
+    overlay_history(&mut diagnostics, &described, &config, config_path);
     for (d, raw) in diagnostics.iter_mut().zip(&exports) {
         if let Some(note) = one_pass_note(raw, strategies.get(&raw.name)) {
             d.mode = note;
@@ -653,6 +665,76 @@ mod tests {
             },
             ..crate::config::sample_export(name)
         }
+    }
+
+    /// A check of a source that cannot be reached is an error, never a verdict.
+    #[test]
+    fn a_check_of_an_unreachable_source_gives_no_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rivet.yaml");
+        std::fs::write(
+            &path,
+            "source: { type: postgres, url: \"postgresql://u@127.0.0.1:1/app\" }\nexports:\n  - { name: a, table: a, mode: full, format: parquet, destination: { type: local, path: ./a } }\n",
+        )
+        .unwrap();
+        let checked = crate::preflight::check(
+            path.to_str().unwrap(),
+            None,
+            None,
+            false,
+            false,
+            false,
+            None,
+            &Default::default(),
+        );
+        crate::error::assert_coded(&checked.unwrap_err(), "RIVET_SOURCE_CONNECT_FAILED", 2);
+    }
+
+    /// The measured row count of a run lands on the diagnostic of its own export and on no other.
+    #[test]
+    fn a_measured_run_is_laid_over_its_own_export_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("rivet.yaml");
+        let config_path = config_path.to_str().unwrap();
+        let export = |name: &str| {
+            format!(
+                "  - {{ name: {name}, table: {name}, mode: full, format: parquet, destination: {{ type: local, path: ./{name} }} }}\n"
+            )
+        };
+        let config = Config::from_yaml(&format!(
+            "source: {{ type: postgres, url: \"postgresql://h/d\" }}\nexports:\n{}{}",
+            export("a"),
+            export("b")
+        ))
+        .unwrap();
+        crate::state::StateStore::open(config_path)
+            .unwrap()
+            .record_metric_full(&crate::state::MetricRow {
+                source_type: Some("postgres".into()),
+                export_name: "b".into(),
+                run_id: "r1".into(),
+                total_rows: 60,
+                status: "success".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut diagnostics = [sample_diagnostic("a"), sample_diagnostic("b")];
+        for d in &mut diagnostics {
+            d.mode = "full".into();
+            d.row_estimate = Some(7);
+        }
+        super::overlay_history(
+            &mut diagnostics,
+            &[&config.exports[1]],
+            &config,
+            config_path,
+        );
+        assert_eq!(
+            diagnostics
+                .each_ref()
+                .map(|d| (d.row_estimate, d.row_source.is_some())),
+            [(Some(7), false), (Some(60), true)]
+        );
     }
 
     /// A representative incremental diagnostic for the `--json` serialization tests.

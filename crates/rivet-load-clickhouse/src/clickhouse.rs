@@ -1562,16 +1562,13 @@ fn refuse_unholdable_temporals(
 fn parquet_footer(file: &[u8]) -> Result<parquet::file::metadata::ParquetMetaData> {
     use parquet::file::metadata::{FooterTail, ParquetMetaDataReader};
     const TAIL: usize = 8;
-    let tail: [u8; TAIL] = file
-        .get(file.len().saturating_sub(TAIL)..)
-        .and_then(|t| t.try_into().ok())
-        .ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,
-                "too short to be a Parquet file",
-            )
-        })?;
-    let len = FooterTail::try_new(&tail)
+    let tail = file.last_chunk::<TAIL>().ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,
+            "too short to be a Parquet file",
+        )
+    })?;
+    let len = FooterTail::try_new(tail)
         .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?
         .metadata_length();
     let footer = file

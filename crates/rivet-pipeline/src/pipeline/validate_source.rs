@@ -157,7 +157,13 @@ pub(crate) fn compare(
         &source.non_null
     );
     for (col, &src_nn) in checked {
-        let expected = src_nn.saturating_sub(nulled.get(col).copied().unwrap_or(0));
+        let as_null = nulled.get(col).copied().unwrap_or(0);
+        let Some(expected) = src_nn.checked_sub(as_null) else {
+            out.push(format!(
+                "column '{col}': the source holds {src_nn} non-NULL values, fewer than the {as_null} the run wrote as NULL"
+            ));
+            continue;
+        };
         match file.non_null.get(col) {
             Some(&got) if got == expected => {}
             Some(&got) => out.push(format!(
@@ -304,7 +310,12 @@ mod tests {
             1
         );
         let over = BTreeMap::from([("a".to_string(), 9)]);
-        assert!(compare(&counts(1, &[("a", 1)]), &counts(1, &[("a", 0)]), &over).is_empty());
+        assert_eq!(
+            compare(&counts(1, &[("a", 1)]), &counts(1, &[("a", 0)]), &over),
+            [
+                "column 'a': the source holds 1 non-NULL values, fewer than the 9 the run wrote as NULL"
+            ]
+        );
     }
 
     /// The columns `meta_columns` appends are not counted at the source; every query column is.

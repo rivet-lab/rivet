@@ -788,9 +788,7 @@ impl ExportSink {
             if batch_bytes > limit {
                 let batch_mb = batch_bytes / (1024 * 1024);
                 let limit_mb = limit / (1024 * 1024);
-                let suggested = dest_batch
-                    .num_rows()
-                    .saturating_mul(limit)
+                let suggested = (dest_batch.num_rows() * limit)
                     .checked_div(batch_bytes)
                     .unwrap_or(1)
                     .max(1);
