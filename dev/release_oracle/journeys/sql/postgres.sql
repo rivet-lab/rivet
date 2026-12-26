@@ -3,7 +3,7 @@ CREATE TABLE {t}(id bigint primary key, customer_id int not null, name text not 
 CREATE INDEX ON {t}(updated_at);
 
 -- insert
-INSERT INTO {t} SELECT g, g%97, 'Имя '||g||' ünï 雪', (g*7%100000)/100.0, timestamp '2026-01-01 00:00:00.123456'+g*interval '1 second', CASE WHEN g%5=0 THEN NULL ELSE 'n'||g END FROM generate_series({a},{b}) g;
+INSERT INTO {t} SELECT g, g%97, 'Имя '/* allow-cyrillic */||g||' ünï 雪', (g*7%100000)/100.0, timestamp '2026-01-01 00:00:00.123456'+g*interval '1 second', CASE WHEN g%5=0 THEN NULL ELSE 'n'||g END FROM generate_series({a},{b}) g;
 
 -- rows
 SELECT concat_ws('|',id,customer_id,name,amount,to_char(updated_at,'YYYY-MM-DD HH24:MI:SS.US'),coalesce(note,'<NULL>')) FROM {t};

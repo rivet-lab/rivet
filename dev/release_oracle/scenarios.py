@@ -47,7 +47,7 @@ from pathlib import Path
 from tempfile import mkdtemp
 
 try:  # importable both as a package module and as a plain sibling file
-    from .core import (GREEN_CELLS, HERE, blessing, RAN_LIVE_MODULES, RAN_LIVE_TESTS, ROOT, SKIP_ALLOWED, self_skipped, Ledger, SkipCause, Proc, Status, container_for_port, docker, docker_exec, have,
+    from .core import (GREEN_CELLS, HERE, blessing, RAN_LIVE_MODULES, RAN_LIVE_TESTS, ROOT, SKIP_ALLOWED, self_skipped, Ledger, SkipCause, Proc, Status, container_for_port, docker, docker_exec, first_error, have,
                        keep_failure_log, mysql_client, nextest_filter, nextest_outcomes, nextest_panics, nextest_passed, nextest_started, port_of, release_bin_env,
                        rivet, rivet_bin, run, sqlcmd, test_passed)
     from ..pytools.duckcli import ARGV as DUCKDB
@@ -67,6 +67,7 @@ except ImportError:  # pragma: no cover - depends on how the driver is invoked
         container_for_port,
         docker,
         docker_exec,
+        first_error,
         have,
         keep_failure_log,
         mysql_client,
@@ -688,15 +689,25 @@ def gcs_pull(bucket: str, prefix: str, dest: Path, *flags: str, endpoint: str = 
     return int(p.stdout.strip())
 
 
+def s3_pull(bucket: str, prefix: str, dest: Path) -> int:
+    """Objects DuckDB brought down whole from MinIO; the runner needs no S3 client."""
+    import duckdb
+
+    root = f"s3://{bucket}/{prefix}/"
+    with duckdb.connect() as con:
+        got = con.execute(f"{S3_HTTPFS_PREAMBLE}SELECT filename, content FROM read_blob('{root}**')").fetchall()
+    for name, content in got:
+        path = dest / name.removeprefix(root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    return len(got)
+
+
 def pull_prefix(store: str, bucket: str, prefix: str, dest: Path) -> bool:
-    """Download a store prefix WHOLE into `dest` (manifests included) with the store's own client; False when the client is absent or nothing came down."""
+    """Download a store prefix WHOLE into `dest` (manifests included) through the store's own protocol; False when a client is absent or nothing came down."""
     dest.mkdir(parents=True, exist_ok=True)
     if store == "s3":
-        if not have("mc"):
-            return False
-        run(["mc", "alias", "set", "rivetgate", "http://127.0.0.1:9000",
-             MINIO_ACCESS_KEY, MINIO_SECRET_KEY])
-        return run(["mc", "cp", "--recursive", f"rivetgate/{bucket}/{prefix}/", str(dest)]).ok
+        return s3_pull(bucket, prefix, dest) > 0
     if store == "gcs":
         return gcs_pull(bucket, prefix, dest, "--all") > 0
     if store == "azure":
@@ -729,7 +740,8 @@ def store_dest(store: str, bucket: str, prefix: str) -> str | None:
             "      type: gcs\n"
             f"      bucket: {bucket}\n"
             f"      prefix: {prefix}/\n"
-            "      endpoint: http://127.0.0.1:4443"
+            "      endpoint: http://127.0.0.1:4443\n"
+            "      allow_anonymous: true"
         )
     if store == "azure":
         return (
@@ -893,6 +905,11 @@ def _init_cfg(engine: str, url: str, schema: str) -> Path | None:
     return out if ok else None
 
 
+def _export_config(dest_dir: Path, table: str, fmt: str) -> Path:
+    """The config `_export_local` writes for one export."""
+    return work_dir() / f"ex_{os.getpid()}_{dest_dir.parent.name}_{dest_dir.name}_{table.replace('.', '_')}_{fmt}.yaml"
+
+
 def _export_local(
     engine: str,
     url: str,
@@ -918,11 +935,7 @@ def _export_local(
     # at NONE of them, and gate11 caught the survivor as
     # `users-nothing-declared` (pg14) + `users src[150000]!=declared[300000]`
     # (pg18) — two versions on one config, one overwriting the other.
-    yaml_path = (
-        work_dir()
-        / f"ex_{os.getpid()}_{dest_dir.parent.name}_{dest_dir.name}"
-        f"_{table.replace('.', '_')}_{fmt}.yaml"
-    )
+    yaml_path = _export_config(dest_dir, table, fmt)
     shutil.rmtree(dest_dir, ignore_errors=True)
     if engine == "mongo":
         mode = "full"  # Mongo keyset is `source.mongo.page_size` (+ `parallel`), not chunk_by_key — see mongo_keyset.py
@@ -1031,20 +1044,44 @@ def sc_verdicts(led: Ledger, engine: str, tag: str, url: str) -> None:
         _failed(led, engine, tag, "verdicts", "-", f"verdicts DIVERGED: {diff}", diff)
 
 
+def typed_seed_faults(engine: str, url: str, table: str, out: Path, fmt: str) -> str:
+    """Every cell of a generated type table exported whole as `fmt`, graded against the literal that seeded it ("" when each value arrived)."""
+    from . import property_no_silent_null as psn
+    from . import typed_seed
+
+    cols, n_rows = [c for c in typed_seed.all_columns(engine) if c.table == table], typed_seed.tables(engine)[table]
+    p = _export_local(engine, url, table, out, "full", fmt)
+    if not p.ok:
+        return f"{table}-{fmt}-export[exit={p.returncode} {first_error(p.stderr)[:200]}] "
+    try:
+        got = psn.read_parts(out, fmt)
+        report = rivet("check", "-c", str(_export_config(out, table, fmt)), "--type-report", "--json", env={"ORACLE_URL": url}, timeout=NO_TIMEOUT)
+        bad = []
+        for col in cols:
+            text = psn.cell_text_graded(engine, col, "none")
+            expect = psn.server_text_of(url, table, col.name, n_rows) if text else None
+            if text and expect is None:
+                bad.append(f"`{col.name}` the source's own text could not be read")
+                continue
+            res = psn.grade_run(engine, col.name, p, p, psn.fidelity_of(report.stdout, col.name), out, fmt, col, n_rows, "none", list(col.lits),
+                                reader=lambda *_: got, expect=expect)
+            if res.klass:
+                bad.append(f"`{col.name}` {res.klass} {res.detail}")
+    except Exception as e:  # noqa: BLE001  (an oracle that cannot read is a FAIL)
+        return f"{table}-{fmt}-oracle-error({type(e).__name__}: {str(e)[:200]}) "
+    return f"{table}-{fmt}-VALUES-DIFFER({len(bad)} of {len(cols)} columns: {bad[:3]}) " if bad else ""
+
+
 # ── integrity + types + fidelity ─────────────────────────────────────────────
 def sc_integrity_types(led: Ledger, engine: str, tag: str, url: str) -> None:
     """Two independent oracles.
 
     (1) 150K `users` loss/dup — the source's own count+distinct against DuckDB's
         read of the exported parts.
-    (2) The type + fidelity matrix, compared to a DuckDB golden per engine with
-        TWO arguments that DuckDB (never rivet) reads back:
-          <tmt>       PARQUET readback — the binary/typed path (decimal
-                      precision, uuid nulling, timestamp shift, enum).
-          <tmt>__csv  CSV readback, read ALL-VARCHAR so the compare is on the
-                      exact TEXT the writer emitted (escape/quote/unicode/null
-                      fidelity) — the text-writer class the binary parquet path
-                      never exercises.
+    (2) The type matrix: every generated column (docs/type-capability-matrix.yaml) exported
+        whole to Parquet and to CSV, each cell graded against the literal that seeded it by the
+        reader and grader of `no silent null`. Oracle's time-zone probe, which has no literals,
+        is compared value by value with the source, its CSV with a golden.
     """
     fails = ""
     out = Scope(engine, tag).dir("it")
@@ -1070,7 +1107,9 @@ def sc_integrity_types(led: Ledger, engine: str, tag: str, url: str) -> None:
     from . import typed_seed
 
     if engine in typed_seed.ENGINES:
-        for tmt in typed_seed.export_tables(engine):
+        for tmt in typed_seed.tables(engine):
+            fails += "".join(typed_seed_faults(engine, url, tmt, out / f"{tmt}_{fmt}", fmt) for fmt in ("parquet", "csv"))
+        for tmt in (t for t in typed_seed.export_tables(engine) if t not in typed_seed.tables(engine)):
             if _export_local(engine, url, tmt, out / tmt, "full").ok:
                 psrc = _declared_read(out / tmt, ".parquet")
                 if not psrc:
@@ -1136,7 +1175,7 @@ def sc_integrity_types(led: Ledger, engine: str, tag: str, url: str) -> None:
     if not fails:
         _passed(
             led, engine, tag, "integrity_types", "-",
-            "integrity+types (loss/dup 0, type matrix values equal the source, CSV matches its golden)",
+            "integrity+types (loss/dup 0, every type-matrix value equals its seed literal in Parquet and CSV)",
         )
     else:
         _failed(led, engine, tag, "integrity_types", "-", f"integrity+types: {fails}", fails)

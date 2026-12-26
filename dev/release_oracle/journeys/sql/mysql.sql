@@ -3,7 +3,7 @@ CREATE TABLE {t}(id bigint primary key, customer_id int not null, name varchar(1
 
 -- insert
 SET SESSION cte_max_recursion_depth=10000000;
-INSERT INTO {t} WITH RECURSIVE s(g) AS (SELECT {a} UNION ALL SELECT g+1 FROM s WHERE g<{b}) SELECT g, g%97, CONCAT('Имя ',g,' ünï 雪'), (g*7%100000)/100, '2026-01-01 00:00:00.123456'+INTERVAL g SECOND, IF(g%5=0,NULL,CONCAT('n',g)) FROM s;
+INSERT INTO {t} WITH RECURSIVE s(g) AS (SELECT {a} UNION ALL SELECT g+1 FROM s WHERE g<{b}) SELECT g, g%97, CONCAT('Имя '/* allow-cyrillic */,g,' ünï 雪'), (g*7%100000)/100, '2026-01-01 00:00:00.123456'+INTERVAL g SECOND, IF(g%5=0,NULL,CONCAT('n',g)) FROM s;
 
 -- rows
 SELECT CONCAT_WS('|',id,customer_id,name,amount,DATE_FORMAT(updated_at,'%Y-%m-%d %H:%i:%s.%f'),COALESCE(note,'<NULL>')) FROM {t};

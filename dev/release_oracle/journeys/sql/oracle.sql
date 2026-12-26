@@ -3,7 +3,7 @@ CREATE TABLE {t}(id number(18) primary key, customer_id number(9) not null, name
 CREATE INDEX ix_{t} ON {t}(updated_at);
 
 -- insert
-INSERT INTO {t} SELECT g, MOD(g,97), 'Имя '||g||' ünï 雪', MOD(g*7,100000)/100, TIMESTAMP '2026-01-01 00:00:00.123456'+NUMTODSINTERVAL(g,'SECOND'), CASE WHEN MOD(g,5)=0 THEN NULL ELSE 'n'||g END FROM (SELECT LEVEL+{a}-1 g FROM dual CONNECT BY LEVEL<={b}-{a}+1);
+INSERT INTO {t} SELECT g, MOD(g,97), 'Имя '/* allow-cyrillic */||g||' ünï 雪', MOD(g*7,100000)/100, TIMESTAMP '2026-01-01 00:00:00.123456'+NUMTODSINTERVAL(g,'SECOND'), CASE WHEN MOD(g,5)=0 THEN NULL ELSE 'n'||g END FROM (SELECT LEVEL+{a}-1 g FROM dual CONNECT BY LEVEL<={b}-{a}+1);
 
 -- rows
 SELECT id||'|'||customer_id||'|'||name||'|'||TO_CHAR(amount,'FM9999999990.00')||'|'||TO_CHAR(updated_at,'YYYY-MM-DD HH24:MI:SS.FF6')||'|'||NVL(note,'<NULL>') FROM {t};

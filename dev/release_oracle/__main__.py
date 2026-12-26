@@ -2806,7 +2806,9 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
     tries = ORACLE_READY_TRIES if engine == "oracle" else 45
     why = readiness.ready(f"{engine}:{tag}", answers, tries * 2.0, every=2.0)
     if why:
-        raise stand_health.BringUpError(f"never became ready: {why}")
+        state = docker("inspect", "-f", "{{.State.Status}}, exit {{.State.ExitCode}}, OOM-killed {{.State.OOMKilled}}", name).stdout.strip()
+        last = " / ".join(docker("logs", "--tail", "5", name).out.splitlines())
+        raise stand_health.BringUpError(f"never became ready: {why}; the container is {state}; its last lines: {last[-1500:]}")
 
     if engine == "mssql":
         docker("cp", str(ROOT / "dev/mssql/stand-init.sql"), f"{name}:/tmp/stand-init.sql")
@@ -2826,6 +2828,8 @@ def seed_engine(engine: str, tag: str, url: str) -> str:
     if engine in typed_seed.ENGINES:
         body += "".join("\n" + p.read_text() for p in typed_seed.probe_files(engine))
         body += "\n" + typed_seed.out_path(engine).read_text() + typed_seed.batch_end(engine)
+    wide = ROOT / "seeds" / "wide_rows" / f"{engine}{seed.suffix}"
+    body += "\n" + wide.read_text(encoding="utf-8") if wide.is_file() else ""
     lits = seed_charset.literals(body) if engine != "mongo" else []
     body += seed_charset.statements(engine, lits) if lits else ""
 

@@ -308,7 +308,7 @@ REPO = "rivet-lab/rivet"
 RUN_ID = 43625455951
 
 
-def green(slices: int = 7, sha: str = SHA, path: str = WORKFLOW) -> dict:
+def green(slices: int = len(OWN_RUNNERS) + 3, sha: str = SHA, path: str = WORKFLOW) -> dict:
     """A green pair of halves of `sha` as plain data: the devbox gate line and the hosted verdict, run of the workflow `path` and job list, with the stages the real selector cuts."""
     from dev.pytools import release
 

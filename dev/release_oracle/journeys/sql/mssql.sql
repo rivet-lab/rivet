@@ -3,7 +3,7 @@ CREATE TABLE {t}(id bigint primary key, customer_id int not null, name nvarchar(
 CREATE INDEX ix_{t} ON {t}(updated_at);
 
 -- insert
-WITH s AS (SELECT TOP ({b}-{a}+1) ROW_NUMBER() OVER (ORDER BY (SELECT 1))+{a}-1 AS g FROM sys.all_columns x CROSS JOIN sys.all_columns y) INSERT INTO {t} SELECT g, g%97, CONCAT(N'Имя ',g,N' ünï 雪'), CAST((g*7%100000) AS decimal(12,2))/100, DATEADD(second,g,CAST('2026-01-01 00:00:00.123456' AS datetime2(6))), CASE WHEN g%5=0 THEN NULL ELSE CONCAT(N'n',g) END FROM s;
+WITH s AS (SELECT TOP ({b}-{a}+1) ROW_NUMBER() OVER (ORDER BY (SELECT 1))+{a}-1 AS g FROM sys.all_columns x CROSS JOIN sys.all_columns y) INSERT INTO {t} SELECT g, g%97, CONCAT(N'Имя '/* allow-cyrillic */,g,N' ünï 雪'), CAST((g*7%100000) AS decimal(12,2))/100, DATEADD(second,g,CAST('2026-01-01 00:00:00.123456' AS datetime2(6))), CASE WHEN g%5=0 THEN NULL ELSE CONCAT(N'n',g) END FROM s;
 
 -- rows
 SELECT CONCAT(id,'|',customer_id,'|',name,'|',amount,'|',CONVERT(varchar(26),updated_at,121),'|',COALESCE(note,N'<NULL>')) FROM {t};
