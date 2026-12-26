@@ -153,10 +153,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let drop_box = dir.path().join("d");
         std::fs::create_dir(&drop_box).unwrap();
+        let (tmp, target) = (drop_box.join("t"), drop_box.join("f"));
+        std::fs::write(&tmp, b"x").unwrap();
+        let staged = File::open(&tmp).unwrap();
         std::fs::set_permissions(&drop_box, std::fs::Permissions::from_mode(0o300)).unwrap();
-        let synced = sync_names_in(&drop_box);
+        let published = publish(&staged, &tmp, &target);
         std::fs::set_permissions(&drop_box, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(synced.is_ok(), "{synced:?}");
+        published.unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"x");
     }
 
     /// The system is really asked, and one that has no sync does not fail the write; any other error does.
