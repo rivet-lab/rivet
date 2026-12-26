@@ -593,14 +593,13 @@ impl TableSink<'_> {
             self.buf.bytes = 0;
             std::mem::take(&mut self.buf.rows)
         } else {
-            self.buf.rows.drain(..rows).collect()
+            let taken: Vec<ChangeEvent> = self.buf.rows.drain(..rows).collect();
+            let gone: usize = taken.iter().map(ChangeEvent::estimated_bytes).sum();
+            self.buf.bytes = self.buf.bytes.saturating_sub(gone);
+            taken
         };
         if taken.is_empty() {
             return Ok(());
-        }
-        if self.buf.bytes > 0 {
-            let gone: usize = taken.iter().map(ChangeEvent::estimated_bytes).sum();
-            self.buf.bytes = self.buf.bytes.saturating_sub(gone);
         }
         let out = &mut self.out;
         let schema = ensure_schema(
@@ -3359,6 +3358,7 @@ mod tests {
         for (rows, bytes) in [(PORTION.0, 1), (4, PORTION.1.div_ceil(4))] {
             let mut sc = cfg(dest.as_ref(), &cols, FormatType::Parquet, 10);
             let mut sink = TableSink::new(sc.outputs.remove(0));
+            assert!(!sink.has_rows(), "nothing was buffered yet");
             for i in 1..=rows {
                 assert_eq!(sink.buf.rows.len(), i - 1, "no portion is due yet");
                 sink.buffer(insert(1), false, bytes);
@@ -3372,6 +3372,41 @@ mod tests {
             );
             assert!(sink.has_rows(), "an open part is still to be delivered");
         }
+    }
+
+    /// An open transaction is encoded a portion at a time while no roll is due.
+    #[test]
+    fn an_open_transaction_leaves_the_buffer_before_its_commit() {
+        let cols = int_col();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = local_dest(&dir);
+        let mut sc = cfg(dest.as_ref(), &cols, FormatType::Parquet, 10);
+        let mut files = FileSink {
+            sinks: vec![TableSink::new(sc.outputs.remove(0))],
+            run: sink_run((usize::MAX, usize::MAX)),
+            policy: RolloverPolicy {
+                rollover_rows: 10,
+                rollover_bytes: None,
+            },
+            reschema: None,
+            columns_settled: true,
+            read_bytes: Default::default(),
+            held: 0,
+            held_bytes: ResidentBytes::default(),
+        };
+        let mut stream = FakeStream {
+            events: VecDeque::new(),
+            acked: Vec::new(),
+        };
+        let mut drain = Drain::new(&mut stream, None, None);
+        for i in 0..i64::try_from(PORTION.0).unwrap() {
+            let capped = files.take(in_one_transaction(i), &mut drain).unwrap();
+            assert!(!capped);
+        }
+        assert_eq!(files.held, PORTION.0);
+        assert!(files.sinks[0].buf.rows.is_empty());
+        assert!(files.sinks[0].open.is_some());
+        assert!(files.sinks[0].delivered.parts.is_empty());
     }
 
     /// A stream that fails inside a transaction, after portions of it were encoded, delivers no part of it and moves no position.
@@ -3448,7 +3483,7 @@ mod tests {
                 let mut ev = in_one_transaction(i64::try_from(i).unwrap());
                 ev.seq = u64::try_from(i).unwrap();
                 ev.row_id = Some(format!("row {i}"));
-                sink.buffer(ev, i == 10, 1);
+                sink.buffer(ev, i == 10, 1_000);
                 sink.take_portion(&sink_run(caps))?;
             }
             Ok(())
@@ -3457,6 +3492,11 @@ mod tests {
         feed(&mut sink, (usize::MAX, usize::MAX)).unwrap();
         assert_eq!(sink.open.as_ref().unwrap().held.rows, 10);
         assert_eq!(sink.buf.rows.len(), PORTION.0 - 10);
+        assert!(
+            (1..PORTION.0 * 1_000).contains(&sink.buf.bytes),
+            "the encoded rows gave their bytes back, the rest keep theirs: {}",
+            sink.buf.bytes
+        );
         let delete = ChangeEvent {
             op: ChangeOp::Delete,
             before: Some(vec![RivetValue::Int(10)]),

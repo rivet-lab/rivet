@@ -252,7 +252,7 @@ mod tests {
             });
         }
         assert_eq!(seen, ["0", "1", "pause", "0", "pause"]);
-        assert_eq!(drain.next_seq(&at(2)), 1);
+        assert_eq!([(); 2].map(|()| drain.next_seq(&at(2))), [1, 2]);
     }
 
     /// The source is told of the last commit taken, once, and the drain then owes nothing.
