@@ -3221,8 +3221,8 @@ fn bare_event_route(resolved: Option<&str>, schema: &str) -> BareRoute {
 }
 
 impl ChangeStream for MysqlChangeStream {
-    fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
-        self.row_image.clone()
+    fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
+        Ok(self.row_image.clone())
     }
 
     fn resolved_identity(&self, configured: &str) -> Option<(String, String)> {

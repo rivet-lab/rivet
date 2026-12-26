@@ -1677,14 +1677,14 @@ fn decode_wire_row(rec: &[u8]) -> Result<(String, String)> {
 }
 
 impl ChangeStream for PgChangeStream {
-    fn row_image(&mut self, tables: &[String]) -> crate::source::cdc::RowImage {
+    fn row_image(&mut self, tables: &[String]) -> Result<crate::source::cdc::RowImage> {
         let images = Self::old_images_on(&mut self.client, tables);
         for (t, img) in &images {
             if let OldImage::NoKey(why) = img {
                 log::warn!(target: "rivet::source::postgres::cdc", "postgres cdc: {}", no_old_key_warning(t, *why));
             }
         }
-        row_image_verdict(&images)
+        Ok(row_image_verdict(&images))
     }
 
     fn retention_warnings(&mut self) -> Vec<String> {
