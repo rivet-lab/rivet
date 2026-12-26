@@ -156,7 +156,7 @@ mod tests {
         std::fs::set_permissions(&drop_box, std::fs::Permissions::from_mode(0o300)).unwrap();
         let synced = sync_names_in(&drop_box);
         std::fs::set_permissions(&drop_box, std::fs::Permissions::from_mode(0o700)).unwrap();
-        synced.unwrap();
+        assert!(synced.is_ok(), "{synced:?}");
     }
 
     /// The system is really asked, and one that has no sync does not fail the write; any other error does.
