@@ -2024,7 +2024,8 @@ mod tests {
     #[test]
     fn a_range_marked_done_without_a_part_is_read_again() {
         let st = StateStore::open_in_memory().unwrap();
-        let pairs = [(None, Some("5".to_string())), (Some("5".to_string()), None)];
+        let key = |k: &str| Some(k.to_string());
+        let pairs = [(None, key("5")), (key("5"), key("9")), (key("9"), None)];
         st.persist_keyset_ranges("e", "p", "run", "id", &pairs)
             .unwrap();
         let part = |index: i64| crate::state::KeysetRangePart {
@@ -2034,15 +2035,15 @@ mod tests {
         };
         st.commit_keyset_range("run", "e", (0, Some("4")), &[part(0)], "parquet", None)
             .unwrap();
-        st.commit_keyset_range("run", "e", (1, None), &[], "parquet", None)
+        st.commit_keyset_range("run", "e", (1, Some("8")), &[], "parquet", None)
             .unwrap();
         let ranges = ranges_to_resume(&st, "e", "p", "run", "id").unwrap();
         let done =
             |rows: &[crate::state::KeysetRangeRow]| rows.iter().map(|r| r.done).collect::<Vec<_>>();
-        assert_eq!(done(&ranges), [true, false]);
+        assert_eq!(done(&ranges), [true, false, false]);
         assert_eq!(
             done(&st.load_keyset_ranges("e", "run", "id").unwrap()),
-            [true, false]
+            [true, false, false]
         );
     }
 
