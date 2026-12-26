@@ -25,13 +25,13 @@ exports:
   - name: small_table
     query: "SELECT * FROM users"
     format: parquet
-    destination: { type: local, path: ./out }
+    destination: { type: local, path: "./out/{export}" }
     # inherits global tuning (balanced, batch_size=10000)
 
   - name: huge_table
     query: "SELECT * FROM events"
     format: parquet
-    destination: { type: local, path: ./out }
+    destination: { type: local, path: "./out/{export}" }
     tuning:
       profile: safe                 # override for this export only
       batch_size: 2000
@@ -68,11 +68,12 @@ model): PostgreSQL reads through a server cursor — between `FETCH N` calls
 nothing executes, but the snapshot transaction stays open (vacuum-horizon
 cost); MySQL and SQL Server hold one streaming `SELECT` per chunk, drained
 under socket flow control — the query stays visible (`Sending data`) for the
-chunk's drain duration and holds the MVCC read view. Consequence:
-`throttle_ms` lowers burst IO but **lengthens** per-chunk hold time on
-MySQL/MSSQL and the snapshot window on PostgreSQL. For hold-time-sensitive
-primaries prefer `fast` in an off-peak window or a replica; reserve `safe`
-throttling for replicas and IO-sensitive hosts. `chunk_size` bounds the
+chunk's drain duration and holds the MVCC read view. A chunked or keyset
+export therefore pauses for `throttle_ms` **between** chunks and pages, when
+the read is closed and nothing is open on the server. An unpaged read
+(`mode: full`, `incremental`, `time_window`) has no such gap: there the pause
+falls inside the one open query and lengthens it, so set `throttle_ms: 0` or
+use `mode: chunked`. `chunk_size` bounds the
 worst case held by any single query.
 
 ### When to use each profile
@@ -81,7 +82,7 @@ worst case held by any single query.
 |---------|----------|
 | **fast** | Dedicated read replica, off-peak hours, small tables |
 | **balanced** | General purpose, shared database, production reads |
-| **safe** | Busy production database, OLTP systems, wide tables with large rows |
+| **safe** | Wide tables with large rows, read with `mode: chunked` |
 
 ## All tuning parameters
 
@@ -90,11 +91,11 @@ worst case held by any single query.
 | `profile` | `fast` \| `balanced` \| `safe` | `balanced` | Base profile (sets defaults for all other fields) |
 | `batch_size` | integer | profile default | Rows fetched per query batch. Explicit value disables the profile's adaptive (memory-based) sizing — see footnote ¹ above |
 | `batch_size_memory_mb` | integer | — | Target memory per batch in MB (adaptive sizing; mutually exclusive with `batch_size`) |
-| `throttle_ms` | integer | profile default | Delay in ms between batches (reduces source load) |
-| `statement_timeout_s` | integer | profile default | Database statement timeout in seconds (0 = no timeout); it also bounds each read of the parallel keyset range sampler (a `COUNT`, an `OFFSET` skip, a `MIN`/`MAX` or snap seek) |
+| `throttle_ms` | integer | profile default | Pause in ms for every batch's worth of rows read. A chunked or keyset export takes it between chunks and pages, with nothing open on the source; an unpaged read takes it between batches, inside its open query |
+| `statement_timeout_s` | integer | profile default | Database statement timeout in seconds (0 = no timeout); it also bounds each read of the parallel keyset range sampler (a `COUNT`, an `OFFSET` skip, a `MIN`/`MAX` or snap seek) and the statement a run sends to learn the column types of a `query:`. It does not bound the `COUNT(*)` of `--reconcile` |
 | `max_retries` | integer | profile default | Max retry attempts for transient errors |
 | `retry_backoff_ms` | integer | profile default | Base delay between retries in ms (exponential backoff) |
-| `lock_timeout_s` | integer | profile default | Database lock timeout in seconds (0 = no timeout) |
+| `lock_timeout_s` | integer | profile default | How long a statement waits for a lock another session holds, in seconds (0 = the server's own limit). On MySQL it is `lock_wait_timeout`, the wait for a table's metadata lock. An Oracle read waits for no lock |
 | `memory_threshold_mb` | integer | profile default | RSS threshold in MB; pauses fetching if exceeded (0 = disabled). `balanced` defaults to 4096, `safe` to 2048, `fast` to 0 (no limit). |
 | `max_batch_memory_mb` | integer | — | Hard cap on a single Arrow batch in MB. When exceeded, `on_batch_memory_exceeded` determines the response. |
 | `on_batch_memory_exceeded` | `warn` \| `fail` \| `auto_shrink` | `warn` | Policy applied when a batch exceeds `max_batch_memory_mb`. |

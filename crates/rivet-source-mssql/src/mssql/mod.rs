@@ -1,11 +1,13 @@
 //! **Layer: Execution** — MSSQL / SQL Server source engine.
 
 mod arrow_convert;
+mod capture_lag;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
 mod doctor;
 mod engine_types;
 mod init;
+mod instance_catalog;
 mod interface;
 mod partition_switch;
 mod preflight;
@@ -52,6 +54,8 @@ pub struct MssqlSource {
     proxy_kind: MssqlProxyKind,
     /// Whether the export issued `SET LOCK_TIMEOUT` on this connection, so the `Drop` teardown knows to reset it (Epic 18 B2.
     lock_timeout_applied: bool,
+    /// The limit on the statements that describe an export's query (0 = none), from [`Source::limit_statements`].
+    statement_timeout_s: u64,
     /// Whether an incremental read switched this session to `SNAPSHOT`, so `Drop` resets it.
     snapshot_applied: bool,
     /// Whether the locking-read warning was already emitted on this connection.
@@ -288,6 +292,7 @@ impl MssqlSource {
             config,
             proxy_kind: MssqlProxyKind::Direct,
             lock_timeout_applied: false,
+            statement_timeout_s: 0,
             snapshot_applied: false,
             locking_read_warned: false,
             server_counters: None,
@@ -311,6 +316,58 @@ impl MssqlSource {
             }
         };
         Ok((&self.rt, self.client.insert(client)))
+    }
+
+    /// What `read` answers on the open connection within `statement_timeout_s` seconds (0 = no limit); a read stopped at the limit is cancelled on the server and its connection closed.
+    fn answer_within<T>(
+        &mut self,
+        statement_timeout_s: u64,
+        read: impl AsyncFnOnce(&mut MssqlClient) -> Result<T>,
+    ) -> Result<T> {
+        let (rt, client) = self.session()?;
+        let answer = rt.block_on(async {
+            if statement_timeout_s == 0
+                || seeded!("mssql-silent-query-outlives-its-limit", true, false)
+            {
+                return Some(read(client).await);
+            }
+            let budget = std::time::Duration::from_secs(statement_timeout_s);
+            let answer = tokio::time::timeout(budget, read(client)).await.ok();
+            let stopped = match &answer {
+                Some(Err(e)) => e.is::<crate::source::StatementDurationTimeout>(),
+                Some(Ok(_)) => false,
+                None => true,
+            };
+            if stopped {
+                let _ = tokio::time::timeout(CANCEL_WAIT, client.cancel_query()).await;
+                return None;
+            }
+            answer
+        });
+        answer.unwrap_or_else(|| {
+            self.client = None;
+            self.lock_timeout_applied = false;
+            self.snapshot_applied = false;
+            Err(crate::source::StatementDurationTimeout::mssql(statement_timeout_s).into())
+        })
+    }
+
+    /// Give this session `SET LOCK_TIMEOUT` of `seconds`; 0 leaves it as it is.
+    fn apply_lock_timeout(&mut self, seconds: u64) -> Result<()> {
+        if seconds == 0 {
+            return Ok(());
+        }
+        let set = format!("SET LOCK_TIMEOUT {}", seconds.saturating_mul(1000));
+        let (rt, client) = self.session()?;
+        rt.block_on(session_set(client, &set)).map_err(|e| {
+            crate::error::coded_driver(
+                crate::error::codes::SOURCE_QUERY_FAILED,
+                "mssql: SET LOCK_TIMEOUT failed",
+                e,
+            )
+        })?;
+        self.lock_timeout_applied = true;
+        Ok(())
     }
 
     /// Expose the proxy classification for diagnostics (preflight, integration tests).
@@ -594,8 +651,7 @@ impl Catalog for MssqlSource {
         let catalog_hints = self.mssql_catalog_hints_opt(query);
         let wrapped = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0");
         let overrides = column_overrides.clone();
-        let (rt, client) = self.session()?;
-        rt.block_on(async {
+        self.answer_within(self.statement_timeout_s, async |client| {
             let mut stream = client.query(wrapped.as_str(), &[]).await.map_err(|e| {
                 crate::error::coded_driver(
                     crate::error::codes::SOURCE_QUERY_FAILED,
@@ -618,6 +674,14 @@ impl Catalog for MssqlSource {
             let _ = stream.into_first_result().await;
             arrow_convert::mssql_type_mappings(&columns, &overrides, catalog_hints.as_deref())
         })
+    }
+
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<crate::types::TypeMapping>> {
+        self.type_mappings(query, column_overrides)
     }
 
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
@@ -655,6 +719,14 @@ impl Catalog for MssqlSource {
             .query_scalar(&finer_than_microsecond_in_query_sql(query))?
             .map(|s| split_char31(&s))
             .unwrap_or_default())
+    }
+
+    fn refuse_read(
+        &mut self,
+        _query: &str,
+        _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
+    ) -> Result<()> {
+        Ok(())
     }
 
     fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
@@ -798,46 +870,33 @@ impl Source for MssqlSource {
         let overrides = request.column_overrides.clone();
         let mut ctl =
             AdaptiveBatchController::new(request.tuning, request.tuning.batch_size.max(1));
-        let lock_timeout_ms = request.tuning.lock_timeout_s.saturating_mul(1000);
-        let stmt_timeout = (request.tuning.statement_timeout_s > 0)
-            .then(|| std::time::Duration::from_secs(request.tuning.statement_timeout_s));
+        let statement_timeout_s = request.tuning.statement_timeout_s;
+        self.apply_lock_timeout(request.tuning.lock_timeout_s)?;
 
         let hint_query = request.catalog_hint_query.unwrap_or(request.query);
         let catalog_hints = self.mssql_catalog_hints_opt(hint_query);
 
-        if lock_timeout_ms > 0 {
-            self.lock_timeout_applied = true;
-        }
         let snapshot_read = request.incremental.is_some()
             && self.prepare_incremental_isolation(request.edge.is_none())?;
 
         let (rt, client) = self.session()?;
-        rt.block_on(async {
+        if snapshot_read {
+            rt.block_on(session_set(
+                client,
+                "SET TRANSACTION ISOLATION LEVEL SNAPSHOT",
+            ))
+            .map_err(|e| {
+                crate::error::coded_driver(
+                    crate::error::codes::SOURCE_QUERY_FAILED,
+                    "mssql: SET TRANSACTION ISOLATION LEVEL SNAPSHOT failed",
+                    e,
+                )
+            })?;
+        }
+
+        self.answer_within(statement_timeout_s, async |client| {
             use futures_util::stream::TryStreamExt;
             use tiberius::QueryItem;
-
-            if lock_timeout_ms > 0 {
-                session_set(client, &format!("SET LOCK_TIMEOUT {lock_timeout_ms}"))
-                    .await
-                    .map_err(|e| {
-                        crate::error::coded_driver(
-                            crate::error::codes::SOURCE_QUERY_FAILED,
-                            "mssql: SET LOCK_TIMEOUT failed",
-                            e,
-                        )
-                    })?;
-            }
-            if snapshot_read {
-                session_set(client, "SET TRANSACTION ISOLATION LEVEL SNAPSHOT")
-                    .await
-                    .map_err(|e| {
-                        crate::error::coded_driver(
-                            crate::error::codes::SOURCE_QUERY_FAILED,
-                            "mssql: SET TRANSACTION ISOLATION LEVEL SNAPSHOT failed",
-                            e,
-                        )
-                    })?;
-            }
 
             let started = std::time::Instant::now();
             let mut stream = client.query(sql.as_str(), &[]).await.map_err(|e| {
@@ -860,12 +919,11 @@ impl Source for MssqlSource {
                     e,
                 )
             })? {
-                if let Some(budget) = stmt_timeout
-                    && started.elapsed() > budget
-                {
-                    return Err(
-                        crate::source::StatementDurationTimeout::mssql(budget.as_secs()).into(),
-                    );
+                if statement_timeout_s > 0 && started.elapsed().as_secs() >= statement_timeout_s {
+                    return Err(crate::source::StatementDurationTimeout::mssql(
+                        statement_timeout_s,
+                    )
+                    .into());
                 }
                 match item {
                     QueryItem::Metadata(meta) if columns.is_empty() => {
@@ -940,8 +998,7 @@ impl Source for MssqlSource {
     }
 
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        let (rt, client) = self.session()?;
-        rt.block_on(scalar_on(client, sql))
+        self.answer_within(0, async |client| scalar_on(client, sql).await)
     }
 
     fn query_scalar_within(
@@ -949,26 +1006,14 @@ impl Source for MssqlSource {
         sql: &str,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
-        if statement_timeout_s == 0 {
-            return self.query_scalar(sql);
-        }
-        let budget = std::time::Duration::from_secs(statement_timeout_s);
-        let (rt, client) = self.session()?;
-        let read = rt.block_on(async {
-            match tokio::time::timeout(budget, scalar_on(client, sql)).await {
-                Ok(read) => Some(read),
-                Err(_) => {
-                    let _ = tokio::time::timeout(CANCEL_WAIT, client.cancel_query()).await;
-                    None
-                }
-            }
-        });
-        read.unwrap_or_else(|| {
-            self.client = None;
-            self.lock_timeout_applied = false;
-            self.snapshot_applied = false;
-            Err(crate::source::StatementDurationTimeout::mssql(statement_timeout_s).into())
+        self.answer_within(statement_timeout_s, async |client| {
+            scalar_on(client, sql).await
         })
+    }
+
+    fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
+        self.statement_timeout_s = limits.statement_timeout_s;
+        self.apply_lock_timeout(limits.lock_timeout_s)
     }
 
     fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
@@ -1209,26 +1254,32 @@ fn instance_state_of_row(
 const MIN_LSN_ASKS: u32 = 20;
 const MIN_LSN_ASK_GAP: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// T-SQL: whether the login may read the capture instance `@P1`: sysadmin or db_owner, or inside the gating role and able to SELECT every captured column.
-const INSTANCE_READABLE_SQL: &str = "(SELECT CASE \
-    WHEN IS_SRVROLEMEMBER('sysadmin') = 1 OR IS_MEMBER('db_owner') = 1 THEN 1 \
-    WHEN ct.role_name IS NOT NULL AND ISNULL(IS_MEMBER(ct.role_name), 0) = 0 THEN 0 \
-    WHEN EXISTS (SELECT 1 FROM cdc.captured_columns cc WHERE cc.object_id = ct.object_id \
-        AND ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(OBJECT_SCHEMA_NAME(ct.source_object_id)) + N'.' \
-            + QUOTENAME(OBJECT_NAME(ct.source_object_id)), N'OBJECT', N'SELECT', \
-            cc.column_name, N'COLUMN'), 0) = 0) THEN 0 \
-    ELSE 1 END FROM cdc.change_tables ct WHERE ct.capture_instance = @P1)";
+/// T-SQL for the instance `@P1`: its minimum LSN, whether the catalog holds it, and whether the login may read it (sysadmin or db_owner, or inside the gating role and able to SELECT every captured column).
+fn instance_state_sql() -> String {
+    format!(
+        "{} DECLARE @min varchar(24) = CONVERT(varchar(24), sys.fn_cdc_get_min_lsn(@P1), 1); \
+         SELECT @min, CASE WHEN @changes IS NULL THEN 0 ELSE 1 END, CASE \
+           WHEN @changes IS NULL THEN 0 \
+           WHEN IS_SRVROLEMEMBER('sysadmin') = 1 OR IS_MEMBER('db_owner') = 1 THEN 1 \
+           WHEN @role IS NOT NULL AND ISNULL(IS_MEMBER(@role), 0) = 0 THEN 0 \
+           WHEN EXISTS (SELECT 1 FROM @captured WHERE ISNULL(HAS_PERMS_BY_NAME( \
+                QUOTENAME(@schema) + N'.' + QUOTENAME(@table), \
+                N'OBJECT', N'SELECT', name, N'COLUMN'), 0) = 0) THEN 0 \
+           ELSE 1 END",
+        instance_catalog::captured_names("@P1")
+    )
+}
 
 /// The state of a capture instance; one that exists and is readable but has no minimum yet is asked again for a bounded time.
 async fn instance_state(client: &mut MssqlClient, ci: &str) -> Result<InstanceState> {
-    let sql = format!(
-        "SELECT CONVERT(varchar(24), sys.fn_cdc_get_min_lsn(@P1), 1), \
-                (SELECT COUNT(*) FROM cdc.change_tables WHERE capture_instance = @P1), \
-                {INSTANCE_READABLE_SQL}"
-    );
+    let sql = instance_state_sql();
     let mut state = InstanceState::Missing;
     for ask in 0..MIN_LSN_ASKS {
-        let Some(row) = client.query(sql.as_str(), &[&ci]).await?.into_row().await? else {
+        let asked = instance_catalog::read_again(
+            async || client.query(sql.as_str(), &[&ci]).await?.into_row().await,
+            tiberius::error::Error::code,
+        );
+        let Some(row) = asked.await? else {
             break;
         };
         state = instance_state_of_row(

@@ -759,6 +759,30 @@ fn incremental_source_credentials_changed(e: SqlEngine) {
     delivers_only(e, &rig, &dest, [14, 15, 16], "another login");
 }
 
+/// Two servers read with one password that holds `;pwd=`: each is a source of its own, so the second, delivered to a destination of its own, holds the table whole.
+fn a_password_holding_a_property_keeps_two_servers_apart(e: SqlEngine) {
+    let (table, _guard, _dest, rig) = ready_to_run(e);
+    let mut login = e.second_login(&table);
+    let url = login.lengthen_password(";pwd=y7").to_string();
+    let (_forward, other) = respelled_source(&url);
+    let mut rig = read_by_the_cell(
+        rig,
+        "the oracle attaches the source by the config's URL, which carries a raw `;` it does not read",
+    );
+    for (server, url) in [("first", &url), ("second", &other)] {
+        let out = tempfile::tempdir().unwrap();
+        rig = staged_for(e, rig.source_url(url), &INCREMENTAL_ID, out.path());
+        let ran = rig.run();
+        let ids = delivered_ids(e, out.path());
+        assert!(
+            ran.status.success() && ids == (1..=10).collect::<Vec<_>>(),
+            "the {server} server delivered ids {ids:?} of 1..=10, exit {:?}:\n{}",
+            ran.status.code(),
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+}
+
 /// Only the login changes and it finds the bare table name in a schema of its own: refused twice, walked out by a reset, the first login, the schema named in the export or an acceptance. On MySQL the URL names the database, so the run continues.
 fn incremental_login_picks_another_schema(e: SqlEngine) {
     let (table, _guard, dest, rig) = ready_to_run(e);
@@ -2580,6 +2604,35 @@ fn incremental_source_credentials_changed_mssql() {
 fn incremental_source_credentials_changed_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     incremental_source_credentials_changed(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_password_holding_a_property_keeps_two_servers_apart_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_password_holding_a_property_keeps_two_servers_apart(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_password_holding_a_property_keeps_two_servers_apart_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_password_holding_a_property_keeps_two_servers_apart(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_password_holding_a_property_keeps_two_servers_apart_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_password_holding_a_property_keeps_two_servers_apart(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_password_holding_a_property_keeps_two_servers_apart_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_password_holding_a_property_keeps_two_servers_apart(sql(SourceType::Oracle))
 }
 
 #[test]

@@ -1,85 +1,56 @@
-# Fuzz coverage matrix — the untrusted-input PARSE surface Rivet OWNS, per engine.
+# Fuzz matrix: the parsers of untrusted input rivet owns, each mapped to the cargo-fuzz target that feeds it.
+# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
+# (dev/pytools/scenario_matrix.py over `FuzzTarget::ALL` and `UNFUZZED` of tests/scenarios/src/fuzz.rs).
 #
-# Coverage-guided (libFuzzer) targets live in `fuzz/`; the nightly workflow
-# `.github/workflows/fuzz.yml` runs each one. Same shape + na-audit discipline as
-# the other coverage ledgers (drift-guarded by tests/offline/chunking_matrix_guard.rs).
-#
-# A cell is EXACTLY one of:
-#   test: <name>  — a cargo-fuzz target guards it. <name> is the `rivet::fuzz`
-#                   entry fn (src/fuzz.rs) AND the fuzz_targets/<name>.rs binary;
-#                   the guard asserts the fn exists.
-#   na:   <why>   — proven STRUCTURALLY immune: no Rivet-owned parser sees the
-#                   untrusted bytes (the driver crate decodes them, or the value
-#                   is read by panic-safe field access, or Rivet only WRITES).
-#   gap:  <why>   — a Rivet-owned untrusted parser that SHOULD be fuzzed, isn't.
-#
-# Honest scope: Rivet's untrusted-parse surface is NARROW. Only PostgreSQL CDC
-# decodes a TEXT wire format in Rivet code (`test_decoding`); MySQL / SQL Server
-# decode the BINARY protocol inside their driver crates; the Parquet path only
-# WRITES from already-typed Arrow. So most cells are `na` — and each says why.
-#
-# Provenance: the `mongo_resume_token` target found a real bug on its first run —
-# a corrupt checkpoint `{"rt":{}}` reached an unguarded `from_value::<ResumeToken>`
-# that PANICS in the bson deserializer (and release is `panic = "abort"`). Fixed
-# with a shape-guard + regression test `decode_resume_token_rejects_malformed_
-# shapes_without_panicking`. This is the matrix earning its keep.
+# Columns = `SourceType::ALL`. A target reads bytes and never a server, so every row runs once and opens with the engines whose input it is. A `test:` names the entry fn of src/fuzz.rs,
+# which is also the binary of fuzz/fuzz_targets the nightly job runs (.github/workflows/fuzz.yml); an entry fn, a binary or a job without a row is red. A parser named with no target is a gap.
+# Input a driver crate decodes, or a JSON field read through a checked getter, has no row: no parser of rivet reads it.
 
 axis: SourceType
-engines: [postgres, mysql, mssql, mongo, oracle]
+engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
-  - id: fuzz_config_yaml
-    what: "the operator-authored config loader (Config::from_yaml) — engine-agnostic (one parser); a garbled/hostile file must Err, never panic"
-    postgres: { test: config_from_yaml }
-    mysql:    { test: config_from_yaml }
-    mssql:    { test: config_from_yaml }
-    mongo:    { test: config_from_yaml }
-    oracle:   { test: config_from_yaml }
+  - id: fuzz_config_from_yaml
+    what: "every engine: the operator's config file read by Config::from_yaml is loaded or refused, never a panic"
+    varies: none
+    cell: { test: config_from_yaml }
 
-  - id: fuzz_cdc_wire_decode
-    what: "decoding a CDC change record off the replication wire into typed cells; the render-then-parse round trip with hostile names and values is a proptest in the offline suite (a_rendered_test_decoding_line_parses_back_to_exactly_what_was_rendered)"
-    postgres: { test: pg_test_decoding }
-    mysql:    { gap: "binary binlog events are decoded by the patched mysql_common fork (blackbeam/rust_mysql_common#200); a property test over arbitrary binlog TIME bytes is open (2026-11-04), closes when the fuzz crate drives the fork decoder" }
-    mssql:    { na: "change-table rows arrive as tiberius typed ColumnData (binary protocol, driver-decoded); Rivet only maps the enum in cell_to_rivet" }
-    mongo:    { na: "BSON change events are deserialized into typed events by the mongodb driver, not Rivet code" }
-    oracle:   { gap: "attempted 2026-10-08: a must-not-panic target over the LogMiner MINE_VALUE decoder (crates/rivet-source-oracle/src/source/oracle/cdc.rs decode) is red on its first inputs, so it lands with the product fix, not before it. Measured with a throwaway unit probe: decode(Number, '1E9223372036854775807') panics `attempt to add with overflow` (cdc.rs:108); decode(TimestampTz, '2024-01-01T00:00:00 +00:9223372036854775807') panics `attempt to multiply with overflow` (cdc.rs:169); decode(TimestampTz, '2024-01-01T00:00:00 +99999999999999:00') panics `TimeDelta::seconds out of bounds` (chrono). The fuzz crate also builds without the `oracle` feature (fuzz/Cargo.toml: default-features = false), so the target needs that feature added" }
+  - id: fuzz_pg_test_decoding
+    what: "PostgreSQL: a line of the `test_decoding` plugin off the replication slot, spilled ones included, is decoded into typed cells or refused, never a panic"
+    varies: none
+    cell: { test: pg_test_decoding }
 
-  - id: fuzz_checkpoint_token_decode
-    what: "decoding the persisted resume/checkpoint token from an untrusted, corruptible / hand-editable file"
-    postgres: { na: "LSN read by panic-safe field access from the JSON (.get(\"lsn\").as_str()); no bson-backed type deserialization" }
-    mysql:    { na: "binlog coords read by panic-safe field access (.get(\"file\") / .get(\"pos\")); no bson-backed type deserialization" }
-    mssql:    { na: "from-LSN read by panic-safe field access; no bson-backed type deserialization" }
-    mongo:    { test: mongo_resume_token }
-    oracle:   { na: "the two SCNs are read by panic-safe field access (.get(\"low_water\").as_str() then parse::<u64>); no bson-backed type deserialization, and a hollow pair is refused (a_checkpoint_round_trips_its_scns_and_identity_and_a_hollow_one_is_refused)" }
+  - id: fuzz_pg_pgoutput
+    what: "PostgreSQL: a message of the `pgoutput` plugin off the replication slot and a binary cell of every type are decoded or refused, never a panic or an allocation of the size the bytes claim (a Truncate that claimed 4294967295 relations aborted the process)"
+    varies: none
+    cell: { test: pg_pgoutput }
+
+  - id: fuzz_oracle_mine_value
+    what: "Oracle: the text of a LogMiner MINE_VALUE is decoded into a value of every kind or refused, never a panic (a NUMBER of `1E9223372036854775807` and an offset of `+99999999999999:00` ended the run)"
+    varies: none
+    cell: { test: oracle_mine_value }
+
+  - id: fuzz_mongo_resume_token
+    what: "MongoDB: a resume token read back from the checkpoint is decoded or refused, never a panic (`{\"rt\":{}}` ended the run in the bson deserializer before its shape was checked)"
+    varies: none
+    cell: { test: mongo_resume_token }
 
   - id: fuzz_spill_frame_decode
-    what: "the CDC spill tagged frame (length-prefixed on-disk record log) — a persisted, corruptible input like the checkpoint row; round-4 found a nesting-bomb SIGSEGV and a 4 GiB length-prefix pre-alloc here by hand"
-    postgres: { na: "PostgreSQL spills RAW test_decoding wire rows, not the tagged frame — the re-decode goes through parse_test_decoding, which the fuzz_cdc_wire_decode row already targets; decode_wire_row framing is bounds-checked (checked_add, length-prefixed, utf8-refused)" }
-    mysql:    { test: spill_frame_decode }
-    mssql:    { test: spill_frame_decode }
-    mongo:    { na: "Mongo spills NOTHING by construction (the control engine in the spill design) — no adapter-side buffer ever reaches SpooledTx, so there is no frame to parse" }
-    oracle:   { na: "Oracle spills NOTHING: a commit group is buffered in memory under check_tx_buffer_caps, which refuses past the cap (no RIVET_CDC_SPILL_DIR path in the adapter) — there is no frame to parse" }
+    what: "MySQL and SQL Server: a frame of the change-stream spill file is decoded or refused, never a panic, a stack overflow on nested arrays or an allocation of the length the frame claims"
+    varies: none
+    cell: { test: spill_frame_decode }
 
-  - id: fuzz_query_text_recognisers
-    what: "the operator-authored `query:` text read by the SQL recognisers (crates/rivet-core/src/sql.rs: the `SELECT * FROM t` and plain-projection shortcuts, the outer FROM relation, the row-set text, the outer ORDER BY test before a count is wrapped around the query, the relations a query reads, and the one relation reader behind the PostgreSQL and SQL Server catalog hints and the preflight probe) — engine-agnostic text code every export's query passes through before a row is read; any UTF-8 text is recognised or declined, never a panic (a multi-byte character across byte 6 of a query, or before a chunked query's outer FROM, ended the run with exit 101 through 0.31.0)"
-    postgres: { test: sql_query_text }
-    mysql:    { test: sql_query_text }
-    mssql:    { test: sql_query_text }
-    mongo:    { test: sql_query_text }
-    oracle:   { test: sql_query_text }
+  - id: fuzz_sql_query_text
+    what: "every engine: the operator's `query:` text is recognised or declined by the readers of crates/rivet-core/src/sql.rs and wrapped in the SQL of each engine, never a panic (a multi-byte character across byte 6 ended the run with exit 101 through 0.31.0)"
+    varies: none
+    cell: { test: sql_query_text }
 
-  - id: fuzz_outbound_url_gate
-    what: "the operator-authored ClickHouse `load.url`, Slack `webhook_url`, `RIVET_BQ_API_ENDPOINT` and cloud `endpoint` read by the remote-plaintext and endpoint gates (crates/rivet-config/src/config/url.rs) — engine-agnostic text code; any UTF-8 text is refused or admitted, never a panic"
-    postgres: { na: "no Rivet-owned parser: the URL is parsed by the url crate behind reqwest and the gate cuts no text; any UTF-8 text is refused or admitted, never a panic (proptest the_gate_survives_any_text)" }
-    mysql:    { na: "no Rivet-owned parser: the URL is parsed by the url crate behind reqwest and the gate cuts no text; any UTF-8 text is refused or admitted, never a panic (proptest the_gate_survives_any_text)" }
-    mssql:    { na: "no Rivet-owned parser: the URL is parsed by the url crate behind reqwest and the gate cuts no text; any UTF-8 text is refused or admitted, never a panic (proptest the_gate_survives_any_text)" }
-    mongo:    { na: "no Rivet-owned parser: the URL is parsed by the url crate behind reqwest and the gate cuts no text; any UTF-8 text is refused or admitted, never a panic (proptest the_gate_survives_any_text)" }
-    oracle:   { na: "no Rivet-owned parser: the URL is parsed by the url crate behind reqwest and the gate cuts no text; any UTF-8 text is refused or admitted, never a panic (proptest the_gate_survives_any_text)" }
+  - id: fuzz_redact_text
+    what: "every engine: a log line or an error text is rewritten or returned by the secret redactors and the recovery-hint stripper, never a panic"
+    varies: none
+    cell: { test: redact_text }
 
-  - id: fuzz_redacted_text
-    what: "the log-line and error text read by the secret redactors (crates/rivet-core/src/redact.rs: URL userinfo, keyword/value passwords, secret query parameters) and by the recovery-hint stripper of a failed export's message (crates/rivet-pipeline/src/pipeline/mod.rs strip_chunked_recovery_hint) — engine-agnostic text code every emitted line passes through, quoting drivers, servers and operator input; any UTF-8 text is rewritten or returned in one pass, never a panic (the URL scan re-read a run of letters from each of its bytes through 0.31.0: 256 KiB without whitespace took 18.6 s; the hint stripper re-read the tail from every `; `: 512 KiB took 21 s)"
-    postgres: { test: redact_text }
-    mysql:    { test: redact_text }
-    mssql:    { test: redact_text }
-    mongo:    { test: redact_text }
-    oracle:   { test: redact_text }
+  - id: fuzz_mysql_binlog_time
+    what: "MySQL: a TIME value of a binlog row event is decoded or refused by the patched mysql_common fork (blackbeam/rust_mysql_common#200), never a panic"
+    varies: none
+    cell: { gap: "2026-11-04: no target feeds arbitrary binlog TIME bytes to the fork; closes when the fuzz crate drives its decoder" }

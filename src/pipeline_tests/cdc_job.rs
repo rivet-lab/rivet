@@ -3,9 +3,8 @@
 use crate::config::ExportConfig;
 use crate::destination::dest_for_table;
 use crate::engines::ENGINES;
-use crate::pipeline::cdc_job::{
-    initial_snapshot_pending, pending_snapshot_legs, refuse_mixed_id_types, resolve_grants,
-};
+use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream, pending_legs};
+use crate::pipeline::cdc_job::{refuse_mixed_id_types, resolve_grants};
 use crate::state::StateStore;
 
 /// The path of the config file in `dir`.
@@ -32,30 +31,32 @@ fn a_capture_instance_is_resolved_before_the_snapshot_baseline() {
     state
         .mark_snapshot_done("o", "orders", &snap_prefix, "run-1")
         .unwrap();
-    let err = initial_snapshot_pending(
-        &config,
-        &export,
-        &state,
-        &config_in(&dir),
-        None,
-        &run_opts(false),
-    )
-    .expect_err("the capture-instance lookup dials the server before the baseline");
+    let err = begun(stream(&config, &export, &config_in(&dir)), &state, false)
+        .expect_err("the capture-instance lookup dials the server before the baseline");
     assert!(format!("{err:#}").contains("TCP connect failed"), "{err:#}");
 }
 
-/// The options of a run that validates when `validated`.
-fn run_opts(validated: bool) -> crate::pipeline::RunOptions<'static> {
-    crate::pipeline::RunOptions {
-        validate: validated,
-        reconcile: false,
-        resume: false,
-        force: false,
-        params: None,
-        parallel_snapshots: false,
-        strict: false,
-        engines: crate::engines::ENGINES,
+/// The CDC `export` of `config` as its admission takes it.
+fn stream<'a>(
+    config: &'a crate::config::Config,
+    export: &'a ExportConfig,
+    config_path: &'a str,
+) -> Stream<'a> {
+    Stream {
+        engines: ENGINES,
+        config,
+        export,
+        config_path,
     }
+}
+
+/// The baseline legs a run takes after its admission.
+fn begun(
+    stream: Stream<'_>,
+    state: &StateStore,
+    validated: bool,
+) -> crate::error::Result<Vec<ExportConfig>> {
+    AdmittedStream::of(stream, Some(state), None, Asker::Run { validated })?.begin(state)
 }
 
 fn mongo_baseline_scenario(
@@ -86,15 +87,7 @@ fn a_baseline_the_state_records_done_is_not_pending_while_its_marker_is_gone() {
     state
         .mark_snapshot_done("o", "orders", &key, "run-1")
         .unwrap();
-    let pending = initial_snapshot_pending(
-        &config,
-        &export,
-        &state,
-        &config_in(&dir),
-        None,
-        &run_opts(false),
-    )
-    .unwrap();
+    let pending = pending_legs(stream(&config, &export, &config_in(&dir)), Some(&state)).unwrap();
     let legs: Vec<&str> = pending.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(legs, Vec::<&str>::new());
 }
@@ -105,17 +98,25 @@ fn a_baseline_whose_marker_is_present_is_not_pending_while_the_state_has_no_row(
     let (config, export, state, _) = mongo_baseline_scenario(&dir);
     let marker = dir.path().join("out").join("snapshot");
     std::fs::write(marker.join("_SUCCESS"), "{}").unwrap();
-    let pending = initial_snapshot_pending(
-        &config,
-        &export,
-        &state,
-        &config_in(&dir),
-        None,
-        &run_opts(false),
-    )
-    .unwrap();
+    let pending = pending_legs(stream(&config, &export, &config_in(&dir)), Some(&state)).unwrap();
     let legs: Vec<&str> = pending.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(legs, Vec::<&str>::new());
+}
+
+/// A run whose baseline is taken asks no source before its stream opens, and records the tables it captures.
+#[test]
+fn a_begun_stream_records_its_tables_and_leaves_the_server_to_the_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, export, state, key) = mongo_baseline_scenario(&dir);
+    state
+        .mark_snapshot_done("o", "orders", &key, "run-1")
+        .unwrap();
+    let legs = begun(stream(&config, &export, &config_in(&dir)), &state, false).unwrap();
+    assert!(legs.is_empty());
+    let tables = vec!["orders".to_string()];
+    let capture = crate::state::ProgressKey::cdc("o", &config.source.state_key(), &tables);
+    let recorded = state.captured_tables(&capture, &export.destination.state_key());
+    assert_eq!(recorded.unwrap(), Some(tables));
 }
 
 /// Only a validated run refuses the pending baseline; the plain run still takes it.
@@ -125,13 +126,10 @@ fn a_validated_run_refuses_an_unmeetable_pending_baseline() {
     let (config, mut export, state, _) = mongo_baseline_scenario(&dir);
     export.verify = crate::config::VerifyMode::Content;
     let pending = |validated| {
-        initial_snapshot_pending(
-            &config,
-            &export,
+        begun(
+            stream(&config, &export, &config_in(&dir)),
             &state,
-            &config_in(&dir),
-            None,
-            &run_opts(validated),
+            validated,
         )
     };
     let refused = pending(true).expect_err("a validated baseline `content` cannot pass");
@@ -139,7 +137,12 @@ fn a_validated_run_refuses_an_unmeetable_pending_baseline() {
         format!("{refused:#}").contains("`verify: content` can never be met"),
         "{refused:#}"
     );
-    let legs = pending(false).expect("the plain run is unchanged");
+    let plain = pending(false).expect_err("the plain run goes on to its unreachable source");
+    assert!(
+        format!("{plain:#}").contains("nothing is listening"),
+        "{plain:#}"
+    );
+    let legs = pending_legs(stream(&config, &export, &config_in(&dir)), Some(&state)).unwrap();
     assert_eq!(legs.len(), 1);
 }
 
@@ -234,7 +237,7 @@ fn pending_config(
 fn the_legs_check_admits_are_the_pending_baselines_and_nothing_else() {
     let dir = tempfile::tempdir().unwrap();
     let (config, export) = pending_config(dir.path(), "      initial: snapshot\n");
-    let legs = pending_snapshot_legs(crate::engines::ENGINES, &config, &export).unwrap();
+    let legs = pending_legs(stream(&config, &export, "rivet.yaml"), None).unwrap();
     assert_eq!(legs.len(), 1);
     assert_eq!(legs[0].name, "o__snapshot_orders");
     assert_eq!(legs[0].mode, crate::config::ExportMode::Full);
@@ -242,13 +245,13 @@ fn the_legs_check_admits_are_the_pending_baselines_and_nothing_else() {
     std::fs::create_dir_all(&snapshot).unwrap();
     std::fs::write(snapshot.join("_SUCCESS"), b"{}").unwrap();
     assert!(
-        pending_snapshot_legs(crate::engines::ENGINES, &config, &export)
+        pending_legs(stream(&config, &export, "rivet.yaml"), None)
             .unwrap()
             .is_empty()
     );
     let (config, export) = pending_config(dir.path(), "      slot: s\n");
     assert!(
-        pending_snapshot_legs(crate::engines::ENGINES, &config, &export)
+        pending_legs(stream(&config, &export, "rivet.yaml"), None)
             .unwrap()
             .is_empty()
     );

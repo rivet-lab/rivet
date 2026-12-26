@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use super::cdc_admission::{AdmittedStream, Asker, Stream};
+use super::stored_progress::AdmittedProgress;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate_plan};
@@ -8,7 +10,6 @@ use crate::state::{ProgressClaim, StateStore};
 
 use super::BatchRunner;
 use super::RunOptions;
-use super::cdc_job::refuse_mixed_id_types;
 use super::chunked::{self, run_chunked_parallel_checkpoint};
 use super::dead_parts::{publish_under_lease, settle_run_lease};
 use super::manifest_writer::Delivery;
@@ -120,7 +121,7 @@ fn capture_open_forensics(
     summary.server_context_json = src.server_context();
     match crate::plan::type_probe::probe_mappings(
         src,
-        false,
+        crate::plan::type_probe::ReadAs::by(&plan.strategy),
         &plan.base_query,
         &plan.column_overrides,
     ) {
@@ -215,6 +216,9 @@ pub(super) fn plan_open_columns(
                         .filter_map(|m| Some((m.column_name.as_str(), m.arrow_type.as_ref()?))),
                 )?;
             }
+            if !seeded!("check-skips-declared-columns", true, false) {
+                refuse_absent_declared_columns(plan, &planned)?;
+            }
             *open = Some(planned);
         }
         None if strict => {
@@ -230,6 +234,24 @@ pub(super) fn plan_open_columns(
         None => {}
     }
     Ok(())
+}
+
+/// The refusal the sink gives over the export's columns: a `row_hash` or `quality` rule on a column it does not deliver, or a source column named like one rivet adds.
+fn refuse_absent_declared_columns(
+    plan: &ResolvedRunPlan,
+    planned: &[crate::types::TypeMapping],
+) -> Result<()> {
+    use arrow::datatypes::{DataType, Field, Schema};
+    let fields: Vec<Field> = planned
+        .iter()
+        .map(|m| {
+            let t = m.arrow_type.clone().unwrap_or(DataType::Null);
+            Field::new(&m.column_name, t, true)
+        })
+        .collect();
+    let schema = std::sync::Arc::new(Schema::new(fields));
+    crate::enrich::enrich_schema(&schema, &plan.meta_columns)?;
+    crate::quality::QualityTracker::new(plan.quality.clone()).resolve_columns(&schema)
 }
 
 /// A settle column must be a date/timestamp: the window compares it with the source clock.
@@ -266,24 +288,51 @@ fn warn_then_check_settle(
     plan: &ResolvedRunPlan,
     mappings: Option<&[crate::types::TypeMapping]>,
 ) -> Result<()> {
-    if let Some(w) = unsettled_timestamp_cursor_warning(plan, mappings) {
+    if let Some(w) = unsettled_cursor_warning(plan, mappings) {
         log::warn!("{w}");
     }
     settle_columns_are_temporal(plan, mappings)
 }
 
-/// The warning for an incremental cursor whose every column is date/time and has no `settle` window, or None.
-pub(super) fn unsettled_timestamp_cursor_warning(
+/// The warning for a run that continues past a stored value and can so pass a row that appears late, or None.
+pub(super) fn unsettled_cursor_warning(
     plan: &ResolvedRunPlan,
     mappings: Option<&[crate::types::TypeMapping]>,
 ) -> Option<String> {
-    let inc = plan
-        .strategy
-        .incremental_plan()
-        .filter(|p| p.settle.is_none())?;
+    match plan.strategy.incremental_plan() {
+        Some(inc) if inc.settle.is_some() => None,
+        Some(inc) => unsettled_timestamp_warning(plan, inc, mappings?)
+            .or_else(|| late_row_warning(plan, inc.cursor_identity())),
+        None if plan.strategy.continues_stored_cursor() => {
+            late_row_warning(plan, plan.strategy.cursor_identity()?)
+        }
+        None => None,
+    }
+}
+
+/// The warning for a read that continues past the last `key` of the run before.
+fn late_row_warning(plan: &ResolvedRunPlan, key: String) -> Option<String> {
+    use crate::config::capability::EngineCapabilities as _;
+    let warns = seeded!("continued-key-read-says-nothing-of-late-rows", false, true);
+    warns.then(|| {
+        format!(
+            "export '{}': each run reads only `{key}` above the last one read before — a row that \
+             appears after a run with a lower `{key}` is never exported, and the run still exits 0 \
+             (a transaction that commits late, ids made out of order). {}",
+            plan.export_name,
+            plan.source.source_type.keyset_rules().late_key_remedy,
+        )
+    })
+}
+
+/// The warning for an unsettled incremental cursor whose every column is date/time, or None.
+fn unsettled_timestamp_warning(
+    plan: &ResolvedRunPlan,
+    inc: &crate::plan::IncrementalCursorPlan,
+    mappings: &[crate::types::TypeMapping],
+) -> Option<String> {
     let coalesced = inc.mode == crate::config::IncrementalCursorMode::Coalesce;
     let fallback = inc.fallback_column.as_deref().filter(|_| coalesced);
-    let mappings = mappings?;
     let native = std::iter::once(inc.primary_column.as_str())
         .chain(fallback)
         .map(|c| {
@@ -1347,9 +1396,23 @@ fn plan_rejection_error(export_name: &str, rejected: &[String]) -> Option<anyhow
     ))
 }
 
-/// Whether a fresh run warns about a used prefix: never under `--resume` or `--force`.
-fn rerun_warning_applies(resume: bool, force: bool) -> bool {
-    !resume && !force
+/// Whether a fresh run warns about a used prefix: never under `--resume` or `--force`, nor when it reads only what lies past its stored cursor.
+fn rerun_warning_applies(resume: bool, force: bool, reads_past_a_cursor: bool) -> bool {
+    !resume
+        && !force
+        && !seeded!(
+            "a-cursor-run-is-told-to-clear-its-prefix",
+            false,
+            reads_past_a_cursor
+        )
+}
+
+/// Whether this run of `plan` continues from a cursor `state` holds; false where the state cannot be read.
+fn reads_past_a_cursor(state: &StateStore, plan: &ResolvedRunPlan) -> bool {
+    plan.strategy.continues_stored_cursor()
+        && state
+            .get(&plan.export_name, &plan.source.state_key())
+            .is_ok_and(|stored| stored.last_cursor_value.is_some())
 }
 
 /// May a successful run promote its status to `success`?
@@ -1457,7 +1520,7 @@ fn claim_export_run<'s>(
     plan: &ResolvedRunPlan,
     tail: &TailPolicy<'_>,
 ) -> Result<(
-    ProgressClaim<'s>,
+    AdmittedProgress<'s>,
     crate::state::LoadLease<'s>,
     Option<ResolvedRunPlan>,
 )> {
@@ -1466,12 +1529,8 @@ fn claim_export_run<'s>(
             Some(_) => e,
             None => state_not_writable(&plan.export_name, &e),
         })?;
-    let progress = state.claim(plan.progress_key())?;
-    if let Some(config) = tail.config {
-        super::renamed::refuse_renamed_export(config, state, progress.key())?;
-    }
-    let loaded = tail.config.is_some_and(|c| c.load.is_some());
-    super::lost_state::refuse_lost_state(Some(state), plan, loaded)?;
+    let claim = state.claim(plan.progress_key())?;
+    let progress = AdmittedProgress::of(state, tail.config, plan, claim)?;
     let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;
     let marked = super::finalize::mark_unmarked_runs(state, plan, tail.family);
     super::finalize::may_replace_the_manifest(&plan.export_name, &marked)?;
@@ -1516,7 +1575,7 @@ fn settle_summary_status(
 /// Run `plan` on the batch runner its strategy dispatches to.
 fn run_batch_runner(
     state: &StateStore,
-    progress: &crate::state::ProgressClaim<'_>,
+    progress: &AdmittedProgress<'_>,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     (config_path, chunk_source): (&str, chunked::ChunkSource),
@@ -1969,44 +2028,19 @@ fn run_snapshot_legs(
     }
 }
 
-/// Refuse captured tables this run cannot go on with (another table under a name, mixed `_id` types under a baseline), else what it reads.
-fn hold_tables(
-    opts: &RunOptions<'_>,
-    (config, export, config_path): (&Config, &ExportConfig, &str),
-    state: &StateStore,
-    meta: &mut Option<Box<dyn crate::source::Source>>,
-    pending: &[ExportConfig],
-) -> Result<super::cdc_tables::CapturedNumbers> {
-    let tables = super::cdc_tables::refuse_replaced_tables(
-        opts.engines,
-        config,
-        export,
-        state,
-        config_path,
-        meta.as_deref_mut(),
-        pending,
-    )?;
-    if !pending.is_empty() {
-        let config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
-        refuse_mixed_id_types(opts.engines, config, export, config_dir)?;
-    }
-    Ok(tables)
-}
-
-/// A stop before the baseline legs: releases a first run's anchor, notifies and fails the export.
+/// A stop before the baseline legs: releases a first run's anchor and records the failed run.
 fn stop_around_baseline(
-    config: &Config,
-    export: &ExportConfig,
+    stream: Stream<'_>,
     state: &StateStore,
     first_run: Option<super::cdc_release::FirstRun>,
     e: anyhow::Error,
 ) -> (Result<()>, RunSummary) {
-    let summary = synthetic_failed_summary(&export.name, &e);
+    let summary = super::cdc_job::refused_run(stream, state, &e);
     let stopped = Err(e);
     if let Some(first) = first_run {
-        first.release_after(config, state, &stopped);
+        first.release_after(stream.config, state, &stopped);
     }
-    crate::notify::maybe_send(config.notifications.as_ref(), &summary);
+    summary.emit_finished();
     (stopped, summary)
 }
 
@@ -2043,10 +2077,6 @@ pub fn run_export_job_inner(
             let summary = synthetic_failed_summary(&export.name, &e);
             return (Err(e), summary);
         }
-        let grants = match super::cdc_job::resolve_grants(opts.engines, config, export) {
-            Ok(g) => g,
-            Err(e) => return stop_around_baseline(config, export, state, None, e),
-        };
         let mut meta = opts.engines.create_source(&config.source).ok();
         let first_run = super::cdc_release::FirstRun::of(
             opts.engines,
@@ -2056,30 +2086,18 @@ pub fn run_export_job_inner(
             config_path,
             meta.as_deref_mut(),
         );
-        let pending = match super::cdc_job::initial_snapshot_pending(
+        let stream = Stream {
+            engines: opts.engines,
             config,
             export,
-            state,
             config_path,
-            grants.as_ref(),
-            opts,
-        ) {
-            Ok(p) => p,
-            Err(e) => return stop_around_baseline(config, export, state, first_run, e),
         };
-        if let Err(e) = super::cdc_job::refuse_lost_file_anchor(config, export, state, config_path)
-        {
-            return stop_around_baseline(config, export, state, None, e);
-        }
-        let tables = match hold_tables(
-            opts,
-            (config, export, config_path),
-            state,
-            &mut meta,
-            &pending,
-        ) {
-            Ok(tables) => tables,
-            Err(e) => return stop_around_baseline(config, export, state, first_run, e),
+        let asker = Asker::of_run(opts);
+        let admitted = AdmittedStream::of(stream, Some(state), meta.as_deref_mut(), asker)
+            .and_then(|admitted| admitted.begin(state).map(|pending| (admitted, pending)));
+        let (admitted, pending) = match admitted {
+            Ok(admitted) => admitted,
+            Err(e) => return stop_around_baseline(stream, state, first_run, e),
         };
         let meta = if pending.is_empty() { meta } else { None };
         let outcomes = run_snapshot_legs(
@@ -2099,11 +2117,11 @@ pub fn run_export_job_inner(
                 export,
                 state,
                 opts,
-                grants,
+                &admitted,
                 meta,
             );
             super::cdc_job::record_file_anchor(config, export, state, config_path, &outcome.0);
-            tables.keep(state, &outcome.0);
+            admitted.keep(state, &outcome.0);
             outcome
         });
         if let Some(first) = first_run {
@@ -2164,7 +2182,7 @@ pub fn run_export_job_inner(
         return (Err(e), summary);
     }
 
-    if rerun_warning_applies(opts.resume, opts.force) {
+    if rerun_warning_applies(opts.resume, opts.force, reads_past_a_cursor(state, &plan)) {
         warn_if_prefix_has_completed_run(&plan);
     }
 
@@ -3308,6 +3326,23 @@ mod tests {
         plan
     }
 
+    /// A run reads past a cursor only when its mode continues one and the state holds it.
+    #[test]
+    fn a_run_reads_past_a_cursor_only_when_the_state_holds_one_for_its_mode() {
+        let st = StateStore::open_in_memory().unwrap();
+        let plan = cursor_plan();
+        assert!(!super::reads_past_a_cursor(&st, &plan), "the first run");
+        st.update_with_column(&plan.progress_key(), "2026-05-30T12:00:00Z")
+            .unwrap();
+        assert!(super::reads_past_a_cursor(&st, &plan));
+        let mut full = plan;
+        full.strategy = crate::plan::ExtractionStrategy::Snapshot;
+        assert!(
+            !super::reads_past_a_cursor(&st, &full),
+            "a full run reads all"
+        );
+    }
+
     /// The incremental cursor moves only for a successful run whose manifest landed, and a failed store stops the run.
     #[test]
     fn settle_incremental_cursor_advances_only_a_run_that_succeeded_with_its_manifest() {
@@ -3451,12 +3486,13 @@ mod tests {
 
     /// The rerun warning applies only to a plain run.
     #[test]
-    fn rerun_warning_applies_only_without_resume_and_force() {
+    fn rerun_warning_applies_only_without_resume_force_and_a_stored_cursor() {
         use super::rerun_warning_applies;
-        assert!(rerun_warning_applies(false, false));
-        assert!(!rerun_warning_applies(true, false));
-        assert!(!rerun_warning_applies(false, true));
-        assert!(!rerun_warning_applies(true, true));
+        assert!(rerun_warning_applies(false, false, false));
+        assert!(!rerun_warning_applies(true, false, false));
+        assert!(!rerun_warning_applies(false, true, false));
+        assert!(!rerun_warning_applies(true, true, false));
+        assert!(!rerun_warning_applies(false, false, true));
     }
 
     /// The CDC dispatch fork.
@@ -4045,7 +4081,7 @@ mod tests {
     use crate::config::SourceConfig;
     use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
 
-    /// The no-settle warning names a date/time cursor in its pinned text and stays silent for an integer cursor or a set `settle`.
+    /// The no-settle warning names a date/time cursor in its pinned text, another cursor in the text of a late row, and stays silent under a set `settle`.
     #[test]
     fn a_date_time_cursor_without_settle_warns_in_pinned_text() {
         use crate::config::IncrementalCursorMode::{Coalesce, SingleColumn};
@@ -4071,27 +4107,60 @@ mod tests {
                 mode,
                 settle,
             });
-            unsettled_timestamp_cursor_warning(&plan, Some(&mappings))
+            unsettled_cursor_warning(&plan, Some(&mappings))
         };
         let expected = "export 'orders': incremental cursor `updated_at` is a timestamp without time zone column and `settle` is not set — a row committed late, or re-stamped with a value equal to or older than the stored cursor, is never exported (the filter is `cursor > last`). Add `settle: { after: <longer than your longest write transaction> }` to this export to hold rows back until they are older than that by the source clock";
         assert_eq!(
             with("updated_at", None, SingleColumn, None).as_deref(),
             Some(expected)
         );
-        assert!(with("id", None, SingleColumn, None).is_none(), "integer");
+        let id = "export 'orders': each run reads only `id` above the last one read before — a row that appears after a run with a lower `id` is never exported, and the run still exits 0 (a transaction that commits late, ids made out of order). Use `mode: cdc` when no row may be missed, or `mode: incremental` with `settle: { column: <the row's insert time>, after: <longer than your longest write transaction> }`";
+        assert_eq!(with("id", None, SingleColumn, None).as_deref(), Some(id));
         let settle = Some(SettlePlan {
             column: None,
             after_secs: 2,
         });
-        assert!(with("updated_at", None, SingleColumn, settle).is_none());
+        assert!(with("updated_at", None, SingleColumn, settle.clone()).is_none());
+        assert!(with("id", None, SingleColumn, settle).is_none());
         let coalesce = with("updated_at", Some("created_at"), Coalesce, None).unwrap();
         assert!(coalesce.contains("cursor `coalesce(updated_at,created_at)` is a timestamp"));
-        assert!(with("id", Some("created_at"), Coalesce, None).is_none());
-        assert!(with("updated_at", Some("id"), Coalesce, None).is_none());
-        assert!(with("id", Some("created_at"), SingleColumn, None).is_none());
-        assert!(
-            unsettled_timestamp_cursor_warning(&chunked_plan_with_quality(None), None).is_none()
-        );
+        let late =
+            |w: Option<String>| w.is_some_and(|w| w.contains("above the last one read before"));
+        assert!(late(with("id", Some("created_at"), Coalesce, None)));
+        assert!(late(with("updated_at", Some("id"), Coalesce, None)));
+        assert!(late(with("id", Some("created_at"), SingleColumn, None)));
+        assert!(unsettled_cursor_warning(&chunked_plan_with_quality(None), None).is_none());
+    }
+
+    /// A keyset read continued past the last key warns with the remedy of its engine; a whole re-read does not.
+    #[test]
+    fn a_continued_key_warns_of_late_rows() {
+        use crate::config::SourceType;
+        use crate::plan::KeysetPlan;
+        let warned = |engine, incremental| {
+            let mut plan = chunked_plan_with_quality(None);
+            plan.source.source_type = engine;
+            plan.strategy = ExtractionStrategy::Keyset(KeysetPlan {
+                key_column: "_id".into(),
+                chunk_size: 10,
+                checkpoint: true,
+                incremental,
+                parallel: 1,
+                key_rest: Vec::new(),
+            });
+            unsettled_cursor_warning(&plan, None)
+        };
+        let expected = "export 'orders': each run reads only `_id` above the last one read before — a row that appears after a run with a lower `_id` is never exported, and the run still exits 0 (a transaction that commits late, ids made out of order). Use `mode: cdc` (it needs a replica set) when no document may be missed, or remove `resume` to read the whole collection every run";
+        assert_eq!(warned(SourceType::Mongo, true).as_deref(), Some(expected));
+        assert!(warned(SourceType::Mongo, false).is_none());
+        for engine in SourceType::ALL
+            .into_iter()
+            .filter(|e| *e != SourceType::Mongo)
+        {
+            let said = warned(engine, true).unwrap();
+            assert!(said.contains("`mode: incremental` with `settle:"), "{said}");
+            assert!(warned(engine, false).is_none());
+        }
     }
 
     #[test]
@@ -5149,6 +5218,14 @@ mod harm_bracket_tests {
             NOTHING.ensure_cdc_anchor(anchor)
         }
 
+        fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> crate::error::Result<()> {
+            NOTHING.refuse_a_lost_cdc_position(at)
+        }
+
+        fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> crate::error::Result<()> {
+            NOTHING.refuse_a_removed_cdc_table(at)
+        }
+
         fn cdc_cell_rules(&self) -> &'static crate::source::cdc::value::CellRules {
             NOTHING.cdc_cell_rules()
         }
@@ -5182,38 +5259,8 @@ mod harm_bracket_tests {
             NOTHING.cdc_baseline_reads(url, tls, export, tables, capture_instance)
         }
 
-        fn cdc_slot_exists(
-            &self,
-            url: &str,
-            slot: &str,
-            tls: Option<&TlsConfig>,
-        ) -> crate::error::Result<bool> {
-            NOTHING.cdc_slot_exists(url, slot, tls)
-        }
-
-        fn cdc_slot_follows_names(
-            &self,
-            url: &str,
-            slot: &str,
-            tls: Option<&TlsConfig>,
-        ) -> crate::error::Result<bool> {
-            NOTHING.cdc_slot_follows_names(url, slot, tls)
-        }
-
-        fn drop_cdc_slot(
-            &self,
-            url: &str,
-            slot: &str,
-            tls: Option<&TlsConfig>,
-        ) -> crate::error::Result<()> {
-            NOTHING.drop_cdc_slot(url, slot, tls)
-        }
-
-        fn move_cdc_slot(
-            &self,
-            at: &crate::source::engine_interface::CdcAnchor<'_>,
-        ) -> crate::error::Result<crate::source::engine_interface::SlotMove> {
-            NOTHING.move_cdc_slot(at)
+        fn cdc_slots(&self) -> Option<&'static dyn crate::source::engine_interface::CdcSlots> {
+            NOTHING.cdc_slots()
         }
 
         fn cdc_keyed_tables(

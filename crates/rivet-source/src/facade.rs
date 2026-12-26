@@ -32,23 +32,26 @@ pub mod source {
     pub mod cdc {
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::source::cdc::assert_names_refused_port;
+        pub use crate::source::cdc::drain::{Drain, Read};
         pub use crate::source::cdc::{
             CdcConfig, CdcOpts, CdcSchemaResolver, ChangeEvent, ChangeOp, ChangeStream,
-            DeclaredText, DrainEnd, DrainMode, MONGO_CDC_HINT, MSSQL_CDC_HINT, MYSQL_CDC_HINT,
+            DeclaredText, DrainMode, MONGO_CDC_HINT, MSSQL_CDC_HINT, MYSQL_CDC_HINT,
             ORACLE_CDC_HINT, PG_CDC_HINT, PORTION, PeekBound, Position, PriorRun, ReadableColumns,
-            ResidentBytes, RowImage, TxnFramer, TxnSeq, create_change_stream, end_drain,
+            ResidentBytes, RowImage, TxnFramer, TxnSeq, create_change_stream,
             enrich_schema_and_table, ensure_checkpoint_anchor, grants_moved_mid_resolve,
             lob_delete_refusal, max_tx_bytes, max_tx_rows, named_image_arity_mismatch,
             open_partial_image_refusal, partial_image_refusal, refuse_a_partial_image,
-            refuse_by_override_table, resolve_cdc_columns, resolve_checkpoint, retype_for_stream,
-            run, schema_read_error, source_type_from_url, spill_dir_for, spill_dir_unless_off,
-            stream_override_refusal, table_absent, table_unreadable, undeclared_key_column,
-            validate_table_ident, with_setup_hint,
+            refuse_by_override_table, refuse_reserved_columns, resolve_cdc_columns,
+            resolve_checkpoint, resumes_from, retype_for_stream, run, schema_read_error,
+            source_type_from_url, spill_dir_for, spill_dir_unless_off, stream_override_refusal,
+            table_absent, table_unreadable, undeclared_key_column, validate_table_ident,
+            with_setup_hint,
         };
         pub mod checkpoint_identity {
             pub use crate::source::cdc::checkpoint_identity::{
-                CheckpointOwner, IdentityVerdict, RECOVER, canonical_place, checkpoint_invalid,
-                claim_checkpoint, log_gap, lost_file_anchor, owner_of, truncated, undecodable,
+                ALTER_BACK, CheckpointOwner, IdentityVerdict, RECOVER, canonical_place,
+                checkpoint_invalid, claim_checkpoint, log_gap, lost_file_anchor, owner_of,
+                refuse_a_shared_checkpoint, truncated, undecodable,
             };
         }
         pub mod identity {
@@ -56,6 +59,9 @@ pub mod source {
                 CapturedTable, CatalogMatch, resolve_captured_table, split_configured,
                 table_matches,
             };
+        }
+        pub mod mysql_retype {
+            pub use crate::source::cdc::mysql_retype::{LOCAL_ZONE, Retyped, retyped};
         }
         pub mod partition_guard {
             pub use crate::source::cdc::partition_guard::{
@@ -67,7 +73,7 @@ pub mod source {
         }
         pub mod tx_buffer {
             pub use crate::source::cdc::tx_buffer::{
-                SpooledTail, TxBuffer, TxTerms, check_tx_buffer_caps, replay,
+                Committed, SpooledTail, TxBuffer, TxTerms, check_tx_buffer_caps, replay,
             };
         }
         pub mod value {
@@ -95,8 +101,8 @@ pub mod source {
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::source::engine_interface::ReadsNothing;
         pub use crate::source::engine_interface::{
-            CdcAnchor, ColumnGrants, EngineInterface, Engines, KeyRange, NoKeyTypes,
-            RecordedKeyTypes, SlotMove, no_key_ranges,
+            CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, Engines, KeyRange, NoKeyTypes,
+            RecordedKeyTypes, ReplacedTable, SlotMove, no_key_ranges,
         };
     }
     pub mod init {
@@ -155,7 +161,8 @@ pub mod source {
     }
     pub mod query {
         pub use crate::source::query::{
-            BuiltQuery, KeyOf, build_export_query, inline_literal, wrap_key_range,
+            BuiltQuery, KeyOf, build_export_query, incremental_rows_query, inline_literal,
+            wrap_key_range,
         };
     }
     #[cfg(any(test, feature = "testkit"))]

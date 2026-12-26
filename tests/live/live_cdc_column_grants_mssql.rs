@@ -16,7 +16,7 @@ is seen when rivet reads each batch of the change table, not when it happens: th
 and nothing of that batch is delivered, but a REVOKE undone before the next read is not seen.";
 
 /// A login that may SELECT only `columns` of `dbo.table`; dropped with it.
-struct GrantLogin(String);
+pub(crate) struct GrantLogin(pub(crate) String);
 
 impl GrantLogin {
     /// A login with `grant` on the table, the documented `cdc` schema read and the performance-state read `rivet check` probes.
@@ -39,11 +39,11 @@ impl GrantLogin {
     }
 
     /// As `new`, with `SELECT` on the whole table.
-    fn whole_table(table: &str) -> Self {
+    pub(crate) fn whole_table(table: &str) -> Self {
         Self::with(&format!("GRANT SELECT ON dbo.{table}"))
     }
 
-    fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         mssql_cdc_url().replace("sa:Rivet_Passw0rd!@", &format!("{}:{PW}@", self.0))
     }
 }
@@ -173,16 +173,17 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mssql() {
         "check under a column grant:\n{}",
         said_by(&check)
     );
-    rig.run_ok();
+    assert_names_the_columns_left_out(&rig.run_args(&[]), &table, "`pass`");
     for sql in [
-        format!("UPDATE dbo.{table} SET pass = '{SECRET}a', name = 'ann2' WHERE id = 1"),
-        format!("INSERT INTO dbo.{table} VALUES (4, 'dee', '{SECRET}ins')"),
+        format!("ALTER TABLE dbo.{table} ADD note NVARCHAR(40) NULL"),
+        format!("UPDATE dbo.{table} SET note = '{SECRET}a', name = 'ann2' WHERE id = 1"),
+        format!("INSERT INTO dbo.{table} VALUES (4, 'dee', '{SECRET}ins', '{SECRET}new')"),
         format!("DELETE FROM dbo.{table} WHERE id = 2"),
     ] {
         mssql_cdc_exec(&sql);
     }
     wait_for_capture(&ci, 3);
-    rig.run_ok();
+    assert_names_the_columns_left_out(&rig.run_args(&[]), &table, "`pass`, `note`");
 
     let parts = parquet_dirs(&rig.out_dir())
         .iter()
@@ -390,7 +391,7 @@ fn a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql() {
     }
 }
 
-/// The whole table is delivered under the policy, also to a login denied `cdc.ddl_history`, whose run says that a `SWITCH` would go unseen.
+/// The whole table is delivered under the policy, also to a login denied `cdc.ddl_history`, whose run says that a `SWITCH` would go unseen; without the policy, a login denied the table's definition is told it of an ALTER the capture job has not followed.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_login_that_may_read_every_column_delivers_every_column_under_the_policy_mssql() {
@@ -420,6 +421,18 @@ fn a_login_that_may_read_every_column_delivers_every_column_under_the_policy_mss
             && said.contains("may not read cdc.ddl_history")
             && said.contains("GRANT SELECT ON SCHEMA::cdc"),
         "a login that may not look for a SWITCH reads the stream and is told so: {said}"
+    );
+    mssql_cdc_exec(&format!(
+        "DENY VIEW DEFINITION ON dbo.{table} TO [{}]",
+        user.0
+    ));
+    let out = Rig::mssql_cdc(&table, &ci).source_url(&user.url()).run();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success()
+            && said.matches("may not read cdc.captured_columns or").count() == 1
+            && said.contains(&format!("GRANT VIEW DEFINITION ON [dbo].[{table}]")),
+        "a login that may not see the types of the table reads the stream and is told so once: {said}"
     );
     let (names, cells) = names_and_cells(
         &parquet_dirs(&rig.out_dir())

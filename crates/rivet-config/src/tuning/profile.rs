@@ -118,7 +118,30 @@ pub fn merge_tuning_config(
     }
 }
 
+/// The time limits one export puts on the statements it sends (0 = none).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StatementLimits {
+    pub statement_timeout_s: u64,
+    pub lock_timeout_s: u64,
+}
+
 impl SourceTuning {
+    /// The limits of the export's own read.
+    pub fn limits(&self) -> StatementLimits {
+        StatementLimits {
+            statement_timeout_s: self.statement_timeout_s,
+            lock_timeout_s: self.lock_timeout_s,
+        }
+    }
+
+    /// The limits of the statements that describe the export's query.
+    pub fn probe_limits(&self) -> StatementLimits {
+        if seeded!("probes-run-without-the-limits", true, false) {
+            return StatementLimits::default();
+        }
+        self.limits()
+    }
+
     /// The per-value byte ceiling: `max_value_mb` in bytes, where `Some(0)` / `None` mean "disabled".
     pub fn max_value_bytes(&self) -> Option<usize> {
         self.max_value_mb
@@ -262,6 +285,28 @@ impl SourceTuning {
         } else {
             self.batch_size
         }
+    }
+
+    /// These settings for a read the runner pauses after, not inside.
+    pub fn without_pauses(&self) -> Self {
+        Self {
+            throttle_ms: seeded!("pause-inside-the-read", self.throttle_ms, 0),
+            ..self.clone()
+        }
+    }
+
+    /// How long the source rests after a read of `rows` rows: `throttle_ms` for every batch's worth of them.
+    pub fn pause_after(&self, rows: usize, schema: Option<&SchemaRef>) -> std::time::Duration {
+        let batch = match (self.batch_size_memory_mb, schema) {
+            (Some(mb), Some(schema)) => compute_batch_size_from_memory(mb, schema),
+            _ => self.batch_size,
+        };
+        let micros = u128::from(self.throttle_ms)
+            .saturating_mul(1_000)
+            .saturating_mul(u128::try_from(rows).unwrap_or(u128::MAX))
+            .checked_div(u128::try_from(batch).unwrap_or(u128::MAX))
+            .unwrap_or(0);
+        std::time::Duration::from_micros(u64::try_from(micros).unwrap_or(u64::MAX))
     }
 
     /// The Arrow memory footprint of a batch in bytes: `get_array_memory_size()` summed over its columns.
@@ -481,6 +526,48 @@ mod tests {
         let e = cfg_with_profile(TuningProfile::Fast);
         let m = merge_tuning_config(None, Some(&e)).expect("merged");
         assert_eq!(m.profile, Some(TuningProfile::Fast));
+    }
+
+    #[test]
+    fn the_pause_after_a_read_grows_with_its_rows() {
+        let ms = |throttle_ms, rows| {
+            SourceTuning::from_config(Some(&TuningConfig {
+                throttle_ms: Some(throttle_ms),
+                batch_size: Some(10_000),
+                ..Default::default()
+            }))
+            .pause_after(rows, None)
+            .as_micros()
+        };
+        assert_eq!(ms(50, 10_000), 50_000);
+        assert_eq!(ms(50, 420), 2_100);
+        assert_eq!(ms(500, 1_000_000), 50_000_000);
+        assert_eq!(ms(0, 10_000), 0);
+        assert_eq!(ms(50, 0), 0);
+    }
+
+    #[test]
+    fn a_read_without_pauses_keeps_every_other_setting() {
+        let set = SourceTuning::from_config(Some(&TuningConfig {
+            throttle_ms: Some(50),
+            batch_size: Some(123),
+            ..Default::default()
+        }));
+        let read = set.without_pauses();
+        assert_eq!((set.throttle_ms, read.throttle_ms), (50, 0));
+        assert_eq!(read.batch_size, 123);
+    }
+
+    #[test]
+    fn the_pause_counts_batches_of_the_size_the_memory_target_gives() {
+        let schema: SchemaRef = std::sync::Arc::new(arrow::datatypes::Schema::new(vec![
+            arrow::datatypes::Field::new("id", arrow::datatypes::DataType::Int64, false),
+        ]));
+        let t = SourceTuning::from_config(None);
+        let batch = t.effective_batch_size(Some(&schema));
+        assert_ne!(batch, t.batch_size);
+        assert_eq!(t.pause_after(batch, Some(&schema)).as_millis(), 50);
+        assert_eq!(t.pause_after(t.batch_size, None).as_millis(), 50);
     }
 
     #[test]

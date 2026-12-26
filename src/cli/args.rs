@@ -143,7 +143,9 @@ pub enum Commands {
         /// checkpoint inside a transaction, so a transaction longer than N left
         /// the run re-reading the same position on every restart. Without it the
         /// default bounded run drains to the log end as of open and exits;
-        /// streaming until interrupted needs `--stream`.
+        /// streaming until interrupted needs `--stream`. MongoDB numbers every
+        /// change of a transaction, so there the run stops at exactly N, inside a
+        /// transaction too, and the next run delivers the rest.
         #[arg(long, value_name = "N")]
         max_events: Option<usize>,
         /// Write typed Parquet/CSV files to this directory (the upsert/after-image

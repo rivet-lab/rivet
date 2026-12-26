@@ -109,13 +109,16 @@ pub struct CdcExportConfig {
     /// `rollover`: a transaction is never split, so the run may overshoot N by
     /// the remainder of the transaction the cap landed in — a hard per-event
     /// stop cut transactions mid-flight and left the stream unable to advance
-    /// past them.
+    /// past them. MongoDB numbers every change of a transaction, so there the run
+    /// stops at exactly N, inside a transaction too, and the next run delivers
+    /// the rest.
     pub max_events: Option<usize>,
     /// Rows per output part file (default 100000). A part also rolls at a
-    /// transaction boundary, so it never splits a transaction. Larger ⇒ fewer,
-    /// bigger files but more drain memory — the PostgreSQL peek reads a part's
-    /// worth per batch, so drain RSS is O(rollover). Tune per workload: raise it
-    /// to cut file count, lower it to cap memory on a small extractor.
+    /// transaction boundary, so it never splits a transaction, except on MongoDB,
+    /// where it can roll after any change of one. Larger ⇒ fewer, bigger files but
+    /// more drain memory — the PostgreSQL peek reads a part's worth per batch, so
+    /// drain RSS is O(rollover). Tune per workload: raise it to cut file count,
+    /// lower it to cap memory on a small extractor.
     pub rollover: Option<usize>,
     /// Roll a part once its buffered changes reach this many MB, whichever comes
     /// first with `rollover`. Caps the in-memory buffer and the part file size by
@@ -207,6 +210,12 @@ pub fn cdc_captured_tables(export: &ExportConfig) -> Vec<String> {
         (None, Some(t)) => vec![t.clone()],
         (None, None) => Vec::new(),
     }
+}
+
+/// The resume slot of one `mode: cdc` export, by its default when `cdc.slot` is omitted.
+pub fn cdc_slot(export: &ExportConfig) -> &str {
+    let slot = export.cdc.as_ref().and_then(|cdc| cdc.slot.as_deref());
+    slot.unwrap_or(DEFAULT_PG_SLOT)
 }
 
 /// The bare relation name — the last dotted segment.

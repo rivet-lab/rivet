@@ -28,6 +28,9 @@ pub struct CaptureOutput<'a> {
 /// Everything needed to capture a change stream to typed files, assembled once.
 pub(crate) type SchemaGate<'a> = dyn Fn(&str, &[crate::types::TypeMapping]) -> Result<()> + 'a;
 
+/// Names the refusal a run reports for an open that failed.
+pub(crate) type RefusedOpen<'a> = dyn Fn(anyhow::Error) -> anyhow::Error + 'a;
+
 pub struct CdcCapture<'a> {
     /// `exports[].name` — recorded into each manifest's `export_family` so the load's shared-prefix guard groups the drain with its snapshot leg by what was WRITTEN, not by re-deriving it from the table string.
     pub export_name: String,
@@ -44,10 +47,27 @@ pub struct CdcCapture<'a> {
     pub state: Option<&'a crate::state::StateStore>,
     /// Judges each table's resolved columns before any change is read; an error ends the run unacknowledged.
     pub schema_gate: Option<&'a SchemaGate<'a>>,
+    /// What the run says of an open refused with the given error; as it is when `None`.
+    pub refused_open: Option<&'a RefusedOpen<'a>>,
     /// Where schema resolution reads from.
     pub meta: CaptureMeta<'a>,
     /// The type policy each table's resolved columns pass before any change is read.
     pub policy: crate::types::policy::TypePolicy,
+}
+
+impl CdcCapture<'_> {
+    /// The change stream this capture reads, opened by `engine`; a refused open is named by `refused_open`.
+    fn opened(
+        &self,
+        engine: &dyn crate::source::engine_interface::EngineInterface,
+    ) -> Result<Box<dyn crate::source::cdc::ChangeStream>> {
+        create_change_stream(engine, &self.cdc_cfg, PeekBound::Sized(self.rollover)).map_err(|e| {
+            match self.refused_open {
+                Some(say) => say(e),
+                None => e,
+            }
+        })
+    }
 }
 
 /// The connection schema resolution reads on: the run's metadata connection lent for the run, or one opened to `source.type`.
@@ -78,6 +98,24 @@ type Probe = (
     Option<crate::source::cdc::ReadableColumns>,
 );
 
+/// Refuse a change stream whose `load.pk` names a column its table does not have.
+pub(super) fn refuse_undeclared_key(
+    export: &str,
+    table: &str,
+    key: &[String],
+    columns: &[crate::types::TypeMapping],
+) -> Result<()> {
+    if let Some(missing) = undeclared_key_column(key, columns) {
+        crate::rivet_bail!(
+            crate::error::codes::LOAD_KEY_COLUMN_INVALID,
+            "export '{export}' table '{table}': `load.pk` names `{missing}`, which the table \
+             does not have, so rivet cannot tell an UPDATE that changes the key \
+             from one that does not. Fix `pk:` in the `load:` block."
+        );
+    }
+    Ok(())
+}
+
 /// Open the change stream (with the engine's permission/TLS gate), resolve each table's typed schema, and drive the commit-seam file sink.
 pub fn run_capture(
     engines: crate::source::engine_interface::Engines,
@@ -89,8 +127,7 @@ pub fn run_capture(
     let checkpoint = cap.cdc_cfg.checkpoint.clone();
     let engine = cap.cdc_cfg.opts.engine;
     let open = (engines.of)(engine);
-    let mut stream = match create_change_stream(open, &cap.cdc_cfg, PeekBound::Sized(cap.rollover))
-    {
+    let mut stream = match cap.opened(open) {
         Ok(s) => s,
         Err(e) => return (Vec::new(), Err(e)),
     };
@@ -100,7 +137,10 @@ pub fn run_capture(
     let mut outputs = Vec::with_capacity(cap.outputs.len());
     let mut probes: std::collections::HashMap<String, Probe> = std::collections::HashMap::new();
     crate::test_hook::maybe_panic_at("cdc_before_resolve");
-    let image = stream.row_image(&cap_tables);
+    let image = match stream.row_image(&cap_tables) {
+        Ok(image) => image,
+        Err(e) => return (Vec::new(), Err(e)),
+    };
     match image {
         RowImage::Whole => {}
         RowImage::KeyOnlyDeletes { why } => log::warn!(
@@ -148,22 +188,9 @@ pub fn run_capture(
             return (Vec::new(), Err(e));
         }
         let key = match o.key {
-            Some(k) => match undeclared_key_column(&k, &columns) {
-                Some(missing) => {
-                    return (
-                        Vec::new(),
-                        Err(crate::error::coded(
-                            crate::error::codes::LOAD_KEY_COLUMN_INVALID,
-                            format!(
-                                "export '{}' table '{}': `load.pk` names `{missing}`, which the table \
-                             does not have, so rivet cannot tell an UPDATE that changes the key \
-                             from one that does not. Fix `pk:` in the `load:` block.",
-                                cap.export_name, o.table
-                            ),
-                        )),
-                    );
-                }
-                None => k,
+            Some(k) => match refuse_undeclared_key(&cap.export_name, &o.table, &k, &columns) {
+                Ok(()) => k,
+                Err(e) => return (Vec::new(), Err(e)),
             },
             None => match crate::source::catalog::primary_key_or_empty(
                 resolver.source().catalog(),

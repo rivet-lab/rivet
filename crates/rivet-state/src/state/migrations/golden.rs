@@ -43,7 +43,7 @@ fn digest(lines: &[String]) -> String {
 /// One line per ladder version: the digest of the SQLite schema it leaves and of the Postgres text it runs.
 fn ladder_lines() -> Vec<String> {
     let conn = Connection::open_in_memory().unwrap();
-    ensure_schema_version_table(&conn);
+    ensure_schema_version_table(&conn).unwrap();
     let mut out = Vec::new();
     for ((ver, sql), (pg_ver, pg_sql)) in MIGRATIONS.iter().zip(PG_MIGRATIONS) {
         conn.execute_batch(&format!(
@@ -122,6 +122,7 @@ exports:
     let incremental = ProgressKey {
         export_name: "orders".into(),
         source: source.clone(),
+        superseded_source: None,
         stream: "public.orders".into(),
         schema: "public".into(),
         population: String::new(),

@@ -19,6 +19,8 @@ pub(crate) enum Cell {
     Text(Vec<u8>),
     /// `b` — the type's BINARY output, decodable with `postgres_types::FromSql` against the OID `Relation` gave for this column.
     Binary(Vec<u8>),
+    /// The server has no value for the cell under the type the column has now, and why.
+    Refused(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,9 +133,20 @@ impl<'a> Reader<'a> {
         self.i += 1;
         Ok(s)
     }
+    /// `n` when that many items of at least `each` bytes can still follow, so a claimed count reserves no more than the message holds.
+    fn claimed(&self, n: u32, each: usize, what: &str) -> Result<usize> {
+        let left = self.b.len() - self.i;
+        match usize::try_from(n) {
+            Ok(n) if n <= left / each => Ok(n),
+            _ => crate::rivet_bail!(
+                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                "pgoutput: message truncated — it claims {n} {what} and {left} byte(s) follow"
+            ),
+        }
+    }
     fn tuple(&mut self) -> Result<Vec<Cell>> {
-        #[expect(clippy::as_conversions)]
-        let n = self.u16()? as usize;
+        let n = self.u16()?;
+        let n = self.claimed(n.into(), 1, "cell(s)")?;
         let mut out = Vec::with_capacity(n);
         for _ in 0..n {
             out.push(match self.u8()? {
@@ -194,8 +207,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
             let namespace = r.cstr()?;
             let name = r.cstr()?;
             let _replica_identity = r.u8()?;
-            #[expect(clippy::as_conversions)]
-            let n = r.u16()? as usize;
+            let n = r.u16()?;
+            let n = r.claimed(n.into(), 10, "column(s)")?;
             let mut columns = Vec::with_capacity(n);
             for _ in 0..n {
                 let flags = r.u8()?;
@@ -260,9 +273,9 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
             }
         }
         b'T' => {
-            #[expect(clippy::as_conversions)]
-            let n = r.u32()? as usize;
+            let n = r.u32()?;
             let _flags = r.u8()?;
+            let n = r.claimed(n, 4, "relation(s)")?;
             let mut relation_ids = Vec::with_capacity(n);
             for _ in 0..n {
                 relation_ids.push(r.u32()?);
@@ -322,6 +335,28 @@ pub(crate) fn value_from_binary(
             )
         })
     }
+    fn array_of<'a, T: FromSql<'a>>(
+        ty: &Type,
+        raw: &'a [u8],
+        what: &str,
+        item: impl Fn(T) -> V,
+    ) -> Result<V> {
+        if !holds_its_elements(raw) {
+            crate::rivet_bail!(
+                crate::error::codes::SOURCE_CDC_CELL_UNSUPPORTED,
+                "pgoutput: decoding {what} (oid {}): the array claims more elements than its {} byte(s) hold",
+                ty.oid(),
+                raw.len()
+            );
+        }
+        let items = de::<Vec<Option<T>>>(ty, raw, what)?;
+        Ok(V::Array(
+            items
+                .into_iter()
+                .map(|o| o.map_or(V::Null, &item))
+                .collect(),
+        ))
+    }
     Ok(match oid {
         16 => V::Bool(de::<bool>(&ty, raw, "bool")?),
         20 => V::Int(de::<i64>(&ty, raw, "int8")?),
@@ -365,23 +400,13 @@ pub(crate) fn value_from_binary(
                 .into_bytes(),
             )
         }
-        1005 => array_of(de::<Vec<Option<i16>>>(&ty, raw, "int2[]")?, |v| {
-            #[expect(clippy::as_conversions)]
-            V::Int(v as i64)
-        }),
-        1007 => array_of(de::<Vec<Option<i32>>>(&ty, raw, "int4[]")?, |v| {
-            #[expect(clippy::as_conversions)]
-            V::Int(v as i64)
-        }),
-        1016 => array_of(de::<Vec<Option<i64>>>(&ty, raw, "int8[]")?, V::Int),
-        1000 => array_of(de::<Vec<Option<bool>>>(&ty, raw, "bool[]")?, V::Bool),
-        1021 => array_of(de::<Vec<Option<f32>>>(&ty, raw, "float4[]")?, |v| {
-            V::Float(float4_shortest(v))
-        }),
-        1022 => array_of(de::<Vec<Option<f64>>>(&ty, raw, "float8[]")?, V::Float),
-        1009 | 1014 | 1015 => array_of(de::<Vec<Option<String>>>(&ty, raw, "text[]")?, |v| {
-            V::Bytes(v.into_bytes())
-        }),
+        1005 => array_of(&ty, raw, "int2[]", |v: i16| V::Int(v.into()))?,
+        1007 => array_of(&ty, raw, "int4[]", |v: i32| V::Int(v.into()))?,
+        1016 => array_of(&ty, raw, "int8[]", V::Int)?,
+        1000 => array_of(&ty, raw, "bool[]", V::Bool)?,
+        1021 => array_of(&ty, raw, "float4[]", |v| V::Float(float4_shortest(v)))?,
+        1022 => array_of(&ty, raw, "float8[]", V::Float)?,
+        1009 | 1014 | 1015 => array_of(&ty, raw, "text[]", |v: String| V::Bytes(v.into_bytes()))?,
         _ => crate::rivet_bail!(
             crate::error::codes::SOURCE_CDC_CELL_UNSUPPORTED,
             "pgoutput: column type `{}` (oid {oid}) has no binary decoder. Refusing \
@@ -412,12 +437,22 @@ fn time_micros(us: i64) -> Result<i64> {
     Ok(us)
 }
 
-fn array_of<T>(
-    items: Vec<Option<T>>,
-    f: impl Fn(T) -> crate::source::cdc::value::RivetValue,
-) -> crate::source::cdc::value::RivetValue {
-    use crate::source::cdc::value::RivetValue as V;
-    V::Array(items.into_iter().map(|o| o.map_or(V::Null, &f)).collect())
+/// Whether a binary array is long enough for the elements its dimensions claim, each at least a 4-byte length; the driver reserves room for the claim.
+fn holds_its_elements(raw: &[u8]) -> bool {
+    let word = |at: usize| -> Option<usize> {
+        let b = raw.get(at..at.checked_add(4)?)?;
+        usize::try_from(i32::from_be_bytes(b.try_into().ok()?)).ok()
+    };
+    let claimed = || -> Option<bool> {
+        let dimensions = word(0)?;
+        let mut elements = usize::from(dimensions > 0);
+        for d in 0..dimensions {
+            elements = elements.checked_mul(word(d.checked_mul(8)?.checked_add(12)?)?)?;
+        }
+        let header = dimensions.checked_mul(8)?.checked_add(12)?;
+        Some(elements <= raw.len().checked_sub(header)? / 4)
+    };
+    claimed().unwrap_or(false)
 }
 
 /// PostgreSQL binary `numeric` -> the batch reader's decimal text (NaN/±Infinity by name).
@@ -498,6 +533,7 @@ struct Image {
     unrecovered: Vec<String>,
     unrepresentable: Vec<String>,
     gone: Vec<String>,
+    retyped: Vec<String>,
 }
 
 struct RelationInfo {
@@ -590,6 +626,14 @@ impl Assembler {
     pub(crate) fn draining(mut self, mode: crate::source::cdc::DrainMode) -> Self {
         self.says_types = !mode.is_bounded();
         self
+    }
+
+    /// Whether the run may not deliver `column` of `schema.table`.
+    pub(crate) fn hides(&self, schema: &str, table: &str, column: &str) -> bool {
+        self.keep
+            .as_ref()
+            .and_then(|of| of(schema, table))
+            .is_some_and(|k| !k.iter().any(|c| c == column))
     }
 
     /// Drop what a batch left open: the next one is read from the slot again.
@@ -843,6 +887,10 @@ impl Assembler {
                     img.unrecovered.push(col.name.clone());
                     V::Null
                 }
+                Cell::Refused(why) => {
+                    img.retyped.push(format!("{} ({why})", col.name));
+                    V::Null
+                }
                 Cell::Binary(raw) => match self.types.read(col.type_oid, raw, *as_text) {
                     CellRead::Value(v) => v,
                     CellRead::Unrepresentable => {
@@ -886,6 +934,17 @@ impl Assembler {
     }
 }
 
+/// The refusal of values the server does not convert to the type their columns have now.
+pub(crate) fn retyped_refusal(schema: &str, table: &str, columns: &[String]) -> String {
+    format!(
+        "pg cdc: {schema}.{table}: column(s) [{}] were altered to another type after the change \
+         was written, and PostgreSQL does not convert the written value to it. {} {}",
+        columns.join(", "),
+        crate::source::cdc::checkpoint_identity::ALTER_BACK,
+        crate::source::cdc::checkpoint_identity::RECOVER
+    )
+}
+
 impl Image {
     /// Why a change carrying this image may not be written, or `None`.
     fn refusal(&self, slot: &str, schema: &str, table: &str) -> Option<String> {
@@ -905,6 +964,9 @@ impl Image {
                  the column from capture.",
                 self.unrepresentable.join(", ")
             ));
+        }
+        if !self.retyped.is_empty() {
+            return Some(retyped_refusal(schema, table, &self.retyped));
         }
         (!self.gone.is_empty()).then(|| {
             format!(
@@ -1262,7 +1324,7 @@ mod tests {
                 Cell::Null => V::Null,
                 Cell::Binary(raw) => value_from_binary(col.type_oid, raw)
                     .unwrap_or_else(|e| panic!("{}: {e}", col.name)),
-                other @ (Cell::ToastUnchanged | Cell::Text(_)) => {
+                other @ (Cell::ToastUnchanged | Cell::Text(_) | Cell::Refused(_)) => {
                     panic!("{}: expected a BINARY cell, got {other:?}", col.name)
                 }
             })
@@ -2103,6 +2165,87 @@ mod tests {
     }
 
     /// Truncated input FAILS rather than returning a half-read message.
+    #[test]
+    fn a_count_the_message_cannot_hold_is_refused_by_code_before_room_is_reserved() {
+        let relation = [b"R\0\0\0\x01n\0t\0d".as_slice(), &[0xff, 0xff]].concat();
+        for (message, what) in [
+            (
+                vec![b'T', 0xff, 0xff, 0xff, 0xff, 0],
+                "4294967295 relation(s)",
+            ),
+            (
+                vec![b'T', 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0],
+                "2 relation(s)",
+            ),
+            (relation, "65535 column(s)"),
+            (vec![b'I', 0, 0, 0, 1, b'N', 0xff, 0xff], "65535 cell(s)"),
+        ] {
+            let refused = decode(&message).unwrap_err();
+            assert_eq!(
+                crate::error::error_code(&refused),
+                Some("RIVET_INTERNAL_SOURCE_INVARIANT")
+            );
+            assert!(refused.to_string().contains(what), "{refused}");
+        }
+    }
+
+    #[test]
+    fn an_array_that_claims_more_elements_than_it_holds_is_refused_by_code() {
+        use crate::source::cdc::value::RivetValue as V;
+        let claims = |sizes: &[i32], tail: &[u8]| -> Vec<u8> {
+            let dimensions = i32::try_from(sizes.len()).unwrap();
+            let mut raw = [dimensions, 0, 23].map(i32::to_be_bytes).concat();
+            raw.extend(
+                sizes
+                    .iter()
+                    .flat_map(|n| [*n, 1].map(i32::to_be_bytes).concat()),
+            );
+            raw.extend(tail);
+            raw
+        };
+        for oid in [1000, 1005, 1007, 1009, 1014, 1015, 1016, 1021, 1022] {
+            for raw in [
+                claims(&[i32::MAX], &[]),
+                claims(&[2], &[0xff; 4]),
+                claims(&[-1], &[]),
+                claims(&[65_536, 65_536], &[]),
+                vec![0x7f; 12],
+                Vec::new(),
+            ] {
+                let refused = value_from_binary(oid, &raw).unwrap_err();
+                assert_eq!(
+                    crate::error::error_code(&refused),
+                    Some("RIVET_SOURCE_CDC_CELL_UNSUPPORTED"),
+                    "{oid} {raw:?}"
+                );
+                let why = refused.to_string();
+                assert!(why.contains("claims more elements"), "{oid} {raw:?}: {why}");
+            }
+            let nulls = value_from_binary(oid, &claims(&[2], &[0xff; 8])).unwrap();
+            assert_eq!(nulls, V::Array(vec![V::Null, V::Null]), "{oid}");
+            let empty = value_from_binary(oid, &claims(&[], &[])).unwrap();
+            assert_eq!(empty, V::Array(Vec::new()), "{oid}");
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn any_bytes_are_a_message_and_a_value_or_an_error(
+            raw in proptest::collection::vec(proptest::prop_oneof![
+                proptest::prelude::Just(0u8), proptest::prelude::Just(1), proptest::prelude::Just(0xff), proptest::prelude::any::<u8>()
+            ], 0..64),
+            tag in proptest::sample::select(b"BCRIUDTM".as_slice()),
+        ) {
+            let coded = |e: &anyhow::Error| crate::error::error_code(e).is_some();
+            let message = decode(&[&[tag], raw.as_slice()].concat());
+            proptest::prop_assert!(message.as_ref().err().is_none_or(coded), "{message:?}");
+            for oid in 16..=3802 {
+                let cell = value_from_binary(oid, &raw);
+                proptest::prop_assert!(cell.as_ref().err().is_none_or(coded), "{oid}: {cell:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_truncated_message_is_an_error_not_a_partial_decode() {
         let full = &fixture()[0];
