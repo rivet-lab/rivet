@@ -19,14 +19,10 @@ const CONTROL_REFUSED: &str = "control refused:";
 const R_WRAP: &str = "2026-11-08: doctor and plan wrap a stop in their own code where run names it; closes when each passes the stop's code through";
 const R_CODES: &str = "2026-11-08: check and run name one stop with two codes; closes when both read the stop from one seam";
 const R_DOCTOR: &str = "2026-11-08: doctor passes a config run refuses; closes when doctor runs the preflight run runs";
-const R_PLAN: &str =
-    "2026-11-08: plan passes a config apply refuses; closes when plan runs the checks apply runs";
 const R_LOADS: &str = "2026-11-10: state loads on a config path that does not exist prints an empty list and exits 0; closes when it opens the config through the seam its state siblings use";
 const R_STRICT: &str = "2026-11-08: check --strict refuses a config target run accepts; closes when run and check agree on config target";
 
-const R_PRIOR: &str = "2026-12-02: check and doctor pass a lost CDC checkpoint that run refuses (RIVET_SOURCE_CDC_CHECKPOINT_INVALID); closes when plan_run reads the checkpoint through run's refuse_lost_file_anchor and the Postgres slot check";
 const R_UNCODED: &str = "2026-11-10: run or a pre-run command refuses without a RIVET_ code, so the pair cannot agree on the stop; closes when each refusal is raised through its coded seam";
-const R_URL: &str = "2026-11-10: check passes a mongodb URL without a database that run refuses as invalid; closes when check parses the source URL through run's parser";
 const R_STRICT_TYPE: &str = "2026-11-10: check --strict refuses an unsafe type mapping run delivers; closes when run and check --strict read one type-safety verdict";
 
 /// RED signatures accepted on main: `<pair> pre[..]` or `<pair> pre[..] run[..]` and a dated reason with what closes it; the list only shrinks.
@@ -41,19 +37,7 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         R_LOADS,
     ),
     (
-        "check-run pre[exit=1 code=RIVET_CLI_CHECK_REPORTED_ERRORS] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
-        R_CODES,
-    ),
-    (
         "check-run pre[exit=1 code=RIVET_SOURCE_QUERY_FAILED] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
-        R_CODES,
-    ),
-    (
-        "check-run pre[exit=1 code=RIVET_SOURCE_TABLE_NOT_FOUND] run[exit=1 code=RIVET_SOURCE_CDC_PREREQUISITE]",
-        R_CODES,
-    ),
-    (
-        "check-strict-run pre[exit=1 code=RIVET_CLI_CHECK_REPORTED_ERRORS] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
         R_CODES,
     ),
     (
@@ -65,19 +49,11 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         R_CODES,
     ),
     (
-        "check-strict-run pre[exit=1 code=RIVET_SOURCE_TABLE_NOT_FOUND] run[exit=1 code=RIVET_SOURCE_CDC_PREREQUISITE]",
-        R_CODES,
-    ),
-    (
         "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_COLLECTION_NOT_FOUND]",
         R_DOCTOR,
     ),
     (
         "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
-        R_DOCTOR,
-    ),
-    (
-        "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
         R_DOCTOR,
     ),
     (
@@ -87,14 +63,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
     (
         "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_SOURCE_CONNECTION_INVALID]",
         R_WRAP,
-    ),
-    (
-        "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_SOURCE_CDC_PREREQUISITE]",
-        R_WRAP,
-    ),
-    (
-        "plan-apply pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
-        R_PLAN,
     ),
     (
         "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_CONFIG_GCP_SECRET_UNREADABLE]",
@@ -113,36 +81,12 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         R_WRAP,
     ),
     (
-        "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
-        R_WRAP,
-    ),
-    (
-        "check-run pre[exit=0 code=-] run[exit=1 code=RIVET_CONFIG_SOURCE_URL_INVALID]",
-        R_URL,
-    ),
-    (
-        "check-run pre[exit=0 code=-] run[exit=5 code=RIVET_SOURCE_CDC_CHECKPOINT_INVALID]",
-        R_PRIOR,
-    ),
-    (
-        "check-strict-run pre[exit=0 code=-] run[exit=5 code=RIVET_SOURCE_CDC_CHECKPOINT_INVALID]",
-        R_PRIOR,
-    ),
-    (
         "check-strict-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=-]",
         R_UNCODED,
     ),
     (
-        "check-strict-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_SOURCE_URL_INVALID]",
-        R_WRAP,
-    ),
-    (
         "check-strict-run pre[exit=1 code=RIVET_TYPE_UNSAFE_MAPPING] run[exit=0 code=-]",
         R_STRICT_TYPE,
-    ),
-    (
-        "doctor-run pre[exit=0 code=-] run[exit=5 code=RIVET_SOURCE_CDC_CHECKPOINT_INVALID]",
-        R_PRIOR,
     ),
     (
         "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_SOURCE_URL_INVALID]",

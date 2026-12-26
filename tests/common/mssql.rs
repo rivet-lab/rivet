@@ -652,21 +652,52 @@ const CAPTURE_JOB_RUNNING: &str = "SELECT COUNT(*) FROM msdb.dbo.sysjobactivity 
        AND ja.start_execution_date IS NOT NULL \
        AND ja.stop_execution_date IS NULL";
 
-/// The `mssql-cdc` database's one capture job held stopped; dropping it starts the job again.
-pub struct CaptureJobStalled(std::time::Instant);
+/// The `mssql-cdc` database's one capture job held stopped, beside a captured table that keeps the cleanup job from emptying the LSN map; dropping it starts the job again.
+pub struct CaptureJobStalled {
+    since: std::time::Instant,
+    _oldest: super::rig::MssqlCdcTable,
+}
+
+/// A captured table the capture job has reached: the cleanup job keeps every LSN from its start on, so the max LSN outlives a stalled capture.
+fn a_reached_capture_instance() -> super::rig::MssqlCdcTable {
+    let table = super::unique_name("rivet_cdc_stalled");
+    let ci = format!("dbo_{table}");
+    let held = super::rig::MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    mssql_cdc_exec(&format!("CREATE TABLE dbo.{table} (id INT PRIMARY KEY)"));
+    enable_cdc(&table, &ci);
+    resume_capture_job();
+    let asked = std::time::Instant::now();
+    while mssql_cdc_query_i64(&format!(
+        "SELECT COUNT(*) FROM cdc.change_tables \
+         WHERE capture_instance = N'{ci}' AND start_lsn <= sys.fn_cdc_get_max_lsn()"
+    )) == 0
+    {
+        assert!(
+            asked.elapsed() < std::time::Duration::from_secs(60),
+            "fixture: the capture job did not reach {ci} within 60s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    held
+}
 
 /// Stop the capture job of the server the cell holds alone and keep the Agent from restarting it.
 pub fn stall_capture_job(_alone: &Sole<need::MssqlCdc>) -> CaptureJobStalled {
-    enable_cdc_db();
-    wait_for_a_max_lsn();
-    let stalled = CaptureJobStalled(std::time::Instant::now());
+    let oldest = a_reached_capture_instance();
+    let stalled = CaptureJobStalled {
+        since: std::time::Instant::now(),
+        _oldest: oldest,
+    };
     mssql_cdc_try_exec(
         "EXEC msdb.dbo.sp_update_job @job_name = N'cdc.rivet_capture', @enabled = 0",
     );
     while mssql_cdc_query_i64(CAPTURE_JOB_RUNNING) > 0 {
         mssql_cdc_try_exec("EXEC sys.sp_cdc_stop_job @job_type = N'capture'");
         assert!(
-            stalled.0.elapsed() < std::time::Duration::from_secs(60),
+            stalled.since.elapsed() < std::time::Duration::from_secs(60),
             "fixture: the capture job did not stop within 60s"
         );
         std::thread::sleep(std::time::Duration::from_millis(250));
@@ -684,7 +715,7 @@ pub fn resume_capture_job() {
 
 impl Drop for CaptureJobStalled {
     fn drop(&mut self) {
-        let stalled = self.0.elapsed();
+        let stalled = self.since.elapsed();
         resume_capture_job();
         if std::thread::panicking() {
             return;
