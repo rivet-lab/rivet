@@ -123,6 +123,10 @@ define_matrix! {
         slug: "fuzz",
         header: "# Fuzz matrix: the parsers of untrusted input rivet owns, each mapped to the cargo-fuzz target that feeds it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `FuzzTarget::ALL` and `UNFUZZED` of tests/scenarios/src/fuzz.rs).\n#\n# Columns = `SourceType::ALL`. A target reads bytes and never a server, so every row runs once and opens with the engines whose input it is. A `test:` names the entry fn of src/fuzz.rs,\n# which is also the binary of fuzz/fuzz_targets the nightly job runs (.github/workflows/fuzz.yml); an entry fn, a binary or a job without a row is red. A parser named with no target is a gap.\n# Input a driver crate decodes, or a JSON field read through a checked getter, has no row: no parser of rivet reads it.\n\n"
     };
+    CdcCliSurface => {
+        slug: "cdc-cli-surface",
+        header: "# CDC command matrix: every flag of `rivet cdc`, mapped to the live test whose command line holds it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CdcFlag::ALL` of tests/scenarios/src/cdc_flag.rs).\n#\n# Columns = `SourceType::ALL`. A row is a flag of the clap tree (tests/offline/scenario_matrix_guard.rs compares the two). A cell drives `rivet cdc` on its engine\n# (tests/live/live_cdc_cli_surface.rs) and is red when a flag it stands for was in no command line of it. A row with `only:` is an option of one engine's stream and has that engine's cell only:\n# the command accepts the option on every other engine and does not read it. The same stream through a config is docs/cdc-matrix.yaml.\n\n"
+    };
 }
 
 /// What a row varies over, read off its body: nothing, or the columns of a product enum.
@@ -256,7 +260,8 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         | Matrix::TypeFidelity
         | Matrix::CdcTypeFidelity
         | Matrix::SourceConformance
-        | Matrix::Fuzz => ("SourceType", Axis::Source.columns()),
+        | Matrix::Fuzz
+        | Matrix::CdcCliSurface => ("SourceType", Axis::Source.columns()),
     }
 }
 
