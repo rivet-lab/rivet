@@ -1814,7 +1814,7 @@ fn pg_cdc_missing_table_leaves_no_slot(baseline: bool) {
     rig.refuses_twice_then(
         &["run"],
         &[],
-        Refused::by_code(CDC_PREREQUISITE, 1),
+        Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1),
         vec![Remedy::new(
             "Create the table",
             Then::DeliversTheSource,
@@ -2223,7 +2223,12 @@ fn a_stream_its_login_may_not_read_is_refused_by_every_command(kind: SourceType)
     match kind {
         SourceType::Postgres => crate::live_cdc::a_stream_waits_for_each_right(),
         SourceType::Mysql => crate::live_cdc_column_grants::a_stream_waits_for_each_right(),
-        SourceType::Mssql => crate::live_cdc_column_grants_mssql::a_stream_waits_for_each_right(),
+        SourceType::Mssql => {
+            use crate::live_cdc_column_grants_mssql as grants;
+            grants::a_stream_waits_for_each_right();
+            grants::a_computed_column_is_refused_without_its_formula_and_delivered_after_the_printed_grant();
+            grants::a_computed_column_over_a_column_left_out_of_the_capture_is_refused();
+        }
         #[cfg(not(feature = "oracle"))]
         SourceType::Oracle => unreachable!("the Oracle cell needs the `oracle` feature"),
         #[cfg(feature = "oracle")]
@@ -4801,7 +4806,7 @@ fn a_refused_cdc_run_leaves_no_checkpoint_on_mysql() {
     rig.refuses_twice_then(
         &["run"],
         &[],
-        Refused::by_code(CDC_PREREQUISITE, 1),
+        Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1),
         vec![Remedy::new(
             "Create the table",
             Then::DeliversTheSource,

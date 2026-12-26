@@ -357,7 +357,8 @@ run reports the other's rows as "never ran this gate". Perf and flat RSS record 
 `dev/release_oracle/halves.py` places every per-run stage (`STAGE_HALF`) in exactly one of two halves, and derives the half of every
 seeded-recall seed from the ledger (`dev/seeded/shards.py`: a patch-form row, a macOS row or a cell only the devbox stand holds puts
 a seed on the devbox, every other seed is hosted); the island keeps its own record. The hosted seeds run in the Nightly Recall
-workflow (below), not in the gate's hosted half, which reports its seeded-recall row as a design skip.
+workflow (below), not in the gate's hosted half, which reports its seeded-recall row as a design skip. The full no-silent-null tier is one
+hosted stage per engine; under `--live-shard i/n` those stages are dealt over the slices 1..n beside the live modules, and slice 0 runs the rest.
 
 ```
 make release-oracle-full ARGS="--half hosted"     # python -m dev.release_oracle --with-seeded-recall --half hosted

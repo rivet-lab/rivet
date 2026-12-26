@@ -13,7 +13,7 @@ pub(crate) mod mysql_retype;
 pub(crate) mod partition_guard;
 /// The routing rule under the name the engines call it by; the file sink is `pipeline::cdc::sink`.
 pub(crate) mod sink {
-    pub(crate) use super::identity::table_matches;
+    pub(crate) use crate::source::cdc::identity::table_matches;
 }
 pub(crate) mod spill;
 pub(crate) mod tx_buffer;
@@ -209,13 +209,14 @@ impl Position {
         }
     }
 
-    /// Persist atomically (temp file + rename) so a crash never leaves a torn checkpoint that would resume from a corrupt position.
+    /// Persist atomically and durably (temp file, sync, rename) so neither a crash nor a power loss leaves a torn checkpoint or none.
     pub fn save(&self, path: &Path) -> Result<()> {
         use anyhow::Context as _;
+        use std::io::Write as _;
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)
+            crate::durable::create_dir_all(parent)
                 .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
                 .with_context(|| format!("creating checkpoint directory '{}'", parent.display()))?;
         }
@@ -224,13 +225,12 @@ impl Position {
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
         let tmp = path.with_extension(format!("tmp.{}.{nanos:x}", std::process::id()));
-        std::fs::write(
-            &tmp,
-            serde_json::to_vec(&self.0).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?,
-        )
-        .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
-        .with_context(|| format!("writing checkpoint '{}'", path.display()))?;
-        std::fs::rename(&tmp, path)
+        let bytes = serde_json::to_vec(&self.0).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?;
+        let staged = std::fs::File::create(&tmp)
+            .and_then(|mut f| f.write_all(&bytes).map(|()| f))
+            .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
+            .with_context(|| format!("writing checkpoint '{}'", path.display()))?;
+        crate::durable::publish(&staged, &tmp, path)
             .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
             .with_context(|| format!("committing checkpoint '{}'", path.display()))?;
         Ok(())
@@ -1366,7 +1366,7 @@ fn names_an_absent_table(err: &anyhow::Error) -> bool {
 /// The refusal of a configured table no relation answers to; `read_as` says how the server resolves a bare name.
 pub fn table_absent(tag: &str, table: &str, read_as: &str) -> anyhow::Error {
     crate::error::coded(
-        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        crate::error::codes::SOURCE_TABLE_NOT_FOUND,
         format!(
             "{tag} cdc: table `{table}` does not exist on this server ({read_as}), so no change to \
              it can be captured. Create the table, or fix `table:` in the export, then re-run. If \
@@ -1422,6 +1422,7 @@ mod mod_decisions {
         );
     }
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+    use crate::source::cdc;
 
     /// The two buffer caps, the sequence stamp and the byte estimate.
     #[test]
@@ -1618,7 +1619,7 @@ mod mod_decisions {
             let e = read(code, gone);
             assert_eq!(
                 crate::error::error_code(&e),
-                Some("RIVET_SOURCE_CDC_PREREQUISITE")
+                Some("RIVET_SOURCE_TABLE_NOT_FOUND")
             );
             assert_eq!(
                 e.to_string(),
@@ -1713,7 +1714,7 @@ mod mod_decisions {
         let before = readable(&["id", "name", "pass"]);
         let failed = || test_anyhow!("type probe failed");
         let run = |now: anyhow::Result<Option<Vec<&'static str>>>, err| {
-            super::grants_moved_under_a_failed_read(&mut rereads(now), "d.t", &before, err)
+            cdc::grants_moved_under_a_failed_read(&mut rereads(now), "d.t", &before, err)
         };
 
         let moved = run(Ok(Some(vec!["id", "name"])), failed());
@@ -1919,7 +1920,7 @@ mod mod_decisions {
 
         let mut positioned = mk(None, None);
         positioned.position = Position::new(serde_json::json!({ "lsn": "0/16B2E00" }));
-        let mut resident = super::ResidentBytes::default();
+        let mut resident = cdc::ResidentBytes::default();
         resident.add(&positioned);
         assert!(
             resident.bytes() > empty + 400,
@@ -2022,7 +2023,7 @@ mod mod_decisions {
 
 #[cfg(test)]
 mod prior_run {
-    use super::PriorRun;
+    use crate::source::cdc::PriorRun;
 
     /// `any` is the OR of the two kinds of evidence, over all four combinations.
     #[test]
@@ -2048,6 +2049,8 @@ mod prior_run {
 
 #[cfg(test)]
 mod setup_hint_doc_pointers {
+    use crate::source::cdc;
+
     /// cdc.md names the transaction caps and the opt-in spill the adapters actually read.
     #[test]
     fn cdc_reference_names_the_tx_caps_and_the_opt_in_spill() {
@@ -2091,11 +2094,11 @@ mod setup_hint_doc_pointers {
     #[test]
     fn every_setup_hint_points_at_a_heading_that_exists() {
         for hint in [
-            super::MYSQL_CDC_HINT,
-            super::PG_CDC_HINT,
-            super::MSSQL_CDC_HINT,
-            super::ORACLE_CDC_HINT,
-            super::MONGO_CDC_HINT,
+            cdc::MYSQL_CDC_HINT,
+            cdc::PG_CDC_HINT,
+            cdc::MSSQL_CDC_HINT,
+            cdc::ORACLE_CDC_HINT,
+            cdc::MONGO_CDC_HINT,
         ] {
             let (_, tail) = hint.split_once("see the '").expect(hint);
             let (section, path) = tail.split_once("' section of ").expect(hint);
@@ -2116,13 +2119,15 @@ mod setup_hint_doc_pointers {
 
 #[cfg(test)]
 mod setup_hint {
+    use crate::source::cdc;
+
     /// Both directions, because only the pair says anything.
     #[test]
     fn a_setup_hint_is_added_to_driver_errors_and_withheld_from_rivets_own_verdicts() {
-        let hint = super::PG_CDC_HINT;
+        let hint = cdc::PG_CDC_HINT;
 
         let driver = test_anyhow!("db error: ERROR: logical decoding requires wal_level >= lo");
-        let wrapped = format!("{:#}", super::with_setup_hint(driver, hint));
+        let wrapped = format!("{:#}", cdc::with_setup_hint(driver, hint));
         assert!(
             wrapped.starts_with("if this is a permissions/setup error"),
             "an opaque driver error must keep its setup hint, or removing the wrap \
@@ -2134,7 +2139,7 @@ mod setup_hint {
             "pg cdc: slot 'x' is missing but a resume checkpoint exists — the changes \
              since then are no longer in the log. Re-snapshot the table (mode: full)"
         );
-        let kept = format!("{:#}", super::with_setup_hint(ours, hint));
+        let kept = format!("{:#}", cdc::with_setup_hint(ours, hint));
         assert!(
             kept.starts_with("pg cdc: slot 'x' is missing"),
             "rivet's own verdict must LEAD. Prefixed, the operator reads a wal_level \
@@ -2145,7 +2150,7 @@ mod setup_hint {
         let sink =
             test_anyhow!("cdc: rivet.t: a row image carries 1 value(s) under 3 column name(s)");
         assert!(
-            format!("{:#}", super::with_setup_hint(sink, hint)).starts_with("cdc: rivet.t"),
+            format!("{:#}", cdc::with_setup_hint(sink, hint)).starts_with("cdc: rivet.t"),
             "an engine-agnostic sink refusal is rivet's verdict as much as an \
              engine-prefixed one"
         );
@@ -2154,9 +2159,9 @@ mod setup_hint {
     /// The hint is chosen by the error's code and by an engine `cdc` segment of the message, never by a `cdc:` that a driver message happens to echo inside a word.
     #[test]
     fn the_setup_hint_is_chosen_by_code_then_by_the_prefix_not_by_a_substring() {
-        let hint = super::PG_CDC_HINT;
+        let hint = cdc::PG_CDC_HINT;
         let hinted = |e: anyhow::Error| {
-            format!("{:#}", super::with_setup_hint(e, hint))
+            format!("{:#}", cdc::with_setup_hint(e, hint))
                 .starts_with("if this is a permissions/setup error")
         };
         assert!(
@@ -2215,7 +2220,7 @@ mod setup_hint {
     #[test]
     fn a_tls_handshake_failure_does_not_get_the_setup_hint() {
         let tls = test_anyhow!("error performing TLS handshake: server does not support TLS");
-        let e = super::with_setup_hint(tls, super::PG_CDC_HINT);
+        let e = cdc::with_setup_hint(tls, cdc::PG_CDC_HINT);
         assert_eq!(
             format!("{e:#}"),
             "TLS handshake failed — the server does not speak TLS or its certificate is not \
@@ -2229,11 +2234,11 @@ mod setup_hint {
 
 #[cfg(test)]
 mod engine_identity {
-    use super::{
-        CdcConfig, CdcOpts, DrainMode, PeekBound, create_change_stream, source_type_from_url,
-    };
     use crate::config::SourceType;
     use crate::config::capability::{Capability, EngineCapabilities as _};
+    use crate::source::cdc::{
+        CdcConfig, CdcOpts, DrainMode, PeekBound, create_change_stream, source_type_from_url,
+    };
     use crate::source::engine_interface::ReadsNothing;
 
     #[test]
@@ -2310,18 +2315,21 @@ mod engine_identity {
 
 #[cfg(test)]
 mod tests {
+    use crate::source::cdc;
+    use crate::source::cdc::value;
+
     /// A successful open against a refused port is itself a failure of the assertion.
     #[test]
     #[should_panic(expected = "yet the open succeeded")]
     fn assert_names_refused_port_rejects_an_open_that_succeeded() {
-        super::assert_names_refused_port(Ok(()), "h");
+        cdc::assert_names_refused_port(Ok(()), "h");
     }
 
     /// An error that does not lead with the refused port fails the assertion.
     #[test]
     #[should_panic(expected = "a refused port must be named first")]
     fn assert_names_refused_port_rejects_an_error_that_does_not_lead_with_the_port() {
-        super::assert_names_refused_port(Err(test_anyhow!("boom")), "setup hint");
+        cdc::assert_names_refused_port(Err(test_anyhow!("boom")), "setup hint");
     }
 
     /// `--max-events` must not be able to WEDGE a checkpointed NDJSON run, and must still CAP.
@@ -2425,7 +2433,7 @@ mod tests {
 
     #[test]
     fn enrich_uses_the_qualified_schema_not_the_connection_default() {
-        use super::enrich_schema_and_table;
+        use crate::source::cdc::enrich_schema_and_table;
         assert_eq!(
             enrich_schema_and_table("otherdb.orders", Some("conndb")),
             ("otherdb".to_string(), "orders".to_string())
@@ -2442,7 +2450,7 @@ mod tests {
 
     #[test]
     fn drain_mode_maps_the_config_bool_and_bounds() {
-        use super::DrainMode;
+        use crate::source::cdc::DrainMode;
         assert_eq!(
             DrainMode::from_until_current(true),
             DrainMode::BoundedAtOpen
@@ -2485,6 +2493,22 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// The source is told of a position only after the disk holds it.
+    #[test]
+    fn a_saved_checkpoint_is_on_the_disk_when_save_returns() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("o.ckpt");
+        let pos = Position::new(serde_json::json!({"lsn": "0/10"}));
+        let steps = crate::durable::steps_of(|| pos.save(&path).unwrap());
+        let [bytes, name, names] = &steps[..] else {
+            panic!("{steps:?}");
+        };
+        assert_eq!(bytes.0, "sync");
+        assert_ne!(bytes.1, path, "the bytes are synced before the rename");
+        assert_eq!(name, &("rename", path.clone()));
+        assert_eq!(names, &("sync", d.path().to_path_buf()));
     }
 
     #[test]
@@ -2564,9 +2588,9 @@ mod tests {
         }
     }
 
-    fn framer_ev(id: i64) -> super::ChangeEvent {
-        super::ChangeEvent {
-            op: super::ChangeOp::Insert,
+    fn framer_ev(id: i64) -> cdc::ChangeEvent {
+        cdc::ChangeEvent {
+            op: cdc::ChangeOp::Insert,
             schema: "public".into(),
             table: "orders".into(),
             before: None,
@@ -2589,8 +2613,8 @@ mod tests {
     fn txn_framer_close_group_marks_only_the_last_committed() {
         let commit = Position::new(serde_json::json!({ "lsn": "COMMIT" }));
 
-        let mut g: Vec<super::ChangeEvent> = (0..4).map(framer_ev).collect();
-        super::TxnFramer::close_group(&mut g, &commit);
+        let mut g: Vec<cdc::ChangeEvent> = (0..4).map(framer_ev).collect();
+        cdc::TxnFramer::close_group(&mut g, &commit);
         assert!(g.iter().all(|e| e.position == commit), "commit on all");
         assert_eq!(
             g.iter().map(|e| e.committed).collect::<Vec<_>>(),
@@ -2599,22 +2623,22 @@ mod tests {
         );
 
         let mut one = vec![framer_ev(9)];
-        super::TxnFramer::close_group(&mut one, &commit);
+        cdc::TxnFramer::close_group(&mut one, &commit);
         assert!(one[0].committed && one[0].position == commit);
 
         let c1 = Position::new(serde_json::json!({ "lsn": "C1" }));
         let c2 = Position::new(serde_json::json!({ "lsn": "C2" }));
-        let mut a: Vec<super::ChangeEvent> = (0..2).map(framer_ev).collect();
-        let mut b: Vec<super::ChangeEvent> = (0..3).map(framer_ev).collect();
-        super::TxnFramer::close_group(&mut a, &c1);
-        super::TxnFramer::close_group(&mut b, &c2);
+        let mut a: Vec<cdc::ChangeEvent> = (0..2).map(framer_ev).collect();
+        let mut b: Vec<cdc::ChangeEvent> = (0..3).map(framer_ev).collect();
+        cdc::TxnFramer::close_group(&mut a, &c1);
+        cdc::TxnFramer::close_group(&mut b, &c2);
         assert_eq!(a.iter().filter(|e| e.committed).count(), 1);
         assert_eq!(b.iter().filter(|e| e.committed).count(), 1);
         assert!(a.iter().all(|e| e.position == c1));
         assert!(b.iter().all(|e| e.position == c2));
 
-        let mut empty: Vec<super::ChangeEvent> = Vec::new();
-        super::TxnFramer::close_group(&mut empty, &commit);
+        let mut empty: Vec<cdc::ChangeEvent> = Vec::new();
+        cdc::TxnFramer::close_group(&mut empty, &commit);
         assert!(empty.is_empty());
     }
 
@@ -2623,7 +2647,7 @@ mod tests {
     fn txn_framer_single_event_commit_marks_the_event() {
         let mut e = framer_ev(1);
         assert!(!e.committed);
-        super::TxnFramer::single_event_commit(&mut e);
+        cdc::TxnFramer::single_event_commit(&mut e);
         assert!(e.committed);
     }
 
@@ -2645,13 +2669,13 @@ mod tests {
         );
     }
 
-    struct OneShot(Option<super::ChangeEvent>);
-    impl super::ChangeStream for OneShot {
+    struct OneShot(Option<cdc::ChangeEvent>);
+    impl cdc::ChangeStream for OneShot {
         fn engine(&self) -> crate::config::SourceType {
             crate::config::SourceType::Postgres
         }
 
-        fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
+        fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
             self.0.take().map(Ok)
         }
 
@@ -2684,9 +2708,9 @@ mod tests {
         }
     }
 
-    fn poison_event(table: &str) -> super::ChangeEvent {
-        super::ChangeEvent {
-            op: super::ChangeOp::Update,
+    fn poison_event(table: &str) -> cdc::ChangeEvent {
+        cdc::ChangeEvent {
+            op: cdc::ChangeOp::Update,
             schema: "public".into(),
             table: table.into(),
             before: None,
@@ -2710,7 +2734,7 @@ mod tests {
     #[test]
     fn ndjson_run_raises_poison_for_a_captured_table() {
         let mut s = OneShot(Some(poison_event("orders")));
-        let err = super::run(&mut s, None, vec!["orders".into()], None)
+        let err = cdc::run(&mut s, None, vec!["orders".into()], None)
             .expect_err("captured poison must bail");
         assert!(
             format!("{err:#}").contains("REPLICA IDENTITY FULL"),
@@ -2719,12 +2743,12 @@ mod tests {
     }
 
     /// A stream of events that records every position it is acked at.
-    struct Acked(std::collections::VecDeque<super::ChangeEvent>, Vec<String>);
-    impl super::ChangeStream for Acked {
+    struct Acked(std::collections::VecDeque<cdc::ChangeEvent>, Vec<String>);
+    impl cdc::ChangeStream for Acked {
         fn engine(&self) -> crate::config::SourceType {
             crate::config::SourceType::Postgres
         }
-        fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
+        fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
             self.0.pop_front().map(Ok)
         }
 
@@ -2760,8 +2784,8 @@ mod tests {
     }
 
     /// One clean event on `table` at `lsn`.
-    fn event_at(table: &str, lsn: &str, committed: bool) -> super::ChangeEvent {
-        super::ChangeEvent {
+    fn event_at(table: &str, lsn: &str, committed: bool) -> cdc::ChangeEvent {
+        cdc::ChangeEvent {
             position: Position::new(serde_json::json!({ "lsn": lsn })),
             committed,
             poison: None,
@@ -2772,9 +2796,9 @@ mod tests {
     /// The stdout driver acks once, at the last commit boundary it passed.
     #[test]
     fn the_ndjson_driver_acks_the_last_commit_it_emitted_or_passed() {
-        let drain = |events: Vec<super::ChangeEvent>, max: Option<usize>| {
+        let drain = |events: Vec<cdc::ChangeEvent>, max: Option<usize>| {
             let mut s = Acked(events.into(), Vec::new());
-            super::run(&mut s, None, vec!["orders".into()], max).expect("a clean drain");
+            cdc::run(&mut s, None, vec!["orders".into()], max).expect("a clean drain");
             s.1
         };
         assert_eq!(
@@ -2824,7 +2848,7 @@ mod tests {
             vec![event_at("orders", "0/1", true), poison_event("orders")].into(),
             Vec::new(),
         );
-        super::run(&mut s, None, vec!["orders".into()], None).expect_err("the poison");
+        cdc::run(&mut s, None, vec!["orders".into()], None).expect_err("the poison");
         assert_eq!(s.1, ["0/1"]);
     }
 
@@ -2842,7 +2866,7 @@ mod tests {
                 images: images.to_vec().into(),
                 frontier,
             };
-            let out = super::run(&mut s, Some(ck.clone()), vec!["orders".into()], max);
+            let out = cdc::run(&mut s, Some(ck.clone()), vec!["orders".into()], max);
             let at = Position::load(&ck)
                 .unwrap()
                 .map(|p| p.json()["lsn"].clone());
@@ -2870,16 +2894,16 @@ mod tests {
 
     /// A stream with a scripted image verdict per question (whole once they run out) and drained end.
     struct Ending {
-        events: std::collections::VecDeque<super::ChangeEvent>,
+        events: std::collections::VecDeque<cdc::ChangeEvent>,
         images: std::collections::VecDeque<RowImage>,
         frontier: Option<Position>,
     }
-    impl super::ChangeStream for Ending {
+    impl cdc::ChangeStream for Ending {
         fn engine(&self) -> crate::config::SourceType {
             crate::config::SourceType::Mysql
         }
 
-        fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
+        fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
             self.events.pop_front().map(Ok)
         }
 
@@ -2913,19 +2937,16 @@ mod tests {
     }
 
     /// A stream of events with a fixed open-time image verdict.
-    struct Imaged(
-        std::collections::VecDeque<super::ChangeEvent>,
-        super::RowImage,
-    );
-    impl super::ChangeStream for Imaged {
+    struct Imaged(std::collections::VecDeque<cdc::ChangeEvent>, cdc::RowImage);
+    impl cdc::ChangeStream for Imaged {
         fn engine(&self) -> crate::config::SourceType {
             crate::config::SourceType::Mysql
         }
 
-        fn row_image(&mut self, _tables: &[String]) -> Result<super::RowImage> {
+        fn row_image(&mut self, _tables: &[String]) -> Result<cdc::RowImage> {
             Ok(self.1.clone())
         }
-        fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
+        fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
             self.0.pop_front().map(Ok)
         }
 
@@ -2955,8 +2976,8 @@ mod tests {
     }
 
     /// One update on `table` naming four columns and carrying `n` values in its after image.
-    fn named_update(table: &str, lsn: &str, n: usize) -> super::ChangeEvent {
-        super::ChangeEvent {
+    fn named_update(table: &str, lsn: &str, n: usize) -> cdc::ChangeEvent {
+        cdc::ChangeEvent {
             after: Some(
                 (0..i64::try_from(n).unwrap())
                     .map(RivetValue::Int)
@@ -2970,8 +2991,8 @@ mod tests {
     }
 
     /// An update on `orders` with a whole four-value after image and a before image of `n` values named by `names` (the event's own four names when `None`).
-    fn update_with_before(n: usize, names: Option<&[&str]>) -> super::ChangeEvent {
-        super::ChangeEvent {
+    fn update_with_before(n: usize, names: Option<&[&str]>) -> cdc::ChangeEvent {
+        cdc::ChangeEvent {
             before: Some(
                 (0..i64::try_from(n).unwrap())
                     .map(RivetValue::Int)
@@ -2986,11 +3007,11 @@ mod tests {
     /// A before image short of its names is refused by code with no line and no checkpoint.
     #[test]
     fn the_ndjson_driver_refuses_a_partial_before_image_and_prints_a_named_or_whole_one() {
-        let drive = |ev: super::ChangeEvent| {
+        let drive = |ev: cdc::ChangeEvent| {
             let dir = tempfile::tempdir().unwrap();
             let ck = dir.path().join("ck.json");
-            let mut s = Imaged(vec![ev].into(), super::RowImage::Whole);
-            let out = super::run(&mut s, Some(ck.clone()), vec!["orders".into()], None);
+            let mut s = Imaged(vec![ev].into(), cdc::RowImage::Whole);
+            let out = cdc::run(&mut s, Some(ck.clone()), vec!["orders".into()], None);
             (out, ck.exists(), s.0.len())
         };
         let (out, ckpt, left) = drive(update_with_before(1, None));
@@ -3026,15 +3047,15 @@ mod tests {
         let ck = dir.path().join("ck.json");
         let mut s = Imaged(
             vec![named_update("orders", "0/1", 1)].into(),
-            super::RowImage::Whole,
+            cdc::RowImage::Whole,
         );
-        let err = super::run(&mut s, Some(ck.clone()), vec!["orders".into()], None)
+        let err = cdc::run(&mut s, Some(ck.clone()), vec!["orders".into()], None)
             .expect_err("a partial image must stop the run");
         let text = format!("{err:#}");
         assert!(
             text.contains("a row image carries 1 value(s) under 4 column name(s)")
                 && text.contains("a PARTIAL image")
-                && text.contains(super::checkpoint_identity::RECOVER),
+                && text.contains(crate::source::cdc::checkpoint_identity::RECOVER),
             "got: {text}"
         );
         assert_eq!(
@@ -3050,30 +3071,24 @@ mod tests {
     /// Whole images, partial images of an unlisted table and key-only deletes print as before.
     #[test]
     fn the_ndjson_driver_still_prints_whole_unlisted_and_key_only_images() {
-        let drained = |events: Vec<super::ChangeEvent>, image: super::RowImage| {
+        let drained = |events: Vec<cdc::ChangeEvent>, image: cdc::RowImage| {
             let mut s = Imaged(events.into(), image);
-            let out = super::run(&mut s, None, vec!["orders".into()], None);
+            let out = cdc::run(&mut s, None, vec!["orders".into()], None);
             assert!(out.is_ok(), "got: {out:?}");
             s.0.len()
         };
         assert_eq!(
-            drained(
-                vec![named_update("orders", "0/1", 4)],
-                super::RowImage::Whole
-            ),
+            drained(vec![named_update("orders", "0/1", 4)], cdc::RowImage::Whole),
             0
         );
         assert_eq!(
-            drained(
-                vec![named_update("other", "0/1", 1)],
-                super::RowImage::Whole
-            ),
+            drained(vec![named_update("other", "0/1", 1)], cdc::RowImage::Whole),
             0
         );
         assert_eq!(
             drained(
                 vec![named_update("orders", "0/1", 4)],
-                super::RowImage::KeyOnlyDeletes { why: "k".into() }
+                cdc::RowImage::KeyOnlyDeletes { why: "k".into() }
             ),
             0
         );
@@ -3084,11 +3099,11 @@ mod tests {
     fn the_ndjson_driver_refuses_a_partial_open_time_image_before_reading() {
         let mut s = Imaged(
             vec![named_update("orders", "0/1", 4)].into(),
-            super::RowImage::Partial {
+            cdc::RowImage::Partial {
                 why: "binlog_row_image = MINIMAL".into(),
             },
         );
-        let err = super::run(&mut s, None, vec!["orders".into()], None).expect_err("partial");
+        let err = cdc::run(&mut s, None, vec!["orders".into()], None).expect_err("partial");
         assert!(
             format!("{err:#}").contains("binlog_row_image = MINIMAL"),
             "got: {err:#}"
@@ -3118,13 +3133,10 @@ mod tests {
             })
             .collect();
         let k = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(cdc::undeclared_key_column(&k(&["id", "code"]), &cols), None);
+        assert_eq!(cdc::undeclared_key_column(&k(&[]), &cols), None);
         assert_eq!(
-            super::undeclared_key_column(&k(&["id", "code"]), &cols),
-            None
-        );
-        assert_eq!(super::undeclared_key_column(&k(&[]), &cols), None);
-        assert_eq!(
-            super::undeclared_key_column(&k(&["code", "sku", "x"]), &cols),
+            cdc::undeclared_key_column(&k(&["code", "sku", "x"]), &cols),
             Some("sku")
         );
     }
@@ -3132,8 +3144,8 @@ mod tests {
     /// The resident cost counts an event's own old-image names, row id and old-image poison.
     #[test]
     fn estimated_bytes_counts_before_names_row_id_and_before_poison() {
-        let bare = super::ChangeEvent {
-            op: super::ChangeOp::Update,
+        let bare = cdc::ChangeEvent {
+            op: cdc::ChangeOp::Update,
             schema: "public".into(),
             table: "t".into(),
             before: Some(vec![RivetValue::Int(1)]),
@@ -3150,7 +3162,7 @@ mod tests {
             image_types: None,
         };
         let base = bare.estimated_bytes();
-        let names = super::ChangeEvent {
+        let names = cdc::ChangeEvent {
             before_names: Some(vec!["identifier".to_string()].into()),
             ..bare.clone()
         };
@@ -3169,7 +3181,7 @@ mod tests {
             (Some(vec!["identifier".to_string()].into()), None),
             (None, Some(vec!["identifier".to_string()].into())),
         ] {
-            let one = super::ChangeEvent {
+            let one = cdc::ChangeEvent {
                 image_names,
                 image_types,
                 ..bare.clone()
@@ -3179,7 +3191,7 @@ mod tests {
                 base + std::mem::size_of::<String>() + "identifier".len()
             );
         }
-        let ids = super::ChangeEvent {
+        let ids = cdc::ChangeEvent {
             row_id: Some("AAAVrg".into()),
             before_poison: Some("bad".into()),
             ..bare
@@ -3190,8 +3202,8 @@ mod tests {
     /// The resident cost counts each wire-label column's own size, its name and its labels, and shares an Arc between its holders.
     #[test]
     fn estimated_bytes_counts_image_labels_and_splits_a_shared_arc() {
-        let bare = super::ChangeEvent {
-            op: super::ChangeOp::Insert,
+        let bare = cdc::ChangeEvent {
+            op: cdc::ChangeOp::Insert,
             schema: "public".into(),
             table: "t".into(),
             before: None,
@@ -3208,24 +3220,24 @@ mod tests {
             image_types: None,
         };
         let base = bare.estimated_bytes();
-        let labels: std::sync::Arc<[super::value::WireLabels]> = vec![
-            super::value::WireLabels {
+        let labels: std::sync::Arc<[value::WireLabels]> = vec![
+            value::WireLabels {
                 column: "mood".into(),
                 labels: Some(vec!["a".into(), "bcd".into()]),
             },
-            super::value::WireLabels {
+            value::WireLabels {
                 column: "xyz".into(),
                 labels: None,
             },
         ]
         .into();
-        let own = 2 * std::mem::size_of::<super::value::WireLabels>()
+        let own = 2 * std::mem::size_of::<value::WireLabels>()
             + "mood".len()
             + "xyz".len()
             + 2 * std::mem::size_of::<String>()
             + "a".len()
             + "bcd".len();
-        let ev = super::ChangeEvent {
+        let ev = cdc::ChangeEvent {
             image_labels: Some(labels.clone()),
             image_types: None,
             ..bare
@@ -3244,8 +3256,8 @@ mod tests {
     /// A key-only pre-image prints as carried, named by `before_columns`; a key move stays one update.
     #[test]
     fn an_ndjson_line_names_a_key_only_pre_image_and_does_not_split() {
-        let ev = super::ChangeEvent {
-            op: super::ChangeOp::Update,
+        let ev = cdc::ChangeEvent {
+            op: cdc::ChangeOp::Update,
             schema: "public".into(),
             table: "t".into(),
             before: Some(vec![RivetValue::Int(1)]),
@@ -3262,14 +3274,14 @@ mod tests {
             image_types: None,
         };
         assert_eq!(
-            super::ndjson_line(&ev),
+            cdc::ndjson_line(&ev),
             serde_json::json!({
                 "op": "update", "schema": "public", "table": "t",
                 "before": [1], "before_columns": ["id"], "after": ["a", 2],
                 "pos": { "lsn": "0/ABC" }, "seq": 0,
             })
         );
-        let full = super::ChangeEvent {
+        let full = cdc::ChangeEvent {
             before_names: None,
             before_poison: None,
             image_labels: None,
@@ -3277,7 +3289,7 @@ mod tests {
             before: Some(vec![RivetValue::Bytes(b"a".to_vec()), RivetValue::Int(1)]),
             ..ev
         };
-        assert!(super::ndjson_line(&full).get("before_columns").is_none());
+        assert!(cdc::ndjson_line(&full).get("before_columns").is_none());
     }
 
     /// The NDJSON driver prints the old image, so it raises the old image's deferred refusal too.
@@ -3286,7 +3298,7 @@ mod tests {
         let mut ev = poison_event("orders");
         ev.before_poison = ev.poison.take();
         let mut s = OneShot(Some(ev));
-        let err = super::run(&mut s, None, vec!["orders".into()], None)
+        let err = cdc::run(&mut s, None, vec!["orders".into()], None)
             .expect_err("an old image NDJSON would print undecodable must bail");
         assert!(
             format!("{err:#}").contains("REPLICA IDENTITY FULL"),
@@ -3297,17 +3309,17 @@ mod tests {
     #[test]
     fn ndjson_run_drops_poison_for_an_uncaptured_table() {
         let mut s = OneShot(Some(poison_event("audit_log")));
-        super::run(&mut s, None, vec!["orders".into()], None)
+        cdc::run(&mut s, None, vec!["orders".into()], None)
             .expect("uncaptured poison must not bail the NDJSON run");
     }
 
     struct Forbidden;
-    impl super::ChangeStream for Forbidden {
+    impl cdc::ChangeStream for Forbidden {
         fn engine(&self) -> crate::config::SourceType {
             crate::config::SourceType::Postgres
         }
 
-        fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
+        fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
             panic!("run must not poll the stream when --max-events 0");
         }
 
@@ -3343,7 +3355,7 @@ mod tests {
     #[test]
     fn max_events_zero_is_a_true_no_op_never_polls_the_stream() {
         let mut s = Forbidden;
-        super::run(&mut s, None, vec!["orders".into()], Some(0))
+        cdc::run(&mut s, None, vec!["orders".into()], Some(0))
             .expect("--max-events 0 must be a clean no-op");
     }
 
@@ -3490,41 +3502,46 @@ mod tests {
 #[cfg(test)]
 mod error_code_tests {
     use crate::error::assert_coded;
+    use crate::source::cdc;
+    use crate::source::cdc::checkpoint_identity;
 
     /// The shared CDC seams: an unknown URL scheme, an unsafe table identifier, an unreadable table (the server's words kept), the undecodable seam, and a deferred cell poison.
     #[test]
     fn the_shared_cdc_refusals_carry_their_codes() {
-        let err = super::source_type_from_url("foo://x").unwrap_err();
+        let err = cdc::source_type_from_url("foo://x").unwrap_err();
         assert_coded(&err, "RIVET_CONFIG_SOURCE_URL_INVALID", 1);
-        let err = super::validate_table_ident("a;b").unwrap_err();
+        let err = cdc::validate_table_ident("a;b").unwrap_err();
         assert_coded(&err, "RIVET_CONFIG_EXPORT_SOURCE_INVALID", 1);
-        let err = super::table_unreadable("pg", "t", "permission denied for table t");
+        let err = cdc::table_unreadable("pg", "t", "permission denied for table t");
         assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
         assert_eq!(
             err.to_string(),
             "pg cdc: cannot read `t` (permission denied for table t); nothing was read or written."
         );
-        let err = super::checkpoint_identity::undecodable("x".into());
+        let err = checkpoint_identity::undecodable("x".into());
         assert_coded(&err, "RIVET_SOURCE_CDC_UNDECODABLE", 5);
-        let err = super::raise_deferred(&Some("column(s) [c] hold a value".into())).unwrap_err();
+        let err = cdc::raise_deferred(&Some("column(s) [c] hold a value".into())).unwrap_err();
         assert_coded(&err, "RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
-        assert!(super::raise_deferred(&None).is_ok());
+        assert!(cdc::raise_deferred(&None).is_ok());
     }
 }
 
 #[cfg(test)]
 mod refused_port_assertion_tests {
+    use crate::source::cdc;
+
     /// The refused-port assertion fails on an open that succeeded, so a cell that calls it cannot pass vacuously.
     #[test]
     #[should_panic(expected = "the open succeeded")]
     fn the_refused_port_assertion_fails_on_an_open_that_succeeded() {
-        super::assert_names_refused_port(Ok(()), "hint");
+        cdc::assert_names_refused_port(Ok(()), "hint");
     }
 }
 
 #[cfg(test)]
 mod override_table_tests {
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+    use crate::source::cdc;
     use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
     fn table_source(mappings: Vec<TypeMapping>) -> ScriptedSource {
@@ -3562,15 +3579,15 @@ mod override_table_tests {
         let mut src = table_source(vec![numeric()]);
         let detected = vec![numeric()];
         let err =
-            super::refuse_by_override_table(&mut src, "q", &detected, &declared(RivetType::Int64))
+            cdc::refuse_by_override_table(&mut src, "q", &detected, &declared(RivetType::Int64))
                 .unwrap_err();
         assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
         let err =
-            super::stream_override_refusal(&mut src, "q", &declared(RivetType::Int64)).unwrap_err();
+            cdc::stream_override_refusal(&mut src, "q", &declared(RivetType::Int64)).unwrap_err();
         assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
-        super::refuse_by_override_table(&mut src, "q", &detected, &declared(RivetType::String))
+        cdc::refuse_by_override_table(&mut src, "q", &detected, &declared(RivetType::String))
             .expect("a string override is not the table's pair");
-        super::refuse_by_override_table(&mut src, "q", &detected, &ColumnOverrides::new())
+        cdc::refuse_by_override_table(&mut src, "q", &detected, &ColumnOverrides::new())
             .expect("no override is not the table's pair");
     }
 
@@ -3580,7 +3597,7 @@ mod override_table_tests {
         let mut src = table_source(vec![numeric()]);
         let mut verdict = |key: &str| {
             let all = ColumnOverrides::from([(key.to_string(), RivetType::String)]);
-            super::stream_override_refusal(&mut src, "q", &all)
+            cdc::stream_override_refusal(&mut src, "q", &all)
         };
         verdict("v").expect("the column as it is spelled");
         verdict("other").expect("a column of another table");
@@ -3595,7 +3612,7 @@ mod override_table_tests {
 
     fn routed(m: TypeMapping, target: RivetType) -> bool {
         let mut src = table_source(vec![m.clone()]);
-        super::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
+        cdc::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
     }
 
     /// A time override over a time delivered as text goes to the batch table; a text one and a plain time do not.

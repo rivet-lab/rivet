@@ -4,7 +4,7 @@ use arrow::datatypes::SchemaRef;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::memory::{compute_batch_size_from_memory, estimate_row_bytes};
+use crate::tuning::memory::{compute_batch_size_from_memory, estimate_row_bytes};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceTuning {
@@ -690,7 +690,7 @@ mod tests {
 
 #[cfg(test)]
 mod retry_backoff_tests {
-    use super::{MAX_RETRY_BACKOFF_MS, retry_backoff_ms};
+    use crate::tuning::profile::{MAX_RETRY_BACKOFF_MS, retry_backoff_ms};
 
     #[test]
     fn retry_backoff_doubles_then_caps_and_never_overflows() {

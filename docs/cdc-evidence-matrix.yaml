@@ -274,8 +274,8 @@ shapes:
         class from the crash side, where empty_transaction_churn covers the row-less side.
     mysql:
       sound: >-
-        covered by cdc_fault_point_sweep_every_phase_boundary_recovers (tests/live/live_cdc_mbt.rs),
-        which drives this hook among every phase boundary on the mysql-cdc stand. MySQL's ack
+        covered by cdc_axis_crash_after_checkpoint_before_ack_mysql (tests/live/live_cdc_axis.rs),
+        which crashes a run at this hook and reads every change back after the next one. MySQL's ack
         is the trait no-op, so the checkpoint file alone carries resume — the same structural
         argument written out on the mongo cell, verified there against two ordering mutants.
     mssql:

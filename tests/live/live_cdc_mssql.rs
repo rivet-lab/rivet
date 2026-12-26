@@ -766,6 +766,7 @@ fn mssql_cdc_rebaseline_remedy_recovers_the_lost_rows() {
          @low_water_mark = @lw, @threshold = 5000;",
         s.table
     ));
+    assert_refused_alike(&s.rig, Refused::by_code("RIVET_SOURCE_CDC_LOG_GAP", 5));
     let said = s.rig.run_expect_fail();
     assert!(
         said.contains("older than the SQL Server CDC change-table retention")
@@ -2403,6 +2404,29 @@ fn mssql_checkpoint_from_another_database_is_refused() {
 /// A throwaway CDC-enabled database on `mssql-cdc`, dropped with its capture jobs.
 struct ForkDb(String);
 
+impl ForkDb {
+    /// A database holding `dbo.t(id, v)`, captured as `dbo_t` when `captured`, and the rig that reads it.
+    fn new(prefix: &str, captured: bool) -> (Self, Rig) {
+        let db = Self(unique_name(prefix));
+        let name = &db.0;
+        mssql_cdc_exec(&format!("CREATE DATABASE [{name}]"));
+        mssql_cdc_exec(&format!(
+            "USE [{name}]; CREATE TABLE dbo.t(id INT PRIMARY KEY, v INT);"
+        ));
+        if captured {
+            mssql_cdc_exec(&format!(
+                "USE [{name}]; ALTER DATABASE [{name}] SET RECOVERY FULL; EXEC sys.sp_cdc_enable_db;
+                 EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N't',
+                   @role_name=NULL, @capture_instance=N'dbo_t';"
+            ));
+        }
+        let rig = Rig::mssql_cdc("t", "dbo_t").source_url(&format!(
+            "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1434/{name}"
+        ));
+        (db, rig)
+    }
+}
+
 impl Drop for ForkDb {
     fn drop(&mut self) {
         mssql_cdc_try_exec(&format!(
@@ -2413,21 +2437,43 @@ impl Drop for ForkDb {
     }
 }
 
+/// `check`, `doctor` and `run` refuse the export of `rig` as `want`.
+fn assert_refused_alike(rig: &Rig, want: Refused) {
+    let said = rig.run_after(&["check"], &[], Pairing::SameRefusal);
+    assert_refused(&said.preflight, want);
+    assert_refused(&said.run, want);
+    assert_refused(&rig.cli(&["doctor"]), want);
+}
+
+/// A database change data capture is not enabled on: `check`, `doctor` and `run` refuse the export by one code.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_a_database_without_cdc_is_refused_alike_by_check_doctor_and_run() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let (_db, rig) = ForkDb::new("rivet_nocdc", false);
+    assert_refused_alike(&rig, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+}
+
+/// A captured table dropped while its capture instance still stands: `check`, `doctor` and `run` say the table is gone.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_a_dropped_table_whose_instance_still_stands_is_refused_alike_by_check_doctor_and_run() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let (db, rig) = ForkDb::new("rivet_standing", true);
+    mssql_cdc_exec(&format!(
+        "USE [{}]; EXEC sys.sp_cdc_drop_job @job_type = 'capture'",
+        db.0
+    ));
+    mssql_cdc_drop_table(&format!("[{}].dbo.t", db.0));
+    assert_refused_alike(&rig, Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1));
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mssql_checkpoint_on_a_database_restored_from_backup_is_refused() {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
-    let db = unique_name("rivet_fork");
-    let table = "t";
-    let ci = "dbo_t";
-    mssql_cdc_exec(&format!("CREATE DATABASE [{db}]"));
-    let _db = ForkDb(db.clone());
-    mssql_cdc_exec(&format!(
-        "USE [{db}]; ALTER DATABASE [{db}] SET RECOVERY FULL; EXEC sys.sp_cdc_enable_db;
-         CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT);
-         EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'{table}',
-           @role_name=NULL, @capture_instance=N'{ci}';"
-    ));
+    let (fork, rig) = ForkDb::new("rivet_fork", true);
+    let (db, table, ci) = (&fork.0, "t", "dbo_t");
     let ct = |want| {
         wait_on(
             1434,
@@ -2435,9 +2481,6 @@ fn mssql_checkpoint_on_a_database_restored_from_backup_is_refused() {
             want,
         )
     };
-    let rig = Rig::mssql_cdc(table, ci).source_url(&format!(
-        "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1434/{db}"
-    ));
     rig.run_ok();
     let bak = format!("/var/opt/mssql/data/{db}.bak");
     mssql_cdc_exec(&format!(

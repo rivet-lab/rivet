@@ -6,7 +6,7 @@
 //! A sabotage cell (docs/sabotage-matrix.yaml) enters through [`Rig::refuses_twice_and_walks_out`]:
 //! one named remedy must deliver the source, and one WRONG remedy ([`Remedy::wrong`]) must be walked.
 
-use super::*;
+use crate::common::rig::*;
 use rivet_scenarios::side::refusal;
 
 /// A refusal expected by its registry code and the exit class that code's kind decides.
@@ -65,6 +65,17 @@ pub fn refused_until(case: &str, rig: &Rig, cure: impl FnOnce()) {
         );
     }
     rig.run_ok();
+}
+
+/// [`refused_until`] for a login that lacks a right to read the change log: `rivet cdc` refuses it too, and writes no anchor.
+pub fn unreadable_until(case: &str, rig: &Rig, cure: impl FnOnce()) {
+    eprintln!("{case}: rivet cdc");
+    let own = tempfile::tempdir().unwrap();
+    let anchor = own.path().join("cli.ckpt");
+    let out = rig.cli_cdc_raw(false, &["--checkpoint", anchor.to_str().unwrap()]);
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    assert!(!anchor.exists(), "{case}: `rivet cdc` wrote an anchor");
+    refused_until(case, rig, cure);
 }
 
 /// What the invocation must do once a remedy has been applied.

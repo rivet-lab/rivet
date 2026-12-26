@@ -385,9 +385,9 @@ preflights:
     backends: [postgres, mysql, mssql, oracle, mongo]
     status: test        # verify_no_silent_null_load_cloud (dev/release_oracle/property_no_silent_null_load.py) — needs the BigQuery test project and the Snowflake connection
   - id: no_silent_null_full
-    what: "the full cross of `no_silent_null`: every source column x override x mode x format on every engine; the weekly island tier of the same driver and the same oracle."
+    what: "the full cross of `no_silent_null`: every source column x override x mode x format on every engine; one stage per engine of the same driver and the same oracle."
     backends: [postgres, mysql, mssql, oracle, mongo]
-    status: test        # verify_no_silent_null_full (dev/release_oracle/property_no_silent_null.py) — island stage, runs alone
+    status: test        # verify_no_silent_null_full (dev/release_oracle/property_no_silent_null.py) — hosted half, one stage per engine dealt over the live slices
 
 # ── BACKEND-INFRASTRUCTURE dimensions the gate does NOT yet exercise (the audit gaps) ──
 # The gate connects DIRECT to every engine; it never routes through the connection-

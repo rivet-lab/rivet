@@ -6,7 +6,7 @@ use rivet_scenarios::crash::{ROW_PREFIX, row_id};
 use rivet_scenarios::{UnitPhase, guarantees};
 use serde_yaml_ng::Value;
 
-use super::nonvacuity::{repo_root, require_enumerated, subject_text};
+use crate::nonvacuity::{repo_root, require_enumerated, subject_text};
 
 const BODIES: &str = "tests/scenarios/src/lib.rs";
 const LEDGER: &str = "docs/resilience-matrix.yaml";

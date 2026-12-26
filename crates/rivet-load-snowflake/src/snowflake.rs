@@ -1,9 +1,9 @@
 //! Snowflake loader.
 
-use super::snowflake_rest::SnowflakeApi;
 use crate::config::capability::EngineCapabilities as _;
 use crate::host_env::EnvVar;
 use crate::load::TargetLoader;
+use crate::snowflake_rest::SnowflakeApi;
 use crate::types::target::{SfType, TargetColumnSpec, TargetType};
 use anyhow::Result;
 
@@ -135,7 +135,7 @@ impl SnowflakeLoader {
                 &self.account,
                 &self.user,
                 &self.private_key_path,
-                super::snowflake_rest::Context {
+                crate::snowflake_rest::Context {
                     database: self.database.clone(),
                     schema: self.schema.clone(),
                     role: self.role.clone(),

@@ -21,7 +21,7 @@
 use crate::common::need::{DuckDb, Mysql, Postgres, needs};
 use crate::common::*;
 
-use super::helpers::{
+use crate::helpers::{
     MysqlCleanup, PgCleanup, run_mysql_matrix_export, run_pg_matrix_export,
     setup_mysql_matrix_table, setup_pg_matrix_table,
 };

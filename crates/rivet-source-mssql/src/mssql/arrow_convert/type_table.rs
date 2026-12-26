@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use tiberius::{Column, ColumnType};
 
-use super::{CatalogHints, mssql_type_mappings};
 use crate::config::SourceType;
+use crate::mssql::arrow_convert::{CatalogHints, mssql_type_mappings};
 use crate::types::characterization::{Case, case, table_message, wrong_rows};
 use crate::types::{ColumnOverrides, TypeMapping};
 

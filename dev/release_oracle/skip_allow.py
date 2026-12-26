@@ -78,8 +78,6 @@ BY_DESIGN_SKIPS = (
      "the endpoint becomes overridable for a stub"),
     ("warehouse-load-snowflake", "the Snowflake API endpoint is built from the account name (crates/rivet-load-snowflake/src/snowflake_rest.rs) with no override and the cloud quota is never touched, so the Snowflake load error path after staging is not graded; the clickhouse and BigQuery paths are",
      "the Snowflake endpoint becomes overridable for a stub"),
-    *((f"ambient-metadata/{m}", f"reqsign reads a fixed link-local {m} metadata URL with no environment override and no stub can stand on it without root; the other ambient sources are graded",
-       "the stand grants a stub the link-local address or reqsign reads an override") for m in ("aws", "azure", "google")),
 )
 
 STAND_SKIPS = (

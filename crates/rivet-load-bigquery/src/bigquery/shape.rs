@@ -1,6 +1,6 @@
 //! The shape of a BigQuery table — partitioning, clustering, options and the properties a rebuild carries.
 
-use super::*;
+use crate::bigquery::*;
 
 /// Milliseconds in a day, the unit `tables.get` reports partition expiry in.
 pub(super) const DAY_MS: u64 = 86_400_000;

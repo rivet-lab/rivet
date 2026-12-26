@@ -14,6 +14,7 @@ import base64
 import concurrent.futures as cf
 import dataclasses
 import contextlib
+import functools
 import hashlib
 import io
 import itertools
@@ -175,8 +176,9 @@ def schema_enum(defn: str) -> list[str]:
     return vals
 
 
-SIGNER_PREFIX = {"aws": "AWS_", "azure": "AZ", "google": "GOOGLE_"}
-DECOY_KIND = ((re.compile(r"_FILE$|CREDENTIALS$"), "file"), (re.compile(r"_ENDPOINT(_URL)?$|_HOST$"), "redirect"),
+SIGNER_PREFIX = {"aws": ("AWS_",), "azure": ("AZ",), "google": ("GOOGLE_", "GCE_")}
+METADATA_OVERRIDE = {"aws": "AWS_EC2_METADATA_SERVICE_ENDPOINT", "azure": "AZURE_IMDS_ENDPOINT", "google": "GCE_METADATA_HOST"}
+DECOY_KIND = ((re.compile(r"_FILE$|CREDENTIALS$"), "file"), (re.compile(r"^GCE_METADATA_HOST$"), "host"), (re.compile(r"_ENDPOINT(_URL)?$|_HOST$"), "redirect"),
               (re.compile(r"SECRET|_KEY$|_KEY_ID$|_TOKEN$"), "secret"), (re.compile(r"_PROFILE$"), "profile"))
 METADATA_URL = re.compile(r'"(http://(?:169\.254\.169\.254|metadata\.google\.internal)[^"{]*)')
 
@@ -195,13 +197,19 @@ def signer_module(dest: str) -> str | None:
     raise KeyError(f"destination type `{dest}` has no signer module")
 
 
+@functools.cache
+def signer_crates() -> dict[str, Path]:
+    """The source directory of every reqsign crate Cargo.lock pins; cargo downloads the ones the registry lacks."""
+    run = subprocess.run(["cargo", "metadata", "--locked", "--format-version", "1"], cwd=REPO, capture_output=True, text=True)
+    if run.returncode:
+        print(f"cargo metadata failed: {run.stderr.strip()[-300:]}", file=sys.stderr)
+        return {}
+    return {p["name"]: Path(p["manifest_path"]).parent for p in json.loads(run.stdout)["packages"] if p["name"].startswith("reqsign")}
+
+
 def signer_source(module: str) -> list[Path]:
-    """The Rust sources of one module of the reqsign version Cargo.lock pins, empty when the registry holds none."""
-    lock = (REPO / "Cargo.lock").read_text()
-    m = re.search(r'name = "reqsign"\nversion = "([^"]+)"', lock)
-    home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
-    roots = sorted(home.glob(f"registry/src/*/reqsign-{m.group(1)}/src/{module}")) if m else []
-    return sorted(roots[0].rglob("*.rs")) if roots else []
+    """The Rust sources of the reqsign crates that sign for one module, empty when cargo names none."""
+    return sorted(f for name, home in signer_crates().items() if name.startswith(f"reqsign-{module}") for f in (home / "src").rglob("*.rs"))
 
 
 def ambient_identity(module: str) -> tuple[dict[str, str], list[str], list[str]]:
@@ -666,6 +674,8 @@ def ambient_decoys(tag: str, root: Path, env: dict[str, str], stubs: dict[str, S
                     forbidden[f"ambient {n}"] = c
                 case "redirect":
                     env[n] = base
+                case "host":
+                    env[n] = base.removeprefix("http://")
                 case "profile":
                     env[n] = "decoy"
                 case "file":
@@ -1059,6 +1069,11 @@ CODE = re.compile(r"RIVET_[A-Z0-9_]+")
 ERROR_LINE = re.compile(r"^Error:|\bERROR\b|\"error\"", re.M)
 
 
+def refused_login(rc: int, text: str) -> bool:
+    """Whether a real server refused the login; a config refusal that says "password" dialled nobody."""
+    return rc != 0 and "RIVET_CONFIG_" not in text and bool(AUTH_SHAPED.search(text))
+
+
 def _snapshot(root: Path) -> dict[Path, str]:
     """The content hash of every file under `root`."""
     return {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob("*") if p.is_file()}
@@ -1192,7 +1207,7 @@ def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int 
             if slot_stub.kind == "pg" and slot_stub.password is not None and "source" in scene.roles:
                 wire_ok = (wire_ok is not False) and slot_stub.password == scene.roles["source"].plain
         elif target:
-            reached |= rc != 0 and bool(AUTH_SHAPED.search(text))
+            reached |= refused_login(rc, text)
         shutil.rmtree(scene.root, ignore_errors=True)
     return Outcome(spec, hits, reached, wire_ok, rcs, coded, timed_out, panic, errors)
 
@@ -1462,10 +1477,10 @@ def _verify(led: Ledger, binary: Path, cmds: list[Cmd], engines: list[str], mode
             led.skipped("-", "-", f"no_secret_in_output/ambient-identity/{module}", "-",
                         f"the reqsign {module} sources are not in the cargo registry: its ambient identities are not planted, NOT GRADED",
                         cause=SkipCause.ENV)
-        for u in urls:
+        for u in urls if METADATA_OVERRIDE[module] not in names else ():
             led.skipped("-", "-", f"no_secret_in_output/ambient-metadata/{module}", "-",
-                        f"a fall-back to the metadata server {u} is NOT GRADED: reqsign reads that fixed link-local URL with no "
-                        f"environment override (GCE_METADATA_HOST is not read), and no stub can stand on it without root",
+                        f"a fall-back to the metadata server {u} is NOT GRADED: reqsign reads that fixed link-local URL and no "
+                        f"{METADATA_OVERRIDE[module]}, and no stub can stand on it without root",
                         cause=SkipCause.ENV)
     led.skipped("-", "-", "no_secret_in_output/success-path", "-",
                 "right-password success path of the source engines is NOT GRADED: no provisioned canary users on the stand", cause=SkipCause.ENV)
@@ -1544,8 +1559,11 @@ def _self_test() -> None:
     assert got and {h.role for h in got} == {"source"}, "an own credential on its own endpoint is graded, or a foreign one is not"
     assert find_hits({"ambient AWS_ACCESS_KEY_ID": other}, {"plain/request:dest": b"Credential=" + other.plain.encode()}), \
         "a forbidden identity on the destination's own endpoint is not graded"
+    assert not refused_login(1, "Error: [RIVET_CONFIG_SOURCE_URL_INVALID] a raw `@` stands where a password may hold it")
+    assert refused_login(1, "Error: [RIVET_SOURCE_AUTH_FAILED] Login failed for user 'sa'") and not refused_login(0, "password")
+    assert all(name in ambient_identity(m)[0] for m, name in METADATA_OVERRIDE.items()), "a metadata override no signer source reads"
     names, files, _ = ambient_identity("aws")
-    assert not signer_source("aws") or (names.get("AWS_ACCESS_KEY_ID") == "secret" and ".aws/credentials" in files), (names, files)
+    assert (names.get("AWS_ACCESS_KEY_ID") == "secret" and ".aws/credentials" in files), (names, files)
     assert "token" == OWN_STUB["gcp key"] and set(OWN_STUB.values()) <= {"source", "state", "load", "dest", "notify", "token"}
     stub = Stub("rst")
     stub.close()

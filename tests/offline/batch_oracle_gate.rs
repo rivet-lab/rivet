@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-use super::capture_markers::calls;
+use crate::capture_markers::calls;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -64,7 +64,7 @@ fn batch_files() -> Vec<PathBuf> {
 
 /// Capture spellings: the rig's and the runner's, derived once for both oracle gates, and a direct spawn.
 fn capture_markers() -> BTreeSet<String> {
-    let mut out = super::capture_markers::capture_markers();
+    let mut out = crate::capture_markers::capture_markers();
     out.insert("Command::new(RIVET_BIN)".into());
     out
 }

@@ -1,6 +1,7 @@
 //! Unit tests for `ExportSink` — extracted from `mod.rs` to keep the implementation file focused.
 
 use super::*;
+use crate::pipeline::sink;
 use arrow::array::*;
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -260,7 +261,7 @@ fn sink_with_unique_cap(unique_cols: Vec<String>, cap: usize) -> ExportSink {
         quality: QualityTracker::new(Some(crate::config::QualityConfig {
             row_count_min: None,
             row_count_max: None,
-            null_ratio_max: std::collections::HashMap::new(),
+            null_ratio_max: std::collections::BTreeMap::new(),
             unique_columns: unique_cols,
             unique_max_entries: Some(cap),
         })),
@@ -735,7 +736,7 @@ fn minimal_sink() -> ExportSink {
         max_file_size: None,
         completed_parts: Vec::new(),
         strip_internal_column: None,
-        column_max_bytes: std::collections::HashMap::new(),
+        column_max_bytes: std::collections::BTreeMap::new(),
         max_batch_memory_bytes: None,
         max_value_bytes: None,
         batch_memory_policy: crate::tuning::BatchMemoryPolicy::Warn,
@@ -750,7 +751,7 @@ fn minimal_sink() -> ExportSink {
 }
 
 fn minimal_sink_with_quality(null_cols: Vec<String>, unique_cols: Vec<String>) -> ExportSink {
-    let mut null_ratio_max = std::collections::HashMap::new();
+    let mut null_ratio_max = std::collections::BTreeMap::new();
     for col in &null_cols {
         null_ratio_max.insert(col.clone(), 0.5);
     }
@@ -1091,7 +1092,7 @@ fn row_count_min_fires_when_total_rows_is_zero() {
     sink.quality.columns = Some(crate::config::QualityConfig {
         row_count_min: Some(100),
         row_count_max: None,
-        null_ratio_max: std::collections::HashMap::new(),
+        null_ratio_max: std::collections::BTreeMap::new(),
         unique_columns: vec![],
         unique_max_entries: None,
     });
@@ -1111,7 +1112,7 @@ fn row_count_min_passes_when_row_count_meets_threshold() {
     sink.quality.columns = Some(crate::config::QualityConfig {
         row_count_min: Some(5),
         row_count_max: None,
-        null_ratio_max: std::collections::HashMap::new(),
+        null_ratio_max: std::collections::BTreeMap::new(),
         unique_columns: vec![],
         unique_max_entries: None,
     });
@@ -1756,7 +1757,7 @@ fn batch_partition_buckets_counts_days_and_puts_nulls_in_their_own_bucket() {
         granularity: crate::config::load::Granularity::Day,
         cap: 4000,
     };
-    let b = super::batch_partition_buckets(&batch, &r).expect("a date column buckets");
+    let b = sink::batch_partition_buckets(&batch, &r).expect("a date column buckets");
     assert_eq!(b[0], b[1]);
     assert_ne!(b[0], b[3]);
     assert_eq!(b[2], crate::plan::rollover::NULL_BUCKET);
@@ -1764,12 +1765,12 @@ fn batch_partition_buckets_counts_days_and_puts_nulls_in_their_own_bucket() {
         column: "missing".into(),
         ..r
     };
-    assert!(super::batch_partition_buckets(&batch, &other).is_none());
+    assert!(sink::batch_partition_buckets(&batch, &other).is_none());
 }
 
 #[test]
 fn a_byte_cap_sizes_row_groups_so_it_can_rotate_between_them() {
-    use super::{cap_piece_rows, piece_ranges, row_group_rows_for_cap};
+    use crate::pipeline::sink::{cap_piece_rows, piece_ranges, row_group_rows_for_cap};
     assert_eq!(piece_ranges(10, 4), vec![(0, 4), (4, 4), (8, 2)]);
     assert_eq!(piece_ranges(8, 4), vec![(0, 4), (4, 4)]);
     assert_eq!(piece_ranges(3, 10), vec![(0, 3)]);
@@ -1815,7 +1816,7 @@ fn row_group_rows_outside_fixed_rows_is_said_to_be_ignored() {
         target_row_group_mb: None,
         max_row_group_mb: None,
     };
-    let w = super::ignored_row_group_rows_warning(&pc(None, Some(500))).expect("auto ignores it");
+    let w = sink::ignored_row_group_rows_warning(&pc(None, Some(500))).expect("auto ignores it");
     assert!(
         w.starts_with(
             "parquet.row_group_rows is ignored under row_group_strategy: auto (the default)"
@@ -1823,14 +1824,14 @@ fn row_group_rows_outside_fixed_rows_is_said_to_be_ignored() {
         "{w}"
     );
     assert!(
-        super::ignored_row_group_rows_warning(&pc(Some(RowGroupStrategy::FixedMemory), Some(5)))
+        sink::ignored_row_group_rows_warning(&pc(Some(RowGroupStrategy::FixedMemory), Some(5)))
             .is_some_and(|w| w.contains("row_group_strategy: fixed_memory —"))
     );
     assert!(
-        super::ignored_row_group_rows_warning(&pc(Some(RowGroupStrategy::FixedRows), Some(5)))
+        sink::ignored_row_group_rows_warning(&pc(Some(RowGroupStrategy::FixedRows), Some(5)))
             .is_none()
     );
-    assert!(super::ignored_row_group_rows_warning(&pc(None, None)).is_none());
+    assert!(sink::ignored_row_group_rows_warning(&pc(None, None)).is_none());
 }
 
 /// Only a Parquet sink under a byte cap gets row groups small enough to rotate; CSV has none.
