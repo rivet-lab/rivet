@@ -9664,6 +9664,25 @@ seeds:
           - an_override_key_in_another_case_is_refused_by_every_command_oracle
           - "lib:plan_open_columns_refuses_an_override_key_in_another_case"
 
+  - name: check-silent-on-a-stopped-delete
+    class: "check says nothing of a SQL Server `text`, `ntext` or `image` column, whose first delete stops the change stream"
+    history: "2026-12-26 - rows found by the comparison of `check` with `run`, main 35861d9"
+    scope: source
+    switch: check-silent-on-a-stopped-delete
+    engines:
+      postgres:
+        na: 'only the SQL Server change table drops the value of a column on a delete'
+      mysql:
+        na: 'only the SQL Server change table drops the value of a column on a delete'
+      mongo:
+        na: 'only the SQL Server change table drops the value of a column on a delete'
+      oracle:
+        na: 'only the SQL Server change table drops the value of a column on a delete'
+      mssql:
+        cells:
+          - mssql_cdc_delivers_a_column_added_to_the_source
+          - "lib:a_stream_that_stops_at_a_delete_is_warned_of_by_its_columns"
+
   - name: guessed-probe-type-read-as-drift
     class: "the type an earlier rivet guessed for a column of a chunked query is read as schema drift after the upgrade"
     history: "2026-12-26 - rows 29 and 30 of the comparison of `check` with `run`, main 35861d9"

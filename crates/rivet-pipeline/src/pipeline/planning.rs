@@ -360,6 +360,15 @@ fn refuse_stream_columns(
             cdc::refuse_undeclared_key(&export.name, table, &key, &columns)?;
         }
         crate::enrich::stream_hash_columns(&names, hash)?;
+        let types = src.types();
+        if let Some(w) = crate::source::cdc::stopped_delete_warning(
+            &export.name,
+            table,
+            |native| types.stops_a_delete(native),
+            &columns,
+        ) {
+            log::warn!("{w}");
+        }
     }
     Ok(())
 }

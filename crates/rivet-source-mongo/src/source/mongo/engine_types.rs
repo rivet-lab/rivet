@@ -68,6 +68,10 @@ impl EngineTypes for MongoEngine {
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
         None
     }
+
+    fn stops_a_delete(&self, _native: &str) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -133,5 +137,6 @@ mod tests {
         assert_eq!(types.native_label("datetimen"), "datetimen");
         assert!(!types.stream_refuses_unread_text(&RivetType::Uuid));
         assert!(types.unordered_text_cursor().is_none());
+        assert!(!types.stops_a_delete("document"));
     }
 }

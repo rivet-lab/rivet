@@ -76,6 +76,10 @@ impl EngineTypes for PostgresEngine {
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
         Some(is_server_text)
     }
+
+    fn stops_a_delete(&self, _native: &str) -> bool {
+        false
+    }
 }
 
 /// Whether the batch reader delivers a `src` column declared text as the server's own text, which a change stream renders in its own form.
@@ -316,6 +320,7 @@ mod tests {
     fn a_server_rendered_column_is_refused_as_a_text_cursor_and_not_by_the_stream() {
         use crate::types::TimeUnit;
         let unordered = PostgresEngine.unordered_text_cursor().unwrap();
+        assert!(!PostgresEngine.stops_a_delete("text"));
         let time = RivetType::Time {
             unit: TimeUnit::Microsecond,
         };

@@ -48,9 +48,19 @@ pub(super) fn renders_as_text(ct: ColumnType) -> bool {
     )
 }
 
+/// The legacy LOB types whose CDC change-table cell is NULL on a delete.
+const NO_DELETE_IMAGE: [ColumnType; 3] = [ColumnType::Text, ColumnType::NText, ColumnType::Image];
+
 /// A legacy LOB type whose CDC change-table cell is NULL on a delete: `text`, `ntext` and `image`.
 pub(super) fn has_no_delete_image(ct: ColumnType) -> bool {
-    matches!(ct, ColumnType::Text | ColumnType::NText | ColumnType::Image)
+    NO_DELETE_IMAGE.contains(&ct)
+}
+
+/// [`has_no_delete_image`] of the wire type a mapping names `native`.
+pub(super) fn is_native_without_delete_image(native: &str) -> bool {
+    NO_DELETE_IMAGE
+        .iter()
+        .any(|ct| format!("{ct:?}").to_lowercase() == native)
 }
 
 /// Whether a batch cell of wire type `ct` read into a `Utf8` field is the server's text of the value: `sql_variant`, a CLR UDT, or a date-time type declared `text`.
