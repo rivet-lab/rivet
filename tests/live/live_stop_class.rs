@@ -444,18 +444,9 @@ pub(super) fn locked_against_readers(
                 .expect("lock the table");
             Some(Box::new(c))
         }
-        SqlEngine::Mssql => {
-            let tx = format!(
-                "BEGIN TRAN; UPDATE {table} WITH (TABLOCKX) SET payload = 0 WHERE id = 1; \
-                 WAITFOR DELAY '00:00:25'; COMMIT;"
-            );
-            let held = std::thread::spawn(move || mssql_exec_once(&tx));
-            wait_visible(
-                &format!("SELECT COUNT(*) FROM {table} WITH (NOLOCK) WHERE payload = 0"),
-                "the writer's table lock",
-            );
-            Some(Box::new(held))
-        }
+        SqlEngine::Mssql => Some(Box::new(MssqlOpenTransaction::holding(&format!(
+            "UPDATE {table} WITH (TABLOCKX) SET payload = 0 WHERE id = 1"
+        )))),
         #[cfg(feature = "oracle")]
         SqlEngine::Oracle => None,
     }

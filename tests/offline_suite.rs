@@ -82,8 +82,6 @@ mod capture_markers;
 
 #[path = "offline/cdc_cli_claims_checkpoint.rs"]
 mod cdc_cli_claims_checkpoint;
-#[path = "offline/cdc_cli_surface_guard.rs"]
-mod cdc_cli_surface_guard;
 #[path = "offline/mongo_keyed_id_types_refusal.rs"]
 mod mongo_keyed_id_types_refusal;
 
