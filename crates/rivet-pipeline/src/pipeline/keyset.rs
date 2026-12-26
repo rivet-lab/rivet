@@ -1032,7 +1032,12 @@ fn commit_range_checkpoint(
         )
     };
     let st = crate::state::StateStore::open_at_ref(sref).map_err(state_err)?;
-    let range_index = i64::try_from(ridx).map_err(|e| state_err(e.into()))?;
+    let range_index = i64::try_from(ridx).map_err(|e| {
+        state_err(anyhow::Error::surfaced(
+            &crate::error::codes::INTERNAL_RUN_INVARIANT,
+            e,
+        ))
+    })?;
     st.commit_keyset_range(
         run_id,
         &plan.export_name,

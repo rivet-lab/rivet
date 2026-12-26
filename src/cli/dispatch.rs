@@ -1,5 +1,6 @@
 //! Subcommand dispatch: route parsed [`Cli`] commands into pipeline / init / preflight entry points.
 
+use anyhow::OrCode as _;
 use clap::CommandFactory;
 
 use super::args::{
@@ -699,7 +700,7 @@ fn stop_of(probe: anyhow::Error, plans: Vec<BatchPlan>) -> (anyhow::Error, Optio
     let refused = plans
         .into_iter()
         .find_map(|(_, plan)| plan.err())
-        .filter(|refusal| crate::error::error_code(refusal).is_some())
+        .filter(|refusal| crate::error::named_code(refusal).is_some())
         .filter(|_| seeded!("check-probe-hides-the-refusal", false, true));
     let Some(refusal) = refused else {
         return (probe, None);
@@ -1115,7 +1116,11 @@ fn show_runs(config: &str, running_only: bool, last: usize, json: bool) -> Resul
                 })
             })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&arr)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&arr)
+                .or_code(&crate::error::codes::INTERNAL_RUN_INVARIANT)?
+        );
         return Ok(());
     }
     if rows.is_empty() {
@@ -1693,7 +1698,9 @@ mod subcommand_error_tests {
         };
         let own = (Some(codes::CLI_PREFLIGHT_FAILED.id), false);
         assert_eq!(stop(None), own);
-        assert_eq!(stop(Some(std::io::Error::other("no code").into())), own);
+        let library = std::io::Error::other("a library's words");
+        let met = anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, library);
+        assert_eq!(stop(Some(met)), own);
         let run = Some(codes::CONFIG_YAML_INVALID.id);
         let refusal = |words| Some(coded(codes::CONFIG_YAML_INVALID, words));
         assert_eq!(stop(refusal("no")), (run, true));

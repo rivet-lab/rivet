@@ -1062,8 +1062,9 @@ impl Walker {
         let text = std::fs::read_to_string(&self.plan).expect("the plan file");
         let plan: serde_json::Value = serde_json::from_str(&text).expect("a plan is JSON");
         let from = plan["config_path"].as_str().map(Path::new);
+        let config = std::fs::canonicalize(&self.config).expect("the config file");
         self.require(
-            plan["export_name"] == export && from == Some(self.config.as_path()),
+            plan["export_name"] == export && from == Some(config.as_path()),
             || format!("the plan is of {} from {from:?}", plan["export_name"]),
         );
     }

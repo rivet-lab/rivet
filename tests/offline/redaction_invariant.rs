@@ -35,7 +35,9 @@ fn redact_secrets_rewrites_url_userinfo() {
 
 #[test]
 fn redact_error_strips_password_from_anyhow() {
-    let e = anyhow::anyhow!("connect failed to mysql://root:{SECRET_MARKER}@10.0.0.5:3306/billing");
+    let e = rivet_core::test_anyhow!(
+        "connect failed to mysql://root:{SECRET_MARKER}@10.0.0.5:3306/billing"
+    );
     let out = redact_error(&e);
     assert!(!out.contains(SECRET_MARKER));
     assert!(out.contains("mysql://REDACTED@10.0.0.5"));
@@ -80,7 +82,7 @@ fn redactor_is_idempotent() {
 fn redactor_handles_errors_with_chained_context() {
     // `anyhow::Context` produces a chain of "outer: inner" messages.
     // Each link can carry a URL; every link must be redacted.
-    let inner = anyhow::anyhow!("TCP reset on postgresql://a:{SECRET_MARKER}@h1/d");
+    let inner = rivet_core::test_anyhow!("TCP reset on postgresql://a:{SECRET_MARKER}@h1/d");
     let outer = inner.context(format!(
         "retry exhausted talking to mysql://b:{SECRET_MARKER}@h2/d2"
     ));

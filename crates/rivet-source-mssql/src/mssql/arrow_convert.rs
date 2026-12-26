@@ -4,7 +4,8 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use anyhow::Context;
+use crate::error::codes;
+use anyhow::{Context, OrCode as _};
 use arrow::array::{
     ArrayRef, BinaryBuilder, BooleanBuilder, Date32Builder, Decimal128Builder,
     FixedSizeBinaryBuilder, Float32Builder, Float64Builder, Int16Builder, Int32Builder,
@@ -722,6 +723,11 @@ fn float64_array(
     Ok(Arc::new(b.finish()))
 }
 
+/// What Arrow's builder made, or its refusal as a bug of rivet.
+fn built<T>(made: std::result::Result<T, arrow::error::ArrowError>) -> Result<T> {
+    made.or_code(&codes::INTERNAL_TYPE_BUILDER)
+}
+
 /// Build one Arrow array for column `idx`, dispatching on the Arrow target type (so the array always matches the schema field by construction).
 fn build_array(
     target: &DataType,
@@ -848,7 +854,7 @@ fn build_array(
             let mut b = FixedSizeBinaryBuilder::with_capacity(rows.len(), 16);
             for row in rows {
                 match uuid_cell(cell(row, idx), column)? {
-                    Some(bytes) => b.append_value(bytes)?,
+                    Some(bytes) => built(b.append_value(bytes))?,
                     None => b.append_null(),
                 }
             }
@@ -1156,7 +1162,8 @@ pub(super) fn mssql_rows_to_record_batch(
             .with_context(|| format!("mssql column '{}'", field.name()))?,
         );
     }
-    let batch = arrow::record_batch::RecordBatch::try_new(schema.clone(), arrays)?;
+    let batch = arrow::record_batch::RecordBatch::try_new(schema.clone(), arrays)
+        .or_code(&codes::INTERNAL_TYPE_BUILDER)?;
     let a = crate::source::value_checksum::source_checksums(schema, &MssqlCellSource { rows });
     let b = crate::source::value_checksum::arrow_batch_checksums(&batch);
     crate::source::value_checksum::verify(&a, &b, schema)?;

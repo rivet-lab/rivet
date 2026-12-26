@@ -343,8 +343,9 @@ Notes:
 - **`REPLICATION SLAVE` is server-wide by design.** You cannot grant binlog
   access for one database only — the binlog is a single server-wide stream. Scope
   data exposure with `--table` (rivet filters client-side) and the `SELECT` grant.
-- **A stale `server_id` collision silently kills the stream.** Give rivet a
-  `--server-id` no other replica uses.
+- **A `server_id` has one reader.** The server ends the older stream when another reader connects
+  with its id; rivet stops with `RIVET_SOURCE_CDC_PREREQUISITE`, exit 1, and the next run resumes
+  from the checkpoint. Give rivet a `--server-id` no other replica uses.
 - **Connect CDC *directly* to MySQL — not through ProxySQL / MaxScale.** The binlog
   stream is `COM_BINLOG_DUMP`, a replication protocol query proxies don't carry; the
   batch path can go through a pooler, CDC cannot. Rivet probes the connection and
@@ -1284,6 +1285,8 @@ If rivet is offline long enough that the saved binlog position is **purged**
 (`binlog_expire_logs_seconds` / `PURGE BINARY LOGS`), the resume read fails with
 MySQL **ERROR 1236** (the requested binlog file is gone). The position is
 unrecoverable — [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream. Size binlog retention comfortably above your CDC cadence.
+A binlog that ends before the saved position (the server crashed and lost the end of its log, or was
+restored or reset) is refused the same way: `RIVET_SOURCE_CDC_LOG_GAP`, exit 5.
 
 ### SQL Server — the checkpoint fell below retention
 

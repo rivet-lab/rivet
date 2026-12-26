@@ -264,8 +264,10 @@ src/
   resource.rs             RSS sampling (macOS + Linux)
   sql.rs                  Identifier quoting + cursor escaping (CC9 / CC10)
   test_budget.rs          Test-only wall-clock ceilings, widened under coverage
+  (crates/rivet-error)   Error: the one error type, built only with a registered code; imported as `anyhow`
   (crates/rivet-env)     EnvVar: every env name the product reads; the one crate that calls std::env::var
   test_num.rs             Test-only integer to float conversions
+  test_fail.rs            The one way test support fails a test
   test_arrow.rs           Test-only coercion to an Arrow array ref
   test_hook.rs            Test-only fault injection (see reference/testing.md)
   skip_log.rs             Test-only live-test skip recorder (see reference/testing.md)
