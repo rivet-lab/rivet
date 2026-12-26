@@ -201,6 +201,19 @@ fn kept_anchor_may_stay(rig: Rig, left: &[Leftover]) -> Rig {
     )
 }
 
+/// `rig` whose run that `quality:` fails may leave its parts, the record of them, the checkpoint a paged run resumes from, and `more`.
+fn a_graded_run_may_leave(rig: Rig, more: &[Leftover]) -> Rig {
+    let written = [
+        Leftover::OrphanPart,
+        Leftover::FileLog,
+        Leftover::ChunkCheckpoint,
+    ];
+    rig.a_failed_run_may_leave(
+        &[&written, more].concat(),
+        "the quality gate judges the parts after they are written; a paged run keeps its checkpoint to resume",
+    )
+}
+
 /// RESULTS 2: `run --validate` over a destination that fails verification exits as `rivet validate` does on that prefix.
 fn run_validate_flag(engine: SqlEngine) {
     let (table, _guard) = id_v_table(engine, "oc_validate", ROWS);
@@ -3764,14 +3777,6 @@ fn spoiled_table(e: SqlEngine, tag: &str) -> (String, Box<dyn std::any::Any>) {
     (table, guard)
 }
 
-/// What a run that `quality:` fails leaves: the parts it wrote and the record of them.
-const GRADED_AFTER_WRITING: [Leftover; 4] = [
-    Leftover::OrphanPart,
-    Leftover::FileLog,
-    Leftover::ChunkCheckpoint,
-    Leftover::ResumePoint,
-];
-
 /// A run stopped after its first parts and continued is graded on every part: a repeated value and a NULL the stopped run wrote fail it, and CSV parts, which cannot be graded, never pass.
 fn a_continued_run_is_graded_on_every_part(kind: SourceType) {
     let e = sql(kind);
@@ -3798,8 +3803,8 @@ fn a_continued_run_is_graded_on_every_part(kind: SourceType) {
                 .export_line(paging)
                 .export_line("chunk_size: 20")
                 .export_line("chunk_checkpoint: true")
-                .export_line(rules)
-                .a_failed_run_may_leave(&GRADED_AFTER_WRITING, "`quality:` judges written parts");
+                .export_line(rules);
+            let rig = a_graded_run_may_leave(rig, &[Leftover::ResumePoint]);
             let stopped = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", point)]);
             assert!(!stopped.status.success(), "fixture: {}", text(&stopped));
             let continued = rig.cli(&["run", "--resume", "--export", rig.export_name()]);
@@ -3829,12 +3834,12 @@ fn a_split_export_is_graded_as_one(kind: SourceType) {
         .export_line("parallel_safe: true")
         .export_line("tuning: { batch_size: 1, throttle_ms: 75 }")
         .export_line("quality: { row_count_min: 40, row_count_max: 40, unique_columns: [v] }")
-        .a_failed_run_may_leave(&GRADED_AFTER_WRITING, "`quality:` judges written parts")
         .also_export(
             &small,
             &format!("SELECT {id}, {v} FROM {table} WHERE {id} = 1"),
         )
         .also_export_line("parallel_safe: true");
+    let rig = a_graded_run_may_leave(rig, &[Leftover::ResumePoint]);
     let config = rig.config_path();
     let apply = |more: &[&str]| rig.apply_env(&config, &[&["--pool", "2"], more].concat(), &[]);
     let marked = || rig.out_dir().join("_SUCCESS").exists();
@@ -7147,13 +7152,10 @@ enum Removed {
 
 /// A later run that writes parts, then fails its quality gate, leaves a failed `manifest.json` and no `_SUCCESS`: over an intact delivery `--resume` continues and delivers the source; over a gone part or a lost delivery it stays refused under `run --resume` and `apply --resume`, twice.
 fn resume_after_a_run_that_wrote_and_failed(rig: Rig, grow: impl FnOnce(), removed: Removed) {
-    let mut rig = rig
+    let rig = rig
         .export_line("quality:")
-        .export_line("  row_count_max: 60")
-        .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::ChunkCheckpoint],
-            "the quality gate judges the parts after they are written; a paged run keeps its checkpoint to resume",
-        );
+        .export_line("  row_count_max: 60");
+    let mut rig = a_graded_run_may_leave(rig, &[]);
     rig.run_ok();
     match removed {
         Removed::Nothing => {}
@@ -7267,13 +7269,10 @@ fn resume_refuses_a_gone_part_behind_an_empty_run(rig: Rig, grow: impl FnOnce(),
 
 /// A cursor run that delivered no row, then a run that wrote a part and failed, do not hide the last run that delivered: its gone part stays refused under `run --resume` and `apply --resume`.
 fn resume_refuses_a_gone_part_behind_an_empty_and_a_failed_run(rig: Rig, grow: impl FnOnce()) {
-    let mut rig = rig
+    let rig = rig
         .export_line("quality:")
-        .export_line("  row_count_max: 60")
-        .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::ChunkCheckpoint],
-            "the quality gate judges the parts after they are written; a paged run keeps its checkpoint to resume",
-        );
+        .export_line("  row_count_max: 60");
+    let mut rig = a_graded_run_may_leave(rig, &[]);
     rig.run_ok();
     let part = a_declared_part(&rig.out_dir());
     let empty = rig.run_args(&[]);
