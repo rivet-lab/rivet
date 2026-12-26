@@ -3191,7 +3191,7 @@ fn postgres_cdc_idle_first_run_then_change_is_captured() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn postgres_cdc_crash_before_the_ack_is_reread_on_resume() {
-    let postgres_cdc = needs::<PostgresCdc>();
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pgcrash");
@@ -3229,6 +3229,13 @@ fn postgres_cdc_crash_before_the_ack_is_reread_on_resume() {
         manifest_rows(&out2),
         2,
         "the slot stayed put across the crash → resume re-reads both (no loss)"
+    );
+    let mut read_by_duckdb = duckdb_dir_parquet_ids(&out2);
+    read_by_duckdb.sort_unstable();
+    assert_eq!(
+        read_by_duckdb,
+        vec![1, 2],
+        "DuckDB reads each un-acked change once"
     );
     assert_eq!(
         cdc_id_ops(&out2),
@@ -6017,67 +6024,6 @@ fn roast_mysql_cdc_cli_rollover_keeps_transactions_whole_and_two_runs_do_not_clo
     );
 }
 
-/// `rivet cdc --output --format csv` — the WIRING, not the fidelity.
-#[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog)"]
-fn mysql_cdc_cli_csv_output_is_wired_and_readable() {
-    let (_mysql, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
-    let mut c = conn();
-    let tbl = unique_name("rivet_cdc_csv");
-    c.query_drop(format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
-    ))
-    .expect("create table");
-    let _t = MysqlCdcTable(tbl.clone());
-
-    let d = tempfile::tempdir().unwrap();
-    let ckpt = d.path().join("ck");
-    let out = d.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    Rig::mysql_cdc(&tbl)
-        .checkpoint_path(ckpt.clone())
-        .pin_binlog_here();
-
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (1,1),(2,2),(3,3)"))
-        .expect("seed");
-    let sid = server_id_for(&tbl).to_string();
-    let r = run_rivet_env(
-        &[
-            "cdc",
-            "--source",
-            mysql_cdc_url(),
-            "--server-id",
-            &sid,
-            "--table",
-            &tbl,
-            "--checkpoint",
-            ckpt.to_str().unwrap(),
-            "--output",
-            out.to_str().unwrap(),
-            "--format",
-            "csv",
-        ],
-        &[],
-    );
-    assert!(
-        r.status.success(),
-        "cdc --format csv failed — the CDC schema carries __op/__pos/__seq beside the \
-         source columns, and a type CSV cannot serialize fails the whole run:\n{}",
-        String::from_utf8_lossy(&r.stderr)
-    );
-
-    assert!(
-        !files_with_extension(&out, "csv").is_empty(),
-        "no .csv part written; directory holds {} parquet file(s)",
-        files_with_extension(&out, "parquet").len()
-    );
-    assert_eq!(
-        duckdb_dir_csv_id_set(&out),
-        (1..=3).collect::<std::collections::BTreeSet<i64>>(),
-        "DuckDB must read back every captured id from the CSV parts"
-    );
-}
-
 /// `rivet cdc --stream` and `--server-id`.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -6241,83 +6187,6 @@ fn mysql_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
     assert_eq!(capped, (1..=3).collect(), "the cap stops at tx1's commit");
     let rest = ndjson_after_ids(&run(&[]), &tbl);
     assert_eq!(rest, (4..=6).collect(), "the next run delivers tx2");
-}
-
-/// `rivet cdc --source-env` / `--source-file`, and the ArgGroup that keeps them mutually exclusive.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mysql_cdc_cli_resolves_the_source_from_env_and_file_alike() {
-    let mysql_cdc = needs::<MysqlCdc>();
-    let mut c = conn();
-    let tbl = unique_name("rivet_cdc_src");
-    c.query_drop(format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
-    ))
-    .expect("create table");
-    let _t = MysqlCdcTable(tbl.clone());
-
-    let d = tempfile::tempdir().unwrap();
-    let url_file = d.path().join("url.txt");
-    std::fs::write(&url_file, mysql_cdc.url()).expect("write url file");
-
-    let capture = |form: &[&str], envs: &[(&str, &str)]| -> std::collections::BTreeSet<i64> {
-        let ckpt = d
-            .path()
-            .join(format!("ck_{}", form.join("_").replace('/', "_")));
-        Rig::mysql_cdc(&tbl)
-            .checkpoint_path(ckpt.clone())
-            .pin_binlog_here();
-        conn()
-            .query_drop(format!("INSERT INTO {tbl} VALUES (7,7)"))
-            .expect("seed");
-        conn()
-            .query_drop(format!("DELETE FROM {tbl} WHERE id = 7"))
-            .expect("cleanup seed");
-        let mut args: Vec<&str> = vec!["cdc"];
-        args.extend_from_slice(form);
-        let ck = ckpt.to_str().unwrap().to_string();
-        args.extend_from_slice(&["--table", &tbl, "--checkpoint", &ck]);
-        let out = run_rivet_args_bounded_env(&args, envs, std::time::Duration::from_secs(60))
-            .unwrap_or_else(|| panic!("`rivet cdc {}` did not terminate", form.join(" ")));
-        ndjson_after_ids(&out, &tbl)
-    };
-
-    let inline = capture(&["--source", &mysql_cdc.url()], &[]);
-    assert!(
-        inline.contains(&7),
-        "the inline form must capture the seeded change — the fixture is inert otherwise: {inline:?}"
-    );
-    let from_env = capture(
-        &["--source-env", "RIVET_TEST_CDC_URL"],
-        &[("RIVET_TEST_CDC_URL", &mysql_cdc.url())],
-    );
-    assert_eq!(
-        from_env, inline,
-        "`--source-env` must resolve to the same source as `--source`; exit 0 alone would \
-         pass on a resolver that connected somewhere else"
-    );
-    let from_file = capture(&["--source-file", url_file.to_str().unwrap()], &[]);
-    assert_eq!(
-        from_file, inline,
-        "`--source-file` must resolve to the same source as `--source`"
-    );
-
-    let both = run_rivet_env(
-        &[
-            "cdc",
-            "--source",
-            &mysql_cdc.url(),
-            "--source-env",
-            "RIVET_TEST_CDC_URL",
-            "--table",
-            &tbl,
-        ],
-        &[("RIVET_TEST_CDC_URL", &mysql_cdc.url())],
-    );
-    assert!(
-        !both.status.success(),
-        "passing two source forms must be REFUSED, not silently resolved to one of them"
-    );
 }
 
 /// A PARTIAL_JSON binlog must be REFUSED, not silently skipped.

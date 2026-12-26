@@ -2246,8 +2246,8 @@ impl ChangeStream for OracleChangeStream {
         self.grants.as_ref()?.get(configured).cloned()
     }
 
-    fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
-        crate::source::cdc::RowImage::Whole
+    fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
+        Ok(crate::source::cdc::RowImage::Whole)
     }
 
     fn retention_warnings(&mut self) -> Vec<String> {

@@ -1477,6 +1477,29 @@ impl CdcScenario {
         );
     }
 
+    /// Rows `ids`, each `(id, id)`, inserted in one transaction.
+    pub fn insert_together(&mut self, ids: &[i64]) {
+        let dual = if self.pk() == "ID" { " FROM DUAL" } else { "" };
+        let rows: Vec<String> = ids
+            .iter()
+            .map(|id| format!("SELECT {id}, {id}{dual}"))
+            .collect();
+        let values: Vec<String> = ids.iter().map(i64::to_string).collect();
+        self.churn(
+            |m, table| {
+                let ops = ids
+                    .iter()
+                    .zip(&values)
+                    .map(|(id, v)| (*id, "v", v.as_str()));
+                m.txn_updates(table, &ops.collect::<Vec<_>>());
+            },
+            |t| format!("INSERT INTO {t} (id, v) {}", rows.join(" UNION ALL ")),
+        );
+        if let ScnExec::Mssql { changes, .. } = &mut self.exec {
+            ids.iter().skip(1).for_each(|_| *changes += 1);
+        }
+    }
+
     /// SQL Server's change table holds an UPDATE as two rows, so the count `settle` waits for rises by one more.
     pub fn update(&mut self, id: i64) {
         self.churn(
