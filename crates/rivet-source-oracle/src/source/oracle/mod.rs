@@ -1333,7 +1333,7 @@ fn introspect_oracle_on(
 
 #[cfg(test)]
 mod tests {
-    use super::{SeekBind, SeekKey, described_columns, owner_and_table, seek_bind};
+    use crate::source::oracle::{SeekBind, SeekKey, described_columns, owner_and_table, seek_bind};
 
     /// A bare name has no owner, a qualified one its own, unquoted parts in upper case; a name of three parts is not asked.
     #[test]
