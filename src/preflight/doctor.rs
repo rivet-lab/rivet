@@ -1,8 +1,10 @@
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::{Config, DestinationType};
+use crate::error::codes;
 use crate::error::{Result, categorize_source_error, source_error_hint};
 use crate::plan::cursor_admission::admit_exports;
 use crate::source::preflight::{DoctorCheck, HarmNote};
+use anyhow::OrCode as _;
 
 #[derive(Debug, serde::Serialize)]
 struct DoctorReport {
@@ -61,14 +63,23 @@ fn keep_first_transient(slot: &mut Option<Transient>, e: &anyhow::Error) {
 mod transient_tests {
     #[test]
     fn the_first_transient_failure_is_kept_and_a_permanent_one_is_not() {
-        let transient = test_anyhow!("connection refused (os error 111)");
+        let transient = rivet_core::facade::test_stub::socket_failed(
+            std::io::ErrorKind::ConnectionRefused,
+            "connection refused",
+        );
         let permanent = test_anyhow!("permission denied for table orders");
         let mut slot = None;
         super::keep_first_transient(&mut slot, &permanent);
         assert_eq!(slot, None);
         super::keep_first_transient(&mut slot, &transient);
         assert!(slot.as_ref().is_some_and(|(s, _)| s.contains("refused")));
-        super::keep_first_transient(&mut slot, &test_anyhow!("timed out, then connection reset"));
+        crate::preflight::doctor::keep_first_transient(
+            &mut slot,
+            &rivet_core::facade::test_stub::socket_failed(
+                std::io::ErrorKind::ConnectionReset,
+                "connection reset by peer",
+            ),
+        );
         assert!(
             slot.as_ref().is_some_and(|(s, _)| s.contains("refused")),
             "the first is kept"
@@ -79,7 +90,7 @@ mod transient_tests {
     fn a_probe_failure_is_kept_by_its_typed_verdict_not_by_its_words() {
         use crate::error::{coded_over, codes, retry};
         let server = |code: u16| {
-            anyhow::Error::new(mysql::Error::MySqlError(mysql::error::MySqlError {
+            anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::error::MySqlError {
                 state: "HY000".to_string(),
                 message: "x".to_string(),
                 code,
@@ -449,9 +460,9 @@ fn write_destination_probe(
 ) -> Result<()> {
     use std::io::Write;
     let probe_key = crate::manifest::DOCTOR_PROBE_FILENAME;
-    let mut tmp = tempfile::NamedTempFile::new()?;
-    tmp.write_all(b"ok")?;
-    tmp.flush()?;
+    let mut tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+    tmp.write_all(b"ok").or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+    tmp.flush().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     seeded!(
         "doctor-probe-fixed-temp-path",
         crate::seeded::through_shared_probe(probe_key, |shared| d.write(shared, probe_key)),
@@ -1195,7 +1206,10 @@ exports:
                 let staged = self.staged.lock().unwrap();
                 assert_ne!(staged[0], staged[1], "two probes staged at one path");
             }
-            assert_eq!(std::fs::read(local_path)?, b"ok");
+            assert_eq!(
+                std::fs::read(local_path).map_err(anyhow::Error::uncoded)?,
+                b"ok"
+            );
             Ok(crate::destination::WriteOutcome::default())
         }
         fn capabilities(&self) -> crate::destination::DestinationCapabilities {

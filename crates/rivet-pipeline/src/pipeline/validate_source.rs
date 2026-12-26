@@ -1,5 +1,6 @@
 //! **Layer: Coordinator** — `rivet validate --depth source`: the delivered values read back against counts the source server computes itself.
 
+use anyhow::OrCode as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -219,7 +220,8 @@ pub(crate) fn grade_export(
     };
 
     let canonical: RunManifest =
-        serde_json::from_slice(&dest.read(&join_key("", MANIFEST_FILENAME))?)?;
+        serde_json::from_slice(&dest.read(&join_key("", MANIFEST_FILENAME))?)
+            .or_code(&crate::error::codes::DEST_CONTROL_ARTIFACT_INVALID)?;
     let units = latest_split_generation(split_unit_manifests(dest, "", canonical)?)?;
     let mut tmps = Vec::new();
     for unit in &units {

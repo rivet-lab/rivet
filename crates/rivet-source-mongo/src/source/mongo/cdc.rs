@@ -1,5 +1,7 @@
 //! **Layer: Execution** — MongoDB CDC via change streams.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use futures_util::StreamExt;
 use mongodb::action::Action;
 use mongodb::bson::{Document, doc};
@@ -272,7 +274,8 @@ pub(crate) fn refuse_a_removed_capture(
     let session = MongoSession::connect(url, tls)?;
     let db = session.db().to_string();
     let now = session
-        .block_on(server_identity(session.client(), &db))?
+        .block_on(server_identity(session.client(), &db))
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
         .get_timestamp("operationTime")
         .ok();
     let removals = doc! { "$match": { "operationType": {
@@ -508,7 +511,9 @@ fn serves_change_streams(hello: &Document) -> bool {
 
 /// Refuse a standalone server, which serves no change stream.
 fn refuse_a_standalone(session: &MongoSession) -> Result<()> {
-    let hello = session.block_on(server_identity(session.client(), session.db()))?;
+    let hello = session
+        .block_on(server_identity(session.client(), session.db()))
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     if serves_change_streams(&hello) {
         return Ok(());
     }
@@ -602,7 +607,7 @@ fn encode_resume_token(
     token: &mongodb::change_stream::event::ResumeToken,
     (ct, ord): (u64, u64),
 ) -> Result<Position> {
-    let bson = mongodb::bson::to_bson(token)?;
+    let bson = mongodb::bson::to_bson(token).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?;
     let doc = bson.as_document().ok_or_else(|| {
         anyhow::Error::new(crate::error::CodedError::new(
             crate::error::codes::INTERNAL_SOURCE_INVARIANT,
@@ -610,7 +615,8 @@ fn encode_resume_token(
         ))
     })?;
     let mut buf = Vec::new();
-    doc.to_writer(&mut buf)?;
+    doc.to_writer(&mut buf)
+        .or_code(&codes::INTERNAL_SOURCE_INVARIANT)?;
     let hex = super::bytes_to_hex(&buf);
     let data = doc.get_str("_data").ok();
     if data.is_none() && doc.get("_data").is_some() {
@@ -633,15 +639,14 @@ pub fn decode_resume_token(
 ) -> Result<mongodb::change_stream::event::ResumeToken> {
     if let Some(hex) = v.get("rt").and_then(|x| x.as_str()) {
         let bytes = super::hex_to_bytes(hex)?;
-        let doc = Document::from_reader(&bytes[..])?;
-        return Ok(mongodb::bson::from_bson(mongodb::bson::Bson::Document(
-            doc,
-        ))?);
+        let doc =
+            Document::from_reader(&bytes[..]).or_code(&codes::SOURCE_CDC_CHECKPOINT_INVALID)?;
+        return mongodb::bson::from_bson(mongodb::bson::Bson::Document(doc))
+            .or_code(&codes::SOURCE_CDC_CHECKPOINT_INVALID);
     }
     if let Some(data) = v.get("_data").and_then(|x| x.as_str()) {
-        return Ok(serde_json::from_value(
-            serde_json::json!({ "_data": data }),
-        )?);
+        return serde_json::from_value(serde_json::json!({ "_data": data }))
+            .or_code(&codes::SOURCE_CDC_CHECKPOINT_INVALID);
     }
     Err(crate::source::cdc::checkpoint_identity::checkpoint_invalid(
         format!(
@@ -1091,7 +1096,7 @@ fn diagnose_stream_error(e: mongodb::error::Error) -> anyhow::Error {
     if names_standalone(&text) {
         return seeded!(
             "mongo-standalone-uncoded",
-            anyhow::Error::from(e),
+            anyhow::Error::uncoded(e),
             anyhow::Error::new(crate::error::CodedError::new(
                 crate::error::codes::SOURCE_CDC_PREREQUISITE,
                 STANDALONE_MESSAGE,
@@ -1114,7 +1119,7 @@ fn diagnose_stream_error(e: mongodb::error::Error) -> anyhow::Error {
             crate::source::cdc::checkpoint_identity::RECOVER
         ));
     }
-    anyhow::Error::from(e)
+    anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
 }
 
 /// Record the first `_id` bracket of the stream and report true when a later event differs and no warning was given yet.

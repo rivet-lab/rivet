@@ -52,7 +52,7 @@ fn quality_gate_failure_exits_data_integrity_3() {
         Some(3),
         "quality-gate failure must exit 3 (data-integrity); stderr:\n{stderr}"
     );
-    // The human message is unchanged — the marker only sets the exit class.
+    assert!(stderr.contains("RIVET_RUN_QUALITY_FAILED"), "{stderr}");
     assert!(
         stderr.contains("quality check(s) failed"),
         "operator-facing quality message must be preserved verbatim; stderr:\n{stderr}"
@@ -151,6 +151,7 @@ fn reconcile_mismatch_exits_data_integrity_3() {
         Some(3),
         "a reconcile mismatch must exit 3 (data-integrity), not 1; stderr:\n{stderr}"
     );
+    assert!(stderr.contains("RIVET_RUN_RECONCILE_MISMATCH"), "{stderr}");
 }
 
 /// A clean export still exits `0` — the taxonomy must not regress the success

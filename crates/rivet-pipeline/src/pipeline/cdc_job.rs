@@ -1205,12 +1205,7 @@ mod tests {
                 config_path: &path,
             };
             let admitted = AdmittedStream::of(stream, Some(&state), None, asker);
-            admitted.map(|a| {
-                format!(
-                    "{:#}",
-                    a.first_refusal(std::io::Error::other("later").into())
-                )
-            })
+            admitted.map(|a| format!("{:#}", a.first_refusal(test_anyhow!("later"))))
         };
         let of_the_server = "the test engine reads nothing";
         write_checkpoint(dir.path());

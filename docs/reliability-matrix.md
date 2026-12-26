@@ -62,7 +62,7 @@ PR CI defines branch protection — the named gates (`fmt`, `clippy`, `test` —
 | Retry + Toxiproxy faults (live DB, MySQL) | ✅ | ✅ | — | `live_mysql_retry_and_faults` (baseline / latency / disabled / mid-stream / permanent) |
 | Reconcile + targeted repair (live DB, MySQL) | ✅ | ✅ | — | `live_mysql_reconcile_repair` (RR1–RR6 twins) |
 | Reconcile + targeted repair (live DB, SQL Server) | ✅ | ✅ | — | `live_mssql_reconcile_repair` (reconcile/repair twins) |
-| Retry classification under injected faults | ✅ | ✅ | — | `live_retry_and_faults`, `retry_integration` |
+| Retry classification under injected faults | ✅ | ✅ | — | `live_retry_and_faults`, `error::retry` unit tests |
 | Toxiproxy-driven network chaos | ✅ | ✅ | — | `live_chaos` |
 | Schema drift between runs | ✅ | ✅ | — | `live_schema_drift`, `schema_evolution` |
 | Reconcile + repair flow | ✅ | ✅ | — | `live_reconcile_repair` |

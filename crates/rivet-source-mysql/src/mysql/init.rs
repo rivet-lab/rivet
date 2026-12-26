@@ -1,3 +1,5 @@
+use crate::error::codes;
+use anyhow::OrCode as _;
 use mysql::prelude::Queryable;
 
 use crate::config::SourceType;
@@ -29,7 +31,7 @@ fn resolve_database_for_listing(url: &str, schema_cli: Option<&str>) -> Result<S
             return Ok(s.to_string());
         }
     }
-    let opts = mysql::Opts::from_url(url)?;
+    let opts = mysql::Opts::from_url(url).or_code(&codes::CONFIG_SOURCE_URL_INVALID)?;
     opts.get_db_name()
         .map(str::to_string)
         .filter(|s| !s.is_empty())
@@ -41,19 +43,22 @@ fn resolve_database_for_listing(url: &str, schema_cli: Option<&str>) -> Result<S
 /// Open the one connection shared across the whole init run (`list_tables` plus every per-table `introspect`.
 fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<mysql::PooledConn> {
     let pool = super::connect_pool(url, tls)?;
-    Ok(pool.get_conn()?)
+    pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)
 }
 
 /// Switch the session's default database so the introspection queries (scoped to `DATABASE()`) read `--schema` instead of the URL's database.
 fn use_database(conn: &mut mysql::PooledConn, database: &str) -> Result<()> {
     let escaped = database.replace('`', "``");
-    conn.query_drop(format!("USE `{escaped}`"))?;
+    conn.query_drop(format!("USE `{escaped}`"))
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(())
 }
 
 /// Tables and views in a MySQL database (`information_schema`; `TABLE_SCHEMA` is the database name).
 fn list_tables(conn: &mut mysql::PooledConn, database: &str) -> Result<Vec<String>> {
-    let rows: Vec<String> = conn.exec(LIST_TABLES_SQL, (database,))?;
+    let rows: Vec<String> = conn
+        .exec(LIST_TABLES_SQL, (database,))
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(rows)
 }
 
@@ -68,13 +73,15 @@ fn table_stats((rows, data, index): (Option<u64>, Option<u64>, Option<u64>)) -> 
 }
 
 fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<init::Introspected> {
-    let row_and_size: Option<(Option<u64>, Option<u64>, Option<u64>)> =
-        conn.exec_first(TABLE_STATS_SQL, (table,))?;
+    let row_and_size: Option<(Option<u64>, Option<u64>, Option<u64>)> = conn
+        .exec_first(TABLE_STATS_SQL, (table,))
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     let (row_estimate, total_bytes) = row_and_size.map_or((0, None), table_stats);
 
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(String, String, String, String, Option<u32>, Option<i32>)> =
-        conn.exec(COLUMNS_SQL, (table,))?;
+    let rows: Vec<(String, String, String, String, Option<u32>, Option<i32>)> = conn
+        .exec(COLUMNS_SQL, (table,))
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
 
     if rows.is_empty() {
         return Err(init::table_not_found(table));

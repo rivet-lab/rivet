@@ -1,5 +1,6 @@
 //! **`rivet plan`** — build and display a `PlanArtifact` without executing.
 
+use anyhow::OrCode as _;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -619,7 +620,11 @@ fn emit_artifacts(
         }
         PlanOutputFormat::Json(None) => {
             if artifacts.len() > 1 {
-                println!("{}", serde_json::to_string_pretty(artifacts)?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(artifacts)
+                        .or_code(&crate::error::codes::INTERNAL_RUN_INVARIANT)?
+                );
             } else if let Some(artifact) = artifacts.first() {
                 println!("{}", artifact.to_json_pretty()?);
             }
@@ -1710,7 +1715,13 @@ mod tests {
             Some("RIVET_PLAN_SOURCE_UNREADABLE")
         );
         assert_eq!(crate::error::classify_exit(&missing), 1);
-        let dropped = super::source_unreadable("orders", test_anyhow!("connection reset by peer"));
+        let dropped = crate::pipeline::plan_cmd::source_unreadable(
+            "orders",
+            crate::test_stub::socket_failed(
+                std::io::ErrorKind::ConnectionReset,
+                "connection reset by peer",
+            ),
+        );
         assert_eq!(crate::error::classify_exit(&dropped), 2);
     }
 
