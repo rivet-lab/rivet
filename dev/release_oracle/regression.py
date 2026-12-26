@@ -819,8 +819,8 @@ def verify_scale_memory(led: Ledger) -> None:
 #
 # `dev/pytools/ab_regression.py` runs BOTH binaries over identical fixtures and
 # diffs everything a user can observe: exit code, rows read back by DuckDB (not
-# by rivet), file count, and the manifest's own accounting down to per-part
-# content fingerprints and per-column checksums. Stage 1 above asks "can the new
+# by rivet) with their schema and values, file count, and the manifest's own
+# accounting down to per-column checksums. Stage 1 above asks "can the new
 # binary READ what the old one wrote, and is it no slower?"; this asks the
 # complementary question no self-comparison can — "does it still DO the same
 # thing?" — over the runners a release actually ships on.
@@ -1010,7 +1010,7 @@ def verify_previous_release_differential(led: Ledger) -> None:
             led.passed(
                 _R_ENGINE, _AB_VERSION, name[:16], _AB_STORE,
                 f"ab-diff[{name}]: identical to the previous release "
-                f"(exit, DuckDB readback, files, manifest incl. fingerprints)"
+                f"(exit, schema and rows by DuckDB, files, manifest)"
                 f"{extra}",
                 "identical" + (" (partial)" if why else ""),
             )

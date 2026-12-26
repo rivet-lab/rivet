@@ -25,6 +25,8 @@ import tempfile
 from pathlib import Path
 from typing import Callable, NamedTuple
 
+from dev.pytools import parquet_content
+
 from .core import Ledger, SkipCause, rivet_bin, run, run_lanes
 
 __all__ = ["verify_flat_rss", "verify_byte_identical_parts"]
@@ -339,14 +341,6 @@ def stamped_differ(f: Stamped, rows: int) -> str | None:
     return None
 
 
-def _shape(con, parts: list[str]) -> tuple[list[tuple], list[tuple]]:
-    """The parts' schema as DuckDB reads it: the columns in order, and every Parquet field's physical and logical type."""
-    cols = con.execute("DESCRIBE SELECT * FROM read_parquet(?)", [parts]).fetchall()
-    fields = con.execute("SELECT DISTINCT name, type, type_length, repetition_type, converted_type, logical_type "
-                         "FROM parquet_schema(?) ORDER BY ALL", [parts]).fetchall()
-    return [c[:2] for c in cols], fields
-
-
 def _stamped(prev: list[str], cur: list[str]) -> Stamped:
     """Read the facts `stamped_differ` grades from two runs' parts with DuckDB."""
     import duckdb
@@ -355,13 +349,11 @@ def _stamped(prev: list[str], cur: list[str]) -> Stamped:
         return Stamped((len(prev), len(cur)), (None, None), (0, 0), None, None, None)
     with duckdb.connect() as con:
         one = lambda q, *a: con.execute(q, list(a)).fetchone()[0]  # noqa: E731
-        schemas = (_shape(con, prev), _shape(con, cur))
+        schemas = (parquet_content.shape(con, prev), parquet_content.shape(con, cur))
         rows = (one("SELECT count(*) FROM read_parquet(?)", prev), one("SELECT count(*) FROM read_parquet(?)", cur))
         if schemas[0] != schemas[1] or STAMP not in [name for name, _ in schemas[1][0]]:
             return Stamped((len(prev), len(cur)), schemas, rows, None, None, None)
-        rest = f"SELECT * EXCLUDE ({STAMP}) FROM read_parquet(?)"
-        only = (one(f"SELECT count(*) FROM ({rest} EXCEPT ALL {rest})", prev, cur),
-                one(f"SELECT count(*) FROM ({rest} EXCEPT ALL {rest})", cur, prev))
+        only = parquet_content.only_rows(con, prev, cur, STAMP)
         return Stamped((len(prev), len(cur)), schemas, rows, only,
                        one(f"SELECT max({STAMP}) FROM read_parquet(?)", prev), one(f"SELECT min({STAMP}) FROM read_parquet(?)", cur))
 

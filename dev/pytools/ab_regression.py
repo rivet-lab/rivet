@@ -14,8 +14,10 @@ those was verified to FIX something. This asks the opposite question — did any
 of them BREAK something that used to work?
 
 Method: run both binaries over identical fixtures and diff the observable
-surface a user depends on: exit code, delivered rows (read back by DuckDB, not
-by rivet), file count, and the manifest's own accounting. Volatile fields
+surface a user depends on: exit code, delivered rows, their schema and values
+(read back by DuckDB, not by rivet), file count, and the manifest's own
+accounting. A Parquet part is compared by what a reader gets from it, not by its
+bytes: the bytes also follow where pages are cut. Volatile fields
 (run_id, timestamps, paths, durations) are normalised away; anything else that
 differs is reported for judgement rather than silently tolerated.
 
@@ -77,6 +79,7 @@ from pathlib import Path
 
 from .shell import Fail, have, main as shell_main, run, tcp_open
 from .duckcli import ARGV as DUCKDB
+from .parquet_content import content_differs, content_self_test, parts_under
 
 # ── the stand this harness talks to ────────────────────────────────────────────
 PG = os.environ.get("RIVET_AB_PG_URL", "postgresql://rivet:rivet@127.0.0.1:5432/rivet")
@@ -282,11 +285,7 @@ def run_case(binary: Path, side: str, name: str, body: str, extra_args=None) -> 
                 "row_count": j["row_count"],
                 "part_count": j["part_count"],
                 "parts_rows": sum(p["rows"] for p in parts),
-                # Content fingerprints are the strongest cross-binary oracle
-                # available: identical source, identical rows, identical
-                # encoder settings => identical digests. A change here means
-                # the BYTES differ, not just the accounting.
-                "fingerprints": sorted(p["content_fingerprint"] for p in parts),
+                **({} if any(out.rglob("*.parquet")) else {"fingerprints": sorted(p["content_fingerprint"] for p in parts)}),
                 "column_checksums": j.get("column_checksums"),
                 "schema_fingerprint": j["schema_fingerprint"],
                 "keys": sorted(j.keys()),
@@ -296,6 +295,7 @@ def run_case(binary: Path, side: str, name: str, body: str, extra_args=None) -> 
     return {
         "exit": r.returncode,
         "rows_readback": duckdb_rows(out),
+        "out": out,
         "files": len(list(out.rglob("*.parquet"))) or len(list(out.rglob("*.csv"))),
         "manifest": manifest,
         "manifest_files": len(manifests),
@@ -634,6 +634,9 @@ def _self_test() -> int:
              invocations.count(str(old)) == invocations.count(str(new)) == RIVET_RUNS_PER_SIDE,
              f"old={invocations.count(str(old))} new={invocations.count(str(new))}")
 
+        # ── a part is compared by its content, never by where its pages are cut ──
+        want(*content_self_test())
+
         # ── 3. every incremental scenario's cursor column is seeded NOT NULL ──
         seen: list[str] = []
         sh, seed = real_sh, real_seed
@@ -699,6 +702,11 @@ def compare(old: Path, new: Path) -> int:
         else:
             shape = f"rows={ma['row_count']} parts={ma['part_count']}" if ma else "none"
             print(f"{name:20} {'manifest':16} {shape:>22} {shape:>22}  same")
+        if a["rows_readback"] > 0 and b["rows_readback"] > 0:
+            why = content_differs(parts_under(a["out"]), parts_under(b["out"]))
+            if why:
+                regressions.append((name, "content", "previous", why))
+            print(f"{name:20} {'content':16} {'schema, metadata':>22} {'and rows by DuckDB':>22}  {'DIFFERS' if why else 'same'}")
         if expect is not None and b["rows_readback"] != expect:
             regressions.append((name, "expected_rows", expect, b["rows_readback"]))
 
@@ -711,12 +719,12 @@ def compare(old: Path, new: Path) -> int:
             partial.append(f"{name}: DuckDB could not read either side's parquet — "
                            "the independent readback graded nothing")
         if ma is None and mb is None and (a["files"] or b["files"]):
-            partial.append(f"{name}: no manifest.json on either side — accounting and content "
-                           "fingerprints were NOT compared")
+            partial.append(f"{name}: no manifest.json on either side — its accounting "
+                           "was NOT compared")
         for side, mf in (("old", ma), ("new", mb)):
             if isinstance(mf, dict) and "parse_error" in mf:
                 partial.append(f"{name}: {side} manifest did not parse ({mf['parse_error']}) — "
-                               "fingerprints not compared")
+                               "its accounting was not compared")
         for side, res in (("old", a), ("new", b)):
             if res["manifest_files"] > 1:
                 partial.append(f"{name}: {side} wrote {res['manifest_files']} manifests; only the "
