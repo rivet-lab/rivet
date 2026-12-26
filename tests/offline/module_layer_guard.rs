@@ -12,6 +12,7 @@ const LAYERS: &[(&str, &str)] = &[
         "host_env",
         "EnvVar, every env name the product reads, and the one module that reads the environment",
     ),
+    ("test_fail", "the one way test support fails a test"),
     ("error", "error type, exit codes and the bail macros"),
     (
         "seeded",
