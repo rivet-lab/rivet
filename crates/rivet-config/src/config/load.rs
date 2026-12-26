@@ -167,6 +167,23 @@ impl LoadTargetKind {
             LoadTargetKind::Clickhouse => true,
         }
     }
+
+    /// Whether `rivet load` gives a column of the loaded tables the name the source renamed it to.
+    pub fn renames_a_column(self) -> bool {
+        match self {
+            LoadTargetKind::Snowflake => false,
+            LoadTargetKind::Bigquery | LoadTargetKind::Clickhouse => true,
+        }
+    }
+
+    /// Whether `rivet load` stops by itself at a column whose type `was` and is `now`, both as a schema baseline records them.
+    pub fn stops_at_a_retype(self, was: &str, now: &str) -> bool {
+        let stamp = |label: &str| label.starts_with("Timestamp");
+        match self {
+            LoadTargetKind::Bigquery | LoadTargetKind::Snowflake => false,
+            LoadTargetKind::Clickhouse => was != now && !(stamp(was) && stamp(now)),
+        }
+    }
 }
 
 impl TryFrom<RawLoadSection> for LoadSection {

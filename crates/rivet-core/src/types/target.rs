@@ -172,6 +172,17 @@ pub struct TargetColumnSpec {
     /// The value of the column in every row written without it, NULL when absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fill: Option<crate::types::FillValue>,
+    /// Where the files hold the column, when not under its name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_from: Option<FileColumn>,
+}
+
+/// Where a file written before a rename holds a column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum FileColumn {
+    Named(String),
+    /// Nowhere: the file's column of that name is another one.
+    Absent,
 }
 
 /// A warehouse's native column type, closed per target; loaders match on it and `Display` renders the DDL.
@@ -504,6 +515,7 @@ impl<T: Clone + Into<TargetType>> Resolved<T> {
             note: self.note,
             cast_sql: self.cast.map(|t| t.replace("{col}", input.column_name)),
             fill: None,
+            read_from: None,
         }
     }
 }
@@ -1817,6 +1829,7 @@ mod tests {
             note: None,
             cast_sql: None,
             fill: None,
+            read_from: None,
         };
         ExportTarget::ClickHouse.grade_column_name(&mut spec);
         assert_eq!(spec.status, TargetStatus::Fail, "{:?}", spec.note);

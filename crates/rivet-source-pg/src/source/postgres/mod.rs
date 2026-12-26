@@ -95,6 +95,24 @@ fn filled_without_a_change_sql(table: TableName<'_>) -> String {
     )
 }
 
+/// Each column of `table` with its attribute number, the transaction that last altered its definition, and the file the rows are in: of a partitioned table, the file of its oldest partition.
+fn column_marks_sql(table: TableName<'_>) -> String {
+    format!(
+        "SELECT a.attname::pg_catalog.text, a.attnum::pg_catalog.int8, a.xmin::pg_catalog.text, \
+                COALESCE(CASE WHEN c.relkind = 'p' THEN \
+                    (SELECT p.relid::pg_catalog.oid::pg_catalog.text || ':' \
+                            || pg_catalog.pg_relation_filenode(p.relid)::pg_catalog.text \
+                       FROM pg_catalog.pg_partition_tree(c.oid) p WHERE p.isleaf \
+                      ORDER BY p.relid::pg_catalog.oid LIMIT 1) \
+                    ELSE pg_catalog.pg_relation_filenode(c.oid)::pg_catalog.text END, '') \
+           FROM pg_catalog.pg_class c \
+           JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid \
+          WHERE c.oid = pg_catalog.to_regclass('{}') AND a.attnum > 0 AND NOT a.attisdropped \
+          ORDER BY a.attnum",
+        table.as_written().replace('\'', "''")
+    )
+}
+
 /// The relation the name in `$1` means, found through the `search_path` as the login's own `SELECT` finds it; an absent one is the server's missing-relation error.
 pub(crate) const NAMED_RELATION: &str = "$1::pg_catalog.text::pg_catalog.regclass";
 
@@ -892,6 +910,27 @@ impl Catalog for PostgresSource {
             .into_iter()
             .filter(|f| added.contains(&f.column))
             .collect())
+    }
+
+    fn column_marks(
+        &mut self,
+        table: TableName<'_>,
+    ) -> Result<Vec<crate::source::catalog::ColumnMark>> {
+        let rows = read_pinned_within(&mut self.client, self.limits, |client| {
+            let asked = prepare_fresh(client, &column_marks_sql(table))?;
+            client.query(&asked, &[])
+        })
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+        rows.iter()
+            .map(|row| {
+                Ok(crate::source::catalog::ColumnMark {
+                    column: row.try_get(0).or_code(&codes::SOURCE_QUERY_FAILED)?,
+                    number: row.try_get(1).or_code(&codes::SOURCE_QUERY_FAILED)?,
+                    definition: row.try_get(2).or_code(&codes::SOURCE_QUERY_FAILED)?,
+                    rows: row.try_get(3).or_code(&codes::SOURCE_QUERY_FAILED)?,
+                })
+            })
+            .collect()
     }
 
     fn captured_relations(

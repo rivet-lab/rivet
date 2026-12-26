@@ -373,6 +373,7 @@ mod tests {
             checksum_key_column: None,
             nulled_cells: None,
             filled_columns: None,
+            renamed_columns: None,
             checksum_render: None,
             row_hash: None,
             mode: "batch".into(),

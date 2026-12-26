@@ -192,6 +192,7 @@ impl<'a> AdmittedStream<'a> {
                 .map(|p| p.0.to_string());
         }
         if let Some(captured) = &self.captured {
+            captured.record_marks(state)?;
             captured.record(state)?;
         }
         self.legs(anchored_at.as_deref())

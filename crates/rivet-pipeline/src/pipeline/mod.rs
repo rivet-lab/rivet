@@ -12,6 +12,7 @@ pub(crate) mod chunked;
 #[doc(hidden)]
 pub use chunked::run_lease_key;
 mod cli;
+mod column_moves;
 pub(crate) mod commit;
 mod dead_parts;
 mod finalize;

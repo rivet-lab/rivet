@@ -748,6 +748,13 @@ impl Catalog for MssqlSource {
         Ok(Vec::new())
     }
 
+    fn column_marks(
+        &mut self,
+        _table: TableName<'_>,
+    ) -> Result<Vec<crate::source::catalog::ColumnMark>> {
+        Ok(Vec::new())
+    }
+
     fn captured_relations(
         &mut self,
         _captured: &[String],

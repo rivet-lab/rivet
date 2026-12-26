@@ -152,11 +152,13 @@ fn pg_schema_drift_detection() {
             name: "id".into(),
             data_type: "Int64".into(),
             fill: None,
+            mark: None,
         },
         SchemaColumn {
             name: "name".into(),
             data_type: "Utf8".into(),
             fill: None,
+            mark: None,
         },
     ];
     let no_change = s.detect_schema_change(export, &v1).unwrap();
@@ -167,16 +169,19 @@ fn pg_schema_drift_detection() {
             name: "id".into(),
             data_type: "Int64".into(),
             fill: None,
+            mark: None,
         },
         SchemaColumn {
             name: "name".into(),
             data_type: "Utf8".into(),
             fill: None,
+            mark: None,
         },
         SchemaColumn {
             name: "email".into(),
             data_type: "Utf8".into(),
             fill: None,
+            mark: None,
         },
     ];
     let change = s.detect_schema_change(export, &v2).unwrap().unwrap();

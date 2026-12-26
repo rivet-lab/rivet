@@ -245,6 +245,22 @@ impl TableShape {
     }
 }
 
+/// The top-level columns a `tables.get` resource describes, each with whether the table is partitioned or clustered by it.
+pub(super) fn parse_columns(meta: &serde_json::Value) -> Vec<HeldColumn> {
+    let shape = parse_table_shape(meta);
+    let partition = shape.partition.as_ref().and_then(PartitionKey::column);
+    let fields = meta
+        .pointer("/schema/fields")
+        .and_then(serde_json::Value::as_array);
+    let name = |f: &serde_json::Value| f.get("name")?.as_str().map(String::from);
+    let column = |name: String| HeldColumn {
+        lays_out: partition == Some(name.as_str()) || shape.cluster.contains(&name),
+        name,
+    };
+    let names = fields.into_iter().flatten().filter_map(name);
+    names.map(column).collect()
+}
+
 /// The shape a `tables.get` resource describes (`timePartitioning`, `rangePartitioning`, `clustering`, `requirePartitionFilter`).
 pub(super) fn parse_table_shape(meta: &serde_json::Value) -> TableShape {
     use serde_json::Value;

@@ -59,11 +59,19 @@ pub(super) fn row_image_sql(capture_instance: &str, readable: Option<usize>) -> 
             literal(capture_instance),
         );
     }
+    let same = seeded!(
+        "mssql-replaced-column-taken-for-the-captured-one",
+        "",
+        " AND c.column_id = sc.column_id"
+    );
+    let named = format!(
+        "(SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = @source \
+          AND EXISTS (SELECT 1 FROM @captured c WHERE c.name = sc.name{same}))"
+    );
     let carried = seeded!(
         "mssql-row-image-counts-columns",
         "(SELECT COUNT(*) FROM @captured)",
-        "(SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = @source \
-          AND sc.name IN (SELECT name FROM @captured))"
+        named.as_str()
     );
     format!(
         "{} SELECT @table + ':' + CAST({carried} AS varchar(12)) + '/' + \
@@ -132,7 +140,8 @@ pub(crate) fn row_image_verdict(
     RowImage::Partial {
         why: format!(
             "the capture instance(s) for {} do not carry every column of their table (a column \
-             added after the instance was created, or a PARTIAL @captured_column_list), so every \
+             added after the instance was created, a column dropped and added again under its \
+             name, or a PARTIAL @captured_column_list), so every \
              change event is missing those columns — the rows would be recorded as NULL rather \
              than as absent. Re-enable the table with the full column \
              list (omit @captured_column_list) and re-run",
@@ -2335,12 +2344,15 @@ mod tests {
         assert!(!grants.contains(table), "{grants}");
     }
 
-    /// The numerator counts the table's columns the instance carries by NAME, so a column added after a dropped one cannot pass for it.
+    /// The numerator counts the table's columns the instance carries by name AND number, so neither a column added after a dropped one nor one added again under its name can pass for it.
     #[test]
     fn the_row_image_query_counts_the_tables_columns_the_instance_carries_by_name() {
         for sql in [row_image_sql("ci", None), row_image_sql("ci", Some(2))] {
             assert!(
-                sql.contains("sc.object_id = @source AND sc.name IN (SELECT name FROM @captured)"),
+                sql.contains(
+                    "sc.object_id = @source AND EXISTS (SELECT 1 FROM @captured c \
+                     WHERE c.name = sc.name AND c.column_id = sc.column_id)"
+                ),
                 "{sql}"
             );
             assert!(!sql.contains("GROUP BY"), "{sql}");

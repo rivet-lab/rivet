@@ -529,9 +529,10 @@ fn accept_captured_tables(
 ) -> Result<()> {
     let state = StateStore::open(config_path)?;
     let source = config.source.state_key();
-    let what = "accept its replaced table or added column";
+    let what = "accept its replaced table or changed columns";
     let _held = chunked::claim_export_progress(&state, &export.name, &source, what)?;
-    let (was, tables) = cdc_tables::CapturedNumbers::read(engines, config, export, &state, None)?;
+    let (was, tables) =
+        cdc_tables::CapturedNumbers::read(engines, config, export, &state, None, &[])?;
     let replaced = tables.accept(engines, &was, config, export, &state, config_path)?;
     let added = crate::pipeline::cdc_added::accept(engines, config, export, &state)?;
     let kept: Vec<String> = replaced.into_iter().chain(added).collect();
