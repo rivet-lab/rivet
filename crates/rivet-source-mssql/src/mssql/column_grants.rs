@@ -372,6 +372,19 @@ mod tests {
         }
     }
 
+    /// The grants read for a table are the ones it is checked against, and a table whose grants were not read is refused.
+    #[test]
+    fn a_table_is_checked_against_its_own_grants_or_refused() {
+        let own = ReadableColumns {
+            columns: s(&["id", "name"]),
+            select: String::new(),
+        };
+        let read = HashMap::from([("dbo.t".to_string(), own)]);
+        assert_eq!(readable_columns_of(&read, "dbo.t").unwrap(), ["id", "name"]);
+        let err = readable_columns_of(&read, "dbo.other").unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_SOURCE_INVARIANT", 6);
+    }
+
     #[test]
     fn a_capture_equal_to_the_readable_columns_is_accepted_in_any_case_or_order() {
         assert!(capture_refusal(&capture(&["id", "name"]), &s(&["id", "name"])).is_none());
