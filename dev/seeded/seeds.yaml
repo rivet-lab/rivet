@@ -11296,7 +11296,7 @@ seeds:
       mysql:
         na: "the seed is a T-SQL catalog read; the MySQL open reads server variables and the data dictionary, not a table another session writes"
       mssql:
-        cells: [mssql_a_partial_capture_instance_is_refused_beside_an_alter]
+        na: "a read the server ends as the victim is run again, so the joined read still answers, only later; the unit cell reads the statements"
       mongo:
         na: "the seed is a T-SQL catalog read; MongoDB has no capture catalog to join"
       oracle:
