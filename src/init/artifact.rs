@@ -77,7 +77,7 @@ pub(crate) struct DiscoveryArtifact {
 }
 
 impl DiscoveryArtifact {
-    pub fn to_json_pretty(&self) -> crate::error::Result<String> {
+    pub(crate) fn to_json_pretty(&self) -> crate::error::Result<String> {
         serde_json::to_string_pretty(self).or_code(&crate::error::codes::INTERNAL_RUN_INVARIANT)
     }
 }

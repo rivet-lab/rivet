@@ -1,7 +1,13 @@
 //! Rivet's Oracle Database engine (ADR-0044): its reader, decoders, LogMiner CDC reader and catalog SQL.
 
 #![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
-#![deny(clippy::disallowed_methods, clippy::print_stdout, clippy::print_stderr)]
+#![deny(
+    clippy::disallowed_methods,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::panic,
+    unreachable_pub
+)]
 
 #[macro_use]
 extern crate rivet_core;

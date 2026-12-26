@@ -9351,6 +9351,23 @@ seeds:
       mongo:
         na: "a document store has no literal column"
 
+  - name: check-skips-the-right-to-read-the-log
+    class: "check and doctor pass a change stream whose login may not read the change log, and run refuses it, on Oracle only once there is a change to mine"
+    history: "2026-12-25: `check` exit 0 on MySQL, MongoDB and Oracle; `run` refused without a code, with RIVET_SOURCE_QUERY_FAILED (Oracle) or as a log gap (SQL Server, outside the gating role)"
+    scope: source
+    switch: check-skips-the-right-to-read-the-log
+    engines:
+      postgres:
+        na: "the right to read a slot is asked with the first slot, seed check-skips-the-first-slot"
+      mysql:
+        cells: [a_stream_its_login_may_not_read_is_refused_by_every_command_mysql]
+      mssql:
+        cells: [a_stream_its_login_may_not_read_is_refused_by_every_command_mssql]
+      oracle:
+        cells: [a_stream_its_login_may_not_read_is_refused_by_every_command_oracle]
+      mongo:
+        cells: [a_stream_its_login_may_not_read_is_refused_by_every_command_mongo]
+
   - name: check-skips-the-first-slot
     class: "check and doctor pass a PostgreSQL change stream whose first run the server refuses to start: a table without a replica identity, a short publication of the operator's own, an account that may not publish or read a slot"
     history: "2026-12-25: `check` and `doctor` exit 0 and the first `run` refuses RIVET_SOURCE_CDC_PREREQUISITE, because the slot and the publication were asked about only when they were created"
