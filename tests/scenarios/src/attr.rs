@@ -3129,11 +3129,21 @@ define_scenarios! {
     ChunkingSnapshotFullOracleEverySeededTable => {
         matrix: Chunking,
         id: "snapshot_full__oracle_every_seeded_table",
-        what: "Oracle: every seeded table exports with the Parquet row count equal to its COUNT(*); a repeated run is not graded.",
+        what: "Oracle: every seeded table but the two widest exports with the Parquet row count equal to its COUNT(*); a repeated run is not graded.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_oracle.rs",
             test: "every_seeded_oracle_table_exports_every_row",
+        }),
+    };
+    ChunkingSnapshotFullOracleWideSeededTables => {
+        matrix: Chunking,
+        id: "snapshot_full__oracle_wide_seeded_tables",
+        what: "Oracle: the two widest seeded tables export with the Parquet row count equal to its COUNT(*); a repeated run is not graded.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "every_wide_seeded_oracle_table_exports_every_row",
         }),
     };
     ChunkingIncrementalCursor => {
