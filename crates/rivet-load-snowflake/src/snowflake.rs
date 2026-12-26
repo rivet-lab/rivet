@@ -2087,7 +2087,6 @@ mod tests {
                 uris: &[],
                 pk: &[],
                 expected_delta: None,
-                cleanup: None,
                 ownership: crate::load::Ownership::Own,
                 outranks_held: false,
             },
