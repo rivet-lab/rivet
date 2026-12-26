@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
+use crate::pipeline::split;
 use crate::state::StateStore;
 
 use super::run_set::RunSet;
@@ -1457,12 +1458,7 @@ pub(crate) fn run_pool(
 
     let mut done_units = Vec::new();
     if per_unit_skip_applies(split, resume) {
-        done_units = crate::pipeline::split::skip_completed(
-            &config,
-            realized.as_ref(),
-            &mut effective,
-            &state,
-        );
+        done_units = split::skip_completed(&config, realized.as_ref(), &mut effective, &state);
         if effective.is_empty() {
             if let Some(r) = &realized {
                 finalize::repair_missing_split_marker(&r.dest, &r.family)?;
@@ -1472,7 +1468,7 @@ pub(crate) fn run_pool(
         }
     }
 
-    let split_quality = crate::pipeline::split::share_quality(&realized, &effective, done_units);
+    let split_quality = split::share_quality(&realized, &effective, done_units);
 
     let (order, predicted_secs) =
         predict_and_announce_pool(&state, &effective, realized.as_ref(), m);
@@ -1539,7 +1535,7 @@ pub(crate) fn run_pool(
         oks,
     } = PoolTally::from_outcomes(collected.into_inner().unwrap());
     if let (Some(r), Some(quality)) = (&realized, &split_quality) {
-        let settled = crate::pipeline::split::settle(r, quality, &mut summaries, &oks, &state);
+        let settled = split::settle(r, quality, &mut summaries, &oks, &state);
         failures.extend(settled.err());
     }
     let entries = summaries
