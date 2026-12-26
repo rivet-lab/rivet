@@ -1,7 +1,6 @@
 //! An export the state database knows nothing of, over a destination that still holds what it delivered.
 
 use crate::error::Result;
-use crate::pipeline::finalize;
 use crate::plan::ResolvedRunPlan;
 use crate::state::{ProgressKey, StateStore};
 
@@ -15,7 +14,7 @@ struct Delivered {
 
 /// The newest successful run of `plan`'s export that left a cursor in a manifest at its destination.
 fn newest_delivery(plan: &ResolvedRunPlan) -> Option<Delivered> {
-    finalize::success_manifests(&plan.destination, &plan.export_name)
+    super::finalize::success_manifests(&plan.destination, &plan.export_name)
         .into_iter()
         .filter_map(|m| {
             let extraction = m.source.extraction?;

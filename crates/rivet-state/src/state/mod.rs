@@ -24,7 +24,7 @@ use migrations::{migrate, migrate_pg};
 /// The role of each state table, read by the failed-run oracle of the scenario harness (not an API).
 #[doc(hidden)]
 pub(crate) mod for_tests {
-    pub use crate::state::migrations::{TABLE_ROLES, TableRole};
+    pub use super::migrations::{TABLE_ROLES, TableRole};
 }
 mod progression;
 mod row;
@@ -597,7 +597,7 @@ fn is_plaintext_remote(url: &str) -> bool {
 
 #[cfg(test)]
 mod vacuum {
-    use crate::state::StateStore;
+    use super::StateStore;
 
     #[test]
     fn vacuum_returns_the_free_pages_and_keeps_every_row() {
@@ -623,7 +623,7 @@ mod vacuum {
 
 #[cfg(test)]
 mod plaintext_remote_warning {
-    use crate::state::is_plaintext_remote;
+    use super::is_plaintext_remote;
 
     #[test]
     fn only_a_remote_host_without_tls_is_plaintext_remote() {
@@ -942,7 +942,7 @@ mod tests {
 
 #[cfg(test)]
 mod probe_tests {
-    use crate::state::StateStore;
+    use super::StateStore;
 
     /// `probe` names the SQLite file beside the config, and refuses one it cannot read or a directory that does not exist, creating nothing.
     #[test]
@@ -990,8 +990,8 @@ mod probe_tests {
 
 #[cfg(test)]
 mod state_url_tls_tests {
+    use super::state_url_tls;
     use crate::config::TlsMode;
-    use crate::state::state_url_tls;
 
     #[test]
     fn a_remote_state_url_without_sslmode_is_refused_with_the_state_remedies() {
@@ -1053,7 +1053,7 @@ mod state_url_tls_tests {
 
 #[cfg(test)]
 mod names_a_server_tests {
-    use crate::state::StateStore;
+    use super::StateStore;
 
     #[test]
     fn a_server_is_named_by_any_set_url_but_a_sqlite_file() {
@@ -1203,7 +1203,7 @@ mod sqlite_state_url_tests {
 
 #[cfg(test)]
 mod open_refusal {
-    use crate::state::StateStore;
+    use super::StateStore;
 
     #[test]
     fn an_unopenable_sqlite_file_stops_with_state_not_writable() {

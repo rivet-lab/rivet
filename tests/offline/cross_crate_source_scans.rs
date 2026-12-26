@@ -1,6 +1,6 @@
 //! Scans whose subject is the source of more than one crate: they live in the suite that depends on every crate, so no lower crate reads the tree above it (ADR-0044 step 8).
 
-use crate::source_tree;
+use super::source_tree;
 use rivet_core::facade::sql::dialect::SqlEngine;
 
 /// The `const NAME: ...Code` declarations of `text` outside comments.

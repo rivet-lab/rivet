@@ -1,6 +1,6 @@
 use crate::error::Result;
 
-use crate::state::StateStore;
+use super::StateStore;
 
 /// One row from `file_log` (formerly `file_manifest`; renamed in schema v8).
 #[derive(Debug, serde::Serialize)]

@@ -37,7 +37,7 @@ impl DeclaredText {
 
 #[cfg(test)]
 mod tests {
-    use crate::source::cdc::declared_text::DeclaredText;
+    use super::DeclaredText;
     use crate::types::{ColumnOverrides, RivetType};
 
     /// A bare column is text in every table, a qualified one in its own table only, and another target is no text.

@@ -1,4 +1,4 @@
-use crate::config::{DestinationConfig, DestinationType};
+use super::{DestinationConfig, DestinationType};
 use crate::error::Result;
 
 /// The one credential a destination names; every leg that signs with it reads it from here.

@@ -4,13 +4,11 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 use std::thread::Scope;
 
+use super::commit::{Observations, PartKind, PartRecord, UnitChecksums, UnitId, record_part};
+use super::governor::{GovernorHarness, WorkerFinished};
+use super::summary::RunSummary;
 use crate::error::Result;
 use crate::journal::RunEvent;
-use crate::pipeline::commit::{
-    Observations, PartKind, PartRecord, UnitChecksums, UnitId, record_part,
-};
-use crate::pipeline::governor::{GovernorHarness, WorkerFinished};
-use crate::pipeline::summary::RunSummary;
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 

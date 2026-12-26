@@ -1,10 +1,10 @@
 //! Tests for placeholder/env-var resolution and `parse_file_size`.
 
-use crate::config::tests::*;
+use super::*;
 
 #[test]
 fn resolve_vars_multiple_vars_in_one_string() {
-    let mut params = std::collections::HashMap::new();
+    let mut params = std::collections::BTreeMap::new();
     params.insert("A".into(), "1".into());
     params.insert("B".into(), "2".into());
     let resolved = resolve_vars("${A}-${B}-end", Some(&params)).unwrap();
@@ -31,7 +31,7 @@ fn resolve_vars_no_vars_passthrough() {
 
 #[test]
 fn resolve_vars_adjacent_vars() {
-    let mut params = std::collections::HashMap::new();
+    let mut params = std::collections::BTreeMap::new();
     params.insert("X".into(), "hello".into());
     params.insert("Y".into(), "world".into());
     let resolved = resolve_vars("${X}${Y}", Some(&params)).unwrap();
@@ -46,7 +46,7 @@ fn resolve_vars_dollar_without_brace_ignored() {
 
 #[test]
 fn resolve_vars_value_containing_dollar_does_not_recurse() {
-    let mut params = std::collections::HashMap::new();
+    let mut params = std::collections::BTreeMap::new();
     params.insert("RAW".into(), "${NOT_A_VAR}".into());
     let resolved = resolve_vars("x=${RAW}", Some(&params)).unwrap();
     assert_eq!(resolved, "x=${NOT_A_VAR}");
@@ -84,7 +84,7 @@ fn parse_file_size_zero_is_rejected() {
 
 #[test]
 fn resolve_vars_unicode_value_preserved_exactly() {
-    let mut params = std::collections::HashMap::new();
+    let mut params = std::collections::BTreeMap::new();
     params.insert("GREETING".into(), "Γεια σου 🌍".into());
     let got = resolve_vars("msg=${GREETING}!", Some(&params)).unwrap();
     assert_eq!(got, "msg=Γεια σου 🌍!");
@@ -92,7 +92,7 @@ fn resolve_vars_unicode_value_preserved_exactly() {
 
 #[test]
 fn resolve_vars_value_with_quotes_newlines_braces_passes_through() {
-    let mut params = std::collections::HashMap::new();
+    let mut params = std::collections::BTreeMap::new();
     params.insert(
         "NASTY".into(),
         "a \"quote\" and a\nnewline and a {brace}".into(),
@@ -106,7 +106,7 @@ fn resolve_vars_value_with_quotes_newlines_braces_passes_through() {
 fn resolve_vars_long_value_terminates_quickly() {
     use crate::test_budget::{SCALE, SMALL, linear_cost};
     let params = |bytes: usize| {
-        let mut params = std::collections::HashMap::new();
+        let mut params = std::collections::BTreeMap::new();
         params.insert("BIG".to_string(), "a".repeat(bytes));
         params
     };
@@ -123,7 +123,7 @@ fn resolve_vars_long_value_terminates_quickly() {
 
 #[test]
 fn resolve_vars_repeated_placeholder_uses_value_each_time() {
-    let mut params = std::collections::HashMap::new();
+    let mut params = std::collections::BTreeMap::new();
     params.insert("A".into(), "alpha".into());
     params.insert("B".into(), "beta".into());
     let got = resolve_vars("${A}${A}-${B}-${A}", Some(&params)).unwrap();

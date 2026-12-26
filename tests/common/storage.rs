@@ -6,8 +6,7 @@
 use std::net::TcpStream;
 use std::process::Command;
 
-use crate::common::env;
-use crate::common::env::{AZURITE_CONN_STRING, MINIO_ACCESS_KEY, MINIO_ENDPOINT, MINIO_SECRET_KEY};
+use super::env::{AZURITE_CONN_STRING, MINIO_ACCESS_KEY, MINIO_ENDPOINT, MINIO_SECRET_KEY};
 
 /// Idempotently create `bucket` in the local MinIO; an existing bucket is success.
 pub fn ensure_minio_bucket(bucket: &str) {
@@ -130,7 +129,7 @@ pub fn minio_parquet_total_rows(bucket: &str, prefix: &str) -> usize {
             .output()
             .expect("mc cat");
         assert!(cat.status.success(), "mc cat {name} failed");
-        total += crate::common::parquet_rows_from_bytes(cat.stdout);
+        total += super::parquet_rows_from_bytes(cat.stdout);
     }
     total
 }
@@ -217,7 +216,7 @@ pub fn fake_gcs_parquet_total_rows(bucket: &str, prefix: &str) -> usize {
         let bytes = http(format!(
             "GET /storage/v1/b/{bucket}/o/{escaped}?alt=media HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n"
         ));
-        total += crate::common::parquet_rows_from_bytes(bytes);
+        total += super::parquet_rows_from_bytes(bytes);
     }
     total
 }
@@ -558,7 +557,7 @@ pub fn azure_pull_prefix(
 pub fn azure_blob_names(container: &str, prefix: &str) -> Vec<String> {
     let url = format!(
         "{}/{container}?restype=container&comp=list&prefix={prefix}",
-        env::AZURITE_ENDPOINT
+        super::env::AZURITE_ENDPOINT
     );
     let xml = reqwest::blocking::Client::new()
         .get(&url)
@@ -590,13 +589,16 @@ pub fn azure_parquet_total_rows(container: &str, prefix: &str) -> usize {
         .filter(|k| k.ends_with(".parquet"))
         .map(|key| {
             let bytes = http
-                .get(format!("{}/{container}/{key}", env::AZURITE_ENDPOINT))
+                .get(format!(
+                    "{}/{container}/{key}",
+                    super::env::AZURITE_ENDPOINT
+                ))
                 .send()
                 .expect("azure blob download")
                 .bytes()
                 .expect("azure blob body")
                 .to_vec();
-            crate::common::parquet_rows_from_bytes(bytes)
+            super::parquet_rows_from_bytes(bytes)
         })
         .sum()
 }
@@ -622,7 +624,7 @@ pub fn fake_gcs_put(bucket: &str, key: &str, bytes: &[u8]) {
 pub fn fake_gcs_bytes(bucket: &str, key: &str) -> Vec<u8> {
     let resp = reqwest::blocking::get(format!(
         "{}/storage/v1/b/{bucket}/o/{}?alt=media",
-        crate::common::FAKE_GCS_ENDPOINT,
+        super::FAKE_GCS_ENDPOINT,
         key.replace('/', "%2F")
     ))
     .expect("fake-gcs download");
@@ -832,7 +834,7 @@ pub fn plant_lost_split_part(prefix: &std::path::Path, family: &str) -> std::pat
 
 #[cfg(test)]
 mod tests {
-    use crate::common::storage::{PULL_LISTINGS, write_pulled};
+    use super::{PULL_LISTINGS, write_pulled};
     use std::cell::Cell;
 
     /// A part deleted between the listing and its read is not pulled, and what the next listing names is.

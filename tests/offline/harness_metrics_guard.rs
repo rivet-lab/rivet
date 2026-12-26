@@ -318,7 +318,7 @@ fn the_census_counts_the_guards_this_repo_actually_holds() {
             with_tests += 1;
         }
     }
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         with_tests,
         25,
         "`#[test]`-bearing files in tests/offline",
@@ -343,7 +343,7 @@ fn the_census_counts_the_guards_this_repo_actually_holds() {
         ("tests", "offline_declared", 120),
         ("tests", "lib_declared", 800),
     ] {
-        crate::nonvacuity::require_enumerated(
+        super::nonvacuity::require_enumerated(
             usize::try_from(n(block, field)).unwrap(),
             floor,
             &format!("`{block}.{field}` counted by {EMITTER}"),
@@ -387,7 +387,7 @@ fn the_census_counts_the_guards_this_repo_actually_holds() {
 /// dependency of a blocking job, i.e. a gate).
 #[test]
 fn the_workflow_emits_the_metrics_and_never_gates_on_them() {
-    let text = crate::nonvacuity::subject_text(CI);
+    let text = super::nonvacuity::subject_text(CI);
     let doc: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&text).unwrap_or_else(|e| panic!("parse {CI}: {e}"));
     let jobs = doc["jobs"].as_mapping().expect("mutants.yml has jobs");
@@ -409,7 +409,7 @@ fn the_workflow_emits_the_metrics_and_never_gates_on_them() {
         .filter(|l| !l.trim_start().starts_with('#'))
         .collect::<Vec<_>>()
         .join("\n");
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         shell.lines().count(),
         3,
         &format!("non-comment shell lines in mutants.yml's `{JOB}` job"),
@@ -428,7 +428,7 @@ fn the_workflow_emits_the_metrics_and_never_gates_on_them() {
              nobody reads",
         ),
     ] {
-        crate::nonvacuity::require_needle(
+        super::nonvacuity::require_needle(
             &shell,
             &format!("mutants.yml's `{JOB}` shell"),
             needle,
@@ -446,7 +446,7 @@ fn the_workflow_emits_the_metrics_and_never_gates_on_them() {
         "mutants.yml's `{JOB}` job does not upload its JSON — a metrics file that lives and dies \
          inside one runner is not a trend anybody can read across runs"
     );
-    crate::nonvacuity::require_gate_self_test(".github/scripts/harness_metrics.py");
+    super::nonvacuity::require_gate_self_test(".github/scripts/harness_metrics.py");
 
     // …and the half that keeps it a thermometer.
     assert_eq!(

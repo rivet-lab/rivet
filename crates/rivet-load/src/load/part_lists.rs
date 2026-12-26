@@ -1,8 +1,8 @@
 //! The NULL lists of a staged Parquet part, read from the list columns' chunks by ranged GETs.
 
+use super::part_pos::{Chunk, Chunks};
 use crate::destination::gcs::GcsStore;
 use crate::error::codes;
-use crate::load::part_pos::{Chunk, Chunks};
 use crate::source::cdc::ChangeOp;
 use anyhow::{Context, OrCode as _, Result};
 use arrow::array::{Array, RecordBatch, StringArray};
@@ -131,7 +131,6 @@ pub fn first_null_list<'c>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::load::partition_budget;
     use arrow::array::{ArrayRef, Int32Array, ListArray};
     use arrow::datatypes::{Field, Int32Type, Schema};
     use parquet::arrow::ArrowWriter;
@@ -166,7 +165,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("p.parquet"), out).unwrap();
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
-        let meta = partition_budget::read_footer(&store, "p.parquet").unwrap();
+        let meta = super::super::partition_budget::read_footer(&store, "p.parquet").unwrap();
         (dir, store, meta)
     }
 

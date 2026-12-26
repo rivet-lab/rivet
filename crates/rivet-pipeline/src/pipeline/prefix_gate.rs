@@ -6,11 +6,9 @@ use crate::config::{Config, DestinationConfig, ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::error::retry::RetryClass;
 use crate::manifest::{MANIFEST_FILENAME, MANIFEST_MAX_BYTES, RunManifest, SUCCESS_FILENAME};
-use crate::pipeline::finalize;
-use crate::pipeline::validate_manifest;
 use crate::state::{RunScope, StateStore};
 
-use crate::pipeline::prefix_verdict::{
+use super::prefix_verdict::{
     Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection, PrefixVerdict, Read,
     Refusal, ResumeAction, StateView, inspect, resume_action,
 };
@@ -84,7 +82,7 @@ fn read_evidence(
         state: StateView::default(),
         part_ranges: BTreeMap::new(),
     };
-    let uri = finalize::destination_uri_for_manifest(dest_config);
+    let uri = super::finalize::destination_uri_for_manifest(dest_config);
     let (view, last_success, mut state_error) = state_view(state, scope, &uri);
     ev.state = view;
     let mut cause = None;
@@ -198,7 +196,7 @@ fn read_manifest_at(
     if dest.head(key)?.is_none() {
         return Ok(None);
     }
-    let bytes = validate_manifest::read_capped(dest, key, MANIFEST_MAX_BYTES)?;
+    let bytes = super::validate_manifest::read_capped(dest, key, MANIFEST_MAX_BYTES)?;
     match serde_json::from_slice(&bytes) {
         Ok(m) => Ok(Some(m)),
         Err(e) => crate::rivet_bail!(

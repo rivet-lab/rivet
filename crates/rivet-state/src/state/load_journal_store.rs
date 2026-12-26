@@ -3,8 +3,8 @@ use std::collections::HashSet;
 
 use crate::error::Result;
 
-use crate::state::StateStore;
-use crate::state::run_status_store::prefix_overlaps;
+use super::StateStore;
+use super::run_status_store::prefix_overlaps;
 
 /// One `rivet load` invocation's ledger record.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,9 +1,9 @@
 //! The one `ResolvedRunPlan` every test module builds from; a test overrides only what it asserts on.
 
+use super::{ExtractionStrategy, ResolvedRunPlan};
 use crate::config::{
     CompressionType, DestinationConfig, DestinationType, FormatType, SourceConfig, SourceType,
 };
-use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 use crate::tuning::SourceTuning;
 
 /// A snapshot plan to a local path, built from a source URL that is never dialled.

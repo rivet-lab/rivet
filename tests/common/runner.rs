@@ -3,8 +3,6 @@
 
 #![allow(dead_code)]
 
-use crate::common::state;
-use crate::common::verify;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -91,7 +89,7 @@ pub fn rivet_command_as(
     // The harness grades a busy lease as the immediate refusal it was before `--lock-wait`; a cell
     // that grades the wait passes `--lock-wait` (or this variable) itself.
     cmd.env("RIVET_LOCK_WAIT", "0");
-    if let Some(url) = state::state_url_under_test() {
+    if let Some(url) = super::state::state_url_under_test() {
         cmd.env("RIVET_STATE_URL", url);
     }
     for (k, v) in envs {
@@ -104,10 +102,9 @@ pub fn rivet_command_as(
 fn note_ignored_shell_state_url() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let shell = std::env::var("RIVET_STATE_URL").is_ok_and(|u| {
-            crate::common::StateBackend::of_url(&u) == crate::common::StateBackend::Postgres
-        });
-        if shell && state::state_url_under_test().is_none() {
+        let shell = std::env::var("RIVET_STATE_URL")
+            .is_ok_and(|u| super::StateBackend::of_url(&u) == super::StateBackend::Postgres);
+        if shell && super::state::state_url_under_test().is_none() {
             eprintln!(
                 "NOTE: RIVET_STATE_URL is set in the shell but stripped from every rivet the \
                  harness spawns; set RIVET_GATE_STATE_URL to grade Postgres state"
@@ -146,11 +143,11 @@ fn graded(
     mut cmd: Command,
 ) -> Output {
     let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let case = verify::begin_raw(&argv, envs, cwd);
+    let case = super::verify::begin_raw(&argv, envs, cwd);
     let (pid, out) = output_of(&mut cmd);
     if let Some(mut case) = case {
         case.ran_as(pid);
-        verify::settle(
+        super::verify::settle(
             case,
             out.status,
             &out.stdout,
@@ -198,7 +195,7 @@ pub fn run_rivet_bounded(
 ) -> Option<std::time::Duration> {
     let start = std::time::Instant::now();
     let argv = ["run", "--config", cfg.to_str().unwrap()];
-    let case = verify::begin_raw(&argv.map(String::from), &[], None);
+    let case = super::verify::begin_raw(&argv.map(String::from), &[], None);
     let mut child = rivet_command(&argv, &[])
         .spawn()
         .expect("spawn rivet binary");
@@ -206,7 +203,7 @@ pub fn run_rivet_bounded(
         if let Some(status) = child.try_wait().expect("try_wait rivet") {
             let took = start.elapsed();
             if let Some(case) = case {
-                verify::settle(case, status, &[], &[], &[], &Default::default());
+                super::verify::settle(case, status, &[], &[], &[], &Default::default());
             }
             assert!(status.success(), "bounded rivet run exited non-zero");
             return Some(took);
@@ -307,13 +304,13 @@ pub fn run_rivet_args_bounded_env(
     let mut cmd = rivet_command(args, envs);
     cmd.stdout(stdout);
     let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let case = verify::begin_raw(&argv, envs, None);
+    let case = super::verify::begin_raw(&argv, envs, None);
     let mut child = cmd.spawn().expect("spawn rivet binary");
     loop {
         if let Some(status) = child.try_wait().expect("try_wait rivet") {
             let stdout = std::fs::read_to_string(&path).expect("read captured stdout");
             if let Some(case) = case {
-                verify::settle(
+                super::verify::settle(
                     case,
                     status,
                     stdout.as_bytes(),
@@ -470,7 +467,7 @@ pub fn without_log_stamps(text: &str) -> String {
 
 #[cfg(test)]
 mod spill_tests {
-    use crate::common::runner::{OwnSpill, spill_evidence, spill_splits};
+    use super::{OwnSpill, spill_evidence, spill_splits};
 
     /// The product's split line (`tx_buffer::split_line`) for one MySQL transaction.
     fn line(pos: u64, head: usize, tail: usize) -> String {
@@ -555,7 +552,7 @@ mod spill_tests {
 
 #[cfg(test)]
 mod ndjson_tests {
-    use crate::common::runner::ndjson_after_ids;
+    use super::ndjson_after_ids;
 
     #[test]
     fn ndjson_after_ids_reads_numeric_and_text_keys_of_one_table() {
@@ -587,7 +584,7 @@ mod ndjson_tests {
 
 #[cfg(test)]
 mod digit_mask_tests {
-    use crate::common::runner::mask_digit_runs;
+    use super::mask_digit_runs;
 
     /// The product's manifest name is `manifest-<export>_<UTC ms>_<pid>.json`; a pid is 5 digits on one run and 6 on the next.
     #[test]
@@ -614,7 +611,7 @@ mod digit_mask_tests {
 
 #[cfg(test)]
 mod log_stamp_tests {
-    use crate::common::runner::without_log_stamps;
+    use super::without_log_stamps;
 
     #[test]
     fn two_runs_that_said_the_same_compare_equal_whatever_second_they_logged_at() {

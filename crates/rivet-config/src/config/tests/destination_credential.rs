@@ -1,5 +1,5 @@
+use super::*;
 use crate::config::DestinationCredential as C;
-use crate::config::tests::*;
 
 fn dest(yaml: &str) -> DestinationConfig {
     serde_yaml_ng::from_str(yaml).expect("a destination")

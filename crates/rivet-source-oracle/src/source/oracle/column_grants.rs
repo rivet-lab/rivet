@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::{Ora as _, OracleSource};
 use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::ReadableColumns;
-use crate::source::oracle::{Ora as _, OracleSource};
 use crate::sql::quote_ident;
 
 /// What `columns_from: grants` guarantees, said once to the operator at `rivet check` and at the start of a change-stream run.

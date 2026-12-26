@@ -1,7 +1,7 @@
 //! Shrink-only census of the statements the cells and dev tools spell inline outside the seed files, and a ledger of their writes into a seed table (ADR-0043 H14 step 1).
 
-use crate::site_ledger::{hold, number, squash};
-use crate::stand::tracked_paths;
+use super::site_ledger::{hold, number, squash};
+use super::stand::tracked_paths;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -223,7 +223,7 @@ fn measure(files: &[(String, String)], kinds: &Regex, writes: &Regex) -> Census 
                 .collect();
             let site = format!("{} {name}", squash(verb.as_str())).to_lowercase();
             let within = if path.ends_with(".rs") {
-                crate::site_ledger::enclosing_fn(text, at.start())
+                super::site_ledger::enclosing_fn(text, at.start())
             } else {
                 "-".to_string()
             };
@@ -262,20 +262,20 @@ fn read_scope(seed_files: &BTreeSet<String>) -> Vec<(String, String)> {
 #[test]
 fn the_statement_census_never_grows() {
     let seed = seed();
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         seed.tables.len(),
         20,
         "seed tables",
         "stand_seed --tables lost the seeded entries",
     );
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         seed.qualifiers.len(),
         20,
         "seed databases and schemas",
         "stand_seed --tables lost the qualifiers of the seeded entries",
     );
     let files = read_scope(&seed.files);
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         files.len(),
         400,
         "cell and dev files read by the statement census",

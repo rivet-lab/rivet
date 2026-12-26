@@ -9,8 +9,8 @@
 
 use std::net::TcpStream;
 
-use crate::common::need::{Held, Sole, StandEntry, Toxiproxy};
-use crate::common::unique_name;
+use super::need::{Held, Sole, StandEntry, Toxiproxy};
+use super::unique_name;
 
 /// A Toxiproxy route in front of one stand entry: the only value a toxic is added through.
 #[derive(Debug, Clone)]
@@ -164,7 +164,7 @@ pub fn postgres_state_toxi_url(front: &Front) -> String {
 
 /// Database `db` of the standalone Mongo through `front`; server selection gives up after 5 s, above the outage the recovery cell heals.
 pub fn mongo_toxi_url(front: &Front, db: &str) -> String {
-    crate::common::drove(rivet::config::SourceType::Mongo);
+    super::drove(rivet::config::SourceType::Mongo);
     format!(
         "mongodb://{}/{db}?directConnection=true&serverSelectionTimeoutMS=5000",
         front.addr()
@@ -268,7 +268,7 @@ pub fn toxi_enable(front: &Front) {
 
 /// Run `rig` with a byte-budget cut armed on `front`, lift the cut once the first retry starts, and grade exactly-once delivery.
 pub fn assert_midrow_cut_retried_and_delivered_exactly_once(
-    rig: &crate::common::Rig,
+    rig: &super::Rig,
     export: &str,
     front: &Front,
     cut_after_bytes: u64,
@@ -299,25 +299,25 @@ pub fn assert_midrow_cut_retried_and_delivered_exactly_once(
         out_run.status.success(),
         "a connection cut mid-row must be retried and the run must exit 0; stderr:\n{stderr}"
     );
-    let recorded = crate::common::recorded_run_outcome(&rig.config_path(), export)
+    let recorded = super::recorded_run_outcome(&rig.config_path(), export)
         .expect("the run's export_metrics row");
     assert!(
         recorded.retries >= 1,
         "export_metrics.retries must record the retry; got {}; stderr:\n{stderr}",
         recorded.retries
     );
-    crate::common::duckdb_declared_assert_complete(
+    super::duckdb_declared_assert_complete(
         out_container,
         "id",
         rows,
         "a retry across a connection cut in the middle of a row",
     );
     assert_eq!(
-        crate::common::duckdb_declared_distinct_set(out_container, "id"),
+        super::duckdb_declared_distinct_set(out_container, "id"),
         (1..=rows).map(|i| i.to_string()).collect(),
         "the delivered id set must equal the source id set"
     );
-    let intact = crate::common::duckdb_run_sql_json(&format!(
+    let intact = super::duckdb_run_sql_json(&format!(
         "SELECT count(*) FROM read_parquet('{out_container}/**/*.parquet') \
          WHERE length(pad) = {pad_bytes}"
     ));

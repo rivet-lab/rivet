@@ -332,19 +332,13 @@ pub(super) fn answers() -> init::InitEngine {
 
 #[cfg(test)]
 mod tests {
-    use crate::source::postgres::init::LEADING_BTREE_KEY_SQL;
+    use super::LEADING_BTREE_KEY_SQL;
 
     /// A catalog row keeps its name, type, nullability and declared digits.
     #[test]
     fn a_catalog_row_is_the_column_it_describes() {
         let of = |nullable, digits, keys| {
-            crate::source::postgres::init::declared_column(
-                "amount".into(),
-                "numeric".into(),
-                nullable,
-                digits,
-                keys,
-            )
+            super::declared_column("amount".into(), "numeric".into(), nullable, digits, keys)
         };
         let c = of("YES", (Some(5), Some(2046)), (true, false));
         assert_eq!(
@@ -361,7 +355,7 @@ mod tests {
     /// A scale PostgreSQL reports in 11 bits is read back as the negative one it was declared with.
     #[test]
     fn a_reported_scale_is_the_declared_one() {
-        let declared = [0, 7, 1000, 2046, 1048].map(crate::source::postgres::init::declared_scale);
+        let declared = [0, 7, 1000, 2046, 1048].map(super::declared_scale);
         assert_eq!(declared, [0, 7, 1000, -2, -1000]);
     }
 

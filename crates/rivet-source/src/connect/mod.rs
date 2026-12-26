@@ -334,11 +334,7 @@ mod connect_error_tests {
             crate::error::error_code(&refused),
             Some("RIVET_SOURCE_CONNECT_FAILED")
         );
-        assert!(
-            refused
-                .downcast_ref::<crate::connect::UnreachableTarget>()
-                .is_some()
-        );
+        assert!(refused.downcast_ref::<super::UnreachableTarget>().is_some());
         assert_eq!(classify_error(&refused), TRANSIENT_RECONNECT);
         assert_eq!(crate::error::classify_exit(&refused), 2);
     }

@@ -141,7 +141,7 @@ pub(crate) mod http {
     impl Stand {
         /// Serve `script`, which is handed each request and how many earlier requests had the same method and path.
         pub fn start(script: impl Fn(&Seen, usize) -> (u16, String) + Send + 'static) -> Self {
-            let listener = crate::test_stub::bind();
+            let listener = super::bind();
             let endpoint = format!(
                 "http://{}",
                 listener

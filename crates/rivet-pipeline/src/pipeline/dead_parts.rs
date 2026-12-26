@@ -7,7 +7,6 @@ use crate::error::Result;
 use crate::manifest::{
     MANIFEST_FILENAME, ManifestStatus, RunManifest, SUCCESS_FILENAME, run_unique_manifest_name,
 };
-use crate::pipeline::validate_manifest;
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 use crate::state::{LoadLease, OnLeaseLoss, RecordedRun, RunScope, StateStore};
 
@@ -162,11 +161,15 @@ fn read_manifest(
     dest: &dyn Destination,
     key: &str,
 ) -> std::result::Result<RunManifest, Unreadable> {
-    let bytes = validate_manifest::read_capped(dest, key, validate_manifest::MANIFEST_MAX_BYTES)
-        .map_err(|e| Unreadable::Read {
-            key: key.to_string(),
-            cause: format!("{e:#}"),
-        })?;
+    let bytes = super::validate_manifest::read_capped(
+        dest,
+        key,
+        super::validate_manifest::MANIFEST_MAX_BYTES,
+    )
+    .map_err(|e| Unreadable::Read {
+        key: key.to_string(),
+        cause: format!("{e:#}"),
+    })?;
     serde_json::from_slice(&bytes).map_err(|e| Unreadable::Parse {
         key: key.to_string(),
         cause: e.to_string(),
@@ -216,8 +219,8 @@ fn gather_evidence(dest: &dyn Destination, listed: &BTreeSet<&str>, runs: &[&Str
 
 /// Whether the part `name` was written by `run_id` of `export`, by the run its name carries.
 pub(super) fn written_by(name: &str, export: &str, run_id: &str) -> bool {
-    use crate::pipeline::commit::{chunk_part_of_run, run_mark};
-    use crate::pipeline::summary::{run_part_prefix, run_scoped_tag};
+    use super::commit::{chunk_part_of_run, run_mark};
+    use super::summary::{run_part_prefix, run_scoped_tag};
     name.starts_with(&run_part_prefix(run_id, export))
         || name.starts_with(&format!("{export}_{}_", run_scoped_tag(run_id, export)))
         || chunk_part_of_run(name, export, run_mark(run_id))
@@ -527,9 +530,6 @@ pub(super) fn publish_under_lease<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pipeline::commit;
-    use crate::pipeline::job;
-    use crate::pipeline::summary;
     use crate::plan::test_support::test_plan;
 
     fn plan_into(dir: &std::path::Path) -> ResolvedRunPlan {
@@ -541,7 +541,7 @@ mod tests {
     fn part_of(run_id: &str, plan: &ResolvedRunPlan, tail: &str) -> String {
         format!(
             "{}{tail}.parquet",
-            summary::run_part_prefix(run_id, &plan.export_name)
+            super::super::summary::run_part_prefix(run_id, &plan.export_name)
         )
     }
 
@@ -572,7 +572,7 @@ mod tests {
     }
 
     fn start(state: &StateStore, plan: &ResolvedRunPlan, run_id: &str) -> Result<()> {
-        job::begin_batch_run(state, plan, "orders", run_id, None).map(|_| ())
+        super::super::job::begin_batch_run(state, plan, "orders", run_id, None).map(|_| ())
     }
 
     fn dead_ids(state: &StateStore, plan: &ResolvedRunPlan) -> Vec<String> {
@@ -722,14 +722,14 @@ mod tests {
 
     /// The names a dead run's part can have, one per runner.
     fn part_names(run_id: &str) -> [String; 3] {
-        let tag = summary::run_scoped_tag(run_id, "orders");
-        let mark = commit::run_mark(run_id);
+        let tag = super::super::summary::run_scoped_tag(run_id, "orders");
+        let mark = super::super::commit::run_mark(run_id);
         [
             format!("orders_{tag}_keyset_start.parquet"),
-            commit::chunk_part_filename(mark, "orders", 3, "parquet"),
+            super::super::commit::chunk_part_filename(mark, "orders", 3, "parquet"),
             format!(
                 "{}1a2b3c4d5e6f7a8b.parquet",
-                summary::run_part_prefix(run_id, "orders")
+                super::super::summary::run_part_prefix(run_id, "orders")
             ),
         ]
     }

@@ -11,15 +11,14 @@ use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
-use crate::common::need::{self, Sole};
-use crate::common::rig;
-use crate::common::unique_name;
+use super::need::{self, Sole};
+use super::unique_name;
 use rivet::config::SourceType;
 
 /// Connect to a SQL Server instance on `port` — `:1433` is the shared `mssql`
 /// service, `:1434` is the CDC-configured `mssql-cdc` (cdc profile).
 async fn try_connect_at(port: u16) -> Result<Client<Compat<TcpStream>>, String> {
-    crate::common::drove(SourceType::Mssql);
+    super::drove(SourceType::Mssql);
     let mut config = Config::new();
     config.host("127.0.0.1");
     config.port(port);
@@ -476,7 +475,7 @@ fn seed_mssql_numeric_table_at(port: u16, row_count: i64) -> MssqlTable {
                 }
                 sql.push_str(&format!(
                     "({i}, 'row_{i}', {:.2}, DATEADD(SECOND, -{}, SYSUTCDATETIME()))",
-                    crate::common::f64_of(i) * 1.5,
+                    super::f64_of(i) * 1.5,
                     row_count - i
                 ));
             }
@@ -660,14 +659,14 @@ const CAPTURE_JOB_RUNNING: &str = "SELECT COUNT(*) FROM msdb.dbo.sysjobactivity 
 /// The `mssql-cdc` database's one capture job held stopped, beside a captured table that keeps the cleanup job from emptying the LSN map; dropping it starts the job again.
 pub struct CaptureJobStalled {
     since: std::time::Instant,
-    _oldest: rig::MssqlCdcTable,
+    _oldest: super::rig::MssqlCdcTable,
 }
 
 /// A captured table the capture job has reached: the cleanup job keeps every LSN from its start on, so the max LSN outlives a stalled capture.
-fn a_reached_capture_instance() -> rig::MssqlCdcTable {
-    let table = crate::common::unique_name("rivet_cdc_stalled");
+fn a_reached_capture_instance() -> super::rig::MssqlCdcTable {
+    let table = super::unique_name("rivet_cdc_stalled");
     let ci = format!("dbo_{table}");
-    let held = rig::MssqlCdcTable {
+    let held = super::rig::MssqlCdcTable {
         table: table.clone(),
         ci: ci.clone(),
     };

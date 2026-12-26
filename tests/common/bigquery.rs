@@ -2,8 +2,6 @@
 
 #![allow(dead_code)]
 
-use crate::common::need;
-use crate::common::registry;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -50,14 +48,14 @@ fn token(refresh: bool) -> Option<String> {
 
 /// The warehouse project and bucket the environment names when a Google credential is at hand, else `None` after a skip naming what is missing.
 pub fn warehouse_or_skip(label: &str) -> Option<(String, String)> {
-    match registry::warehouse() {
+    match super::registry::warehouse() {
         Ok((project, bucket)) => {
             google_credential_or_skip(label, &format!("BIGQUERY_TEST_PROJECT={project}"))
                 .then_some((project, bucket))
         }
         Err(var) => {
-            crate::common::skip_needs(
-                crate::common::Need::Credential,
+            super::skip_needs(
+                super::Need::Credential,
                 &format!(
                     "{label}: {var} unset (BigQuery and GCS cells run only in the release gate, set RIVET_WAREHOUSE_LIVE=bigquery to force)"
                 ),
@@ -69,7 +67,7 @@ pub fn warehouse_or_skip(label: &str) -> Option<(String, String)> {
 
 /// The staging bucket of a Snowflake cell when a Google credential is at hand, else `None` after a skip.
 pub fn staging_bucket_or_skip(label: &str) -> Option<String> {
-    let bucket = registry::staging_bucket();
+    let bucket = super::registry::staging_bucket();
     google_credential_or_skip(label, &format!("RIVET_TEST_GCS_BUCKET={bucket}")).then_some(bucket)
 }
 
@@ -78,8 +76,8 @@ fn google_credential_or_skip(label: &str, what: &str) -> bool {
     if token(false).is_some() {
         return true;
     }
-    crate::common::skip_needs(
-        crate::common::Need::Credential,
+    super::skip_needs(
+        super::Need::Credential,
         &format!(
             "{label}: no Google credential for {what} (`gcloud auth print-access-token` failed: run `gcloud auth login` and `gcloud auth application-default login`)"
         ),
@@ -229,8 +227,8 @@ pub fn recreate_dataset(project: &str, dataset: &str) {
         &base,
         Some(serde_json::json!({
             "datasetReference": {"projectId": project, "datasetId": dataset},
-            "location": registry::stand_bq_location(),
-            "defaultTableExpirationMs": registry::stand_cloud_ttl_ms().to_string(),
+            "location": super::registry::stand_bq_location(),
+            "defaultTableExpirationMs": super::registry::stand_cloud_ttl_ms().to_string(),
         })),
     );
     assert!(
@@ -444,22 +442,22 @@ fn urlencode(s: &str) -> String {
 fn the_registry_alone_never_names_a_warehouse() {
     let none = |_: &str| None;
     assert_eq!(
-        registry::named_warehouse(none),
+        super::registry::named_warehouse(none),
         Err("BIGQUERY_TEST_PROJECT")
     );
     let project_only = |v: &str| (v == "BIGQUERY_TEST_PROJECT").then(|| "p".to_string());
     assert_eq!(
-        registry::named_warehouse(project_only),
+        super::registry::named_warehouse(project_only),
         Err("RIVET_TEST_GCS_BUCKET")
     );
     let empty = |_: &str| Some(String::new());
     assert_eq!(
-        registry::named_warehouse(empty),
+        super::registry::named_warehouse(empty),
         Err("BIGQUERY_TEST_PROJECT")
     );
     let both = |v: &str| Some(format!("{v}-x"));
     assert_eq!(
-        registry::named_warehouse(both),
+        super::registry::named_warehouse(both),
         Ok((
             "BIGQUERY_TEST_PROJECT-x".to_string(),
             "RIVET_TEST_GCS_BUCKET-x".to_string()
@@ -494,16 +492,16 @@ impl BqLive {
     /// The warehouse the environment names, or `None` with a skip note when none is named or no Google credential is at hand; the dataset is this test's own disposable one unless `RIVET_TEST_BQ_DATASET` names a shared one.
     pub fn from_env(label: &str) -> Option<Self> {
         let (project, bucket) = warehouse_or_skip(label)?;
-        let unique = crate::common::unique_name(label);
+        let unique = super::unique_name(label);
         let (dataset, owned) = match std::env::var("RIVET_TEST_BQ_DATASET") {
             Ok(shared) => (shared, false),
-            Err(_) if need::answering() => (registry::stand_bq_tmp("listed"), false),
+            Err(_) if super::need::answering() => (super::registry::stand_bq_tmp("listed"), false),
             Err(_) => {
                 let safe: String = unique
                     .chars()
                     .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
                     .collect();
-                let dataset = registry::stand_bq_tmp(&safe);
+                let dataset = super::registry::stand_bq_tmp(&safe);
                 let (st, body) = call(
                     reqwest::Method::POST,
                     &format!(
@@ -511,8 +509,8 @@ impl BqLive {
                     ),
                     Some(serde_json::json!({
                         "datasetReference": {"projectId": project, "datasetId": dataset},
-                        "location": registry::stand_bq_location(),
-                        "defaultTableExpirationMs": registry::stand_cloud_ttl_ms().to_string(),
+                        "location": super::registry::stand_bq_location(),
+                        "defaultTableExpirationMs": super::registry::stand_cloud_ttl_ms().to_string(),
                     })),
                 );
                 assert!(

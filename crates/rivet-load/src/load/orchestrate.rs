@@ -2494,7 +2494,7 @@ mod load_message_tests {
 
 #[cfg(test)]
 mod overwritten_delta_tests {
-    use crate::load::orchestrate::overwritten_delta_warning;
+    use super::overwritten_delta_warning;
     use crate::state::LoadRecord;
 
     fn load(mode: &str, status: &str) -> LoadRecord {

@@ -293,7 +293,7 @@ fn text(lo: &str, hi: &str, parts: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::pipeline::key_space::{Axis, before_year_one, split};
+    use super::{Axis, before_year_one, split};
 
     const ST: crate::sql::dialect::SqlEngine = crate::sql::dialect::SqlEngine::Postgres;
 

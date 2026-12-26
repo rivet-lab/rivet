@@ -30,13 +30,7 @@ use std::path::{Path, PathBuf};
 
 use serde_yaml_ng::Value;
 
-use crate::common::env;
-use crate::common::forward;
-use crate::common::parquet;
-use crate::common::refusal::{self, Leftover};
-use crate::common::stand;
-use crate::common::state_db;
-use crate::common::storage;
+use super::refusal::{self, Leftover};
 
 /// The env a raw run sets (to its reason) to opt out of the default oracle.
 pub const NO_ORACLE_ENV: &str = "RIVET_TEST_NO_ORACLE";
@@ -626,10 +620,10 @@ fn image_exists(base: &Path) -> bool {
 
 impl Case {
     /// Where this invocation keeps its state; `rivet cdc` keeps none (src/cli/dispatch.rs).
-    fn state_at(&self, envs: &[(&str, &str)]) -> Option<state_db::StateAt> {
+    fn state_at(&self, envs: &[(&str, &str)]) -> Option<super::state_db::StateAt> {
         self.cli
             .is_none()
-            .then(|| state_db::StateAt::resolve(envs, &self.config_dir))
+            .then(|| super::state_db::StateAt::resolve(envs, &self.config_dir))
     }
 
     /// What the refusal grade fingerprints: each export's destination tree (a cloud prefix only around a `run` the oracle can pull), the checkpoint files, the state.
@@ -1019,8 +1013,10 @@ impl Case {
         let url = source_url(&raw);
         let db = self.config_dir.join(".rivet_state.db");
         let state = match self.state_at(envs) {
-            Some(state_db::StateAt::Postgres(url)) => Some(url),
-            Some(state_db::StateAt::Sqlite(db)) if db.is_file() => Some(db.display().to_string()),
+            Some(super::state_db::StateAt::Postgres(url)) => Some(url),
+            Some(super::state_db::StateAt::Sqlite(db)) if db.is_file() => {
+                Some(db.display().to_string())
+            }
             _ => None,
         };
         // A run with no findable state is graded PARTIAL, never a silent PASS of a ledger leg that was not compared.
@@ -1373,12 +1369,12 @@ impl Case {
         let bucket = s(dest, "bucket").ok_or("a cloud destination with no bucket")?;
         match s(dest, "type") {
             Some("s3") => {
-                storage::minio_pull_prefix(bucket, &root, &into);
+                super::storage::minio_pull_prefix(bucket, &root, &into);
             }
             Some("gcs") => match s(dest, "endpoint") {
                 Some(ep) => {
-                    let ep = forward::behind(&unproxied(ep));
-                    storage::gcs_pull_prefix(&ep, bucket, &root, None, &into);
+                    let ep = super::forward::behind(&unproxied(ep));
+                    super::storage::gcs_pull_prefix(&ep, bucket, &root, None, &into);
                 }
                 None => {
                     let vars = "real GCS destination: no host ADC (`gcloud auth application-default login`)";
@@ -1389,7 +1385,7 @@ impl Case {
                         .filter(|o| o.status.success())
                         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                         .ok_or(vars)?;
-                    storage::gcs_pull_prefix(
+                    super::storage::gcs_pull_prefix(
                         "https://storage.googleapis.com",
                         bucket,
                         &root,
@@ -1399,9 +1395,9 @@ impl Case {
                 }
             },
             Some("azure") => {
-                let ep = s(dest, "endpoint").unwrap_or(env::AZURITE_ENDPOINT);
-                let ep = forward::behind(ep);
-                storage::azure_pull_prefix(ep.trim_end_matches('/'), bucket, &root, &into);
+                let ep = s(dest, "endpoint").unwrap_or(super::env::AZURITE_ENDPOINT);
+                let ep = super::forward::behind(ep);
+                super::storage::azure_pull_prefix(ep.trim_end_matches('/'), bucket, &root, &into);
             }
             other => {
                 return Err(format!(
@@ -1948,7 +1944,7 @@ pub(crate) fn log(verdict: &str, export: &str, detail: &str) {
 
 /// Names of the Success manifests under `dir`, via the one declared-manifest resolver.
 fn success_manifests(dir: &Path) -> BTreeSet<String> {
-    parquet::declared_manifests(dir)
+    super::parquet::declared_manifests(dir)
         .into_iter()
         .filter(|p| {
             std::fs::read_to_string(p)
@@ -1966,7 +1962,7 @@ fn success_manifests(dir: &Path) -> BTreeSet<String> {
 
 /// `url` with a Toxiproxy port of the stand replaced by the port of the entry behind it.
 fn unproxied(url: &str) -> String {
-    stand::stand()
+    super::stand::stand()
         .fronted_ports()
         .iter()
         .fold(url.to_string(), |u, (front, own)| {
@@ -1979,9 +1975,9 @@ fn unproxied(url: &str) -> String {
 
 /// The source URL the oracle reads through: a toxiproxy, pgBouncer or `TcpForward` front replaced by its upstream (a toxic left active cannot skew the read-back, nor the reader's own connections exhaust the forwarder; the pooler refuses the reader's startup options), the LogMiner user by the table owner.
 fn source_url(url: &str) -> String {
-    let url = forward::behind(url);
-    if url == env::oracle_cdc_url() {
-        return env::ORACLE_URL.to_string();
+    let url = super::forward::behind(url);
+    if url == super::env::oracle_cdc_url() {
+        return super::env::ORACLE_URL.to_string();
     }
     unproxied(&url).replace(":6432/", ":5432/")
 }

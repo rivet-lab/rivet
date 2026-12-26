@@ -75,7 +75,7 @@ mod rivet_destination_proxy {
     }
 
     pub fn new_local(base: &Path) -> Box<dyn DestinationProxy> {
-        let cfg = crate::trust_artifacts_integration::local_destination_config(base);
+        let cfg = super::local_destination_config(base);
         let d = rivet::destination_for_tests::create_destination(&cfg)
             .expect("create_destination for tempdir must succeed");
         Box::new(Boxed(d))

@@ -3,10 +3,7 @@
 use chrono::{Datelike, Timelike};
 use serde_json::Value as Json;
 
-use crate::source::cdc::checkpoint_identity;
-use crate::source::cdc::value::{
-    FixRefusal, MysqlCellFix, RivetValue, epoch_text, parse_enum_labels,
-};
+use super::value::{FixRefusal, MysqlCellFix, RivetValue, epoch_text, parse_enum_labels};
 
 /// The mark of a written type whose text depends on a server time zone other than UTC.
 pub const LOCAL_ZONE: &str = " local";
@@ -265,8 +262,8 @@ impl Retyped {
                  what MySQL made of it. {} {}",
                 self.written,
                 self.now,
-                checkpoint_identity::ALTER_BACK,
-                checkpoint_identity::RECOVER
+                super::checkpoint_identity::ALTER_BACK,
+                super::checkpoint_identity::RECOVER
             ),
             code: Some(crate::error::codes::SOURCE_CDC_CELL_UNSUPPORTED),
             by_value: false,

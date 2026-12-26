@@ -6,8 +6,8 @@ use std::sync::Arc;
 use mysql::binlog::events::{OptionalMetaExtractor, OptionalMetadataField, TableMapEvent};
 use mysql::consts::ColumnType;
 
-use crate::mysql::column_charset::{BINARY_COLLATION, Charset};
-use crate::mysql::folded_name::Spelling;
+use super::column_charset::{BINARY_COLLATION, Charset};
+use super::folded_name::Spelling;
 use crate::source::cdc::mysql_retype::LOCAL_ZONE;
 use crate::source::cdc::value::WireLabels;
 

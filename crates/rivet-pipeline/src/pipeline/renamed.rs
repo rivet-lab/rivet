@@ -2,8 +2,6 @@
 
 use crate::config::Config;
 use crate::error::Result;
-use crate::pipeline::chunked;
-use crate::pipeline::cli;
 use crate::state::{ProgressKey, StateStore};
 
 /// The newest progress for what `key` reads and where it delivers that is held by a name `config` declares no more, as (name, cursor).
@@ -15,13 +13,13 @@ pub(super) fn renamed_from(
     Ok(state
         .progress_under_other_names(key)?
         .into_iter()
-        .find(|(name, _)| cli::owner_of(config, name).is_none()))
+        .find(|(name, _)| super::cli::owner_of(config, name).is_none()))
 }
 
 /// Why the progress of `from` cannot move to `export` under `config`; `None` when `rivet state accept` moves it.
 fn stays_with_the_old_name(config: &Config, export: &str, from: &str) -> Option<String> {
-    use crate::pipeline::cli::Owner;
-    match cli::owner_of(config, export)? {
+    use super::cli::Owner;
+    match super::cli::owner_of(config, export)? {
         Owner::PartitionChild(_) => Some(
             "the progress of an export with `partition_by` is held per partition, and \
              `rivet state accept` does not move it"
@@ -98,7 +96,8 @@ pub(super) fn accept_renamed(
     if stays_with_the_old_name(config, export, &from).is_some() {
         return Err(renamed_error(config, key, (&from, &cursor)));
     }
-    let _from = chunked::claim_export_progress(state, &from, &key.source, "move its progress")?;
+    let _from =
+        super::chunked::claim_export_progress(state, &from, &key.source, "move its progress")?;
     state.accept_renamed(key, &from)?;
     Ok(Some(format!(
         "stored progress (cursor `{cursor}`) held by the name `{from}` is moved to `{export}` by \

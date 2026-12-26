@@ -1,15 +1,12 @@
-use crate::destination::azure;
-use crate::destination::cloud;
-use crate::destination::s3;
 use crate::error::codes;
 use anyhow::OrCode as _;
 use opendal::Operator;
 use opendal::services::Gcs;
 use std::sync::Arc;
 
+use super::cloud::{CloudBackend, CloudDestination};
+use super::transport::{GoogleIdentity, through_rivet_http};
 use crate::config::{DestinationConfig, DestinationCredential};
-use crate::destination::cloud::{CloudBackend, CloudDestination};
-use crate::destination::transport::{GoogleIdentity, through_rivet_http};
 use crate::error::Result;
 use crate::gcp_auth;
 
@@ -17,8 +14,8 @@ use crate::gcp_auth;
 pub(crate) fn operator_for(config: &DestinationConfig) -> Result<Operator> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match config.destination_type {
-        crate::config::DestinationType::S3 => s3::S3Backend::build_operator(config),
-        crate::config::DestinationType::Azure => azure::AzureBackend::build_operator(config),
+        crate::config::DestinationType::S3 => super::s3::S3Backend::build_operator(config),
+        crate::config::DestinationType::Azure => super::azure::AzureBackend::build_operator(config),
         _ => GcsBackend::build_operator(config),
     }
 }
@@ -72,7 +69,7 @@ impl GcsStore {
     }
 
     fn wrap(async_op: Operator) -> Result<Self> {
-        let runtime = cloud::io_runtime()?;
+        let runtime = super::cloud::io_runtime()?;
         let _guard = runtime.enter();
         let async_op = async_op.layer(crate::destination::cloud::retry_layer(
             LOAD_STORE_RETRIES,
@@ -579,7 +576,6 @@ mod tests {
 
 #[cfg(test)]
 mod token_endpoint_tests {
-    use crate::destination::gcs;
     use crate::destination::transport::{GoogleIdentity, through_rivet_http};
     use crate::gcp_auth::AdcCredentials;
     use crate::test_stub::http::{
@@ -647,7 +643,7 @@ mod token_endpoint_tests {
             credentials_file: Some(key.display().to_string()),
             ..Default::default()
         };
-        let op = gcs::operator_for(&cfg).unwrap();
+        let op = super::operator_for(&cfg).unwrap();
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

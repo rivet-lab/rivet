@@ -491,7 +491,7 @@ fn remove_cleanup(store: &GcsStore, cleanup: &Cleanup) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod lease_skip_message_tests {
-    use crate::load::staging::lease_skip_message;
+    use super::lease_skip_message;
 
     #[test]
     fn a_lease_skip_printed_before_the_load_does_not_claim_the_load_succeeded() {

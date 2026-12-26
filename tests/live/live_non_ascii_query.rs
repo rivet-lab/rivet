@@ -3,9 +3,9 @@
 //! query spelled in ASCII. Every cell runs both spellings and re-reads the destination:
 //! the row count, the keys, the names and the literal itself.
 
+use super::live_planner_zero_rows::{delivered_values, insert_rows, source_values, spelled};
 use crate::common::need::{Mongo, needs};
 use crate::common::*;
-use crate::live_planner_zero_rows::{delivered_values, insert_rows, source_values, spelled};
 use rivet::config::SourceType;
 use std::collections::BTreeSet;
 

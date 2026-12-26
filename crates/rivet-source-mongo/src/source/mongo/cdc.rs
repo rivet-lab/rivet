@@ -1,9 +1,6 @@
 //! **Layer: Execution** — MongoDB CDC via change streams.
 
 use crate::error::codes;
-use crate::source::mongo;
-use crate::source::mongo::column_grants;
-use crate::source::mongo::id_types;
 use anyhow::OrCode as _;
 use futures_util::StreamExt;
 use mongodb::action::Action;
@@ -12,13 +9,13 @@ use mongodb::change_stream::ChangeStream as DriverStream;
 use mongodb::change_stream::event::{ChangeStreamEvent, OperationType};
 use mongodb::options::{FullDocumentBeforeChangeType, FullDocumentType};
 
+use super::{MongoSession, document_to_json, id_to_string};
 use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, ReadableColumns,
 };
-use crate::source::mongo::{MongoSession, document_to_json, id_to_string};
 use std::collections::HashMap;
 
 /// The two fixed image columns, matching the batch JSON-blob schema.
@@ -58,7 +55,7 @@ impl Capture {
         let hidden_only = seeded!(
             "mongo-cdc-hidden-only-update-delivered",
             false,
-            column_grants::is_hidden_only_update(
+            super::column_grants::is_hidden_only_update(
                 &self.projected,
                 cse.ns.as_ref().and_then(|n| n.coll.as_deref()),
                 &cse.operation_type,
@@ -110,7 +107,7 @@ struct IdWatch {
     /// The collections a keyed `load:` merges by `_id`; a second `_id` type in one is refused.
     keyed_tables: Vec<String>,
     /// The `_id` types delivered per collection, persisted in the checkpoint.
-    delivered: id_types::IdTypes,
+    delivered: super::id_types::IdTypes,
     /// Heterogeneous-`_id` warn state, mirroring the batch full-scan warning ([`super::MongoSource::warn_if_heterogeneous_id`]).
     first: Option<Option<u8>>,
     warned: bool,
@@ -119,7 +116,7 @@ struct IdWatch {
 impl IdWatch {
     /// Record the `_id` of `cse`, refused when a keyed collection already delivered another type; the first mix is warned of.
     fn admit(&mut self, cse: &ChangeStreamEvent<Document>) -> Result<()> {
-        id_types::admit_change(
+        super::id_types::admit_change(
             &mut self.delivered,
             &self.keyed_tables,
             cse.ns.as_ref().and_then(|n| n.coll.as_deref()),
@@ -129,12 +126,12 @@ impl IdWatch {
             .document_key
             .as_ref()
             .and_then(|dk| dk.get("_id"))
-            .and_then(mongo::id_bracket);
+            .and_then(super::id_bracket);
         if hetero_should_warn(&mut self.first, self.warned, bracket) {
             log::warn!(target: "rivet::source::mongo::cdc",
                 "mongodb cdc: heterogeneous `_id` types across the \
                  change stream: {}",
-                mongo::hetero_id_guidance()
+                super::hetero_id_guidance()
             );
             self.warned = true;
         }
@@ -572,7 +569,7 @@ async fn server_identity(
             .database(db)
             .run_command(doc! { "isMaster": 1 })
             .await
-            .map_err(|_| hello_err),
+            .map_err(|_is_master_err| hello_err),
     }
 }
 
@@ -620,7 +617,7 @@ fn encode_resume_token(
     let mut buf = Vec::new();
     doc.to_writer(&mut buf)
         .or_code(&codes::INTERNAL_SOURCE_INVARIANT)?;
-    let hex = mongo::bytes_to_hex(&buf);
+    let hex = super::bytes_to_hex(&buf);
     let data = doc.get_str("_data").ok();
     if data.is_none() && doc.get("_data").is_some() {
         crate::rivet_bail!(
@@ -696,10 +693,11 @@ impl MongoChangeStream {
             .unwrap_or_default();
         let known = loaded
             .as_ref()
-            .map(|pos| id_types::IdTypes::from_checkpoint(&pos.0))
+            .map(|pos| super::id_types::IdTypes::from_checkpoint(&pos.0))
             .unwrap_or_default();
-        let id_types =
-            id_types::guard_keyed(known, keyed_tables, |c| id_types::id_span_on(&session, c))?;
+        let id_types = super::id_types::guard_keyed(known, keyed_tables, |c| {
+            super::id_types::id_span_on(&session, c)
+        })?;
         let resume = loaded.map(|pos| decode_resume_token(&pos.0)).transpose()?;
         let is_fresh = resume.is_none();
         if !configured_tables.is_empty() {
@@ -726,7 +724,9 @@ impl MongoChangeStream {
                     .optional(cap.before_image_request(), |w, v| {
                         w.full_document_before_change(v)
                     })
-                    .optional(column_grants::stream_pipeline(grants), |w, p| w.pipeline(p))
+                    .optional(super::column_grants::stream_pipeline(grants), |w, p| {
+                        w.pipeline(p)
+                    })
                     .max_await_time(std::time::Duration::from_millis(500))
                     .resume_after(resume)
                     .await
@@ -742,7 +742,7 @@ impl MongoChangeStream {
                 canonical,
                 db_name,
                 tables: configured_tables.to_vec(),
-                projected: column_grants::projected_collections(grants),
+                projected: super::column_grants::projected_collections(grants),
             },
             bound,
             ids: IdWatch {
@@ -1230,6 +1230,23 @@ impl ChangeStream for MongoChangeStream {
 
 #[cfg(test)]
 mod tests {
+    /// A server that answers neither identity command is an error, not an empty identity.
+    #[test]
+    fn a_server_that_does_not_answer_has_no_identity() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let answer = runtime.block_on(async {
+            let client =
+                mongodb::Client::with_uri_str("mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=50")
+                    .await
+                    .unwrap();
+            server_identity(&client, "shop").await
+        });
+        assert!(answer.is_err(), "{answer:?}");
+    }
+
     /// Three pure decisions a mutation run over this file found ungraded.
     #[test]
     fn only_a_ddl_on_a_captured_collection_is_refused() {
@@ -1317,18 +1334,18 @@ mod tests {
     /// The oversize predicate recognises EITHER spelling, and the capability string tells the truth about the version it describes.
     #[test]
     fn a_standalone_server_is_named_by_either_spelling_of_40573() {
-        assert!(cdc::names_standalone(
+        assert!(super::names_standalone(
             "Kind: Command failed: Error code 40573 (Location40573): The $changeStream stage \
              is only supported on replica sets, labels: {}"
         ));
-        assert!(cdc::names_standalone("Error code 40573 (Location40573)"));
-        assert!(cdc::names_standalone(
+        assert!(super::names_standalone("Error code 40573 (Location40573)"));
+        assert!(super::names_standalone(
             "The $changeStream stage is only supported on replica sets"
         ));
-        assert!(!cdc::names_standalone(
+        assert!(!super::names_standalone(
             "Kind: Command failed: Error code 286 (ChangeStreamHistoryLost)"
         ));
-        assert!(cdc::STANDALONE_MESSAGE.contains("`mode: full`"));
+        assert!(super::STANDALONE_MESSAGE.contains("`mode: full`"));
     }
 
     /// Error 286 by its code name is a log gap, worded as one and ending in the re-baseline remedy.
@@ -1337,13 +1354,13 @@ mod tests {
         const LOST: &str = "Kind: Command failed: Error code 286 (ChangeStreamHistoryLost): \
                             Resume of change stream was not possible, as the resume point may \
                             no longer be in the oplog., labels: {}";
-        assert!(cdc::names_history_lost(LOST));
-        assert!(!cdc::names_history_lost(
+        assert!(super::names_history_lost(LOST));
+        assert!(!super::names_history_lost(
             "Kind: Command failed: Error code 40573 (Location40573): The $changeStream stage \
              is only supported on replica sets"
         ));
         assert_eq!(
-            cdc::history_lost_message(LOST),
+            super::history_lost_message(LOST),
             format!(
                 "mongodb cdc: the oplog no longer holds the checkpoint's resume token — it \
                  rolled past the checkpoint, and the changes between the token and the oldest \
@@ -1355,19 +1372,19 @@ mod tests {
 
     #[test]
     fn the_oversize_predicate_and_the_capability_string_say_what_they_mean() {
-        assert!(cdc::names_oversize_event(
+        assert!(super::names_oversize_event(
             "Executor error during getMore :: caused by :: BSONObj size: 18874897 is invalid"
         ));
-        assert!(cdc::names_oversize_event(
+        assert!(super::names_oversize_event(
             "PlanExecutor error during aggregation :: BSONObjectTooLarge"
         ));
         assert!(
-            !cdc::names_oversize_event("not authorized on db to execute command"),
+            !super::names_oversize_event("not authorized on db to execute command"),
             "an unrelated error must NOT be diagnosed as oversize — that would send \
              an operator to shrink documents over a permissions problem"
         );
 
-        let cap = |major: u32| cdc::MongoCdcCapability {
+        let cap = |major: u32| super::MongoCdcCapability {
             server_version: format!("{major}.0.0"),
             major,
             is_replica_set: true,
@@ -1397,7 +1414,7 @@ mod tests {
     #[test]
     fn the_pre_image_request_follows_the_server_version() {
         let req = |version: &str, major: u32| {
-            cdc::MongoCdcCapability {
+            super::MongoCdcCapability {
                 server_version: version.to_string(),
                 major,
                 is_replica_set: true,
@@ -1422,7 +1439,6 @@ mod tests {
     }
 
     use super::*;
-    use crate::source::mongo::cdc;
     use serde_json::json;
 
     /// The exact input libFuzzer crashed on (nightly Fuzz, run 31998520492, 2026-08-17).
@@ -1839,12 +1855,10 @@ mod ordinal_tests {
 
 #[cfg(test)]
 mod error_code_tests {
-    use crate::source::mongo::cdc;
-
     /// A checkpoint of a shape no rivet wrote is the checkpoint refusal (exit 5).
     #[test]
     fn an_unrecognised_resume_token_checkpoint_is_refused_by_code() {
-        let err = cdc::decode_resume_token(&serde_json::json!({ "foo": 1 })).unwrap_err();
+        let err = super::decode_resume_token(&serde_json::json!({ "foo": 1 })).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
     }
 
@@ -1871,13 +1885,13 @@ mod error_code_tests {
     #[test]
     fn a_second_id_bracket_warns_once() {
         let mut first = None;
-        assert!(!cdc::hetero_should_warn(&mut first, false, Some(0)));
+        assert!(!super::hetero_should_warn(&mut first, false, Some(0)));
         assert_eq!(first, Some(Some(0)));
-        assert!(!cdc::hetero_should_warn(&mut first, false, Some(0)));
-        assert!(cdc::hetero_should_warn(&mut first, false, Some(2)));
-        assert!(!cdc::hetero_should_warn(&mut first, true, Some(2)));
+        assert!(!super::hetero_should_warn(&mut first, false, Some(0)));
+        assert!(super::hetero_should_warn(&mut first, false, Some(2)));
+        assert!(!super::hetero_should_warn(&mut first, true, Some(2)));
         let mut unrecorded = None;
-        assert!(!cdc::hetero_should_warn(&mut unrecorded, true, Some(0)));
+        assert!(!super::hetero_should_warn(&mut unrecorded, true, Some(0)));
         assert_eq!(unrecorded, None);
     }
 
@@ -1887,7 +1901,7 @@ mod error_code_tests {
         let dir = tempfile::tempdir().unwrap();
         let ckpt = dir.path().join("o.ckpt");
         let url = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300";
-        cdc::pin_checkpoint_at_current(url, None, &ckpt).unwrap_err();
+        super::pin_checkpoint_at_current(url, None, &ckpt).unwrap_err();
         assert!(!ckpt.exists());
     }
 }
@@ -1977,7 +1991,7 @@ mod vanished_document_tests {
 
 #[cfg(test)]
 mod unfound_and_tier_log_tests {
-    use crate::source::mongo::cdc::{MongoCdcCapability, warn_unfound_collections};
+    use super::{MongoCdcCapability, warn_unfound_collections};
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
 
     fn names(of: &[&str]) -> Vec<String> {
@@ -2096,8 +2110,8 @@ mod engine_interface_tests {
 
 #[cfg(test)]
 mod stream_answer_tests {
+    use super::MongoChangeStream;
     use crate::source::cdc::{ChangeStream, DrainMode, RowImage};
-    use crate::source::mongo::cdc::MongoChangeStream;
     use crate::source::mongo::fake_server::FakeMongo;
 
     /// A Mongo stream reads whole rows, answers no retention warning, resolved identity or readable columns, and hands out a frontier only once it drained.

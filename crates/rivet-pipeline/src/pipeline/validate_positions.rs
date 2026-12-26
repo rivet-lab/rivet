@@ -51,7 +51,7 @@ fn read_pos_column(body: Vec<u8>) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for batch in reader {
         let batch = batch.or_code(&codes::INTERNAL_TYPE_BUILDER)?;
-        let idx = batch.schema().index_of("__pos").map_err(|_| {
+        let idx = batch.schema().index_of("__pos").map_err(|_absent| {
             crate::error::coded(
                 crate::error::codes::VALIDATE_UNVERIFIED,
                 "part has no __pos column — not a CDC output?".to_string(),
@@ -194,8 +194,7 @@ fn check_order(items: &[(u32, String)]) -> (Option<String>, Option<String>, Vec<
 mod v016_checkpoint_compat {
     //! A checkpoint written by rivet 0.16 must still LOAD and still yield the same resume coordinates.
 
-    use crate::pipeline::validate_positions;
-    use crate::pipeline::validate_positions::parse_pos;
+    use super::parse_pos;
     use crate::source::cdc::Position;
     use rivet_core::facade::change_order::{Key, Val};
 
@@ -236,7 +235,7 @@ mod v016_checkpoint_compat {
 
     #[test]
     fn the_position_verdict_the_order_check_and_the_lsn_key_all_answer_for_themselves() {
-        use crate::pipeline::validate_positions::{PositionCheck, check_order, parse_pos};
+        use super::{PositionCheck, check_order, parse_pos};
 
         assert!(
             PositionCheck::default().is_ok(),
@@ -343,7 +342,7 @@ mod v016_checkpoint_compat {
                 ..Default::default()
             })
             .expect("local destination");
-        let got = validate_positions::check_positions(&dest, "cdc")
+        let got = super::check_positions(&dest, "cdc")
             .expect("a correct export must not fail validation because a nested leg exists");
         assert_eq!(
             got.parts, 1,
@@ -420,7 +419,7 @@ mod v016_checkpoint_compat {
         let (dir, dest) = dest_with_part("cdc-000000.parquet");
         write_manifest(&dir, "manifest-r1.json", "r1", "cdc-000000.parquet", true);
         write_manifest(&dir, "manifest-r2.json", "r2", "collected.parquet", false);
-        let got = validate_positions::check_positions(&dest, "cdc").expect("positions");
+        let got = super::check_positions(&dest, "cdc").expect("positions");
         assert_eq!((got.parts, got.rows), (1, 2));
         assert!(got.violations.is_empty(), "{:?}", got.violations);
     }
@@ -436,7 +435,7 @@ mod v016_checkpoint_compat {
             serde_json::to_string(&m).expect("serialize"),
         )
         .expect("manifest");
-        let got = validate_positions::check_positions(&dest, "cdc").expect("positions");
+        let got = super::check_positions(&dest, "cdc").expect("positions");
         assert_eq!(
             (got.rows, got.altered.len(), got.violations.len()),
             (0, 1, 0)
@@ -450,7 +449,7 @@ mod v016_checkpoint_compat {
         let (dir, dest) = dest_with_part("cdc-000000.parquet");
         write_manifest(&dir, "manifest-r2.json", "r2", "collected.parquet", false);
         write_manifest(&dir, "manifest.json", "r1", "cdc-000000.parquet", true);
-        let got = validate_positions::check_positions(&dest, "cdc").expect("positions");
+        let got = super::check_positions(&dest, "cdc").expect("positions");
         assert_eq!((got.parts, got.rows), (1, 2));
         assert!(got.violations.is_empty(), "{:?}", got.violations);
     }

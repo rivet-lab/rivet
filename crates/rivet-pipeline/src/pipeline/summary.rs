@@ -1,11 +1,9 @@
 //! **Layer: Observability**
 
+use super::ipc::{self, ChildEvent};
+use super::{format_bytes, multi_export_mode, strip_chunked_recovery_hint};
 use crate::journal::{PlanSnapshot, RunEvent, RunJournal};
 use crate::manifest::ManifestPart;
-use crate::pipeline::ipc::{self, ChildEvent};
-use crate::pipeline::keyset;
-use crate::pipeline::parent_ui;
-use crate::pipeline::{format_bytes, multi_export_mode, strip_chunked_recovery_hint};
 use crate::plan::ResolvedRunPlan;
 
 /// Build a `PlanSnapshot` from a `ResolvedRunPlan`.
@@ -90,7 +88,7 @@ pub struct RunSummary {
     /// ADR-0029: WHY the coverage was short, when it was.
     pub column_checksums_short_cover: bool,
     /// ADR-0028: the run-wide tail ledger the runners FEED as they commit (schema seen, per-part checksums, shape bytes) and that `finalize::finalize_export`.
-    pub(crate) ledger: crate::pipeline::commit::CommitLedger,
+    pub(crate) ledger: super::commit::CommitLedger,
     /// Cursor range this run covered (incremental strategies).
     pub cursor_column: Option<String>,
     pub cursor_low: Option<String>,
@@ -208,7 +206,10 @@ pub(crate) fn run_part_prefix(run_id: &str, export_name: &str) -> String {
 impl RunSummary {
     /// Record the key a keyset run starts after, and whether that is the table's first page.
     pub(super) fn keyset_starts_after(&mut self, incremental: bool, after: Option<String>) {
-        self.from_first_key = Some(keyset::reads_from_first_key(incremental, after.as_deref()));
+        self.from_first_key = Some(super::keyset::reads_from_first_key(
+            incremental,
+            after.as_deref(),
+        ));
         self.cursor_low = after;
     }
 
@@ -442,7 +443,7 @@ impl RunSummary {
         };
 
         use std::io::Write;
-        let mut buf = parent_ui::sanitize_terminal(&block);
+        let mut buf = super::parent_ui::sanitize_terminal(&block);
         buf.push('\n');
         let stderr = std::io::stderr();
         let mut handle = stderr.lock();

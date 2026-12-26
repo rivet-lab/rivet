@@ -34,8 +34,8 @@ use crate::common::*;
 
 use rivet::types::target::ExportTarget;
 
-use crate::helpers::{PgCleanup, run_pg_matrix_export, setup_pg_matrix_table};
-use crate::kind_load::assert_every_kind_is_read_as_reported;
+use super::helpers::{PgCleanup, run_pg_matrix_export, setup_pg_matrix_table};
+use super::kind_load::assert_every_kind_is_read_as_reported;
 
 use std::path::Path;
 use std::process::Command;

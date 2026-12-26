@@ -2,12 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::state::StateRef;
-use crate::state::migrations::tests;
-use crate::state::migrations::{
+use super::{
     MIGRATIONS, PG_MIGRATIONS, PG_VERSION_DDL, SQLITE_VERSION_DDL, TABLE_ROLES, TableRole,
     created_table_names,
 };
+use crate::state::StateRef;
 
 /// Declares the ladders, one per `StateRef` variant, with `ALL` and each one's variant name read from the declaration.
 macro_rules! ladders {
@@ -793,7 +792,7 @@ fn a_column_widened_on_the_postgres_ladder_only_changes_the_census() {
 
 #[test]
 fn the_census_model_agrees_with_the_postgres_catalog_at_every_version() {
-    let url = match tests::live_pg_state_url() {
+    let url = match super::tests::live_pg_state_url() {
         Ok(url) => url,
         Err(why) => return crate::skip_log::skip_live(why),
     };

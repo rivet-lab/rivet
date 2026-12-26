@@ -1,6 +1,6 @@
 //! The SQL the BigQuery loader runs: `LOAD DATA`, the change-log DDL, the adoption and rebuild scripts, and the catalog probes.
 
-use crate::bigquery::*;
+use super::*;
 use crate::load::plan::{Rename, file_name};
 
 /// `CREATE TABLE IF NOT EXISTS` for the change log, partitioned as the load declares and clustered on `cluster_by` (capped at BigQuery's 4 clustering columns.

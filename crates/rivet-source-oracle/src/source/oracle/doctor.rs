@@ -5,11 +5,9 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig, MongoConfig, TlsConfig};
 use crate::error::Result;
 use crate::source::engine_interface::EngineInterface;
-use crate::source::oracle;
-use crate::source::oracle::cdc;
 use crate::source::preflight::{DoctorCheck, EngineDoctor, HarmNote, restore_or_recover};
 
-impl EngineDoctor for oracle::OracleEngine {
+impl EngineDoctor for super::OracleEngine {
     fn check_source_auth(
         &self,
         url: &str,
@@ -21,7 +19,7 @@ impl EngineDoctor for oracle::OracleEngine {
 
     fn harm_permission_note(&self) -> Option<HarmNote> {
         Some(HarmNote {
-            sample: |url, tls| oracle::OracleSource::sample_harm_views(url, tls).ok(),
+            sample: |url, tls| super::OracleSource::sample_harm_views(url, tls).ok(),
             text: "[note] This Oracle user cannot read V$SYSSTAT / V$SYSTEM_EVENT, so source-harm \
                    metrics and governor pressure will be absent. Data extraction is unaffected. \
                    Grant with: GRANT SELECT_CATALOG_ROLE TO your_user; (or SELECT on V_$SYSSTAT and \
@@ -57,7 +55,7 @@ fn oracle_checks(
         let name = format!("CDC checkpoint (export '{}')", e.name);
         let problem = match crate::source::cdc::Position::load(&path) {
             Ok(None) => None,
-            Ok(Some(pos)) => cdc::checkpoint_problem(&pos, &path.display().to_string()),
+            Ok(Some(pos)) => super::cdc::checkpoint_problem(&pos, &path.display().to_string()),
             Err(why) => Some(why.to_string()),
         };
         let ok = problem.is_none();
@@ -72,7 +70,7 @@ fn oracle_checks(
         .iter()
         .flat_map(|e| e.table.iter().chain(e.tables.iter().flatten()).cloned())
         .collect();
-    for (name, verdict) in cdc::prerequisites(url, tls, &tables)? {
+    for (name, verdict) in super::cdc::prerequisites(url, tls, &tables)? {
         checks.push(prerequisite_check(name, verdict));
     }
     Ok(())

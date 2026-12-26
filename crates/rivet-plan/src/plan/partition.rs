@@ -674,7 +674,7 @@ mod tests {
 
 #[cfg(test)]
 mod date_literal_dialect_tests {
-    use crate::plan::partition::{PartitionRange, build_range_query, date_literal};
+    use super::{PartitionRange, build_range_query, date_literal};
     use crate::sql::dialect::SqlEngine;
     use crate::sql::dialect::date_format as date_literal_format;
     use chrono::NaiveDate;

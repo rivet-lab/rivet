@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use rivet_scenarios::{Delivered, Destination};
 
-use crate::common::{
+use super::{
     declared_part_claims, duckdb_declared_dir_pairs, duckdb_dir_parquet_i64, files_with_extension,
 };
 

@@ -243,7 +243,7 @@ fn single_int_pk_mysql(
     let (schema, table) = qualified_table.schema_and_name();
     let schema = match schema {
         Some(schema) => schema.to_string(),
-        None => answered(crate::mysql::current_database(conn).map(Some)).unwrap_or_default(),
+        None => answered(super::current_database(conn).map(Some)).unwrap_or_default(),
     };
     let col = answered(conn.exec_first(
         "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
@@ -307,8 +307,6 @@ fn column_has_index_mysql(
 
 #[cfg(test)]
 mod tests {
-    use crate::mysql::preflight;
-
     #[test]
     fn the_schema_verdict_codes_a_missing_table_and_names_the_other_schema_errors() {
         use crate::config::ExportConfig;
@@ -323,11 +321,9 @@ mod tests {
                 code,
             })
         };
-        let missing = preflight::mysql_schema_error(
-            server(1146, "Table 'rivet.orders' doesn't exist"),
-            &orders,
-        )
-        .expect("a missing table is a verdict");
+        let missing =
+            super::mysql_schema_error(server(1146, "Table 'rivet.orders' doesn't exist"), &orders)
+                .expect("a missing table is a verdict");
         assert_eq!(
             crate::error::error_code(&missing),
             Some("RIVET_SOURCE_TABLE_NOT_FOUND"),
@@ -345,7 +341,7 @@ mod tests {
             ),
             (1064, "You have an error in your SQL syntax"),
         ] {
-            let err = preflight::mysql_schema_error(server(code, message), &orders)
+            let err = super::mysql_schema_error(server(code, message), &orders)
                 .unwrap_or_else(|| panic!("MySQL error {code} is a schema verdict"));
             let text = format!("{err:#}");
             assert!(
@@ -355,7 +351,7 @@ mod tests {
             );
         }
         assert!(
-            preflight::mysql_schema_error(server(1213, "Deadlock found"), &orders).is_none(),
+            super::mysql_schema_error(server(1213, "Deadlock found"), &orders).is_none(),
             "an operational error stays fail-soft"
         );
     }

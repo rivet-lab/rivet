@@ -643,12 +643,16 @@ fn decode_id_cursor(token: &str) -> Result<Bson> {
     {
         return Ok(id.clone());
     }
-    ObjectId::parse_str(token).map(Bson::ObjectId).map_err(|_| {
-        crate::error::coded(
-            crate::error::codes::STATE_CURSOR_INCOMPARABLE,
-            format!("MongoDB keyset cursor '{token}' is neither a typed token nor ObjectId hex"),
-        )
-    })
+    ObjectId::parse_str(token)
+        .map(Bson::ObjectId)
+        .map_err(|_not_an_id| {
+            crate::error::coded(
+                crate::error::codes::STATE_CURSOR_INCOMPARABLE,
+                format!(
+                    "MongoDB keyset cursor '{token}' is neither a typed token nor ObjectId hex"
+                ),
+            )
+        })
 }
 
 fn hex_to_bytes(s: &str) -> Result<Vec<u8>> {
@@ -1262,27 +1266,26 @@ mod tests {
             "a view has no UUID and is the same view"
         );
     }
-    use crate::source::mongo;
     use mongodb::bson::oid::ObjectId;
 
     #[test]
     fn batch_byte_cap_is_exact_mib() {
-        assert_eq!(mongo::mongo_batch_byte_cap(Some(10)), 10 * 1024 * 1024);
-        assert_eq!(mongo::mongo_batch_byte_cap(None), 256 * 1024 * 1024);
-        assert_eq!(mongo::mongo_batch_byte_cap(Some(0)), 256 * 1024 * 1024);
+        assert_eq!(super::mongo_batch_byte_cap(Some(10)), 10 * 1024 * 1024);
+        assert_eq!(super::mongo_batch_byte_cap(None), 256 * 1024 * 1024);
+        assert_eq!(super::mongo_batch_byte_cap(Some(0)), 256 * 1024 * 1024);
     }
 
     #[test]
     fn batch_byte_cap_is_clamped_below_the_i32_offset_ceiling() {
         let ceiling = usize::try_from(i32::MAX).unwrap();
         for mb in [2048usize, 4096, 65_536, usize::MAX / (1024 * 1024)] {
-            let cap = mongo::mongo_batch_byte_cap(Some(mb));
+            let cap = super::mongo_batch_byte_cap(Some(mb));
             assert!(
                 cap < ceiling,
                 "max_batch_memory_mb={mb} yields cap {cap} >= i32::MAX ({ceiling}) — would overflow the Utf8 offset builder"
             );
         }
-        assert_eq!(mongo::mongo_batch_byte_cap(Some(256)), 256 * 1024 * 1024);
+        assert_eq!(super::mongo_batch_byte_cap(Some(256)), 256 * 1024 * 1024);
     }
 
     #[test]
@@ -1591,8 +1594,8 @@ mod error_code_tests {
 
 #[cfg(test)]
 mod collection_identity_tests {
+    use super::fake_server::FakeMongo;
     use super::*;
-    use crate::source::mongo::fake_server::FakeMongo;
     use crate::tuning::SourceTuning;
 
     const FIRST: [u8; 16] = [1; 16];
@@ -1902,7 +1905,7 @@ mod collection_identity_tests {
 
 #[cfg(test)]
 mod no_cursor_timeout_tests {
-    use crate::source::mongo::sets_no_cursor_timeout;
+    use super::sets_no_cursor_timeout;
 
     /// An unconfigured `no_cursor_timeout` stays off whatever the collection looked like at open.
     #[test]

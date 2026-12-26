@@ -4,9 +4,8 @@ use percent_encoding::utf8_percent_encode;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::config::capability::{EngineCapabilities as _, url_form};
-use crate::config::gcp_secret;
-use crate::config::resolve::resolve_env_vars;
+use super::capability::{EngineCapabilities as _, url_form};
+use super::resolve::resolve_env_vars;
 use crate::secret::Secret;
 use crate::tuning::{TuningConfig, TuningProfile};
 use crate::url_text::{CredentialsEnd, USERINFO, credentials_end};
@@ -365,16 +364,17 @@ impl SourceConfig {
                     });
                     resolve_env_vars(p.expose())?
                 }
-                (None, Some(env), None) => crate::host_env::operator_var(env).map_err(|_| {
+                (None, Some(env), None) => crate::host_env::operator_var(env).map_err(|e| {
                     crate::error::coded(
                         crate::error::codes::CONFIG_SECRET_UNSET,
                         format!(
-                            "source: env var '{0}' is not set (referenced by password_env).\n  Hint: export the value before running, e.g.\n      export {0}='your-database-password'",
-                            env
+                            "source: env var '{0}' {1} (referenced by password_env).\n  Hint: export the value before running, e.g.\n      export {0}='your-database-password'",
+                            env,
+                            crate::host_env::why_unreadable(&e)
                         ),
                     )
                 })?,
-                (None, None, Some(secret)) => gcp_secret::gcp_secret(secret)?
+                (None, None, Some(secret)) => super::gcp_secret::gcp_secret(secret)?
                     .expose()
                     .trim_end_matches(['\r', '\n'])
                     .to_string(),
@@ -505,12 +505,13 @@ impl SourceConfig {
         let (raw, source) = match (&self.url, &self.url_env, &self.url_file, &self.url_secret) {
             (Some(_), None, None, None) => (self.inline_url_text(), UrlSource::InlineYaml),
             (None, Some(env), None, None) => (
-                crate::host_env::operator_var(env).map_err(|_| {
+                crate::host_env::operator_var(env).map_err(|e| {
                     crate::error::coded(
                         crate::error::codes::CONFIG_SECRET_UNSET,
                         format!(
-                            "source: env var '{0}' is not set (referenced by url_env).\n  Hint: export the value before running, e.g.\n      export {0}='postgresql://user:pass@host:5432/dbname'\n  Or change `url_env: {0}` in your config to a different env var name.",
-                            env
+                            "source: env var '{0}' {1} (referenced by url_env).\n  Hint: export the value before running, e.g.\n      export {0}='postgresql://user:pass@host:5432/dbname'\n  Or change `url_env: {0}` in your config to a different env var name.",
+                            env,
+                            crate::host_env::why_unreadable(&e)
                         ),
                     )
                 })?,
@@ -532,7 +533,7 @@ impl SourceConfig {
                 UrlSource::File(file),
             ),
             (None, None, None, Some(secret)) => (
-                gcp_secret::gcp_secret(secret)?.expose().trim().to_string(),
+                super::gcp_secret::gcp_secret(secret)?.expose().trim().to_string(),
                 UrlSource::Secret(secret),
             ),
             _ => crate::config_bail!(crate::error::codes::CONFIG_SOURCE_CONNECTION_INVALID,
@@ -692,13 +693,11 @@ pub(super) fn mixed_connection_methods() -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
-    use crate::config::gcp_secret;
-
     use super::*;
 
     #[test]
     fn a_source_state_key_names_the_server_and_database_without_credentials() {
-        use crate::config::source::{SourceType, source_state_key};
+        use super::{SourceType, source_state_key};
         let k = source_state_key(
             SourceType::Postgres,
             "postgresql://u:secret@Db.host:5432/app?sslmode=require",
@@ -723,7 +722,7 @@ mod tests {
 
     #[test]
     fn an_at_sign_after_the_authority_does_not_make_two_hosts_one_source() {
-        use crate::config::source::{SourceType, source_state_key, url_form};
+        use super::{SourceType, source_state_key, url_form};
         for engine in SourceType::ALL {
             let scheme = url_form(engine).scheme;
             for tail in [
@@ -751,7 +750,7 @@ mod tests {
 
     #[test]
     fn a_keyword_password_holding_an_at_sign_stays_out_of_the_source_key() {
-        use crate::config::source::{SourceType, source_state_key};
+        use super::{SourceType, source_state_key};
         let k = source_state_key(
             SourceType::Mssql,
             "sqlserver://127.0.0.1:1;databaseName=app;user=sa;password=p@Sekret9;encrypt=true",
@@ -769,7 +768,7 @@ mod tests {
 
     #[test]
     fn a_source_key_names_the_default_port_the_url_left_out() {
-        use crate::config::source::{SourceType::*, canonical_source_key, source_state_key};
+        use super::{SourceType::*, canonical_source_key, source_state_key};
         for (engine, scheme, port) in [
             (Postgres, "postgresql", 5432),
             (Mysql, "mysql", 3306),
@@ -819,7 +818,7 @@ mod tests {
 
     #[test]
     fn a_search_path_set_through_the_url_is_read_and_nothing_else_is() {
-        use crate::config::source::{SourceType::*, url_search_path as sp};
+        use super::{SourceType::*, url_search_path as sp};
         assert_eq!(
             sp("postgresql://h/db?options=-csearch_path%3DSales"),
             "sales"
@@ -853,7 +852,7 @@ mod tests {
 
     #[test]
     fn a_raw_query_delimiter_in_the_password_does_not_merge_two_servers_into_one_scope() {
-        use crate::config::source::{SourceType, source_state_key};
+        use super::{SourceType, source_state_key};
         let a = source_state_key(SourceType::Postgres, "postgresql://app:k?9@h1:5432/a");
         let b = source_state_key(SourceType::Postgres, "postgresql://app:k#9@h2:5432/b");
         assert_eq!(a, "postgres://h1:5432/a");
@@ -938,11 +937,11 @@ mod tests {
     /// `url_secret` is a URL method and `password_secret` a structured one; each value is trimmed.
     #[test]
     fn a_secret_supplies_the_url_or_the_password() {
-        gcp_secret::prime(
+        super::super::gcp_secret::prime(
             "projects/p/secrets/url-of-test",
             "  postgresql://u:p@db.host:5432/app\n",
         );
-        gcp_secret::prime("projects/p/secrets/pw-of-test", "s3cret\r\n");
+        super::super::gcp_secret::prime("projects/p/secrets/pw-of-test", "s3cret\r\n");
 
         let mut src = make_source(SourceType::Postgres);
         src.url_secret = Some("projects/p/secrets/url-of-test".into());

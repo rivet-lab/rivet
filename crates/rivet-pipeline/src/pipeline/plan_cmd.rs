@@ -1,13 +1,11 @@
 //! **`rivet plan`** — build and display a `PlanArtifact` without executing.
 
 use anyhow::OrCode as _;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
-use crate::pipeline::planning;
-use crate::pipeline::pool;
 use crate::plan::diagnostic::HealthVerdict;
 use crate::plan::preflight::get_export_diagnostic;
 use crate::plan::{
@@ -20,8 +18,8 @@ use crate::plan::{
 };
 use crate::state::StateStore;
 
-use crate::pipeline::chunked::{chunk_plan_fingerprint, chunk_windows};
-use crate::pipeline::run_set::RunSet;
+use super::chunked::{chunk_plan_fingerprint, chunk_windows};
+use super::run_set::RunSet;
 
 /// Output format for `rivet plan`.
 pub enum PlanOutputFormat {
@@ -89,7 +87,7 @@ pub fn run_plan_command(
     engines: crate::source::engine_interface::Engines,
     config_path: &str,
     export_name: Option<&str>,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
     format: PlanOutputFormat,
     annotate_waves: bool,
     date: Option<chrono::NaiveDate>,
@@ -301,15 +299,15 @@ fn refuse_what_run_refuses(
     config: &Config,
     config_path: &str,
     export_name: Option<&str>,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
 ) -> Result<()> {
-    for (_, verdict) in planning::plan_run(
+    for (_, verdict) in super::planning::plan_run(
         engines,
         config,
         config_path,
         export_name,
         params,
-        planning::PlanFlags::default(),
+        super::planning::PlanFlags::default(),
         false,
     )? {
         verdict?;
@@ -324,14 +322,14 @@ fn build_plan_artifact(
     export: &crate::config::ExportConfig,
     config_path: &str,
     config_dir: &Path,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
     state: &StateStore,
     date: Option<chrono::NaiveDate>,
     sealing: bool,
 ) -> Result<(PlanArtifact, PrioritizationInputs, ExportRecommendation)> {
-    let mut plan = planning::build_plan_coded(engines, config, export, config_dir, params)?;
+    let mut plan = super::planning::build_plan_coded(engines, config, export, config_dir, params)?;
     if sealing && export.partition_by.is_some() {
-        planning::refuse_to_seal(&plan)?;
+        super::planning::refuse_to_seal(&plan)?;
     }
     if let Some(note) = partitioned_preview_note(export) {
         log::warn!("{note}");
@@ -573,7 +571,7 @@ fn print_pool_estimate(
     source: &str,
     state: &StateStore,
 ) {
-    let predicted = pool::predict_items(
+    let predicted = super::pool::predict_items(
         state,
         source,
         artifacts.iter().map(|a| {
@@ -582,11 +580,12 @@ fn print_pool_estimate(
                 safe_of.get(&a.export_name).copied().unwrap_or(false),
             )
         }),
-        &std::collections::HashMap::new(),
+        &BTreeMap::new(),
     );
-    let items: Vec<pool::PoolItem> = predicted.iter().map(|(i, _)| i.clone()).collect();
-    let classified: Vec<pool::PredictedFrom> = predicted.iter().map(|(_, f)| f.clone()).collect();
-    let (measured, attempt_n, placeholder_n) = pool::classification_counts(&classified);
+    let items: Vec<super::pool::PoolItem> = predicted.iter().map(|(i, _)| i.clone()).collect();
+    let classified: Vec<super::pool::PredictedFrom> =
+        predicted.iter().map(|(_, f)| f.clone()).collect();
+    let (measured, attempt_n, placeholder_n) = super::pool::classification_counts(&classified);
     let estimated = attempt_n + placeholder_n;
     let total: f64 = items.iter().map(|i| i.predicted_secs).sum();
     println!(
@@ -595,15 +594,15 @@ fn print_pool_estimate(
     );
     println!("    sequential: {:.0} min", total / 60.0);
     for m in [2usize, 4, 6] {
-        let mk = pool::predicted_makespan_secs(&items, m);
-        let floor = pool::makespan_floor_secs(&items, m);
+        let mk = super::pool::predicted_makespan_secs(&items, m);
+        let floor = super::pool::makespan_floor_secs(&items, m);
         println!(
             "    pool M={m}: {:.0} min  (floor max(longest,total/M) = {:.0})",
             mk / 60.0,
             floor / 60.0
         );
     }
-    if let Some(hedge) = pool::lower_bound_hedge(attempt_n, placeholder_n) {
+    if let Some(hedge) = super::pool::lower_bound_hedge(attempt_n, placeholder_n) {
         println!("    {hedge}");
     }
     println!(
@@ -754,7 +753,7 @@ fn history_pack_items(
                 state,
                 crate::state::RunScope::new(name, source),
             );
-            if matches!(from, pool::PredictedFrom::Measured(_)) {
+            if matches!(from, super::pool::PredictedFrom::Measured(_)) {
                 measured_n += 1;
             }
             let (secs, rss) = (from.secs(), peak_rss.unwrap_or(150));
@@ -983,11 +982,10 @@ fn parse_export_name(line: &str) -> Option<(usize, String)> {
 
 #[cfg(test)]
 mod tests {
-    use crate::pipeline::plan_cmd;
-    use crate::pipeline::plan_cmd::per_export_output_path;
+    use super::per_export_output_path;
     use std::path::Path;
 
-    use crate::pipeline::plan_cmd::{
+    use super::{
         ExportFields, PlanWriteReport, apply_field_annotations, apply_order_line,
         effective_parallel_safe, effective_wave, fields_to_write, history_pack_items,
         plan_write_report, refuse_annotate_scoped_to_export, repack_from_history,
@@ -997,7 +995,7 @@ mod tests {
     #[test]
     fn a_verdict_no_warning_explains_is_explained_unless_it_is_efficient() {
         use crate::plan::diagnostic::HealthVerdict;
-        let said = |v, s| plan_cmd::unexplained_verdict(&v, s);
+        let said = |v, s| super::unexplained_verdict(&v, s);
         assert_eq!(said(HealthVerdict::Efficient, Some("add an index")), None);
         assert_eq!(
             said(HealthVerdict::Degraded, Some("add an index")).as_deref(),
@@ -1024,14 +1022,14 @@ mod tests {
         )
         .expect("the fixture config loads");
         assert_eq!(
-            plan_cmd::partitioned_preview_note(&cfg.exports[0]).as_deref(),
+            super::partitioned_preview_note(&cfg.exports[0]).as_deref(),
             Some(
                 "plan: 'events' is a `partition_by` export: its plan is a preview of the whole \
                  table, and `rivet apply <plan-file>` refuses it — the per-partition exports exist \
                  only when the config runs (`rivet apply <config.yaml>` or `rivet run`)"
             )
         );
-        assert_eq!(plan_cmd::partitioned_preview_note(&cfg.exports[1]), None);
+        assert_eq!(super::partitioned_preview_note(&cfg.exports[1]), None);
     }
 
     /// A sealed artifact refuses the `{partition}` token of a `partition_by` export by code; an unsealed preview and an export without `partition_by` build.
@@ -1049,7 +1047,7 @@ mod tests {
         .expect("the fixture config loads");
         let state = crate::state::StateStore::open_in_memory().expect("state");
         let build = |i: usize, sealing: bool| {
-            plan_cmd::build_plan_artifact(
+            super::build_plan_artifact(
                 crate::pipeline::TEST_ENGINES,
                 &cfg,
                 &cfg.exports[i],
@@ -1086,7 +1084,7 @@ mod tests {
     /// The chunked key span is INCLUSIVE of both boundaries, and floored at 0.
     #[test]
     fn chunked_key_span_counts_both_boundaries_and_never_goes_negative() {
-        use crate::pipeline::plan_cmd::chunked_key_span;
+        use super::chunked_key_span;
         assert_eq!(chunked_key_span(1, 30), 30);
         assert_eq!(chunked_key_span(100, 100), 1, "one ordinal is one row");
         assert_eq!(chunked_key_span(-5, 5), 11);
@@ -1393,12 +1391,12 @@ mod tests {
     /// --annotate-waves + --export is a category error.
     #[test]
     fn annotate_waves_refuses_to_be_scoped_to_one_export() {
-        let err = plan_cmd::run_plan_command(
+        let err = super::run_plan_command(
             crate::pipeline::TEST_ENGINES,
             "/nonexistent/rivet.yaml",
             Some("just_me"),
             None,
-            plan_cmd::PlanOutputFormat::Pretty,
+            super::PlanOutputFormat::Pretty,
             true,
             None,
         )
@@ -1677,7 +1675,7 @@ mod tests {
     /// The pool advisory must never share STDOUT with the machine document.
     #[test]
     fn the_pool_advisory_never_shares_stdout_with_the_json_document() {
-        use crate::pipeline::plan_cmd::{PlanOutputFormat, pool_estimate_is_printable};
+        use super::{PlanOutputFormat, pool_estimate_is_printable};
         assert!(!pool_estimate_is_printable(
             &PlanOutputFormat::Json(None),
             2
@@ -1693,7 +1691,7 @@ mod tests {
     /// Field find (2026-08-13 pool dogfood): a chunked export on a NON-UNIQUE key (a versioned table, ~2.5 rows per key value) has `catalog > span`, and the old span-always-wins rule under-reported ~831M rows as the ~333M key span.
     #[test]
     fn chunked_row_estimate_prefers_catalog_when_key_is_provably_non_unique() {
-        use crate::pipeline::plan_cmd::chunked_row_estimate;
+        use super::chunked_row_estimate;
         assert_eq!(
             chunked_row_estimate(Some(333_000_000), Some(831_000_000), false, false),
             Some(831_000_000),
@@ -1718,7 +1716,7 @@ mod tests {
     /// `chunk_by_days` ordinals are DAYS, so the span is not a row figure at all.
     #[test]
     fn a_by_days_span_is_a_day_count_and_never_a_row_estimate() {
-        use crate::pipeline::plan_cmd::chunked_row_estimate;
+        use super::chunked_row_estimate;
         assert_eq!(
             chunked_row_estimate(Some(1095), Some(831_000_000), false, true),
             Some(831_000_000),
@@ -1736,7 +1734,7 @@ mod tests {
     /// `plan` over a source it cannot read ends with a code, the cause, and the cause's exit class.
     #[test]
     fn a_plan_over_an_unreadable_source_fails_by_code_with_the_causes_exit_class() {
-        let missing = plan_cmd::source_unreadable(
+        let missing = super::source_unreadable(
             "orders",
             test_anyhow!("preflight: relation \"orders\" does not exist (SQLSTATE 42P01)"),
         );
@@ -1849,11 +1847,9 @@ mod tests {
         let path = dir.path().join("rivet.yaml");
         std::fs::write(&path, "exports:\n  - name: orders\n    mode: full\n").unwrap();
         let config = path.to_str().unwrap();
-        let written = plan_cmd::write_plan_fields_to_config(
-            config,
-            &wave_fields(&[("orders", 3), ("gone", 1)]),
-        )
-        .unwrap();
+        let written =
+            super::write_plan_fields_to_config(config, &wave_fields(&[("orders", 3), ("gone", 1)]))
+                .unwrap();
         assert_eq!(
             written.into_iter().collect::<Vec<_>>(),
             ["orders".to_string()]
@@ -1863,7 +1859,7 @@ mod tests {
             "exports:\n  - name: orders\n    wave: 3\n    mode: full\n"
         );
         let missing = dir.path().join("absent.yaml");
-        let err = plan_cmd::write_plan_fields_to_config(
+        let err = super::write_plan_fields_to_config(
             missing.to_str().unwrap(),
             &wave_fields(&[("orders", 3)]),
         )
@@ -1906,7 +1902,7 @@ mod tests {
     /// A quoted export name is read as its bare name, in either quote style and before a trailing comment.
     #[test]
     fn a_quoted_export_name_is_read_as_its_bare_name() {
-        let parsed = |line: &str| plan_cmd::parse_export_name(line);
+        let parsed = |line: &str| super::parse_export_name(line);
         assert_eq!(
             parsed("  - name: \"orders\""),
             Some((2, "orders".to_string()))
@@ -1964,7 +1960,7 @@ mod tests {
             .expect("the fixture config loads")
         };
         let refuse = |cfg: &crate::config::Config| {
-            plan_cmd::refuse_what_run_refuses(
+            super::refuse_what_run_refuses(
                 crate::pipeline::TEST_ENGINES,
                 cfg,
                 "rivet.yaml",

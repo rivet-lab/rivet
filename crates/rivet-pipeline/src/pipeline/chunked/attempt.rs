@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use crate::error::Result;
 use crate::pipeline::RunSummary;
-use crate::pipeline::chunked;
 use crate::pipeline::retry::{Attempt, RetryClass, classify_error, retry_backoff_ms, should_retry};
 use crate::plan::ResolvedRunPlan;
 
@@ -31,7 +30,7 @@ pub(super) fn reuses_idle_connection(attempt: u32) -> bool {
 
 /// A source for `attempt`: an idle connection on the first, a fresh one on a retry.
 pub(super) fn open_for_attempt(
-    idle: &chunked::IdleSources,
+    idle: &super::IdleSources,
     cfg: &crate::config::SourceConfig,
     attempt: u32,
 ) -> Result<Box<dyn crate::source::Source>> {

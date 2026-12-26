@@ -135,7 +135,7 @@ fn timed_out(e: anyhow::Error, statement_timeout_s: u64) -> anyhow::Error {
         .downcast_ref::<postgres::Error>()
         .is_some_and(|e| e.code() == Some(&postgres::error::SqlState::QUERY_CANCELED));
     if cancelled && statement_timeout_s > 0 {
-        return crate::source::StatementDurationTimeout::postgres(statement_timeout_s).into();
+        return super::StatementDurationTimeout::postgres(statement_timeout_s).into();
     }
     e
 }
@@ -567,7 +567,7 @@ fn introspect_pg_on(
         .iter()
         .map(|row| (row.get(0), row.get(1)))
         .collect();
-    let keyset_keys = crate::source::keyset_keys_primary_first(&keyset_columns);
+    let keyset_keys = super::keyset_keys_primary_first(&keyset_columns);
 
     let int_columns: Vec<String> = client
         .query(
@@ -601,7 +601,7 @@ fn pg_run_export(
     built_sql: &str,
     tuning: &SourceTuning,
     column_overrides: &ColumnOverrides,
-    sink: &mut dyn crate::source::BatchSink,
+    sink: &mut dyn super::BatchSink,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> Result<(usize, bool)> {
     let mut guard = PgTxnGuard::begin_with(client, &set_local_limits(tuning.limits()))
@@ -748,7 +748,7 @@ impl Catalog for PostgresSource {
     }
 
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
-        let joined = crate::source::Source::query_scalar(self, &primary_key_sql(table))?;
+        let joined = super::Source::query_scalar(self, &primary_key_sql(table))?;
         Ok(crate::source::split_key_list(joined))
     }
 
@@ -808,7 +808,7 @@ impl Catalog for PostgresSource {
     }
 }
 
-impl crate::source::Source for PostgresSource {
+impl super::Source for PostgresSource {
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
     fn refuse_unstreamable(&mut self, _table: TableName<'_>) -> Result<()> {
@@ -832,8 +832,8 @@ impl crate::source::Source for PostgresSource {
 
     fn export(
         &mut self,
-        request: &crate::source::ExportRequest<'_>,
-        sink: &mut dyn crate::source::BatchSink,
+        request: &super::ExportRequest<'_>,
+        sink: &mut dyn super::BatchSink,
     ) -> Result<()> {
         let built: BuiltQuery =
             build_export_query(request, crate::sql::dialect::SqlEngine::Postgres)?;
@@ -1118,15 +1118,14 @@ fn empty_result_needs_schema(had_schema: bool) -> bool {
 mod tests {
     use crate::connect::postgres::wire_recorder::{Answer, BEGIN_PINNED, answering_server, sent};
     use crate::source::Source as _;
-    use crate::source::postgres;
 
     /// What `read` returns from a server that refuses every prepared statement with `sqlstate`, and what it was sent after the dial.
     fn refused<T>(
         sqlstate: &'static str,
-        read: impl FnOnce(&mut postgres::PostgresSource) -> crate::error::Result<T>,
+        read: impl FnOnce(&mut super::PostgresSource) -> crate::error::Result<T>,
     ) -> (bool, Vec<String>) {
         let (url, queries) = answering_server(Answer::Error(sqlstate));
-        let mut source = postgres::PostgresSource::connect(&url).unwrap();
+        let mut source = super::PostgresSource::connect(&url).unwrap();
         source.limits.lock_timeout_s = 2;
         let e = read(&mut source)
             .err()
@@ -1178,9 +1177,9 @@ mod tests {
                 columns: vec![25, 25],
                 rows: vec![vec![Some(b"id".to_vec()), Some(ty.as_bytes().to_vec())]],
             }]));
-            let mut client = postgres::connect_client(&url, None).expect("connect to the stub");
+            let mut client = super::connect_client(&url, None).expect("connect to the stub");
             let key =
-                postgres::single_int_pk_on(&mut client, crate::sql::TableName::written("orders"))
+                super::single_int_pk_on(&mut client, crate::sql::TableName::written("orders"))
                     .expect("the key is read");
             assert_eq!(key.as_deref(), want);
             drop(client);
@@ -1190,15 +1189,15 @@ mod tests {
 
     #[test]
     fn an_empty_result_gets_an_empty_schema_and_a_read_one_does_not() {
-        assert!(postgres::empty_result_needs_schema(false));
-        assert!(!postgres::empty_result_needs_schema(true));
+        assert!(super::empty_result_needs_schema(false));
+        assert!(!super::empty_result_needs_schema(true));
     }
 
     /// A NOT NULL column cannot be null and a nullable one can.
     #[test]
     fn a_base_column_may_be_null_exactly_when_it_is_not_declared_not_null() {
-        assert!(!postgres::column_may_be_null(true));
-        assert!(postgres::column_may_be_null(false));
+        assert!(!super::column_may_be_null(true));
+        assert!(super::column_may_be_null(false));
     }
 
     /// A view definition is followed only while tracing is on and fewer than VIEW_DEPTH views were crossed.
@@ -1206,13 +1205,13 @@ mod tests {
     fn a_view_is_followed_only_while_traced_and_under_the_depth_bound() {
         let def = || Some("SELECT 1".to_string());
         assert_eq!(
-            postgres::view_to_follow(def(), true, 0).as_deref(),
+            super::view_to_follow(def(), true, 0).as_deref(),
             Some("SELECT 1")
         );
-        assert!(postgres::view_to_follow(def(), true, postgres::VIEW_DEPTH - 1).is_some());
-        assert!(postgres::view_to_follow(def(), true, postgres::VIEW_DEPTH).is_none());
-        assert!(postgres::view_to_follow(def(), false, 0).is_none());
-        assert!(postgres::view_to_follow(None, true, 0).is_none());
+        assert!(super::view_to_follow(def(), true, super::VIEW_DEPTH - 1).is_some());
+        assert!(super::view_to_follow(def(), true, super::VIEW_DEPTH).is_none());
+        assert!(super::view_to_follow(def(), false, 0).is_none());
+        assert!(super::view_to_follow(None, true, 0).is_none());
     }
 
     /// Only a one-column primary key of an integer type is auto-resolved.
@@ -1221,16 +1220,16 @@ mod tests {
         let key = |c: &str, t: &str| (c.to_string(), t.to_string());
         for ty in ["int2", "int4", "int8"] {
             assert_eq!(
-                postgres::single_int_pk_of(&[key("id", ty)], "public.t").as_deref(),
+                super::single_int_pk_of(&[key("id", ty)], "public.t").as_deref(),
                 Some("id")
             );
         }
-        assert!(postgres::single_int_pk_of(&[key("id", "uuid")], "public.t").is_none());
-        assert!(postgres::single_int_pk_of(&[key("id", "text")], "public.t").is_none());
+        assert!(super::single_int_pk_of(&[key("id", "uuid")], "public.t").is_none());
+        assert!(super::single_int_pk_of(&[key("id", "text")], "public.t").is_none());
         assert!(
-            postgres::single_int_pk_of(&[key("a", "int4"), key("b", "int4")], "public.t").is_none()
+            super::single_int_pk_of(&[key("a", "int4"), key("b", "int4")], "public.t").is_none()
         );
-        assert!(postgres::single_int_pk_of(&[], "public.t").is_none());
+        assert!(super::single_int_pk_of(&[], "public.t").is_none());
     }
 
     /// Numeric columns with a valid precision and scale are hinted; every other column is left out.
@@ -1238,7 +1237,7 @@ mod tests {
     fn numeric_hints_keep_only_numeric_columns_with_valid_parameters() {
         let col =
             |n: &str, t: &str, p: Option<i32>, s: Option<i32>| (n.to_string(), t.to_string(), p, s);
-        let hints = postgres::numeric_hints_of(&[
+        let hints = super::numeric_hints_of(&[
             col("price", "numeric", Some(12), Some(2)),
             col("rate", "decimal", Some(5), Some(4)),
             col("id", "integer", Some(32), Some(0)),
@@ -1250,14 +1249,14 @@ mod tests {
         assert_eq!(hints.len(), 2);
         assert_eq!(hints["price"], (12, 2));
         assert_eq!(hints["rate"], (5, 4));
-        assert!(postgres::numeric_hints_of(&[col("id", "integer", Some(32), Some(0))]).is_none());
-        assert!(postgres::numeric_hints_of(&[]).is_none());
+        assert!(super::numeric_hints_of(&[col("id", "integer", Some(32), Some(0))]).is_none());
+        assert!(super::numeric_hints_of(&[]).is_none());
     }
 
     /// The primary-key read names the catalog, the key order and the table it resolves, quoting a quote in the name.
     #[test]
     fn the_primary_key_read_resolves_the_table_by_its_quoted_name_in_key_order() {
-        let sql = postgres::primary_key_sql(crate::sql::TableName::written("public.o'rders"));
+        let sql = super::primary_key_sql(crate::sql::TableName::written("public.o'rders"));
         assert!(
             sql.contains("string_agg(a.attname::pg_catalog.text, chr(31) ORDER BY k.ord)"),
             "{sql}"
@@ -1268,7 +1267,7 @@ mod tests {
 
     #[test]
     fn a_row_takes_the_heap_size_over_the_row_estimate() {
-        use crate::source::postgres::avg_row_bytes;
+        use super::avg_row_bytes;
         assert_eq!(avg_row_bytes(100, 8_192), Some(81));
         assert_eq!(avg_row_bytes(1, 8_192), Some(8_192));
         assert_eq!(avg_row_bytes(3, 2), Some(0));
@@ -1278,7 +1277,7 @@ mod tests {
     /// `information_schema` spells a decimal column `numeric`.
     #[test]
     fn only_numeric_and_decimal_are_numeric_information_types() {
-        use crate::source::postgres::is_pg_numeric_information_type;
+        use super::is_pg_numeric_information_type;
         for dt in [
             "numeric",
             "decimal",
@@ -1297,16 +1296,16 @@ mod tests {
     fn a_fresh_text_is_the_statement_and_a_comment_no_other_nonce_gives() {
         let sql = "SELECT * FROM (SELECT 1) AS _rivet_type_probe LIMIT 0";
         assert_eq!(
-            postgres::fresh_text(sql, 0xab),
+            super::fresh_text(sql, 0xab),
             "SELECT * FROM (SELECT 1) AS _rivet_type_probe LIMIT 0 /* rivet 00000000000000ab */"
         );
-        assert_ne!(postgres::fresh_text(sql, 1), postgres::fresh_text(sql, 2));
+        assert_ne!(super::fresh_text(sql, 1), super::fresh_text(sql, 2));
     }
 
     #[test]
     fn an_unreadable_probe_names_the_type_the_remedy_and_the_probe() {
         assert_eq!(
-            postgres::unreadable_probe("numeric", "SELECT max(\"id\") FROM t"),
+            super::unreadable_probe("numeric", "SELECT max(\"id\") FROM t"),
             "postgres: cannot read a planner probe's `numeric` value. rivet reads a probe as an \
              integer (int2, int4, int8, oid), float8, a string, a date, a timestamp or a uuid, \
              and never takes another type for \"no rows\". Chunk, page or partition this export \
@@ -1330,7 +1329,7 @@ mod tests {
             &CapRule::for_engine(
                 SqlEngine::Postgres,
                 budget_mb,
-                Some(postgres::pg_server_limit(work_mem)),
+                Some(super::pg_server_limit(work_mem)),
             ),
         )
     }
@@ -1346,7 +1345,7 @@ mod tests {
 
     #[test]
     fn a_short_fetch_drains_the_cursor() {
-        use crate::source::postgres::is_short_fetch;
+        use super::is_short_fetch;
         assert!(is_short_fetch(9, 10));
         assert!(
             !is_short_fetch(10, 10),
@@ -1357,7 +1356,7 @@ mod tests {
     /// The version branch of the checkpoint sampler, pinned offline.
     #[test]
     fn checkpoints_req_sql_matches_the_servers_catalog() {
-        use crate::source::postgres::checkpoints_req_sql;
+        use super::checkpoints_req_sql;
         let modern = checkpoints_req_sql(true);
         assert!(
             modern.contains("pg_stat_checkpointer") && modern.contains("num_requested"),
@@ -1377,7 +1376,7 @@ mod tests {
             "the not-yet-existing relation must never be named pre-17: {legacy}"
         );
     }
-    use crate::source::postgres::catalog_numeric_to_decimal_params;
+    use super::catalog_numeric_to_decimal_params;
 
     #[test]
     fn catalog_decimal_bounds() {
@@ -1398,7 +1397,7 @@ mod tests {
     /// A bare name is resolved by the server, a qualified one by its two folded parts, and the database is named only for a URL without one.
     #[test]
     fn the_schema_read_asks_for_each_name_of_the_query() {
-        use crate::source::postgres::schemas_of_sql;
+        use super::schemas_of_sql;
         let names = crate::sql::relations_read("SELECT * FROM Tab, \"O'x\", S.\"Tab\", d.s.t");
         let sql = schemas_of_sql(&names, false).unwrap();
         for part in [
@@ -1420,7 +1419,7 @@ mod tests {
     /// Only a URL with no database leaves it to the login's name.
     #[test]
     fn a_url_without_a_database_is_told_from_one_with_it() {
-        use crate::source::postgres::names_no_database;
+        use super::names_no_database;
         assert!(names_no_database("postgresql://u:p@h:5432"));
         assert!(names_no_database("postgresql://u:p@h:5432/"));
         assert!(!names_no_database("postgresql://u:p@h:5432/db"));
@@ -1430,7 +1429,7 @@ mod tests {
 
     #[test]
     fn parse_work_mem_handles_pg_units() {
-        use crate::source::postgres::parse_work_mem;
+        use super::parse_work_mem;
         assert_eq!(parse_work_mem("4MB"), Some(4 * 1024 * 1024));
         assert_eq!(parse_work_mem("16384kB"), Some(16384 * 1024));
         assert_eq!(parse_work_mem("1GB"), Some(1024 * 1024 * 1024));

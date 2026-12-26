@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use regex::Regex;
 
-use crate::journey_registry::{Parsed, Refused, parse};
+use super::journey_registry::{Parsed, Refused, parse};
 
 /// The `docs/SUMMARY.md` heading the user pages end at.
 const FIRST_INTERNAL_SECTION: &str = "# Evidence & quality";

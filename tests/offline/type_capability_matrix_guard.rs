@@ -10,7 +10,7 @@ use rivet_core::facade::types::target::ExportTarget;
 use rivet_core::facade::types::{TargetOutcome, TextForm};
 use serde_yaml_ng::Value;
 
-use crate::chunking_matrix_guard::{export_target_labels, source_engine_variants};
+use super::chunking_matrix_guard::{export_target_labels, source_engine_variants};
 
 const LEDGER: &str = "docs/type-capability-matrix.yaml";
 const DELIVERY_RS: &str = "crates/rivet-core/src/types/delivery.rs";

@@ -20,7 +20,7 @@ fn row_problems(s: &ArtifactScenario) -> Vec<String> {
 
 #[test]
 fn every_artifact_scenario_grades_something() {
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         SCENARIOS.len(),
         8,
         "scenarios in tests/scenarios/src/artifact.rs",

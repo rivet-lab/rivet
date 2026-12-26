@@ -448,7 +448,7 @@ mod tests {
     /// The legacy fold is XOR and the current one a wrapping sum.
     #[test]
     fn the_two_folds_combine_as_xor_and_as_a_wrapping_sum() {
-        use crate::source::value_checksum::Fold;
+        use super::Fold;
         assert_eq!(Fold::Xor.combine(0b1100, 0b1010), 0b0110);
         assert_eq!(Fold::Sum.combine(0b1100, 0b1010), 0b1_0110);
         assert_eq!(Fold::Sum.combine(u64::MAX, 2), 1);
@@ -459,8 +459,8 @@ mod tests {
     use arrow::array::Int64Array;
     use arrow::datatypes::{Field, Schema};
 
+    use super::samples::schema3;
     use super::*;
-    use crate::source::value_checksum::samples::schema3;
 
     /// Fake source cells mirroring `covered_arrays()` row-for-row: 3 rows per column, row 2 null.
     struct FakeCells;

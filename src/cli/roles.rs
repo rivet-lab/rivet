@@ -1,6 +1,6 @@
 //! Command role registry: every clap leaf command has one role, and each role says which product invariants apply to it.
 
-use crate::cli::args::{Cli, Commands, SchemaKind, StateAction};
+use super::args::{Cli, Commands, SchemaKind, StateAction};
 
 /// What a leaf command is for; the role alone decides which invariants apply to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

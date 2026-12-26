@@ -22,7 +22,7 @@
 use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 
-use crate::helpers::{PgCleanup, run_pg_matrix_export, setup_pg_matrix_table};
+use super::helpers::{PgCleanup, run_pg_matrix_export, setup_pg_matrix_table};
 
 // ─── PostgreSQL matrix → CSV → DuckDB ──────────────────────────────────────
 

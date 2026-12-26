@@ -612,11 +612,14 @@ fn mysql_table_stats(url: &str, schema: Option<&str>) -> anyhow::Result<String> 
 fn pgbouncer_query(sql: &str) -> anyhow::Result<String> {
     let admin_url = crate::host_env::EnvVar::PgbouncerAdminUrl
         .var()
-        .map_err(|_| {
+        .map_err(|e| {
             crate::error::coded(
                 crate::error::codes::CONFIG_SECRET_UNSET,
-                "PGBOUNCER_ADMIN_URL not set. \
-             Example: postgresql://pgbouncer@127.0.0.1:6432/pgbouncer",
+                format!(
+                    "PGBOUNCER_ADMIN_URL {}. \
+                     Example: postgresql://pgbouncer@127.0.0.1:6432/pgbouncer",
+                    crate::host_env::why_unreadable(&e)
+                ),
             )
         })?;
     let mut client = pg_connect(&admin_url)?;
@@ -831,12 +834,11 @@ mod tests {
 mod error_code_tests {
     #[test]
     fn an_unknown_method_or_tool_is_refused_by_code() {
-        let err = crate::mcp::dispatch("nope", &serde_json::json!({}), None, None).unwrap_err();
+        let err = super::dispatch("nope", &serde_json::json!({}), None, None).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
-        let err =
-            crate::mcp::dispatch("tools/call", &serde_json::json!({}), None, None).unwrap_err();
+        let err = super::dispatch("tools/call", &serde_json::json!({}), None, None).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
-        let err = crate::mcp::call_tool("nope", &serde_json::Value::Null, None, None).unwrap_err();
+        let err = super::call_tool("nope", &serde_json::Value::Null, None, None).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
     }
 }

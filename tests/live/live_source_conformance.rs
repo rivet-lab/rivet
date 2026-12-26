@@ -324,7 +324,7 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         }
         SourceMethod::QueryScalar => answers_scalars(s, engine, table),
         SourceMethod::QueryScalarWithin => {
-            crate::live_keyset_parallel::assert_scalar_within_obeys_on(engine, s);
+            super::live_keyset_parallel::assert_scalar_within_obeys_on(engine, s);
         }
         SourceMethod::LimitStatements => stops_at_the_lock_limit(s, engine),
         SourceMethod::ReplicationSlotExists => tells_a_slot(s, engine),
@@ -386,7 +386,7 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
     let described = |s: &mut Noted| s.catalog().type_mappings(&query, &Default::default());
     s.limit_statements(LOCK_LIMIT).unwrap();
     assert_eq!(described(s).unwrap().len(), 2);
-    if let Some(_held) = crate::live_stop_class::locked_against_readers(engine, &table) {
+    if let Some(_held) = super::live_stop_class::locked_against_readers(engine, &table) {
         let started = std::time::Instant::now();
         described(s).expect_err("the table is locked");
         let waited = started.elapsed().as_millis();

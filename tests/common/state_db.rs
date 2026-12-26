@@ -8,8 +8,6 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use crate::common::cells;
-use crate::common::state;
 use rivet::state::StateRef;
 use rusqlite::{Connection, types::ValueRef};
 
@@ -50,7 +48,7 @@ const _: () = {
     while i < StateBackend::ALL.len() {
         let b = StateBackend::ALL[i];
         assert!(
-            cells::same(b.variant_name(), StateRef::VARIANT_NAMES[i]),
+            super::cells::same(b.variant_name(), StateRef::VARIANT_NAMES[i]),
             "StateBackend::ALL follows the StateRef variants in declaration order"
         );
         assert!(
@@ -131,7 +129,7 @@ impl StateAt {
             .rev()
             .find(|(k, _)| *k == "RIVET_STATE_URL")
             .map(|(_, v)| v.to_string())
-            .or_else(state::state_url_under_test)
+            .or_else(super::state::state_url_under_test)
             .unwrap_or_default();
         StateAt::from_url(&url, config_dir)
     }

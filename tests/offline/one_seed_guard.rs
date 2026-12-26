@@ -1,6 +1,6 @@
 //! ADR-0043 H14 step 2, one seed per engine: three counts, each zero, of the seed files and stand entries that are not the one seed.
 
-use crate::stand::{
+use super::stand::{
     ComposeService, Entry, Loader, Mount, Seed, Stand, Subject, read_services, stand, tracked_paths,
 };
 use regex::Regex;

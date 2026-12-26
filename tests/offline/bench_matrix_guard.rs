@@ -80,7 +80,7 @@ fn engine_of(name: &str) -> Option<SourceType> {
 fn smoke_engines() -> BTreeSet<String> {
     let out = std::process::Command::new("python3")
         .args([SMOKE, "--list-engines"])
-        .current_dir(crate::nonvacuity::repo_root())
+        .current_dir(super::nonvacuity::repo_root())
         .output()
         .expect("python3 is a prerequisite of every gate script in this repo");
     assert!(
@@ -134,7 +134,7 @@ fn tool_flags(command: &str) -> BTreeSet<String> {
     let module = module_of(command);
     let out = std::process::Command::new("python3")
         .args(["-m", &module, "--help"])
-        .current_dir(crate::nonvacuity::repo_root())
+        .current_dir(super::nonvacuity::repo_root())
         .output()
         .expect("python3 is a prerequisite of every gate script in this repo");
     assert!(
@@ -155,7 +155,7 @@ fn tool_flags(command: &str) -> BTreeSet<String> {
 fn python_lines(code: &str, arg: &str) -> Vec<String> {
     let out = std::process::Command::new("python3")
         .args(["-c", code, arg])
-        .current_dir(crate::nonvacuity::repo_root())
+        .current_dir(super::nonvacuity::repo_root())
         .output()
         .expect("python3 is a prerequisite of every gate script in this repo");
     assert!(
@@ -214,7 +214,7 @@ fn mongo_text_surface(text: &str) -> (BTreeSet<String>, BTreeSet<String>) {
 
 /// The collections the Mongo seed files fill, and those whose size `RIVET_SEED_SIZES` overrides.
 fn mongo_seed_surface() -> (BTreeSet<String>, BTreeSet<String>) {
-    let root = crate::nonvacuity::repo_root();
+    let root = super::nonvacuity::repo_root();
     let mut collections = BTreeSet::new();
     let mut env_knobs = BTreeSet::new();
     for file in MONGO_SEEDS {
@@ -242,7 +242,7 @@ fn nonzero_sites(files: &[(String, String)]) -> Vec<String> {
 
 /// Every `seeds/fixture/*.sql` file, as (repo-relative path, text), sorted by path.
 fn fixture_sql() -> Vec<(String, String)> {
-    let dir = crate::nonvacuity::repo_root().join(FIXTURE_SQL);
+    let dir = super::nonvacuity::repo_root().join(FIXTURE_SQL);
     let mut files: Vec<(String, String)> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .filter_map(Result::ok)
@@ -512,10 +512,10 @@ fn missing_references(root: &std::path::Path, text: &str) -> Vec<String> {
 
 #[test]
 fn every_engine_the_bench_matrix_names_is_a_source_type() {
-    let text = crate::nonvacuity::subject_text(BENCH_MATRIX);
+    let text = super::nonvacuity::subject_text(BENCH_MATRIX);
     let v: Value = serde_yaml_ng::from_str(&text).unwrap();
     let names = engine_spellings(&v);
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         names.len(),
         6,
         &format!("engine spellings in {BENCH_MATRIX}"),
@@ -526,9 +526,9 @@ fn every_engine_the_bench_matrix_names_is_a_source_type() {
 
 #[test]
 fn every_harm_metrics_key_is_an_engine_the_harness_reads() {
-    let v: Value = serde_yaml_ng::from_str(&crate::nonvacuity::subject_text(BENCH_MATRIX)).unwrap();
+    let v: Value = serde_yaml_ng::from_str(&super::nonvacuity::subject_text(BENCH_MATRIX)).unwrap();
     let engines = smoke_engines();
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         engines.len(),
         4,
         &format!("--engine choices in {SMOKE}"),
@@ -561,7 +561,7 @@ fn a_harm_key_the_harness_does_not_choose_is_unread() {
 
 #[test]
 fn every_seed_size_block_passes_the_seed_checks() {
-    let v: Value = serde_yaml_ng::from_str(&crate::nonvacuity::subject_text(BENCH_MATRIX)).unwrap();
+    let v: Value = serde_yaml_ng::from_str(&super::nonvacuity::subject_text(BENCH_MATRIX)).unwrap();
     let tool = v
         .get("seed")
         .map(|s| text_at(s, "tool"))
@@ -775,9 +775,9 @@ fn a_size_that_is_no_non_negative_integer_is_a_problem() {
 
 #[test]
 fn every_file_the_bench_matrix_points_to_exists() {
-    let text = crate::nonvacuity::subject_text(BENCH_MATRIX);
-    let root = crate::nonvacuity::repo_root();
-    crate::nonvacuity::require_enumerated(
+    let text = super::nonvacuity::subject_text(BENCH_MATRIX);
+    let root = super::nonvacuity::repo_root();
+    super::nonvacuity::require_enumerated(
         references(&text).len(),
         3,
         &format!("file references in {BENCH_MATRIX}"),
@@ -821,7 +821,7 @@ fn a_path_and_a_dotted_module_are_references_and_a_gone_one_is_missing() {
         ]
     );
     assert_eq!(
-        missing_references(&crate::nonvacuity::repo_root(), text),
+        missing_references(&super::nonvacuity::repo_root(), text),
         vec!["dev/bench/gone.py"]
     );
 }

@@ -1,10 +1,8 @@
 //! The preflight diagnosis of `rivet check` and `rivet plan`: the engine's facts about each export, judged by the shared verdict.
 
+use super::diagnostic::ExportDiagnostic;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
-use crate::plan::analysis;
-use crate::plan::diagnostic::ExportDiagnostic;
-use crate::plan::type_probe;
 use crate::source::engine_interface::{EngineInterface, Engines};
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
@@ -50,14 +48,17 @@ fn on_probe<T>(
 
 /// The diagnostic of one export: the engine's facts, judged by the shared verdict.
 fn diagnose(probe: &mut dyn ExportProbe, export: &ExportConfig) -> Result<ExportDiagnostic> {
-    Ok(analysis::assemble_diagnostic(export, probe.facts(export)?))
+    Ok(super::analysis::assemble_diagnostic(
+        export,
+        probe.facts(export)?,
+    ))
 }
 
 /// The tables the `mode: cdc` exports of `exports` capture, in order; a batch export names none.
 fn cdc_tables_of(exports: &[&ExportConfig]) -> Vec<String> {
     exports
         .iter()
-        .filter(|e| type_probe::is_stream(e))
+        .filter(|e| super::type_probe::is_stream(e))
         .flat_map(|e| crate::config::cdc_captured_tables(e))
         .collect()
 }

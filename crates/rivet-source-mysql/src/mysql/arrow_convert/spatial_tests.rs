@@ -1,7 +1,6 @@
 //! A MySQL spatial value is delivered as the hex of its standard WKB, or refused by code.
 
-use crate::mysql::arrow_convert;
-use crate::mysql::arrow_convert::BATCH_SRID_REMEDY;
+use super::BATCH_SRID_REMEDY;
 use crate::source::mysql_wire::{is_spatial_native, wkb_hex_of_internal};
 
 const POINT_1_2: &str = "0101000000000000000000f03f0000000000000040";
@@ -76,11 +75,9 @@ fn column(ty: mysql::consts::ColumnType) -> mysql::Column {
 fn a_spatial_column_is_text_unless_declared() {
     use crate::types::{ColumnOverrides, META_TEXT_FORM, RivetType};
     let col = column(mysql::consts::ColumnType::MYSQL_TYPE_GEOMETRY);
-    let (schema, types) = arrow_convert::mysql_schema_and_arrow_types(
-        std::slice::from_ref(&col),
-        &ColumnOverrides::new(),
-    )
-    .expect("spatial is delivered");
+    let (schema, types) =
+        super::mysql_schema_and_arrow_types(std::slice::from_ref(&col), &ColumnOverrides::new())
+            .expect("spatial is delivered");
     assert_eq!(types, [arrow::datatypes::DataType::Utf8]);
     assert_eq!(
         schema
@@ -92,7 +89,7 @@ fn a_spatial_column_is_text_unless_declared() {
     );
     let declared = ColumnOverrides::from([("c".to_string(), RivetType::Binary)]);
     let (schema, types) =
-        arrow_convert::mysql_schema_and_arrow_types(std::slice::from_ref(&col), &declared)
+        super::mysql_schema_and_arrow_types(std::slice::from_ref(&col), &declared)
             .expect("binary is read");
     assert_eq!(types, [arrow::datatypes::DataType::Binary]);
     assert!(schema.field(0).metadata().get(META_TEXT_FORM).is_none());
@@ -103,11 +100,9 @@ fn a_spatial_column_is_text_unless_declared() {
 fn an_unmapped_wire_type_is_still_refused_by_code() {
     use crate::types::ColumnOverrides;
     let col = column(mysql::consts::ColumnType::MYSQL_TYPE_NULL);
-    let err = arrow_convert::mysql_schema_and_arrow_types(
-        std::slice::from_ref(&col),
-        &ColumnOverrides::new(),
-    )
-    .expect_err("a NULL-typed column has no mapping");
+    let err =
+        super::mysql_schema_and_arrow_types(std::slice::from_ref(&col), &ColumnOverrides::new())
+            .expect_err("a NULL-typed column has no mapping");
     assert_eq!(
         err.downcast_ref::<crate::error::CodedError>()
             .map(|c| c.code()),
@@ -154,15 +149,14 @@ fn a_spatial_value_over_the_ceiling_is_refused_like_binary() {
     let wire = column(mysql::consts::ColumnType::MYSQL_TYPE_GEOMETRY);
     let batch = |overrides: &ColumnOverrides, limit: Option<usize>| {
         let (schema, types) =
-            arrow_convert::mysql_schema_and_arrow_types(std::slice::from_ref(&wire), overrides)
-                .unwrap();
+            super::mysql_schema_and_arrow_types(std::slice::from_ref(&wire), overrides).unwrap();
         let columns: std::sync::Arc<[mysql::Column]> = std::sync::Arc::from(vec![wire.clone()]);
         let rows = [mysql_common::row::new_row(
             vec![mysql::Value::Bytes(value.clone())],
             columns,
         )];
         let schema = std::sync::Arc::new(schema);
-        arrow_convert::rows_to_record_batch_typed(&schema, &types, &rows, limit)
+        super::rows_to_record_batch_typed(&schema, &types, &rows, limit)
     };
     let declared = ColumnOverrides::from([("c".to_string(), RivetType::Binary)]);
     for overrides in [&declared, &ColumnOverrides::new()] {

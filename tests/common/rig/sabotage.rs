@@ -5,9 +5,8 @@
 //! the same coded refusal twice. `rivet validate` reports instead of refusing: [`Rig::validate_fails`]
 //! holds it to exit 3 and the `RIVET_VERIFY_*` finding in its report, twice.
 
-use crate::common::rig::remedy;
-use crate::common::rig::remedy::{Said, said};
-use crate::common::rig::*;
+use super::remedy::{Said, said};
+use super::*;
 
 /// One way to damage a file of a destination.
 pub enum Damage<'a> {
@@ -147,7 +146,7 @@ pub(crate) fn survived(first: &Said, second: Option<&Said>) -> Result<Survived, 
         )),
         (Some(1..=5), Some(again)) => {
             if (again.exit, &again.code) == (first.exit, &first.code)
-                && remedy::same_words(&again.line, &first.line)
+                && super::remedy::same_words(&again.line, &first.line)
             {
                 Ok(Survived::Refused(first.text.clone()))
             } else {

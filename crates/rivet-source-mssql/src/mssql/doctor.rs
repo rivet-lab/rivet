@@ -2,14 +2,13 @@
 
 use std::path::Path;
 
+use super::InstanceState;
 use crate::config::{Config, ExportConfig, MongoConfig, TlsConfig};
 use crate::error::Result;
-use crate::mssql::InstanceState;
-use crate::mssql::cdc;
 use crate::source::engine_interface::EngineInterface;
 use crate::source::preflight::{DoctorCheck, EngineDoctor, HarmNote, restore_or_recover};
 
-impl EngineDoctor for crate::mssql::MssqlEngine {
+impl EngineDoctor for super::MssqlEngine {
     fn check_source_auth(
         &self,
         url: &str,
@@ -21,7 +20,7 @@ impl EngineDoctor for crate::mssql::MssqlEngine {
 
     fn harm_permission_note(&self) -> Option<HarmNote> {
         Some(HarmNote {
-            sample: crate::mssql::sample_view_server_state,
+            sample: super::sample_view_server_state,
             text: "[note] Source-harm metrics need VIEW SERVER STATE — this SQL Server login lacks it, \
                    so lock-wait metrics will be skipped. Data extraction is unaffected. \
                    Grant with: GRANT VIEW SERVER STATE TO [your_login];",
@@ -54,9 +53,9 @@ struct MssqlHealth {
     agent_running: Option<bool>,
 }
 
-impl From<crate::mssql::MssqlCdcProbe> for MssqlHealth {
+impl From<super::MssqlCdcProbe> for MssqlHealth {
     /// The doctor's reading of one CDC probe.
-    fn from(p: crate::mssql::MssqlCdcProbe) -> Self {
+    fn from(p: super::MssqlCdcProbe) -> Self {
         Self {
             cdc_enabled: p.cdc_enabled,
             instance: p.instance,
@@ -210,7 +209,7 @@ fn mssql_checks(
     config_dir: &Path,
     checks: &mut Vec<DoctorCheck>,
 ) -> Result<()> {
-    let mut src = crate::mssql::MssqlSource::connect_with_tls(url, tls)?;
+    let mut src = super::MssqlSource::connect_with_tls(url, tls)?;
     for e in exports {
         let ci = e.cdc.as_ref().and_then(|c| c.capture_instance.as_deref());
         let health = src.cdc_health(ci)?;
@@ -220,7 +219,7 @@ fn mssql_checks(
             Some(raw) => {
                 let p = &crate::source::cdc::resolve_checkpoint(raw, config_dir);
                 let pos = crate::source::cdc::Position::load(p)?;
-                match cdc::resume_from_checkpoint(pos.as_ref(), &p.display().to_string()) {
+                match super::cdc::resume_from_checkpoint(pos.as_ref(), &p.display().to_string()) {
                     Ok(r) => Some(r.from_lsn),
                     Err(e) => {
                         ckpt_error = Some(e.to_string());

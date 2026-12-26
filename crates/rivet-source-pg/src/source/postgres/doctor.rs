@@ -1,26 +1,24 @@
 //! The PostgreSQL answers to `rivet doctor`: source auth and the replication-slot health of a change stream.
 
 use crate::error::codes;
-use crate::source::postgres;
-use crate::source::postgres::cdc;
 use anyhow::OrCode as _;
 use std::path::Path;
 
-use crate::config::{Config, DEFAULT_PG_SLOT, ExportConfig, MongoConfig, TlsConfig};
-use crate::error::Result;
-use crate::source::postgres::slot_retention::{
+use super::slot_retention::{
     PG_RETAINED_WAL_FAIL_BYTES, pg_foreign_slots_warning, pg_retained_wal_warning,
 };
+use crate::config::{Config, DEFAULT_PG_SLOT, ExportConfig, MongoConfig, TlsConfig};
+use crate::error::Result;
 use crate::source::preflight::{DoctorCheck, EngineDoctor, HarmNote, mib};
 
-impl EngineDoctor for postgres::PostgresEngine {
+impl EngineDoctor for super::PostgresEngine {
     fn check_source_auth(
         &self,
         url: &str,
         tls: Option<&TlsConfig>,
         _mongo: Option<&MongoConfig>,
     ) -> Result<()> {
-        let mut client = postgres::connect_client(url, tls)?;
+        let mut client = super::connect_client(url, tls)?;
         client
             .simple_query("SELECT 1")
             .or_code(&codes::SOURCE_QUERY_FAILED)?;
@@ -60,7 +58,7 @@ fn pg_slot_verdict(
         None if resume_ckpt => DoctorCheck::new(
             name,
             false,
-            Some(cdc::pg_slot_missing_refusal(
+            Some(super::cdc::pg_slot_missing_refusal(
                 slot,
                 crate::source::cdc::PriorRun {
                     checkpoint: true,
@@ -134,7 +132,7 @@ fn pg_checks(
     config_dir: &Path,
     checks: &mut Vec<DoctorCheck>,
 ) -> Result<()> {
-    let mut client = postgres::connect_client(url, tls)?;
+    let mut client = super::connect_client(url, tls)?;
     let mut ours: Vec<String> = Vec::new();
     for e in exports {
         let slot = e

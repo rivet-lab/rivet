@@ -82,7 +82,7 @@ impl KeyPairSigner {
             )
         };
         let key = jsonwebtoken::EncodingKey::from_rsa_pem(pem.expose().as_bytes())
-            .map_err(|_| unreadable())?;
+            .map_err(|_may_quote_the_key| unreadable())?;
         let fingerprint = public_key_fingerprint(pem.expose()).ok_or_else(unreadable)?;
         let qualified = format!("{}.{}", account.jwt_name, user.to_ascii_uppercase());
         Ok(Self {
@@ -115,7 +115,7 @@ impl KeyPairSigner {
             &self.claims(now),
             &self.key,
         )
-        .map_err(|_| {
+        .map_err(|_may_quote_the_key| {
             crate::error::coded(
                 codes::LOAD_WAREHOUSE_AUTH_FAILED,
                 "signing the Snowflake JWT with the private key failed",
@@ -462,7 +462,7 @@ fn unreadable_answer() -> anyhow::Error {
 }
 
 fn parse_json(body: &str) -> Result<Value> {
-    serde_json::from_str(body).map_err(|_| unreadable_answer())
+    serde_json::from_str(body).map_err(|_not_json| unreadable_answer())
 }
 
 /// One transient answer of a retried request; the last one is what the caller reports.
@@ -587,8 +587,8 @@ fn typed_cell(kind: &CellKind, cell: &Value) -> Value {
 /// A loopback Snowflake that answers from a script, for the tests of every layer above it.
 #[cfg(test)]
 pub(crate) mod stand {
+    use super::{Account, Context, KeyPairSigner, SnowflakeApi};
     use crate::secret::Secret;
-    use crate::snowflake_rest::{Account, Context, KeyPairSigner, SnowflakeApi};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::sync::{Arc, Mutex};
 
@@ -673,7 +673,7 @@ pub(crate) mod stand {
         pub(crate) fn api(&self) -> SnowflakeApi {
             SnowflakeApi {
                 endpoint: self.endpoint.clone(),
-                http: crate::snowflake_rest::shared_http().expect("the shared client"),
+                http: super::shared_http().expect("the shared client"),
                 signer: Arc::new(test_signer()),
                 context: Context {
                     database: "DB".into(),
@@ -746,10 +746,10 @@ pub(crate) mod stand {
 
 #[cfg(test)]
 mod tests {
+    use super::stand::{Seen, Stand, test_signer};
     use super::*;
     use crate::error::{codes, error_code};
     use crate::gcp_auth::TEST_RSA_PKCS8_PEM;
-    use crate::snowflake_rest::stand::{Seen, Stand, test_signer};
 
     /// The SHA-256 fingerprint of the test key's public half, computed with `openssl` and not by this module.
     const FINGERPRINT: &str = "SHA256:d2NBmwH552sXWCQPWGmKNzUj0TZo2HKZ0AMrBo4LxO4=";
@@ -820,8 +820,8 @@ mod tests {
                 "exp": T0 + 3300,
             })
         );
-        assert_eq!(crate::snowflake_rest::JWT_LIFETIME_SECS, 3300);
-        const _: () = assert!(crate::snowflake_rest::JWT_LIFETIME_SECS <= 3600);
+        assert_eq!(super::JWT_LIFETIME_SECS, 3300);
+        const _: () = assert!(super::JWT_LIFETIME_SECS <= 3600);
     }
 
     #[test]
@@ -844,13 +844,9 @@ mod tests {
 
     #[test]
     fn the_clock_and_the_poll_budget_are_the_ones_the_loader_documents() {
-        assert!(
-            crate::snowflake_rest::unix_now() > 1_700_000_000,
-            "{}",
-            crate::snowflake_rest::unix_now()
-        );
+        assert!(super::unix_now() > 1_700_000_000, "{}", super::unix_now());
         assert_eq!(
-            crate::snowflake_rest::STATEMENT_POLL_DEADLINE,
+            super::STATEMENT_POLL_DEADLINE,
             std::time::Duration::from_secs(4 * 3600)
         );
     }
@@ -965,7 +961,7 @@ mod tests {
 
     #[test]
     fn a_request_id_is_a_fresh_version_four_uuid() {
-        let ids: std::collections::HashSet<String> = (0..64).map(|_| new_request_id()).collect();
+        let ids: std::collections::BTreeSet<String> = (0..64).map(|_| new_request_id()).collect();
         assert_eq!(ids.len(), 64);
         for id in &ids {
             let b = id.as_bytes();

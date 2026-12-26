@@ -3,7 +3,7 @@
 use crate::common::need::{Mysql, needs};
 use crate::common::*;
 
-use crate::helpers::{MATRIX_COLUMN_OVERRIDES_YAML, MysqlCleanup, setup_mysql_matrix_table};
+use super::helpers::{MATRIX_COLUMN_OVERRIDES_YAML, MysqlCleanup, setup_mysql_matrix_table};
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]

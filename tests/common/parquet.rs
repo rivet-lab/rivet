@@ -17,7 +17,7 @@ use std::path::Path;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use rivet::config::SourceType;
 
-use crate::common::files_with_extension;
+use super::files_with_extension;
 
 /// Copy `dir`'s parquet and csv into a fresh generation under the shared bind mount; the in-container path.
 pub fn stage_for_duckdb(dir: &Path) -> String {
@@ -29,7 +29,7 @@ pub fn stage_for_duckdb(dir: &Path) -> String {
             .filter(|c| c.is_ascii_digit())
             .collect::<String>()
     );
-    let (host, container) = crate::common::live_shared_workdir(&label);
+    let (host, container) = super::live_shared_workdir(&label);
     for ext in ["parquet", "csv"] {
         for f in files_with_extension(dir, ext) {
             let name = f.file_name().expect("output file has a name");
@@ -53,7 +53,7 @@ fn stage_declared_for_duckdb(dir: &Path) -> String {
         std::process::id(),
         std::thread::current().id()
     );
-    let (host, container) = crate::common::live_shared_workdir(&label);
+    let (host, container) = super::live_shared_workdir(&label);
     for f in declared_parquet_parts(dir) {
         let name = f.file_name().expect("part has a name");
         std::fs::copy(&f, host.join(name))
@@ -132,7 +132,7 @@ pub fn duckdb_row_diff_vs_source(
          LIMIT 50"
     )
     .replace("__STAGED__", &staged);
-    let v = crate::common::duckdb_run_sql_json(&sql);
+    let v = super::duckdb_run_sql_json(&sql);
     let mut out = RowDiff {
         missing: Vec::new(),
         extra: Vec::new(),
@@ -166,7 +166,7 @@ pub fn duckdb_total_parquet_rows(dir: &Path) -> usize {
         return 0; // an empty destination is a legitimate expected value
     }
     let c = stage_for_duckdb(dir);
-    usize::try_from(crate::common::duckdb_parquet_rows(&c)).unwrap()
+    usize::try_from(super::duckdb_parquet_rows(&c)).unwrap()
 }
 
 /// One scalar aggregate over every parquet under `dir`, read by DuckDB.
@@ -193,7 +193,7 @@ pub fn duckdb_dir_scalar(dir: &Path, expr: &str, filter: Option<&str>) -> i64 {
     let sql = format!("SELECT {expr} FROM read_parquet('{c}/**/*.parquet'){where_}");
     // `duckdb_run_sql_json` emits {columns:[..], rows:[[..]]} with every cell
     // stringified, so the scalar is rows[0][0] parsed — not an object field.
-    let v = crate::common::duckdb_run_sql_json(&sql);
+    let v = super::duckdb_run_sql_json(&sql);
     v["rows"]
         .get(0)
         .and_then(|r| r.get(0))
@@ -227,7 +227,7 @@ pub fn duckdb_declared_dir_id_set(dir: &Path) -> BTreeSet<i64> {
     // absence-is-not-success class wearing a DuckDB badge (caught live,
     // 2026-08-29: arrow saw 30 ids, this saw 0). Parse the real shape; PANIC
     // on anything else.
-    let v = crate::common::duckdb_run_sql_json(&sql);
+    let v = super::duckdb_run_sql_json(&sql);
     let rows = v["rows"]
         .as_array()
         .unwrap_or_else(|| panic!("duckdb returned no rows array for `{sql}`: {v}"));
@@ -249,7 +249,7 @@ pub fn duckdb_declared_dir_id_set(dir: &Path) -> BTreeSet<i64> {
 pub fn duckdb_declared_dir_scalar(dir: &Path, expr: &str) -> i64 {
     let staged = stage_declared_for_duckdb(dir);
     let sql = format!("SELECT {expr} FROM read_parquet('{staged}/**/*.parquet')");
-    let v = crate::common::duckdb_run_sql_json(&sql);
+    let v = super::duckdb_run_sql_json(&sql);
     v["rows"]
         .get(0)
         .and_then(|r| r.get(0))
@@ -264,7 +264,7 @@ pub fn duckdb_declared_dir_pairs(dir: &Path, id: &str, value_expr: &str) -> Vec<
     let sql = format!(
         "SELECT CAST({id} AS BIGINT), CAST({value_expr} AS VARCHAR) FROM read_parquet('{staged}/**/*.parquet')"
     );
-    let v = crate::common::duckdb_run_sql_json(&sql);
+    let v = super::duckdb_run_sql_json(&sql);
     let rows = v["rows"]
         .as_array()
         .unwrap_or_else(|| panic!("duckdb returned no rows array for `{sql}`: {v}"));
@@ -327,7 +327,7 @@ pub fn duckdb_dir_parquet_i64(dir: &Path, col: &str) -> Vec<i64> {
         return Vec::new();
     }
     let c = stage_for_duckdb(dir);
-    let v = crate::common::duckdb_run_sql_json(&format!(
+    let v = super::duckdb_run_sql_json(&format!(
         "SELECT CAST({col} AS BIGINT) FROM read_parquet('{c}/**/*.parquet')"
     ));
     v["rows"]
@@ -349,7 +349,7 @@ pub fn duckdb_dir_parquet_distinct_strings(dir: &Path, col: &str) -> BTreeSet<St
         return BTreeSet::new();
     }
     let c = stage_for_duckdb(dir);
-    let v = crate::common::duckdb_run_sql_json(&format!(
+    let v = super::duckdb_run_sql_json(&format!(
         "SELECT DISTINCT CAST({col} AS VARCHAR) FROM read_parquet('{c}/**/*.parquet') \
          WHERE {col} IS NOT NULL"
     ));
@@ -368,10 +368,10 @@ pub fn duckdb_dir_parquet_has_column(dir: &Path, col: &str) -> bool {
         return false;
     }
     let c = stage_for_duckdb(dir);
-    let described = crate::common::duckdb_run_sql_json(&format!(
+    let described = super::duckdb_run_sql_json(&format!(
         "DESCRIBE SELECT * FROM read_parquet('{c}/**/*.parquet')"
     ));
-    crate::common::duckdb_parse_describe(&described).contains_key(col)
+    super::duckdb_parse_describe(&described).contains_key(col)
 }
 
 /// Row count of a single `.parquet` file.
@@ -471,7 +471,7 @@ pub fn parquet_column_type(dir: &Path, col: &str) -> arrow::datatypes::DataType 
 
 /// The `rivet.native_type` and `rivet.fidelity` labels of `col` in every `.parquet` under `dir`, at any depth.
 pub fn parquet_field_labels(dir: &Path, col: &str) -> Vec<(String, String)> {
-    let mut parts: Vec<_> = crate::common::files_under(dir)
+    let mut parts: Vec<_> = super::files_under(dir)
         .into_iter()
         .filter(|p| p.extension().is_some_and(|e| e == "parquet"))
         .collect();
@@ -689,7 +689,7 @@ pub fn dir_manifest_copy_id_set(dir: &Path) -> BTreeSet<i64> {
         .map(|b| format!("'{c}/{b}'"))
         .collect::<Vec<_>>()
         .join(", ");
-    let v = crate::common::duckdb_run_sql_json(&format!(
+    let v = super::duckdb_run_sql_json(&format!(
         "SELECT DISTINCT CAST(id AS BIGINT) FROM read_parquet([{list}])"
     ));
     v["rows"]
@@ -1245,7 +1245,7 @@ pub fn duckdb_dir_csv_id_set(dir: &Path) -> BTreeSet<i64> {
     );
     let c = stage_for_duckdb(dir);
     let sql = format!("SELECT id FROM read_csv_auto('{c}/**/*.csv', header=true)");
-    let v = crate::common::duckdb_run_sql_json(&sql);
+    let v = super::duckdb_run_sql_json(&sql);
     v["rows"]
         .as_array()
         .map(|rows| {
@@ -1270,7 +1270,7 @@ pub fn duckdb_dir_csv_rows(dir: &Path) -> i64 {
          answer is how a wrong-format wiring hides"
     );
     let c = stage_for_duckdb(dir);
-    let v = crate::common::duckdb_run_sql_json(&format!(
+    let v = super::duckdb_run_sql_json(&format!(
         "SELECT count(*) FROM read_csv_auto('{c}/**/*.csv', header=true)"
     ));
     v["rows"][0][0]
@@ -1314,7 +1314,7 @@ pub fn row_hash_matches_independent_spec(dir: &Path, cols: &[&str]) -> bool {
         // Through the ONE marker, so a release lane can count it: a skip is a
         // pass to libtest, and an un-counted skip is how a lane reports green
         // over a check that never ran.
-        crate::common::skip_live(
+        super::skip_live(
             "row_hash_matches_independent_spec: the host has no `xxhash` \
              (pip install xxhash). Refusing to fall back on rivet's own \
              recomputation — that is the self-oracle this check exists to avoid.",
@@ -1327,7 +1327,7 @@ pub fn row_hash_matches_independent_spec(dir: &Path, cols: &[&str]) -> bool {
         .map(|c| format!("CAST({c} AS VARCHAR) AS {c}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let v = crate::common::duckdb_run_sql_json(&format!(
+    let v = super::duckdb_run_sql_json(&format!(
         "SELECT {sel}, CAST(_rivet_row_hash AS VARCHAR) AS h \
          FROM read_parquet('{staged}/**/*.parquet') ORDER BY 1"
     ));
@@ -1422,7 +1422,7 @@ pub fn run_cells(
         return Err(side.refused(code, run.status.code()));
     }
     let mut rows = std::collections::BTreeMap::new();
-    for b in crate::common::read_all_parts(dir) {
+    for b in super::read_all_parts(dir) {
         let ids = arrow::compute::cast(
             b.column_by_name(id_col)
                 .unwrap_or_else(|| panic!("{id_col} column")),

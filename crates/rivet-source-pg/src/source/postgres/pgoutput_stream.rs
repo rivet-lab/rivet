@@ -1,8 +1,6 @@
 //! Reading a `pgoutput` slot: the binary peek, its publication, and the batch it yields.
 
 use crate::error::codes;
-use crate::source::postgres::column_grants;
-use crate::source::postgres::retyped;
 use anyhow::OrCode as _;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,17 +9,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use postgres::Client;
 use postgres::error::SqlState;
 
-use crate::config::TlsConfig;
-use crate::connect::postgres::read_pinned_text;
-use crate::error::Result;
-use crate::source::postgres::cdc::{
+use super::cdc::{
     PgChangeStream, SlotPlugin, TxDisposition, is_a_foreign_twin, later_lsn, parse_lsn,
     past_the_bound, slot_plugin_refusal, truncate_refusal_message, tx_disposition,
 };
-use crate::source::postgres::pgoutput::{
-    Assembler, ForeignTwin, KeepColumns, Message, decode, is_our_barrier,
-};
-use crate::source::postgres::publication::{self, server_version_num};
+use super::pgoutput::{Assembler, ForeignTwin, KeepColumns, Message, decode, is_our_barrier};
+use super::publication::{self, server_version_num};
+use crate::config::TlsConfig;
+use crate::connect::postgres::read_pinned_text;
+use crate::error::Result;
 
 /// The slot a stream reads and the publication a `pgoutput` slot is read through.
 #[derive(Debug, Clone, Copy)]
@@ -69,7 +65,7 @@ pub(crate) struct PgoutputReader {
     /// The log end was already released since the last yielded transaction; it moves on its own, so it is released once.
     released: bool,
     skipped: SkippedPublication,
-    retyped: retyped::Retyped,
+    retyped: super::retyped::Retyped,
 }
 
 /// Set by the server's warning that it left rows out because the publication did not exist when they were written (PostgreSQL 18).
@@ -238,7 +234,7 @@ pub(crate) fn wire_of(
                 assembler: assembler().of_slot(at.slot),
                 released: false,
                 skipped,
-                retyped: retyped::Retyped::default(),
+                retyped: super::retyped::Retyped::default(),
             })))
         }
         other @ SlotPlugin::Other(_) => crate::rivet_bail!(
@@ -259,7 +255,7 @@ pub(crate) fn keep_columns(
     let configured = configured.to_vec();
     let bare_schema = bare_schema.clone();
     Some(Box::new(move |schema, table| {
-        column_grants::readable_of(&resolved, &configured, &bare_schema, schema, table)
+        super::column_grants::readable_of(&resolved, &configured, &bare_schema, schema, table)
             .map(<[String]>::to_vec)
     }))
 }
@@ -455,14 +451,13 @@ pub(crate) fn foreign_twin_test(
 
 #[cfg(test)]
 mod tests {
+    use super::super::slot_move::{
+        check_for_an_interrupted_move, holding_slot, move_slot, step_failed,
+    };
     use super::*;
     use crate::source::cdc::value::RivetValue;
     use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, PeekBound, PriorRun};
     use crate::source::engine_interface::SlotMove;
-    use crate::source::postgres::cdc;
-    use crate::source::postgres::slot_move::{
-        check_for_an_interrupted_move, holding_slot, move_slot, step_failed,
-    };
     use postgres::NoTls;
 
     const CONN: &str = "postgresql://rivet:rivet@127.0.0.1:5434/rivet";
@@ -1169,7 +1164,8 @@ mod tests {
                     .collect();
             reads.push(p.drain(side, &tables, 3));
             for (n, read) in reads.iter().enumerate() {
-                let mut of: HashMap<String, Vec<String>> = HashMap::new();
+                let mut of: std::collections::BTreeMap<String, Vec<String>> =
+                    std::collections::BTreeMap::new();
                 for ev in read {
                     assert_eq!((&ev.poison, &ev.before_poison), (&None, &None), "{ev:?}");
                     let id = &ev.after.as_ref().unwrap()[0];
@@ -1643,7 +1639,7 @@ mod tests {
                 ("b".to_string(), ChangeOp::Delete),
             ]
         );
-        cdc::drop_slot(&p.url, &format!("{}_made", p.db), None).unwrap();
+        super::super::cdc::drop_slot(&p.url, &format!("{}_made", p.db), None).unwrap();
         assert_eq!(p.made_objects(), (None, None));
         drop(p.made(&["public.m"]).unwrap());
         assert_eq!(p.made_objects(), (Some("test_decoding".into()), None));
@@ -1905,7 +1901,7 @@ mod tests {
             .unwrap();
         drop(p.made(&["public.a"]).unwrap());
         assert_eq!(p.made_objects().0.as_deref(), Some("pgoutput"));
-        cdc::drop_slot(&p.url, &name, None).unwrap();
+        super::super::cdc::drop_slot(&p.url, &name, None).unwrap();
         assert_eq!(
             p.made_objects(),
             (None, Some("a,b".into())),

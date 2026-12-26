@@ -2,7 +2,7 @@
 //! filesystem (the offline goldens once caught a render that mkdir'd as a
 //! side effect; purity here is load-bearing).
 
-use crate::common::rig::*;
+use super::*;
 
 impl Rig {
     /// The rendered YAML — for suites that own their config-file lifetime.

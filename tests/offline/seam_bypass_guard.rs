@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
-use crate::module_layer_guard::{
+use super::module_layer_guard::{
     Tok, Toks, closer_of, ident_at, lex, mod_declaration, skip_item, src_files, test_gate, tok,
 };
 
@@ -518,9 +518,9 @@ const OWNER: (&str, &str) = ("src/own.rs", "pub fn own() { read_it(1); }");
 
 #[test]
 fn the_registry_matches_the_tree() {
-    let text = crate::nonvacuity::subject_text(SEAMS_PATH);
+    let text = super::nonvacuity::subject_text(SEAMS_PATH);
     let reg = parse_registry(&text);
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         reg.seams.len(),
         5,
         "seams",
@@ -538,7 +538,7 @@ fn the_registry_matches_the_tree() {
 /// so an exception written in another shape cannot hide from the ratchet.
 #[test]
 fn exceptions_only_shrink() {
-    let text = crate::nonvacuity::subject_text(SEAMS_PATH);
+    let text = super::nonvacuity::subject_text(SEAMS_PATH);
     let reg = parse_registry(&text);
     let parsed: usize = reg.seams.iter().map(|s| s.exceptions.len()).sum();
     let counted = text
@@ -553,7 +553,7 @@ fn exceptions_only_shrink() {
 
 #[test]
 fn the_roast_ledger_holds_its_schema() {
-    let text = crate::nonvacuity::subject_text(LEDGER_PATH);
+    let text = super::nonvacuity::subject_text(LEDGER_PATH);
     let errors = ledger_verdict(&text);
     assert_eq!(errors, Vec::<String>::new(), "{LEDGER_PATH}");
 }

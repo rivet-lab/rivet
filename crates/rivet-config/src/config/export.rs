@@ -5,13 +5,11 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::config::IncrementalCursorMode;
-use crate::config::cdc::CdcExportConfig;
-use crate::config::destination::DestinationConfig;
-use crate::config::format;
-use crate::config::format::{CompressionProfile, CompressionType, FormatType, ParquetConfig};
-use crate::config::quantity;
-use crate::config::resolve::{parse_file_size, resolve_vars};
+use super::IncrementalCursorMode;
+use super::cdc::CdcExportConfig;
+use super::destination::DestinationConfig;
+use super::format::{CompressionProfile, CompressionType, FormatType, ParquetConfig};
+use super::resolve::{parse_file_size, resolve_vars};
 use crate::tuning::TuningConfig;
 
 /// A keyset key: one column, or a composite primary key's columns in order.
@@ -143,11 +141,11 @@ impl VerifyMode {
     }
 
     /// Whether no validation can meet this mode on `destination`, whose listing carries no part MD5.
-    pub fn unmeetable_on(self, destination: crate::config::DestinationType) -> bool {
+    pub fn unmeetable_on(self, destination: super::DestinationType) -> bool {
         self.requires_content()
             && matches!(
                 destination,
-                crate::config::DestinationType::Local | crate::config::DestinationType::S3
+                super::DestinationType::Local | super::DestinationType::S3
             )
     }
 }
@@ -237,7 +235,7 @@ pub struct ExportConfig {
     /// Change-data-capture settings, required when `mode: cdc`. Reuses the
     /// export's `table`, `destination`, and `format`; carries only the
     /// CDC-specific knobs (resume checkpoint, per-engine stream params).
-    #[serde(default, deserialize_with = "crate::config::cdc::read_cdc_block")]
+    #[serde(default, deserialize_with = "super::cdc::read_cdc_block")]
     pub cdc: Option<CdcExportConfig>,
     pub cursor_column: Option<String>,
     /// Secondary column for [`IncrementalCursorMode::Coalesce`] only (see ADR-0007).
@@ -429,7 +427,7 @@ pub struct ExportConfig {
     /// Overrides take priority over autodetection and are validated at
     /// plan time — an invalid type string fails before the export runs.
     #[serde(default)]
-    pub columns: std::collections::HashMap<String, String>,
+    pub columns: std::collections::BTreeMap<String, String>,
 
     /// Downstream warehouse this export targets (`bigquery` / `bq`,
     /// `duckdb`). When set, `rivet check --type-report` resolves each column
@@ -524,7 +522,7 @@ impl ExportConfig {
         if let Some(profile) = self.compression_profile {
             let explicit_codec =
                 (self.compression != CompressionType::default()).then_some(self.compression);
-            if let Some(msg) = format::compression_profile_override_warning(
+            if let Some(msg) = super::format::compression_profile_override_warning(
                 profile,
                 explicit_codec,
                 self.compression_level,
@@ -553,7 +551,7 @@ impl ExportConfig {
     pub fn resolve_query(
         &self,
         config_dir: &Path,
-        params: Option<&std::collections::HashMap<String, String>>,
+        params: Option<&std::collections::BTreeMap<String, String>>,
     ) -> crate::error::Result<String> {
         Ok(self.resolve_query_and_template(config_dir, params)?.0)
     }
@@ -562,7 +560,7 @@ impl ExportConfig {
     pub fn resolve_query_and_template(
         &self,
         config_dir: &Path,
-        params: Option<&std::collections::HashMap<String, String>>,
+        params: Option<&std::collections::BTreeMap<String, String>>,
     ) -> crate::error::Result<(String, Option<String>)> {
         if let Some(table) = self.table_name() {
             validate_table_shortcut_ident(&self.name, table.as_written())?;
@@ -694,7 +692,7 @@ pub struct QualityConfig {
     pub row_count_min: Option<usize>,
     pub row_count_max: Option<usize>,
     #[serde(default)]
-    pub null_ratio_max: std::collections::HashMap<String, f64>,
+    pub null_ratio_max: std::collections::BTreeMap<String, f64>,
     #[serde(default)]
     pub unique_columns: Vec<String>,
     /// Cap on the number of distinct values tracked per column during uniqueness checks.
@@ -863,7 +861,7 @@ fn default_mode() -> ExportMode {
 }
 
 pub(crate) fn default_chunk_size() -> usize {
-    quantity::DEFAULT_COUNT
+    super::quantity::DEFAULT_COUNT
 }
 
 /// Whether `parallel` workers fan a read out: the one predicate behind every fan-out decision.
@@ -1187,7 +1185,7 @@ mod tests {
         }
     }
 
-    fn params(pairs: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
+    fn params(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
         pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1428,7 +1426,7 @@ mod tests {
 
 #[cfg(test)]
 mod wrappable_query_tests {
-    use crate::config::export::wrappable_query;
+    use super::wrappable_query;
 
     #[test]
     fn wrappable_query_drops_the_semicolon_and_ends_a_trailing_comment() {

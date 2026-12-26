@@ -1,9 +1,9 @@
 //! Readiness is owned by the stand entry (ADR-0043 H2): a port held by another server is DOWN naming both identities on every engine with a reader, and every stand container declares its health.
 
-use crate::need;
-use crate::stand::readiness::{Down, Readiness, Version, outside_registry, require_open, tcp_open};
-use crate::stand::{self, Entry, Stand, Subject};
-use crate::stand_registry_guard::env;
+use super::need;
+use super::stand::readiness::{Down, Readiness, Version, outside_registry, require_open, tcp_open};
+use super::stand::{self, Entry, Stand, Subject};
+use super::stand_registry_guard::env;
 use mongodb::bson::{self, Document, doc};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};

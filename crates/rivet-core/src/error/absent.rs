@@ -1,6 +1,6 @@
 //! Which object a source statement named that the server does not hold, told by the server's own number.
 
-use crate::error::CodedError;
+use super::CodedError;
 
 /// The kind of object the server said does not exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

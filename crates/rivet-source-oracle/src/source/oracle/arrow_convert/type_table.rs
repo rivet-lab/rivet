@@ -1,11 +1,11 @@
 //! Per-type table of the Oracle mapper: its Rivet type, delivery, fidelity and the override pairs read.
 
-use crate::config::SourceType;
-use crate::source::oracle::arrow_convert::{
+use super::super::declared_type;
+use super::super::kind::OraKind;
+use super::{
     autodetect, deliver_number_text, is_bare_number, sub_microsecond, with_oracle_warning,
 };
-use crate::source::oracle::declared_type;
-use crate::source::oracle::kind::OraKind;
+use crate::config::SourceType;
 use crate::types::characterization::{Case, case, table_message, wrong_rows};
 use crate::types::{SourceColumn, TypeMapping};
 

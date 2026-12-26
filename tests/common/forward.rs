@@ -1,6 +1,5 @@
 //! A loopback TCP forwarder in front of a stand service: the same server at another address.
 
-use crate::common::runner;
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -155,7 +154,7 @@ fn relay(
 /// Source connections one `rivet run --config cfg` opens through `forward`; its exit is asserted, and nothing but the run is counted.
 pub fn connections_opened_by_run(forward: &TcpForward, cfg: &std::path::Path) -> usize {
     let before = forward.accepted();
-    let (_, out) = runner::output_of(&mut runner::rivet_command(
+    let (_, out) = super::runner::output_of(&mut super::runner::rivet_command(
         &["run", "--config", cfg.to_str().unwrap()],
         &[],
     ));

@@ -789,8 +789,8 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::*;
     use super::*;
-    use crate::pipeline::validate_cmd::test_support::*;
 
     #[test]
     fn target_default_uses_today() {

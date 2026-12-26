@@ -1,6 +1,5 @@
 use std::path::Path;
 
-use crate::config::destination;
 use crate::secret::SecretBytes;
 
 /// Anchor a relative `written` path to `config_dir`, so one config names one key file from every working directory.
@@ -8,7 +7,7 @@ pub(crate) fn anchor(config_dir: &Path, written: &str) -> String {
     if Path::new(written).is_absolute() {
         return written.to_string();
     }
-    destination::normalized(&config_dir.join(written))
+    super::destination::normalized(&config_dir.join(written))
         .to_string_lossy()
         .into_owned()
 }

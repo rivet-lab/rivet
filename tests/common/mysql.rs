@@ -5,10 +5,9 @@
 
 #![allow(dead_code)]
 
-use crate::common::env;
-use crate::common::env::MYSQL_URL;
-use crate::common::need::{self, Sole};
-use crate::common::unique_name;
+use super::env::MYSQL_URL;
+use super::need::{self, Sole};
+use super::unique_name;
 use rivet::config::SourceType;
 
 /// The longest account name MySQL accepts.
@@ -28,14 +27,14 @@ pub fn mysql_user_name(prefix: &str) -> String {
 
 /// Open a fresh MySQL connection to the primary instance.
 pub fn mysql_connect() -> mysql::PooledConn {
-    crate::common::drove(SourceType::Mysql);
+    super::drove(SourceType::Mysql);
     let pool = mysql::Pool::new(MYSQL_URL).expect("mysql pool");
     pool.get_conn().expect("connect to mysql")
 }
 
 /// A connection as the batch server's `root`: SET GLOBAL needs SYSTEM_VARIABLES_ADMIN, which `rivet` lacks.
 pub fn mysql_root_connect() -> mysql::PooledConn {
-    crate::common::drove(SourceType::Mysql);
+    super::drove(SourceType::Mysql);
     let pool = mysql::Pool::new(MYSQL_URL.replace("rivet:rivet@", "root:rivet@").as_str())
         .expect("mysql root pool");
     pool.get_conn().expect("connect to mysql as root")
@@ -94,7 +93,7 @@ pub fn seed_mysql_numeric_table(row_count: i64) -> MysqlTable {
             }
             sql.push_str(&format!(
                 "({i}, 'row_{i}', {:.2}, DATE_SUB(NOW(), INTERVAL {} SECOND))",
-                crate::common::f64_of(i) * 1.5,
+                super::f64_of(i) * 1.5,
                 row_count - i
             ));
         }
@@ -109,7 +108,7 @@ pub struct MysqlCdcTable(pub String);
 impl Drop for MysqlCdcTable {
     fn drop(&mut self) {
         use mysql::prelude::Queryable as _;
-        if let Ok(pool) = mysql::Pool::new(env::mysql_cdc_url())
+        if let Ok(pool) = mysql::Pool::new(super::env::mysql_cdc_url())
             && let Ok(mut c) = pool.get_conn()
         {
             let _ = c.query_drop(format!("DROP TABLE IF EXISTS {}", self.0));

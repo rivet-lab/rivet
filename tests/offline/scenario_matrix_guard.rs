@@ -1,6 +1,6 @@
 //! Every scenario-sourced matrix in `docs/` and its wrapper cells are the generator's output over the registry of tests/scenarios (ADR-0042 D8 amendment of 2026-12-21).
 
-use crate::chunking_matrix_guard::{all_fn_names, test_fns_of};
+use super::chunking_matrix_guard::{all_fn_names, test_fns_of};
 use rivet::config::capability::{Capability, EngineCapabilities as _};
 use rivet::config::capability_cells::cell;
 use rivet::config::load::{LoadTargetKind, PartitionForm};
@@ -113,7 +113,7 @@ fn cdc_flags(matrix: Matrix) -> Vec<serde_json::Value> {
 #[test]
 fn the_cdc_flag_rows_are_the_flags_of_the_command() {
     let rows: BTreeSet<String> = CdcFlag::ALL.iter().map(|f| f.name().into()).collect();
-    assert_eq!(rows, crate::cli_reference::subcommand_flags("cdc"));
+    assert_eq!(rows, super::cli_reference::subcommand_flags("cdc"));
     assert_eq!(rows.len(), CdcFlag::ALL.len(), "a flag is named twice");
 }
 

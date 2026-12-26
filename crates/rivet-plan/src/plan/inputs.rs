@@ -4,7 +4,7 @@ use crate::config::ExportConfig;
 
 use crate::config::IncrementalCursorMode;
 
-use crate::plan::{
+use super::{
     ComputedPlanData, CursorQuality, ExtractionStrategy, HistorySnapshot, PlanDiagnostics,
     PrioritizationInputs, PrioritizationStrategyKind, ResolvedRunPlan, SourceFreshnessHint,
 };

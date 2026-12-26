@@ -1,6 +1,6 @@
 //! The Rust seeder is gone: fixtures are native files under `seeds/` applied by `dev/pytools/seed_fixture.py`.
 
-use crate::stand::tracked_paths;
+use super::stand::tracked_paths;
 use std::path::{Path, PathBuf};
 
 const GONE: &[&str] = &[

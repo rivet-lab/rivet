@@ -81,7 +81,7 @@ fn engine_columns() -> [&'static str; SourceType::ALL.len()] {
 const GAP_RATCHET: usize = 2; // ratchet-pin: release-gate-matrix-gaps (review 2027-02-01)
 
 fn load(path: &str) -> Value {
-    let s = crate::nonvacuity::subject_text(path);
+    let s = super::nonvacuity::subject_text(path);
     serde_yaml_ng::from_str(&s).unwrap_or_else(|e| panic!("parse {path}: {e}"))
 }
 
@@ -120,7 +120,7 @@ fn seq<'a>(v: &'a Value, key: &str) -> Vec<&'a Value> {
         "infra" => 4,
         _ => 0,
     };
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         out.len(),
         floor,
         &format!("`{key}:` rows in {GATE_MATRIX}"),
@@ -435,7 +435,7 @@ fn every_gate_function_has_a_call_site() {
             )
         })
         .collect();
-    let all: String = crate::release_oracle_entrypoint_guard::strip_python_comments(
+    let all: String = super::release_oracle_entrypoint_guard::strip_python_comments(
         &sources
             .iter()
             .map(|(_, s)| s.as_str())

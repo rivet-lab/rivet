@@ -17,7 +17,7 @@ use crate::common::*;
 use mysql::prelude::Queryable;
 use proptest::prelude::*;
 
-use crate::helpers::{MysqlCleanup, read_parquet_batches};
+use super::helpers::{MysqlCleanup, read_parquet_batches};
 
 use arrow::array::{
     Array, BooleanArray, Int16Array, Int32Array, Int64Array, StringArray, UInt64Array,

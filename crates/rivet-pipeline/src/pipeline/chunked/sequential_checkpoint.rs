@@ -2,17 +2,12 @@
 
 use std::time::Duration;
 
+use super::super::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, commit_debris, drive_chunk};
+use super::super::{RunSummary, progress::ChunkProgress};
+use super::{ChunkSource, chunked_plan, config_hint, ensure_chunk_checkpoint_plan};
 use crate::error::Result;
 use crate::journal::RunEvent;
-use crate::pipeline::chunked;
-use crate::pipeline::chunked::attempt;
-use crate::pipeline::chunked::{
-    ChunkSource, chunked_plan, config_hint, ensure_chunk_checkpoint_plan,
-};
-use crate::pipeline::run_store;
 use crate::pipeline::single::Reader;
-use crate::pipeline::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, commit_debris, drive_chunk};
-use crate::pipeline::{RunSummary, progress::ChunkProgress};
 use crate::plan::ResolvedRunPlan;
 use crate::resource;
 use crate::state::StateStore;
@@ -36,13 +31,13 @@ pub(crate) fn run_chunked_sequential_checkpoint(
     }
 
     let chunks = if plan.resume {
-        chunked::resumed_chunk_plan(src, plan, state, summary, &chunk_source)?
+        super::resumed_chunk_plan(src, plan, state, summary, &chunk_source)?
     } else {
         match chunk_source {
-            ChunkSource::Detect => chunked::prepare_chunk_plan(src, plan, Some(state), summary)?,
+            ChunkSource::Detect => super::prepare_chunk_plan(src, plan, Some(state), summary)?,
             ChunkSource::Precomputed(ranges) => {
                 summary.chunks_precomputed = true;
-                chunked::check_drift_only(src, plan, Some(state), summary)?;
+                super::check_drift_only(src, plan, Some(state), summary)?;
                 ranges
             }
         }
@@ -52,7 +47,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
         ensure_chunk_checkpoint_plan(state, plan, cp, summary, &chunks, config_path, progress)?;
 
     if plan.resume {
-        let stats = chunked::apply_m8_resume_decisions(state, &run_id, plan, summary)?;
+        let stats = super::apply_m8_resume_decisions(state, &run_id, plan, summary)?;
         summary.resumed = stats.adopted_prior_work();
         crate::test_hook::maybe_transient_once("after_resume_adopt")?;
     }
@@ -67,8 +62,8 @@ pub(crate) fn run_chunked_sequential_checkpoint(
         std::thread::sleep(Duration::from_secs(5));
     }
 
-    let idle = chunked::IdleSources::new(engines);
-    let tally = attempt::RetryTally::default();
+    let idle = super::IdleSources::new(engines);
+    let tally = super::attempt::RetryTally::default();
     let mut failures: Vec<(String, anyhow::Error)> = Vec::new();
     while let Some((chunk_index, sk, ek)) = state.claim_next_chunk_task(&run_id)? {
         if !resource::check_memory(plan.tuning.memory_threshold_mb) {
@@ -79,13 +74,13 @@ pub(crate) fn run_chunked_sequential_checkpoint(
             std::thread::sleep(Duration::from_secs(5));
         }
 
-        let start: i64 = sk.parse().map_err(|_| {
+        let start: i64 = sk.parse().map_err(|_not_a_number| {
             crate::error::coded(
                 crate::error::codes::STATE_CHUNK_WINDOWS_BROKEN,
                 format!("chunk {}: invalid start_key {:?}", chunk_index, sk),
             )
         })?;
-        let end: i64 = ek.parse().map_err(|_| {
+        let end: i64 = ek.parse().map_err(|_not_a_number| {
             crate::error::coded(
                 crate::error::codes::STATE_CHUNK_WINDOWS_BROKEN,
                 format!("chunk {}: invalid end_key {:?}", chunk_index, ek),
@@ -111,11 +106,11 @@ pub(crate) fn run_chunked_sequential_checkpoint(
         {
             Err(e) => Err(e),
             Ok(()) => {
-                let r = attempt::run_with_retries(
+                let r = super::attempt::run_with_retries(
                     plan,
                     chunk_index,
                     &tally,
-                    |a| attempt::open_for_attempt(&idle, &plan.source, a),
+                    |a| super::attempt::open_for_attempt(&idle, &plan.source, a),
                     |src| {
                         drive_chunk(
                             &mut **src,
@@ -170,11 +165,11 @@ pub(crate) fn run_chunked_sequential_checkpoint(
     }
 
     let (pending, tasks, failures) =
-        chunked::settle_after_reclaims(state, &run_id, planned, failures)?;
+        super::settle_after_reclaims(state, &run_id, planned, failures)?;
     let met = crate::pipeline::fan_in::unit_result(failures, |lines| {
-        chunked::chunk_failures(&plan.export_name, RUNNER, lines)
+        super::chunk_failures(&plan.export_name, RUNNER, lines)
     });
-    chunked::incomplete_run_check(
+    super::incomplete_run_check(
         &plan.export_name,
         RUNNER,
         pending,
@@ -183,11 +178,11 @@ pub(crate) fn run_chunked_sequential_checkpoint(
         met,
     )?;
 
-    chunked::prune_superseded_attempts(summary, &tasks);
+    super::prune_superseded_attempts(summary, &tasks);
     pb.finish(summary.total_rows);
     state.finalize_chunk_run_completed(&run_id)?;
-    run_store::RunStore::finalize(state, plan, summary)
-        .with_progression(run_store::Progression::Chunked)
+    super::super::run_store::RunStore::finalize(state, plan, summary)
+        .with_progression(super::super::run_store::Progression::Chunked)
         .commit()?;
     log::info!(
         "export '{}': chunk checkpoint run completed (run_id={})",

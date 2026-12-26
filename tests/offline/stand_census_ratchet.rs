@@ -1,6 +1,6 @@
 //! Shrink-only census of the stand knowledge written by hand outside tests/offline (ADR-0043 H0).
 
-use crate::stand::{ComposeService, is_compose_name, read_services, tracked_paths};
+use super::stand::{ComposeService, is_compose_name, read_services, tracked_paths};
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -143,7 +143,7 @@ fn read_compose(tracked: &[String]) -> (Vec<String>, Compose) {
         .iter()
         .filter(|f| is_compose_name(f.rsplit('/').next().unwrap_or(f)))
     {
-        let services = read_services(&crate::nonvacuity::subject_text(file), file);
+        let services = read_services(&super::nonvacuity::subject_text(file), file);
         let Some(project) = services.iter().find_map(|s| s.project.clone()) else {
             continue;
         };
@@ -318,26 +318,26 @@ fn read_scope() -> Vec<(String, String)> {
 #[test]
 fn the_stand_census_never_grows() {
     let files = read_scope();
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         files.len(),
         500,
         "harness files read by the stand census",
         "the scope predicate lost the harness tree",
     );
     let (_, compose) = read_compose(&tracked_paths(root()));
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         compose.services.len(),
         60,
         "compose services",
         "read both files",
     );
-    crate::nonvacuity::require_enumerated(
+    super::nonvacuity::require_enumerated(
         compose.ports.len(),
         60,
         "published host ports",
         "read both files",
     );
-    let nextest = crate::nonvacuity::subject_text(NEXTEST);
+    let nextest = super::nonvacuity::subject_text(NEXTEST);
     let got = measure(&files, &hand_written(&nextest), &compose);
     let rows = [
         ("port literals", got.ports, PORT_LITERAL_PIN),

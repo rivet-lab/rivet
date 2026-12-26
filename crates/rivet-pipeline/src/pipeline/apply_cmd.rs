@@ -4,20 +4,17 @@ use chrono::{DateTime, Duration, Utc};
 use std::path::Path;
 
 use crate::error::Result;
-use crate::pipeline::aggregate;
-use crate::pipeline::load_spec;
-use crate::pipeline::run;
 use crate::plan::{PlanArtifact, ResolvedRunPlan, StalenessCheck};
 use crate::state::{ExportMetric, RunAggregate, RunAggregateEntry, StateStore};
 
-use crate::pipeline::chunked::ChunkSource;
-use crate::pipeline::load_spec::record_after_run;
-use crate::pipeline::summary::ApplyContext;
+use super::chunked::ChunkSource;
+use super::load_spec::record_after_run;
+use super::summary::ApplyContext;
 
 /// Entry point for `rivet apply <plan-file> [--parallel-export-processes] [--resume] [--force] [--summary-output PATH] [--json]`.
 pub fn run_apply_command(
     plan_file: &str,
-    opts: run::RunOptions<'_>,
+    opts: super::run::RunOptions<'_>,
     parallel: bool,
     pool: Option<usize>,
     split: bool,
@@ -27,7 +24,7 @@ pub fn run_apply_command(
     let (engines, force, resume) = (opts.engines, opts.force, opts.resume);
     if plan_file.ends_with(".yaml") || plan_file.ends_with(".yml") {
         if let Some(m) = pool {
-            return run::run_pool(plan_file, opts, m, split, summary_output, json_output);
+            return super::run::run_pool(plan_file, opts, m, split, summary_output, json_output);
         }
         if split {
             log::warn!(
@@ -35,7 +32,7 @@ pub fn run_apply_command(
                  floor); ignored without --pool."
             );
         }
-        return run::run_waves(plan_file, opts, parallel, summary_output, json_output);
+        return super::run::run_waves(plan_file, opts, parallel, summary_output, json_output);
     }
     if pool.is_some() {
         crate::rivet_bail!(
@@ -108,7 +105,7 @@ pub fn run_apply_command(
             );
             let entry = already_applied_entry(&artifact, &run_id, metric.as_ref());
             if seeded!("already-applied-answer-text-only", false, true) {
-                run::emit_machine_document(
+                super::run::emit_machine_document(
                     &apply_document(entry, started_at, &artifact),
                     summary_output,
                     json_output,
@@ -220,7 +217,7 @@ pub fn run_apply_command(
         &crate::destination::placeholder::PlaceholderContext::for_today(&plan.export_name),
     );
     let config = admitted_config(engines, &artifact, &state, plan_dir, &plan)?;
-    let (result, summary) = crate::pipeline::run_export_job_with_chunk_source(
+    let (result, summary) = super::run_export_job_with_chunk_source(
         engines,
         &plan,
         &state,
@@ -248,13 +245,13 @@ pub fn run_apply_command(
         record_after_run(engines, config, export, &state, cfg_dir, None, &summary);
     }
 
-    let entry = aggregate::entry_from_summary(&summary);
-    run::self_check_throughput(
+    let entry = super::aggregate::entry_from_summary(&summary);
+    super::run::self_check_throughput(
         &state,
         std::slice::from_ref(&entry),
-        &run::RunModes::uniform(run::run_mode_label(1, false)),
+        &super::run::RunModes::uniform(super::run::run_mode_label(1, false)),
     );
-    run::emit_machine_document(
+    super::run::emit_machine_document(
         &apply_document(entry, started_at, &artifact),
         summary_output,
         json_output,
@@ -281,14 +278,14 @@ fn admitted_config(
                 .iter()
                 .find(|e| e.name == artifact.export_name)
             {
-                load_spec::refuse_recorded_microseconds(
+                super::load_spec::refuse_recorded_microseconds(
                     engines, &config, export, state, plan_dir, None, overrides,
                 )?;
             }
             Ok(Some(config))
         }
         Err(why) => {
-            load_spec::refuse_unchecked_microseconds(
+            super::load_spec::refuse_unchecked_microseconds(
                 &plan.source,
                 &artifact.export_name,
                 state,
@@ -316,12 +313,12 @@ fn apply_document(
     started_at: DateTime<Utc>,
     artifact: &PlanArtifact,
 ) -> RunAggregate {
-    aggregate::build(
+    super::aggregate::build(
         vec![entry],
         started_at,
         Utc::now(),
         artifact.config_path.as_deref(),
-        run::run_mode_label(1, false),
+        super::run::run_mode_label(1, false),
     )
 }
 

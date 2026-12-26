@@ -3,17 +3,12 @@
 use crate::config::capability::{TableNames, table_names};
 use crate::error::Result;
 use crate::error::codes;
-use crate::pipeline::commit;
-use crate::pipeline::manifest_writer;
-use crate::pipeline::prefix_gate;
-use crate::pipeline::schema_drift;
-use crate::pipeline::validate_manifest;
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 use anyhow::OrCode as _;
 
-use crate::pipeline::manifest_writer::{Commit, Delivery, Marker, write_manifest_as};
-use crate::pipeline::summary::{FailedAfterDelivery, RunSummary};
+use super::manifest_writer::{Commit, Delivery, Marker, write_manifest_as};
+use super::summary::{FailedAfterDelivery, RunSummary};
 
 /// ADR-0028: THE export tail — the one place the per-export post-write features are applied, called by the dispatcher (`job.rs`) on runner success, before `finalize_manifest`.
 pub(super) fn finalize_export(
@@ -24,12 +19,12 @@ pub(super) fn finalize_export(
     let ledger = std::mem::take(&mut summary.ledger);
 
     if let Some(schema) = &ledger.observed.drift_schema {
-        manifest_writer::record_run_schema_fingerprint(summary, schema);
+        super::manifest_writer::record_run_schema_fingerprint(summary, schema);
     }
-    commit::harvest_column_checksums(summary, ledger.integrity);
+    super::commit::harvest_column_checksums(summary, ledger.integrity);
 
     if let (Some(schema), Some(st)) = (&ledger.observed.drift_schema, state) {
-        schema_drift::check_from_sink_schema(
+        super::schema_drift::check_from_sink_schema(
             st,
             &plan.export_name,
             schema,
@@ -133,9 +128,9 @@ fn declared_parts(
 pub(super) fn finalize_export_records(summary: &mut RunSummary) {
     let ledger = std::mem::take(&mut summary.ledger);
     if let Some(schema) = &ledger.observed.drift_schema {
-        manifest_writer::record_run_schema_fingerprint(summary, schema);
+        super::manifest_writer::record_run_schema_fingerprint(summary, schema);
     }
-    commit::harvest_column_checksums(summary, ledger.integrity);
+    super::commit::harvest_column_checksums(summary, ledger.integrity);
 }
 
 /// Write `.rivet/runs/<run_id>/{summary.md,summary.json}` and surface a stderr hint pointing at the report (plus a resume command, when applicable).
@@ -749,8 +744,8 @@ pub(super) fn check_success_gate_for_resume(
     state: &StateStore,
     force: bool,
 ) -> Result<()> {
-    use crate::pipeline::prefix_gate::{refusal_error, resume_verdict};
-    use crate::pipeline::prefix_verdict::{Refusal, ResumeAction};
+    use super::prefix_gate::{refusal_error, resume_verdict};
+    use super::prefix_verdict::{Refusal, ResumeAction};
 
     if plan.is_split_unit {
         return Ok(());
@@ -881,7 +876,7 @@ pub(crate) fn needs_run(
     who: &str,
     state: &StateStore,
 ) -> bool {
-    use crate::pipeline::prefix_verdict::{ModeClass, VerdictKind};
+    use super::prefix_verdict::{ModeClass, VerdictKind};
 
     if !resume {
         return true;
@@ -889,11 +884,11 @@ pub(crate) fn needs_run(
     let ctx = crate::destination::placeholder::PlaceholderContext::for_today(&export.name);
     let expanded =
         crate::destination::placeholder::expand_destination(export.destination.clone(), &ctx);
-    let v = prefix_gate::resume_verdict(config, &expanded, export, state, false);
+    let v = super::prefix_gate::resume_verdict(config, &expanded, export, state, false);
     let finished = v.state_error.is_none()
         && v.inspection.verdict.kind() == VerdictKind::Complete
         && matches!(
-            prefix_gate::mode_class(config, export),
+            super::prefix_gate::mode_class(config, export),
             ModeClass::Snapshot | ModeClass::CheckpointedPaging
         );
     if finished {
@@ -927,10 +922,10 @@ pub(super) fn last_success_cursor_high(
     if !d.capabilities().commit_protocol.leaves_objects_at_rest() {
         return None;
     }
-    let bytes = validate_manifest::read_capped(
+    let bytes = super::validate_manifest::read_capped(
         &*d,
         MANIFEST_FILENAME,
-        validate_manifest::MANIFEST_MAX_BYTES,
+        super::validate_manifest::MANIFEST_MAX_BYTES,
     )
     .ok()?;
     let m: RunManifest = serde_json::from_slice(&bytes).ok()?;
@@ -943,8 +938,8 @@ pub(super) fn success_manifests(
     dest: &crate::config::DestinationConfig,
     export: &str,
 ) -> Vec<crate::manifest::RunManifest> {
+    use super::validate_manifest::{MANIFEST_MAX_BYTES, read_capped};
     use crate::manifest::{ManifestStatus, RunManifest};
-    use crate::pipeline::validate_manifest::{MANIFEST_MAX_BYTES, read_capped};
     let Ok(d) = crate::destination::create_destination(dest) else {
         return Vec::new();
     };
@@ -1074,7 +1069,6 @@ pub(crate) use crate::manifest::destination_uri_for_manifest;
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use crate::pipeline::finalize;
     use crate::plan::test_support::test_plan;
 
     /// A cloud run PUTs its `running` marker at start; checked against a stub S3 endpoint.
@@ -1142,7 +1136,7 @@ pub(crate) mod tests {
             secret_key_env: Some("PATH".into()),
             ..Default::default()
         };
-        finalize::write_running_manifest(&plan, "orders", "run_mark_1", "2026-09-29T00:00:00Z");
+        super::write_running_manifest(&plan, "orders", "run_mark_1", "2026-09-29T00:00:00Z");
         let seen = seen.lock().unwrap().clone();
         assert!(
             seen.iter()
@@ -1156,7 +1150,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let cfg = d.path().join("rivet.yaml");
         let summary = crate::pipeline::RunSummary::stub_for_testing("run_fin_1", "orders");
-        finalize::finalize_run_report(cfg.to_str().unwrap(), &summary, "export");
+        super::finalize_run_report(cfg.to_str().unwrap(), &summary, "export");
         let dir = d.path().join(".rivet/runs/run_fin_1");
         assert!(dir.join("summary.json").is_file());
         assert!(dir.join("summary.md").is_file());
@@ -1335,7 +1329,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::state::StateStore::open_in_memory().unwrap();
 
-        let shape_of = |bytes: u64| -> std::collections::HashMap<String, u64> {
+        let shape_of = |bytes: u64| -> std::collections::BTreeMap<String, u64> {
             [("payload".to_string(), bytes)].into()
         };
         let warned = |summary: &crate::pipeline::summary::RunSummary| {

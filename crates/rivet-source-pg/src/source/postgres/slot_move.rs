@@ -5,13 +5,11 @@ use anyhow::OrCode as _;
 use postgres::Client;
 use postgres::error::SqlState;
 
+use super::cdc::{SlotPlugin, slot_exists_on, slot_plugin_on, slot_plugin_refusal};
+use super::pgoutput_stream::{SlotRef, sends_binary};
+use super::publication::{self, server_version_num};
 use crate::error::Result;
 use crate::source::engine_interface::SlotMove;
-use crate::source::postgres::cdc::{
-    SlotPlugin, slot_exists_on, slot_plugin_on, slot_plugin_refusal,
-};
-use crate::source::postgres::pgoutput_stream::{SlotRef, sends_binary};
-use crate::source::postgres::publication::{self, server_version_num};
 
 /// The slot that holds the position of `slot` while it is dropped and made again; the name survives a killed move.
 pub(crate) fn holding_slot(slot: &str) -> String {

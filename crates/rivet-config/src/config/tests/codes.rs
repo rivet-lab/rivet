@@ -1,6 +1,6 @@
 //! Every config refusal carries its registered `RIVET_CONFIG_*` code, read back through the public path.
 
-use crate::config::tests::*;
+use super::*;
 use crate::error::{classify_exit, error_code};
 
 /// A config with one parquet export under `export_extra`, a postgres URL source plus `source_extra`.
@@ -208,7 +208,7 @@ fn an_out_of_range_value_is_coded_value_out_of_range() {
     assert_refused(
         &yaml("", &format!("{QUERY}    max_file_size: lots\n")),
         code,
-        "invalid max_file_size 'lots'",
+        "invalid max_file_size 'lots': invalid file size: 'LOTS' — expected a number",
     );
     assert_refused(
         &yaml(

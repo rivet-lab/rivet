@@ -1,6 +1,6 @@
 //! **Layer: Trust contract** — one pure census over the manifests under a prefix, shared by `--validate` and `rivet load`.
 
-use crate::manifest::{
+use super::{
     ManifestStatus, PartStatus, RunManifest, identity_family, is_run_unique_manifest_name,
 };
 use anyhow::Result;
@@ -178,7 +178,7 @@ impl<'a> ManifestCensus<'a> {
         for run in self.runs.iter().filter(|r| r.family == family) {
             for p in &run.manifest.parts {
                 if p.status == PartStatus::Committed {
-                    out.insert(crate::manifest::join_key(manifest_dir, &p.path));
+                    out.insert(super::join_key(manifest_dir, &p.path));
                 }
             }
         }
@@ -313,7 +313,7 @@ mod tests {
     /// Ties are not "after", mixed precision compares as an instant, and the malformed fallback is lexical in the same direction.
     #[test]
     fn finished_after_is_a_strict_instant_order_with_a_lexical_fallback() {
-        use crate::manifest::census::finished_after;
+        use super::finished_after;
         assert!(!finished_after(
             "2026-01-01T00:00:00Z",
             "2026-01-01T00:00:00Z"

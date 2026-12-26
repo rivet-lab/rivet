@@ -75,8 +75,7 @@ use rivet_load::facade::load::plan::*;
 use rivet_load::facade::load_settings::{LoadMode, RecordedKeys, resolved_deleted_flag};
 
 mod tests {
-    use crate::load_tests::plan;
-    use crate::load_tests::plan::resolved_deleted_flag;
+    use super::resolved_deleted_flag;
     use crate::types::target::TargetStatus;
 
     /// `deleted_flag` decides whether the base carries `__is_deleted`.
@@ -2284,7 +2283,7 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
 
     #[test]
     fn the_hourly_limit_warning_offers_the_lossless_fix_first_and_names_expiry_a_deletion() {
-        let w = plan::hourly_limit_warning("e");
+        let w = super::hourly_limit_warning("e");
         let day = w
             .find("use `granularity: day`")
             .expect("names the day granularity");

@@ -209,7 +209,7 @@ pub fn comma_joined(engine: SqlEngine, items: &[String]) -> String {
 pub fn sampler_estimate_sql(engine: SqlEngine, table: &str) -> Option<String> {
     match engine {
         SqlEngine::Mysql => {
-            let (schema, name) = crate::sql::TableName::written(table).schema_and_name();
+            let (schema, name) = super::TableName::written(table).schema_and_name();
             let schema = schema.map_or("DATABASE()".to_string(), |s| format!("'{s}'"));
             Some(format!(
                 "SELECT TABLE_ROWS FROM information_schema.TABLES \
@@ -326,7 +326,7 @@ pub fn row_estimate_sql(engine: SqlEngine, table_ident: &str) -> Option<String> 
         )),
         SqlEngine::Oracle => {
             let (owner, table) =
-                crate::sql::oracle_catalog_preds(crate::sql::TableName::written(table_ident));
+                super::oracle_catalog_preds(super::TableName::written(table_ident));
             Some(format!(
                 "SELECT num_rows FROM all_tables WHERE owner = {owner} AND table_name = {table}"
             ))

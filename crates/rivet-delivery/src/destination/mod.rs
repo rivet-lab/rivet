@@ -250,7 +250,7 @@ mod tests {
     /// One answer for "is there anything at rest here", asserted against the protocol every REAL destination reports.
     #[test]
     fn only_a_streaming_destination_leaves_nothing_at_rest() {
-        use crate::destination::WriteCommitProtocol as P;
+        use super::WriteCommitProtocol as P;
 
         assert!(
             P::Atomic.leaves_objects_at_rest(),
@@ -273,7 +273,7 @@ mod tests {
                 path,
                 ..Default::default()
             };
-            crate::destination::create_destination(&cfg)
+            super::create_destination(&cfg)
                 .expect("destination builds")
                 .capabilities()
                 .commit_protocol
@@ -397,8 +397,8 @@ mod tests {
 
 #[cfg(test)]
 mod dest_for_table_tests {
+    use super::dest_for_table;
     use crate::config::{DestinationConfig, DestinationType};
-    use crate::destination::dest_for_table;
 
     #[test]
     fn a_stdout_destination_gets_no_per_table_location() {
@@ -461,7 +461,7 @@ mod dest_for_table_tests {
 mod error_code_tests {
     #[test]
     fn an_unsupported_backend_operation_is_an_internal_invariant() {
-        use crate::destination::Destination as _;
+        use super::Destination as _;
         for err in [
             crate::destination::stdout::StdoutDestination
                 .list_prefix("")

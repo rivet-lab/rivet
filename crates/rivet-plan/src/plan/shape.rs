@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::plan::ResolvedRunPlan;
+use super::ResolvedRunPlan;
 use crate::state::RunShape;
 
 /// Plan fields that do not shape the bytes a run writes; a field absent here is pinned by default.

@@ -3,7 +3,6 @@ use crate::config::{Config, DestinationType};
 use crate::error::codes;
 use crate::error::{Result, categorize_source_error, source_error_hint};
 use crate::plan::cursor_admission::admit_exports;
-use crate::preflight::cdc_health;
 use crate::source::preflight::{DoctorCheck, HarmNote};
 use anyhow::OrCode as _;
 
@@ -62,8 +61,6 @@ fn keep_first_transient(slot: &mut Option<Transient>, e: &anyhow::Error) {
 
 #[cfg(test)]
 mod transient_tests {
-    use crate::preflight::doctor;
-
     #[test]
     fn the_first_transient_failure_is_kept_and_a_permanent_one_is_not() {
         let transient = rivet_core::facade::test_stub::socket_failed(
@@ -72,9 +69,9 @@ mod transient_tests {
         );
         let permanent = test_anyhow!("permission denied for table orders");
         let mut slot = None;
-        doctor::keep_first_transient(&mut slot, &permanent);
+        super::keep_first_transient(&mut slot, &permanent);
         assert_eq!(slot, None);
-        doctor::keep_first_transient(&mut slot, &transient);
+        super::keep_first_transient(&mut slot, &transient);
         assert!(slot.as_ref().is_some_and(|(s, _)| s.contains("refused")));
         crate::preflight::doctor::keep_first_transient(
             &mut slot,
@@ -102,7 +99,7 @@ mod transient_tests {
         let shutdown = server(1053);
         let transient = coded_over(codes::SOURCE_QUERY_FAILED, "permission denied", &shutdown);
         let mut slot = None;
-        doctor::keep_first_transient(&mut slot, &transient);
+        super::keep_first_transient(&mut slot, &transient);
         assert!(slot.as_ref().is_some_and(|(_, c)| c.is_transient()));
         let denied = server(1045);
         let permanent = coded_over(
@@ -112,7 +109,7 @@ mod transient_tests {
         );
         assert!(!retry::classify_error(&permanent).is_transient());
         let mut slot = None;
-        doctor::keep_first_transient(&mut slot, &permanent);
+        super::keep_first_transient(&mut slot, &permanent);
         assert!(slot.is_none());
     }
 }
@@ -292,7 +289,7 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
         crate::config::declared_exports(&config, None)?
     };
     for export in &doctored {
-        let dest_key = crate::preflight::destination_identity(&export.destination);
+        let dest_key = super::destination_identity(&export.destination);
         if seen_destinations.contains(&dest_key) {
             continue;
         }
@@ -366,7 +363,7 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
         }
     }
 
-    let (cdc_checks, cdc_probe) = cdc_health::collect(&config, config_dir);
+    let (cdc_checks, cdc_probe) = super::cdc_health::collect(&config, config_dir);
     if let Some((detail, class)) = cdc_probe
         && class.is_transient()
         && transient.is_none()

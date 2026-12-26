@@ -5,13 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
-use crate::pipeline::pool;
-use crate::pipeline::split;
 use crate::state::StateStore;
 
-use crate::pipeline::run_set::RunSet;
-use crate::pipeline::summary::RunSummary;
-use crate::pipeline::{aggregate, finalize, ipc, job, parallel_children, parent_ui};
+use super::run_set::RunSet;
+use super::summary::RunSummary;
+use super::{aggregate, finalize, ipc, job, parallel_children, parent_ui};
 
 /// Per-run configuration flags passed from the CLI to the pipeline.
 #[derive(Debug, Clone, Copy)]
@@ -21,7 +19,7 @@ pub struct RunOptions<'a> {
     pub resume: bool,
     /// Override safety gates that would otherwise refuse to start the run.
     pub force: bool,
-    pub params: Option<&'a std::collections::HashMap<String, String>>,
+    pub params: Option<&'a std::collections::BTreeMap<String, String>>,
     /// A CDC export's pending baseline snapshots run concurrently (up to the pool ceiling) — `--parallel-exports`.
     pub parallel_snapshots: bool,
     /// `--strict`: a lossy or unsupported column refuses the run instead of warning.
@@ -369,7 +367,7 @@ pub fn run(
     reconcile: bool,
     resume: bool,
     force: bool,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
     parallel_exports_cli: bool,
     parallel_export_processes_cli: bool,
     summary_output: Option<&Path>,
@@ -643,8 +641,8 @@ pub(crate) fn run_waves(
     let mut summaries: Vec<RunSummary> = Vec::with_capacity(total);
     let mut failures: Vec<anyhow::Error> = Vec::new();
     let mut all_exports: Vec<&ExportConfig> = Vec::with_capacity(total);
-    let mut child_failures: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
+    let mut child_failures: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
     let mut child_reports = aggregate::ChildReports::new();
     let mut combined_stderr = String::new();
     let mut peak_concurrency = 0usize;
@@ -1129,11 +1127,11 @@ struct PoolSplitCtx<'a> {
 /// Advise on, or under `--split` realize, the split of the export that dominates the pool floor.
 fn advise_or_realize_split(
     engines: crate::source::engine_interface::Engines,
-    items: &[pool::PoolItem],
-    predicted_pre: &[(pool::PoolItem, pool::PredictedFrom)],
+    items: &[super::pool::PoolItem],
+    predicted_pre: &[(super::pool::PoolItem, super::pool::PredictedFrom)],
     effective: &mut Vec<ExportConfig>,
     ctx: PoolSplitCtx<'_>,
-) -> Result<Option<split::Realized>> {
+) -> Result<Option<super::split::Realized>> {
     let PoolSplitCtx {
         m,
         split,
@@ -1142,12 +1140,12 @@ fn advise_or_realize_split(
         config_dir,
         state,
     } = ctx;
-    let mut realized: Option<split::Realized> = None;
-    let advise = pool::advise_split(items, m, 3.0, m.max(2));
+    let mut realized: Option<super::split::Realized> = None;
+    let advise = super::pool::advise_split(items, m, 3.0, m.max(2));
     if split {
         match &advise {
             Some((giant, n, broken)) => {
-                realized = split::realize(
+                realized = super::split::realize(
                     engines,
                     giant,
                     *n,
@@ -1328,11 +1326,11 @@ fn predict_and_announce_pool(
     state: &StateStore,
     source: &str,
     effective: &[ExportConfig],
-    realized: Option<&split::Realized>,
+    realized: Option<&super::split::Realized>,
     m: usize,
 ) -> (Vec<String>, f64) {
-    let no_seeds = std::collections::HashMap::new();
-    let predicted = pool::predict_items(
+    let no_seeds = std::collections::BTreeMap::new();
+    let predicted = super::pool::predict_items(
         state,
         source,
         effective
@@ -1340,12 +1338,13 @@ fn predict_and_announce_pool(
             .map(|e| (e.name.as_str(), is_parallel_safe(e))),
         realized.map_or(&no_seeds, |r| &r.seeds),
     );
-    let classified: Vec<pool::PredictedFrom> = predicted.iter().map(|(_, f)| f.clone()).collect();
-    let items: Vec<pool::PoolItem> = predicted.into_iter().map(|(i, _)| i).collect();
-    let order = pool::pool_order(&items);
-    let predicted_secs = pool::predicted_makespan_secs(&items, m);
-    let floor_secs = pool::makespan_floor_secs(&items, m);
-    let (measured_n, attempt_n, placeholder_n) = pool::classification_counts(&classified);
+    let classified: Vec<super::pool::PredictedFrom> =
+        predicted.iter().map(|(_, f)| f.clone()).collect();
+    let items: Vec<super::pool::PoolItem> = predicted.into_iter().map(|(i, _)| i).collect();
+    let order = super::pool::pool_order(&items);
+    let predicted_secs = super::pool::predicted_makespan_secs(&items, m);
+    let floor_secs = super::pool::makespan_floor_secs(&items, m);
+    let (measured_n, attempt_n, placeholder_n) = super::pool::classification_counts(&classified);
     let pool_line = format!(
         "  Pool: {} export(s) × {} slot(s) — predicted makespan ~{:.1} min (floor {:.1}; {} measured, {} estimated)",
         effective.len(),
@@ -1360,7 +1359,7 @@ fn predict_and_announce_pool(
     } else {
         eprintln!("{pool_line}");
     }
-    if let Some(hedge) = pool::lower_bound_hedge(attempt_n, placeholder_n) {
+    if let Some(hedge) = super::pool::lower_bound_hedge(attempt_n, placeholder_n) {
         eprintln!("        {hedge}");
     }
     (order, predicted_secs)
@@ -1434,15 +1433,16 @@ pub(crate) fn run_pool(
         return Ok(());
     };
 
-    let predicted_pre: Vec<(pool::PoolItem, pool::PredictedFrom)> = pool::predict_items(
-        &state,
-        &config.source.state_key(),
-        effective
-            .iter()
-            .map(|e| (e.name.as_str(), is_parallel_safe(e))),
-        &std::collections::HashMap::new(),
-    );
-    let items: Vec<pool::PoolItem> = predicted_pre.iter().map(|(i, _)| i.clone()).collect();
+    let predicted_pre: Vec<(super::pool::PoolItem, super::pool::PredictedFrom)> =
+        super::pool::predict_items(
+            &state,
+            &config.source.state_key(),
+            effective
+                .iter()
+                .map(|e| (e.name.as_str(), is_parallel_safe(e))),
+            &std::collections::BTreeMap::new(),
+        );
+    let items: Vec<super::pool::PoolItem> = predicted_pre.iter().map(|(i, _)| i.clone()).collect();
 
     let realized = advise_or_realize_split(
         engines,
@@ -1460,7 +1460,7 @@ pub(crate) fn run_pool(
     )?;
 
     if per_unit_skip_applies(split, resume) {
-        split::skip_completed(&config, realized.as_ref(), &mut effective, &state);
+        super::split::skip_completed(&config, realized.as_ref(), &mut effective, &state);
         if effective.is_empty() {
             if let Some(r) = &realized {
                 finalize::repair_missing_split_marker(&r.dest, &r.family)?;
@@ -1540,7 +1540,7 @@ pub(crate) fn run_pool(
     } = PoolTally::from_outcomes(collected.into_inner().unwrap());
     if let Some(r) = &realized {
         let outcomes = summaries.iter().zip(oks.iter().copied());
-        failures.extend(split::seal(r, outcomes).err());
+        failures.extend(super::split::seal(r, outcomes).err());
     }
     let entries = summaries
         .iter()
@@ -1598,23 +1598,20 @@ fn per_unit_skip_applies(split: bool, resume: bool) -> bool {
 
 #[cfg(test)]
 mod concurrent_siblings_tests {
-    use crate::pipeline::run;
-
     /// A run is concurrent with siblings exactly while `RIVET_CONCURRENT_SIBLINGS` holds a value.
     #[test]
     fn the_sibling_marker_makes_a_run_concurrent() {
         let name = crate::host_env::EnvVar::ConcurrentSiblings.name();
         crate::host_env::remove(name);
-        assert!(!run::multi_export_concurrent());
+        assert!(!super::multi_export_concurrent());
         crate::host_env::set(name, "1");
-        assert!(run::multi_export_concurrent());
+        assert!(super::multi_export_concurrent());
         crate::host_env::remove(name);
     }
 }
 
 #[cfg(test)]
 mod force_without_resume_tests {
-    use crate::pipeline::run;
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
 
     /// Only `--force` without `--resume` warns that it overrides nothing but the rerun warning.
@@ -1629,7 +1626,7 @@ mod force_without_resume_tests {
             (false, true, false),
         ] {
             let before = count();
-            run::warn_force_without_resume(force, resume);
+            super::warn_force_without_resume(force, resume);
             assert_eq!(
                 count() - before,
                 usize::from(warns),
@@ -1695,7 +1692,7 @@ mod render_guard_tests {
 
 #[cfg(test)]
 mod run_concurrency_tests {
-    use crate::pipeline::run::{RunSummary, run_concurrency, run_export_pool};
+    use super::{RunSummary, run_concurrency, run_export_pool};
 
     /// Every export gets its own outcome, in input order, on a pool no wider than the work.
     #[test]
@@ -1761,10 +1758,8 @@ mod run_concurrency_tests {
 
 #[cfg(test)]
 mod pool_decision_tests {
-    use crate::pipeline::run::{
-        RunSummary, dominates_as_heavy, makespan_error_pct, makespan_graded, wave_header,
-    };
-    use crate::pipeline::split::unit_failed as split_unit_failed;
+    use super::super::split::unit_failed as split_unit_failed;
+    use super::{RunSummary, dominates_as_heavy, makespan_error_pct, makespan_graded, wave_header};
 
     #[test]
     fn a_heavy_export_dominates_only_above_its_fair_share() {
@@ -1837,7 +1832,7 @@ mod pool_decision_tests {
 
 #[cfg(test)]
 mod pool_harm_tests {
-    use crate::pipeline::run::{HarmWindow, run_harm_verdict};
+    use super::{HarmWindow, run_harm_verdict};
 
     fn pool() -> HarmWindow {
         HarmWindow::Pool {
@@ -1948,7 +1943,7 @@ mod pool_harm_tests {
     /// A wave run's harm frame must describe what HAPPENED, not what was asked for.
     #[test]
     fn wave_harm_window_is_framed_by_the_peak_that_actually_overlapped() {
-        use crate::pipeline::run::wave_harm_window;
+        use super::wave_harm_window;
         assert_eq!(
             wave_harm_window(1, 12),
             Some(HarmWindow::Serial { exports: 12 }),
@@ -1965,7 +1960,7 @@ mod pool_harm_tests {
     /// The POOL's frame is a concurrency claim too, so it must come from the concurrency.
     #[test]
     fn pool_harm_window_is_framed_by_the_concurrency_the_pool_had() {
-        use crate::pipeline::run::pool_harm_window;
+        use super::pool_harm_window;
         assert_eq!(
             pool_harm_window(5, 1, 0),
             Some(HarmWindow::Serial { exports: 1 }),
@@ -2009,9 +2004,7 @@ mod pool_harm_tests {
     /// The run-mode label decides whether the throughput self-check keeps its ACTIONABLE tail ("check governor sheds / adaptive batch shrinks / source load") or excuses the drop as source sharing.
     #[test]
     fn run_mode_labels_report_the_concurrency_that_happened() {
-        use crate::pipeline::run::{
-            pool_is_concurrent, pool_mode_label, run_mode_label, wave_mode_label,
-        };
+        use super::{pool_is_concurrent, pool_mode_label, run_mode_label, wave_mode_label};
         assert_eq!(wave_mode_label(3), "wave-parallel-processes");
         assert_eq!(
             wave_mode_label(1),
@@ -2058,10 +2051,8 @@ mod pool_harm_tests {
     /// The wave runner's label is a PER-EXPORT fact, not a run-level one.
     #[test]
     fn a_wave_export_is_labelled_by_the_batch_it_ran_in_not_the_runs_widest() {
+        use super::{RunModes, cost_gate_batches, wave_batch_modes, wave_mode_label};
         use crate::config::{ExportConfig, sample_export};
-        use crate::pipeline::run::{
-            RunModes, cost_gate_batches, wave_batch_modes, wave_mode_label,
-        };
         let safe = |n: &str| {
             let mut e = sample_export(n);
             e.parallel_safe = Some(true);
@@ -2117,9 +2108,7 @@ mod pool_harm_tests {
     /// The pool's label is a PER-EXPORT fact too, and for a reason its own run-level predicate already documents.
     #[test]
     fn a_pool_export_is_labelled_by_the_overlap_it_measured_not_the_runs_widest() {
-        use crate::pipeline::run::{
-            RunModes, pool_export_modes, pool_is_concurrent, pool_mode_label,
-        };
+        use super::{RunModes, pool_export_modes, pool_is_concurrent, pool_mode_label};
         assert!(
             pool_is_concurrent(5, 1, 7),
             "one parallel_safe export rides alongside the running heavy"
@@ -2185,8 +2174,8 @@ mod pool_harm_tests {
     /// `apply --parallel` that serialises the whole run must SAY so, at a level the operator sees.
     #[test]
     fn a_degenerate_pool_apply_warns_instead_of_serialising_in_silence() {
+        use super::{degenerate_pool_warning, pool_safe_heavy_split};
         use crate::config::{ExportConfig, sample_export};
-        use crate::pipeline::run::{degenerate_pool_warning, pool_safe_heavy_split};
         let safe = |n: &str| {
             let mut e = sample_export(n);
             e.parallel_safe = Some(true);
@@ -2227,8 +2216,8 @@ mod pool_harm_tests {
     /// RED against returning `None` unconditionally (the shipped silence) and against firing when the gate DID batch something (the noise failure.
     #[test]
     fn a_degenerate_parallel_apply_warns_instead_of_serialising_in_silence() {
+        use super::{cost_gate_batches, degenerate_parallel_warning};
         use crate::config::{ExportConfig, sample_export};
-        use crate::pipeline::run::{cost_gate_batches, degenerate_parallel_warning};
         let widths = |exports: &[ExportConfig]| -> Vec<usize> {
             let refs: Vec<&ExportConfig> = exports.iter().collect();
             cost_gate_batches(&refs).iter().map(Vec::len).collect()
@@ -2299,7 +2288,7 @@ mod pool_harm_tests {
     /// The peak a pool can reach is capped by BOTH the slots and the shape of the queue.
     #[test]
     fn pool_peak_counts_the_heavy_serialization_not_just_the_slots() {
-        use crate::pipeline::run::{next_eligible, pool_peak_concurrency};
+        use super::{next_eligible, pool_peak_concurrency};
         assert_eq!(pool_peak_concurrency(5, 12, 0), 5);
         assert_eq!(pool_peak_concurrency(5, 3, 0), 3);
         assert_eq!(pool_peak_concurrency(1, 8, 0), 1);
@@ -2402,12 +2391,11 @@ mod pool_harm_tests {
 
 #[cfg(test)]
 pub(crate) mod run_tail_tests {
-    use crate::config::ExportConfig;
-    use crate::pipeline::run;
-    use crate::pipeline::run::{
+    use super::{
         RunModes, fold_failures, owns_throughput_self_check, pool_safe_heavy_split,
         reports_run_aggregate, self_check_throughput_as, snapshot_then_stamp, tail_plan,
     };
+    use crate::config::ExportConfig;
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
 
     proptest::proptest! {
@@ -2531,19 +2519,19 @@ pub(crate) mod run_tail_tests {
             })
             .collect();
         let now = chrono::Utc::now();
-        run::aggregate::build(
+        super::aggregate::build(
             entries,
             now,
             now,
             Some("cfg.yaml"),
-            run::run_mode_label(n, false),
+            super::run_mode_label(n, false),
         )
     }
 
     /// `--json` / `--summary-output` must emit a document on EVERY run, including one that exports nothing.
     #[test]
     fn either_machine_channel_asks_for_the_document() {
-        use crate::pipeline::run::machine_document_requested;
+        use super::machine_document_requested;
         let out = std::path::Path::new("summary.json");
         assert!(machine_document_requested(Some(out), false));
         assert!(machine_document_requested(None, true));
@@ -2591,7 +2579,7 @@ pub(crate) mod run_tail_tests {
     /// …and the MARKER the deferral keys on must be one only a real parent can set.
     #[test]
     fn the_documented_ipc_variable_alone_does_not_silence_the_self_check() {
-        use crate::pipeline::run::is_reexecd_child;
+        use super::is_reexecd_child;
         assert!(
             !is_reexecd_child(true, false),
             "`RIVET_IPC_EVENTS` is a documented user-facing switch — a process \
@@ -2610,23 +2598,18 @@ pub(crate) mod run_tail_tests {
             !is_reexecd_child(false, false),
             "a plain run owns its check"
         );
-        let spawner = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("src/pipeline/parallel_children.rs"),
-        )
-        .expect("read the spawn site");
-        let code = pipeline_product_code(&spawner);
-        assert_eq!(
-            code.matches(".env(EnvVar::IpcEvents.name()").count(),
-            code.matches("EnvVar::ParentOwnsSelfCheck").count(),
-            "every child that gets the IPC flag must also get the parent's \
-             self-check claim, or the child reports a regression into a captured \
-             stderr file while the parent reports it too"
-        );
-        assert!(
-            code.contains("EnvVar::ParentOwnsSelfCheck"),
-            "the spawn site must claim the child's self-check"
-        );
+        use crate::host_env::EnvVar;
+        let child = crate::pipeline::parallel_children::child_command("rivet".as_ref());
+        for marker in [EnvVar::IpcEvents, EnvVar::ParentOwnsSelfCheck] {
+            assert!(
+                child
+                    .get_envs()
+                    .any(|(k, v)| k == marker.name() && v == Some("1".as_ref())),
+                "a spawned child carries {}, or it reports a regression into a captured \
+                 stderr file while the parent reports it too",
+                marker.name()
+            );
+        }
     }
 
     /// The same contract one layer up, at the EMISSION.
@@ -2688,7 +2671,7 @@ pub(crate) mod run_tail_tests {
             .var_os()
             .is_none()
         {
-            run::self_check_throughput(&state, &entries, &RunModes::uniform("sequential"));
+            super::self_check_throughput(&state, &entries, &RunModes::uniform("sequential"));
             assert_eq!(
                 captured_warnings_mentioning(export).len(),
                 2,
@@ -2735,12 +2718,12 @@ pub(crate) mod run_tail_tests {
         }
         let mut modes: std::collections::HashMap<String, &'static str> =
             std::collections::HashMap::new();
-        modes.insert(lone.to_string(), run::wave_mode_label(1));
-        modes.insert(batched.to_string(), run::wave_mode_label(3));
+        modes.insert(lone.to_string(), super::wave_mode_label(1));
+        modes.insert(batched.to_string(), super::wave_mode_label(3));
         self_check_throughput_as(
             &state,
             &entries,
-            &RunModes::per_export(run::wave_mode_label(3), modes),
+            &RunModes::per_export(super::wave_mode_label(3), modes),
             false,
         );
 
@@ -2808,11 +2791,11 @@ pub(crate) mod run_tail_tests {
             (solo.to_string(), 20_000, 40_000),
         ];
         let modes: std::collections::HashMap<String, &'static str> =
-            run::pool_export_modes(&windows).into_iter().collect();
+            super::pool_export_modes(&windows).into_iter().collect();
         self_check_throughput_as(
             &state,
             &entries,
-            &RunModes::per_export(run::pool_mode_label(true), modes),
+            &RunModes::per_export(super::pool_mode_label(true), modes),
             false,
         );
 
@@ -2841,8 +2824,8 @@ pub(crate) mod run_tail_tests {
     /// `apply --pool --split`'s notice promises the run's own predicted makespan "prints with the pool schedule".
     #[test]
     fn the_all_complete_split_resume_return_retracts_the_makespan_promise() {
-        let plain = run::nothing_to_run_message(false);
-        let after_split = run::nothing_to_run_message(true);
+        let plain = super::nothing_to_run_message(false);
+        let after_split = super::nothing_to_run_message(true);
         assert!(
             plain.starts_with("apply --pool: nothing to run"),
             "the plain case keeps its one-line message: {plain}"
@@ -3265,8 +3248,8 @@ pub(crate) mod run_tail_tests {
 
 #[cfg(test)]
 mod wave_grouping_tests {
-    use crate::pipeline::run::{group_exports_by_wave, is_parallel_safe, next_eligible};
-    use crate::pipeline::split::first_name_collision;
+    use super::super::split::first_name_collision;
+    use super::{group_exports_by_wave, is_parallel_safe, next_eligible};
 
     #[test]
     fn a_synthesized_split_unit_colliding_with_an_existing_export_is_detected() {

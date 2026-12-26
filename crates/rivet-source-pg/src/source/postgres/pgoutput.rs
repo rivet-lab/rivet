@@ -2,10 +2,7 @@
 
 use crate::error::Result;
 use crate::source::cdc::tx_buffer::{SpooledTail, TxBuffer};
-use crate::source::postgres::arrow_convert;
 use crate::source::postgres::cdc::TX_TERMS;
-use crate::source::postgres::column_grants;
-use crate::source::postgres::wire_types;
 
 /// An LSN as PostgreSQL prints it (`X/X`, hex halves).
 fn lsn_text(lsn: u64) -> String {
@@ -386,7 +383,7 @@ pub(crate) fn value_from_binary(
         2950 => V::Bytes(de::<uuid::Uuid>(&ty, raw, "uuid")?.as_bytes().to_vec()),
         17 => V::Bytes(de::<Vec<u8>>(&ty, raw, "bytea")?),
         114 | 3802 => V::Bytes(
-            de::<arrow_convert::PgJsonRawText>(&ty, raw, "json")?
+            de::<super::arrow_convert::PgJsonRawText>(&ty, raw, "json")?
                 .0
                 .as_bytes()
                 .to_vec(),
@@ -397,7 +394,7 @@ pub(crate) fn value_from_binary(
         1700 => V::Bytes(numeric_text(raw)?.into_bytes()),
         1083 => V::TimeMicros(time_micros(de::<i64>(&Type::INT8, raw, "time")?)?),
         1186 => {
-            let iv = de::<arrow_convert::PgInterval>(&ty, raw, "interval")?;
+            let iv = de::<super::arrow_convert::PgInterval>(&ty, raw, "interval")?;
             V::Bytes(
                 crate::source::interval_iso::pg_interval_to_iso8601(
                     iv.months,
@@ -511,7 +508,7 @@ pub(crate) struct Assembler {
     /// The open transaction's events: in memory to the cap, then on disk, until its `Commit`.
     tx: TxBuffer,
     /// How a cell of each type met on the stream is read.
-    pub(crate) types: wire_types::WireTypes,
+    pub(crate) types: super::wire_types::WireTypes,
     /// The columns a captured table may deliver; `None` delivers all of them.
     keep: Option<KeepColumns>,
     /// Whether `(schema, table)` is a relation the run does not mean.
@@ -606,7 +603,7 @@ impl Assembler {
         Self {
             relations: std::collections::HashMap::new(),
             tx: TxBuffer::new(&TX_TERMS, spill_dir),
-            types: wire_types::WireTypes::default(),
+            types: super::wire_types::WireTypes::default(),
             keep: None,
             foreign: None,
             says_types: false,
@@ -826,7 +823,7 @@ impl Assembler {
             && poison.is_none()
             && before_poison.is_none()
             && let (Some(b), Some(a), Some(bn)) = (&before, &after, &before_names)
-            && column_grants::only_unread_columns_changed(&rel.names, a, bn, b)
+            && super::column_grants::only_unread_columns_changed(&rel.names, a, bn, b)
         {
             return Ok(None);
         }
@@ -861,8 +858,8 @@ impl Assembler {
     }
 
     fn decode_tuple(&self, relation_id: u32, cells: &[Cell], old: bool) -> Result<Image> {
+        use super::wire_types::CellRead;
         use crate::source::cdc::value::RivetValue as V;
-        use crate::source::postgres::wire_types::CellRead;
         let Some(rel) = self.relations.get(&relation_id) else {
             crate::rivet_bail!(
                 crate::error::codes::INTERNAL_SOURCE_INVARIANT,

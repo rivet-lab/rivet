@@ -1,7 +1,7 @@
 //! Shrink-only ceilings for the sites that read a credential out of its `Secret`.
 
-use crate::module_layer_guard::Toks;
-use crate::seam_bypass_guard::{
+use super::module_layer_guard::Toks;
+use super::seam_bypass_guard::{
     Product, pattern_sites, pattern_tokens, product_files, src_product,
 };
 

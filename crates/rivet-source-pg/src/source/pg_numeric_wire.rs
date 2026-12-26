@@ -314,7 +314,7 @@ mod tests {
 
 #[cfg(test)]
 mod renderer_twins {
-    use crate::source::pg_numeric_wire::numeric_wire_plain_at_display_scale;
+    use super::numeric_wire_plain_at_display_scale;
     use crate::types::decimal_plain;
 
     /// The PG `numeric` wire payload for `unscaled * 10^-scale` with display scale `scale`.

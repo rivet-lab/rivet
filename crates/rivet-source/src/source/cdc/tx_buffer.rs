@@ -4,10 +4,9 @@ use std::collections::VecDeque;
 use std::fmt::Display;
 use std::path::PathBuf;
 
+use super::spill::{Shapes, SpillFile, SpooledGroups, SpooledTx};
+use super::{ChangeEvent, Position, TxnFramer, max_tx_bytes, max_tx_rows};
 use crate::error::Result;
-use crate::source::cdc;
-use crate::source::cdc::spill::{Shapes, SpillFile, SpooledGroups, SpooledTx};
-use crate::source::cdc::{ChangeEvent, Position, TxnFramer, max_tx_bytes, max_tx_rows};
 
 /// How an engine's buffer is named to the operator; each engine states its own.
 #[derive(Debug)]
@@ -65,7 +64,7 @@ pub struct TxBuffer {
     spill_dir: Option<PathBuf>,
     caps: (usize, usize),
     head: Vec<ChangeEvent>,
-    bytes: cdc::ResidentBytes,
+    bytes: super::ResidentBytes,
     spill: Option<(SpillFile, Shapes)>,
     /// How loud the open spill's two lines are: a warning past a cap, else a debug line.
     level: log::Level,
@@ -104,7 +103,7 @@ impl TxBuffer {
             spill_dir,
             caps,
             head: Vec::new(),
-            bytes: cdc::ResidentBytes::default(),
+            bytes: super::ResidentBytes::default(),
             spill: None,
             level: log::Level::Debug,
             unspillable: None,
@@ -371,7 +370,6 @@ mod tests {
     use super::*;
     use crate::source::cdc::ChangeOp;
     use crate::source::cdc::spill::{decode_event, encode_event};
-    use crate::source::cdc::value;
     use crate::source::cdc::value::RivetValue;
     use serde_json::json;
 
@@ -563,10 +561,12 @@ mod tests {
                 image_names: list(),
                 before_names: list(),
                 image_types: list(),
-                image_labels: Some(std::sync::Arc::from(vec![value::WireLabels {
-                    column: col.to_string(),
-                    labels: None,
-                }])),
+                image_labels: Some(std::sync::Arc::from(vec![
+                    super::super::value::WireLabels {
+                        column: col.to_string(),
+                        labels: None,
+                    },
+                ])),
                 ..row(i64::try_from(i).unwrap(), "x")
             };
             buf.push(ev, encode_event, &"x").unwrap();
