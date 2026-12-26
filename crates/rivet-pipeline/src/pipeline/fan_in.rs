@@ -188,7 +188,12 @@ pub(crate) fn unit_failures(
     let Some(i) = worst else {
         return on_err(&lines);
     };
-    lines.push(labels[i].clone());
+    lines.push(
+        labels
+            .get(i)
+            .cloned()
+            .unwrap_or_else(|| format!("unit {i}")),
+    );
     let message = format!("{:#}", on_err(&lines));
     causes.swap_remove(i).context(message)
 }

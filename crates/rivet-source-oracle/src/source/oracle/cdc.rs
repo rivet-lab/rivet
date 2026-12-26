@@ -443,10 +443,9 @@ pub(crate) fn parse_datetime(text: &str) -> Option<NaiveDateTime> {
 
 /// `+HH:MM` / `-HH:MM` as seconds east of UTC, less than one day.
 fn parse_offset(text: &str) -> Option<i64> {
-    let (sign, rest) = match text.as_bytes().first()? {
-        b'+' => (1, &text[1..]),
-        b'-' => (-1, &text[1..]),
-        _ => return None,
+    let (sign, rest) = match text.strip_prefix('-') {
+        Some(rest) => (-1i64, rest),
+        None => (1, text.strip_prefix('+')?),
     };
     let (h, m) = rest.split_once(':')?;
     let (h, m) = (h.parse::<u8>().ok()?, m.parse::<u8>().ok()?);
@@ -663,7 +662,12 @@ pub(crate) fn plan_logs(
     }
     let mut out = Vec::new();
     for (thread, files) in threads {
-        let oldest = &files[0];
+        let oldest = files.first().ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                format!("oracle cdc: thread {thread} was listed with no redo log"),
+            )
+        })?;
         if oldest.first > start {
             return Err(log_gap(format!(
                 "oracle cdc: the oldest redo log still available for thread {thread} starts at SCN \
@@ -673,14 +677,14 @@ pub(crate) fn plan_logs(
                 crate::source::cdc::checkpoint_identity::RECOVER
             )));
         }
-        for w in files.windows(2) {
-            if w[1].sequence != w[0].sequence + 1 {
+        for [older, newer] in files.array_windows() {
+            if newer.sequence != older.sequence + 1 {
                 return Err(log_gap(format!(
                     "oracle cdc: redo sequence {} of thread {thread} is missing (have {} then {}) — \
                      the changes it held are LOST to this stream. Restore the archived log, or: {}",
-                    w[0].sequence + 1,
-                    w[0].sequence,
-                    w[1].sequence,
+                    older.sequence + 1,
+                    older.sequence,
+                    newer.sequence,
                     crate::source::cdc::checkpoint_identity::RECOVER
                 )));
             }
@@ -991,11 +995,15 @@ fn refuse_unmineable_rows(
     rows: &[Vec<Option<String>>],
     major: u32,
 ) -> Result<(String, String, Vec<CatalogColumn>)> {
-    let cell = |r: &Vec<Option<String>>, i: usize| r[i].clone().unwrap_or_default();
-    let (owner, table) = (cell(&rows[0], 0), cell(&rows[0], 1));
+    let [Some(owner), Some(table), ..] = rows.first().map_or(&[][..], Vec::as_slice) else {
+        crate::rivet_bail!(
+            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+            "oracle cdc: the catalog answered no owner and table name for a captured table"
+        );
+    };
     let catalog: Vec<CatalogColumn> = rows.iter().map(|r| catalog_column(r)).collect();
-    refuse_unmineable(&owner, &table, &catalog, major)?;
-    Ok((owner, table, catalog))
+    refuse_unmineable(owner, table, &catalog, major)?;
+    Ok((owner.clone(), table.clone(), catalog))
 }
 
 /// Refuse `configured` when LogMiner cannot capture it whole, asked through the catalog reads of `read`; a table the catalog does not show is left to the run.
@@ -1485,23 +1493,19 @@ fn contents_select(tables: &[Captured]) -> Vec<String> {
             .collect();
         format!("CASE{arms} END")
     };
-    let mut select = vec![String::new(); presence_slot(slots)];
-    for (slot, fixed) in select.iter_mut().zip(FIXED_COLUMNS) {
-        *slot = fixed.into();
-    }
+    let mut select: Vec<String> = FIXED_COLUMNS.map(String::from).into();
     for j in 0..slots {
-        select[presence_slot(j)] = per_slot(j, &|s| {
+        select.push(per_slot(j, &|s| {
             format!(
                 "TO_CHAR(SYS.DBMS_LOGMNR.COLUMN_PRESENT(REDO_VALUE, {s}) * 2 \
                  + SYS.DBMS_LOGMNR.COLUMN_PRESENT(UNDO_VALUE, {s}))"
             )
-        });
-        select[value_slot(j, Side::Redo)] = per_slot(j, &|s| {
-            format!("SYS.DBMS_LOGMNR.MINE_VALUE(REDO_VALUE, {s})")
-        });
-        select[value_slot(j, Side::Undo)] = per_slot(j, &|s| {
-            format!("SYS.DBMS_LOGMNR.MINE_VALUE(UNDO_VALUE, {s})")
-        });
+        }));
+        for side in ["REDO_VALUE", "UNDO_VALUE"] {
+            select.push(per_slot(j, &|s| {
+                format!("SYS.DBMS_LOGMNR.MINE_VALUE({side}, {s})")
+            }));
+        }
     }
     select
 }
@@ -2066,8 +2070,16 @@ impl OracleChangeStream {
         .position();
         let mut slots: Vec<Option<ChangeEvent>> =
             group.into_iter().map(|m| Some(m.event)).collect();
-        let mut events: Vec<ChangeEvent> =
-            order.into_iter().filter_map(|i| slots[i].take()).collect();
+        let mut events: Vec<ChangeEvent> = order
+            .into_iter()
+            .map(|i| slots.get_mut(i).and_then(Option::take))
+            .collect::<Option<_>>()
+            .ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                    format!("oracle cdc: the changes committed at SCN {commit} were not ordered"),
+                )
+            })?;
         TxnFramer::close_group(&mut events, &pos);
         seeded!(
             "committed-every-event",
@@ -2242,15 +2254,16 @@ pub(crate) fn joins_commit_group(commit: u64, next: u64) -> bool {
 pub(crate) fn commit_group_order(rows: &[(&str, u64)]) -> Vec<usize> {
     let mut run = 0usize;
     let mut keys = Vec::with_capacity(rows.len());
-    for (i, (xid, seq)) in rows.iter().enumerate() {
-        if i > 0 && rows[i - 1].0 != *xid {
+    let mut held = None;
+    for (xid, seq) in rows {
+        if held.replace(xid).is_some_and(|before| before != xid) {
             run += 1;
         }
         keys.push((run, *seq));
     }
-    let mut idx: Vec<usize> = (0..rows.len()).collect();
-    idx.sort_by_key(|&i| keys[i]);
-    idx
+    let mut order: Vec<_> = keys.into_iter().enumerate().collect();
+    order.sort_by_key(|(_, key)| *key);
+    order.into_iter().map(|(i, _)| i).collect()
 }
 
 impl Drop for OracleChangeStream {

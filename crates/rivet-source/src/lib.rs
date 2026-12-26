@@ -1,10 +1,15 @@
 //! Rivet's source layer (ADR-0044): the `Source` trait, the shared source code, the engine readers and the connection seam.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::unreachable, clippy::indexing_slicing, clippy::string_slice)
+)]
 #![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
 #![deny(
     clippy::disallowed_methods,
     clippy::print_stdout,
     clippy::print_stderr,
+    clippy::panic,
     unreachable_pub
 )]
 

@@ -78,17 +78,41 @@ pub(super) fn key_plan_of(kp: &KeysetPlan) -> IncrementalCursorPlan {
     }
 }
 
-pub(super) fn keyset_plan(plan: &ResolvedRunPlan) -> &KeysetPlan {
+/// The `KeysetPlan` of a `ResolvedRunPlan`.
+pub(super) fn keyset_plan(plan: &ResolvedRunPlan) -> Result<&KeysetPlan> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
-        ExtractionStrategy::Keyset(kp) => kp,
-        _ => unreachable!("keyset runner called with non-keyset plan"),
+        ExtractionStrategy::Keyset(kp) => Ok(kp),
+        _ => crate::rivet_bail!(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            "export '{}': the keyset runner was given a {} plan",
+            plan.export_name,
+            plan.strategy.mode_label()
+        ),
     }
 }
 
 /// The run's `cursor_high` (forensics v18): the max key of the HIGHEST-index range that produced data.
 fn highest_range_max(range_maxes: Vec<Option<String>>) -> Option<String> {
     range_maxes.into_iter().rev().flatten().next()
+}
+
+/// Keep `key` as the highest key range `at` delivered.
+fn record_range_max(
+    maxes: &std::sync::Mutex<Vec<Option<String>>>,
+    at: usize,
+    key: Option<String>,
+) -> Result<()> {
+    let mut maxes = maxes.lock().unwrap_or_else(|e| e.into_inner());
+    let planned = maxes.len();
+    let slot = maxes.get_mut(at).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            format!("keyset: range {at} finished, but {planned} were planned"),
+        )
+    })?;
+    *slot = key;
+    Ok(())
 }
 
 /// The per-range high-water keys a run starts from.
@@ -661,7 +685,13 @@ fn balance_by_density(
     let points = m.min(PROBE_POINTS);
     let mut sampled = Vec::with_capacity(points);
     for j in 0..points {
-        let s = spans[j * m / points];
+        let at = j * m / points;
+        let s = spans.get(at).ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                format!("keyset: no key span {at} among the {m} cut"),
+            )
+        })?;
         sampled.push(probe_density(src, plan, key, fence, s.start, s.end)?);
     }
     let (min, max) = sampled
@@ -931,7 +961,6 @@ fn plan_unread_tail(
     let Some(tail) = unread_tail(ranges) else {
         return Ok(());
     };
-    let last = ranges.len() - 1;
     match tail {
         UnreadTail::Past(top) => {
             #[expect(clippy::as_conversions)]
@@ -946,7 +975,13 @@ fn plan_unread_tail(
             });
         }
         UnreadTail::Again => {
-            let index = ranges[last].range_index;
+            let range = ranges.last_mut().ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::INTERNAL_RUN_INVARIANT,
+                    format!("keyset: run {run_id} owes a tail and has no key range"),
+                )
+            })?;
+            let index = range.range_index;
             let parts: Vec<String> = st
                 .list_files_for_run(run_id)?
                 .into_iter()
@@ -955,7 +990,7 @@ fn plan_unread_tail(
                 .collect();
             st.forget_parts(run_id, &parts)?;
             st.reopen_keyset_range(export_name, run_id, index)?;
-            ranges[last].done = false;
+            range.done = false;
         }
     }
     log::info!(
@@ -1032,7 +1067,7 @@ pub(crate) fn run_keyset_parallel(
 ) -> Result<()> {
     use std::sync::Mutex;
 
-    let kp = keyset_plan(plan);
+    let kp = keyset_plan(plan)?;
     let key_plan = key_plan_of(kp);
     let parallel = kp.parallel;
     let scope = plan.source.state_key();
@@ -1285,7 +1320,7 @@ pub(crate) fn run_keyset_parallel(
                     )?;
                 }
                 crate::test_hook::maybe_exit_at_index("keyset_parallel_range_committed", nth);
-                rmax_r.lock().unwrap_or_else(|e| e.into_inner())[ridx] = rmax;
+                record_range_max(rmax_r, ridx, rmax)?;
                 for c in local_checks {
                     fan_r.contribute(unit, c);
                 }
@@ -1512,7 +1547,7 @@ pub(crate) fn run_keyset(
     state: Option<&StateStore>,
     progress: &crate::state::ProgressClaim<'_>,
 ) -> Result<()> {
-    let kp = keyset_plan(plan);
+    let kp = keyset_plan(plan)?;
     let scope = plan.source.state_key();
     let key_plan = key_plan_of(kp);
 
@@ -1778,8 +1813,11 @@ mod tests {
             parallel: 1,
             key_rest: Vec::new(),
         });
-        assert_eq!(keyset_plan(&plan).chunk_size, 3);
-        assert_eq!(key_plan_of(keyset_plan(&plan)).primary_column, "id");
+        assert_eq!(keyset_plan(&plan).unwrap().chunk_size, 3);
+        assert_eq!(
+            key_plan_of(keyset_plan(&plan).unwrap()).primary_column,
+            "id"
+        );
     }
 
     fn anchor_key() -> crate::state::ProgressKey {
@@ -2133,6 +2171,22 @@ mod tests {
         );
         let (again, _) = plan(&unrecorded);
         assert_eq!(again, ranges, "a range left to read is no tail");
+    }
+
+    /// A finished range keeps its highest key; a range outside the plan is refused with a code.
+    #[test]
+    fn a_range_max_is_kept_at_its_range_and_refused_outside_the_plan() {
+        let maxes = std::sync::Mutex::new(vec![None, None]);
+        record_range_max(&maxes, 1, Some("k9".to_string())).unwrap();
+        let err = record_range_max(&maxes, 2, None).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err),
+            Some(crate::error::codes::INTERNAL_RUN_INVARIANT)
+        );
+        assert_eq!(
+            maxes.into_inner().unwrap(),
+            vec![None, Some("k9".to_string())]
+        );
     }
 
     #[test]

@@ -439,7 +439,8 @@ pub(crate) fn plan_compact_merges(
             let all_hi = upper(past_hi);
             let (Ok(from_d), Ok(until_d)) = (parse(PARTITIONED_DAYS.0), parse(PARTITIONED_DAYS.1))
             else {
-                unreachable!("PARTITIONED_DAYS are dates");
+                let (from, until) = PARTITIONED_DAYS;
+                return Err(unreadable_range(base, col, from, until));
             };
             let mut windows = Vec::new();
             if lo_d < from_d {
