@@ -2581,23 +2581,18 @@ pub(crate) mod run_tail_tests {
             !is_reexecd_child(false, false),
             "a plain run owns its check"
         );
-        let spawner = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("src/pipeline/parallel_children.rs"),
-        )
-        .expect("read the spawn site");
-        let code = pipeline_product_code(&spawner);
-        assert_eq!(
-            code.matches(".env(EnvVar::IpcEvents.name()").count(),
-            code.matches("EnvVar::ParentOwnsSelfCheck").count(),
-            "every child that gets the IPC flag must also get the parent's \
-             self-check claim, or the child reports a regression into a captured \
-             stderr file while the parent reports it too"
-        );
-        assert!(
-            code.contains("EnvVar::ParentOwnsSelfCheck"),
-            "the spawn site must claim the child's self-check"
-        );
+        use crate::host_env::EnvVar;
+        let child = crate::pipeline::parallel_children::child_command("rivet".as_ref());
+        for marker in [EnvVar::IpcEvents, EnvVar::ParentOwnsSelfCheck] {
+            assert!(
+                child
+                    .get_envs()
+                    .any(|(k, v)| k == marker.name() && v == Some("1".as_ref())),
+                "a spawned child carries {}, or it reports a regression into a captured \
+                 stderr file while the parent reports it too",
+                marker.name()
+            );
+        }
     }
 
     /// The same contract one layer up, at the EMISSION.

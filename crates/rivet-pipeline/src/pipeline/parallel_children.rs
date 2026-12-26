@@ -103,7 +103,7 @@ pub(super) fn run_exports_as_child_processes(
     let mut spawn_failures: BTreeMap<String, String> = BTreeMap::new();
     child_reaper::install_once();
     for export in exports {
-        let mut cmd = Command::new(&exe);
+        let mut cmd = child_command(&exe);
         cmd.args(forwarded_globals())
             .arg("run")
             .arg("--config")
@@ -130,11 +130,6 @@ pub(super) fn run_exports_as_child_processes(
                 cmd.arg("--param").arg(format!("{k}={v}"));
             }
         }
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env(EnvVar::IpcEvents.name(), "1")
-            .env(EnvVar::ParentOwnsSelfCheck.name(), "1");
         if has_siblings(exports.len()) {
             cmd.env(EnvVar::ConcurrentSiblings.name(), "1");
         }
@@ -346,6 +341,17 @@ pub(super) fn run_exports_as_child_processes(
     let result = aggregate_child_result(&failures, &child_exit_codes);
     let reports = std::mem::take(&mut *child_reports.lock().unwrap_or_else(|p| p.into_inner()));
     (result, all_failures, stderr_dump, reports)
+}
+
+/// The command every child starts from: its output piped to the parent, and both markers of a child that leaves the self-check to that parent.
+pub(super) fn child_command(exe: &Path) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env(EnvVar::IpcEvents.name(), "1")
+        .env(EnvVar::ParentOwnsSelfCheck.name(), "1");
+    cmd
 }
 
 /// #153: when K+ children fail with the SAME error class before any success, surface ONE representative excerpt instead of a silent wait then a flood of identical ✗ cards (the field.

@@ -209,7 +209,7 @@ impl QualityTracker {
             let mine = self.unique_sets.entry(col.clone()).or_default();
             let mut folded = set.len();
             match cap {
-                Some(c) if mine.len() + set.len() > c => {
+                Some(c) => {
                     let mut hashes: Vec<u64> = set.into_iter().collect();
                     hashes.sort_unstable();
                     folded = 0;
@@ -222,7 +222,7 @@ impl QualityTracker {
                         folded += 1;
                     }
                 }
-                _ => mine.extend(set),
+                None => mine.extend(set),
             }
             *self.unique_non_null_counts.entry(col).or_default() += own_dupes + folded;
         }
