@@ -44,7 +44,8 @@ const NEXTEST: &str = ".config/nextest.toml";
 // 673 -> 650 (2026-12-22): ADR-0043 H4, the gate's skip-on-down probes and the `services=` port lists are gone.
 // 650 -> 647 (2026-12-23): the hand MongoDB copies of the cross-config cells are deleted.
 // 647 -> 646 (2026-12-26): the least-privilege Oracle account moved into the shared `OracleUser`.
-// 646 -> 644 (2026-12-26): the CDC sweep script is deleted; the cdc-axis cells run in the live suite.
+// 646 -> 645 (2026-12-26): the CDC sweep script is deleted; the cdc-axis cells run in the live suite.
+// 645 -> 644 (2026-12-26): the engine matrix reads S3 parts through DuckDB, no `mc` client.
 const PORT_LITERAL_PIN: usize = 644; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
@@ -62,7 +63,8 @@ const CONTAINER_LITERAL_PIN: usize = 209; // ratchet-pin: stand-container-litera
 // 445 -> 442 (2026-12-15): ADR-0043 H7 PR 1, the Mongo seed URLs of dev/mongo/seed.js and the Makefile go with the fold into one seed.
 // 442 -> 441 (2026-12-18): ADR-0043 H14 step 2, the Makefile seed-mongo recipe no longer spells a DSN.
 // 424 -> 423 (2026-12-26): the least-privilege Oracle account moved into the shared `OracleUser`.
-// 423 -> 421 (2026-12-26): the CDC sweep script is deleted, as above.
+// 423 -> 422 (2026-12-26): the CDC sweep script is deleted, as above.
+// 422 -> 421 (2026-12-26): the `mc` client is gone, as above.
 const DSN_LITERAL_PIN: usize = 421; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
 
 // 3696 -> 3657 (2026-12-11): shrink after merging main 80506153 into #1468; H3 derives the reason from the need.
