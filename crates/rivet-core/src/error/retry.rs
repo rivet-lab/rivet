@@ -155,8 +155,8 @@ fn classify_marker(err: &anyhow::Error) -> Option<RetryClass> {
         {
             Some(TRANSIENT_RECONNECT)
         }
-        super::UnreachableKind::Unresolvable => None,
-        super::UnreachableKind::Refused | super::UnreachableKind::NoAnswer => {
+        crate::error::UnreachableKind::Unresolvable => None,
+        crate::error::UnreachableKind::Refused | crate::error::UnreachableKind::NoAnswer => {
             Some(TRANSIENT_RECONNECT)
         }
     }
@@ -398,7 +398,7 @@ pub fn is_value_conversion(err: &anyhow::Error) -> bool {
 /// Whether one link of an error chain is a server's refusal to convert a value.
 fn refuses_a_value(e: &(dyn std::error::Error + 'static)) -> bool {
     use postgres::error::SqlState;
-    if let Some(coded) = e.downcast_ref::<super::CodedError>() {
+    if let Some(coded) = e.downcast_ref::<crate::error::CodedError>() {
         return coded.refuses_value();
     }
     if let Some(pg) = e.downcast_ref::<postgres::Error>() {
