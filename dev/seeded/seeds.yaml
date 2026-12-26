@@ -9968,6 +9968,33 @@ seeds:
       mongo:
         na: "a document store has no literal column"
 
+  - name: check-skips-the-missing-bucket
+    class: "`check` and `plan` say good over a bucket that does not exist, and `run` refuses"
+    history: "2026-12-25 - found while the code table of `check_equals_run` was written, main 42de317"
+    scope: source
+    switch: check-skips-the-missing-bucket
+    engines:
+      postgres:
+        cells:
+          - a_missing_bucket_is_refused_by_every_command_postgres
+          - a_stream_into_a_missing_bucket_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_missing_bucket_is_refused_by_every_command_mysql
+          - a_stream_into_a_missing_bucket_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_missing_bucket_is_refused_by_every_command_mssql
+          - a_stream_into_a_missing_bucket_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_missing_bucket_is_refused_by_every_command_oracle
+          - a_stream_into_a_missing_bucket_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_missing_bucket_is_refused_by_every_command_mongo
+          - a_stream_into_a_missing_bucket_is_refused_by_every_command_mongo
+
   - name: check-skips-the-right-to-read-the-log
     class: "check and doctor pass a change stream whose login may not read the change log, and run refuses it, on Oracle only once there is a change to mine"
     history: "2026-12-25: `check` exit 0 on MySQL, MongoDB and Oracle; `run` refused without a code, with RIVET_SOURCE_QUERY_FAILED (Oracle) or as a log gap (SQL Server, outside the gating role)"

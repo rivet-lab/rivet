@@ -1193,9 +1193,11 @@ fn two_full_runs(rig: Rig, N: i64, after_ms: u64) {
 }
 
 /// 2026-10-14 sweep P6: a run into a bucket that does not exist is refused RIVET_DEST_CONTAINER_NOT_FOUND, naming the bucket.
-fn run_into_a_missing_bucket(rig: Rig, bucket: &str, envs: &[(&str, &str)]) {
+fn run_into_a_missing_bucket(rig: &Rig, bucket: &str, batch: bool, envs: &[(&str, &str)]) {
+    let absent = Refused::by_code("RIVET_DEST_CONTAINER_NOT_FOUND", 1);
+    rig.refused_before_the_run(batch, envs, absent);
     let out = rig.cli_env(&["run"], envs);
-    assert_refused(&out, Refused::by_code("RIVET_DEST_CONTAINER_NOT_FOUND", 1));
+    assert_refused(&out, absent);
     assert!(
         text(&out).contains(bucket),
         "the refusal names the missing bucket `{bucket}`\n{}",
@@ -2418,6 +2420,34 @@ fn a_partition_token_without_partition_by_is_refused_by_every_command(kind: Sour
         true,
         Refused::by_code("RIVET_PLAN_PARTITION_TOKEN_UNEXPANDED", 1),
     );
+}
+
+/// An export into a bucket that does not exist: check, doctor, plan and run give one refusal, and check only warns about a store that refuses the credentials.
+fn a_missing_bucket_is_refused_by_every_command(kind: SourceType) {
+    let minio = needs_source::<Minio>(kind);
+    let bucket = unique_name("oc-nobucket").replace('_', "-");
+    let (rig, _, _guard) = full_rig(kind, "oc_nobucket", 3);
+    let rig = rig.dest_s3(&bucket, "p", &minio.url());
+    run_into_a_missing_bucket(&rig, &bucket, true, MINIO_ENV);
+    let denied = [MINIO_ENV[0], ("RIVET_TEST_MINIO_SK", "wrong")];
+    let checked = rig.cli_env(&["check"], &denied);
+    let said = text(&checked);
+    assert!(
+        checked.status.success() && said.contains("the destination could not be checked: "),
+        "{said}"
+    );
+}
+
+/// A change stream with a change to read, moved into a bucket that does not exist: check, doctor and run give one refusal and the checkpoint stays.
+fn a_stream_into_a_missing_bucket_is_refused_by_every_command(kind: SourceType) {
+    let minio = needs_stream::<Minio>(kind);
+    let bucket = unique_name("oc-nobucket").replace('_', "-");
+    let mut s = stream_with_column(kind, "oc_nobucketcdc", None, |r| r);
+    s.rig.run_ok();
+    s.insert(1);
+    s.settle();
+    let rig = s.rig.dest_s3(&bucket, "p", &minio.url());
+    run_into_a_missing_bucket(&rig, &bucket, false, MINIO_ENV);
 }
 
 /// A change stream whose login lacks a right to read the log: check, doctor and run give one refusal, and pass once it is granted.
@@ -5326,7 +5356,7 @@ fn a_run_into_a_missing_bucket_is_refused_by_code_s3() {
     let bucket = unique_name("oc-runnobucket").replace('_', "-");
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_runnobucket", 3);
     let rig = Rig::pg_batch(&table).dest_s3(&bucket, "p", &minio.url());
-    run_into_a_missing_bucket(rig, &bucket, MINIO_ENV);
+    run_into_a_missing_bucket(&rig, &bucket, true, MINIO_ENV);
 }
 
 #[test]
@@ -5336,7 +5366,7 @@ fn a_run_into_a_missing_bucket_is_refused_by_code_gcs() {
     let bucket = unique_name("oc_runnobucket");
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_runnobucket", 3);
     let rig = Rig::pg_batch(&table).dest_gcs(&bucket, "p", &gcs.url());
-    run_into_a_missing_bucket(rig, &bucket, &[]);
+    run_into_a_missing_bucket(&rig, &bucket, true, &[]);
 }
 
 #[test]
@@ -5346,7 +5376,12 @@ fn a_run_into_a_missing_bucket_is_refused_by_code_azure() {
     let bucket = unique_name("oc-runnobucket").replace('_', "-");
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_runnobucket", 3);
     let rig = Rig::pg_batch(&table).dest_azure(&bucket, "p");
-    run_into_a_missing_bucket(rig, &bucket, &[("RIVET_TEST_AZURITE_KEY", AZURITE_KEY)]);
+    run_into_a_missing_bucket(
+        &rig,
+        &bucket,
+        true,
+        &[("RIVET_TEST_AZURITE_KEY", AZURITE_KEY)],
+    );
 }
 
 #[test]
@@ -10611,6 +10646,78 @@ fn a_partition_token_without_partition_by_is_refused_by_every_command_oracle() {
 fn a_partition_token_without_partition_by_is_refused_by_every_command_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_partition_token_without_partition_by_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_bucket_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_missing_bucket_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_bucket_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_missing_bucket_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_bucket_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_missing_bucket_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_bucket_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_missing_bucket_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_bucket_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_missing_bucket_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_into_a_missing_bucket_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_into_a_missing_bucket_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_into_a_missing_bucket_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_into_a_missing_bucket_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_into_a_missing_bucket_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_into_a_missing_bucket_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_into_a_missing_bucket_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_into_a_missing_bucket_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_into_a_missing_bucket_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_into_a_missing_bucket_is_refused_by_every_command(SourceType::Mongo)
 }
 
 #[test]

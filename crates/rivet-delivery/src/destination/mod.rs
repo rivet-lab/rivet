@@ -196,6 +196,38 @@ impl<D: Destination> Destination for CodedWrites<D> {
     }
 }
 
+/// A raw probe error cut to its cause, without the store's request and response, for one operator-visible line.
+pub fn trim_probe_error(err: &anyhow::Error) -> String {
+    let raw = format!("{err:#}");
+    let flat = raw.replace(['\n', '\r'], " ");
+    let lower = flat.to_ascii_lowercase();
+    let cut = [
+        ", context: {",
+        " context: {",
+        " parts {",
+        ", headers: {",
+        " headers: {",
+        ", response:",
+    ]
+    .iter()
+    .filter_map(|m| lower.find(m))
+    .min();
+    let mut out = match cut {
+        Some(i) => flat
+            .get(..i)
+            .unwrap_or(&flat)
+            .trim_end_matches([' ', ','])
+            .to_string(),
+        None => raw.trim().to_string(),
+    };
+    const MAX: usize = 1200;
+    if out.chars().count() > MAX {
+        out = out.chars().take(MAX).collect::<String>();
+        out.push('…');
+    }
+    out
+}
+
 /// Build a destination for a preflight connectivity probe (`rivet doctor`).
 pub fn create_destination_for_probe(config: &DestinationConfig) -> Result<Box<dyn Destination>> {
     use crate::config::DestinationType;

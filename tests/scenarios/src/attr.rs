@@ -6785,6 +6785,30 @@ define_scenarios! {
             stem: "a_partition_token_without_partition_by_is_refused_by_every_command",
         }),
     };
+    ContractMissingBucketIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "missing_bucket_is_one_verdict",
+        what: "2026-12-25 finding: a batch export into a bucket that does not exist: `check` and `plan` said good and `run` refused; every command now gives one refusal, and a store that refuses the credentials is a warning of `check`",
+        codes: &[codes::DEST_CONTAINER_NOT_FOUND],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_missing_bucket_is_refused_by_every_command",
+            stem: "a_missing_bucket_is_refused_by_every_command",
+        }),
+    };
+    ContractStreamMissingBucketIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "stream_missing_bucket_is_one_verdict",
+        what: "2026-12-25 finding: a change stream into a bucket that does not exist: `check` said good and `run` refused; check, doctor and run now give one refusal",
+        codes: &[codes::DEST_CONTAINER_NOT_FOUND],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stream_into_a_missing_bucket_is_refused_by_every_command",
+            stem: "a_stream_into_a_missing_bucket_is_refused_by_every_command",
+        }),
+    };
     ContractLogRightsAreOneVerdict => {
         matrix: OperatorContract,
         id: "log_rights_are_one_verdict",

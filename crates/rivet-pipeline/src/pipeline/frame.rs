@@ -42,10 +42,16 @@ impl RunnerFrame {
         destination: &crate::config::DestinationConfig,
         mode: &str,
     ) -> Result<()> {
-        match destination::create_destination_for_probe(destination) {
+        let answered = destination::create_destination_for_probe(destination)
+            .and_then(|dest| dest.head("manifest.json").map(|_| dest));
+        match answered {
             Ok(dest) => crate::manifest::guard_manifest_mode(dest.as_ref(), mode),
+            Err(e) if is_absent_container(&e) => Err(e),
             Err(e) => {
-                log::debug!("the prefix was not read for another mode's manifest: {e:#}");
+                log::warn!(
+                    "the destination could not be checked: {}",
+                    crate::destination::trim_probe_error(&e)
+                );
                 Ok(())
             }
         }
@@ -74,6 +80,12 @@ impl RunnerFrame {
             .file_extension()
             .to_string()
     }
+}
+
+/// Whether the store said that the bucket or container itself does not exist.
+fn is_absent_container(e: &anyhow::Error) -> bool {
+    crate::error::error_code(e) == Some(crate::error::codes::DEST_CONTAINER_NOT_FOUND.id)
+        && seeded!("check-skips-the-missing-bucket", false, true)
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::{Config, DestinationType};
+pub(super) use crate::destination::trim_probe_error;
 use crate::error::codes;
 use crate::error::{Result, categorize_source_error, source_error_hint};
 use crate::plan::cursor_admission::admit_exports;
@@ -507,38 +508,6 @@ fn remove_destination_probe(dest: &crate::config::DestinationConfig, probe_key: 
             );
         }
     }
-}
-
-/// L21: trim a raw probe error to its root cause for the `[FAIL]` line.
-pub(super) fn trim_probe_error(err: &anyhow::Error) -> String {
-    let raw = format!("{err:#}");
-    let flat = raw.replace(['\n', '\r'], " ");
-    let lower = flat.to_ascii_lowercase();
-    let cut = [
-        ", context: {",
-        " context: {",
-        " parts {",
-        ", headers: {",
-        " headers: {",
-        ", response:",
-    ]
-    .iter()
-    .filter_map(|m| lower.find(m))
-    .min();
-    let mut out = match cut {
-        Some(i) => flat
-            .get(..i)
-            .unwrap_or(&flat)
-            .trim_end_matches([' ', ','])
-            .to_string(),
-        None => raw.trim().to_string(),
-    };
-    const MAX: usize = 1200;
-    if out.chars().count() > MAX {
-        out = out.chars().take(MAX).collect::<String>();
-        out.push('…');
-    }
-    out
 }
 
 /// The lower-cased text of `err` without the words that hold a `/`: they are the operator's own paths and URLs.

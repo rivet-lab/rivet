@@ -765,6 +765,25 @@ scenarios:
     oracle: { test: a_partition_token_without_partition_by_is_refused_by_every_command_oracle }
     mongo: { test: a_partition_token_without_partition_by_is_refused_by_every_command_mongo }
 
+  - id: missing_bucket_is_one_verdict
+    what: "2026-12-25 finding: a batch export into a bucket that does not exist: `check` and `plan` said good and `run` refused; every command now gives one refusal, and a store that refuses the credentials is a warning of `check`"
+    code: [RIVET_DEST_CONTAINER_NOT_FOUND]
+    postgres: { test: a_missing_bucket_is_refused_by_every_command_postgres }
+    mysql: { test: a_missing_bucket_is_refused_by_every_command_mysql }
+    mssql: { test: a_missing_bucket_is_refused_by_every_command_mssql }
+    oracle: { test: a_missing_bucket_is_refused_by_every_command_oracle }
+    mongo: { test: a_missing_bucket_is_refused_by_every_command_mongo }
+
+  - id: stream_missing_bucket_is_one_verdict
+    what: "2026-12-25 finding: a change stream into a bucket that does not exist: `check` said good and `run` refused; check, doctor and run now give one refusal"
+    code: [RIVET_DEST_CONTAINER_NOT_FOUND]
+    needs: [mode_cdc]
+    postgres: { test: a_stream_into_a_missing_bucket_is_refused_by_every_command_postgres }
+    mysql: { test: a_stream_into_a_missing_bucket_is_refused_by_every_command_mysql }
+    mssql: { test: a_stream_into_a_missing_bucket_is_refused_by_every_command_mssql }
+    oracle: { test: a_stream_into_a_missing_bucket_is_refused_by_every_command_oracle }
+    mongo: { test: a_stream_into_a_missing_bucket_is_refused_by_every_command_mongo }
+
   - id: log_rights_are_one_verdict
     what: "2026-12-25 finding: a login without a right to read the change log (`REPLICATION`; `REPLICATION SLAVE` or `REPLICATION CLIENT`; SELECT on the `cdc` schema or the gating role; LOGMINING, `DBMS_LOGMNR` or the `V_$` views, which an earlier `run` with nothing to mine passed too; `changeStream`): `check` said good and `run` refused; `check`, `doctor` and `run` now give one refusal and pass once the right is granted"
     code: [RIVET_SOURCE_CDC_PREREQUISITE]
