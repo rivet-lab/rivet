@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::SourceType;
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
+use crate::sql::TableName;
 use crate::types::{EngineTypes, UnreadTypes};
 use std::collections::HashMap;
 
@@ -176,16 +177,24 @@ impl Catalog for ScriptedCatalog {
         (self.mappings)(query, column_overrides)
     }
 
-    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<TypeMapping>> {
+        self.type_mappings(query, column_overrides)
+    }
+
+    fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         if let Some(f) = self.key_with.as_mut() {
-            return f(table);
+            return f(table.as_written());
         }
         Ok(None)
     }
 
-    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
+    fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
         failure(&self.readable_error)?;
-        Ok(self.readable.get(table).cloned())
+        Ok(self.readable.get(table.as_written()).cloned())
     }
 
     fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Option<bool>> {
@@ -193,7 +202,7 @@ impl Catalog for ScriptedCatalog {
         Ok(self.nullable)
     }
 
-    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
         Ok(self.finer_columns.clone())
     }
 
@@ -203,7 +212,15 @@ impl Catalog for ScriptedCatalog {
         Ok(self.finer_in_query.clone())
     }
 
-    fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
+    fn refuse_read(
+        &mut self,
+        _query: &str,
+        _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
     }
 
@@ -255,6 +272,8 @@ pub struct ScriptedSource {
     pub seen_sql: Vec<String>,
     /// The statement timeout of every scalar read, in order; `None` for a read with no timeout.
     pub seen_timeouts: Vec<Option<u64>>,
+    /// The limits the source was given last.
+    pub seen_limits: Option<crate::tuning::StatementLimits>,
     expire_at: Option<usize>,
 }
 
@@ -281,6 +300,7 @@ impl Default for ScriptedSource {
             context: None,
             seen_sql: Vec::new(),
             seen_timeouts: Vec::new(),
+            seen_limits: None,
             expire_at: None,
         }
     }
@@ -374,6 +394,11 @@ impl ScriptedSource {
 }
 
 impl Source for ScriptedSource {
+    fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
+        self.seen_limits = Some(limits);
+        Ok(())
+    }
+
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
     fn types(&self) -> &'static dyn EngineTypes {
@@ -404,9 +429,9 @@ impl Source for ScriptedSource {
         (self.scalar)(sql)
     }
 
-    fn introspect_for_chunking(&mut self, table: &str) -> Result<TableIntrospection> {
+    fn introspect_for_chunking(&mut self, table: TableName<'_>) -> Result<TableIntrospection> {
         match self.introspect.as_mut() {
-            Some(f) => f(table),
+            Some(f) => f(table.as_written()),
             None => crate::rivet_bail!(
                 crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
                 "chunked mode is not supported for this source"
@@ -424,9 +449,9 @@ impl Source for ScriptedSource {
         }
     }
 
-    fn refuse_unstreamable(&mut self, table: &str) -> Result<()> {
+    fn refuse_unstreamable(&mut self, table: TableName<'_>) -> Result<()> {
         match self.unstreamable.as_mut() {
-            Some(f) => f(table),
+            Some(f) => f(table.as_written()),
             None => Ok(()),
         }
     }

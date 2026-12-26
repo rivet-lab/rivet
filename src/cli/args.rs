@@ -143,7 +143,9 @@ pub enum Commands {
         /// checkpoint inside a transaction, so a transaction longer than N left
         /// the run re-reading the same position on every restart. Without it the
         /// default bounded run drains to the log end as of open and exits;
-        /// streaming until interrupted needs `--stream`.
+        /// streaming until interrupted needs `--stream`. MongoDB numbers every
+        /// change of a transaction, so there the run stops at exactly N, inside a
+        /// transaction too, and the next run delivers the rest.
         #[arg(long, value_name = "N")]
         max_events: Option<usize>,
         /// Write typed Parquet/CSV files to this directory (the upsert/after-image
@@ -168,8 +170,8 @@ pub enum Commands {
         capture_instance: Option<String>,
         /// Stream continuously instead of the DEFAULT bounded "read to the log end
         /// and exit" drain. What "continuously" means is per engine: MySQL and
-        /// MongoDB stay up while changes arrive and end after 60 seconds without a
-        /// change of the captured tables; PostgreSQL and SQL Server are poll
+        /// MongoDB stay up while changes arrive and end once the captured tables fell
+        /// silent (docs/reference/cdc.md says after how long); PostgreSQL and SQL Server are poll
         /// adapters that STILL EXIT ON CATCH-UP — there this is one unbounded pass.
         /// Run it under a supervisor that restarts it. Omit it for
         /// the scheduler-friendly bounded run (the default). For MySQL the

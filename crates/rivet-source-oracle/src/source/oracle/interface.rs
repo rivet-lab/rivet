@@ -10,10 +10,10 @@ use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, ORACLE_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, with_setup_hint,
+    ensure_checkpoint_anchor, resumes_from, with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, SlotMove,
+    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
     no_key_ranges,
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
@@ -83,6 +83,19 @@ impl EngineInterface for OracleEngine {
         )
     }
 
+    fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
+        at.checkpoint.map_or(Ok(()), |ckpt| {
+            match resumes_from(SourceType::Oracle, ckpt, at.prior)? {
+                Some(pos) => super::cdc::refuse_a_lost_position(at.url, at.tls, &pos, ckpt),
+                None => Ok(()),
+            }
+        })
+    }
+
+    fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
+        Ok(())
+    }
+
     fn cdc_cell_rules(&self) -> &'static CellRules {
         &super::cdc::CELL_RULES
     }
@@ -129,25 +142,8 @@ impl EngineInterface for OracleEngine {
         Ok(HashMap::new())
     }
 
-    fn cdc_slot_exists(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<bool> {
-        Ok(false)
-    }
-
-    fn cdc_slot_follows_names(
-        &self,
-        _url: &str,
-        _slot: &str,
-        _tls: Option<&TlsConfig>,
-    ) -> Result<bool> {
-        Ok(false)
-    }
-
-    fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
-        Ok(())
-    }
-
-    fn move_cdc_slot(&self, _at: &CdcAnchor<'_>) -> Result<SlotMove> {
-        Ok(SlotMove::NoSlot)
+    fn cdc_slots(&self) -> Option<&'static dyn CdcSlots> {
+        None
     }
 
     fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {

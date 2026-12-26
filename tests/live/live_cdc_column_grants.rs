@@ -194,12 +194,16 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql() {
         format!("UPDATE rivet.{table} SET pass = '{SECRET}a' WHERE id = 1"),
         format!("UPDATE rivet.{table} SET pass = '{SECRET}b', name = 'ann2' WHERE id = 1"),
         format!("INSERT INTO rivet.{table} VALUES (2, 'bob', '{SECRET}ins')"),
-        format!("INSERT INTO rivet.{table} VALUES (3, 'cid', '{SECRET}c')"),
+        format!("ALTER TABLE rivet.{table} ADD COLUMN note VARCHAR(20)"),
+        format!("UPDATE rivet.{table} SET note = '{SECRET}note' WHERE id = 1"),
+        format!("INSERT INTO rivet.{table} VALUES (3, 'cid', '{SECRET}c', '{SECRET}new')"),
         format!("DELETE FROM rivet.{table} WHERE id = 2"),
     ] {
         c.query_drop(sql).unwrap();
     }
-    rig.run_ok();
+    let run = rig.run_args(&[]);
+    assert_names_the_columns_left_out(&run, &table, "`pass`");
+    assert_names_the_columns_left_out(&run, &table, "`pass`, `note`");
 
     let parts: Vec<_> = parquet_dirs(&rig.out_dir())
         .iter()
@@ -207,8 +211,10 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql() {
         .collect();
     let (names, cells) = names_and_cells(&parts);
     assert!(
-        !names.iter().any(|n| n.eq_ignore_ascii_case("pass")),
-        "`pass` is a column of the delivered parts: {names:?}"
+        !names
+            .iter()
+            .any(|n| ["pass", "note"].iter().any(|h| n.eq_ignore_ascii_case(h))),
+        "a hidden column is one of the delivered parts: {names:?}"
     );
     assert!(
         !cells.iter().any(|v| v.contains(SECRET)),
@@ -256,7 +262,7 @@ fn a_column_grant_account_is_refused_without_the_policy_or_without_the_key_mysql
         .run();
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_QUERY_FAILED", 1));
     assert!(
-        said_by(&out).contains("1142"),
+        said_by(&out).contains("ERROR 1142"),
         "without `columns_from: grants` the account's `SELECT *` is refused by the server:\n{}",
         said_by(&out)
     );
@@ -1011,26 +1017,13 @@ fn a_qualified_table_does_not_capture_a_table_named_by_its_qualified_string_in_a
 /// The binlog `(file, position)` at the end of the last commit after `start` that wrote `table`.
 fn commit_end_after(start: &(String, u64), table: &str) -> (String, u64) {
     let mut c = root();
-    let events: Vec<(u64, String, u64, Vec<u8>)> = c
-        .query_map(
-            format!("SHOW BINLOG EVENTS IN '{}' FROM {}", start.0, start.1),
-            |r: mysql::Row| {
-                (
-                    r.get::<u64, _>(1).unwrap_or(0),
-                    r.get::<String, _>(2).unwrap_or_default(),
-                    r.get::<u64, _>(4).unwrap_or(0),
-                    r.get::<Vec<u8>, _>(5).unwrap_or_default(),
-                )
-            },
-        )
-        .unwrap();
     let (mut wrote, mut last) = (false, None);
-    for (_, kind, end, info) in events {
-        wrote |= kind == "Table_map"
-            && String::from_utf8_lossy(&info).contains(&format!("(rivet.{table})"));
-        if kind == "Xid" {
+    for e in mysql_binlog_events(&mut c, &start.0, start.1) {
+        wrote |= e.kind == "Table_map"
+            && String::from_utf8_lossy(&e.info).contains(&format!("(rivet.{table})"));
+        if e.kind == "Xid" {
             if wrote {
-                last = Some((start.0.clone(), end));
+                last = Some((start.0.clone(), e.end));
             }
             wrote = false;
         }
@@ -1513,7 +1506,7 @@ fn a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_mysql() {
         let said = said_by(&out);
         assert_refused(&out, Refused::by_code("RIVET_SOURCE_COLUMNS_UNREADABLE", 1));
         assert!(
-            said.contains("`pass`") && said.contains(what) && !said.contains("1054"),
+            said.contains("`pass`") && said.contains(what) && !said.contains("ERROR 1054"),
             "{what}: the refusal names the column and the setting, not the server's error:\n{said}"
         );
         assert_refused_before_any_write(&rig.out_dir(), &rig.checkpoint());
@@ -1705,14 +1698,15 @@ fn big_table(label: &str, rows: u32) -> (String, MysqlCdcTable) {
     (table, guard)
 }
 
-/// A first run over a throttled snapshot of a big table; `act` runs while the snapshot is read.
+/// A first run over a throttled snapshot of a big table; `act` runs once the server has sent that table's rows, so after the run read the grants.
 fn the_policy_is_one_value_per_run(
     label: &str,
     granted: &str,
     two_tables: bool,
     act: impl FnOnce(&str, &GrantUser),
 ) {
-    let (first, _first) = big_table(label, 60);
+    const ROWS: u32 = 60;
+    let (first, _first) = big_table(label, ROWS);
     let (second, _second) = seeded(&format!("{label}_b"));
     let user = GrantUser::new(&first, granted);
     root()
@@ -1742,8 +1736,10 @@ fn the_policy_is_one_value_per_run(
     let mut c = root();
     while c
         .exec_first::<u64, _, _>(
-            "SELECT COUNT(*) FROM performance_schema.processlist WHERE USER = ? AND TIME >= 1",
-            (user.0.as_str(),),
+            "SELECT COUNT(*) FROM performance_schema.threads \
+             JOIN performance_schema.events_statements_current USING (THREAD_ID) \
+             WHERE PROCESSLIST_USER = ? AND ROWS_SENT = ?",
+            (user.0.as_str(), ROWS),
         )
         .unwrap()
         .unwrap_or(0)
@@ -2401,14 +2397,14 @@ fn ddl_in_the_backlog_is_met_as_before_mysql() {
         r#"["1", "2", "3", "ann", "bob", "cid"]"#,
     );
     for ddl in [
-        "ALTER TABLE rivet.{t} ADD COLUMN nick VARCHAR(10) NULL",
+        "ALTER TABLE rivet.{t} ADD COLUMN nick VARCHAR(10) NOT NULL",
         "ALTER TABLE rivet.{t} DROP COLUMN pass",
         "ALTER TABLE rivet.{t} RENAME COLUMN pass TO pw",
     ] {
         assert_eq!(
             ddl_in_the_backlog(true, ddl),
             refused,
-            "policy on: a statement naming the captured table is refused whatever it changes: {ddl}"
+            "policy on: a statement that changes a column of the captured table is refused: {ddl}"
         );
     }
 }
@@ -2987,10 +2983,15 @@ fn a_statement_naming_the_table_is_refused_and_the_remedy_gets_past_it(
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn an_add_index_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql() {
+fn a_column_retyped_or_added_with_a_default_is_refused_naming_the_table_and_the_remedy_mysql() {
     let _mysql_cdc = needs::<MysqlCdc>();
     a_statement_naming_the_table_is_refused_and_the_remedy_gets_past_it("cg_idx", |t| {
-        vec![format!("ALTER TABLE rivet.{t} ADD INDEX ix_name (name)")]
+        vec![format!("ALTER TABLE rivet.{t} MODIFY name VARCHAR(30)")]
+    });
+    a_statement_naming_the_table_is_refused_and_the_remedy_gets_past_it("cg_addc", |t| {
+        vec![format!(
+            "ALTER TABLE rivet.{t} ADD COLUMN nick VARCHAR(10) DEFAULT 'x'"
+        )]
     });
 }
 
@@ -3009,11 +3010,59 @@ fn a_statement_spelling_the_table_name_in_another_case_is_refused_mysql() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn an_add_column_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql() {
+fn only_a_statement_that_changes_no_column_and_no_row_is_read_past_under_the_policy_mysql() {
     let _mysql_cdc = needs::<MysqlCdc>();
-    a_statement_naming_the_table_is_refused_and_the_remedy_gets_past_it("cg_addc", |t| {
-        vec![format!("ALTER TABLE rivet.{t} ADD COLUMN nick VARCHAR(10)")]
-    });
+    let cases: [&[&str]; 4] = [
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} ADD INDEX ix_name (name), ADD UNIQUE KEY uq_pass (pass)",
+            UPDATED_AFTER,
+        ],
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} ADD INDEX ix_low ((LOWER(pass)))",
+            UPDATED_AFTER,
+        ],
+        &[
+            UPDATED_BEFORE,
+            "CREATE INDEX ix_name ON rivet.{t} (name)",
+            "ALTER TABLE rivet.{t} RENAME INDEX ix_name TO ix_other",
+            "OPTIMIZE TABLE rivet.{t}",
+            "ALTER TABLE rivet.{t} ALTER INDEX ix_other INVISIBLE",
+            "ALTER TABLE rivet.{t} COMMENT = 'RENAME COLUMN name TO pass'",
+            UPDATED_AFTER,
+        ],
+        &[
+            UPDATED_BEFORE,
+            "/* app */ ALTER TABLE rivet.{t} ADD COLUMN nick VARCHAR(10) NULL AFTER id",
+            UPDATED_AFTER,
+        ],
+    ];
+    backlogs_end_as("cg_calm", &cases.map(|steps| (true, steps, BOTH_DELIVERED)));
+    let changing: [&[&str]; 3] = [
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} ADD INDEX ix_name (name), DROP COLUMN pass",
+            UPDATED_AFTER,
+        ],
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} ADD INDEX ix_name (name)",
+            "ALTER TABLE rivet.{t} RENAME COLUMN name TO kept, RENAME COLUMN pass TO name",
+            "UPDATE rivet.{t} SET name = 'SECRET-mid' WHERE id = 2",
+            "ALTER TABLE rivet.{t} RENAME COLUMN name TO pass, RENAME COLUMN kept TO name",
+            UPDATED_AFTER,
+        ],
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} ADD COLUMN nick INT NOT NULL",
+            UPDATED_AFTER,
+        ],
+    ];
+    backlogs_end_as(
+        "cg_mixed",
+        &changing.map(|steps| (true, steps, REFUSED_UNDECODABLE)),
+    );
 }
 
 #[test]

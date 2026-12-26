@@ -53,6 +53,7 @@ use rivet::types::kind::CommonKind;
 use rivet_core::facade::types::RivetType;
 use rivet_core::facade::types::target::ExportTarget;
 use rivet_scenarios::csv::CsvPromise;
+use rivet_scenarios::fuzz::FuzzTarget;
 use rivet_scenarios::runner::Seam;
 use serde::Deserialize;
 
@@ -89,13 +90,6 @@ const EXEMPT: &[(&str, &str)] = &[
     (
         "docs/cdc-axis-matrix.yaml",
         "tests/offline/cdc_axis_matrix_guard.rs",
-    ),
-    // Its dimension is the `rivet cdc` FLAG set, derived from the generated CLI
-    // reference rather than from a declared engine list, and its own guard carries
-    // the gap ratchet plus a citation-resolves check.
-    (
-        "docs/cdc-cli-surface-matrix.yaml",
-        "tests/offline/cdc_cli_surface_guard.rs",
     ),
     (
         "docs/cdc-evidence-matrix.yaml",
@@ -184,14 +178,7 @@ const MATRICES: &[(&str, usize)] = &[
     ("docs/fail-loud-matrix.yaml", 0),
     // Generated from the scenario registry; columns are the load modes.
     ("docs/load-mode-matrix.yaml", 0),
-    // Fuzz coverage — the untrusted-input PARSE surface Rivet owns, per engine.
-    // `test:` cells name a cargo-fuzz target (`rivet::fuzz` entry fn in src/fuzz.rs,
-    // run nightly by fuzz.yml); the many `na:` cells prove structural immunity
-    // (binary protocol decoded by the driver crate, panic-safe field access, or
-    // write-only). 0 gaps: the surface Rivet parses is fully covered.
-    // Raised 0 -> 3 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
-    // Lowered 3 -> 1 (2026-09-29): Oracle checkpoint + spill cells are structurally `na`.
-    // Raised 1 -> 2 (2026-11-04): the MySQL binlog TIME decoder is the patched mysql_common fork, with no fuzz target yet; closes with the fork decoder driven by the fuzz crate.
+    // Generated from the scenario registry; a row is a cargo-fuzz target or a parser none feeds yet.
     ("docs/fuzz-matrix.yaml", 2),
     // Generated from the scenario registry: redaction sweeps, parser round trips and end-to-end sinks.
     // Raised 0 -> 3 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
@@ -210,12 +197,12 @@ const MATRICES: &[(&str, usize)] = &[
     ("docs/config-validation-matrix.yaml", 0),
     // Generated from the scenario registry; columns are the clap leaves.
     ("docs/cli-surface-matrix.yaml", 0),
+    // Generated from `CdcFlag::ALL`.
+    ("docs/cdc-cli-surface-matrix.yaml", 0),
     // Generated from `CommonKind::ALL` and the scenario registry; columns are the CSV promises.
     ("docs/csv-fidelity-matrix.yaml", 0),
-    // Source conformance — every `Source` method called directly on a live source, one
-    // test body for the SQL engines. A mutation sweep left 101 whole-body stubs of
-    // these methods alive in all five engines: nothing called them but the CLI. 1 gap (2026-12-13): SQL Server query_scalar_within, closes with its cancel fix.
-    ("docs/source-conformance-matrix.yaml", 1),
+    // Generated from `SourceMethod::ALL`.
+    ("docs/source-conformance-matrix.yaml", 0),
     // Runner-coverage — every PER-EXPORT feature applied on EVERY runner (single /
     // chunked / keyset / mongo_parallel), not just single. Round-8 proved the class:
     // keyset + parallel-Mongo silently dropped the on_schema_drift gate (exit 0 on
@@ -426,6 +413,9 @@ struct Scenario {
     /// The common kind a derived `type_*` row grades; an engine that reads no column as it, or a warehouse that refuses it, is absent.
     #[serde(default)]
     reads: Option<String>,
+    /// The one engine whose stream has the option a derived flag row grades; every other engine is absent.
+    #[serde(default)]
+    only: Option<String>,
     /// The runners a generated runner row is about; one outside it, or carried by the row's `seam:`, is absent.
     #[serde(default)]
     reach: Option<String>,
@@ -519,7 +509,7 @@ impl Scenario {
         })
     }
 
-    /// `(column, cell)` generated from the row's axis: its one cell under [`NO_AXIS`] when it varies over nothing, else one per declared column, each present unless the row `needs:` a capability, whose refused columns `capability_matrix_guard` derives, or `reads:` a kind the engine or warehouse does not hold.
+    /// `(column, cell)` generated from the row's axis: its one cell under [`NO_AXIS`] when it varies over nothing, else one per declared column, each present unless the row `needs:` a capability, whose refused columns `capability_matrix_guard` derives, `reads:` a kind the engine or warehouse does not hold, or is an option of `only:` one engine.
     fn resolved_cells<'a>(&'a self, engines: &'a [String], path: &str) -> Vec<(&'a str, &'a Cell)> {
         if self.varies == Some(RowAxis::None) {
             let columns: BTreeSet<&String> = self.cells.keys().collect();
@@ -547,7 +537,8 @@ impl Scenario {
                 Some(cell) => Some((eng.as_str(), cell)),
                 None if !self.needs.is_empty()
                     || self.reach.is_some()
-                    || self.unread_on(eng, path) =>
+                    || self.unread_on(eng, path)
+                    || self.only.as_ref().is_some_and(|only| only != eng) =>
                 {
                     None
                 }
@@ -840,55 +831,38 @@ fn matrix_mapped_tests_are_real_test_functions() {
     }
 }
 
-/// Every fuzz-matrix `test:` cell names a target that is wired END TO END:
-/// the `rivet::fuzz` entry fn (src/fuzz.rs), the libFuzzer binary
-/// (fuzz/fuzz_targets/<name>.rs + a `[[bin]]` in fuzz/Cargo.toml), and the
-/// nightly workflow's target list (.github/workflows/fuzz.yml). The sibling
-/// check above stops at the entry fn — which is exactly how
-/// `spill_frame_decode` shipped half-wired (fn + matrix cell present, CI
-/// wiring absent) until a review caught it by eye (2026-08-29). A fuzz target
-/// nothing RUNS is a matrix cell about a binary that never executes.
+/// The rows of the fuzz matrix, the entry fns of src/fuzz.rs, the binaries of the fuzz crate and the jobs of the nightly workflow are one set of names.
 #[test]
 fn every_fuzz_matrix_target_is_fully_wired() {
-    let root = repo_root();
-    let fuzz_src = std::fs::read_to_string(root.join("src/fuzz.rs")).expect("read src/fuzz.rs");
-    let cargo =
-        std::fs::read_to_string(root.join("fuzz/Cargo.toml")).expect("read fuzz/Cargo.toml");
-    let workflow =
-        std::fs::read_to_string(root.join(".github/workflows/fuzz.yml")).expect("read fuzz.yml");
-    let matrix = load_matrix("docs/fuzz-matrix.yaml");
-    let mut names = std::collections::BTreeSet::new();
-    for sc in &matrix.scenarios {
-        for (_, cell) in sc.resolved_cells(&matrix.engines, "docs/fuzz-matrix.yaml") {
-            if let Some(name) = &cell.test {
-                names.insert(name.clone());
-            }
-        }
-    }
-    assert!(
-        names.len() >= 4,
-        "fuzz-matrix declares only {} target name(s) — the ledger shrank or the parse broke",
-        names.len()
-    );
-    for name in &names {
-        assert!(
-            fuzz_src.contains(&format!("fn {name}(")),
-            "fuzz target `{name}`: no `fn {name}(` entry in src/fuzz.rs"
-        );
-        assert!(
-            cargo.contains(&format!("name = \"{name}\"")),
-            "fuzz target `{name}`: no [[bin]] in fuzz/Cargo.toml — `cargo fuzz run {name}` \
-             cannot build it"
-        );
-        assert!(
-            root.join(format!("fuzz/fuzz_targets/{name}.rs")).is_file(),
-            "fuzz target `{name}`: fuzz/fuzz_targets/{name}.rs does not exist"
-        );
-        assert!(
-            workflow.contains(name.as_str()),
-            "fuzz target `{name}`: absent from .github/workflows/fuzz.yml's target list — \
-             the binary exists and nothing ever runs it"
-        );
+    let read = |rel: &str| {
+        std::fs::read_to_string(repo_root().join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    };
+    let after = |rel: &str, prefix: &str, end: char| -> BTreeSet<String> {
+        read(rel)
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix(prefix)?.split(end).next())
+            .map(str::to_string)
+            .collect()
+    };
+    let rows: BTreeSet<String> = FuzzTarget::ALL.iter().map(|t| t.name().into()).collect();
+    let files: BTreeSet<String> = std::fs::read_dir(repo_root().join("fuzz/fuzz_targets"))
+        .expect("list fuzz/fuzz_targets")
+        .map(|e| e.expect("an entry").path())
+        .map(|p| p.file_stem().expect("a name").to_string_lossy().into())
+        .collect();
+    let bins = after("fuzz/Cargo.toml", "path = \"fuzz_targets/", '.');
+    let jobs: BTreeSet<String> = after(".github/workflows/fuzz.yml", "target: [", ']')
+        .iter()
+        .flat_map(|list| list.split(", ").map(str::to_string))
+        .collect();
+    assert_eq!(after("src/fuzz.rs", "pub fn ", '('), rows, "src/fuzz.rs");
+    assert_eq!(files, rows, "fuzz/fuzz_targets");
+    assert_eq!(bins, rows, "fuzz/Cargo.toml");
+    assert_eq!(jobs, rows, ".github/workflows/fuzz.yml");
+    for name in &rows {
+        let calls = format!("rivet::fuzz::{name}(data)");
+        let binary = read(&format!("fuzz/fuzz_targets/{name}.rs"));
+        assert!(binary.contains(&calls), "{name}: does not call {calls}");
     }
 }
 
@@ -1322,7 +1296,7 @@ const FAN_IN_DRAIN: &str = "fan_in::FanIn::default()";
 const INLINE_DRAIN: &str = "fan_in::commit_unit(";
 const CHUNK_DRIVE: &str = "drive_chunk(";
 const PAGE_DRIVE: &str = "drive_page(";
-const CDC_DRAIN: &str = "].record_part(";
+const CDC_DRAIN: &str = "sink.record_part(";
 const CDC_ROOT: &str = "crates/rivet-pipeline/src/pipeline/cdc";
 
 const RUNNER_MATRIX: &str = "docs/runner-coverage-matrix.yaml";

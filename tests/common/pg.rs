@@ -198,6 +198,62 @@ pub fn seed_pg_wide_table(row_count: i64, payload_len: usize) -> PgTable {
     PgTable::adopt(name)
 }
 
+/// Create `table` with `cols` in the database at `url`, dropped with the guard.
+pub fn pg_table_on(url: &str, table: &str, cols: &str) -> PgTable {
+    postgres::Client::connect(url, postgres::NoTls)
+        .and_then(|mut c| {
+            c.batch_execute(&format!(
+                "DROP TABLE IF EXISTS {table}; CREATE TABLE {table} ({cols})"
+            ))
+        })
+        .unwrap_or_else(|e| panic!("create {table}: {e:?}"));
+    PgTable::adopt_on(url, table.to_string())
+}
+
+/// A login of its own on one PostgreSQL server, dropped with what it owns and was granted in the server's `rivet` database.
+pub struct PgRole {
+    server: String,
+    pub name: String,
+}
+
+impl PgRole {
+    /// Create the login on the server at `url` with `attributes`.
+    pub fn on(url: &str, label: &str, attributes: &str) -> Self {
+        let role = Self {
+            server: url.to_string(),
+            name: super::unique_name(label),
+        };
+        role.as_owner(&format!(
+            "CREATE ROLE {} LOGIN PASSWORD 'rivet' {attributes}",
+            role.name
+        ))
+        .unwrap_or_else(|e| panic!("the login {}: {e:?}", role.name));
+        role
+    }
+
+    /// `url` with this login in place of the stand's.
+    pub fn url(&self, url: &str) -> String {
+        url.replace("rivet:rivet@", &format!("{}:rivet@", self.name))
+    }
+
+    /// Run `sql` as the stand's own login.
+    fn as_owner(&self, sql: &str) -> Result<(), postgres::Error> {
+        postgres::Client::connect(&self.server, postgres::NoTls)?.batch_execute(sql)
+    }
+}
+
+impl Drop for PgRole {
+    fn drop(&mut self) {
+        let n = &self.name;
+        if let Err(e) = self.as_owner(&format!(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '{n}'; \
+             DROP OWNED BY {n}; DROP ROLE {n}"
+        )) {
+            eprintln!("could not drop the role {n}: {e:?}");
+        }
+    }
+}
+
 /// RAII guard for a logical replication slot: on scope exit it terminates the
 /// slot's walsender (a timed-out run leaves it active) and drops the slot.
 pub struct Slot {
@@ -288,8 +344,14 @@ pub fn publish_for_the_standby(slot: &str, table: &str) -> Slot {
     panic!("fixture: the standby never held publication {slot}");
 }
 
-/// Create `slot` and its publication over `tables`, as a first run of rivet does.
+/// Create `slot` as a first run of rivet does on this server: `pgoutput` with a publication over `tables` from PostgreSQL 14 on, `test_decoding` below it.
 pub fn anchor_slot(client: &mut postgres::Client, slot: &str, tables: &[&str]) {
+    let row = client
+        .query_one("SELECT current_setting('server_version_num')::int4", &[])
+        .expect("ask the server's version");
+    if row.get::<_, i32>(0) < 140_000 {
+        return text_slot(client, slot);
+    }
     publish_tables(client, slot, tables);
     make_slot(client, slot, "pgoutput");
 }

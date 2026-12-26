@@ -41,8 +41,8 @@ source, use the config-driven `rivet run` path with a `source.tls:` block (see
 | `--checkpoint PATH` | persist/resume the log position. **Omission semantics differ per engine**: MySQL and MongoDB tail from the current position without checkpointing; PostgreSQL anchors server-side at the slot regardless (omission merely disarms the slot-loss hard error the checkpoint enables); SQL Server with no checkpoint re-reads the **entire retained change table on every run**. Keep it set. A checkpoint belongs to one stream: `rivet cdc` over a checkpoint a `mode: cdc` export owns (or another `rivet cdc` stream's record names) is refused `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5) before it reads or acks a change. On the **first** checkpointed MySQL run the open position is persisted immediately (the client-side analogue of PostgreSQL's slot pinning at creation), so an idle first run still anchors the resume position — without it, changes landing between two idle scheduler cycles would be skipped. |
 | `--table NAME` | only emit this table (repeatable for NDJSON; **exactly one** required for `--output`, whose schema is resolved from the source). |
 | `--output DIR` | write typed Parquet/CSV files instead of NDJSON. |
-| `--max-events N` | stop after N changes; without it the default bounded run drains to the log end as of open and exits (stream until interrupted only with `--stream`). The checkpoint is saved at transaction-commit boundaries (never mid-transaction), so an interrupted run resumes from the last fully committed transaction — re-reading, never skipping, a partially processed one. |
-| `--rollover N` | rows per output part file (default `100000`); also rolls at a transaction boundary, never splitting one. **This is the file-size ⇄ memory dial**: larger ⇒ fewer, bigger files but more drain memory (the PostgreSQL peek reads a part's worth per batch, so drain RSS is O(rollover) — ≈`28 MB + 1.3 KB × rollover`). Raise it to cut file count on a big host; lower it to cap memory on a small extractor. From 1 to 9223372036854775807: `--rollover 0` ends `RIVET_CONFIG_CDC_ROLLOVER_INVALID` (exit 1) before the stream is read, as `cdc.rollover: 0` does. (Config: `cdc.rollover`.) |
+| `--max-events N` | stop after N changes; without it the default bounded run drains to the log end as of open and exits (stream until interrupted only with `--stream`). The checkpoint is saved at transaction-commit boundaries (never mid-transaction), so an interrupted run resumes from the last fully committed transaction — re-reading, never skipping, a partially processed one. **MongoDB is different**: every change of a transaction carries its own resume token, so the run stops at exactly N, inside a transaction too, and the next run delivers the rest of it. |
+| `--rollover N` | rows per output part file (default `100000`); also rolls at a transaction boundary, never splitting one (on MongoDB a part can end after any change of a transaction). **This is the file-size ⇄ memory dial**: larger ⇒ fewer, bigger files but more drain memory (the PostgreSQL peek reads a part's worth per batch, so drain RSS is O(rollover) — ≈`28 MB + 1.3 KB × rollover`). Raise it to cut file count on a big host; lower it to cap memory on a small extractor. From 1 to 9223372036854775807: `--rollover 0` ends `RIVET_CONFIG_CDC_ROLLOVER_INVALID` (exit 1) before the stream is read, as `cdc.rollover: 0` does. (Config: `cdc.rollover`.) |
 | `--slot NAME` | PostgreSQL logical slot (default `rivet_slot`; created if absent). |
 | `--capture-instance NAME` | SQL Server CDC capture instance (e.g. `dbo_orders`) — required for `sqlserver://`. |
 | `--stream` | **Opt out of the default bounded run and stream continuously** (a long-lived daemon). By default `rivet cdc` catches up to the source's log end **as of the moment the run opened**, then **exits** instead of streaming — this is the scheduler-friendly model, so no flag is needed for it. Every engine pins that boundary at open (PostgreSQL: `pg_current_wal_lsn()`; MySQL: the binlog coordinates, plus `BINLOG_DUMP_NON_BLOCK` as the catch-up backstop; SQL Server: `fn_cdc_get_max_lsn()`; MongoDB: the cluster `operationTime`; Oracle: the current SCN), so a hot table whose writers outpace the drain cannot keep the run alive chasing a moving log end — the run's work is O(backlog at open), and everything committed after the boundary is picked up by the next run from the checkpoint. With `--max-events N`, the bounded run stops at the smaller of "N events" or the boundary — so it never blocks waiting for the N-th event. Passing `--stream` removes the open-time boundary, but what that means is engine-specific: MySQL and MongoDB stay up and wait for changes, and end with exit 0 once the captured tables had no change for 60 seconds, counted from where the run has read the log up to its end at open; PostgreSQL and SQL Server are poll adapters that still exit on catch-up — one unbounded pass, not a daemon. Oracle refuses `--stream` (and `cdc.until_current: false`): LogMiner here is always a bounded drain to the SCN current at open. On PostgreSQL and SQL Server a continuous pipeline needs an external supervisor re-running the command (or just the default bounded model on a schedule). On a PostgreSQL **standby** (PG 16+ logical decoding) the ceiling query (`pg_current_wal_lsn()`) is unavailable during recovery, so the default bounded run fails loudly at open — pass `--stream`, or point the source at the primary. |
@@ -276,8 +276,8 @@ config shape — see [mongodb.md](mongodb.md)):
   whole stream.
 
 The per-table vs one-stream split is connection/resource **topology**, not
-throughput or memory: drain RSS is O(part `rollover`) per stream on all three
-engines, independent of table count. Each run produces the standard
+throughput or memory: PostgreSQL and SQL Server read up to a part `rollover` of
+changes per batch and MySQL a small portion, whatever the table count. Each run produces the standard
 per-export summary block and an `export_metrics` row (rows / files / bytes /
 duration / status), so CDC shows up in `rivet metrics` and the run aggregate
 exactly like a batch export. **TLS:** unlike the CLI (which is loopback-only),
@@ -435,7 +435,7 @@ source:
 | Grant change between runs | Takes effect on the next run |
 | Policy switched on or off over existing state | Takes effect on the next run, as a grant change does: the schema-drift check reports the columns that disappeared (or appeared) per `on_schema_drift`. Values already delivered stay where they are (switching on does not remove a hidden column from earlier parts or from the warehouse), and switching off does not backfill the earlier changes. Re-baseline the stream to start clean |
 | Grant change during a run | Under the policy, a statement in the binlog that is not a row change and not the frame of a transaction (`BEGIN`, `COMMIT`, `ROLLBACK`, `XA ...`, `SAVEPOINT ...`, in exactly the text the server writes) marks a re-read of the grants. The re-read is taken before the next row event of a captured table (its table map), or at the end of the stream, so consecutive statements and the events between them share one: writes to other tables, and the `Rows_query` (`binlog_rows_query_log_events`), user-variable, `INSERT_ID`/`LAST_INSERT_ID` and `RAND` events that carry no row. Any other or unknown event takes the re-read at once. It logs in afresh (so database-level and global privileges and login-time roles are seen as they are now, not as the session cached them); a captured table whose readable column set changed → `RIVET_SOURCE_CDC_GRANTS_CHANGED` (exit 2), nothing past it delivered, and a re-run resumes under the new grants; a statement that changed no readable column set does not stop the stream. No statement is read to decide this: the statement kinds that can change privileges (`GRANT`, `REVOKE`, `CREATE`/`ALTER`/`DROP USER`, `SET DEFAULT ROLE`, `FLUSH PRIVILEGES`, anything inside a procedure) all take the same path. Row changes inside `BEGIN ... COMMIT` cost no re-read. Cost: a connection is opened at most once per privilege or DDL statement outside a transaction (writes alone open none); events in between decide only how many statements share one re-read. Measured: 40 consecutive statements, privilege or not, open at most 8 more connections as the run's account than 2 do (live cell `privilege_statements_in_the_backlog_cost_the_server_a_bounded_number_of_connections_mysql`), and so do 40 privilege statements each followed by a write to a table the export does not capture (live cell `writes_to_other_tables_between_privilege_statements_cost_the_server_no_connection_mysql`, whose check is that bound) |
-| A statement that names a captured table | Under the policy, any statement in the binlog (other than the frame of a transaction) whose bytes contain the name of a captured table, in any case and in any database (`orders` for `shop.orders`), stops the stream before it, naming the table, with `RIVET_SOURCE_CDC_TRUNCATED` (exit 5) when the statement is a `TRUNCATE` or `DROP` spelled exactly as the configured name and with `RIVET_SOURCE_CDC_UNDECODABLE` (exit 5) for every other statement that names it; nothing past it is delivered and the checkpoint stays before it. This includes DDL that changes no column the account reads: `ALTER TABLE orders ADD INDEX ...` and `ALTER TABLE orders ADD COLUMN ...` stop the stream the same way as a rename or a drop, because the text is not read to tell them apart. The remedy is the re-baseline the message ends with (`GRANT SELECT` on the columns the export needs first if they are missing). A table name inside a longer name (`orders_archive`), or next to a multibyte character, matches too: that is an over-stop, accepted. Column names are not matched. A column-level `GRANT` or `REVOKE` on a captured table names it and stops the same way; a privilege statement that names no captured table (`REVOKE SELECT ON db.* ...`, `ALTER USER`, `SET DEFAULT ROLE`) takes the re-read of the row above. The statement is not lexed, so a comment, a quote, a version comment or the client character set cannot hide a name from the match |
+| A statement that names a captured table | Under the policy, any statement in the binlog (other than the frame of a transaction) whose bytes contain the name of a captured table, in any case and in any database (`orders` for `shop.orders`), stops the stream before it unless it is one of the [statements read past](#mysql-statements-read-past-under-the-policy), naming the table, with `RIVET_SOURCE_CDC_TRUNCATED` (exit 5) when the statement is a `TRUNCATE` or `DROP` spelled exactly as the configured name and with `RIVET_SOURCE_CDC_UNDECODABLE` (exit 5) for every other statement that names it; nothing past it is delivered and the checkpoint stays before it. The remedy is the re-baseline the message ends with (`GRANT SELECT` on the columns the export needs first if they are missing). A table name inside a longer name (`orders_archive`), or next to a multibyte character, matches too: that is an over-stop, accepted. Column names are not matched. A column-level `GRANT` or `REVOKE` on a captured table names it and stops the same way; a privilege statement that names no captured table (`REVOKE SELECT ON db.* ...`, `ALTER USER`, `SET DEFAULT ROLE`) takes the re-read of the row above. The match does not lex the statement, so a comment, a quote, a version comment or the client character set cannot hide a name from it |
 | Partial row image | A change written with `binlog_row_image` = `MINIMAL` or `NOBLOB` (a session override counts) is refused with `RIVET_SOURCE_CDC_PREREQUISITE` before it is projected: its values cannot be placed under the table's column names. Setting `binlog_row_image = FULL` fixes only the changes written after it: the refused change stays in the binlog and a re-run is refused again. Set FULL for every writer, then re-baseline the stream (the refusal prints the steps; the same ones as for a lost log position) |
 | Update of hidden columns only | Not delivered; the checkpoint advances over it exactly as it does without the policy (so does an update of a table the export does not capture) |
 | A column of a captured table is renamed (`RENAME COLUMN`, `CHANGE`) while the stream has a backlog | MySQL does not move column privileges with a rename, so the old name's changes cannot be placed under the new name. Refused with `RIVET_SOURCE_CDC_UNDECODABLE` (exit 5), naming the table; the statement names the table, so the name rule above stops it too. The checkpoint stays before it and the remedy is the re-baseline the message ends with. Without the policy a rename is delivered as before |
@@ -443,15 +443,34 @@ source:
 | Key column not readable | The key the export uses (`load.pk` if declared, else the primary key) is judged by the server once, before the anchor: a key the account may `SELECT` is accepted even when the listing hides it (a generated invisible primary key). Otherwise refused with `RIVET_SOURCE_COLUMNS_UNREADABLE` before anything is read or written |
 | `cursor_column`, `chunk_column`, `chunk_by_key`, `time_column` or `partition_by` naming a hidden column | Refused with `RIVET_SOURCE_COLUMNS_UNREADABLE`, naming the column and the setting, before the read |
 | Sealed plan applied after a `REVOKE` | Refused with `RIVET_SOURCE_COLUMNS_UNREADABLE` naming the column; run `rivet plan` again |
-| Schema change under a table-level grant (`ADD COLUMN`) | `ALTER TABLE t ADD COLUMN ...` names the table, so the name rule above stops the stream at it (exit 5, re-baseline). A readable column set that changes without a statement naming the table (a database-level `GRANT`, a role) is reported as `RIVET_SOURCE_CDC_GRANTS_CHANGED`, naming the column that appeared or was lost |
+| Schema change (`ADD COLUMN`) | A nullable column added without a default is read past: the column is NULL in every earlier row at the source and at the destination. Under a column-level grant it is not delivered until a grant covers it (a column-level `GRANT` names the table and stops the stream, see above): each run warns with the names of the columns it leaves out once it reads a change of the table (MySQL does not list them to the account, so a run without changes, `check` and `doctor` cannot). While a run is open the re-read above still refuses it once with `RIVET_SOURCE_CDC_GRANTS_CHANGED` (exit 2), and the next run delivers the new column. A column added with a default, `NOT NULL` or a generated value stops the stream (exit 5, re-baseline): MySQL writes no row event for the value the earlier rows got. A readable column set that changes without a statement naming the table (a database-level `GRANT`, a role) is reported as `RIVET_SOURCE_CDC_GRANTS_CHANGED`, naming the column that appeared or was lost |
 | No readable column | Refused with `RIVET_SOURCE_COLUMNS_UNREADABLE` |
 | Without `columns_from` | A column-grant account is refused by MySQL (`1142`) at the `SELECT *` of `rivet run` (a fresh run). `rivet cdc` (the CLI, which reads no config and so never applies the policy) resumed from a checkpoint prints every column the binlog carries |
+
+##### MySQL statements read past under the policy
+
+Each statement is judged by its own text, never by the table as it is now: the log may hold several
+`ALTER`s since the statement, and a table whose columns were swapped twice looks unchanged. A
+statement is read past only when every part of it is on this list; anything else that names a
+captured table stops the stream.
+
+| Statement | Read past |
+|---|---|
+| `ALTER TABLE` | `ADD INDEX`, `KEY`, `UNIQUE`, `FULLTEXT`, `SPATIAL` or `CHECK`; `DROP INDEX`, `KEY`, `FOREIGN KEY` or `CHECK`; `RENAME INDEX`; `ALTER INDEX ... VISIBLE` or `INVISIBLE`; `ALTER COLUMN ... SET DEFAULT` or `DROP DEFAULT`; `ENGINE = InnoDB`, `FORCE`, `COMMENT`, `AUTO_INCREMENT`, `ROW_FORMAT`, `KEY_BLOCK_SIZE`, `STATS_*`, `ALGORITHM`, `LOCK` |
+| `ALTER TABLE ... ADD COLUMN` | One nullable column with no default (or `DEFAULT NULL`), not a `TIMESTAMP`, in any position |
+| `CREATE INDEX`, `DROP INDEX` | Every form but a drop of the primary key |
+| `ANALYZE TABLE`, `OPTIMIZE TABLE` | With table names only |
+
+Still a stop: a column renamed, dropped, retyped or hidden, `CONVERT TO CHARACTER SET`, a change of
+the primary key, `ADD FOREIGN KEY` (MySQL does not log the rows its cascades change), a partition
+clause, a table swap by gh-ost or pt-online-schema-change, and any statement with a line comment, an
+executable comment (`/*! */`), a backslash, a double quote or a character outside ASCII.
 
 Limits:
 
 - Every source engine enforces the policy: MySQL here, PostgreSQL, SQL Server, Oracle and MongoDB in their sections below.
 - The binlog still leaves the server in full: the filter is in rivet, not in MySQL.
-- Under `columns_from: grants` any statement that names a captured table stops the stream and needs a re-baseline, whatever it does: `ALTER TABLE orders ADD INDEX ...` and `ALTER TABLE orders ADD COLUMN ...` stop it as a rename does. A cheaper path that tells a benign change from a rename or a drop by the catalog (the InnoDB table id and each column's ordinal against its name and type) is a separate change and is not in this release.
+- Without `columns_from: grants` a column added with a default is delivered from the next change of each row on; the rows not changed since hold NULL at the destination, because MySQL writes no row event for the default.
 - Why a name match is enough, where the stream cannot read a statement: a captured name is built of ASCII letters, digits, `_` and `.` (the stream's open refuses any other); every client character set MySQL allows (it refuses `ucs2`, `utf16`, `utf16le` and `utf32`) writes ASCII as the same ASCII bytes; a comment cannot split an identifier (`ord/**/ers` is two words); an identifier has no escape that spells a letter another way (a doubled backtick is a different name); and DDL run from a procedure or `EXECUTE` is logged with its own text, naming what it changes. A statement that changes a captured table therefore carries its name as bytes, and the match finds it.
 - Where the server folds case (`lower_case_table_names` 1 or 2, read when the stream opens) the name in a statement can be spelled with characters that are not the ASCII letters of the configured name: the server folds the Kelvin sign (`U+212A`) to `k` and `U+0130` to `i`. So under a folding server a name matches when it matches under ASCII case folding with a non-ASCII unit allowed to stand for one `k` or one `i` and for no other letter (a unit is a byte of `0x80` or more, with one ASCII byte after it when the client character set writes the character with two or more bytes; one letter may be spelled by up to four such units). The argument: the server folds one character to at most one ASCII character, and the characters it folds are the ones the MySQL 8.0.46 and 8.4.13 collation corpus lists in its `folds` header (`U+0130` to `i`, `U+212A` to `k`); every non-ASCII character of an allowed client character set starts with a byte of `0x80` or more; ASCII never folds to a non-ASCII character. The rule over-matches (`ship` also matches `sh<non-ASCII>p` when that was never folded to `i`), and an over-match is an accepted over-stop, not a delivered loss; text in another script (Chinese, Cyrillic) cannot stand for a letter other than `k` or `i`, so a name that holds any other letter is never matched by it. With `lower_case_table_names = 0` the rule is the exact ASCII-case-insensitive byte match above, as before. The match runs on the bytes the statement was logged with, so it holds whatever the client character set, and a spelling the server folds (`TRUNCATE TABLE shop.KINDS`, or the Kelvin sign for `k`) is refused with `RIVET_SOURCE_CDC_UNDECODABLE` (exit 5) like any other statement that names the table (`RIVET_SOURCE_CDC_TRUNCATED` is the code of a `TRUNCATE` or `DROP` spelled exactly as the configured name). Without `columns_from: grants` the statement is read, not matched by bytes, and a statement is matched to its table by the exact fold of the server: on a folding server the ASCII letters of the name match in either case, and `U+0130` and `U+212A` match `i` and `k` only in the spelling the client character set gives them (`C4B0` and `E284AA` in utf8mb3, utf8mb4 and binary, `81309032` and `8136BF32` in gb18030, `8FAAC4` and nothing for `k` in ujis and eucjpms, `DD` and nothing for `k` in latin5; no other character set can spell them). A name that holds no letter the fold changes is compared exactly, so a table whose name only resembles a captured one (another script, an accented letter) is not stopped on. On `lower_case_table_names` = 0 the compare is exact, as before.
 - Without `columns_from: grants`, and under it, three more statements that remove or move the rows of a captured table without a row event stop the stream before them with `RIVET_SOURCE_CDC_TRUNCATED` (exit 5; the re-baseline the message ends with is the remedy): `DROP DATABASE` or `DROP SCHEMA` of a database that holds a captured table (message: ``database `X`, which holds a captured table, was DROPped``), and `ALTER TABLE ... TRUNCATE PARTITION`, `DROP PARTITION` or `EXCHANGE PARTITION` of a captured table, or an `EXCHANGE PARTITION` that swaps one in (message: ``captured table `shop.kinds` had a partition truncated, dropped or exchanged``). MySQL logs none of them as row events, so every row they take out would stay live in the destination. Before this change they passed without a stop when `columns_from: grants` was off. `ANALYZE`, `OPTIMIZE`, `REBUILD` and `REORGANIZE PARTITION` change no row and continue. A `TRUNCATE`, `DROP TABLE` or statement-format write that the server resolves to a captured table through its case fold (`TRUNCATE TABLE SHOP.KINDS` on `lower_case_table_names` = 1) stops the same way; before this change it passed.
@@ -484,6 +503,7 @@ source:
 |---|---|
 | Readable set | Each column is judged by `has_column_privilege(.., 'SELECT')`, read once before the anchor and shared by the snapshot legs, the stream open and every batch read |
 | Hidden column | Never in a Parquet part or its schema |
+| Column added later | Not delivered until a grant covers it. `run`, `check` and `doctor` warn with the names of the columns left out; values written before the grant are not delivered later |
 | Grant change during a run | The readable set is read again at each batch of the slot, after the batch is peeked and before any of its rows is processed. A captured table whose readable set changed (a `REVOKE`, a `GRANT`, an `ALTER TABLE` under a table-level grant) is refused with `RIVET_SOURCE_CDC_GRANTS_CHANGED` (exit 2), nothing of that batch delivered and the checkpoint kept; a re-run reads the grants as they are now and resumes. A `REVOKE` that is undone before the next read is not seen |
 | Grant change since the read | The same refusal when the stream opens, before the slot is created |
 | Update of hidden columns only | Under `REPLICA IDENTITY FULL` (both images in the slot) the update is not delivered and the checkpoint advances over it. Under the default identity the slot carries no old image, so it cannot be told from an update of a readable column: it is delivered with the readable columns |
@@ -584,7 +604,8 @@ Notes:
   `pgoutput` slot is read through; a `test_decoding` slot does not use it.
   - **Who creates it.** rivet, before the slot, when its account has `CREATE` on the database and
     owns the tables. Otherwise the run stops with `RIVET_SOURCE_CDC_PREREQUISITE` and prints the
-    `CREATE PUBLICATION` statement for an account that may run it. rivet drops a publication of
+    `CREATE PUBLICATION` statement for an account that may run it. `rivet check` and
+    `rivet doctor` answer the same before the first run. rivet drops a publication of
     its own when it drops the slot it created for a failed first run. When you retire a stream,
     drop both the slot and the publication.
   - **One you create** may hold more tables than the export captures, or be `FOR ALL TABLES`. It
@@ -702,6 +723,7 @@ exports:
 |---|---|
 | Readable set | One query per table at run start: every column of `sys.columns` with the server's `SELECT` verdict, in `column_id` order |
 | Hidden column | Never in a Parquet part, a schema, the spill or the load plan: batch and snapshot select the readable list, the stream reads an instance made of exactly it |
+| Column added later | Not delivered until a grant covers it and an instance captures it. `run`, `check` and `doctor` warn with the names of the columns left out |
 | Instance captures a column the login may not read | Refused with `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1) naming the columns and the `sys.sp_cdc_enable_table ... @captured_column_list` statement over the readable ones. Create that instance and point `cdc.capture_instance` at it |
 | Instance leaves out a readable column | Refused the same way: every change would miss a column the baseline carries |
 | Instance equal to the readable set (a subset of the table) | Read as a whole image |
@@ -1120,16 +1142,31 @@ behaviour depends on whether rivet is **running**:
   which **releases** WAL and relieves the pressure) or drop the slot. If PostgreSQL
   is too degraded to answer, rivet's query fails → the run fails → re-read next run.
 
-**Memory is O(largest transaction).** The adapters buffer a whole
-transaction until its COMMIT (parts never split a transaction — the resume
-invariant; SQL Server buffers per poll batch). Measured on MySQL: ~1.4 KB of RSS
-per buffered row (~14× a 100-byte payload): a 100k-row transaction drains at
-~170 MB RSS, 300k at ~440 MB — linear. A transaction past the hard caps (5M
-buffered rows or 2 GiB estimated bytes by default; `RIVET_CDC_MAX_TX_ROWS` /
-`RIVET_CDC_MAX_TX_BYTES` override them) fails the run LOUDLY before it can OOM.
-Opt-in `RIVET_CDC_SPILL_DIR` spills the adapter's copy past the cap to disk
-(PostgreSQL, MySQL, SQL Server; Oracle always refuses at the cap), but the sink
-still holds the whole transaction, so it saves only ~11% of peak RSS — see
+**Memory on MySQL does not grow with the transaction.** Changes are written to
+the open part as they arrive, in portions of 5,000 rows or 16 MiB per table, and
+the part is uploaded only when it is complete, so a transaction is still one part
+and the position still moves only after its COMMIT. While the MySQL adapter waits
+for that COMMIT it keeps the first portion in memory and the rest in a file under
+`.rivet-spill` beside the checkpoint (`<config dir>/.rivet/spill` without one);
+the file is readable by its owner only and is deleted when the transaction has
+been read back. Every record in it carries a checksum: a record the disk changed
+stops the run (`RIVET_INTERNAL_SPILL`, exit 6) with the position unmoved, and a
+file a killed run left is deleted by the next run, never read. Measured peaks with rows of about 550 bytes: 88 MB for a
+transaction of 600,000 rows and 94 MB for 1,200,000. `RIVET_CDC_SPILL_DIR` names
+another directory for that file, and `RIVET_CDC_SPILL_DIR=0` keeps the
+transaction in memory. When the directory cannot be used, rivet warns and keeps the transaction
+in memory too.
+
+**On the other engines memory is O(largest transaction).** Their adapters buffer a
+whole transaction until its COMMIT (SQL Server: a poll batch) unless
+`RIVET_CDC_SPILL_DIR` is set, which sends what passes the caps to disk
+(PostgreSQL and SQL Server; Oracle always refuses at the cap).
+
+A transaction kept in memory that passes the hard caps (5M buffered rows or 2 GiB
+estimated bytes by default; `RIVET_CDC_MAX_TX_ROWS` / `RIVET_CDC_MAX_TX_BYTES`
+override them) fails the run LOUDLY before it can OOM. The same caps hold for a
+transaction that moves rows to other key values: such a row waits in memory until
+the COMMIT, because a later change may have to be written before it. See
 [CDC failure modes](cdc-failure-modes.md). Run bulk backfills in batched
 transactions, or through `mode: full`/`initial: snapshot` (the batch path streams).
 
@@ -1166,9 +1203,25 @@ same. rivet never maps a binlog image by position: a server at `MINIMAL` is
 refused at open, and an event written under `MINIMAL` is refused when it is
 read. DDL *between* runs is always fine, because each run resolves the schema
 fresh. A value written before a TYPE change is decoded by the type it was
-written under and lands in the type the column has now; MySQL's `ENUM` and `SET`
-labels are the ones the column had at the write. A MySQL text column retyped to a
-binary one, or back, delivers what the server's own conversion makes of the value.
+written under and lands as the value the server itself makes of it for the type the
+column has now, so a run after an `ALTER` and a batch export of the table agree:
+
+- **PostgreSQL**: the server casts the value, by the same cast `ALTER COLUMN ... TYPE` uses
+  when it has no `USING` of its own. A custom `USING` expression is not in the log, so the
+  values it computed are not either. A text the server prints by the session's settings
+  (`TimeZone`, `DateStyle`) is printed in UTC and ISO.
+- **MySQL**: rivet makes the conversions it can reproduce exactly (`ENUM` and `SET` labels
+  are the ones the column had at the write; a date, a time, a `FLOAT` or a `DOUBLE` turned
+  into text is MySQL's own text of it) and refuses the others, such as a number turned into
+  a `TIME`, a value that would be rounded, or a `TIMESTAMP` turned into another type on a
+  server whose time zone is not UTC.
+- **SQL Server**: the capture job alters the change table after the table, and the server
+  converts the changes it holds. A run that comes between the two waits up to a minute for
+  the job, then stops with `RIVET_SOURCE_CDC_PREREQUISITE`; start the job and run again.
+
+A stop over such a value carries `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` and loses nothing:
+alter the column back to the type it was written as, run until the stream has caught up,
+then alter it again.
 A value the new type cannot hold is refused by code, never altered. The rewrite an
 `ALTER` makes of rows already stored is in no change log: run a migration that
 changes stored values, and its backfill, through a re-baseline.

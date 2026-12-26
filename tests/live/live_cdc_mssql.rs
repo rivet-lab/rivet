@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_column_grants_mssql::GrantLogin;
 use rivet::config::SourceType;
 
 /// One CDC rig per (table, capture instance, checkpoint, destination).
@@ -3219,4 +3220,119 @@ fn mssql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
             wait_for_capture(&ci, changes);
         },
     );
+}
+
+/// A session that keeps altering `table`, each time in a transaction that is rolled back, and takes the locks of an `ALTER` and of the capture job that follows it in both orders: the table then `cdc.captured_columns`, and the reverse. Between the two it waits until a rivet session of `login` waits for it, and it starts with the first of them.
+struct AlteringSession {
+    done: String,
+    writer: std::thread::JoinHandle<i64>,
+}
+
+impl AlteringSession {
+    /// Alter `dbo.table`, captured as `dbo_table`, beside the rivet sessions of `login` until told to stop.
+    fn over(table: &str, login: &str) -> Self {
+        let done = format!("{table}_done");
+        let stopped = format!(
+            "EXISTS (SELECT 1 FROM sys.extended_properties WITH (NOLOCK) WHERE name = '{done}')"
+        );
+        let rivet = format!(
+            "EXISTS (SELECT 1 FROM sys.dm_exec_sessions s \
+               LEFT JOIN sys.dm_exec_requests r ON r.session_id = s.session_id \
+              WHERE s.original_login_name = '{login}' AND s.program_name = 'tiberius'"
+        );
+        let waits = format!("{rivet} AND r.blocking_session_id = @@SPID)");
+        let hold = format!(
+            "WHILE NOT {waits} AND NOT {stopped} AND SYSDATETIME() < @end \
+               WAITFOR DELAY '00:00:00.010'; \
+             IF {waits} SET @held += 1;"
+        );
+        let alter = format!("ALTER TABLE dbo.{table} ALTER COLUMN v BIGINT;");
+        let record = format!(
+            "UPDATE cdc.captured_columns SET column_type = column_type \
+              WHERE object_id = OBJECT_ID('cdc.dbo_{table}_CT');"
+        );
+        let sql = format!(
+            "SET XACT_ABORT ON; SET DEADLOCK_PRIORITY HIGH; \
+             DECLARE @held int = 0, @end datetime2 = DATEADD(SECOND, 60, SYSDATETIME()); \
+             WHILE NOT {rivet}) AND SYSDATETIME() < @end WAITFOR DELAY '00:00:00.005'; \
+             WHILE NOT {stopped} AND SYSDATETIME() < @end BEGIN \
+               BEGIN TRAN; {record} {hold} {alter} ROLLBACK; \
+               BEGIN TRAN; {alter} {hold} {record} ROLLBACK; \
+             END; SELECT @held;"
+        );
+        let writer = std::thread::spawn(move || mssql_cdc_query_i64(&sql));
+        Self { done, writer }
+    }
+
+    /// End the session and say how often it held another one.
+    fn stop(self) -> i64 {
+        mssql_cdc_exec(&format!("EXEC sys.sp_addextendedproperty N'{}'", self.done));
+        let held = self.writer.join().expect("the altering session");
+        mssql_cdc_exec(&format!(
+            "EXEC sys.sp_dropextendedproperty N'{}'",
+            self.done
+        ));
+        held
+    }
+}
+
+/// A pinned capture of a table `(id, v)`, read by an administrator's login of its own, so that a session beside the run can tell the run's sessions and the server checks no grant of a narrower one against the table that is being altered.
+fn scenario_of_its_own_login(label: &str) -> (CdcScenario, GrantLogin) {
+    let mut login = None;
+    let scn = CdcScenario::mssql_with(label, "id INT PRIMARY KEY, v INT", |rig, table| {
+        let own = login.insert(GrantLogin::whole_table(table));
+        mssql_cdc_exec(&format!(
+            "ALTER SERVER ROLE sysadmin ADD MEMBER [{}]",
+            own.0
+        ));
+        rig.source_url(&own.url())
+    });
+    scn.rig.run_ok();
+    (scn, login.expect("the login the capture was shaped with"))
+}
+
+/// Run `scn` while another session alters its captured table, and say how often that session held the run. The session ends before the run is graded: the oracle reads the same table.
+fn run_beside_an_alter(scn: &CdcScenario, login: &GrantLogin) -> (std::process::Output, i64) {
+    let altering = AlteringSession::over(&scn.table, &login.0);
+    let mut run = scn.rig.spawn_args_env(&[], &[]);
+    while std::process::Child::try_wait(&mut run).unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let held = altering.stop();
+    (run.wait_with_output().unwrap(), held)
+}
+
+/// A run started while the captured table is being altered waits for the `ALTER` and delivers every change once.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_a_run_beside_an_alter_waits_and_delivers() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let (mut scn, login) = scenario_of_its_own_login("rivet_cdc_beside_alter");
+    let mut delivered = Vec::new();
+    for id in 1..=3 {
+        scn.sql(&insert_into(&scn.table, "id, v", &format!("{id}, 10")));
+        scn.settle();
+        let (out, held) = run_beside_an_alter(&scn, &login);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "run {id}:\n{said}");
+        assert!(held > 0, "run {id} never waited for the ALTER");
+        delivered.push((id, "insert".to_string()));
+        assert_eq!(cdc_id_ops(&scn.rig.out_dir()), delivered, "run {id}");
+    }
+}
+
+/// A run started while the captured table is being altered still refuses a capture instance that lacks a column, and never delivers that column as NULL.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_a_partial_capture_instance_is_refused_beside_an_alter() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let (mut scn, login) = scenario_of_its_own_login("rivet_cdc_partalter");
+    mssql_cdc_exec(&format!("ALTER TABLE dbo.{} ADD late INT", scn.table));
+    scn.sql(&insert_into(&scn.table, "id, v, late", "1, 10, 100"));
+    scn.settle();
+    let (out, held) = run_beside_an_alter(&scn, &login);
+    assert!(held > 0, "the run never waited for the ALTER");
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("2 of 3 columns"), "{said}");
 }

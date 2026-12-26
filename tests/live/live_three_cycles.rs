@@ -361,7 +361,7 @@ fn changes_wait_for_a_baseline(kind: SourceType, warehouse: WarehouseKind) {
     };
     let shape = |rig: Rig, pk: &str| w.shape_base_buffer(rig, pk);
     let mut scn = CdcScenario::seeded(kind, "cyc_nosnap", FIRST, &shape);
-    let (table, key) = (scn.table.clone(), scn.pk());
+    let (table, key) = (scn.landed(), scn.pk());
     w.adopt(&table);
     scn.settle();
     scn.rig.run_ok();

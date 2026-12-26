@@ -23,7 +23,8 @@ const DENIED: [usize; 4] = [1031, 942, 904, 41900];
 
 /// One table's columns in table order, as the catalog lists them for the account.
 fn catalog_sql(configured: &str) -> String {
-    let (owner, table) = crate::sql::oracle_catalog_preds(configured);
+    let (owner, table) =
+        crate::sql::oracle_catalog_preds(crate::sql::TableName::written(configured));
     let hidden = seeded!(
         "column-grants-invisible-columns-read",
         "",
@@ -80,7 +81,7 @@ pub fn readable_relation(
 ) -> Result<(String, String, ReadableColumns)> {
     let catalog = src.query_rows(&catalog_sql(configured))?;
     let mut relation: Option<(String, String)> = None;
-    let mut columns = Vec::new();
+    let (mut columns, mut unreadable) = (Vec::new(), Vec::new());
     for row in &catalog {
         let [Some(owner), Some(table), Some(name)] = row.as_slice() else {
             continue;
@@ -92,6 +93,8 @@ pub fn readable_relation(
             may_select(src, owner, table, name)?
         ) {
             columns.push(name.clone());
+        } else {
+            unreadable.push(name.clone());
         }
     }
     let Some((owner, table)) = relation.filter(|_| !columns.is_empty()) else {
@@ -104,7 +107,12 @@ pub fn readable_relation(
         );
     };
     let select = projection_sql(&owner, &table, &columns);
-    Ok((owner, table, ReadableColumns { columns, select }))
+    let readable = ReadableColumns {
+        columns,
+        select,
+        unreadable,
+    };
+    Ok((owner, table, readable))
 }
 
 /// Refuse a key column the account may not read: without it a row cannot be told apart from another.
@@ -142,7 +150,10 @@ pub(crate) fn resolve_grants(
         let (key, from) = match declared.get(cfg) {
             Some(k) => (k.clone(), "the `load.pk` of this export"),
             None => (
-                crate::source::catalog::primary_key_or_empty(&mut src, cfg)?,
+                crate::source::catalog::primary_key_or_empty(
+                    &mut src,
+                    crate::sql::TableName::written(cfg),
+                )?,
                 "the primary key",
             ),
         };

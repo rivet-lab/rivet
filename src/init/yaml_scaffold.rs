@@ -127,7 +127,7 @@ pub(super) fn scaffold_table(
     tls: Option<&crate::config::TlsConfig>,
 ) -> Result<Scaffold> {
     let qualified_table =
-        if info.schema == "public" || !crate::engines::of(st).init().header_names_schema {
+        if info.found_by_its_bare_name() || !crate::engines::of(st).init().header_names_schema {
             info.table.clone()
         } else {
             format!("{}.{}", info.schema, info.table)
@@ -757,7 +757,7 @@ fn recipe_readable(info: &TableInfo, source_type: SourceType) -> bool {
 fn recipe_baseline_engine(infos: &[TableInfo], source_type: SourceType) -> bool {
     match crate::engines::of(source_type).init().cdc_baseline {
         CdcBaseline::Recipes => true,
-        CdcBaseline::RecipesInPublic => infos.iter().all(|i| i.schema == "public"),
+        CdcBaseline::RecipesInPublic => infos.iter().all(TableInfo::found_by_its_bare_name),
         CdcBaseline::Snapshot => false,
     }
 }
@@ -948,7 +948,9 @@ fn load_block_lines(
 
 /// The relation name an export of `info` addresses on `source_type`.
 fn qualified_table_of(info: &TableInfo, source_type: SourceType) -> String {
-    if info.schema == "public" || !crate::engines::of(source_type).init().relation_names_schema {
+    if info.found_by_its_bare_name()
+        || !crate::engines::of(source_type).init().relation_names_schema
+    {
         info.table.clone()
     } else {
         format!("{}.{}", info.schema, info.table)
@@ -1313,33 +1315,41 @@ omitting differ per engine — see cdc.md)",
     lines
 }
 
-/// `columns:` overrides for NUMERIC/DECIMAL columns so the export doesn't fail with "precision/scale unavailable".
+/// The `decimal(p,s)` that holds every value of a declared `numeric(p,s)`, or none when the declared type needs more digits than one has.
+fn decimal_holding(precision: u32, scale: i32) -> Option<String> {
+    let fits = |p: u32, s: u32, most: u32| (p <= most).then(|| format!("decimal({p},{s})"));
+    if seeded!("init-decimal-as-declared", true, false) {
+        return Some(format!("decimal({precision},{scale})"));
+    }
+    match u32::try_from(scale) {
+        Ok(s) if s <= precision => fits(precision, s, 76),
+        Ok(s) => fits(s, s, 38),
+        Err(_) => fits(precision.saturating_add(scale.unsigned_abs()), 0, 38),
+    }
+}
+
+/// `columns:` overrides for NUMERIC/DECIMAL columns so the export doesn't fail with "precision/scale unavailable"; a declared type no decimal holds gets none and is exported as text.
 fn decimal_override_lines(info: &TableInfo) -> Vec<String> {
-    let decimal_cols: Vec<&super::ColumnInfo> = info
+    let mut lines: Vec<String> = info
         .columns
         .iter()
         .filter(|c| is_decimal_type(&c.data_type))
+        .filter_map(|col| match (col.numeric_precision, col.numeric_scale) {
+            (Some(p), Some(s)) => decimal_holding(p, s).map(|decimal| {
+                format!(
+                    "      {}: {decimal}",
+                    seeded!(
+                        "init-column-key-unquoted",
+                        col.name.clone(),
+                        yaml_quote_if_needed(&col.name)
+                    )
+                )
+            }),
+            _ => Some(init_default_decimal_yaml_line(&col.name)),
+        })
         .collect();
-    let mut lines = Vec::new();
-    if !decimal_cols.is_empty() {
-        lines.push("    columns:".to_string());
-        for col in decimal_cols {
-            match (col.numeric_precision, col.numeric_scale) {
-                (Some(p), Some(s)) => {
-                    lines.push(format!(
-                        "      {}: decimal({p},{s})",
-                        seeded!(
-                            "init-column-key-unquoted",
-                            col.name.clone(),
-                            yaml_quote_if_needed(&col.name)
-                        )
-                    ));
-                }
-                _ => {
-                    lines.push(init_default_decimal_yaml_line(&col.name));
-                }
-            }
-        }
+    if !lines.is_empty() {
+        lines.insert(0, "    columns:".to_string());
     }
     lines
 }
@@ -1467,7 +1477,9 @@ fn cdc_multiplex_column_lines(infos: &[TableInfo]) -> Vec<String> {
         {
             let key = yaml_double_quote(&format!("{}.{}", info.table, col.name));
             match (col.numeric_precision, col.numeric_scale) {
-                (Some(p), Some(s)) => body.push(format!("      {key}: decimal({p},{s})")),
+                (Some(p), Some(s)) => {
+                    body.extend(decimal_holding(p, s).map(|d| format!("      {key}: {d}")))
+                }
                 _ => body.push(format!(
                     "      {key}: decimal({},{})  {INIT_DECIMAL_REVIEW_MARKER} DDL has no numeric(p,s); edit to the real decimal(p,s).",
                     INIT_UNBOUNDED_DECIMAL_DEFAULT_PRECISION, INIT_UNBOUNDED_DECIMAL_DEFAULT_SCALE
@@ -1713,6 +1725,7 @@ mod tests {
         let rel = |schema: &str, table: &str, st: SourceType| {
             let info = TableInfo {
                 cdc_capture_instance: None,
+                hidden: false,
                 cdc_unmineable: None,
                 density: None,
                 schema: schema.into(),
@@ -1886,6 +1899,42 @@ mod tests {
         assert_eq!(memory_capped_parallel(4, 65_536, 1), 1);
     }
 
+    /// A `public` table that the login does not find by its bare name is written with its schema in every mode.
+    #[test]
+    fn a_public_table_hidden_from_its_bare_name_is_written_with_its_schema() {
+        for (hidden, relation, quoted) in [
+            (false, "table: orders", r#"FROM "orders""#),
+            (true, "table: public.orders", r#"FROM "public"."orders""#),
+        ] {
+            for (mode, want) in [
+                ("full", relation),
+                ("cdc", relation),
+                ("incremental", quoted),
+            ] {
+                let mut info =
+                    make_table(vec![col("id", "bigint"), col("updated_at", "timestamp")]);
+                info.schema = "public".into();
+                info.table = "orders".into();
+                info.hidden = hidden;
+                let block = export_block_lines(
+                    &info,
+                    SourceType::Postgres,
+                    &InitYamlDestination::default(),
+                    Some(mode),
+                    false,
+                    false,
+                    0,
+                    None,
+                    &mut ScaffoldDecisions::default(),
+                );
+                assert!(
+                    block.iter().any(|line| line.trim() == want),
+                    "{mode}, hidden {hidden}: {block:#?}"
+                );
+            }
+        }
+    }
+
     /// The relation `rivet check` recovers from init's OWN `query:` block, per engine.
     #[test]
     fn check_recovers_the_relation_from_the_query_init_writes() {
@@ -1996,6 +2045,7 @@ mod tests {
                     .iter()
                     .map(|n| TableInfo {
                         cdc_capture_instance: None,
+                        hidden: false,
                         cdc_unmineable: None,
                         schema: schema.into(),
                         table: (*n).into(),
@@ -2145,6 +2195,7 @@ mod tests {
         let none = InitYamlDestination::default();
         let named = |n: &str, cols: Vec<ColumnInfo>| TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             table: n.into(),
             ..make_table(cols)
@@ -2248,6 +2299,7 @@ mod tests {
                 .iter()
                 .map(|n| TableInfo {
                     cdc_capture_instance: None,
+                    hidden: false,
                     cdc_unmineable: None,
                     schema: "sales".into(),
                     table: (*n).into(),
@@ -2356,6 +2408,7 @@ mod tests {
     pub(super) fn make_table(cols: Vec<ColumnInfo>) -> TableInfo {
         TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "public".into(),
@@ -2543,6 +2596,7 @@ mod tests {
         };
         let info = TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "public".into(),
@@ -2591,6 +2645,7 @@ mod tests {
         };
         let info = TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "public".into(),
@@ -2729,7 +2784,7 @@ mod tests {
         assert!(!yaml.contains("tls:"), "no flag must add no block:\n{yaml}");
     }
 
-    fn decimal_col(name: &str, p: u32, s: u32) -> ColumnInfo {
+    fn decimal_col(name: &str, p: u32, s: i32) -> ColumnInfo {
         ColumnInfo {
             numeric_precision: Some(p),
             numeric_scale: Some(s),
@@ -3280,6 +3335,7 @@ mod tests {
     fn a_cdc_scaffold_names_its_checkpoint_and_destination_after_the_output_file() {
         let t = |name: &str| TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "app".into(),
@@ -3371,6 +3427,7 @@ mod tests {
     fn a_whole_schema_postgres_stream_names_its_slot_from_the_output_file() {
         let t = |name: &str| TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "public".into(),
@@ -3406,6 +3463,7 @@ mod tests {
     fn whole_db_cdc_consolidates_into_one_tables_stream() {
         let orders = TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "app".into(),
@@ -3416,6 +3474,7 @@ mod tests {
         };
         let invoices = TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "app".into(),
@@ -3468,6 +3527,7 @@ mod tests {
         };
         let t = |name: &str| TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "app".into(),
@@ -3515,6 +3575,7 @@ mod tests {
         };
         let orders = TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "app".into(),
@@ -3525,6 +3586,7 @@ mod tests {
         };
         let audit = TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "app".into(),
@@ -3585,6 +3647,7 @@ mod tests {
         };
         let mk = |table: &str| TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "app".into(),
@@ -3619,6 +3682,7 @@ mod tests {
     fn the_ungated_name_skip_comment_names_a_collection_only_on_mongo() {
         let info = TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "app".into(),
@@ -3640,6 +3704,7 @@ mod tests {
     fn whole_db_cdc_puts_each_tables_partition_where_the_load_reads_it() {
         let mk = |table: &str| TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "app".into(),
@@ -3739,6 +3804,7 @@ mod tests {
     fn whole_db_cdc_on_mysql_of_only_ungated_tables_leaves_every_one_out_and_is_refused() {
         let mk = |table: &str| TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "app".into(),
@@ -3772,6 +3838,7 @@ mod tests {
     fn a_mixed_case_table_scaffolds_a_lowercase_slot() {
         let info = TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "sales".into(),
@@ -3821,6 +3888,7 @@ mod tests {
     fn recipe_readability_and_mode_follow_the_engine_and_the_key() {
         let mk = |table: &str, cols: Vec<ColumnInfo>| TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "app".into(),
@@ -3859,6 +3927,7 @@ mod tests {
     fn an_oracle_mixed_case_name_is_never_an_unquoted_table() {
         let mk = |schema: &str, table: &str| TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: schema.into(),
@@ -3884,6 +3953,7 @@ mod tests {
     fn only_a_multi_table_cdc_scaffold_on_mysql_or_public_postgres_is_one_stream() {
         let mk = |schema: &str, table: &str| TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: schema.into(),
@@ -3945,6 +4015,7 @@ mod tests {
     fn whole_db_cdc_with_no_readable_table_falls_back_to_the_per_table_scaffold() {
         let mk = |table: &str| TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "public".into(),
@@ -4050,6 +4121,7 @@ mod tests {
     fn chunked_table(rows: i64, cols: Vec<ColumnInfo>) -> TableInfo {
         TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "public".into(),
@@ -4173,6 +4245,7 @@ mod tests {
     fn full_mode_pg_non_public_schema_emits_qualified_table() {
         let info = TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             density: None,
             schema: "billing".into(),
@@ -4474,6 +4547,32 @@ mod tests {
                 Some(expected_query(engine, schema, &info).as_str()),
                 "{engine}\n{yaml}"
             );
+        }
+    }
+
+    /// A declared scale past the precision or below zero is written as the decimal that holds its values, for a table and for a stream, and as nothing when none does.
+    #[test]
+    fn a_decimal_override_holds_every_value_of_the_declared_type() {
+        let declared = [
+            (18, 2, Some("decimal(18,2)")),
+            (76, 76, Some("decimal(76,76)")),
+            (77, 2, None),
+            (5, 7, Some("decimal(7,7)")),
+            (2, 38, Some("decimal(38,38)")),
+            (38, 39, None),
+            (5, -2, Some("decimal(7,0)")),
+            (36, -2, Some("decimal(38,0)")),
+            (36, -3, None),
+        ];
+        for (p, s, want) in declared {
+            let info = make_table(vec![decimal_col("amount", p, s)]);
+            let of = |lines: Vec<String>, key: &str| {
+                let got = want.map(|d| vec!["    columns:".into(), format!("      {key}: {d}")]);
+                assert_eq!(lines, got.unwrap_or_default(), "numeric({p},{s})");
+            };
+            of(decimal_override_lines(&info), "amount");
+            let stream = format!("\"{}.amount\"", info.table);
+            of(cdc_multiplex_column_lines(&[info]), &stream);
         }
     }
 
@@ -4803,6 +4902,7 @@ mod load_block_tests {
         };
         let info = TableInfo {
             cdc_capture_instance: None,
+            hidden: false,
             cdc_unmineable: None,
             table: "orders".into(),
             ..super::tests::make_table(vec![

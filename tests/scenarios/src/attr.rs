@@ -115,6 +115,18 @@ define_matrix! {
         slug: "warehouse-load",
         header: "# Warehouse-load matrix: a warehouse reads a column off rivet's Parquet file as the type rivet says it reads, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `ExportTarget::ALL`. A `type_*` row with `reads:` is a kind of `CommonKind::ALL` and has a cell per warehouse whose `TargetOutcome` for it is not `Refused`\n# (tests/scenarios/src/kind.rs). One test per warehouse loads a PostgreSQL column of every such kind and compares the type the warehouse read with\n# `rivet check --target`; it goes red when a kind has no column. The BigQuery and Snowflake tests skip without an account.\n# Every other row runs once: it names one test and claims only what it asserts, so a new warehouse does not force a test for it.\n# This grades the plain load of each warehouse, not `rivet load`, which declares the schema (docs/type-capability-matrix.yaml).\n\n"
     };
+    SourceConformance => {
+        slug: "source-conformance",
+        header: "# Source conformance matrix: every method of the `Source` and `Catalog` traits, called directly on a live source, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `SourceMethod::ALL` of tests/scenarios/src/source_method.rs).\n#\n# Columns = `SourceType::ALL`. A row is a method; `Source::catalog` lends the `Catalog` whose methods have rows of their own. The live cells call through a source that implements both\n# traits from the same list and records each call (tests/live/live_source_conformance.rs): a method added to a trait, which has no default body, does not compile there before it has\n# a row, and a cell that never calls its method is red. What an engine answers in its own way is an arm of the shared body.\n\n"
+    };
+    Fuzz => {
+        slug: "fuzz",
+        header: "# Fuzz matrix: the parsers of untrusted input rivet owns, each mapped to the cargo-fuzz target that feeds it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `FuzzTarget::ALL` and `UNFUZZED` of tests/scenarios/src/fuzz.rs).\n#\n# Columns = `SourceType::ALL`. A target reads bytes and never a server, so every row runs once and opens with the engines whose input it is. A `test:` names the entry fn of src/fuzz.rs,\n# which is also the binary of fuzz/fuzz_targets the nightly job runs (.github/workflows/fuzz.yml); an entry fn, a binary or a job without a row is red. A parser named with no target is a gap.\n# Input a driver crate decodes, or a JSON field read through a checked getter, has no row: no parser of rivet reads it.\n\n"
+    };
+    CdcCliSurface => {
+        slug: "cdc-cli-surface",
+        header: "# CDC command matrix: every flag of `rivet cdc`, mapped to the live test whose command line holds it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CdcFlag::ALL` of tests/scenarios/src/cdc_flag.rs).\n#\n# Columns = `SourceType::ALL`. A row is a flag of the clap tree (tests/offline/scenario_matrix_guard.rs compares the two). A cell drives `rivet cdc` on its engine\n# (tests/live/live_cdc_cli_surface.rs) and is red when a flag it stands for was in no command line of it. A row with `only:` is an option of one engine's stream and has that engine's cell only:\n# the command accepts the option on every other engine and does not read it. The same stream through a config is docs/cdc-matrix.yaml.\n\n"
+    };
 }
 
 /// What a row varies over, read off its body: nothing, or the columns of a product enum.
@@ -246,7 +258,10 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         | Matrix::Sabotage
         | Matrix::CrossConfig
         | Matrix::TypeFidelity
-        | Matrix::CdcTypeFidelity => ("SourceType", Axis::Source.columns()),
+        | Matrix::CdcTypeFidelity
+        | Matrix::SourceConformance
+        | Matrix::Fuzz
+        | Matrix::CdcCliSurface => ("SourceType", Axis::Source.columns()),
     }
 }
 
@@ -739,6 +754,12 @@ macro_rules! define_scenarios {
 
 /// What every engine-complete CDC row needs.
 const CDC: &[Capability] = &[Capability::Mode(ExportMode::Cdc)];
+
+/// What a stream over a table that declares its columns needs: a document store has no column to cut a window on.
+const CDC_COLUMNS: &[Capability] = &[
+    Capability::Mode(ExportMode::Cdc),
+    Capability::Mode(ExportMode::TimeWindow),
+];
 
 /// What a CDC row over several tables of one export needs.
 const CDC_TABLES: &[Capability] = &[Capability::Mode(ExportMode::Cdc), Capability::CdcMultiTable];
@@ -2462,6 +2483,18 @@ define_scenarios! {
             stem: "keyset_parallel_fanout",
         }),
     };
+    ChunkingPauseAfterTheRead => {
+        matrix: Chunking,
+        id: "pause_after_the_read",
+        what: "`tuning.throttle_ms` with `chunk_by_key` or `chunk_column`: the pause falls between chunks, so a chunk whose pauses add up past the source's limit on an open read still delivers every row.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_keyset_parallel.rs",
+            body: "a_chunk_rests_after_its_read_not_inside_it",
+            stem: "pause_after_the_read",
+        }),
+    };
     ChunkingKeysetParallelSamplerBoundedEveryDialect => {
         matrix: Chunking,
         id: "keyset_parallel_sampler_bounded__every_dialect",
@@ -3056,11 +3089,21 @@ define_scenarios! {
     ChunkingSnapshotFullOracleEverySeededTable => {
         matrix: Chunking,
         id: "snapshot_full__oracle_every_seeded_table",
-        what: "Oracle: every seeded table exports with the Parquet row count equal to its COUNT(*); a repeated run is not graded.",
+        what: "Oracle: every seeded table but the two widest exports with the Parquet row count equal to its COUNT(*); a repeated run is not graded.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_oracle.rs",
             test: "every_seeded_oracle_table_exports_every_row",
+        }),
+    };
+    ChunkingSnapshotFullOracleWideSeededTables => {
+        matrix: Chunking,
+        id: "snapshot_full__oracle_wide_seeded_tables",
+        what: "Oracle: the two widest seeded tables export with the Parquet row count equal to its COUNT(*); a repeated run is not graded.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "every_wide_seeded_oracle_table_exports_every_row",
         }),
     };
     ChunkingIncrementalCursor => {
@@ -3415,7 +3458,7 @@ define_scenarios! {
     CdcValueWrittenBeforeATypeChange => {
         matrix: Cdc,
         id: "cdc_value_written_before_a_type_change",
-        what: "a value written under one column type and read after the column was retyped is the value written, not its log form read by the new type: PostgreSQL, SQL Server and MySQL (ENUM and SET labels, MEDIUMINT sign, BINARY padding, BIT, TIMESTAMP); Oracle refuses a change older than the DDL, and MongoDB carries the value in the `document` column.",
+        what: "a value written under one column type and read after the column was retyped is the value the server converts it to, not its log form read by the new type: PostgreSQL over both slot kinds, SQL Server and MySQL; one the new type cannot hold is refused until the column is altered back; Oracle refuses a change older than the DDL, and MongoDB carries the value in the `document` column.",
         codes: &[],
         needs: CDC,
         body: Body::LiveSource(LiveBody {
@@ -3779,7 +3822,7 @@ define_scenarios! {
     CdcOversizedTransactionBailsLoudMysql => {
         matrix: Cdc,
         id: "cdc_oversized_transaction_bails_loud_mysql",
-        what: "MySQL: a transaction over the per-transaction cap fails the run naming the cap, that it is buffered whole and RIVET_CDC_MAX_TX_ROWS.",
+        what: "MySQL: a transaction over the per-transaction cap fails the run naming the cap, that it is buffered whole and RIVET_CDC_MAX_TX_ROWS, when spilling is off (RIVET_CDC_SPILL_DIR=0).",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mbt.rs",
@@ -3992,11 +4035,21 @@ define_scenarios! {
     CdcMysqlGrantsStatementNamingACapturedTableIsRefused => {
         matrix: Cdc,
         id: "cdc_mysql_grants_statement_naming_a_captured_table_is_refused",
-        what: "MySQL binlog statements: under `columns_from: grants` an `ADD INDEX` statement naming a captured table stops the stream before it, naming the table and the remedy, and the printed remedy gets past it.",
+        what: "MySQL binlog statements: under `columns_from: grants` a statement that retypes a column of a captured table, or adds one with a default, stops the stream before it, naming the table and the remedy, and the printed remedy gets past it.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_column_grants.rs",
-            test: "an_add_index_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql",
+            test: "a_column_retyped_or_added_with_a_default_is_refused_naming_the_table_and_the_remedy_mysql",
+        }),
+    };
+    CdcMysqlGrantsStatementThatChangesNoColumnIsReadPast => {
+        matrix: Cdc,
+        id: "cdc_mysql_grants_statement_that_changes_no_column_is_read_past",
+        what: "MySQL binlog statements: under `columns_from: grants` a statement naming a captured table that changes no column and no stored value (an index added, renamed or dropped, OPTIMIZE TABLE, a table comment, a nullable column added without a default) is read past, and the changes before and after it are delivered; a column change beside or after such a statement still stops the stream.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants.rs",
+            test: "only_a_statement_that_changes_no_column_and_no_row_is_read_past_under_the_policy_mysql",
         }),
     };
     CdcMysqlGrantsTruncateSpelledInAnotherCaseOrFoldedCharacterIsRefused => {
@@ -4377,19 +4430,19 @@ define_scenarios! {
             stem: "stand_non_integer_chunk_column_bail",
         }),
     };
-    CliNondefaultSchemaProbeDegrades => {
+    CliNondefaultSchemaUnqualifiedPostgres => {
         matrix: CliFlag,
-        id: "nondefault_schema_chunked_degrades__postgres",
-        what: "GARBAGE, PostgreSQL: an unqualified `table:` reached through search_path in a non-default schema makes the introspection probe (which assumes `public`) throw; the run degrades to the fast path with a can't-verify warning and exports every row. SQL Server introspection names the dbo schema, so it has no such probe.",
+        id: "nondefault_schema_chunked__postgres",
+        what: "PostgreSQL: an unqualified `table:` in a non-default schema, reached through search_path, is probed where it is read: range-chunks every row once with no can't-verify warning.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/chunking_stand.rs",
-            test: "stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres",
+            test: "stand_chunked_nondefault_schema_is_probed_and_exports_all_postgres",
         }),
     };
     CliCurrentSchemaUnqualifiedOracle => {
         matrix: CliFlag,
-        id: "nondefault_schema_chunked_degrades__oracle_current_schema",
+        id: "nondefault_schema_chunked__oracle_current_schema",
         what: "Oracle: an unqualified `table:` another schema owns, reached through the session's CURRENT_SCHEMA, range-chunks every row once.",
         codes: &[],
         body: Body::External(External {
@@ -5549,6 +5602,42 @@ define_scenarios! {
             stem: "validate_does_not_pass_over_a_run_copy_the_store_withholds",
         }),
     };
+    ContractValidateChangedPart => {
+        matrix: OperatorContract,
+        id: "validate_changed_part",
+        what: "`rivet validate` of a Parquet or CSV part with one bit changed, wherever in the file, exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH and never crashes, and passes once the file is put back",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_does_not_pass_a_part_whose_bytes_changed",
+            stem: "validate_does_not_pass_a_part_whose_bytes_changed",
+        }),
+    };
+    ContractValidatePartWithoutAChecksum => {
+        matrix: OperatorContract,
+        id: "validate_part_without_a_checksum",
+        what: "`rivet validate` over a manifest that records no fingerprint for a part passes and warns by RIVET_VERIFY_CHECKSUM_NOT_RECORDED how many parts were not compared, in text and in JSON; a manifest that records them all gives no warning",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_names_the_parts_without_a_recorded_checksum",
+            stem: "validate_names_the_parts_without_a_recorded_checksum",
+        }),
+    };
+    ContractValidateChangedCdcPart => {
+        matrix: OperatorContract,
+        id: "validate_changed_cdc_part",
+        what: "`rivet validate` of a CDC export with one bit changed in the baseline's part or in a change part of an earlier run exits 3 by RIVET_VERIFY_PART_CHECKSUM_MISMATCH, and passes once the file is put back",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "validate_does_not_pass_a_cdc_part_whose_bytes_changed",
+            stem: "validate_does_not_pass_a_cdc_part_whose_bytes_changed",
+        }),
+    };
     ContractMissingSuccessMarker => {
         matrix: OperatorContract,
         id: "missing_success_marker_is_a_delivery",
@@ -5679,6 +5768,30 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "run_validate_failure_holds_the_parallel_keyset_cursor",
             stem: "run_validate_failure_holds_the_parallel_keyset_cursor",
+        }),
+    };
+    ContractCursorRunKeepsItsPrefix => {
+        matrix: OperatorContract,
+        id: "cursor_run_keeps_its_prefix",
+        what: "issue 1350: a run that reads past its stored cursor (incremental, keyset_incremental, MongoDB resume) is not told to clear the prefix that holds the rows of its earlier runs",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_past_its_cursor_is_not_told_to_clear_its_prefix",
+            stem: "a_run_past_its_cursor_is_not_told_to_clear_its_prefix",
+        }),
+    };
+    ContractCursorRunWarnsOfLateRows => {
+        matrix: OperatorContract,
+        id: "cursor_run_warns_of_late_rows",
+        what: "a run that continues past its stored cursor or key (incremental on an id, keyset_incremental, MongoDB resume) says, as `check` does, that a row which appears late under a lower value is never exported; a whole re-read does not",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_past_its_cursor_warns_of_late_rows",
+            stem: "a_run_past_its_cursor_warns_of_late_rows",
         }),
     };
     ContractReadOnlyState => {
@@ -5856,6 +5969,18 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "a_wave_retry_reruns_the_export_whose_last_run_never_connected",
             stem: "a_wave_retry_reruns_the_export_whose_last_run_never_connected",
+        }),
+    };
+    ContractResumeAfterARunOnAnotherHostFailed => {
+        matrix: OperatorContract,
+        id: "resume_after_a_run_on_another_host_failed",
+        what: "`--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5) and `apply --resume` skips it when the export's newest failed run read another host: the failed run belongs to that source, not to this one",
+        codes: &[codes::DEST_ALREADY_COMPLETE],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_resume_after_a_run_on_another_host_failed_is_refused_as_complete",
+            stem: "a_resume_after_a_run_on_another_host_failed_is_refused_as_complete",
         }),
     };
     ContractResumeForceRemedy => {
@@ -6444,6 +6569,134 @@ define_scenarios! {
             test: "range_chunking_takes_a_number_19_key_and_refuses_one_past_64_bits_oracle",
         }),
     };
+    ContractRuleOnAMissingColumnIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "rule_on_a_missing_column_is_one_verdict",
+        what: "2026-12-25 finding: a `quality` or `row_hash` rule on a column the export does not deliver: `check` and `doctor` said good and `run` refused; `check`, `doctor`, `plan` and `run` now give one refusal",
+        codes: &[codes::CONFIG_QUALITY_COLUMN_UNKNOWN, codes::CONFIG_ROW_HASH_INVALID],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_rule_on_a_missing_column_is_refused_by_every_command",
+            stem: "a_rule_on_a_missing_column_is_refused_by_every_command",
+        }),
+    };
+    ContractRulesOverAnEmptyTable => {
+        matrix: OperatorContract,
+        id: "rules_over_an_empty_table_pass",
+        what: "2026-12-25 finding: `row_hash` and `quality` over the key of an EMPTY table: `run` refused `row_hash` on PostgreSQL and MySQL, whose readers describe no column of a result with no rows, and `check` passed; every command now passes",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "rules_over_an_empty_table_pass_every_command",
+            stem: "rules_over_an_empty_table_pass_every_command",
+        }),
+    };
+    ContractReadTheTableCannotCarryIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "read_the_table_cannot_carry_is_one_verdict",
+        what: "2026-12-25 finding: a NULL `chunk_column`, `chunk_by_days` on an integer, a missing `time_column`, a source column `_rivet_row_hash` and a sparse chunk key: `check` and `doctor` said good and `run` refused; `check`, `doctor`, `plan` and `run` now give one answer",
+        codes: &[codes::PLAN_CHUNK_KEY_NULL, codes::PLAN_CHUNK_KEY_SPARSE, codes::CONFIG_META_COLUMN_COLLISION],
+        needs: STRATEGIES,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_read_the_table_cannot_carry_is_refused_by_every_command",
+            stem: "a_read_the_table_cannot_carry_is_refused_by_every_command",
+        }),
+    };
+    ContractIncrementalReadIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "incremental_read_is_one_verdict",
+        what: "2026-12-25 finding: a `cursor_column` spelled in another case, a `settle.column` the table does not have and, on Oracle, a cursor finer than a microsecond: `check` and `doctor` said good, or gave another code, and `run` refused; `check`, `doctor`, `plan` and `run` now give one answer",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "an_incremental_read_the_table_cannot_carry_is_refused_by_every_command",
+            stem: "an_incremental_read_the_table_cannot_carry_is_refused_by_every_command",
+        }),
+    };
+    ContractStreamKeyIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "stream_key_is_one_verdict",
+        what: "2026-12-25 finding: a change stream whose `load.pk` names a column the table does not have: `check` and `doctor` said good and `run` refused; `check`, `doctor` and `run` now give one refusal",
+        codes: &[codes::LOAD_KEY_COLUMN_INVALID],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
+            stem: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
+        }),
+    };
+    ContractFirstStreamIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "first_stream_is_one_verdict",
+        what: "2026-12-25 finding: a PostgreSQL change stream whose first run the server would refuse to start (a table without a replica identity, a publication of the operator's own that lacks the table or an operation, an account that may not publish or read a slot): `check` and `doctor` said good and `run` refused; all three now give one refusal and pass once it is cured. No other engine creates anything on the source when a stream starts",
+        codes: &[codes::SOURCE_CDC_PREREQUISITE],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "a_first_stream_postgres_cannot_start_is_refused_by_every_command",
+        }),
+    };
+    ContractGrownStreamIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "grown_stream_is_one_verdict",
+        what: "2026-12-25 finding: a PostgreSQL change stream that grows by a table its account may not add to the publication: `check` and `doctor` said good and `run` refused; all three now give one refusal and pass once the account owns the table. No other engine reads its stream through an object that lists tables and that rivet alters",
+        codes: &[codes::SOURCE_CDC_PREREQUISITE],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "a_table_postgres_cannot_add_to_a_stream_is_refused_by_every_command",
+        }),
+    };
+    ContractQueryOverACollectionIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "query_over_a_collection_is_one_verdict",
+        what: "2026-12-25 finding: a MongoDB export with `query:` instead of `table:`: `check`, `doctor` and `plan` said good and `run` refused; all four now give one refusal",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_query_over_a_mongo_collection_is_refused_by_every_command",
+        }),
+    };
+    ContractUrlWithoutADatabaseIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "url_without_a_database_is_one_verdict",
+        what: "2026-12-25 finding: a MySQL URL without a database over a bare `table:` in chunked mode: `check --strict` named a failed type report while `check`, `doctor`, `plan` and `run` named the URL; all five now give one refusal",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_mysql_url_without_a_database_is_refused_by_every_command_and_by_check_strict",
+        }),
+    };
+    ContractStreamColumnsAreOneVerdict => {
+        matrix: OperatorContract,
+        id: "stream_columns_are_one_verdict",
+        what: "2026-12-25 finding: a change stream with a `row_hash` list naming a missing column, or over a table with a column `_rivet_row_hash` or `__op`: `check` and `doctor` said good and `run` refused, or wrote `_rivet_row_hash` twice in one file; `check`, `doctor` and `run` now give one refusal",
+        codes: &[codes::CONFIG_ROW_HASH_INVALID, codes::CONFIG_META_COLUMN_COLLISION, codes::LOAD_RESERVED_COLUMN],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command",
+            stem: "a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command",
+        }),
+    };
+    ContractStreamOverAnUnderscoredColumn => {
+        matrix: OperatorContract,
+        id: "stream_over_an_underscored_column",
+        what: "2026-12-25 finding: an Oracle change stream over a table with a lower-case or underscored column was refused (ORA-00911, or RIVET_SOURCE_CDC_UNDECODABLE blaming the supplemental logging) after `check` said good, because LogMiner folds an unquoted name; the stream now delivers",
+        codes: &[],
+        needs: CDC_COLUMNS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stream_over_an_underscored_column_is_delivered",
+            stem: "a_stream_over_an_underscored_column_is_delivered",
+        }),
+    };
     ContractDecimalChunkColumnVerdictFollowsTheEstimate => {
         matrix: OperatorContract,
         id: "decimal_chunk_column_verdict_follows_the_estimate",
@@ -6698,6 +6951,18 @@ define_scenarios! {
             test: "an_mssql_read_blocked_past_its_lock_timeout_exits_retryable",
         }),
     };
+    ContractTimeLimitsHoldForEveryStatement => {
+        matrix: OperatorContract,
+        id: "time_limits_hold_for_every_statement",
+        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read waits for no lock, and MongoDB has neither",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "every_statement_of_a_run_keeps_the_time_limits",
+            stem: "time_limits_hold_for_every_statement",
+        }),
+    };
     TransitionFullThenIncremental => {
         matrix: ModeTransition,
         id: "full_then_incremental",
@@ -6900,6 +7165,18 @@ define_scenarios! {
             file: "tests/live/live_mode_transition.rs",
             body: "incremental_source_credentials_changed",
             stem: "incremental_source_credentials_changed",
+        }),
+    };
+    TransitionPasswordHoldingAProperty => {
+        matrix: ModeTransition,
+        id: "password_holding_a_property_two_servers",
+        what: "two servers read with one password that holds `;pwd=`, one export name, one state database: the second is a source of its own and its destination holds the table whole",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "a_password_holding_a_property_keeps_two_servers_apart",
+            stem: "a_password_holding_a_property_keeps_two_servers_apart",
         }),
     };
     TransitionIncrementalSourceUrlMovedBetweenSlots => {
@@ -7594,7 +7871,7 @@ define_scenarios! {
             ),
             (
                 SourceType::Mongo,
-                "no live mid-stream cut cell: live_mongo_retry_and_faults covers latency only; retries were never observed on a Mongo cut even with retry disabled; not reproduced on 2026-11-06",
+                "graded under a name this row does not read: mongo_export_recovers_after_mid_stream_connection_cut_with_retries (tests/live/live_mongo_retry_and_faults.rs) cuts a MongoDB reply and requires a retry and every document once",
             ),
             (
                 SourceType::Oracle,

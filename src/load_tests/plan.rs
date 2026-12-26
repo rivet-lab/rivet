@@ -945,55 +945,97 @@ load:
     fn reject_duplicate_target_tables_catches_a_collision() {
         use LoadMode::{Cdc, Full, Incremental};
         assert!(
-            reject_duplicate_target_tables(&[("orders", Full), ("events", Full), ("orders", Full)])
-                .is_err()
+            reject_duplicate_target_tables(
+                warehouse("bigquery"),
+                &[("orders", Full), ("events", Full), ("orders", Full)]
+            )
+            .is_err()
         );
-        assert!(reject_duplicate_target_tables(&[("orders", Full), ("events", Full)]).is_ok());
-        assert!(reject_duplicate_target_tables(&[]).is_ok());
+        assert!(
+            reject_duplicate_target_tables(
+                warehouse("bigquery"),
+                &[("orders", Full), ("events", Full)]
+            )
+            .is_ok()
+        );
+        assert!(reject_duplicate_target_tables(warehouse("bigquery"), &[]).is_ok());
 
-        let err = reject_duplicate_target_tables(&[("orders", Cdc), ("orders__changes", Full)])
-            .unwrap_err()
-            .to_string();
+        let err = reject_duplicate_target_tables(
+            warehouse("bigquery"),
+            &[("orders", Cdc), ("orders__changes", Full)],
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("orders__changes"), "{err}");
         assert!(
-            reject_duplicate_target_tables(&[("orders__changes", Full), ("orders", Incremental)])
-                .is_err(),
+            reject_duplicate_target_tables(
+                warehouse("bigquery"),
+                &[("orders__changes", Full), ("orders", Incremental)]
+            )
+            .is_err(),
             "order-independent"
         );
         assert!(
-            reject_duplicate_target_tables(&[("orders", Cdc), ("events", Incremental)]).is_ok()
+            reject_duplicate_target_tables(
+                warehouse("bigquery"),
+                &[("orders", Cdc), ("events", Incremental)]
+            )
+            .is_ok()
         );
     }
 
-    /// `<table>__rivet_staging` is a warehouse name a load CREATES, so it is reserved too.
+    /// The warehouse `target` names, as the binary chooses it.
+    fn warehouse(target: &str) -> &'static dyn crate::load::target::Warehouse {
+        crate::targets::targets().warehouse_of(&load_with(target, serde_json::json!({})).target)
+    }
+
+    /// Every name a load creates beside `orders` is reserved in the warehouse that creates it, in every mode, and free in the others.
     #[test]
     fn reject_duplicate_target_tables_reserves_the_staging_name_in_every_mode() {
-        use LoadMode::Full;
-        for mode in LoadMode::ALL {
-            let err = reject_duplicate_target_tables(&[
-                ("orders", mode),
-                ("orders__rivet_staging", Full),
-            ])
-            .unwrap_err()
-            .to_string();
+        use LoadMode::{Cdc, Full, Incremental};
+        const LOG: &[LoadMode] = &[Incremental, Cdc];
+        type Reserved<'a> = &'a [(&'a str, &'a [LoadMode])];
+        let reserved: [(&str, Reserved<'_>); 3] = [
+            (
+                "bigquery",
+                &[
+                    ("orders__rivet_staging", &LoadMode::ALL),
+                    ("orders__changes__staging", LOG),
+                    ("orders__changes__merging", LOG),
+                ],
+            ),
+            ("snowflake", &[("orders__changes__merging", LOG)]),
+            ("clickhouse", &[("orders__rivet_swap", &LoadMode::ALL)]),
+        ];
+        let every_name = [
+            "orders__rivet_staging",
+            "orders__changes__staging",
+            "orders__changes__merging",
+            "orders__rivet_swap",
+        ];
+        for (target, names) in reserved {
+            for name in every_name {
+                for mode in LoadMode::ALL {
+                    let taken = names.iter().any(|(n, m)| *n == name && m.contains(&mode));
+                    for plans in [
+                        [("orders", mode), (name, Full)],
+                        [(name, Full), ("orders", mode)],
+                    ] {
+                        let got = reject_duplicate_target_tables(warehouse(target), &plans);
+                        let case = format!("{target} {mode:?} {plans:?}: {got:?}");
+                        assert_eq!(got.is_err(), taken, "{case}");
+                        assert!(got.err().is_none_or(|e| e.to_string().contains(name)));
+                    }
+                }
+            }
             assert!(
-                err.contains("orders__rivet_staging"),
-                "{mode:?}: the staging name a load creates must collide with an export \
-                 that targets it: {err}"
-            );
-            assert!(
-                reject_duplicate_target_tables(&[
-                    ("orders__rivet_staging", Full),
-                    ("orders", mode)
-                ])
-                .is_err(),
-                "{mode:?}: order-independent"
+                reject_duplicate_target_tables(
+                    warehouse(target),
+                    &[("orders", Full), ("events__rivet_staging", Full)]
+                )
+                .is_ok()
             );
         }
-        assert!(
-            reject_duplicate_target_tables(&[("orders", Full), ("events__rivet_staging", Full)])
-                .is_ok()
-        );
     }
 
     #[test]
@@ -1197,6 +1239,75 @@ load:
                 crate::source::mongo::id_types::keyed_tables(&cfg, &cfg.exports[0]).len() == 1;
             assert_eq!(!plans[0].pk.is_empty(), keyed, "plan pk{pk}");
             assert_eq!(guarded, keyed, "guard pk{pk}");
+        }
+    }
+
+    /// A load of one export refuses to write over the table an unselected export loads into, and takes the harmless selections.
+    #[test]
+    fn a_load_of_one_export_never_writes_over_the_table_of_another() {
+        use crate::types::{RivetType, TypeFidelity};
+        let destination =
+            "format: parquet, destination: { type: gcs, bucket: b, prefix: \"p/{export}/\" }";
+        let id = crate::state::LoadSpecColumn {
+            finer_than_microsecond: false,
+            name: "id".into(),
+            source_type: "bigint".into(),
+            rivet_type: RivetType::Int64,
+            fidelity: TypeFidelity::Exact,
+            nullable: false,
+            warnings: Vec::new(),
+        };
+        for (mode, other, selected, refused) in [
+            ("mode: full", "table: orders__rivet_swap", "a", true),
+            ("mode: full", "table: orders.__rivet_swap", "a", false),
+            ("mode: full", "table: orders__rivet_swap", "b", false),
+            ("mode: full", "table: orders__changes", "a", false),
+            ("mode: full", "table: orders", "a", false),
+            (
+                "mode: incremental, cursor_column: id",
+                "table: orders__changes",
+                "a",
+                true,
+            ),
+            (
+                "mode: full",
+                "mode: cdc, cdc: { checkpoint: ./c }, tables: [x, orders__rivet_swap]",
+                "a",
+                true,
+            ),
+        ] {
+            let (_dir, path) = cfg_file(&format!(
+                "source: {{ type: postgres, url: \"postgresql://u@127.0.0.1:1/x\" }}\nexports:\n  \
+                 - {{ name: a, table: orders, {mode}, {destination} }}\n  \
+                 - {{ name: b, {other}, {destination} }}\nload: {{ target: clickhouse, \
+                 url: \"http://127.0.0.1:1\", database: d, user: u, password_env: P }}\n"
+            ));
+            let state = crate::state::StateStore::open(&path).unwrap();
+            for export in ["a", "b"] {
+                state
+                    .record_load_spec(
+                        export,
+                        None,
+                        "",
+                        std::slice::from_ref(&id),
+                        Some(&["id".to_string()]),
+                        "run_1",
+                    )
+                    .unwrap();
+            }
+            let selection = Selection {
+                export: Some(selected.into()),
+                table: None,
+            };
+            let got = plan_loads(&path, &selection).map(|p| p.len());
+            let case = format!("{mode}, {other}, -e {selected}: {got:?}");
+            match got {
+                Ok(n) => assert!(!refused && n == 1, "{case}"),
+                Err(e) => assert!(
+                    refused && code_of::<()>(Err(e)) == Some("RIVET_LOAD_TARGET_COLLISION"),
+                    "{case}"
+                ),
+            }
         }
     }
 
@@ -1661,19 +1772,6 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
             "{:?}",
             plan.rename_warnings
         );
-    }
-
-    #[test]
-    fn an_append_load_reserves_the_staging_and_merging_tables_it_creates() {
-        for name in ["orders__changes__staging", "orders__changes__merging"] {
-            let err = reject_duplicate_target_tables(&[
-                ("orders", LoadMode::Incremental),
-                (name, LoadMode::Full),
-            ])
-            .unwrap_err()
-            .to_string();
-            assert!(err.contains(name), "{err}");
-        }
     }
 
     #[test]
@@ -2360,10 +2458,10 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
             Some("RIVET_LOAD_LOOKALIKE_COLUMN")
         );
         assert_eq!(
-            code_of(reject_duplicate_target_tables(&[
-                ("orders", LoadMode::Full),
-                ("orders", LoadMode::Full)
-            ])),
+            code_of(reject_duplicate_target_tables(
+                warehouse("bigquery"),
+                &[("orders", LoadMode::Full), ("orders", LoadMode::Full)]
+            )),
             Some("RIVET_LOAD_TARGET_COLLISION")
         );
         let dest = |p: &str| crate::config::DestinationConfig {

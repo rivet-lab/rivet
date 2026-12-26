@@ -4,8 +4,10 @@
 
 pub(crate) mod checkpoint_identity;
 mod declared_text;
+pub(crate) mod drain;
 pub use declared_text::DeclaredText;
 pub(crate) mod identity;
+pub(crate) mod mysql_retype;
 pub(crate) mod partition_guard;
 /// The routing rule under the name the engines call it by; the file sink is `pipeline::cdc::sink`.
 pub(crate) mod sink {
@@ -22,6 +24,7 @@ use serde_json::Value as Json;
 
 use crate::config::SourceType;
 use crate::error::Result;
+use drain::{Drain, Read};
 use value::RivetValue;
 
 /// The cap a `RIVET_CDC_MAX_TX_*` override resolves to — the pure half of [`max_tx_rows`] and [`max_tx_bytes`].
@@ -282,6 +285,9 @@ impl TxnSeq {
     }
 }
 
+/// The changes held in memory at once, `(rows, bytes)`: past it the rest of a transaction goes to disk, and a table's rows go to its open part.
+pub const PORTION: (usize, usize) = (5_000, 16 << 20);
+
 /// Closes a buffered source transaction (#158).
 pub struct TxnFramer;
 
@@ -413,10 +419,14 @@ fn raise_deferred(poison: &Option<String>) -> Result<()> {
 
 /// The seam every engine reader satisfies: a blocking pull of canonical changes.
 pub trait ChangeStream {
+    /// The next change; `None` when the stream has ended, or waits for more log ([`ChangeStream::waiting`]).
     fn next_change(&mut self) -> Option<Result<ChangeEvent>>;
 
-    /// What the capture can supply for `tables`, asked on this stream's own connection.
-    fn row_image(&mut self, _tables: &[String]) -> RowImage;
+    /// The wait a stream that stays up is in after it handed out nothing; `None` once it has ended.
+    fn waiting(&mut self) -> Option<&mut dyn Waiting>;
+
+    /// What the capture can supply for `tables`, asked on this stream's own connection; a question the server did not answer is an error, never [`RowImage::Whole`].
+    fn row_image(&mut self, _tables: &[String]) -> Result<RowImage>;
 
     /// Log this source retains on the reader's behalf, worth saying before the run; only a PostgreSQL slot pins log.
     fn retention_warnings(&mut self) -> Vec<String>;
@@ -440,7 +450,16 @@ pub trait ChangeStream {
     fn engine(&self) -> SourceType;
 }
 
-/// The first declared key column the table does not have, matched as images match names.
+/// A stream that waits for more log, asked outside a transaction and with nothing left to hand out.
+pub trait Waiting {
+    /// Whether the stream has read the log up to where it ended at open.
+    fn caught_up(&self) -> bool;
+
+    /// End the stream where it stands, refused when what it read may no longer be trusted.
+    fn stop(&mut self) -> Result<()>;
+}
+
+/// The resident bytes of the changes one buffer holds.
 #[derive(Debug, Default)]
 pub struct ResidentBytes {
     bytes: usize,
@@ -474,6 +493,7 @@ impl ResidentBytes {
     }
 }
 
+/// The first declared key column the table does not have, matched as images match names.
 pub fn undeclared_key_column<'k>(
     key: &'k [String],
     columns: &[crate::types::TypeMapping],
@@ -521,152 +541,59 @@ pub fn run(
     if let RowImage::Partial { why } = seeded!(
         "cdc-stdout-partial-image",
         RowImage::Whole,
-        stream.row_image(&tables)
+        stream.row_image(&tables)?
     ) {
         return Err(open_partial_image_refusal(stream.engine(), &why));
     }
-    let mut last_commit: Option<Position> = None;
-    let drained = emit_ndjson(stream, &checkpoint, &tables, max_events, &mut last_commit);
-    let acked = last_commit.map_or(Ok(()), |p| {
-        seeded!("stdout-drain-never-acks", Ok(()), stream.ack(&p))
-    });
-    let end = drained?;
+    let eng = stream.engine();
+    let mut drain = Drain::new(stream, &tables, checkpoint.as_deref(), max_events);
+    let printed = emit_ndjson(&mut drain, eng, &tables);
+    let acked = seeded!("stdout-drain-never-acks", Ok(()), drain.ack());
+    printed?;
     acked?;
     let kept_behind = seeded!("stdout-drain-leaves-the-checkpoint-behind", true, false);
     if kept_behind {
         return Ok(());
     }
-    end_drain(stream, &tables, checkpoint.as_deref(), end)
+    drain.close().map(drop)
 }
 
-/// Where a drain without an error stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DrainEnd {
-    /// The stream had nothing more to hand out, and every commit it handed out is acknowledged.
-    Drained,
-    /// Changes may be left: the event cap stopped the drain, or a commit is not acknowledged yet.
-    Short,
-}
-
-/// Close a drain, for every output: refuse an image that went partial while it ran, then checkpoint past everything a drained stream read.
-pub fn end_drain(
-    stream: &mut dyn ChangeStream,
-    tables: &[String],
-    checkpoint: Option<&Path>,
-    end: DrainEnd,
-) -> Result<()> {
-    if let (true, RowImage::Partial { why }) = (
-        seeded!("cdc-hot-added-column-dropped", false, true),
-        stream.row_image(tables),
-    ) {
-        return Err(open_partial_image_refusal(stream.engine(), &why));
-    }
-    if end == DrainEnd::Drained
-        && let (Some(ck), Some(frontier)) = (checkpoint, stream.drained_frontier())
-    {
-        stream.checkpoint_of(&frontier).save(ck)?;
+/// The emit loop of [`run`]; the drain's last commit ends at the last commit boundary whose lines were all printed.
+fn emit_ndjson(drain: &mut Drain<'_>, eng: SourceType, tables: &[String]) -> Result<()> {
+    while let Read::Change(ev) = drain.read()? {
+        let captured = tables.is_empty()
+            || tables
+                .iter()
+                .any(|t| sink::table_matches(eng, t, &ev.schema, &ev.table));
+        if captured {
+            print_change(&ev)?;
+            drain.count(1);
+        }
+        if !ev.committed {
+            continue;
+        }
+        drain.save(&ev.position)?;
+        drain.commit(ev.position);
+        if captured && drain.stops_at_cap()? {
+            break;
+        }
     }
     Ok(())
 }
 
-/// How long an unbounded stream that read the log to its end waits for a change of its tables before it ends.
-const SILENT_STOP: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// How long an unbounded stream that stays up has been silent: counted from the end of the log at open, and again from each change of its tables.
-#[derive(Default)]
-pub struct Silence {
-    /// When the count last started; none until the log is read to its end at open.
-    pub since: Option<std::time::Instant>,
-}
-
-impl Silence {
-    /// The stream read the log up to where it ended at open.
-    pub fn caught_up(&mut self) {
-        self.since.get_or_insert_with(std::time::Instant::now);
+/// Print one captured change, refused when its image cannot be trusted.
+fn print_change(ev: &ChangeEvent) -> Result<()> {
+    ev.raise_poison()?;
+    ev.raise_before_poison()?;
+    if let Some((n, names)) = seeded!(
+        "cdc-stdout-partial-image",
+        None,
+        named_image_arity_mismatch(ev)
+    ) {
+        return Err(partial_image_refusal(&ev.schema, &ev.table, n, names));
     }
-
-    /// The stream hands out `ev`: a change of `tables`, or of any table when none is named, starts the count again.
-    pub fn heard(&mut self, engine: SourceType, tables: &[String], ev: &ChangeEvent) {
-        let named = |t: &String| sink::table_matches(engine, t, &ev.schema, &ev.table);
-        if tables.is_empty() || tables.iter().any(named) {
-            self.since = self.since.map(|_| std::time::Instant::now());
-        }
-    }
-
-    /// Whether the stream was silent long enough to end.
-    pub fn is_over(&self) -> bool {
-        seeded!(
-            "continuous-cdc-never-ends-over-a-silent-table",
-            false,
-            self.since.is_some_and(|t| Self::lasts(t.elapsed()))
-        )
-    }
-
-    /// Whether a silence of `spent` ends the stream.
-    fn lasts(spent: std::time::Duration) -> bool {
-        spent >= SILENT_STOP
-    }
-}
-
-/// The emit loop of [`run`]; `last_commit` ends at the last commit boundary whose lines were all printed.
-fn emit_ndjson(
-    stream: &mut dyn ChangeStream,
-    checkpoint: &Option<PathBuf>,
-    tables: &[String],
-    max_events: Option<usize>,
-    last_commit: &mut Option<Position>,
-) -> Result<DrainEnd> {
-    let mut emitted = 0usize;
-    let eng = stream.engine();
-    let mut txn_seq = TxnSeq::default();
-    while let Some(ev) = stream.next_change() {
-        let mut ev = ev?;
-        txn_seq.stamp(&mut ev);
-        let committed = ev.committed;
-        let filtered = !tables.is_empty()
-            && !tables
-                .iter()
-                .any(|t| sink::table_matches(eng, t, &ev.schema, &ev.table));
-        if filtered {
-            if committed {
-                if let Some(p) = checkpoint {
-                    stream.checkpoint_of(&ev.position).save(p)?;
-                }
-                *last_commit = Some(ev.position.clone());
-            }
-            continue;
-        }
-        ev.raise_poison()?;
-        ev.raise_before_poison()?;
-        if let Some((n, names)) = seeded!(
-            "cdc-stdout-partial-image",
-            None,
-            named_image_arity_mismatch(&ev)
-        ) {
-            return Err(partial_image_refusal(&ev.schema, &ev.table, n, names));
-        }
-        println!("{}", ndjson_line(&ev));
-        emitted += 1;
-        if committed {
-            if let Some(p) = checkpoint {
-                stream.checkpoint_of(&ev.position).save(p)?;
-            }
-            *last_commit = Some(ev.position.clone());
-        }
-        if committed && max_events.is_some_and(|m| emitted >= m) {
-            if seeded!("capped-run-skips-remainder", true, false) {
-                while let Some(Ok(rest)) = stream.next_change() {
-                    if rest.committed
-                        && let Some(p) = &checkpoint
-                    {
-                        stream.checkpoint_of(&rest.position).save(p)?;
-                    }
-                }
-            }
-            return Ok(DrainEnd::Short);
-        }
-    }
-    Ok(DrainEnd::Drained)
+    println!("{}", ndjson_line(ev));
+    Ok(())
 }
 
 /// The columns a `columns_from: grants` run delivers for one table, and the `SELECT` that reads them.
@@ -676,6 +603,26 @@ pub struct ReadableColumns {
     pub columns: Vec<String>,
     /// A `SELECT` of exactly those columns, every identifier quoted.
     pub select: String,
+    /// The columns the server lists but does not let the account read; a server or a view that lists none leaves it empty.
+    pub unreadable: Vec<String>,
+}
+
+impl ReadableColumns {
+    /// What the run says of the columns of `table` it leaves out; `None` when the server named none.
+    pub fn left_out(&self, table: &str) -> Option<String> {
+        (!self.unreadable.is_empty()).then(|| {
+            format!(
+                "columns_from: grants - `{table}`: not delivered, because this account may not \
+                 SELECT them: {}. A value written before a GRANT covers its column is not \
+                 delivered later",
+                self.unreadable
+                    .iter()
+                    .map(|c| format!("`{c}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+    }
 }
 
 /// What a capture run asks of its engine; the config and the command line fill every field, and an engine reads the ones it has a use for.
@@ -860,10 +807,16 @@ pub fn ensure_checkpoint_anchor(
             ),
         )
     })?;
-    if Position::load(ckpt)?.is_some() {
-        return Ok(());
+    match resumes_from(engine, ckpt, prior)? {
+        Some(_) => Ok(()),
+        None => pin(ckpt),
     }
-    if prior.any() {
+}
+
+/// The position `ckpt` holds, `None` on a first run; refused when the file is gone while a run before left evidence.
+pub fn resumes_from(engine: SourceType, ckpt: &Path, prior: PriorRun) -> Result<Option<Position>> {
+    let position = Position::load(ckpt)?;
+    if position.is_none() && prior.any() {
         return Err(checkpoint_identity::checkpoint_invalid(format!(
             "{} cdc: checkpoint '{}' is missing but prior-run evidence exists — \
              restore the checkpoint file, or: {}",
@@ -872,11 +825,16 @@ pub fn ensure_checkpoint_anchor(
             checkpoint_identity::RECOVER
         )));
     }
-    pin(ckpt)
+    Ok(position)
 }
 
-/// Add an engine's setup hint only to errors rivet did not raise itself.
+/// Add an engine's setup hint only to errors rivet did not raise itself and that do not clear on their own: a deadlock or a lost connection says nothing of the setup.
 pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
+    if seeded!("cdc-setup-hint-on-a-passing-error", false, true)
+        && crate::error::retry::is_transient(&e)
+    {
+        return e;
+    }
     let rendered = format!("{e:#}");
     if let Some(coded) = e.downcast_ref::<crate::error::CodedError>()
         && !matches!(
@@ -918,24 +876,18 @@ pub const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: SQL Serv
 pub const ORACLE_CDC_HINT: &str = "if this is a permissions/setup error: Oracle CDC mines redo with LogMiner from CDB$ROOT — the URL names the pluggable database's service, the user is a COMMON user (C##…) granted CREATE SESSION, SET CONTAINER, LOGMINING, EXECUTE_CATALOG_ROLE and SELECT on V_$DATABASE, V_$ARCHIVED_LOG, V_$LOG, V_$LOGFILE, V_$LOGMNR_CONTENTS, V_$LOGMNR_LOGS, V_$TRANSACTION, V_$PDB_INCARNATION with CONTAINER=ALL, plus SELECT on the captured tables — see the 'Oracle — LogMiner' section of docs/reference/cdc.md";
 pub const MONGO_CDC_HINT: &str = "if this is a setup error: MongoDB change streams require a replica set (a single-node replica set is fine) — a standalone mongod cannot watch(); the reader needs a role that can run changeStream (readAnyDatabase / read on the db) (connect with directConnection=true to a port-mapped single-node set) — see the 'Prerequisites' section of docs/reference/mongodb.md";
 
-/// Where an oversized transaction spills — `None` unless the operator named a directory in `RIVET_CDC_SPILL_DIR`.
+/// The directory `RIVET_CDC_SPILL_DIR` names, or `None` when it is unset, empty or off.
 pub fn spill_dir_for(
     checkpoint: Option<&std::path::Path>,
     config_dir: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
     let raw = crate::host_env::EnvVar::CdcSpillDir.var().ok()?;
     let named = raw.trim();
-    if named.is_empty() {
-        return None;
-    }
-    if ["0", "false", "off", "no"].contains(&named.to_ascii_lowercase().as_str()) {
+    if named.is_empty() || spilling_is_off(named) {
         return None;
     }
     if ["1", "true", "yes", "on"].contains(&named.to_ascii_lowercase().as_str()) {
-        return Some(match checkpoint.and_then(std::path::Path::parent) {
-            Some(dir) if !dir.as_os_str().is_empty() => dir.join(".rivet-spill"),
-            _ => config_dir.join(".rivet").join("spill"),
-        });
+        return Some(own_spill_dir(checkpoint, config_dir));
     }
     let p = std::path::Path::new(named);
     Some(if p.is_absolute() {
@@ -943,6 +895,34 @@ pub fn spill_dir_for(
     } else {
         config_dir.join(p)
     })
+}
+
+/// The spill directory of an engine that spills unless told not to: the named one, else rivet's own.
+pub fn spill_dir_unless_off(
+    checkpoint: Option<&std::path::Path>,
+    config_dir: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let raw = crate::host_env::EnvVar::CdcSpillDir.var();
+    if raw.is_ok_and(|v| spilling_is_off(v.trim())) {
+        return None;
+    }
+    spill_dir_for(checkpoint, config_dir).or_else(|| Some(own_spill_dir(checkpoint, config_dir)))
+}
+
+/// Whether the value of `RIVET_CDC_SPILL_DIR` turns spilling off.
+fn spilling_is_off(named: &str) -> bool {
+    ["0", "false", "off", "no"].contains(&named.to_ascii_lowercase().as_str())
+}
+
+/// Where rivet spills when no directory is named: beside the checkpoint, else under the config's `.rivet`.
+fn own_spill_dir(
+    checkpoint: Option<&std::path::Path>,
+    config_dir: &std::path::Path,
+) -> std::path::PathBuf {
+    match checkpoint.and_then(std::path::Path::parent) {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join(".rivet-spill"),
+        _ => config_dir.join(".rivet").join("spill"),
+    }
 }
 
 /// Open `engine`'s change stream for `cfg` after the checks every engine shares: the URL names a host, dead spills are swept, a continuous run is one the engine can serve and the options are the engine's own.
@@ -953,7 +933,7 @@ pub fn create_change_stream(
 ) -> Result<Box<dyn ChangeStream>> {
     let url = cfg.url.expose();
     crate::source::require_url_has_host(url)?;
-    if let Some(dir) = spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir) {
+    if let Some(dir) = spill_dir_unless_off(cfg.checkpoint.as_deref(), &cfg.config_dir) {
         spill::sweep_dead_spills_now(&dir);
     }
     let asked = cfg.opts.engine;
@@ -1018,6 +998,33 @@ impl CdcSchemaResolver<'static> {
     }
 }
 
+/// Refuse a captured table with a column named like one rivet adds to every change file or to the warehouse base.
+pub fn refuse_reserved_columns<'a>(
+    table: &str,
+    mut names: impl Iterator<Item = &'a str>,
+) -> Result<()> {
+    let reserved = |n: &&str| {
+        matches!(
+            *n,
+            "__op" | "__pos" | "__seq" | crate::enrich::DELETE_FLAG_COLUMN
+        )
+    };
+    if let Some(name) = names.find(reserved) {
+        crate::rivet_bail!(
+            crate::error::codes::LOAD_RESERVED_COLUMN,
+            "cdc: `{table}` has a column named `{}`, which is one of the names rivet \
+                 adds to every part (`__op`, `__pos`, `__seq`) or to the warehouse base \
+                 (`__is_deleted`). Capturing it would put two fields of that name in one \
+                 part and silently redirect `_rivet_row_hash` to the sink's value instead \
+                 of the source's — the drain and the snapshot leg would then disagree about \
+                 the same row. Project the column to another name with a `query:`, or \
+                 exclude it.",
+            name
+        );
+    }
+    Ok(())
+}
+
 impl<'s> CdcSchemaResolver<'s> {
     /// Resolve on a connection the run already holds.
     pub fn lent(
@@ -1047,8 +1054,10 @@ impl<'s> CdcSchemaResolver<'s> {
         readable: Option<&ReadableColumns>,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         validate_table_ident(table)?;
-        let select =
-            readable.map_or_else(|| format!("SELECT * FROM {table}"), |r| r.select.clone());
+        let select = readable.map_or_else(
+            || crate::sql::TableName::written(table).select_all(),
+            |r| r.select.clone(),
+        );
         let mut mappings = match self
             .source()
             .catalog()
@@ -1072,25 +1081,11 @@ impl<'s> CdcSchemaResolver<'s> {
                 });
             }
         };
-        if let Some(m) = mappings.iter().find(|m| {
-            matches!(
-                m.column_name.as_str(),
-                "__op" | "__pos" | "__seq" | crate::enrich::DELETE_FLAG_COLUMN
-            )
-        }) {
-            crate::rivet_bail!(
-                crate::error::codes::LOAD_RESERVED_COLUMN,
-                "cdc: `{table}` has a column named `{}`, which is one of the names rivet \
-                 adds to every part (`__op`, `__pos`, `__seq`) or to the warehouse base \
-                 (`__is_deleted`). Capturing it would put two fields of that name in one \
-                 part and silently redirect `_rivet_row_hash` to the sink's value instead \
-                 of the source's — the drain and the snapshot leg would then disagree about \
-                 the same row. Project the column to another name with a `query:`, or \
-                 exclude it.",
-                m.column_name
-            );
-        }
-        let full = self.source().catalog().native_column_types(table)?;
+        refuse_reserved_columns(table, mappings.iter().map(|m| m.column_name.as_str()))?;
+        let full = self
+            .source()
+            .catalog()
+            .native_column_types(crate::sql::TableName::written(table))?;
         for m in &mut mappings {
             if let Some(ct) = native_type_for(&full, &m.column_name) {
                 m.source_native_type = ct.to_string();
@@ -1311,7 +1306,10 @@ fn grants_moved_under_a_failed_read(
     {
         return err;
     }
-    let Ok(Some(now)) = src.catalog().readable_columns(table) else {
+    let Ok(Some(now)) = src
+        .catalog()
+        .readable_columns(crate::sql::TableName::written(table))
+    else {
         return err;
     };
     let named =
@@ -1689,7 +1687,20 @@ mod mod_decisions {
         ReadableColumns {
             columns: columns.iter().map(|c| c.to_string()).collect(),
             select: format!("SELECT {} FROM d.t", columns.join(", ")),
+            unreadable: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_run_names_the_columns_it_leaves_out_and_says_nothing_when_there_are_none() {
+        let mut t = readable(&["id"]);
+        assert_eq!(t.left_out("d.t"), None);
+        t.unreadable = vec!["pass".into(), "note".into()];
+        let said = t.left_out("d.t").expect("two columns are left out");
+        assert!(
+            said.contains("`d.t`: not delivered") && said.contains("`pass`, `note`."),
+            "{said}"
+        );
     }
 
     #[test]
@@ -1776,6 +1787,9 @@ mod mod_decisions {
     fn an_adapter_that_resolves_no_identity_returns_none_not_a_fabricated_pair() {
         struct Unresolving;
         impl ChangeStream for Unresolving {
+            fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+                None
+            }
             fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
                 None
             }
@@ -1787,8 +1801,8 @@ mod mod_decisions {
                 SourceType::Mongo
             }
 
-            fn row_image(&mut self, _tables: &[String]) -> RowImage {
-                RowImage::Whole
+            fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
+                Ok(RowImage::Whole)
             }
 
             fn retention_warnings(&mut self) -> Vec<String> {
@@ -2158,6 +2172,18 @@ mod setup_hint {
         assert!(hinted(wrapper), "a driver-failure wrapper keeps the hint");
     }
 
+    /// An error the next run may not meet names no setup step.
+    #[test]
+    fn an_error_that_clears_on_its_own_does_not_get_the_setup_hint() {
+        for passing in ["deadlock detected", "connection reset by peer"] {
+            let said = format!(
+                "{:#}",
+                super::with_setup_hint(test_anyhow!("{passing}"), super::MSSQL_CDC_HINT)
+            );
+            assert_eq!(said, passing);
+        }
+    }
+
     #[test]
     fn a_tls_handshake_failure_does_not_get_the_setup_hint() {
         let tls = test_anyhow!("error performing TLS handshake: server does not support TLS");
@@ -2256,36 +2282,6 @@ mod engine_identity {
 
 #[cfg(test)]
 mod tests {
-    /// The count starts at the end of the log, once, starts again from a change of the stream's own tables only, and ends the stream after a minute.
-    #[test]
-    fn a_stream_is_silent_from_the_end_of_the_log_until_a_change_of_its_tables() {
-        use std::time::{Duration, Instant};
-        let ago = |s| Instant::now().checked_sub(Duration::from_secs(s));
-        let mut q = super::Silence::default();
-        let own = ["db.t".to_string()];
-        let change = |table: &str| {
-            let mut ev = event_at(table, "1", true);
-            ev.schema = "db".into();
-            ev
-        };
-        let mysql = super::SourceType::Mysql;
-        q.heard(mysql, &own, &change("t"));
-        assert!(q.since.is_none() && !q.is_over(), "still behind");
-        q.caught_up();
-        assert!(q.since.is_some() && !q.is_over());
-        for (since, over) in [(ago(50), false), (ago(60), true)] {
-            q.since = since;
-            q.caught_up();
-            q.heard(mysql, &own, &change("other"));
-            assert_eq!((q.since, q.is_over()), (since, over));
-        }
-        q.heard(mysql, &own, &change("t"));
-        assert!(!q.is_over(), "a change of its table");
-        q.since = ago(60);
-        q.heard(mysql, &[], &change("other"));
-        assert!(!q.is_over(), "a stream of every table hears them all");
-    }
-
     /// A successful open against a refused port is itself a failure of the assertion.
     #[test]
     #[should_panic(expected = "yet the open succeeded")]
@@ -2312,12 +2308,15 @@ mod tests {
                 SourceType::Postgres
             }
 
+            fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+                None
+            }
             fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
                 self.0.pop_front().map(Ok)
             }
 
-            fn row_image(&mut self, _tables: &[String]) -> RowImage {
-                RowImage::Whole
+            fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
+                Ok(RowImage::Whole)
             }
 
             fn retention_warnings(&mut self) -> Vec<String> {
@@ -2518,6 +2517,28 @@ mod tests {
         }
     }
 
+    /// A first run has no position, and a held position is returned whatever ran before.
+    #[test]
+    fn a_position_is_asked_for_only_where_a_run_before_left_evidence() {
+        let d = tempfile::tempdir().unwrap();
+        let ckpt = d.path().join("c.ckpt");
+        let asked = |snapshot: bool| {
+            let checkpoint = ckpt.exists();
+            let prior = PriorRun {
+                checkpoint,
+                snapshot,
+            };
+            resumes_from(SourceType::Mysql, &ckpt, prior)
+        };
+        assert!(asked(false).unwrap().is_none());
+        assert!(asked(true).is_err());
+        let held = Position::new(serde_json::json!({"file": "b.1", "pos": 4}));
+        held.save(&ckpt).unwrap();
+        for snapshot in [false, true] {
+            assert_eq!(asked(snapshot).unwrap().as_ref(), Some(&held));
+        }
+    }
+
     fn framer_ev(id: i64) -> super::ChangeEvent {
         super::ChangeEvent {
             op: super::ChangeOp::Insert,
@@ -2605,12 +2626,15 @@ mod tests {
             crate::config::SourceType::Postgres
         }
 
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
+        }
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
             self.0.take().map(Ok)
         }
 
-        fn row_image(&mut self, _tables: &[String]) -> RowImage {
-            RowImage::Whole
+        fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
+            Ok(RowImage::Whole)
         }
 
         fn retention_warnings(&mut self) -> Vec<String> {
@@ -2678,6 +2702,9 @@ mod tests {
         fn engine(&self) -> crate::config::SourceType {
             crate::config::SourceType::Postgres
         }
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
+        }
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
             self.0.pop_front().map(Ok)
         }
@@ -2688,8 +2715,8 @@ mod tests {
             Ok(())
         }
 
-        fn row_image(&mut self, _tables: &[String]) -> RowImage {
-            RowImage::Whole
+        fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
+            Ok(RowImage::Whole)
         }
 
         fn retention_warnings(&mut self) -> Vec<String> {
@@ -2833,12 +2860,15 @@ mod tests {
             crate::config::SourceType::Mysql
         }
 
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
+        }
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
             self.events.pop_front().map(Ok)
         }
 
-        fn row_image(&mut self, _tables: &[String]) -> RowImage {
-            self.images.pop_front().unwrap_or(RowImage::Whole)
+        fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
+            Ok(self.images.pop_front().unwrap_or(RowImage::Whole))
         }
 
         fn retention_warnings(&mut self) -> Vec<String> {
@@ -2876,8 +2906,11 @@ mod tests {
             crate::config::SourceType::Mysql
         }
 
-        fn row_image(&mut self, _tables: &[String]) -> super::RowImage {
-            self.1.clone()
+        fn row_image(&mut self, _tables: &[String]) -> Result<super::RowImage> {
+            Ok(self.1.clone())
+        }
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
         }
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
             self.0.pop_front().map(Ok)
@@ -3261,12 +3294,15 @@ mod tests {
             crate::config::SourceType::Postgres
         }
 
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
+        }
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
             panic!("run must not poll the stream when --max-events 0");
         }
 
-        fn row_image(&mut self, _tables: &[String]) -> RowImage {
-            RowImage::Whole
+        fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
+            Ok(RowImage::Whole)
         }
 
         fn retention_warnings(&mut self) -> Vec<String> {
@@ -3356,8 +3392,16 @@ mod tests {
         assert_eq!(
             spill_dir_for(Some(Path::new("/var/lib/rivet/cdc.json")), cfg),
             None,
-            "with nothing named, an oversized transaction must still FAIL — a \
-             silent spill would remove the OOM guard and say nothing"
+            "an engine that spills only when asked was not asked"
+        );
+        assert_eq!(
+            spill_dir_unless_off(Some(Path::new("/var/lib/rivet/cdc.json")), cfg),
+            Some(Path::new("/var/lib/rivet/.rivet-spill").to_path_buf()),
+            "an engine that spills by itself does so beside the checkpoint"
+        );
+        assert_eq!(
+            spill_dir_unless_off(None, cfg),
+            Some(Path::new("/etc/rivet/.rivet/spill").to_path_buf())
         );
 
         for off in ["0", "false", "FALSE", "off", "no", "  "] {
@@ -3367,6 +3411,11 @@ mod tests {
                 None,
                 "`RIVET_CDC_SPILL_DIR={off:?}` must mean OFF, not a directory of \
                  that name"
+            );
+            assert_eq!(
+                spill_dir_unless_off(None, cfg).is_none(),
+                !off.trim().is_empty(),
+                "{off:?} turns off an engine's own spilling, an empty value does not"
             );
         }
         for on in ["1", " 1 ", "true", "yes", "ON"] {
@@ -3387,6 +3436,10 @@ mod tests {
         guard.set("/mnt/big/spill");
         assert_eq!(
             spill_dir_for(Some(Path::new("/var/lib/rivet/cdc.json")), cfg),
+            Some(Path::new("/mnt/big/spill").to_path_buf()),
+        );
+        assert_eq!(
+            spill_dir_unless_off(None, cfg),
             Some(Path::new("/mnt/big/spill").to_path_buf()),
         );
         guard.set("spill-here");

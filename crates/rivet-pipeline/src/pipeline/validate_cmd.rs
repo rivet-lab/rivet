@@ -481,6 +481,9 @@ fn verify_one_prefix(
                     Ok(pc) => {
                         if let Some(ev) = all_results.last_mut() {
                             ev.verification.passed = false;
+                            ev.verification
+                                .failures
+                                .extend(pc.altered.into_iter().map(Into::into));
                             for viol in &pc.violations {
                                 ev.verification.failures.push(
                                     crate::pipeline::validate_manifest::Failure::CdcPositionViolation {
@@ -507,26 +510,39 @@ fn verify_one_prefix(
                     );
                 }
                 match crate::pipeline::value_readback::validate_manifest_checksums(&*dest, "") {
-                    Ok(Some(fault)) => {
+                    Ok(found) => {
                         use crate::pipeline::validate_manifest::Failure;
                         use crate::pipeline::value_readback::ReadbackFault;
-                        if let Some(ev) = all_results.last_mut() {
+                        if let Some(ev) = all_results.last_mut()
+                            && seeded!("uncompared-parts-unsaid", false, found.uncompared > 0)
+                        {
+                            ev.verification.failures.push(Failure::ChecksumNotRecorded {
+                                parts: found.uncompared,
+                                total: found.parts,
+                            });
+                        }
+                        if let Some(fault) = found.fault
+                            && let Some(ev) = all_results.last_mut()
+                        {
                             ev.verification.passed = false;
-                            ev.verification.failures.push(match fault {
+                            let failure = match fault {
+                                ReadbackFault::AlteredPart(p) => p.into(),
                                 ReadbackFault::ValueChecksum(d) => Failure::ValueChecksumMismatch {
                                     detail: format!("export '{}': {}", display_name, d),
                                 },
                                 ReadbackFault::PartRowCount(d) => Failure::PartRowCountMismatch {
                                     detail: format!("export '{}': {}", display_name, d),
                                 },
-                            });
+                            };
+                            if !ev.verification.failures.contains(&failure) {
+                                ev.verification.failures.push(failure);
+                            }
                         }
                     }
                     Err(e) => hard_failures.push(format!(
                         "export '{}': value-checksum re-read could not complete: {:#}",
                         display_name, e
                     )),
-                    Ok(None) => {}
                 }
             }
         }

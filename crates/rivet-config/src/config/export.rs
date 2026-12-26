@@ -388,7 +388,8 @@ pub struct ExportConfig {
     /// Keyset only (`chunk_by_key`): on a **clean** re-run, continue from the last
     /// exported key — pull ONLY rows with a key past the high-water mark. This is
     /// incremental-by-key, correct ONLY for APPEND-ONLY tables (a mutable row whose
-    /// key already passed is silently never re-read). Opt-in and off by default;
+    /// key already passed is silently never re-read, and neither is a row committed
+    /// after the run under a lower key: `check` and `run` warn). Opt-in and off by default;
     /// crash-recovery does not need it (that is `chunk_checkpoint`). For a mutable
     /// table use `mode: incremental` on a timestamp cursor instead.
     #[serde(default)]
@@ -533,6 +534,13 @@ impl ExportConfig {
             .and_then(|s| parse_file_size(s).ok())
     }
 
+    /// The table of `table:`, the one name the catalog probes and the read both take.
+    pub fn table_name(&self) -> Option<rivet_core::facade::sql::TableName<'_>> {
+        self.table
+            .as_deref()
+            .map(rivet_core::facade::sql::TableName::written)
+    }
+
     pub fn resolve_query(
         &self,
         config_dir: &Path,
@@ -547,13 +555,10 @@ impl ExportConfig {
         config_dir: &Path,
         params: Option<&std::collections::HashMap<String, String>>,
     ) -> crate::error::Result<(String, Option<String>)> {
-        if let Some(tbl) = &self.table {
-            validate_table_shortcut_ident(&self.name, tbl)?;
+        if let Some(table) = self.table_name() {
+            validate_table_shortcut_ident(&self.name, table.as_written())?;
             let select = self.table_select.clone();
-            return Ok((
-                select.unwrap_or_else(|| format!("SELECT * FROM {tbl}")),
-                None,
-            ));
+            return Ok((select.unwrap_or_else(|| table.select_all()), None));
         }
         let (q, written) = match (&self.query, &self.query_file) {
             (Some(q), None) => {

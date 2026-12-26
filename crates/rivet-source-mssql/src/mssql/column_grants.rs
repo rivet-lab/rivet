@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::instance_catalog::{captured_names, read_again};
 use super::{MssqlClient, MssqlSource};
 use crate::config::TlsConfig;
 use crate::error::Result;
@@ -33,10 +34,13 @@ const KEY_VERDICT_SQL: &str = "SELECT CAST(HAS_PERMS_BY_NAME(QUOTENAME(OBJECT_SC
      + N'.' + QUOTENAME(OBJECT_NAME(OBJECT_ID(@P1))), N'OBJECT', N'SELECT', @P2, N'COLUMN') AS int)";
 
 /// The columns a capture instance captures, in capture order, with the relation it reads.
-const CAPTURED_SQL: &str = "SELECT OBJECT_SCHEMA_NAME(ct.source_object_id), \
-     OBJECT_NAME(ct.source_object_id), cc.column_name \
-     FROM cdc.change_tables ct JOIN cdc.captured_columns cc ON cc.object_id = ct.object_id \
-     WHERE ct.capture_instance = @P1 ORDER BY cc.column_ordinal";
+pub(super) fn captured_sql() -> String {
+    format!(
+        "{} SELECT @schema, @table, name \
+           FROM @captured ORDER BY ordinal",
+        captured_names("@P1")
+    )
+}
 
 /// The relation a configured name means and the columns of it the account may `SELECT` in table order, each judged by the server; `None` when it may read none or there is no such table.
 fn read_columns(
@@ -60,7 +64,7 @@ fn read_columns(
             )
         })?;
     let mut relation: Option<(String, String)> = None;
-    let mut columns = Vec::new();
+    let (mut columns, mut unreadable) = (Vec::new(), Vec::new());
     for row in &rows {
         let (Some(schema), Some(table), Some(name)) = (
             row.get::<&str, _>(0),
@@ -76,6 +80,8 @@ fn read_columns(
             row.get::<i32, _>(3) == Some(1)
         ) {
             columns.push(name.to_string());
+        } else {
+            unreadable.push(name.to_string());
         }
     }
     Ok(relation
@@ -87,7 +93,12 @@ fn read_columns(
                 &table,
                 &columns,
             );
-            (schema, table, ReadableColumns { columns, select })
+            let readable = ReadableColumns {
+                columns,
+                select,
+                unreadable,
+            };
+            (schema, table, readable)
         }))
 }
 
@@ -96,7 +107,7 @@ pub(crate) fn readable_relation(
     src: &mut MssqlSource,
     configured: &str,
 ) -> Result<(String, String, ReadableColumns)> {
-    let MssqlSource { rt, client, .. } = src;
+    let (rt, client) = src.session()?;
     let Some(read) = read_columns(rt, client, configured)? else {
         crate::rivet_bail!(
             crate::error::codes::SOURCE_COLUMNS_UNREADABLE,
@@ -133,15 +144,18 @@ pub(crate) struct Capture {
 
 /// The capture instance `instance` as the catalog holds it; `None` when it names no instance.
 pub(crate) fn captured_columns(src: &mut MssqlSource, instance: &str) -> Result<Option<Capture>> {
-    let MssqlSource { rt, client, .. } = src;
+    let (rt, client) = src.session()?;
     let rows = rt
-        .block_on(async {
-            client
-                .query(CAPTURED_SQL, &[&instance])
-                .await?
-                .into_first_result()
-                .await
-        })
+        .block_on(read_again(
+            async || {
+                client
+                    .query(captured_sql(), &[&instance])
+                    .await?
+                    .into_first_result()
+                    .await
+            },
+            tiberius::error::Error::code,
+        ))
         .map_err(|e| {
             crate::error::coded_driver(
                 crate::error::codes::SOURCE_QUERY_FAILED,
@@ -262,11 +276,14 @@ impl KeyCatalog for MssqlKeys<'_> {
     }
 
     fn primary_key(&mut self, configured: &str) -> Result<Vec<String>> {
-        crate::source::catalog::primary_key_or_empty(&mut *self.src, configured)
+        crate::source::catalog::primary_key_or_empty(
+            &mut *self.src,
+            crate::sql::TableName::written(configured),
+        )
     }
 
     fn denies(&mut self, configured: &str, column: &str) -> Result<bool> {
-        let MssqlSource { rt, client, .. } = &mut *self.src;
+        let (rt, client) = self.src.session()?;
         let rows = rt
             .block_on(async {
                 client

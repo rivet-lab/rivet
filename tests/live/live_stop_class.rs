@@ -160,17 +160,6 @@ fn mongo_refuses_each_query(statements: &[(String, String)], what: &str) {
     no_gaps(gaps, statements.len(), what);
 }
 
-/// `name` as a quoted identifier in this engine's SQL.
-fn quoted(engine: SqlEngine, name: &str) -> String {
-    match engine {
-        SqlEngine::Pg => format!("\"{name}\""),
-        SqlEngine::Mysql => format!("`{name}`"),
-        SqlEngine::Mssql => format!("[{name}]"),
-        #[cfg(feature = "oracle")]
-        SqlEngine::Oracle => format!("\"{name}\""),
-    }
-}
-
 /// A statement of `engine` whose server error quotes `phrase` back as data, `table` being a table it holds; Oracle's ORA-01722 names no value.
 fn statement_quoting_data(engine: SqlEngine, table: &str, phrase: &str) -> Option<String> {
     match engine {
@@ -201,7 +190,7 @@ fn an_error_quoting_a_resolver_phrase_is_not_retried(kind: SourceType) {
     let id = engine.col("id");
     let mut statements = Vec::new();
     for phrase in RESOLVER_PHRASES_AS_NAMES {
-        let function = quoted(engine, &absent_name(phrase));
+        let function = engine.quoted(&absent_name(phrase));
         statements.push((
             format!("function {phrase}"),
             format!("SELECT {function}({id}) AS x FROM {table}"),
@@ -432,6 +421,75 @@ fn an_mssql_read_blocked_past_its_lock_timeout_exits_retryable() {
         Some(2),
         "a lock wait that timed out clears when the lock does: retryable\n{said}"
     );
+}
+
+/// Another session holding `table` against every reader; dropping it lets go. `None` on Oracle, whose reads wait for no lock.
+pub(super) fn locked_against_readers(
+    engine: SqlEngine,
+    table: &str,
+) -> Option<Box<dyn std::any::Any>> {
+    match engine {
+        SqlEngine::Pg => {
+            let mut c = pg_connect();
+            c.batch_execute(&format!(
+                "BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"
+            ))
+            .expect("lock the table");
+            Some(Box::new(c))
+        }
+        SqlEngine::Mysql => {
+            use mysql::prelude::Queryable as _;
+            let mut c = mysql_connect();
+            c.query_drop(format!("LOCK TABLES {table} WRITE"))
+                .expect("lock the table");
+            Some(Box::new(c))
+        }
+        SqlEngine::Mssql => Some(Box::new(MssqlOpenTransaction::holding(&format!(
+            "UPDATE {table} WITH (TABLOCKX) SET payload = 0 WHERE id = 1"
+        )))),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => None,
+    }
+}
+
+/// The operator-contract row `time_limits_hold_for_every_statement` on the source `kind`; a run still going after 15 s is killed and fails the cell.
+fn every_statement_of_a_run_keeps_the_time_limits(kind: SourceType) {
+    needs_source::<()>(kind);
+    let e = sql(kind);
+    let columns = format!("id {} PRIMARY KEY, payload INT NOT NULL", e.range_int());
+    let (table, _guard) = e.create("limits", &columns);
+    e.insert_rows(&table, "id, payload", 1..=20_000, |i| format!("({i}, {i})"));
+    let bound = std::time::Duration::from_secs(15);
+    let stops = |rig: Rig, exit: i32, what: &str| {
+        let out = rig
+            .run_with_envs_bounded(&[], bound)
+            .unwrap_or_else(|| panic!("{what}: the run outlived its 1 s limit by far"));
+        assert_eq!(
+            out.status.code(),
+            Some(exit),
+            "{what}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let silent = format!(
+        "SELECT COUNT(*) AS id FROM {table} a CROSS JOIN {table} b WHERE a.payload + b.payload > a.id"
+    );
+    let limit = ["tuning: {statement_timeout_s: 1, max_retries: 0}"];
+    stops(
+        e.staged(e.rig(&table).query(&silent), "full", &limit),
+        1,
+        "a query that sends no row",
+    );
+    let Some(_held) = locked_against_readers(e, &table) else {
+        return;
+    };
+    let waits = "tuning: {lock_timeout_s: 1, max_retries: 0}";
+    for (mode, lines) in [
+        ("full", vec![waits]),
+        ("chunked", vec![waits, "chunk_by_key: id"]),
+    ] {
+        stops(e.staged(e.rig(&table), mode, &lines), 2, mode);
+    }
 }
 
 /// The operator-contract row `unknown_function_named_for_a_resolver_is_not_retried` on the source `kind`.
@@ -789,6 +847,35 @@ fn an_unresolvable_source_host_exits_retryable_oracle() {
 fn an_unresolvable_source_host_exits_retryable_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     an_unresolvable_source_host_exits_retryable(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn time_limits_hold_for_every_statement_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    every_statement_of_a_run_keeps_the_time_limits(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn time_limits_hold_for_every_statement_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    every_statement_of_a_run_keeps_the_time_limits(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn time_limits_hold_for_every_statement_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    every_statement_of_a_run_keeps_the_time_limits(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn time_limits_hold_for_every_statement_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    every_statement_of_a_run_keeps_the_time_limits(SourceType::Oracle)
 }
 
 // @generated end

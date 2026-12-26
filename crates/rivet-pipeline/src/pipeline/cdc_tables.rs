@@ -6,7 +6,7 @@ use crate::config::capability::EngineCapabilities as _;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::source::Source;
-use crate::source::engine_interface::Engines;
+use crate::source::engine_interface::{Engines, ReplacedTable};
 use crate::state::{ProgressKey, StateStore};
 
 /// The numbers the catalog gives the captured tables of one stream now, and where they are recorded.
@@ -99,7 +99,7 @@ impl CapturedNumbers {
     }
 
     /// Record the numbers of a stream whose capture is recorded.
-    fn record(&self, state: &StateStore) -> Result<()> {
+    pub(super) fn record(&self, state: &StateStore) -> Result<()> {
         if self.now.is_empty() {
             return Ok(());
         }
@@ -138,7 +138,7 @@ impl CapturedNumbers {
             return Ok(None);
         };
         let way = WayOut::of(engines, config, export)?;
-        if !matches!(way, WayOut::Accept(_)) {
+        if !matches!(way, WayOut::Accept { .. }) {
             return Err(refusal(config, export, config_path, &moved, &way));
         }
         self.record(state)?;
@@ -150,7 +150,7 @@ impl CapturedNumbers {
     }
 }
 
-/// Refuse a run whose captured name stands for another table than on the last run, else record the tables this run reads.
+/// Refuse a run whose captured name stands for another table than on the last run, else the tables it would read; writes nothing.
 pub(super) fn refuse_replaced_tables(
     engines: Engines,
     config: &Config,
@@ -171,31 +171,36 @@ pub(super) fn refuse_replaced_tables(
         let way = WayOut::of(engines, config, export)?;
         return Err(refusal(config, export, config_path, &moved, &way));
     }
-    numbers.record(state)?;
     Ok(numbers)
 }
 
 /// What an operator does before the re-baseline of a stream whose table was replaced.
 enum WayOut {
-    /// The slot reads by name: a copy with the same rows may be accepted, else the slot is moved past the old changes.
-    Accept(String),
-    /// The slot reads only the tables published for it: it is made again.
-    NewSlot(String),
+    /// The slot reads by name: a copy with the same rows may be accepted, else `skip_old` moves the slot past the old changes.
+    Accept {
+        skip_old: String,
+    },
+    /// The slot does not read the new table, for the reason `why`: `drop` it, and the next run makes it again.
+    NewSlot {
+        why: String,
+        drop: String,
+    },
     Rebaseline,
 }
 
 impl WayOut {
     /// The way out of `export`, its slot asked on the server where it has one.
     fn of(engines: Engines, config: &Config, export: &ExportConfig) -> Result<Self> {
-        if !config.source.source_type.pins_log_for_reader() {
+        let Some(slots) = super::cdc_release::EngineSlots::of(engines, config)? else {
             return Ok(Self::Rebaseline);
-        }
-        let slot = export.cdc.as_ref().and_then(|c| c.slot.as_deref());
-        let slot = slot.unwrap_or(crate::config::DEFAULT_PG_SLOT).to_string();
-        let slots = super::cdc_release::EngineSlots::of(engines, config)?;
-        Ok(match slots.follows_names(&slot)? {
-            true => Self::Accept(slot),
-            false => Self::NewSlot(slot),
+        };
+        let slot = crate::config::cdc_slot(export);
+        Ok(match slots.over_a_replaced_table(slot)? {
+            ReplacedTable::ReadsOn { skip_old } => Self::Accept { skip_old },
+            ReplacedTable::Unread { why } => Self::NewSlot {
+                why,
+                drop: slots.drop_statement(slot),
+            },
         })
     }
 }
@@ -210,18 +215,14 @@ fn refusal(
 ) -> anyhow::Error {
     let Replaced { table, was, now } = moved;
     let way_out = match way {
-        WayOut::Accept(slot) => format!(
+        WayOut::Accept { skip_old } => format!(
             "If the new table is a copy with the same rows (a schema-change tool swapped it \
              in), run `rivet state accept -c {config_path} --export {}` and the stream goes \
-             on. Otherwise first move the slot past the changes of the old table: SELECT \
-             pg_replication_slot_advance('{slot}', pg_current_wal_lsn()); then: ",
+             on. Otherwise first move the slot past the changes of the old table: {skip_old}; \
+             then: ",
             export.name,
         ),
-        WayOut::NewSlot(slot) => format!(
-            "The slot uses the 'pgoutput' plugin, which sends only the changes of the tables \
-             published for it, and the new table is not one of them. First drop the slot: \
-             SELECT pg_drop_replication_slot('{slot}'); then: "
-        ),
+        WayOut::NewSlot { why, drop } => format!("{why} First drop the slot: {drop}; then: "),
         WayOut::Rebaseline => String::new(),
     };
     crate::source::cdc::checkpoint_identity::truncated(format!(
@@ -271,7 +272,7 @@ mod tests {
         let mut source = ScriptedSource::over(ScriptedCatalog::default().numbers(&numbers));
         let export = &config.exports[0];
         let meta: &mut (dyn Source + 'static) = &mut source;
-        refuse_replaced_tables(
+        let numbers = refuse_replaced_tables(
             TEST_ENGINES,
             config,
             export,
@@ -279,7 +280,9 @@ mod tests {
             "c.yaml",
             Some(meta),
             pending,
-        )
+        )?;
+        numbers.record(state)?;
+        Ok(numbers)
     }
 
     /// The numbers the state holds for the stream.
@@ -314,7 +317,7 @@ mod tests {
                 "the captured table `orders`",
                 "(number 9 in the source's catalog, 1 then)",
                 "rivet state accept -c c.yaml --export c",
-                "pg_replication_slot_advance('s1', pg_current_wal_lsn())",
+                "past the changes of the old table: SKIP OLD CHANGES OF s1; then: ",
             ] {
                 assert!(said.contains(part), "{part}: {said}");
             }
@@ -330,11 +333,14 @@ mod tests {
             was: "1",
             now: "9",
         };
-        let way = WayOut::NewSlot("s1".into());
+        let way = WayOut::NewSlot {
+            why: "It reads neither.".to_string(),
+            drop: "DROP SLOT s1".to_string(),
+        };
         let said = refusal(&config, &config.exports[0], "c.yaml", &moved, &way).to_string();
-        let told = "First drop the slot: SELECT pg_drop_replication_slot('s1'); then: ";
+        let told = "It reads neither. First drop the slot: DROP SLOT s1; then: ";
         assert!(said.contains(told), "{said}");
-        for wrong in ["state accept", "slot_advance"] {
+        for wrong in ["state accept", "SKIP OLD"] {
             assert!(!said.contains(wrong), "{said}");
         }
     }

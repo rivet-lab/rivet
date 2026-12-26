@@ -1,6 +1,7 @@
 //! Build a [`ResolvedRunPlan`](super::contract::ResolvedRunPlan) from config and CLI flags.
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::sql::TableName;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -129,7 +130,7 @@ pub fn project_table_read(
     source: &crate::config::SourceConfig,
     export: &ExportConfig,
 ) -> Result<Option<ExportConfig>> {
-    let Some(table) = export.table.as_ref().filter(|_| {
+    let Some(table) = export.table_name().filter(|_| {
         seeded!(
             "column-grants-batch-read-unprojected",
             false,
@@ -145,12 +146,41 @@ pub fn project_table_read(
             .readable_columns(table)?,
     };
     if let Some(readable) = &readable {
-        refuse_hidden_read_columns(table, export, &readable.columns)?;
+        refuse_hidden_read_columns(table.as_written(), export, &readable.columns)?;
     }
     let select = readable.map(|r| r.select);
     let mut out = export.clone();
     out.table_select = select;
     Ok(Some(out))
+}
+
+/// The tuning profile an export runs under, and where it came from when its `tuning:` names none.
+fn profile_label_of(
+    config: &Config,
+    merged: Option<&crate::tuning::TuningConfig>,
+    fallback_profile: TuningProfile,
+) -> String {
+    let profile_label = |p: TuningProfile| match p {
+        TuningProfile::Fast => "fast",
+        TuningProfile::Balanced => "balanced",
+        TuningProfile::Safe => "safe",
+    };
+    let env_label = |e: crate::config::SourceEnvironment| match e {
+        crate::config::SourceEnvironment::Local => "local",
+        crate::config::SourceEnvironment::Replica => "replica",
+        crate::config::SourceEnvironment::Production => "production",
+    };
+    match merged.and_then(|t| t.profile) {
+        Some(p) => profile_label(p).to_string(),
+        None => match config.source.environment {
+            Some(env) => format!(
+                "{} (default for environment: {})",
+                profile_label(fallback_profile),
+                env_label(env)
+            ),
+            None => "balanced (default)".to_string(),
+        },
+    }
 }
 
 /// [`build_plan`], with the chunk planner's catalog probe asked on `probe` when the caller holds one.
@@ -194,27 +224,10 @@ pub fn build_plan_on(
         .map(|e| e.default_profile())
         .unwrap_or(TuningProfile::Balanced);
     let tuning = SourceTuning::from_config_with_default_profile(merged.as_ref(), fallback_profile);
-    let profile_label = |p: TuningProfile| match p {
-        TuningProfile::Fast => "fast",
-        TuningProfile::Balanced => "balanced",
-        TuningProfile::Safe => "safe",
-    };
-    let env_label = |e: crate::config::SourceEnvironment| match e {
-        crate::config::SourceEnvironment::Local => "local",
-        crate::config::SourceEnvironment::Replica => "replica",
-        crate::config::SourceEnvironment::Production => "production",
-    };
-    let tuning_profile_label = match merged.as_ref().and_then(|t| t.profile) {
-        Some(p) => profile_label(p).to_string(),
-        None => match config.source.environment {
-            Some(env) => format!(
-                "{} (default for environment: {})",
-                profile_label(fallback_profile),
-                env_label(env)
-            ),
-            None => "balanced (default)".to_string(),
-        },
-    };
+    if let Some(src) = probe.as_deref_mut() {
+        src.limit_statements(tuning.probe_limits())?;
+    }
+    let tuning_profile_label = profile_label_of(config, merged.as_ref(), fallback_profile);
 
     let mut single_pass_of = None;
     let strategy = match export.mode {
@@ -442,12 +455,13 @@ pub fn chunked_without_table_error(export: &ExportConfig) -> Option<String> {
 fn introspect_table(
     src: &mut dyn crate::source::Source,
     source_type: crate::config::SourceType,
-    tbl: &str,
+    table: TableName<'_>,
     export: &ExportConfig,
 ) -> Result<crate::source::TableIntrospection> {
     let engine = SqlEngine::try_from(source_type)?;
+    let tbl = table.as_written();
     let mut introspection = src
-        .introspect_for_chunking(tbl)
+        .introspect_for_chunking(table)
         .map_err(|e| absent_or(src, engine, e, export, tbl))?;
     confirm_relation_exists(src, engine, tbl, &introspection)
         .map_err(|e| missing_relation_refusal(e, &export.name, Some(tbl), None))?;
@@ -464,7 +478,7 @@ fn introspect_table(
         let overrides = parse_column_overrides(&export.columns, &export.name)?;
         let mappings = src
             .catalog()
-            .type_mappings(&key_base_query(export, tbl), &overrides)?;
+            .type_mappings(&key_base_query(export, table), &overrides)?;
         introspection.admit_keyset_keys(source_type, &mappings);
     }
     if composite {
@@ -472,8 +486,8 @@ fn introspect_table(
         introspection.read_composite_key(
             source_type,
             src,
-            tbl,
-            &key_base_query(export, tbl),
+            table,
+            &key_base_query(export, table),
             &overrides,
         )?;
     }
@@ -519,17 +533,21 @@ fn plans_on_the_column(export: &ExportConfig, err: &anyhow::Error) -> bool {
 /// A failed introspection as the plan's refusal: a missing relation as it is, any other failure coded with the probe's remedy.
 fn unreadable_introspection(err: anyhow::Error, export: &ExportConfig) -> anyhow::Error {
     let code = crate::error::code_of(&err);
-    if code == Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND) {
+    if code == Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND)
+        || err.is::<crate::error::StatementDurationTimeout>()
+    {
         return err;
     }
-    err.context(crate::error::CodedError::new(
+    let verdict = crate::error::CodedError::new(
         code.unwrap_or(crate::error::codes::PLAN_SOURCE_UNREADABLE),
         format!(
             "export '{}': chunked-mode introspection probe failed; set `chunk_column:` \
              (and `chunk_size:`) explicitly or check connectivity",
             export.name
         ),
-    ))
+    )
+    .over(crate::error::retry::classify_error(&err));
+    err.context(verdict)
 }
 
 /// Fail with the engine's missing-relation error when the catalog probe found nothing and `tbl` is absent; any other answer of the one-row read keeps the plan's own verdict.
@@ -594,11 +612,11 @@ fn confirm_one_chunk_estimate(
 }
 
 /// The query whose delivered columns a keyset key is checked against.
-fn key_base_query(export: &ExportConfig, tbl: &str) -> String {
+fn key_base_query(export: &ExportConfig, table: TableName<'_>) -> String {
     export
         .table_select
         .clone()
-        .unwrap_or_else(|| format!("SELECT * FROM {tbl}"))
+        .unwrap_or_else(|| table.select_all())
 }
 
 fn resolve_chunked_strategy(
@@ -672,7 +690,7 @@ fn resolve_chunked_strategy(
     }
 
     #[expect(clippy::expect_used)]
-    let Some(tbl) = export.table.as_ref() else {
+    let Some(table) = export.table_name() else {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_MODE_SETTING_INVALID,
             "{}",
@@ -680,6 +698,7 @@ fn resolve_chunked_strategy(
                 .expect("no `table:` in chunked mode past the fast path is always an error")
         );
     };
+    let tbl = table.as_written();
 
     if let Some(r) = config
         .source
@@ -699,7 +718,7 @@ fn resolve_chunked_strategy(
         )
     })?;
     let introspection_result = match probe {
-        Some(src) => introspect_table(src, config.source.source_type, tbl, export),
+        Some(src) => introspect_table(src, config.source.source_type, table, export),
         None => engines(config.source.source_type)
             .connect(
                 url.expose(),
@@ -707,7 +726,7 @@ fn resolve_chunked_strategy(
                 config.source.mongo.as_ref(),
             )
             .and_then(|mut src| {
-                introspect_table(src.as_mut(), config.source.source_type, tbl, export)
+                introspect_table(src.as_mut(), config.source.source_type, table, export)
             }),
     };
     let introspection = match introspection_result {
@@ -1688,8 +1707,13 @@ mod tests {
         export: &ExportConfig,
     ) -> (Vec<String>, Vec<String>) {
         let mut catalog = catalog.build();
-        let introspection = introspect_table(&mut catalog, source_type, "t", export)
-            .expect("the catalog probe answers");
+        let introspection = introspect_table(
+            &mut catalog,
+            source_type,
+            crate::sql::TableName::written("t"),
+            export,
+        )
+        .expect("the catalog probe answers");
         (introspection.keyset_keys, catalog.catalog.seen_queries)
     }
 
@@ -1792,9 +1816,13 @@ mod tests {
         let composite = chunked_by(Some(&["k", "x"]), None);
         for (rivet_type, advances) in [(RivetType::Int64, true), (RivetType::Bool, false)] {
             let mut catalog = KeyedCatalog::of(rivet_type.clone(), 10).build();
-            let introspection =
-                introspect_table(&mut catalog, SourceType::Postgres, "t", &composite)
-                    .expect("the catalog probe answers");
+            let introspection = introspect_table(
+                &mut catalog,
+                SourceType::Postgres,
+                crate::sql::TableName::written("t"),
+                &composite,
+            )
+            .expect("the catalog probe answers");
             assert_eq!(
                 introspection.tuple_cursor_columns,
                 if advances {
@@ -1995,8 +2023,13 @@ mod tests {
         let mut float = KeyedCatalog::of(RivetType::String, 10);
         float.mapping = float.mapping.with_text(TextForm::DecimalPlain);
         float.wider = Some(Wider::InexactNumber);
-        let kept = introspect_table(&mut float.build(), SourceType::Oracle, "t", &composite)
-            .expect("the catalog probe answers");
+        let kept = introspect_table(
+            &mut float.build(),
+            SourceType::Oracle,
+            crate::sql::TableName::written("t"),
+            &composite,
+        )
+        .expect("the catalog probe answers");
         assert_eq!(kept.tuple_cursor_columns, vec!["k".to_string()]);
 
         let mut finer = KeyedCatalog::of(
@@ -2007,8 +2040,13 @@ mod tests {
             10,
         );
         finer.wider = Some(Wider::FinerTimestamp);
-        let refused = introspect_table(&mut finer.build(), SourceType::Oracle, "t", &composite)
-            .expect("the catalog probe answers");
+        let refused = introspect_table(
+            &mut finer.build(),
+            SourceType::Oracle,
+            crate::sql::TableName::written("t"),
+            &composite,
+        )
+        .expect("the catalog probe answers");
         assert!(refused.tuple_cursor_columns.is_empty());
     }
 
@@ -2226,6 +2264,87 @@ mod tests {
             | ExtractionStrategy::TimeWindow { .. } => panic!("expected Incremental"),
         }
         assert_eq!(plan.strategy.mode_label(), "incremental");
+    }
+
+    /// The caller's probe connection takes the export's own time limits before it describes anything.
+    #[test]
+    fn a_plan_puts_the_exports_limits_on_the_probe() {
+        let mut export = minimal_export();
+        export.tuning = Some(crate::tuning::TuningConfig {
+            statement_timeout_s: Some(7),
+            lock_timeout_s: Some(3),
+            ..Default::default()
+        });
+        let mut probe = catalog_probe();
+        let plan = build_plan_on(
+            Some(&mut probe),
+            engines,
+            &minimal_config(),
+            &export,
+            Path::new("."),
+            false,
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+        let limits = crate::tuning::StatementLimits {
+            statement_timeout_s: 7,
+            lock_timeout_s: 3,
+        };
+        assert_eq!(probe.seen_limits, Some(limits));
+        assert_eq!(plan.tuning.limits(), limits);
+        assert_eq!(plan.tuning_profile_label, "balanced (default)");
+    }
+
+    /// The label names the export's profile, else the environment the default came from.
+    #[test]
+    fn a_profile_label_says_where_an_unnamed_profile_came_from() {
+        use crate::config::SourceEnvironment;
+        let label = |named: Option<TuningProfile>, environment: Option<SourceEnvironment>| {
+            let mut config = minimal_config();
+            config.source.environment = environment;
+            let merged = named.map(|profile| crate::tuning::TuningConfig {
+                profile: Some(profile),
+                ..Default::default()
+            });
+            let fallback = environment.map_or(TuningProfile::Balanced, |e| e.default_profile());
+            profile_label_of(&config, merged.as_ref(), fallback)
+        };
+        assert_eq!(label(Some(TuningProfile::Safe), None), "safe");
+        assert_eq!(label(None, None), "balanced (default)");
+        assert_eq!(
+            label(None, Some(SourceEnvironment::Local)),
+            "fast (default for environment: local)"
+        );
+        assert_eq!(
+            label(None, Some(SourceEnvironment::Replica)),
+            "balanced (default for environment: replica)"
+        );
+        assert_eq!(
+            label(None, Some(SourceEnvironment::Production)),
+            "balanced (default for environment: production)"
+        );
+    }
+
+    /// A failed introspection keeps its retry verdict under the plan's code, and one stopped at the statement limit stays that stop.
+    #[test]
+    fn a_failed_introspection_keeps_what_the_failure_was() {
+        use crate::error::retry::classify_error;
+        let reset = || anyhow::Error::new(std::io::Error::other("connection reset by peer"));
+        let coded = unreadable_introspection(reset(), &minimal_export());
+        assert_eq!(
+            crate::error::code_of(&coded).map(|c| c.id),
+            Some("RIVET_PLAN_SOURCE_UNREADABLE")
+        );
+        assert!(classify_error(&reset()).is_transient());
+        assert!(classify_error(&coded).is_transient());
+        let over = crate::error::StatementDurationTimeout::mssql(2).into();
+        let kept = unreadable_introspection(over, &minimal_export());
+        assert!(!format!("{kept:#}").contains("introspection probe failed"));
+        let gone = crate::error::coded(crate::error::codes::SOURCE_TABLE_NOT_FOUND, "gone");
+        let kept = unreadable_introspection(gone, &minimal_export());
+        assert!(!format!("{kept:#}").contains("introspection probe failed"));
     }
 
     #[test]
@@ -2895,8 +3014,13 @@ mod tests {
         catalog.rows = rows;
         catalog.single_int_pk = Some("id".into());
         let mut catalog = catalog.build();
-        let introspection = introspect_table(&mut catalog, source_type, "t", export)
-            .expect("the catalog probe answers");
+        let introspection = introspect_table(
+            &mut catalog,
+            source_type,
+            crate::sql::TableName::written("t"),
+            export,
+        )
+        .expect("the catalog probe answers");
         let (strategy, _) =
             chunked_strategy_from_introspection(source_type, export, "t", 3, &introspection)
                 .expect("a chunked shape plans");
@@ -3333,6 +3457,7 @@ mod tests {
             crate::source::cdc::ReadableColumns {
                 columns: vec!["id".into(), "name".into()],
                 select: "SELECT `id`, `name` FROM `orders`".into(),
+                unreadable: Vec::new(),
             },
         );
         let got = project_table_read(Some(&mut probe), engines, &source, &export)

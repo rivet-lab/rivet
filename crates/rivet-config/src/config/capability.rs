@@ -104,6 +104,15 @@ const ORACLE_KEYSET_KEY_REMEDY: &str = "Key the keyset on an integer, text, uuid
 /// The key types a keyset key refusal lists where the cursor reads the common ones.
 const KEYSET_KEY_TYPES: &str = "integer / float / string / timestamp / date / uuid";
 
+/// How a SQL source delivers a row committed under a key or cursor a run has already passed.
+const SQL_LATE_KEY_REMEDY: &str = "Use `mode: cdc` when no row may be missed, or `mode: incremental` \
+     with `settle: { column: <the row's insert time>, after: <longer than your longest write \
+     transaction> }`";
+
+/// How MongoDB delivers a document written under an `_id` a run has already passed.
+const MONGO_LATE_KEY_REMEDY: &str = "Use `mode: cdc` (it needs a replica set) when no document may \
+     be missed, or remove `resume` to read the whole collection every run";
+
 /// What keyset paging on an engine asks of a key, and the words its refusal uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeysetRules {
@@ -125,6 +134,8 @@ pub struct KeysetRules {
     pub uuid_override_refusal: Option<&'static str>,
     /// Whether chunked mode pages by a unique key when the table has no single-integer primary key.
     pub pages_unique_key_without_int_pk: bool,
+    /// How to read a row that appears below the stored key after a run, as the warning of a continued read ends.
+    pub late_key_remedy: &'static str,
     /// The key types the cursor reads, as the refusal lists them.
     pub types: &'static str,
     /// The remedy the key refusal ends with.
@@ -346,7 +357,7 @@ pub trait EngineCapabilities {
     fn gained_nanoseconds(self) -> bool;
 
     /// What `until_current: false` means on this engine, said in the continuous-model warning.
-    fn continuous_shape(self) -> &'static str;
+    fn continuous_shape(self) -> String;
 
     /// Whether `cdc.publication` means anything on this engine.
     fn cdc_publication(self) -> Answer;
@@ -496,6 +507,7 @@ impl EngineCapabilities for SourceType {
                 json_keys: true,
                 uuid_override_refusal: None,
                 pages_unique_key_without_int_pk: false,
+                late_key_remedy: SQL_LATE_KEY_REMEDY,
                 types: KEYSET_KEY_TYPES,
                 remedy: KEYSET_KEY_REMEDY,
             },
@@ -514,6 +526,7 @@ impl EngineCapabilities for SourceType {
                      (or a case-sensitive collation) and skip or repeat rows",
                 ),
                 pages_unique_key_without_int_pk: true,
+                late_key_remedy: SQL_LATE_KEY_REMEDY,
                 types: KEYSET_KEY_TYPES,
                 remedy: KEYSET_KEY_REMEDY,
             },
@@ -527,6 +540,7 @@ impl EngineCapabilities for SourceType {
                 json_keys: false,
                 uuid_override_refusal: None,
                 pages_unique_key_without_int_pk: false,
+                late_key_remedy: SQL_LATE_KEY_REMEDY,
                 types: KEYSET_KEY_TYPES,
                 remedy: MSSQL_KEYSET_KEY_REMEDY,
             },
@@ -547,6 +561,7 @@ impl EngineCapabilities for SourceType {
                 json_keys: false,
                 uuid_override_refusal: None,
                 pages_unique_key_without_int_pk: false,
+                late_key_remedy: SQL_LATE_KEY_REMEDY,
                 types: "on Oracle: integer NUMBER / VARCHAR2 / NVARCHAR2 / CHAR / NCHAR / DATE / \
                         TIMESTAMP(0..6) without time zone — not BINARY_FLOAT/BINARY_DOUBLE, a zoned \
                         TIMESTAMP or TIMESTAMP(7..9)",
@@ -562,6 +577,7 @@ impl EngineCapabilities for SourceType {
                 json_keys: false,
                 uuid_override_refusal: None,
                 pages_unique_key_without_int_pk: false,
+                late_key_remedy: MONGO_LATE_KEY_REMEDY,
                 types: KEYSET_KEY_TYPES,
                 remedy: KEYSET_KEY_REMEDY,
             },
@@ -656,18 +672,20 @@ impl EngineCapabilities for SourceType {
         }
     }
 
-    fn continuous_shape(self) -> &'static str {
+    fn continuous_shape(self) -> String {
         match self {
-            SourceType::Mysql | SourceType::Mongo => concat!(
-                "waits for changes and ends after 60 seconds without a change of the captured ",
-                "tables; run it under a supervisor that restarts it, or use the scheduler ",
-                "model instead",
+            SourceType::Mysql | SourceType::Mongo => format!(
+                "waits for changes and ends after {} seconds without a change of the captured \
+                 tables; run it under a supervisor that restarts it, or use the scheduler \
+                 model instead",
+                crate::config::CDC_SILENT_STOP.as_secs()
             ),
             SourceType::Postgres | SourceType::Mssql | SourceType::Oracle => concat!(
                 "removes the open-time ceiling but STILL EXITS ON CATCH-UP — on ",
                 "this engine it is one unbounded pass, not a daemon; run it under ",
                 "a supervisor that restarts it, or use the scheduler model instead",
-            ),
+            )
+            .to_string(),
         }
     }
 

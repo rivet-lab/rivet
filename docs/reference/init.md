@@ -27,6 +27,8 @@ export DATABASE_URL='mysql://user:pass@localhost:3306/mydb'
 rivet init --source "$DATABASE_URL" --table orders -o rivet.yaml
 ```
 
+On PostgreSQL a table of `public` is written without its schema (`table: orders`). When this login finds another `orders` first through its `search_path`, or does not search `public`, init writes `table: public.orders`.
+
 Rivet emits **one** export block: `SELECT` of all columns, a suggested `mode` (`full`, `incremental`, or `chunked`) from row estimates and column types, plus `chunk_*` or `cursor_column` when applicable. Every scaffold uses **`format: parquet`** and, by default, **`meta_columns` with `exported_at: true` and `row_hash: true`** (lineage and row fingerprinting in the output — see [`exports[].meta_columns` in config](config.md)). When the heuristic picks **`chunked`**, the scaffold also includes **`chunk_checkpoint: true`** (resumable runs, `rivet run --resume`, and reconcile/repair — see [chunked mode](../modes/chunked.md)).
 
 ### Whole PostgreSQL schema
@@ -111,6 +113,8 @@ exports:
       type: local
       path: ./output
 ```
+
+PostgreSQL 15+ and Oracle also accept a scale larger than the precision or below zero. `rivet init` writes the decimal that holds every value of such a column: `decimal(7,7)` for `NUMBER(5,7)`, `decimal(7,0)` for `NUMBER(5,-2)`. When that takes more than 38 digits, it writes no line and the column is exported as text.
 
 If the column is declared as plain `NUMERIC` (no precision / scale in the DDL), `rivet init` still emits **`columns:`** so exports run: it uses **`decimal(38,18)`** as a wide default (`Decimal128` in Arrow), prefixes the YAML header with a **`# NOTE:`** pointing at these lines, and adds **`# REVIEW:`** inline on each such column — plus a **`rivet: note`** line on stderr when you write **`rivet init -o <file>`**. Replace the defaults with precision/scale from your domain (or constrain the DDL) before trusting the export:
 

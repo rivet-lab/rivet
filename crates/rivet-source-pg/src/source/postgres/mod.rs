@@ -14,8 +14,11 @@ mod from_parse;
 pub(crate) mod pgoutput;
 pub(crate) mod pgoutput_stream;
 pub(crate) mod publication;
+pub(crate) mod retyped;
+pub(crate) mod retyped_text;
 pub(crate) mod slot_move;
 pub(crate) mod slot_retention;
+pub(crate) mod slots;
 pub(crate) mod td_line;
 pub(crate) mod wire_types;
 
@@ -28,14 +31,18 @@ use postgres::types::Type;
 
 use crate::config::TlsConfig;
 pub use crate::connect::postgres::connect_client;
-use crate::connect::postgres::{PgTxnGuard, detect_pg_transaction_pooler, read_pinned_within};
+use crate::connect::postgres::{
+    PgTxnGuard, detect_pg_transaction_pooler, read_pinned_within, set_local_limits,
+};
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
+use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
 use crate::tuning::SourceTuning;
+use crate::tuning::StatementLimits;
 use crate::types::{ColumnOverrides, TypeMapping};
 
 use arrow_convert::{
@@ -45,14 +52,14 @@ use arrow_convert::{
 use from_parse::try_parse_pg_simple_from_regclass_literal;
 
 /// The catalog read of the primary key of `table` as one `chr(31)`-joined cell, in key order.
-pub(crate) fn primary_key_sql(table: &str) -> String {
+pub(crate) fn primary_key_sql(table: TableName<'_>) -> String {
     format!(
         "SELECT string_agg(a.attname::pg_catalog.text, chr(31) ORDER BY k.ord) \
          FROM pg_index i \
          CROSS JOIN LATERAL unnest(i.indkey::pg_catalog.int2[]) WITH ORDINALITY AS k(attnum, ord) \
          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum \
          WHERE i.indrelid = to_regclass('{}') AND i.indisprimary",
-        table.replace('\'', "''")
+        table.as_written().replace('\'', "''")
     )
 }
 
@@ -61,6 +68,8 @@ pub(crate) const NAMED_RELATION: &str = "$1::pg_catalog.text::pg_catalog.regclas
 
 pub struct PostgresSource {
     client: Client,
+    /// The limits of the export this connection plans; none until it is told.
+    limits: StatementLimits,
     /// True when two consecutive pg_backend_pid() calls returned different values, indicating a transaction-mode connection pooler (pgBouncer, Odyssey, etc.).
     transaction_pooler: bool,
     /// The URL names no database, so the server opens the one named like the login.
@@ -118,6 +127,17 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>], with_database: bool) 
     (!reads.is_empty()).then(|| format!("SELECT {}", reads.join(" || chr(31) || ")))
 }
 
+/// `e` as the typed statement timeout when the server cancelled a read that ran under `statement_timeout_s`.
+fn timed_out(e: anyhow::Error, statement_timeout_s: u64) -> anyhow::Error {
+    let cancelled = e
+        .downcast_ref::<postgres::Error>()
+        .is_some_and(|e| e.code() == Some(&postgres::error::SqlState::QUERY_CANCELED));
+    if cancelled && statement_timeout_s > 0 {
+        return super::StatementDurationTimeout::postgres(statement_timeout_s).into();
+    }
+    e
+}
+
 impl PostgresSource {
     /// Connect with no transport security (legacy path).
     pub fn connect(url: &str) -> Result<Self> {
@@ -137,26 +157,35 @@ impl PostgresSource {
         }
         Ok(Self {
             client,
+            limits: StatementLimits::default(),
             transaction_pooler,
             database_of_login: names_no_database(url),
         })
     }
 
+    /// Run `read` in a transaction of its own under the limits, or as it is when there are none.
+    fn within_limits<T>(&mut self, read: impl FnOnce(&mut Client) -> Result<T>) -> Result<T> {
+        let limits = self.limits;
+        if limits == StatementLimits::default() {
+            return read(&mut self.client);
+        }
+        let mut guard = PgTxnGuard::begin_with(&mut self.client, &set_local_limits(limits))?;
+        let out = read(guard.client_mut()).map_err(|e| timed_out(e, limits.statement_timeout_s))?;
+        guard.commit()?;
+        Ok(out)
+    }
+
     /// The first cell of `sql`'s first row, read in a transaction of its own under `statement_timeout_s` (0 = no limit).
     fn scalar_within(&mut self, sql: &str, statement_timeout_s: u64) -> Result<Option<String>> {
-        let rows = read_pinned_within(&mut self.client, statement_timeout_s, |client| {
+        let limits = StatementLimits {
+            statement_timeout_s,
+            ..self.limits
+        };
+        let rows = read_pinned_within(&mut self.client, limits, |client| {
             let probe = prepare_fresh(client, sql)?;
             client.query(&probe, &[])
         })
-        .map_err(|e| {
-            if e.code() == Some(&postgres::error::SqlState::QUERY_CANCELED)
-                && statement_timeout_s > 0
-            {
-                super::StatementDurationTimeout::postgres(statement_timeout_s).into()
-            } else {
-                anyhow::Error::new(e)
-            }
-        })?;
+        .map_err(|e| timed_out(anyhow::Error::new(e), statement_timeout_s))?;
         if rows.is_empty() {
             return Ok(None);
         }
@@ -451,7 +480,10 @@ fn single_int_pk_of(pk_rows: &[(String, String)], qualified: &str) -> Option<Str
 }
 
 /// The one integer primary-key column of `table`, which an unset `chunk_column` resolves to.
-pub(crate) fn single_int_pk_on(client: &mut Client, table: &str) -> Result<Option<String>> {
+pub(crate) fn single_int_pk_on(
+    client: &mut Client,
+    table: TableName<'_>,
+) -> Result<Option<String>> {
     let pk_sql = format!(
         "SELECT a.attname::pg_catalog.text, t.typname::pg_catalog.text \
          FROM pg_index i \
@@ -465,15 +497,18 @@ pub(crate) fn single_int_pk_on(client: &mut Client, table: &str) -> Result<Optio
         pk_sql.replace("::pg_catalog.", "::"),
         pk_sql
     );
-    let pk_rows = client.query(&pk_sql, &[&table])?;
+    let pk_rows = client.query(&pk_sql, &[&table.as_written()])?;
     let pk_pairs: Vec<(String, String)> = pk_rows.iter().map(|r| (r.get(0), r.get(1))).collect();
-    Ok(single_int_pk_of(&pk_pairs, table))
+    Ok(single_int_pk_of(&pk_pairs, table.as_written()))
 }
 
-fn introspect_pg_on(client: &mut Client, table: &str) -> Result<crate::source::TableIntrospection> {
+fn introspect_pg_on(
+    client: &mut Client,
+    table: TableName<'_>,
+) -> Result<crate::source::TableIntrospection> {
     let table = &seeded!(
         "bare-table-name-read-in-a-fixed-schema",
-        match table.contains('.') {
+        match table.as_written().contains('.') {
             true => table.to_string(),
             false => format!("public.{table}"),
         },
@@ -495,7 +530,7 @@ fn introspect_pg_on(client: &mut Client, table: &str) -> Result<crate::source::T
     };
     let avg_row_bytes = avg_row_bytes(row_estimate, rel_size_bytes);
 
-    let single_int_pk = single_int_pk_on(client, table)?;
+    let single_int_pk = single_int_pk_on(client, TableName::written(table))?;
 
     let keyset_rows = client.query(
         &format!(
@@ -548,19 +583,7 @@ fn pg_run_export(
     sink: &mut dyn super::BatchSink,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> Result<(usize, bool)> {
-    let mut guard = PgTxnGuard::begin(client)?;
-    if tuning.statement_timeout_s > 0 {
-        guard.client_mut().batch_execute(&format!(
-            "SET LOCAL statement_timeout = '{}s'",
-            tuning.statement_timeout_s
-        ))?;
-    }
-    if tuning.lock_timeout_s > 0 {
-        guard.client_mut().batch_execute(&format!(
-            "SET LOCAL lock_timeout = '{}s'",
-            tuning.lock_timeout_s
-        ))?;
-    }
+    let mut guard = PgTxnGuard::begin_with(client, &set_local_limits(tuning.limits()))?;
     let work_mem_bytes = pg_fetch_work_mem_bytes(guard.client_mut());
 
     guard
@@ -683,25 +706,33 @@ impl Catalog for PostgresSource {
         query: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
-        type_mappings_on(&mut self.client, query, column_overrides)
+        self.within_limits(|client| type_mappings_on(client, query, column_overrides))
     }
 
-    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<crate::types::TypeMapping>> {
+        self.type_mappings(query, column_overrides)
+    }
+
+    fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         let joined = super::Source::query_scalar(self, &primary_key_sql(table))?;
         Ok(crate::source::split_key_list(joined))
     }
 
-    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
-        column_grants::readable_columns(&mut self.client, table)
+    fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
+        column_grants::readable_columns(&mut self.client, table.as_written())
             .map(|(_, _, r)| r)
             .map(Some)
     }
 
     fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
-        column_nullable_on(&mut self.client, query, column)
+        self.within_limits(|client| column_nullable_on(client, query, column))
     }
 
-    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
@@ -709,7 +740,15 @@ impl Catalog for PostgresSource {
         Ok(Vec::new())
     }
 
-    fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
+    fn refuse_read(
+        &mut self,
+        _query: &str,
+        _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
     }
 
@@ -742,7 +781,7 @@ impl Catalog for PostgresSource {
 impl super::Source for PostgresSource {
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
-    fn refuse_unstreamable(&mut self, _table: &str) -> Result<()> {
+    fn refuse_unstreamable(&mut self, _table: TableName<'_>) -> Result<()> {
         Ok(())
     }
 
@@ -756,9 +795,9 @@ impl super::Source for PostgresSource {
 
     fn introspect_for_chunking(
         &mut self,
-        qualified_table: &str,
+        qualified_table: TableName<'_>,
     ) -> Result<crate::source::TableIntrospection> {
-        introspect_pg_on(&mut self.client, qualified_table)
+        self.within_limits(|client| introspect_pg_on(client, qualified_table))
     }
 
     fn export(
@@ -799,6 +838,11 @@ impl super::Source for PostgresSource {
         }
 
         log::info!(target: "rivet::source::postgres", "total: {} rows", total_rows);
+        Ok(())
+    }
+
+    fn limit_statements(&mut self, limits: StatementLimits) -> Result<()> {
+        self.limits = limits;
         Ok(())
     }
 
@@ -1008,13 +1052,13 @@ fn catalog_numeric_to_decimal_params(precision: i32, scale: i32) -> Option<(u8, 
     Some((precision_u, scale_i))
 }
 
-/// The server ceiling of Postgres: the cursor held under `work_mem × 0.7`, a PG row read as 1.2 × its Arrow row (floored at 64 B).
+/// The server ceiling of Postgres: a FETCH held under `work_mem × 0.9`, a PG row read as 1.2 × its Arrow row and counted twice, since the server rounds each held row up to a power of two.
 #[expect(clippy::as_conversions)]
 fn pg_server_limit(work_mem: i64) -> ServerLimit {
     ServerLimit {
-        bytes: ((work_mem as f64) * 0.7) as usize,
-        width_percent: 120,
-        min_row_bytes: 64,
+        bytes: ((work_mem as f64) * 0.9) as usize,
+        width_percent: seeded!("pg-fetch-sized-without-rounding", 120, 240),
+        min_row_bytes: 144,
     }
 }
 
@@ -1041,6 +1085,56 @@ fn empty_result_needs_schema(had_schema: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::connect::postgres::wire_recorder::{Answer, BEGIN_PINNED, answering_server, sent};
+    use crate::source::Source as _;
+
+    /// What `read` returns from a server that refuses every prepared statement with `sqlstate`, and what it was sent after the dial.
+    fn refused<T>(
+        sqlstate: &'static str,
+        read: impl FnOnce(&mut super::PostgresSource) -> crate::error::Result<T>,
+    ) -> (bool, Vec<String>) {
+        let (url, queries) = answering_server(Answer::Error(sqlstate));
+        let mut source = super::PostgresSource::connect(&url).unwrap();
+        source.limits.lock_timeout_s = 2;
+        let e = read(&mut source)
+            .err()
+            .expect("the server refuses the read");
+        let typed = e.is::<crate::source::StatementDurationTimeout>();
+        drop(source);
+        let sent = sent(queries);
+        let begun = sent.iter().position(|q| q.starts_with("BEGIN"));
+        (typed, begun.map_or(Vec::new(), |at| sent[at..].to_vec()))
+    }
+
+    /// A cancelled read is the typed timeout only when it ran under a statement limit, and any other refusal keeps its own error.
+    #[test]
+    fn a_cancelled_read_is_a_timeout_only_under_a_limit_of_its_own() {
+        for (sqlstate, seconds, timeout, set) in [
+            ("57014", 5, true, "; SET LOCAL statement_timeout = '5s'"),
+            ("57014", 0, false, ""),
+            ("42P01", 5, false, "; SET LOCAL statement_timeout = '5s'"),
+        ] {
+            let (typed, sent) = refused(sqlstate, |s| s.scalar_within("SELECT 1", seconds));
+            assert_eq!(typed, timeout, "{sqlstate} under {seconds} s");
+            let begin = format!("{BEGIN_PINNED}{set}; SET LOCAL lock_timeout = '2s'");
+            assert_eq!(sent.first(), Some(&begin));
+        }
+    }
+
+    /// The introspection reads under the limits of the export, and with none as it is.
+    #[test]
+    fn an_introspection_reads_in_a_transaction_only_under_limits() {
+        let table = crate::sql::TableName::written("t");
+        let (_, sent) = refused("42P01", |s| s.introspect_for_chunking(table));
+        let begin = format!("{BEGIN_PINNED}; SET LOCAL lock_timeout = '2s'");
+        assert_eq!(sent.first(), Some(&begin));
+        let (_, sent) = refused("42P01", |s| {
+            s.limits = crate::tuning::StatementLimits::default();
+            s.introspect_for_chunking(table)
+        });
+        assert!(sent.is_empty(), "{sent:?}");
+    }
+
     /// The primary key is asked of the server under the name as written, and only a lone integer column is taken.
     #[test]
     fn the_integer_primary_key_is_read_under_the_name_as_written() {
@@ -1053,7 +1147,9 @@ mod tests {
                 rows: vec![vec![Some(b"id".to_vec()), Some(ty.as_bytes().to_vec())]],
             }]));
             let mut client = super::connect_client(&url, None).expect("connect to the stub");
-            let key = super::single_int_pk_on(&mut client, "orders").expect("the key is read");
+            let key =
+                super::single_int_pk_on(&mut client, crate::sql::TableName::written("orders"))
+                    .expect("the key is read");
             assert_eq!(key.as_deref(), want);
             drop(client);
             assert_eq!(statements.recv().expect("the statements").len(), 1);
@@ -1129,7 +1225,7 @@ mod tests {
     /// The primary-key read names the catalog, the key order and the table it resolves, quoting a quote in the name.
     #[test]
     fn the_primary_key_read_resolves_the_table_by_its_quoted_name_in_key_order() {
-        let sql = super::primary_key_sql("public.o'rders");
+        let sql = super::primary_key_sql(crate::sql::TableName::written("public.o'rders"));
         assert!(
             sql.contains("string_agg(a.attname::pg_catalog.text, chr(31) ORDER BY k.ord)"),
             "{sql}"
@@ -1209,9 +1305,9 @@ mod tests {
 
     #[test]
     fn the_fetch_cap_keeps_the_cursor_under_work_mem() {
-        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, None), Some(2446));
-        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, Some(2)), Some(2097));
-        assert_eq!(pg_cap(10, 10, 4 << 20, None), Some(45_875));
+        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, None), Some(1572));
+        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, Some(1)), Some(1048));
+        assert_eq!(pg_cap(10, 10, 4 << 20, None), Some(26_214));
         assert_eq!(pg_cap(1_000_000, 1_000, 1024, None), Some(100));
         assert_eq!(pg_cap(1_000_000_000, 10, 4 << 20, Some(1)), Some(100));
     }

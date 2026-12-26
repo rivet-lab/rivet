@@ -17,7 +17,7 @@ use crate::plan::{
 };
 use crate::state::StateStore;
 
-use super::chunked::{chunk_plan_fingerprint, detect_and_generate_chunks};
+use super::chunked::{chunk_plan_fingerprint, chunk_windows};
 use super::run_set::RunSet;
 
 /// Output format for `rivet plan`.
@@ -104,7 +104,7 @@ pub fn run_plan_command(
 
     let exports = plannable_exports(&config, export_name)?;
 
-    refuse_what_run_refuses(engines, &config, config_dir, export_name, params)?;
+    refuse_what_run_refuses(engines, &config, config_path, export_name, params)?;
 
     let state_path = config_dir.join(".rivet_state.db");
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
@@ -295,14 +295,14 @@ fn source_unreadable(export: &str, cause: anyhow::Error) -> anyhow::Error {
 fn refuse_what_run_refuses(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
-    config_dir: &Path,
+    config_path: &str,
     export_name: Option<&str>,
     params: Option<&HashMap<String, String>>,
 ) -> Result<()> {
     for (_, verdict) in super::planning::plan_run(
         engines,
         config,
-        config_dir,
+        config_path,
         export_name,
         params,
         super::planning::PlanFlags::default(),
@@ -381,14 +381,8 @@ fn build_plan_artifact(
                 .row_source
                 .as_deref()
                 .is_some_and(|s| s.starts_with("measured"));
-            let computed = compute_plan_data(
-                engines,
-                config,
-                &plan,
-                diag.row_estimate,
-                row_is_measured,
-                state,
-            )?;
+            let computed =
+                compute_plan_data(engines, &plan, diag.row_estimate, row_is_measured, state)?;
             let hints = PrioritizationHints {
                 incremental_uses_index: diag.uses_index,
                 cursor_range_observed: diag.cursor_min.is_some() && diag.cursor_max.is_some(),
@@ -404,7 +398,7 @@ fn build_plan_artifact(
                 export.name,
                 e
             );
-            let computed = compute_plan_data(engines, config, &plan, None, false, state)?;
+            let computed = compute_plan_data(engines, &plan, None, false, state)?;
             let mut warnings = vec!["preflight diagnostics unavailable".into()];
             warnings.extend(validate_warnings);
             let plan_diagnostics = PlanDiagnostics {
@@ -506,7 +500,6 @@ fn chunked_key_span(first_lo: i64, last_hi: i64) -> i64 {
 /// Compute the `ComputedPlanData` portion of the artifact.
 fn compute_plan_data(
     engines: crate::source::engine_interface::Engines,
-    config: &Config,
     plan: &crate::plan::ResolvedRunPlan,
     row_estimate: Option<i64>,
     row_is_measured: bool,
@@ -515,16 +508,7 @@ fn compute_plan_data(
     match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => {
             let mut src = engines.create_source(&plan.source)?;
-            let chunk_ranges = detect_and_generate_chunks(
-                &mut *src,
-                &plan.base_query,
-                &cp.column,
-                cp.chunk_size,
-                cp.chunk_count,
-                &plan.export_name,
-                cp.by_days,
-                plan.sql_engine()?,
-            )?;
+            let chunk_ranges = chunk_windows(&mut *src, plan, cp)?;
             let chunk_count = chunk_ranges.len();
             let chunked_estimate = chunk_ranges
                 .first()
@@ -545,10 +529,6 @@ fn compute_plan_data(
         }
 
         ExtractionStrategy::Incremental(_) => {
-            let key = plan.progress_key();
-            state.refuse_respelled_source(&key)?;
-            super::renamed::refuse_renamed_export(config, state, &key)?;
-            super::lost_state::refuse_lost_state(Some(state), plan, config.load.is_some())?;
             let cursor_snapshot = state
                 .get(&plan.export_name, &plan.source.state_key())?
                 .last_cursor_value;
@@ -1939,7 +1919,7 @@ mod tests {
             super::refuse_what_run_refuses(
                 crate::pipeline::TEST_ENGINES,
                 cfg,
-                Path::new("."),
+                "rivet.yaml",
                 None,
                 None,
             )

@@ -917,7 +917,9 @@ fn oracle_class_census_is_pinned() {
 // 136 -> 137 (2026-12-24): the Oracle cell whose logs are reused under an open stream reads the parts with DuckDB.
 // 137 -> 138 (2026-12-24): the Oracle cell of a DDL that moves rows without row changes counts the delivered row with DuckDB.
 // 138 -> 139 (2026-12-24): the SQL Server SWITCH cell reads the re-baseline's ids through DuckDB.
-const PIN_INDEPENDENT: usize = 139; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 139 -> 140 (2026-12-25): the MySQL cell of memory against the transaction's size compares source, parts and state with `row_census`.
+// 140 -> 141 (2026-12-25): the PostgreSQL cell of a stream that grows by a table counts the published tables on the server.
+const PIN_INDEPENDENT: usize = 141; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.
@@ -962,7 +964,9 @@ const PIN_INDEPENDENT: usize = 139; // ratchet-pin: cdc-census-independent (revi
 // 161 -> 162 (2026-11-22, #1183): the Oracle CDC cell for an LTZ value outside Oracle's range reads the delivered in-range snapshot value with arrow and compares the refusal codes of the batch, snapshot and stream legs; closes when the census reads it as independent.
 // 162 -> 163 (2026-11-23): the PG CDC numeric-declared-text cell reads the snapshot and stream strings with arrow against the server's n::text; the rig oracle grades each run.
 // 163 -> 162 (2026-12-24): the PostgreSQL timestamp-declared-text cell also compares with the server's own text (`query_one`).
-const PIN_SHARED_CODEC: usize = 162; // ratchet-pin: cdc-census-shared-codec (review 2027-02-01)
+// 162 -> 161 (2026-12-25): the PG CDC declared-numeric cell runs its capture through a helper shared by text and decimal, which the census does not see.
+// 161 -> 159 (2026-12-25): the hand cells of `rivet cdc` are generated and run through one body; the PG crash before the ack also reads its parts with DuckDB.
+const PIN_SHARED_CODEC: usize = 159; // ratchet-pin: cdc-census-shared-codec (review 2027-02-01)
 const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (review 2027-02-01)
 // 2026-09-28: +1 presence — the SQL Server undecodable-cell refusal, whose oracle is the refusal.
 // 2026-09-29: +2 presence — the PG CDC LMT-timezone and DOMAIN parity cells compare CDC to batch output.
@@ -994,7 +998,8 @@ const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (revi
 // 117 -> 122 (2026-11-19, #713): five SQL Server column-grants cells whose oracle is a coded refusal, the server's own refusal text, or an unmoved checkpoint.
 // 122 -> 121 (2026-11-20, MYSQL_TIME_RANGE_REFUSED): the MySQL TIME refusal-text capture cell now compares the stream text with the source, so it left the presence bucket.
 // 119 -> 118 (2026-11-25, mssql-xml-text): the SQL Server refusal cell for an undecodable xml cell left, xml is delivered as text.
-const PIN_PRESENCE: usize = 118; // ratchet-pin: cdc-census-presence (review 2027-02-01)
+// 118 -> 116 (2026-12-25): the hand cells of `rivet cdc` are generated and run through one body.
+const PIN_PRESENCE: usize = 116; // ratchet-pin: cdc-census-presence (review 2027-02-01)
 
 /// TIER 2 (harness audit, 2026-08-29): a test whose NAME makes a
 /// COMPLETENESS claim must carry a class-(a) INDEPENDENT oracle — not merely

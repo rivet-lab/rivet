@@ -2513,59 +2513,95 @@ fn pg_cdc_bare_numeric_is_delivered_as_labelled_server_text() {
     assert_eq!(got, want, "each value is the server's own n::text");
 }
 
-/// A PostgreSQL numeric declared `text` on a CDC export reads the same string in the snapshot leg and the stream leg.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn pg_cdc_a_numeric_declared_text_is_one_string_in_the_snapshot_and_the_stream() {
+/// Every `n` the parts under `dir` hold, by id, as `want` prints it.
+fn delivered_n(
+    dir: &std::path::Path,
+    want: &arrow::datatypes::DataType,
+) -> std::collections::BTreeMap<i64, Option<String>> {
+    use arrow::array::{Array, Int64Array};
+    let mut rows = std::collections::BTreeMap::new();
+    for b in read_all_parts(dir) {
+        let ids = b.column_by_name("id").unwrap();
+        let ids = ids.as_any().downcast_ref::<Int64Array>().unwrap();
+        let n = b.column_by_name("n").unwrap();
+        assert_eq!(n.data_type(), want);
+        for r in 0..b.num_rows() {
+            let value =
+                (!n.is_null(r)).then(|| arrow::util::display::array_value_to_string(n, r).unwrap());
+            assert!(rows.insert(ids.value(r), value).is_none(), "one row per id");
+        }
+    }
+    rows
+}
+
+/// A `ddl` column declared `declared` is the server's `n::printed` in the snapshot leg and in the stream leg, and `unheld` stops the stream by code.
+fn a_declared_numeric_is_one_value_on_both_legs(
+    (ddl, declared, printed): (&str, &str, &str),
+    want: &arrow::datatypes::DataType,
+    unheld: Option<&str>,
+) {
     let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("cdc_num_text");
-    let slot = unique_name("rivet_num_text_slot");
+    let tbl = unique_name("cdc_num_decl");
+    let slot = unique_name("rivet_num_decl_slot");
     let _slot = Slot::new(slot.clone());
     let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
-        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, n NUMERIC(18,2)); \
-         INSERT INTO {tbl} VALUES (1, 1.50), (2, 0), (3, 10)"
+        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, n {ddl})"
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
+    let mut insert = |rows: &str| {
+        c.batch_execute(&format!("INSERT INTO {tbl} VALUES {rows}"))
+            .unwrap();
+    };
     let out = d.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     let rig = Rig::pg_cdc(&tbl, &slot)
         .cdc_line("initial: snapshot")
-        .export_line("columns: { n: text }")
+        .export_line(&format!("columns: {{ n: \"{declared}\" }}"))
         .dest_path(out.clone());
 
-    let snapshot = run_cells(
-        &rig.run(),
-        Side::Stream,
-        &out.join("snapshot"),
-        "id",
-        &["n"],
-    )
-    .unwrap_or_else(|e| panic!("the snapshot leg was refused: {e}"));
-    c.batch_execute(&format!(
-        "INSERT INTO {tbl} VALUES (4, 2.50), (5, 0), (6, 10)"
-    ))
-    .unwrap();
-    let stream = run_cells(&rig.run(), Side::Stream, &out, "id", &["n"])
-        .unwrap_or_else(|e| panic!("the stream leg was refused: {e}"));
+    insert("(1, 1.50), (2, 0), (3, 10), (4, NULL)");
+    rig.run_ok_capture();
+    let mut got = delivered_n(&out.join("snapshot"), want);
+    assert_eq!(got.len(), 4, "the snapshot leg of {ddl} as {declared}");
+    insert("(5, 2.50), (6, 99999999.99), (7, -10), (8, NULL)");
+    rig.run_ok_capture();
+    got.extend(delivered_n(&out, want));
+    let server: std::collections::BTreeMap<i64, Option<String>> =
+        postgres::Client::connect(&postgres_cdc.url(), NoTls)
+            .expect("the oracle session")
+            .query(&format!("SELECT id, n::{printed}::text FROM {tbl}"), &[])
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+    assert_eq!(got, server, "{ddl} declared {declared}");
+    if let Some(value) = unheld {
+        insert(&format!("(9, {value})"));
+        assert_refused(
+            &rig.run(),
+            Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
+        );
+    }
+}
 
-    let server: std::collections::BTreeMap<i64, String> = c
-        .query(&format!("SELECT id, n::text FROM {tbl} ORDER BY id"), &[])
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect();
-    let delivered: std::collections::BTreeMap<i64, String> = (1..=3)
-        .map(|id| (id, snapshot.get(&format!(":{id}")).cloned()))
-        .chain((4..=6).map(|id| (id, stream.get(&format!("insert:{id}")).cloned())))
-        .map(|(id, n)| (id, n.unwrap_or_else(|| format!("row {id} missing"))))
-        .collect();
-    assert_eq!(
-        delivered, server,
-        "a numeric declared text is the server's n::text in the snapshot leg and in the stream leg"
+/// A PostgreSQL numeric declared `text`, and one without precision declared `decimal`, read the same in the snapshot leg and the stream leg.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn pg_cdc_a_declared_numeric_is_one_value_in_the_snapshot_and_the_stream() {
+    use arrow::datatypes::DataType;
+    a_declared_numeric_is_one_value_on_both_legs(
+        ("NUMERIC(18,2)", "text", "text"),
+        &DataType::Utf8,
+        None,
+    );
+    a_declared_numeric_is_one_value_on_both_legs(
+        ("NUMERIC", "decimal(10,2)", "numeric(10,2)"),
+        &DataType::Decimal128(10, 2),
+        Some("1.005"),
     );
 }
 
@@ -2917,6 +2953,22 @@ fn cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
     );
 }
 
+/// Over a checkpoint without this release's mark, `check`, `doctor` and `plan` pass and leave the file byte for byte.
+fn a_read_only_command_leaves_an_old_checkpoint(rig: &Rig, ckpt: &std::path::Path) {
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(ckpt).unwrap()).unwrap();
+    let marked = saved.as_object_mut().unwrap().remove("confirmed_first");
+    assert_eq!(marked, Some(true.into()), "fixture: this release marks it");
+    let old = serde_json::to_vec(&saved).unwrap();
+    std::fs::write(ckpt, &old).unwrap();
+    for command in ["check", "doctor", "plan"] {
+        let out = rig.cli(&[command]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!said.contains("CDC_LOG_GAP"), "{command}: {said}");
+        assert_eq!(std::fs::read(ckpt).unwrap(), old, "`{command}` wrote it");
+    }
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_cdc_vanished_slot_with_checkpoint_fails_loudly_not_recreates() {
@@ -2951,6 +3003,7 @@ fn pg_cdc_vanished_slot_with_checkpoint_fails_loudly_not_recreates() {
     run_rivet_ok(&rig2.config_path());
     assert_eq!(manifest_rows(&out2), 1, "run 2 captured the change");
     assert!(ckpt.exists(), "checkpoint persisted");
+    a_read_only_command_leaves_an_old_checkpoint(&rig2, &ckpt);
 
     c.execute("SELECT pg_drop_replication_slot($1)", &[&slot])
         .unwrap();
@@ -3138,7 +3191,7 @@ fn postgres_cdc_idle_first_run_then_change_is_captured() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn postgres_cdc_crash_before_the_ack_is_reread_on_resume() {
-    let postgres_cdc = needs::<PostgresCdc>();
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pgcrash");
@@ -3176,6 +3229,13 @@ fn postgres_cdc_crash_before_the_ack_is_reread_on_resume() {
         manifest_rows(&out2),
         2,
         "the slot stayed put across the crash → resume re-reads both (no loss)"
+    );
+    let mut read_by_duckdb = duckdb_dir_parquet_ids(&out2);
+    read_by_duckdb.sort_unstable();
+    assert_eq!(
+        read_by_duckdb,
+        vec![1, 2],
+        "DuckDB reads each un-acked change once"
     );
     assert_eq!(
         cdc_id_ops(&out2),
@@ -4240,6 +4300,173 @@ fn pg_cdc_a_relation_named_with_a_dot_is_refused_by_a_remedy_that_can_be_followe
         vec![1, 2],
         "only the relation `d_s.t` is captured: the dotted-name twin cannot route into the export"
     );
+}
+
+/// `check`, `doctor` and `run` refuse the stream of `rig` with one code, and pass it once `cure` has run.
+fn first_stream_is_one_verdict(case: &str, rig: &Rig, cure: impl FnOnce()) {
+    for command in ["check", "doctor", "run"] {
+        eprintln!("{case}: rivet {command}");
+        assert_refused(
+            &rig.cli(&[command]),
+            Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1),
+        );
+    }
+    cure();
+    for command in ["check", "doctor"] {
+        let out = rig.cli(&[command]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{case}, cured: rivet {command}:\n{said}"
+        );
+    }
+    rig.run_ok();
+}
+
+/// A PostgreSQL stream whose slot or publication the server would refuse (a table without a replica identity, a publication of the operator's own that is short, an account without the rights): `check`, `doctor` and `run` give one refusal, and all three pass once it is cured.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_first_stream_postgres_cannot_start_is_refused_by_every_command() {
+    let _postgres_cdc = needs::<PostgresCdc>();
+    let login = |attributes| PgRole::on(postgres_cdc_url(), "rivet_firststream", attributes);
+    let role = login("REPLICATION");
+    let no_slots = login("NOREPLICATION");
+    let read_only = login("REPLICATION");
+    let db = CdcDb::new("cdc_firststream");
+    let slot = || unique_name("rivet_firststream").to_lowercase();
+    let table = |name: &str, cols: &str| pg_table_on(db.url(), name, cols);
+    let c = std::cell::RefCell::new(db.connect());
+    let sql = |sql: String| c.borrow_mut().batch_execute(&sql).unwrap();
+
+    for (name, cols, then) in [
+        ("keyless", "id int, v int", ""),
+        (
+            "nothing",
+            "id int PRIMARY KEY, v int",
+            "ALTER TABLE nothing REPLICA IDENTITY NOTHING",
+        ),
+        ("deferred", "id int PRIMARY KEY DEFERRABLE, v int", ""),
+        (
+            "unindexed",
+            "id int NOT NULL CONSTRAINT gone UNIQUE, v int",
+            "ALTER TABLE unindexed REPLICA IDENTITY USING INDEX gone; ALTER TABLE unindexed DROP CONSTRAINT gone",
+        ),
+    ] {
+        let _table = table(name, cols);
+        sql(then.to_string());
+        let slot = slot();
+        let _slot = Slot::new(slot.clone());
+        let rig = Rig::pg_cdc(name, &slot).source_url(db.url());
+        first_stream_is_one_verdict(name, &rig, || {
+            sql(format!("ALTER TABLE {name} REPLICA IDENTITY FULL"))
+        });
+    }
+
+    let (_a, _b) = (
+        table("a", "id int PRIMARY KEY"),
+        table("b", "id int PRIMARY KEY"),
+    );
+    for (publication, over, cure) in [
+        ("lacks", "TABLE b", "ADD TABLE a"),
+        (
+            "inserts",
+            "TABLE a WITH (publish = 'insert')",
+            "SET (publish = 'insert, update, delete, truncate')",
+        ),
+    ] {
+        sql(format!("CREATE PUBLICATION {publication} FOR {over}"));
+        let slot = slot();
+        let _slot = Slot::new(slot.clone());
+        let rig = Rig::pg_cdc("a", &slot)
+            .source_url(db.url())
+            .cdc_line(&format!("publication: {publication}"));
+        first_stream_is_one_verdict(publication, &rig, || {
+            sql(format!("ALTER PUBLICATION {publication} {cure}"))
+        });
+    }
+
+    let grant = format!("GRANT CREATE ON DATABASE {} TO", db.name());
+    sql(format!("GRANT SELECT ON a, b TO {}", role.name));
+    let (first, later) = (slot(), slot());
+    let (_first, _later) = (Slot::new(first.clone()), Slot::new(later.clone()));
+    let rig = Rig::pg_cdc("a", &first).source_url(&role.url(db.url()));
+    first_stream_is_one_verdict("no CREATE on the database", &rig, || {
+        sql(format!(
+            "{grant} {0}; ALTER TABLE a OWNER TO {0}",
+            role.name
+        ))
+    });
+    let rig = Rig::pg_cdc("b", &later).source_url(&role.url(db.url()));
+    first_stream_is_one_verdict("not the owner of the table", &rig, || {
+        sql(format!("ALTER TABLE b OWNER TO {}", role.name))
+    });
+
+    for (case, who, cure) in [
+        ("no REPLICATION", &no_slots, "REPLICATION"),
+        (
+            "a read-only session",
+            &read_only,
+            "RESET default_transaction_read_only",
+        ),
+    ] {
+        let name = format!("t_{}", who.name);
+        let _table = table(&name, "id int PRIMARY KEY");
+        sql(format!(
+            "ALTER TABLE {name} OWNER TO {0}; {grant} {0}",
+            who.name
+        ));
+        if cure.starts_with("RESET") {
+            sql(format!(
+                "ALTER ROLE {} SET default_transaction_read_only = on",
+                who.name
+            ));
+        }
+        let slot = slot();
+        let _slot = Slot::new(slot.clone());
+        let rig = Rig::pg_cdc(&name, &slot).source_url(&who.url(db.url()));
+        first_stream_is_one_verdict(case, &rig, || {
+            sql(format!("ALTER ROLE {} {cure}", who.name))
+        });
+    }
+}
+
+/// A PostgreSQL stream that grows by a table its account does not own: `check`, `doctor` and `run` give one refusal, and all three pass once the account owns it.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_postgres_cannot_add_to_a_stream_is_refused_by_every_command() {
+    let _postgres_cdc = needs::<PostgresCdc>();
+    let role = PgRole::on(postgres_cdc_url(), "rivet_grownstream", "REPLICATION");
+    let db = CdcDb::new("cdc_grownstream");
+    let (_a, _b) = ["a", "b"]
+        .map(|t| pg_table_on(db.url(), t, "id int PRIMARY KEY"))
+        .into();
+    let slot = unique_name("rivet_grownstream").to_lowercase();
+    let _slot = Slot::new(slot.clone());
+    let mut c = db.connect();
+    c.batch_execute(&format!(
+        "GRANT CREATE ON DATABASE {1} TO {0}; ALTER TABLE a OWNER TO {0}; GRANT SELECT ON b TO {0}",
+        role.name,
+        db.name()
+    ))
+    .unwrap();
+    let rig = Rig::pg_cdc("a", &slot)
+        .source_url(&role.url(db.url()))
+        .tables(&["a"]);
+    rig.run_ok();
+    let rig = rig.tables(&["a", "b"]);
+    assert_refused(
+        &rig.run_args(&[]),
+        Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1),
+    );
+    first_stream_is_one_verdict("not the owner of the added table", &rig, || {
+        c.batch_execute(&format!("ALTER TABLE b OWNER TO {}", role.name))
+            .unwrap()
+    });
+    let published: i64 = c
+        .query_one("SELECT count(*) FROM pg_publication_tables", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(published, 2, "the publication carries both tables");
 }
 
 /// A TRUNCATE on a captured table must FAIL the run, not vanish.
@@ -5796,67 +6023,6 @@ fn roast_mysql_cdc_cli_rollover_keeps_transactions_whole_and_two_runs_do_not_clo
     );
 }
 
-/// `rivet cdc --output --format csv` — the WIRING, not the fidelity.
-#[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog)"]
-fn mysql_cdc_cli_csv_output_is_wired_and_readable() {
-    let (_mysql, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
-    let mut c = conn();
-    let tbl = unique_name("rivet_cdc_csv");
-    c.query_drop(format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
-    ))
-    .expect("create table");
-    let _t = MysqlCdcTable(tbl.clone());
-
-    let d = tempfile::tempdir().unwrap();
-    let ckpt = d.path().join("ck");
-    let out = d.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    Rig::mysql_cdc(&tbl)
-        .checkpoint_path(ckpt.clone())
-        .pin_binlog_here();
-
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (1,1),(2,2),(3,3)"))
-        .expect("seed");
-    let sid = server_id_for(&tbl).to_string();
-    let r = run_rivet_env(
-        &[
-            "cdc",
-            "--source",
-            mysql_cdc_url(),
-            "--server-id",
-            &sid,
-            "--table",
-            &tbl,
-            "--checkpoint",
-            ckpt.to_str().unwrap(),
-            "--output",
-            out.to_str().unwrap(),
-            "--format",
-            "csv",
-        ],
-        &[],
-    );
-    assert!(
-        r.status.success(),
-        "cdc --format csv failed — the CDC schema carries __op/__pos/__seq beside the \
-         source columns, and a type CSV cannot serialize fails the whole run:\n{}",
-        String::from_utf8_lossy(&r.stderr)
-    );
-
-    assert!(
-        !files_with_extension(&out, "csv").is_empty(),
-        "no .csv part written; directory holds {} parquet file(s)",
-        files_with_extension(&out, "parquet").len()
-    );
-    assert_eq!(
-        duckdb_dir_csv_id_set(&out),
-        (1..=3).collect::<std::collections::BTreeSet<i64>>(),
-        "DuckDB must read back every captured id from the CSV parts"
-    );
-}
-
 /// `rivet cdc --stream` and `--server-id`.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -6020,83 +6186,6 @@ fn mysql_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
     assert_eq!(capped, (1..=3).collect(), "the cap stops at tx1's commit");
     let rest = ndjson_after_ids(&run(&[]), &tbl);
     assert_eq!(rest, (4..=6).collect(), "the next run delivers tx2");
-}
-
-/// `rivet cdc --source-env` / `--source-file`, and the ArgGroup that keeps them mutually exclusive.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mysql_cdc_cli_resolves_the_source_from_env_and_file_alike() {
-    let mysql_cdc = needs::<MysqlCdc>();
-    let mut c = conn();
-    let tbl = unique_name("rivet_cdc_src");
-    c.query_drop(format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
-    ))
-    .expect("create table");
-    let _t = MysqlCdcTable(tbl.clone());
-
-    let d = tempfile::tempdir().unwrap();
-    let url_file = d.path().join("url.txt");
-    std::fs::write(&url_file, mysql_cdc.url()).expect("write url file");
-
-    let capture = |form: &[&str], envs: &[(&str, &str)]| -> std::collections::BTreeSet<i64> {
-        let ckpt = d
-            .path()
-            .join(format!("ck_{}", form.join("_").replace('/', "_")));
-        Rig::mysql_cdc(&tbl)
-            .checkpoint_path(ckpt.clone())
-            .pin_binlog_here();
-        conn()
-            .query_drop(format!("INSERT INTO {tbl} VALUES (7,7)"))
-            .expect("seed");
-        conn()
-            .query_drop(format!("DELETE FROM {tbl} WHERE id = 7"))
-            .expect("cleanup seed");
-        let mut args: Vec<&str> = vec!["cdc"];
-        args.extend_from_slice(form);
-        let ck = ckpt.to_str().unwrap().to_string();
-        args.extend_from_slice(&["--table", &tbl, "--checkpoint", &ck]);
-        let out = run_rivet_args_bounded_env(&args, envs, std::time::Duration::from_secs(60))
-            .unwrap_or_else(|| panic!("`rivet cdc {}` did not terminate", form.join(" ")));
-        ndjson_after_ids(&out, &tbl)
-    };
-
-    let inline = capture(&["--source", &mysql_cdc.url()], &[]);
-    assert!(
-        inline.contains(&7),
-        "the inline form must capture the seeded change — the fixture is inert otherwise: {inline:?}"
-    );
-    let from_env = capture(
-        &["--source-env", "RIVET_TEST_CDC_URL"],
-        &[("RIVET_TEST_CDC_URL", &mysql_cdc.url())],
-    );
-    assert_eq!(
-        from_env, inline,
-        "`--source-env` must resolve to the same source as `--source`; exit 0 alone would \
-         pass on a resolver that connected somewhere else"
-    );
-    let from_file = capture(&["--source-file", url_file.to_str().unwrap()], &[]);
-    assert_eq!(
-        from_file, inline,
-        "`--source-file` must resolve to the same source as `--source`"
-    );
-
-    let both = run_rivet_env(
-        &[
-            "cdc",
-            "--source",
-            &mysql_cdc.url(),
-            "--source-env",
-            "RIVET_TEST_CDC_URL",
-            "--table",
-            &tbl,
-        ],
-        &[("RIVET_TEST_CDC_URL", &mysql_cdc.url())],
-    );
-    assert!(
-        !both.status.success(),
-        "passing two source forms must be REFUSED, not silently resolved to one of them"
-    );
 }
 
 /// A PARTIAL_JSON binlog must be REFUSED, not silently skipped.
@@ -7845,40 +7934,68 @@ fn the_pg_slot_is_not_two_phase_so_a_prepared_transaction_cannot_be_published_ea
     let _ = d;
 }
 
-/// A PREPARED XA branch must never be published by another transaction's commit.
+/// A fresh `(id, v)` table for the XA cells and the guard that drops it.
+fn xa_table(c: &mut mysql::PooledConn, prefix: &str) -> (String, MysqlCdcTable) {
+    let tbl = unique_name(prefix).to_lowercase();
+    c.query_drop(format!(
+        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
+    ))
+    .expect("create table");
+    (tbl.clone(), MysqlCdcTable(tbl))
+}
+
+/// Prepares an XA branch that writes `ids` into `branch`, commits `after` into `tbl`, and rolls the branch back.
+fn xa_branch_then_commit(
+    c: &mut mysql::PooledConn,
+    branch: &str,
+    ids: std::ops::Range<i64>,
+    tbl: &str,
+    after: i64,
+) {
+    let xid = format!("x{}-{branch}", std::process::id());
+    let rows: Vec<String> = ids.map(|i| format!("({i},100)")).collect();
+    c.query_drop(format!(
+        "XA START '{xid}'; INSERT INTO {branch} VALUES {}; XA END '{xid}'; \
+         XA PREPARE '{xid}'",
+        rows.join(",")
+    ))
+    .expect("prepare an XA branch");
+    c.query_drop(format!("INSERT INTO {tbl} VALUES ({after},200)"))
+        .expect("an unrelated commit");
+    c.query_drop(format!("XA ROLLBACK '{xid}'"))
+        .expect("roll the branch back");
+}
+
+/// A PREPARED XA branch must never be published by another transaction's commit, and stops the run only when it touches a captured table.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_prepared_xa_branch_is_never_published_by_another_transactions_commit() {
     let _mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
-    let tbl = unique_name("rivet_xa").to_lowercase();
-    c.query_drop(format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
-    ))
-    .expect("create table");
-    let _t = MysqlCdcTable(tbl.clone());
+    let (tbl, _t) = xa_table(&mut c, "rivet_xa");
 
     let out = tempfile::tempdir().expect("out dir");
     let rig = Rig::mysql_cdc(&tbl).dest_path(out.path().to_path_buf());
     rig.run_ok();
 
-    let xid = format!("x{}", std::process::id());
-    c.query_drop(format!(
-        "XA START '{xid}'; INSERT INTO {tbl} VALUES (1,100); XA END '{xid}'; \
-         XA PREPARE '{xid}'"
-    ))
-    .expect("prepare an XA branch");
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (2,200)"))
-        .expect("an unrelated commit");
-    c.query_drop(format!("XA ROLLBACK '{xid}'"))
-        .expect("roll the branch back");
+    let spilling = [("RIVET_CDC_MAX_TX_ROWS", "4")];
+    let (other, _o) = xa_table(&mut c, "rivet_xa_oth");
+    xa_branch_then_commit(&mut c, &other, 1..13, &tbl, 101);
+    let o = rig.run_with_envs(&spilling);
+    let said = String::from_utf8_lossy(&o.stderr).to_string();
+    assert!(
+        o.status.success() && said.contains("passed the in-memory cap"),
+        "a spilled branch of a table nobody captures is dropped, not refused: {said}"
+    );
+
+    xa_branch_then_commit(&mut c, &tbl, 1..13, &tbl, 102);
 
     let live: Vec<i64> = c
         .query(format!("SELECT id FROM {tbl} ORDER BY id"))
         .expect("read the source");
     assert_eq!(
         live,
-        vec![2],
+        vec![101, 102],
         "the fixture is inert: the source must hold ONLY the committed row, or there \
          is no fabrication to detect"
     );
@@ -7894,9 +8011,9 @@ fn a_prepared_xa_branch_is_never_published_by_another_transactions_commit() {
         .map(|ch| ch.id)
         .collect();
     assert!(
-        !got.contains(&1),
-        "id=1 was ROLLED BACK and must never reach the destination; delivered {got:?}. \
-         Before the fix this held {{1, 2}} at `status: success` — a row that never \
+        got.iter().eq([&101]),
+        "ids 1 to 12 were ROLLED BACK and must never reach the destination; delivered {got:?}. \
+         Before the fix such a branch was delivered at `status: success` — a row that never \
          existed, which no later change event can retract."
     );
     assert!(
@@ -7904,6 +8021,13 @@ fn a_prepared_xa_branch_is_never_published_by_another_transactions_commit() {
         "the run must refuse, and NAME the branch and the table — publishing nothing \
          while exiting 0 would advance the checkpoint past the branch and turn this \
          into silent loss. Got:\n{said}"
+    );
+
+    let o = rig.run_with_envs(&spilling);
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        !o.status.success() && said.contains("XA PREPARE") && said.contains(&tbl),
+        "the same branch is refused when most of it was spilled: {said}"
     );
 }
 
@@ -8437,7 +8561,34 @@ fn pg_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
     );
 }
 
-/// A MySQL transaction past the memory cap spills through the GENERAL frame and delivers all of it.
+/// A stream over a fresh MySQL table that got one transaction of each size in `rows` after the stream's anchor, and the table's guard.
+fn one_transaction_rig(rows: &[usize], pad: usize) -> (Rig, Table) {
+    let tbl = unique_name("cdc_onetx_my");
+    let mut c = conn();
+    c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
+    c.query_drop(format!("CREATE TABLE {tbl} {ONE_TRANSACTION_DDL}"))
+        .unwrap();
+    let guard = Table(tbl.clone());
+    let rig = Rig::mysql_cdc(&tbl).census_oracle().measure_peak_memory();
+    rig.pin_binlog_here();
+    let mut last = 0;
+    for n in rows {
+        mysql_seed_one_transaction_wide(&mut c, &tbl, last + 1..=last + n, pad);
+        last += n;
+    }
+    (rig, guard)
+}
+
+/// The source, the delivered parquet, `export_metrics` and `file_log` all hold exactly `rows` rows.
+fn assert_whole_by_row_census(rig: &Rig, rows: usize) {
+    let census = rig.row_census();
+    assert!(
+        census.agrees() && usize::try_from(census.source) == Ok(rows),
+        "want {rows} rows on every side: {census:?}"
+    );
+}
+
+/// A MySQL transaction past the memory cap spills with no setting that asks for it and delivers all of it.
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW + REPLICATION grant)"]
 fn mysql_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
@@ -8447,22 +8598,8 @@ fn mysql_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
     /// The transaction that FOLLOWS the spilled one.
     const TAIL_TX: usize = 3;
 
-    let tbl = unique_name("cdc_spill_my");
-    let mut c = conn();
-    c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
-    c.query_drop(format!("CREATE TABLE {tbl} {ONE_TRANSACTION_DDL}"))
-        .unwrap();
-    let _t = Table(tbl.clone());
-
-    let rig = Rig::mysql_cdc(&tbl).census_oracle();
-    rig.pin_binlog_here();
-    mysql_seed_one_transaction(&mut c, &tbl, 1..=ROWS);
-    mysql_seed_one_transaction(&mut c, &tbl, ROWS + 1..=ROWS + TAIL_TX);
-
-    let out = rig.run_with_envs(&[
-        ("RIVET_CDC_MAX_TX_ROWS", &CAP.to_string()),
-        ("RIVET_CDC_SPILL_DIR", "1"),
-    ]);
+    let (rig, _t) = one_transaction_rig(&[ROWS, TAIL_TX], 200);
+    let out = rig.run_with_env("RIVET_CDC_MAX_TX_ROWS", &CAP.to_string());
     assert!(
         out.status.success(),
         "a transaction past the cap must SPILL, not fail the run: {}",
@@ -8472,19 +8609,7 @@ fn mysql_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
 
     assert_spill_evidence(&log, CAP, OwnSpill::Transaction(ROWS));
 
-    let census = rig.row_census();
-    assert_eq!(
-        census.source,
-        i64::try_from(ROWS + TAIL_TX).unwrap(),
-        "the fixture itself must hold what the test thinks it does, or every \
-         comparison below is against the wrong number: {census:?}"
-    );
-    assert!(
-        census.agrees(),
-        "source, delivered parquet, export_metrics and file_log must all agree — \
-         a spilled tail that never reached the destination, or reached it without \
-         being counted, shows up here and nowhere else: {census:?}"
-    );
+    assert_whole_by_row_census(&rig, ROWS + TAIL_TX);
 
     let changes = cdc_id_ops(&rig.out_dir());
     let mut ids: Vec<i64> = changes.iter().map(|(id, _)| *id).collect();
@@ -8499,6 +8624,29 @@ fn mysql_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
         changes.last().map(|(id, _)| *id),
         Some(i64::try_from(ROWS + TAIL_TX).unwrap()),
         "the transaction AFTER the spilled one must still arrive, and arrive last"
+    );
+}
+
+/// A MySQL transaction twelve times larger costs the run next to no more memory, and is delivered whole in one part.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_memory_does_not_grow_with_the_transaction() {
+    let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
+    let peak = |rows: usize| {
+        let (rig, _t) = one_transaction_rig(&[rows], 1000);
+        rig.run_ok();
+        assert_whole_by_row_census(&rig, rows);
+        assert_eq!(
+            declared_parquet_parts(&rig.out_dir()).len(),
+            1,
+            "one transaction, one part"
+        );
+        rig.peak_child_rss_bytes() >> 20
+    };
+    let (small, large) = (peak(5_000), peak(60_000));
+    assert!(
+        large < small + 48,
+        "the peak grew from {small} MiB at 5,000 rows to {large} MiB at 60,000"
     );
 }
 

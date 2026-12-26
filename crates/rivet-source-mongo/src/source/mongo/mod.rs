@@ -17,6 +17,7 @@ use crate::error::Result;
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::{BatchSink, CursorEdge, ExportRequest, Source};
+use crate::sql::TableName;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
 pub(crate) mod cdc;
@@ -636,6 +637,20 @@ fn flush(
     Ok(())
 }
 
+/// The collection a read names, or the refusal of a `query` that is not a whole collection.
+fn collection_of<'a>(collection: Option<&'a str>, query: &str) -> Result<&'a str> {
+    collection.ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::CONFIG_SOURCE_OPTION_UNSUPPORTED,
+            format!(
+                "MongoDB source supports only `table: <collection>` with `mode: full` — a \
+                 hand-written `query:` or a filtered/wrapped form has no MongoDB equivalent. \
+                 Got query: {query}"
+            ),
+        )
+    })
+}
+
 impl Catalog for MongoSource {
     /// The JSON-blob model has a fixed two-column schema; the flat `_id` is labelled by the BSON types the named collection holds.
     fn type_mappings(
@@ -646,19 +661,27 @@ impl Catalog for MongoSource {
         self.flat_mappings(crate::sql::strip_select_star_from(query), column_overrides)
     }
 
-    fn primary_key(&mut self, _table: &str) -> Result<Option<Vec<String>>> {
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<crate::types::TypeMapping>> {
+        self.type_mappings(query, column_overrides)
+    }
+
+    fn primary_key(&mut self, _table: TableName<'_>) -> Result<Option<Vec<String>>> {
         Ok(Some(vec!["_id".to_string()]))
     }
 
-    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
-        column_grants::readable_columns_for_batch(&self.session, table).map(Some)
+    fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
+        column_grants::readable_columns_for_batch(&self.session, table.as_written()).map(Some)
     }
 
     fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Option<bool>> {
         Ok(None)
     }
 
-    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
@@ -666,7 +689,15 @@ impl Catalog for MongoSource {
         Ok(Vec::new())
     }
 
-    fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
+    fn refuse_read(
+        &mut self,
+        query: &str,
+        _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
+    ) -> Result<()> {
+        collection_of(crate::sql::strip_select_star_from(query), query).map(|_| ())
+    }
+
+    fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
     }
 
@@ -698,6 +729,11 @@ fn paged_as(
 }
 
 impl Source for MongoSource {
+    /// Nothing to limit: a collection is read without a description query.
+    fn limit_statements(&mut self, _limits: crate::tuning::StatementLimits) -> Result<()> {
+        Ok(())
+    }
+
     fn query_scalar_within(
         &mut self,
         sql: &str,
@@ -715,7 +751,7 @@ impl Source for MongoSource {
 
     fn introspect_for_chunking(
         &mut self,
-        _qualified_table: &str,
+        _qualified_table: TableName<'_>,
     ) -> Result<crate::source::TableIntrospection> {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
@@ -723,7 +759,7 @@ impl Source for MongoSource {
         )
     }
 
-    fn refuse_unstreamable(&mut self, _table: &str) -> Result<()> {
+    fn refuse_unstreamable(&mut self, _table: TableName<'_>) -> Result<()> {
         Ok(())
     }
 
@@ -757,17 +793,7 @@ impl Source for MongoSource {
     }
 
     fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
-        let coll_name = request.base_relation.ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::CONFIG_SOURCE_OPTION_UNSUPPORTED,
-                format!(
-                    "MongoDB source supports only `table: <collection>` with `mode: full` — a \
-                 hand-written `query:` or a filtered/wrapped form has no MongoDB equivalent. \
-                 Got query: {}",
-                    request.query
-                ),
-            )
-        })?;
+        let coll_name = collection_of(request.base_relation, request.query)?;
         let db = self.session.client().database(self.session.db());
         self.confirm_before_read(coll_name)?;
         let mappings = self.flat_mappings(Some(coll_name), request.column_overrides)?;
@@ -1558,7 +1584,10 @@ mod collection_identity_tests {
         let unsupported = "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED";
         for err in [
             mongo.replication_slot_exists("s").map(|_| ()).unwrap_err(),
-            mongo.introspect_for_chunking("t").map(|_| ()).unwrap_err(),
+            mongo
+                .introspect_for_chunking(TableName::written("t"))
+                .map(|_| ())
+                .unwrap_err(),
         ] {
             assert_eq!(crate::error::error_code(&err), Some(unsupported), "{err:#}");
         }
@@ -1571,6 +1600,18 @@ mod collection_identity_tests {
         let (outcome, rows) = read(&mut source(&fake), None);
         outcome.expect("an unchanged collection reads");
         assert_eq!(rows, 5);
+    }
+
+    /// The real driver reads a reply the server cut off half-way: the read fails as a lost connection worth another attempt.
+    #[test]
+    fn a_reply_cut_half_way_is_a_lost_connection_worth_a_reconnect() {
+        let fake = FakeMongo::serving(&FIRST, documents(5));
+        fake.shelf.lock().unwrap().cut_find = true;
+        let (outcome, rows) = read(&mut source(&fake), None);
+        let class =
+            crate::error::retry::classify_error(&outcome.expect_err("a cut reply fails the read"));
+        assert!(class.is_transient() && class.needs_reconnect(), "{class:?}");
+        assert_eq!(rows, 0);
     }
 
     #[test]

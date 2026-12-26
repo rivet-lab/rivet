@@ -389,7 +389,7 @@ server, just without topology discovery.
 | --- | ------ | ------- | ------ |
 | `json` | `relaxed` \| `canonical` | `relaxed` | how `document` renders (see [Type fidelity](#type-fidelity)) |
 | `page_size` | `N` | — | keyset (seek) paging on `_id`; bounds query time on big collections; from 1 to 9223372036854775807, `0` is `RIVET_CONFIG_VALUE_OUT_OF_RANGE` |
-| `resume` | `bool` | `false` | resume batch keyset paging across runs (reuses the export checkpoint) |
+| `resume` | `bool` | `false` | resume batch keyset paging across runs (reuses the export checkpoint); a document written late is skipped, see [Documents written late](#late-documents) |
 | `read_concern` | `server` \| `snapshot` | `server` | `snapshot` gives a point-in-time read (5.0+ replica set) |
 | `no_cursor_timeout` | `bool` | `true` | keep a slow scan's cursor alive |
 
@@ -565,7 +565,7 @@ The batch read path carries the same reliability surface as the SQL engines
 | **retry** | transient errors are classified and retried on a fresh connection — network drops, `ServerSelection`, pool-cleared, and the retryable-read command codes (a replica-set failover / stepdown mid-scan). See `classify_mongo_error`. |
 | **crash-recovery** | a crash mid-export (any commit window) + a clean re-run loses **nothing** — every `_id` is present — at **at-least-once**: a keyset full export keeps no mid-run checkpoint, so the re-run removes the dead run's pages and rescans. |
 | **reconcile** | `rivet run --reconcile` — source `count_documents` vs destination rows, reports `MATCH`. |
-| **resume** | `source.mongo.resume: true` — the export persists the keyset cursor; the next run reads only `_id` greater than last time (incremental append-by-`_id`, no rescan). |
+| **resume** | `source.mongo.resume: true` — the export persists the keyset cursor; the next run reads only `_id` greater than last time (incremental append-by-`_id`, no rescan); a document written late is skipped ([Documents written late](#late-documents)). As with `mode: incremental`, `manifest.json` counts the rows of the latest run only (`from_first_key: false`); each earlier run keeps its own `manifest-<run_id>.json`, and `rivet load` takes the parts of every run. |
 | **harm metrics** | source-impact counters come from `serverStatus` (needs the `clusterMonitor` role / `serverStatus` action). A read-only login without it degrades gracefully — the counters are simply absent, the export is unaffected. |
 
 Deliberately **N/A** (not gaps):
@@ -598,6 +598,15 @@ Deliberately **N/A** (not gaps):
   window. Frequent captures keep the post-image fresh.
 - **A delete without a pre-image has `document = NULL`.** Enable
   `changeStreamPreAndPostImages` (6.0+) if you need the deleted document body.
+- **`resume: true` skips documents written late.** <a id="late-documents"></a>A client makes an
+  ObjectId before its document is visible, and ids made in one second by two processes come in
+  any order. A document can so appear after a run with an `_id` below the last one that run
+  read, and no later run reads it: each reads only `_id` greater than the last. The same holds
+  for an application's own `_id` (number, string, UUID) that does not only grow. The run exits
+  0; `rivet check` and `rivet run` warn. When no document may be missed use `mode: cdc`, which
+  reads changes in commit order and needs a replica set, or drop `resume` to read the whole
+  collection every run. To fetch documents already skipped, run `rivet state reset` for the
+  export and read the collection again.
 - **Dedup ordering.** <a id="dedup-ordering"></a>To reconstruct current state from
   the change log, order by `__pos` alone and keep the last row per `_id` (deletes
   remove). Unlike SQL engines, Mongo gives **every** event a distinct `__pos`

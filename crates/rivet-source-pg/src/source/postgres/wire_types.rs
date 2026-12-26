@@ -114,7 +114,7 @@ const USER_TYPES_SQL: &str = "\
 
 /// A cell's own bytes, bound under the type it was sent as.
 #[derive(Debug)]
-struct RawCell<'a>(&'a [u8]);
+pub(crate) struct RawCell<'a>(pub(crate) &'a [u8]);
 
 impl ToSql for RawCell<'_> {
     fn to_sql(
@@ -183,9 +183,12 @@ fn read_plain(ty: &WireType, raw: &[u8]) -> Option<RivetValue> {
     }
 }
 
-/// Whether `oid` is a catalog vector, whose empty value the server sends but does not take back.
+/// The catalog's vectors: lists of integers the server prints with spaces between, whose empty value it sends but does not take back.
+pub(crate) const VECTORS: [Type; 2] = [Type::INT2_VECTOR, Type::OID_VECTOR];
+
+/// Whether `oid` is a catalog vector.
 fn is_vector(oid: u32) -> bool {
-    oid == Type::INT2_VECTOR.oid() || oid == Type::OID_VECTOR.oid()
+    VECTORS.iter().any(|t| t.oid() == oid)
 }
 
 /// A vector's list as the server prints it, its numbers with spaces between; any other cell untouched.
@@ -404,7 +407,7 @@ impl WireTypes {
 }
 
 /// `oid` as a parameter type; a user type needs only its OID on the wire.
-fn bound_type(oid: u32) -> Type {
+pub(crate) fn bound_type(oid: u32) -> Type {
     Type::from_oid(oid)
         .unwrap_or_else(|| Type::new(String::new(), oid, Kind::Simple, String::new()))
 }
@@ -454,6 +457,18 @@ mod tests {
                 elem,
             },
         )
+    }
+
+    /// The server prints a list of a column declared text again, and a vector never.
+    #[test]
+    fn a_vector_is_not_printed_again_for_a_declared_text_column() {
+        let printed = |t: &Type| declared_text_oid(&built_in(t.oid()).unwrap());
+        assert_eq!(
+            printed(&Type::INT4_ARRAY),
+            Some(Type::INT4_ARRAY.oid()),
+            "a list"
+        );
+        assert_eq!(VECTORS.each_ref().map(printed), [None, None]);
     }
 
     /// A domain chain reads as its base, an enum as its label, an enum array as a list, a missing or cyclic type as gone.

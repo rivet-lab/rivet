@@ -26,6 +26,7 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
         unit: "commit SCN",
         label: "oracle-scn",
         repeats: "",
+        head: (usize::MAX, usize::MAX),
     };
 
 /// What an Oracle change stream does to a captured cell: a date or timestamp in a text column printed as the batch prints it.
@@ -35,6 +36,7 @@ pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
         reprints: is_stamp_type,
         text: batch_text,
         text_is_utf8: false,
+        retyped: |_, _, _| None,
     };
 
 /// Whether the native type is a date or a timestamp.
@@ -977,7 +979,8 @@ pub(crate) fn refuse_unmineable_by(
     configured: &str,
     mut read: impl FnMut(&str) -> Result<Vec<Vec<Option<String>>>>,
 ) -> Result<()> {
-    let (owner, table) = crate::sql::oracle_catalog_preds(configured);
+    let (owner, table) =
+        crate::sql::oracle_catalog_preds(crate::sql::TableName::written(configured));
     let rows = read(&catalog_columns_sql(&owner, &table))?;
     if rows.is_empty() {
         return Ok(());
@@ -1067,7 +1070,7 @@ pub fn refuse_uncapturable_tables(
     let conn = connect(url, tls)?;
     let major = major_of(scalar(&conn, MAJOR_VERSION_SQL)?);
     refuse_unmineable_tables(tables, major, |cfg| {
-        let (owner, table) = crate::sql::oracle_catalog_preds(cfg);
+        let (owner, table) = crate::sql::oracle_catalog_preds(crate::sql::TableName::written(cfg));
         rows(&conn, &catalog_columns_sql(&owner, &table))
     })
 }
@@ -1091,7 +1094,7 @@ fn resolve_tables(
     let major = major_of(scalar(conn, MAJOR_VERSION_SQL)?);
     let mut out = Vec::new();
     for cfg in configured {
-        let (owner, table) = crate::sql::oracle_catalog_preds(cfg);
+        let (owner, table) = crate::sql::oracle_catalog_preds(crate::sql::TableName::written(cfg));
         let cols = rows(conn, &catalog_columns_sql(&owner, &table))?;
         let (o, t, catalog) = catalog_of(cfg, &cols, major)?;
         let columns: Vec<(String, ColKind)> = under_grants(
@@ -1414,6 +1417,14 @@ fn value_slot(j: usize, side: Side) -> usize {
         }
 }
 
+/// The column name `DBMS_LOGMNR` takes, quoted so that it matches the catalog's own spelling.
+fn mined_column(owner: &str, table: &str, column: &str) -> String {
+    if seeded!("logminer-folds-a-column-name", true, false) {
+        return format!("{owner}.{table}.{column}");
+    }
+    format!("\"{owner}\".\"{table}\".\"{column}\"")
+}
+
 /// The contents query's select list: the fixed columns, then three slots per column.
 fn contents_select(tables: &[Captured]) -> Vec<String> {
     let slots = tables.iter().map(|t| t.columns.len()).max().unwrap_or(0);
@@ -1429,7 +1440,7 @@ fn contents_select(tables: &[Captured]) -> Vec<String> {
             .iter()
             .filter_map(|t| {
                 let (c, _) = t.columns.get(j)?;
-                let spec = lit(&format!("{}.{}.{c}", t.owner, t.table));
+                let spec = lit(&mined_column(&t.owner, &t.table, c));
                 Some(format!(" WHEN {} THEN {}", is(t), f(&spec)))
             })
             .collect();
@@ -1516,33 +1527,74 @@ struct Mined {
 
 pub(crate) struct OracleChangeStream {
     conn: Connection,
+    tables: Vec<Captured>,
+    miner: Miner,
+    window: Window,
+    anchor: Anchor,
+    queue: VecDeque<ChangeEvent>,
+    owed: Owed,
+    /// A captured table's TRUNCATE, raised on the pass after the changes before it are acked.
+    truncated: Option<String>,
+    /// The grants the run resolved before its anchor.
+    grants: Option<Grants>,
+}
+
+/// The LogMiner session of the stream.
+#[derive(Default)]
+struct Miner {
     /// `None` when the window is empty by construction (an anchor-only run): nothing is mined.
     cursor: Option<Cursor>,
-    tables: Vec<Captured>,
-    identity: OraIdentity,
-    /// Where mining started and what it had already delivered.
-    from: Scns,
-    /// The open-time frontier the checkpoint moves to once the drain is fully acknowledged.
-    frontier: Scns,
-    checkpoint: PathBuf,
+    /// The row read past the last commit group, which opens the next one.
     carry: Option<Mine>,
-    queue: VecDeque<ChangeEvent>,
-    exhausted: bool,
-    outstanding: Option<Position>,
-    /// A captured table's TRUNCATE, raised on the pass after the changes before it are acked.
-    pending_truncate: Option<String>,
-    /// An event was handed out since the last ack, so a TRUNCATE must wait for it to be flushed.
-    yielded_since_ack: bool,
     /// The DDL read so far in this window.
     ddl: DdlReader,
-    /// The commit SCN of the last whole commit group queued; a re-mine resumes after it.
-    mined_through: u64,
     /// Re-plans spent on a redo log set that changed under LogMiner.
     remines: u32,
     /// Online files of the current session not yet proven read whole.
     unverified: Vec<LogFile>,
-    /// The grants the run resolved before its anchor.
-    grants: Option<Grants>,
+}
+
+/// The SCNs a run reads between, and how far it is.
+struct Window {
+    /// Where mining started and what it had already delivered.
+    from: Scns,
+    /// The open-time frontier the checkpoint moves to once the drain is fully acknowledged.
+    frontier: Scns,
+    /// The commit SCN of the last whole commit group queued; a re-mine resumes after it.
+    mined_through: u64,
+    exhausted: bool,
+}
+
+/// Where the stream keeps its position, and the database that position belongs to.
+struct Anchor {
+    identity: OraIdentity,
+    checkpoint: PathBuf,
+}
+
+/// What was handed out and is not acknowledged yet.
+#[derive(Default)]
+struct Owed {
+    /// The last commit handed out.
+    outstanding: Option<Position>,
+    /// An event was handed out since the last ack, so a TRUNCATE must wait for it to be flushed.
+    yielded: bool,
+}
+
+impl Owed {
+    /// `ev` is handed out.
+    fn note(&mut self, ev: &ChangeEvent) {
+        if ev.committed {
+            self.outstanding = Some(ev.position.clone());
+        }
+        self.yielded = true;
+    }
+
+    /// Everything up to `position` is stored; nothing is owed when it is the last commit handed out.
+    fn ack(&mut self, position: &Position) {
+        if self.outstanding.as_ref() == Some(position) {
+            *self = Self::default();
+        }
+    }
 }
 
 /// One mined row that matters to the stream.
@@ -1604,6 +1656,31 @@ fn read_as_text(columns: &mut [(String, ColKind)], text: &std::collections::BTre
     }
 }
 
+/// Where the checkpoint `pos` of `path` resumes, refused when it is of another database.
+fn resumed_from(pos: &Position, path: &Path, identity: &OraIdentity) -> Result<Scns> {
+    identity_verdict(OraIdentity::from_position(pos).as_ref(), identity).enforce()?;
+    Scns::from_position(pos, &path.display().to_string())
+}
+
+/// Refuse a checkpoint of another database, or one whose redo the server no longer keeps, as the open of the stream does; writes nothing.
+pub(crate) fn refuse_a_lost_position(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    pos: &Position,
+    path: &Path,
+) -> Result<()> {
+    let conn = connect(url, tls)?;
+    let (_, con_name, con_dbid) = container(&conn)?;
+    let identity = root_identity(&conn, con_name, con_dbid)?;
+    let from = resumed_from(pos, path, &identity)?;
+    let now = scn(&conn, "SELECT TO_CHAR(current_scn) FROM v$database")?;
+    if from.commit_scn >= now {
+        return Ok(());
+    }
+    let (archived, online) = list_logs(&conn, &identity.resetlogs)?;
+    plan_logs(&archived, &online, from.low_water, now).map(drop)
+}
+
 impl OracleChangeStream {
     /// This stream with the columns of `declared` read as the text a batch export delivers.
     pub(crate) fn reading_declared_text(
@@ -1654,11 +1731,7 @@ impl OracleChangeStream {
         let identity = root_identity(&conn, con_name, con_dbid)?;
         let frontier = pin_frontier(&conn, low_water)?;
         let from = match Position::load(checkpoint)? {
-            Some(pos) => {
-                let path = checkpoint.display().to_string();
-                identity_verdict(OraIdentity::from_position(&pos).as_ref(), &identity).enforce()?;
-                Scns::from_position(&pos, &path)?
-            }
+            Some(pos) => resumed_from(&pos, checkpoint, &identity)?,
             None => {
                 with_identity(&frontier.position(), &identity).save(checkpoint)?;
                 frontier
@@ -1670,25 +1743,24 @@ impl OracleChangeStream {
         };
         let mut stream = Self {
             conn,
-            exhausted: from.commit_scn >= frontier.commit_scn,
-            cursor: None,
             tables: captured,
-            identity,
-            from,
-            frontier,
-            checkpoint: checkpoint.to_path_buf(),
-            carry: None,
+            miner: Miner::default(),
+            window: Window {
+                from,
+                frontier,
+                mined_through: from.commit_scn,
+                exhausted: from.commit_scn >= frontier.commit_scn,
+            },
+            anchor: Anchor {
+                identity,
+                checkpoint: checkpoint.to_path_buf(),
+            },
             queue: VecDeque::new(),
-            outstanding: None,
-            pending_truncate: None,
-            yielded_since_ack: false,
-            ddl: DdlReader::default(),
-            mined_through: from.commit_scn,
-            remines: 0,
-            unverified: Vec::new(),
+            owed: Owed::default(),
+            truncated: None,
             grants,
         };
-        if !stream.exhausted {
+        if !stream.window.exhausted {
             stream.mine()?;
         }
         Ok(stream)
@@ -1696,11 +1768,11 @@ impl OracleChangeStream {
 
     /// (Re)start mining the same window after the last queued commit group, re-planning the logs with backoff while the log set changes under LogMiner.
     fn mine(&mut self) -> Result<()> {
-        self.cursor = None;
-        self.carry = None;
+        self.miner.cursor = None;
+        self.miner.carry = None;
         let after = Scns {
-            low_water: self.from.low_water,
-            commit_scn: self.mined_through,
+            low_water: self.window.from.low_water,
+            commit_scn: self.window.mined_through,
         };
         loop {
             let _ = self
@@ -1708,17 +1780,17 @@ impl OracleChangeStream {
                 .execute("BEGIN SYS.DBMS_LOGMNR.END_LOGMNR; END;", &[]);
             match start_mining(
                 &self.conn,
-                &self.identity,
+                &self.anchor.identity,
                 &self.tables,
                 after,
-                self.frontier,
+                self.window.frontier,
             ) {
                 Ok((cursor, online)) => {
-                    self.cursor = Some(cursor);
-                    self.unverified = online;
+                    self.miner.cursor = Some(cursor);
+                    self.miner.unverified = online;
                     return Ok(());
                 }
-                Err(e) => std::thread::sleep(spend_remine(&mut self.remines, e)?),
+                Err(e) => std::thread::sleep(spend_remine(&mut self.miner.remines, e)?),
             }
         }
     }
@@ -1726,7 +1798,7 @@ impl OracleChangeStream {
     /// The next mined change or captured-table TRUNCATE, or `None` at the end of the window.
     fn next_mined(&mut self) -> Result<Option<Mine>> {
         loop {
-            let Some(row) = self.cursor.as_mut().and_then(Iterator::next) else {
+            let Some(row) = self.miner.cursor.as_mut().and_then(Iterator::next) else {
                 return Ok(None);
             };
             let row = row.ora()?;
@@ -1735,7 +1807,7 @@ impl OracleChangeStream {
                 let stmt = text(8)?.unwrap_or_default();
                 let (owner, table) = (text(4)?.unwrap_or_default(), text(5)?.unwrap_or_default());
                 let user = text(11)?.unwrap_or_default();
-                let moved = self.ddl.read(&stmt);
+                let moved = self.miner.ddl.read(&stmt);
                 let moved = seeded!(
                     "cdc-partition-data-change-not-refused",
                     moved.filter(|m| m.truncate),
@@ -1766,7 +1838,7 @@ impl OracleChangeStream {
                 .ora()?
                 .and_then(|s| s.parse().ok()))
         };
-        let after = self.from.commit_scn;
+        let after = self.window.from.commit_scn;
         if let Some(known) = ddl_is_after(number(0)?, number(10)?, after) {
             return Ok(known);
         }
@@ -1898,7 +1970,7 @@ impl OracleChangeStream {
 
     /// Read every transaction of one commit SCN into the queue: a checkpoint lands only after all of them.
     fn fill(&mut self) -> Result<bool> {
-        let first = match self.carry.take() {
+        let first = match self.miner.carry.take() {
             Some(m) => m,
             None => match self.next_mined()? {
                 Some(m) => m,
@@ -1907,11 +1979,11 @@ impl OracleChangeStream {
         };
         let first = match first {
             Mine::Change(m) => m,
-            Mine::Truncate(why) if !self.yielded_since_ack => {
+            Mine::Truncate(why) if !self.owed.yielded => {
                 return Err(crate::source::cdc::checkpoint_identity::truncated(why));
             }
             Mine::Truncate(why) => {
-                self.pending_truncate = Some(why);
+                self.truncated = Some(why);
                 return Ok(false);
             }
         };
@@ -1935,7 +2007,7 @@ impl OracleChangeStream {
                     group.push(m);
                 }
                 Some(m) => {
-                    self.carry = Some(m);
+                    self.miner.carry = Some(m);
                     break;
                 }
                 None => break,
@@ -1948,7 +2020,7 @@ impl OracleChangeStream {
                 .collect::<Vec<_>>(),
         );
         let pos = Scns {
-            low_water: self.from.low_water,
+            low_water: self.window.from.low_water,
             commit_scn: commit,
         }
         .position();
@@ -1962,16 +2034,21 @@ impl OracleChangeStream {
             events.iter_mut().for_each(|e| e.committed = true),
             ()
         );
-        self.prove_online_read(self.carry.is_some().then_some(commit))?;
+        self.prove_online_read(self.miner.carry.is_some().then_some(commit))?;
         self.queue.extend(events);
-        self.mined_through = commit;
+        self.window.mined_through = commit;
         Ok(true)
     }
 
     /// Prove every online file [`read_past`] `commit` still holds its sequence (a reuse would have cut its tail unseen), or fail with [`LogSetFault::Reused`] so the window is re-mined.
     fn prove_online_read(&mut self, commit: Option<u64>) -> Result<()> {
-        while let Some(i) = self.unverified.iter().position(|f| read_past(f, commit)) {
-            let f = self.unverified.remove(i);
+        while let Some(i) = self
+            .miner
+            .unverified
+            .iter()
+            .position(|f| read_past(f, commit))
+        {
+            let f = self.miner.unverified.remove(i);
             let held = scalar(
                 &self.conn,
                 &format!(
@@ -1994,16 +2071,17 @@ impl OracleChangeStream {
     }
 
     fn save_frontier(&mut self) -> Result<()> {
-        if self.pending_truncate.is_none()
+        if self.truncated.is_none()
             && frontier_is_due(
-                self.exhausted,
-                self.outstanding.is_some(),
-                self.frontier,
-                self.from,
+                self.window.exhausted,
+                self.owed.outstanding.is_some(),
+                self.window.frontier,
+                self.window.from,
             )
         {
-            with_identity(&self.frontier.position(), &self.identity).save(&self.checkpoint)?;
-            self.from = self.frontier;
+            with_identity(&self.window.frontier.position(), &self.anchor.identity)
+                .save(&self.anchor.checkpoint)?;
+            self.window.from = self.window.frontier;
         }
         Ok(())
     }
@@ -2144,20 +2222,23 @@ impl Drop for OracleChangeStream {
 }
 
 impl ChangeStream for OracleChangeStream {
+    fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+        None
+    }
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
         if self.queue.is_empty()
-            && let Some(why) = &self.pending_truncate
+            && let Some(why) = &self.truncated
         {
             return Some(Err(crate::source::cdc::checkpoint_identity::truncated(
                 why.clone(),
             )));
         }
-        while self.queue.is_empty() && !self.exhausted {
+        while self.queue.is_empty() && !self.window.exhausted {
             match self.fill() {
                 Ok(true) => {}
-                Ok(false) => self.exhausted = true,
+                Ok(false) => self.window.exhausted = true,
                 Err(e) => {
-                    let remined = spend_remine(&mut self.remines, e)
+                    let remined = spend_remine(&mut self.miner.remines, e)
                         .map(std::thread::sleep)
                         .and_then(|()| self.mine());
                     if let Err(e) = remined {
@@ -2168,10 +2249,7 @@ impl ChangeStream for OracleChangeStream {
         }
         match self.queue.pop_front() {
             Some(ev) => {
-                if ev.committed {
-                    self.outstanding = Some(ev.position.clone());
-                }
-                self.yielded_since_ack = true;
+                self.owed.note(&ev);
                 Some(Ok(ev))
             }
             None => self.save_frontier().err().map(Err),
@@ -2179,15 +2257,12 @@ impl ChangeStream for OracleChangeStream {
     }
 
     fn ack(&mut self, position: &Position) -> Result<()> {
-        if self.outstanding.as_ref() == Some(position) {
-            self.outstanding = None;
-            self.yielded_since_ack = false;
-        }
+        self.owed.ack(position);
         self.save_frontier()
     }
 
     fn checkpoint_of(&self, position: &Position) -> Position {
-        with_identity(position, &self.identity)
+        with_identity(position, &self.anchor.identity)
     }
 
     fn engine(&self) -> SourceType {
@@ -2198,8 +2273,8 @@ impl ChangeStream for OracleChangeStream {
         self.grants.as_ref()?.get(configured).cloned()
     }
 
-    fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
-        crate::source::cdc::RowImage::Whole
+    fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
+        Ok(crate::source::cdc::RowImage::Whole)
     }
 
     fn retention_warnings(&mut self) -> Vec<String> {
@@ -2332,6 +2407,7 @@ mod tests {
             ReadableColumns {
                 select: String::new(),
                 columns,
+                unreadable: Vec::new(),
             },
         )])
     }
@@ -2422,14 +2498,14 @@ mod tests {
         assert_eq!(select.len(), 12 + 3 * 3, "the widest table sizes the list");
         assert_eq!(select[..12], FIXED_COLUMNS);
         for (j, col) in ["ID", "NOTE", "AT"].iter().enumerate() {
-            let spec = format!("'APP.ORDERS.{col}'");
+            let spec = format!("'\"APP\".\"ORDERS\".\"{col}\"'");
             let wide = "CASE WHEN SEG_OWNER = 'APP' AND TABLE_NAME = 'ORDERS' THEN";
             let narrow = if j == 0 {
                 " WHEN SEG_OWNER = 'O''X' AND TABLE_NAME = 'T' THEN"
             } else {
                 ""
             };
-            let k = "'O''X.T.K'";
+            let k = "'\"O''X\".\"T\".\"K\"'";
             let arm = |f: &dyn Fn(&str) -> String| {
                 let tail = if j == 0 {
                     format!("{narrow} {}", f(k))
@@ -3330,6 +3406,44 @@ mod tests {
             ("rivet".into(), "orders".into())
         );
         assert_eq!(event_spelling("ORDERS"), (String::new(), "ORDERS".into()));
+    }
+}
+
+#[cfg(test)]
+mod owed_tests {
+    use super::Owed;
+    use crate::source::cdc::{ChangeEvent, ChangeOp, Position};
+
+    /// Something is owed from the first event handed out until the last commit handed out is acknowledged.
+    #[test]
+    fn an_ack_of_the_last_commit_clears_what_is_owed() {
+        let at = |scn: u64| Position::new(serde_json::json!({ "commit_scn": scn }));
+        let event = |scn: u64, committed: bool| ChangeEvent {
+            op: ChangeOp::Insert,
+            schema: "O".into(),
+            table: "T".into(),
+            before: None,
+            after: Some(Vec::new()),
+            position: at(scn),
+            committed,
+            image_names: None,
+            image_labels: None,
+            image_types: None,
+            seq: 0,
+            poison: None,
+            row_id: None,
+            before_names: None,
+            before_poison: None,
+        };
+        let mut owed = Owed::default();
+        owed.note(&event(1, false));
+        assert_eq!((owed.yielded, &owed.outstanding), (true, &None));
+        owed.note(&event(1, true));
+        owed.note(&event(2, true));
+        owed.ack(&at(1));
+        assert_eq!((owed.yielded, &owed.outstanding), (true, &Some(at(2))));
+        owed.ack(&at(2));
+        assert_eq!((owed.yielded, &owed.outstanding), (false, &None));
     }
 }
 

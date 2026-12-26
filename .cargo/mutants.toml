@@ -474,7 +474,7 @@ exclude_re = [
     #
     # The DECISIONS these bodies used to hold have been lifted out and are graded
     # offline — `pins_log_for_reader`, `tx_cap_from_env`,
-    # `image_name_memo`, `pass_must_roll`, `drain_is_complete`,
+    # `image_name_memo`, `pass_must_roll`, `Drain::read`,
     # `named_image_arity_mismatch`. What is left
     # is sequencing, I/O and error context, which is what the exclusion claims and
     # all it claims; `live_only_purity_gate` holds each body at a shrink-only
@@ -521,8 +521,6 @@ exclude_re = [
     "replace nullable_through_views -> Result<Option<bool>> with ",
     "replace introspect_pg_on -> Result<crate::source::TableIntrospection> with ",
     "replace pg_fetch_numeric_catalog_hints -> crate::error::Result<Option<HashMap<String, \\(u8, i8\\)>>> with ",
-    # 2026-10-31 #728: `note_statement` only sets `in_transaction` and `grants_pending`, both live-only; the live_cdc_column_grants:: cells kill its stub.
-    "replace MysqlChangeStream::note_statement with \\(\\)",
     # 2026-11-18 readable_columns: live catalog read; witness live_cdc_column_grants::a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql (RED in the 2026-11-15 stub run).
     "^crates/rivet-source-mysql/src/mysql/column_grants\\.rs:\\d+:\\d+: replace readable_columns \\-> Result<Vec<String>> with .*$",
     # 2026-11-18 readable_columns_of: live catalog read; witness live_cdc_column_grants::a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql (RED in the 2026-11-15 stub run).
@@ -545,8 +543,6 @@ exclude_re = [
     "^crates/rivet-source-pg/src/source/postgres/cdc\\.rs:\\d+:\\d+: replace PgChangeStream::parse -> Result<Option<ChangeEvent>> with Ok\\(None\\)$",
     # PgChangeStream::refuse_grants_moved re-reads the grants after each peek on a live client; stub run by hand 2026-11-19 (live_cdc_column_grants_postgres::a_revoke_during_a_run_is_refused_by_code_and_the_next_run_delivers_the_row_without_the_column_in_cdc_postgres RED).
     "^crates/rivet-source-pg/src/source/postgres/cdc\\.rs:\\d+:\\d+: replace PgChangeStream::refuse_grants_moved -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    # PgChangeStream::next_spooled replays a spilled tail of a live slot; stub run by hand 2026-11-19 (live_cdc_column_grants_postgres::a_spilled_transaction_delivers_no_hidden_column_in_cdc_postgres timed out, never passed).
-    "^crates/rivet-source-pg/src/source/postgres/cdc\\.rs:\\d+:\\d+: replace PgChangeStream::next_spooled -> Result<Option<ChangeEvent>> with Ok\\(None\\)$",
     # denied_by_server reads a server's typed 42501 verdict, which only a live server can raise; stub runs by hand 2026-11-19 (live_cdc_column_grants_postgres::a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remedy_in_batch_postgres RED for both).
     "^crates/rivet-source-pg/src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace denied_by_server -> Option<String> with None$",
     "^crates/rivet-source-pg/src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace == with != in denied_by_server$",
@@ -812,7 +808,7 @@ exclude_re = [
     # a run-status row in the state DB, the anchor + backfill + drain against a
     # real source, manifests in a real destination, the summary card. Every
     # decision it makes is a named predicate or a pure builder next door
-    # (`cdc_metric_row`, `cdc_summary`, `initial_snapshot_pending`, …), and its
+    # (`cdc_metric_row`, `cdc_summary`, `AdmittedStream::of`, …), and its
     # stub is caught by every live CDC test (the run captures nothing and the
     # independent readback reads zero rows). Entered the in-diff scope for the
     # peak-RSS bracket (graded live: the backfill cycle test reads

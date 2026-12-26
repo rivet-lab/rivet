@@ -267,6 +267,7 @@ fn a_corrupted_part_fails_validate_on_the_value_checksum() {
     for p in m["parts"].as_array_mut().expect("parts array") {
         if p["path"].as_str().is_some_and(|x| x.ends_with(&part_name)) {
             p["size_bytes"] = serde_json::json!(new_size);
+            p["content_fingerprint"] = serde_json::json!("");
             patched = true;
         }
     }
@@ -276,9 +277,9 @@ fn a_corrupted_part_fails_validate_on_the_value_checksum() {
     // `_SUCCESS` carries a fingerprint OF THE MANIFEST BYTES, so editing the
     // manifest staled it and validate stopped there instead
     // (`[RIVET_VERIFY_SUCCESS_STALE]`). Re-stamped with the product's own
-    // helper. That is three gates now standing between crude corruption and the
-    // value leg — size, marker freshness, and (on a store that surfaces one)
-    // md5. Each had to be satisfied to ask the question Form B answers, which is
+    // helper. That is three gates standing between crude corruption and the
+    // value leg — size, marker freshness, and the part's own bytes (md5 or
+    // fingerprint). Each had to be satisfied to ask the question Form B answers, which is
     // worth knowing on its own: the value checksum is the LAST line, not the
     // first, and everything ahead of it works.
     std::fs::write(

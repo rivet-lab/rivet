@@ -70,7 +70,7 @@ fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<init::Introsp
     let (row_estimate, total_bytes) = row_and_size.map_or((0, None), table_stats);
 
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(String, String, String, String, Option<u32>, Option<u32>)> =
+    let rows: Vec<(String, String, String, String, Option<u32>, Option<i32>)> =
         conn.exec(COLUMNS_SQL, (table,))?;
 
     if rows.is_empty() {
@@ -101,12 +101,14 @@ fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<init::Introsp
             conn,
             &init::select_all(crate::sql::dialect::SqlEngine::Mysql, &[table]),
             &ColumnOverrides::default(),
+            0,
         ),
         || Ok(Vec::new()),
     )?;
 
     let info = TableInfo {
         cdc_capture_instance: None,
+        hidden: false,
         cdc_unmineable: None,
         density: None,
         schema: String::new(),
