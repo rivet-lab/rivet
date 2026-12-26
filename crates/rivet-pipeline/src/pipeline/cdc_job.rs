@@ -1464,6 +1464,22 @@ mod tests {
         );
     }
 
+    /// The next batch run keeps or removes a dead run's parts by the mode a stream is recorded with.
+    #[test]
+    fn a_stream_is_recorded_with_its_mode_and_format() {
+        let export = crate::config::sample_export("orders");
+        let summary = super::cdc_summary("r1", &export, "success", 1, 1, 1, 1, 1, None);
+        let row = super::cdc_metric_row(&summary, None, None);
+        assert_eq!(
+            [summary.mode.as_str(), summary.format.as_str()],
+            ["cdc", "parquet"]
+        );
+        assert_eq!(
+            [row.mode.as_deref(), row.format.as_deref()],
+            [Some("cdc"), Some("parquet")]
+        );
+    }
+
     /// #196: the CDC metrics row must carry bytes_read from the summary.
     #[test]
     fn cdc_metric_row_carries_bytes_read() {
