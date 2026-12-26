@@ -81,20 +81,23 @@ fn note_retry(err: &opendal::Error, dur: Duration) {
 const DEFAULT_ONESHOT_BUDGET_MB: u64 = 64;
 
 /// The process-wide one-shot pool for a budget size, shared by every destination configured with it.
-fn oneshot_pool(config: &DestinationConfig) -> &'static AtomicI64 {
+fn oneshot_pool(config: &DestinationConfig) -> Result<&'static AtomicI64> {
     static POOLS: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<u64, &'static AtomicI64>>,
     > = std::sync::LazyLock::new(Default::default);
     let mb = config
         .oneshot_budget_mb
         .unwrap_or(DEFAULT_ONESHOT_BUDGET_MB);
+    let bytes = i64::try_from(u128::from(mb) * 1024 * 1024).map_err(|_too_big| {
+        crate::error::coded(
+            crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+            format!("destination.oneshot_budget_mb {mb} is more bytes than rivet can count"),
+        )
+    })?;
     let mut pools = POOLS.lock().unwrap_or_else(|e| e.into_inner());
-    pools.entry(mb).or_insert_with(|| {
-        let bytes = i64::try_from(mb)
-            .unwrap_or(i64::MAX)
-            .saturating_mul(1024 * 1024);
-        Box::leak(Box::new(AtomicI64::new(bytes)))
-    })
+    Ok(pools
+        .entry(mb)
+        .or_insert_with(|| Box::leak(Box::new(AtomicI64::new(bytes)))))
 }
 
 /// Releases the reserved bytes back to the pool it was taken from on drop.
@@ -229,7 +232,7 @@ impl<B: CloudBackend> CloudDestination<B> {
             prefix,
             container: config.bucket.clone().unwrap_or_default(),
             container_answered: std::sync::OnceLock::new(),
-            oneshot_budget: oneshot_pool(config),
+            oneshot_budget: oneshot_pool(config)?,
             _backend: PhantomData,
         })
     }
@@ -563,14 +566,21 @@ mod tests {
     fn an_unset_budget_is_the_64mb_pool_and_a_value_sizes_its_own() {
         assert!(
             std::ptr::eq(
-                oneshot_pool(&gcs_cfg(None)),
-                oneshot_pool(&gcs_cfg(Some(64)))
+                oneshot_pool(&gcs_cfg(None)).unwrap(),
+                oneshot_pool(&gcs_cfg(Some(64))).unwrap()
             ),
             "unset must be the historical process-wide 64 MB pool"
         );
-        assert_eq!(oneshot_pool(&gcs_cfg(Some(0))).load(Ordering::Relaxed), 0);
         assert_eq!(
-            oneshot_pool(&gcs_cfg(Some(131))).load(Ordering::Relaxed),
+            oneshot_pool(&gcs_cfg(Some(0)))
+                .unwrap()
+                .load(Ordering::Relaxed),
+            0
+        );
+        assert_eq!(
+            oneshot_pool(&gcs_cfg(Some(131)))
+                .unwrap()
+                .load(Ordering::Relaxed),
             131 * 1024 * 1024
         );
     }
@@ -597,7 +607,9 @@ mod tests {
         let dest = CloudDestination::<GcsBackend>::new_with_retries(&gcs_cfg(Some(71)), 0).unwrap();
         assert!(dest.reserve_oneshot(72 * 1024 * 1024).is_none());
         assert_eq!(
-            oneshot_pool(&gcs_cfg(Some(71))).load(Ordering::Relaxed),
+            oneshot_pool(&gcs_cfg(Some(71)))
+                .unwrap()
+                .load(Ordering::Relaxed),
             71 * 1024 * 1024,
             "a part that streams must not grow the one-shot budget"
         );

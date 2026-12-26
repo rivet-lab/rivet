@@ -1416,7 +1416,9 @@ mod tests {
         let export = crate::config::sample_export("cdc_t");
         let summary = super::cdc_summary("r_m1", &export, "success", 7, 1, 100, 10, 50, None);
         super::record_metric(&store, &config, &export, &summary);
-        let got = store.get_metrics(Some("cdc_t"), 10).unwrap();
+        let got = store
+            .get_metrics(Some(crate::state::RunScope::new("cdc_t", "pg://a/db")), 10)
+            .unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].run_id.as_deref(), Some("r_m1"));
         assert_eq!(got[0].total_rows, 7);
@@ -1628,7 +1630,7 @@ mod tests {
         stream.mode = crate::config::ExportMode::Cdc;
         stream.table = None;
         stream.tables = Some(vec!["orders".into()]);
-        stream.columns = std::collections::HashMap::new();
+        stream.columns = std::collections::BTreeMap::new();
 
         let mut recipe = crate::config::sample_export("orders");
         recipe.mode = crate::config::ExportMode::Chunked;
@@ -1641,7 +1643,7 @@ mod tests {
         recipe.parallel = 4;
         recipe.chunk_checkpoint = true;
         recipe.columns =
-            std::collections::HashMap::from([("price".into(), "decimal(10,2)".into())]);
+            std::collections::BTreeMap::from([("price".into(), "decimal(10,2)".into())]);
         stream.tuning = Some(crate::tuning::TuningConfig::default());
         recipe.tuning = None;
 
@@ -1697,7 +1699,7 @@ mod tests {
 
         let mut conflicting = stream.clone();
         conflicting.columns =
-            std::collections::HashMap::from([("orders.price".into(), "decimal(12,4)".into())]);
+            std::collections::BTreeMap::from([("orders.price".into(), "decimal(12,4)".into())]);
         let err = format!(
             "{:#}",
             crate::config::refuse_backfill_type_conflict(&conflicting, "orders", &recipe)
@@ -1707,7 +1709,7 @@ mod tests {
 
         let mut agreeing = stream.clone();
         agreeing.columns =
-            std::collections::HashMap::from([("orders.price".into(), "decimal(10,2)".into())]);
+            std::collections::BTreeMap::from([("orders.price".into(), "decimal(10,2)".into())]);
         crate::config::refuse_backfill_type_conflict(&agreeing, "orders", &recipe)
             .expect("agreement is not a conflict");
     }
@@ -1725,12 +1727,12 @@ mod tests {
         stream.table = None;
         stream.tables = Some(vec!["Orders".into()]);
         stream.columns =
-            std::collections::HashMap::from([("Orders.price".into(), "decimal(10,2)".into())]);
+            std::collections::BTreeMap::from([("Orders.price".into(), "decimal(10,2)".into())]);
         let mut recipe = crate::config::sample_export("Orders");
         recipe.table = Some("Orders".into());
         recipe.tables = None;
         recipe.cdc = None;
-        recipe.columns = std::collections::HashMap::from([("Orders.qty".into(), "int32".into())]);
+        recipe.columns = std::collections::BTreeMap::from([("Orders.qty".into(), "int32".into())]);
 
         let mut leg = synth_snapshot_export(&stream, "Orders", "dbo.orders", &dcfg);
         apply_backfill_recipe(&mut leg, &recipe, &stream, "Orders").expect("no type conflict");
@@ -1756,13 +1758,13 @@ mod tests {
         stream.table = None;
         stream.tables = Some(vec!["orders".into()]);
         stream.columns =
-            std::collections::HashMap::from([("price".into(), "decimal(14,6)".into())]);
+            std::collections::BTreeMap::from([("price".into(), "decimal(14,6)".into())]);
         let mut recipe = crate::config::sample_export("orders");
         recipe.table = Some("orders".into());
         recipe.tables = None;
         recipe.cdc = None;
         recipe.columns =
-            std::collections::HashMap::from([("orders.price".into(), "decimal(12,4)".into())]);
+            std::collections::BTreeMap::from([("orders.price".into(), "decimal(12,4)".into())]);
         let err = format!(
             "{:#}",
             crate::config::refuse_backfill_type_conflict(&stream, "orders", &recipe)
@@ -1770,7 +1772,7 @@ mod tests {
         );
         assert!(err.contains("price") && err.contains("two types"), "{err}");
         recipe.columns =
-            std::collections::HashMap::from([("orders.price".into(), "decimal(14,6)".into())]);
+            std::collections::BTreeMap::from([("orders.price".into(), "decimal(14,6)".into())]);
         crate::config::refuse_backfill_type_conflict(&stream, "orders", &recipe)
             .expect("agreement");
     }

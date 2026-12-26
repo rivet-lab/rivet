@@ -179,7 +179,7 @@ pub(crate) fn clamp_line(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         return s.to_string();
     }
-    let keep = max_chars.saturating_sub(1);
+    let keep = max_chars - 1;
     let mut out: String = s.chars().take(keep).collect();
     out.push('…');
     out

@@ -493,13 +493,13 @@ pub(crate) fn plan_compact_merges(
                 merges.push(merge(None, None));
                 return Ok(merges);
             }
-            let step = interval.saturating_mul(4000).max(1);
+            let step = (*interval).max(1).checked_mul(4000);
             let all_hi = hi_i
                 .checked_add(1)
                 .map_or_else(String::new, |h| h.to_string());
             let mut from = lo_i;
             loop {
-                let to = from.checked_add(step);
+                let to = step.and_then(|step| from.checked_add(step));
                 let bound = RangeBound {
                     column: col.to_string(),
                     lo: from.to_string(),

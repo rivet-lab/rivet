@@ -1,6 +1,6 @@
 //! The exports one invocation runs, resolved once for every entry point (`run`, `apply`, `--pool`).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::{Config, DestinationType, ExportConfig, SourceConfig};
@@ -67,7 +67,7 @@ impl RunSet {
         engines: crate::source::engine_interface::Engines,
         source: &SourceConfig,
         config_dir: &Path,
-        params: Option<&HashMap<String, String>>,
+        params: Option<&BTreeMap<String, String>>,
     ) -> Result<Vec<ExportConfig>> {
         let declared: Vec<&ExportConfig> = self.declared.iter().collect();
         partition_expand::expand_partitioned_exports(engines, &declared, source, config_dir, params)

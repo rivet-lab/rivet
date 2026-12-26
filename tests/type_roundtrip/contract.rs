@@ -1,7 +1,5 @@
 //! Offline type-mapping contracts (PR-fast; no docker).
 
-use std::collections::HashMap;
-
 use arrow::datatypes::DataType;
 use rivet_core::facade::types::{RivetType, SourceColumn};
 use rivet_core::facade::types::{
@@ -159,7 +157,7 @@ fn contract_yaml_documents_decimals_as_decimal_not_float() {
     // above, which calls `rivet_type_to_arrow`. Verified: 0 of 55 rows are
     // `tested: planned`, so no decimal escapes that check.
     // Regression guard: money columns must never route through Float64.
-    let mut seen = HashMap::new();
+    let mut seen = std::collections::BTreeMap::new();
     let raw = load_fixture("expected_contracts.yaml");
     let file: ContractsFile = serde_yaml_ng::from_str(&raw).expect("parse");
     for row in file.contracts {

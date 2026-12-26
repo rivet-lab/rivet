@@ -660,6 +660,23 @@ pub fn value_within_ceiling(
     Ok(())
 }
 
+/// The refusal of a value of `column` that `decimal(precision,scale)` cannot hold exactly.
+pub fn unheld_decimal(
+    column: &str,
+    value: impl std::fmt::Display,
+    precision: u8,
+    scale: i8,
+) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+        format!(
+            "column `{column}` holds {value}, which decimal({precision},{scale}) cannot hold \
+             exactly — rivet refuses rather than rounding it or writing NULL. Declare a \
+             `decimal(p,s)` with more digits, or remove the override."
+        ),
+    )
+}
+
 /// Refuses a batch whose decimal column holds a value wider than the column's declared precision, naming the column and the decimal.
 pub fn refuse_decimal_overflow(batch: &RecordBatch) -> Result<()> {
     use arrow::array::{Decimal128Array, Decimal256Array};

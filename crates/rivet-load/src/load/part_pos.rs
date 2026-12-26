@@ -41,7 +41,7 @@ impl Chunk {
     fn slice(&self, start: u64, len: Option<usize>) -> parquet::errors::Result<Bytes> {
         let outside = || ParquetError::General(format!("byte {start} is outside the chunk read"));
         let from = usize::try_from(start.checked_sub(self.offset).ok_or_else(outside)?)
-            .map_err(|_| outside())?;
+            .map_err(|_too_large| outside())?;
         let to = match len {
             Some(n) => from.checked_add(n).ok_or_else(outside)?,
             None => self.bytes.len(),

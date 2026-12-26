@@ -612,11 +612,14 @@ fn mysql_table_stats(url: &str, schema: Option<&str>) -> anyhow::Result<String> 
 fn pgbouncer_query(sql: &str) -> anyhow::Result<String> {
     let admin_url = crate::host_env::EnvVar::PgbouncerAdminUrl
         .var()
-        .map_err(|_| {
+        .map_err(|e| {
             crate::error::coded(
                 crate::error::codes::CONFIG_SECRET_UNSET,
-                "PGBOUNCER_ADMIN_URL not set. \
-             Example: postgresql://pgbouncer@127.0.0.1:6432/pgbouncer",
+                format!(
+                    "PGBOUNCER_ADMIN_URL {}. \
+                     Example: postgresql://pgbouncer@127.0.0.1:6432/pgbouncer",
+                    crate::host_env::why_unreadable(&e)
+                ),
             )
         })?;
     let mut client = pg_connect(&admin_url)?;

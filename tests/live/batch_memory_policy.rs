@@ -236,7 +236,7 @@ fn auto_shrink_csv_output_is_complete_and_valid() {
         .map(|f| {
             let content = std::fs::read_to_string(f).expect("read csv");
             // A header-only part (the splitter's failure signature) is 1 line.
-            content.lines().count().saturating_sub(1)
+            content.lines().skip(1).count()
         })
         .sum();
     assert_eq!(

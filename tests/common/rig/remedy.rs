@@ -70,6 +70,17 @@ pub fn refused_until(case: &str, rig: &Rig, cure: impl FnOnce()) {
 /// Judges a rig that lacks the named right; the last argument grants it.
 pub type RightJudge<'a> = &'a mut dyn FnMut(&str, &Rig, &mut dyn FnMut());
 
+/// [`refused_until`] for a login that lacks a right to read the change log: `rivet cdc` refuses it too, and writes no anchor.
+pub fn unreadable_until(case: &str, rig: &Rig, cure: impl FnOnce()) {
+    eprintln!("{case}: rivet cdc");
+    let own = tempfile::tempdir().unwrap();
+    let anchor = own.path().join("cli.ckpt");
+    let out = rig.cli_cdc_raw(false, &["--checkpoint", anchor.to_str().unwrap()]);
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    assert!(!anchor.exists(), "{case}: `rivet cdc` wrote an anchor");
+    refused_until(case, rig, cure);
+}
+
 /// What the invocation must do once a remedy has been applied.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Then<'a> {

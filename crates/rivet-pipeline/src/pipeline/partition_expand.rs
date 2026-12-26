@@ -1,6 +1,6 @@
 //! Value-based output partitioning expansion (`partition_by`).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::{ExportConfig, SourceConfig};
@@ -14,7 +14,7 @@ pub(crate) fn expand_partitioned_exports(
     selected: &[&ExportConfig],
     source: &SourceConfig,
     config_dir: &Path,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
 ) -> Result<Vec<ExportConfig>> {
     let mut out: Vec<ExportConfig> = Vec::with_capacity(selected.len());
     for export in selected {
@@ -37,7 +37,7 @@ fn expand_one(
     col: &str,
     source: &SourceConfig,
     config_dir: &Path,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
     out: &mut Vec<ExportConfig>,
 ) -> Result<()> {
     let mut src = engines

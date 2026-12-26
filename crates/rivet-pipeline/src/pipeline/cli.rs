@@ -139,11 +139,11 @@ fn scoped_metrics(
     limit: usize,
 ) -> Result<Vec<crate::state::ExportMetric>> {
     match export_name {
-        Some(name) => state.get_metrics(Some(name), limit),
+        Some(name) => state.get_metrics(Some(crate::state::RunScope::new(name, "")), limit),
         None => scoped_union(
             config,
             limit,
-            |n| state.get_metrics(Some(n), limit),
+            |n| state.get_metrics(Some(crate::state::RunScope::new(n, "")), limit),
             |m| &m.run_at,
         ),
     }
@@ -168,7 +168,7 @@ pub fn show_state(config_path: &str, json: bool) -> Result<()> {
     if states.is_empty() {
         let any_run = config.exports.iter().any(|e| {
             state
-                .get_metrics(Some(&e.name), 1)
+                .get_metrics(Some(crate::state::RunScope::new(&e.name, "")), 1)
                 .map(|m| !m.is_empty())
                 .unwrap_or(false)
         });
@@ -422,7 +422,7 @@ pub fn accept_state(
     engines: crate::source::engine_interface::Engines,
     config_path: &str,
     export_name: &str,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<()> {
     let config = Config::load_with_params(config_path, params)?;
     require_known_export(&config, config_path, export_name)?;
@@ -2156,7 +2156,7 @@ exports:
     fn state_accept_keeps_the_cursor_and_journals_the_acceptance() {
         let (dir, config_path) = setup_dir();
         let url = "url: mysql://localhost/testdb";
-        let by = |column: &str| -> std::collections::HashMap<String, String> {
+        let by = |column: &str| -> std::collections::BTreeMap<String, String> {
             [("cursor".to_string(), column.to_string())].into()
         };
         let key = |filter: &str, column: &str| {

@@ -89,7 +89,7 @@ fn parse_decimal_params(original: &str, inner: &str) -> Result<RivetType> {
         )
     })?;
 
-    let precision: u8 = precision_str.trim().parse().map_err(|_| {
+    let precision: u8 = precision_str.trim().parse().map_err(|_not_a_number| {
         crate::error::coded(
             crate::error::codes::CONFIG_COLUMN_OVERRIDE_TYPE_INVALID,
             format!(
@@ -99,7 +99,7 @@ fn parse_decimal_params(original: &str, inner: &str) -> Result<RivetType> {
             ),
         )
     })?;
-    let scale: i8 = scale_str.trim().parse().map_err(|_| {
+    let scale: i8 = scale_str.trim().parse().map_err(|_not_a_number| {
         crate::error::coded(
             crate::error::codes::CONFIG_COLUMN_OVERRIDE_TYPE_INVALID,
             format!(
@@ -134,7 +134,7 @@ fn parse_decimal_params(original: &str, inner: &str) -> Result<RivetType> {
 
 /// Parse the raw `columns:` map from `ExportConfig` into typed [`ColumnOverrides`].
 pub fn parse_column_overrides(
-    raw: &std::collections::HashMap<String, String>,
+    raw: &std::collections::BTreeMap<String, String>,
     export_name: &str,
 ) -> Result<crate::types::ColumnOverrides> {
     raw.iter()
@@ -435,7 +435,7 @@ mod error_code_tests {
             let err = super::parse_type_str(s).unwrap_err();
             crate::error::assert_coded(&err, "RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID", 1);
         }
-        let raw = std::collections::HashMap::from([("c".to_string(), "nope".to_string())]);
+        let raw = std::collections::BTreeMap::from([("c".to_string(), "nope".to_string())]);
         let err = super::parse_column_overrides(&raw, "orders").unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID", 1);
         assert!(

@@ -5,7 +5,7 @@ use anyhow::OrCode as _;
 use std::path::Path;
 
 use crate::error::Result;
-use crate::format::csv::count_csv_records;
+use crate::format::csv::csv_data_rows;
 use crate::plan::FormatType;
 
 pub fn validate_output(path: &Path, format: FormatType, expected_rows: usize) -> Result<()> {
@@ -18,7 +18,7 @@ pub fn validate_output(path: &Path, format: FormatType, expected_rows: usize) ->
                     .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
             builder.metadata().file_metadata().num_rows() as usize
         }
-        FormatType::Csv => count_csv_records(path)?.saturating_sub(1),
+        FormatType::Csv => csv_data_rows(path)?,
     };
 
     if actual != expected_rows {

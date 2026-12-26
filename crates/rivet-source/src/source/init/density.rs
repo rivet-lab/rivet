@@ -45,11 +45,22 @@ pub struct DensityProbe {
 const TRIAGE_ROWS: i64 = 50_000;
 
 /// Tier-0's honesty gate, pure for the mutation gate.
-fn span_agrees_with_claim(catalog_rows: i64, span: i64) -> bool {
-    span <= catalog_rows.saturating_mul(4).max(1_000)
+fn span_agrees_with_claim(catalog_rows: i64, span: i128) -> bool {
+    span <= (i128::from(catalog_rows) * 4).max(1_000)
 }
+
+/// The number of keys `min..=max` spans.
+pub fn key_span(min: i64, max: i64) -> i128 {
+    i128::from(max) - i128::from(min) + 1
+}
+
+/// The last key of the window of `w` keys that starts at `off`, no further than a key can go.
+pub fn window_end(off: i64, w: i64) -> i64 {
+    i64::try_from(i128::from(off) + i128::from(w) - 1).unwrap_or(i64::MAX)
+}
+
 /// Tier 0: is the catalog's small row claim trusted without probing?
-pub fn catalog_claim_trusted(catalog_rows: i64, span: i64) -> bool {
+pub fn catalog_claim_trusted(catalog_rows: i64, span: i128) -> bool {
     catalog_rows < TRIAGE_ROWS && span_agrees_with_claim(catalog_rows, span)
 }
 
@@ -59,26 +70,25 @@ pub const PROBE_W: i64 = 10_000;
 
 /// The K stratified window starts over `[min, max]`, each window `w` wide.
 pub fn stratified_offsets(min: i64, max: i64, k: usize, w: i64) -> Vec<i64> {
-    let span = max.saturating_sub(min).saturating_add(1);
+    let span = key_span(min, max);
     if span <= 0 || k == 0 || w <= 0 {
         return Vec::new();
     }
     #[expect(clippy::as_conversions)]
-    if span <= w.saturating_mul(k as i64) {
-        let n = ((span + w - 1) / w).max(1);
-        return (0..n).map(|i| min + i * w).collect();
+    if span <= i128::from(w) * k as i128 {
+        let last = i128::from(max);
+        return (i128::from(min)..=last)
+            .step_by(usize::try_from(w).unwrap_or(usize::MAX))
+            .filter_map(|at| i64::try_from(at).ok())
+            .collect();
     }
     #[expect(clippy::as_conversions)]
-    let k_i = k as i64;
-    (0..k_i)
-        .map(|i| {
-            #[expect(clippy::as_conversions)]
-            if k_i == 1 {
-                min
-            } else {
-                min + ((span - w) as f64 * i as f64 / (k_i - 1) as f64).round() as i64
-            }
-        })
+    let gaps = (k as i128 - 1).max(1);
+    let room = span - i128::from(w);
+    (0..=gaps)
+        .take(k)
+        .map(|i| i128::from(min) + (2 * room * i + gaps) / (2 * gaps))
+        .filter_map(|at| i64::try_from(at).ok())
         .collect()
 }
 
@@ -91,12 +101,12 @@ pub fn probe_trustworthy(sampled_rows: i64, k: usize) -> bool {
 /// `rows ≈ span × Σcount/(sampled key-units)`; density = mean rows per key-unit.
 #[expect(clippy::as_conversions)]
 pub fn estimate_from_windows(min: i64, max: i64, counts: &[i64], w: i64) -> (i64, f64) {
-    let span = max.saturating_sub(min).saturating_add(1);
+    let span = key_span(min, max);
     if counts.is_empty() || w <= 0 || span <= 0 {
         return (0, 0.0);
     }
     #[expect(clippy::as_conversions)]
-    let sampled_units = (counts.len() as i64).saturating_mul(w).min(span);
+    let sampled_units = (counts.len() as i128 * i128::from(w)).min(span);
     let total: i64 = counts.iter().sum();
     #[expect(clippy::as_conversions)]
     let density = total as f64 / sampled_units as f64;
@@ -111,7 +121,7 @@ mod tests {
     fn only_a_small_claim_with_an_agreeing_span_is_trusted() {
         assert!(catalog_claim_trusted(1_000, 1_000));
         assert!(
-            !catalog_claim_trusted(TRIAGE_ROWS, TRIAGE_ROWS),
+            !catalog_claim_trusted(TRIAGE_ROWS, TRIAGE_ROWS.into()),
             "not small"
         );
         assert!(!catalog_claim_trusted(1_000, 51_000), "frozen statistics");
@@ -132,6 +142,24 @@ mod tests {
         for pair in offs.windows(2) {
             assert!(pair[0] < pair[1], "offsets strictly increase");
         }
+    }
+
+    /// Keys from the first to the last one a 64-bit integer holds: the span, the windows and the estimate keep the whole width.
+    #[test]
+    fn a_key_over_the_whole_integer_range_is_sampled_to_its_end() {
+        let (min, max, w) = (i64::MIN, i64::MAX, 10_000i64);
+        assert_eq!(key_span(min, max), 1i128 << 64);
+        assert!(!catalog_claim_trusted(1_000, key_span(min, max)));
+        let offs = stratified_offsets(min, max, 50, w);
+        assert_eq!(offs.len(), 50);
+        assert_eq!(offs[0], min);
+        assert!(offs.is_sorted());
+        assert!(offs[25] > -1_000_000_000_000_000_000);
+        assert_eq!(window_end(offs[49], w), max);
+        assert_eq!(window_end(max, w), max);
+        assert_eq!(window_end(10, 5), 14);
+        assert_eq!(stratified_offsets(max - 3, max, 50, 2), [max - 3, max - 1]);
+        assert_eq!(estimate_from_windows(min, max, &[0; 50], w), (0, 0.0));
     }
 
     /// A span smaller than K×W degrades to contiguous FULL coverage, never a widened W (the COUNT cost bound stays k×w rows).

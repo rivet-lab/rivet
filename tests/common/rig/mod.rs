@@ -29,7 +29,7 @@ mod oracle;
 mod remedy;
 pub use remedy::{
     Refused, Remedy, RightJudge, Then, Walk, assert_names_the_columns_left_out, assert_refused,
-    refused_until,
+    refused_until, unreadable_until,
 };
 mod sabotage;
 pub use sabotage::{Damage, Stopped, Survived};
@@ -1209,15 +1209,22 @@ impl CdcScenario {
     }
 
     /// The PostgreSQL scenario with its slot made again as a `test_decoding` one, which rivet reads with its text parser.
-    pub fn on_text_slot(mut self) -> Self {
-        let argv = self.rig.cdc_cli_argv(false);
-        let at = argv.iter().position(|a| a == "--slot").expect("--slot");
-        let ScnExec::Pg(client) = &mut self.exec else {
+    pub fn on_text_slot(self) -> Self {
+        let (mut scn, slot) = self.without_slot();
+        let ScnExec::Pg(client) = &mut scn.exec else {
             panic!("only a PostgreSQL scenario has a slot")
         };
-        drop(super::pg::Slot::new(argv[at + 1].clone()));
-        super::pg::text_slot(client, &argv[at + 1]);
-        self
+        crate::common::pg::text_slot(client, &slot);
+        scn
+    }
+
+    /// The PostgreSQL scenario with its slot and publication gone, so that the first run makes them; the slot's name.
+    pub fn without_slot(self) -> (Self, String) {
+        let argv = self.rig.cdc_cli_argv(false);
+        let at = argv.iter().position(|a| a == "--slot").expect("--slot");
+        let slot = argv[at + 1].clone();
+        drop(crate::common::pg::Slot::new(slot.clone()));
+        (self, slot)
     }
 
     /// MongoDB (replica set :27018): a fresh database, one uniquely named collection, unpinned and
