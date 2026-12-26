@@ -175,6 +175,14 @@ mod tests {
         assert_eq!(rows_that_fit(&held, &buckets, 1), buckets.len());
     }
 
+    /// A stored day is its midnight, and a finer unit falls to the second it lies in.
+    #[test]
+    fn every_unit_reads_as_epoch_seconds() {
+        assert_eq!(to_epoch_seconds(3, PartitionUnit::Days), 259_200);
+        assert_eq!(to_epoch_seconds(3, PartitionUnit::Seconds), 3);
+        assert_eq!(to_epoch_seconds(-1, PartitionUnit::Millis), -1);
+    }
+
     /// A part already at the cap takes nothing further.
     #[test]
     fn a_full_part_accepts_no_new_bucket() {

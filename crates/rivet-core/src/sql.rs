@@ -1185,6 +1185,7 @@ mod tests {
             Some("name".to_string())
         );
         assert_eq!(split_select_list("a, /* x, y */ b"), ["a", " /* x, y */ b"]);
+        assert_eq!(split_select_list("a), (b, c), d"), ["a)", " (b, c)", " d"]);
     }
 
     #[test]

@@ -1166,6 +1166,14 @@ mod tests {
             vec![vec!["gs://b/scattered.parquet".to_string()]],
             "1,001 rows can touch at most 1,001 partitions, whatever they span"
         );
+        let later: Vec<i64> = scattered.iter().map(|t| t + DAY).collect();
+        ts_file(dir.path(), "later.parquet", &later, true);
+        let both = ["gs://b/scattered.parquet", "gs://b/later.parquet"].map(String::from);
+        assert_eq!(
+            plan_load_batches(&store, &both, &key).unwrap(),
+            vec![both.to_vec()],
+            "2,002 rows of two files fit one job"
+        );
     }
 
     /// Files that are each narrow but together wide load in BATCHES.

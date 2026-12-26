@@ -1497,6 +1497,20 @@ mod tests {
         );
     }
 
+    /// The warning names the bytes and rows of one chunk and the chunk size that brings it under the limit.
+    #[test]
+    fn check_oversized_chunk_names_what_a_chunk_reads_and_the_size_that_fits() {
+        let e = cfg("mode: chunked\nchunk_column: id\nchunk_size: 1000000\n");
+        let w = check_oversized_chunk(&e, Some(10_000_000), Some(512), Some("0"), Some("9999999"))
+            .unwrap();
+        for said in [
+            "scan ~488 MB (~1000000 rows × ~512 B/row)",
+            "chunk_size around 524288 to keep each chunk under ~256 MB",
+        ] {
+            assert!(w.contains(said), "{w}");
+        }
+    }
+
     #[test]
     fn check_oversized_chunk_low_cardinality_range_key_does_not_phantom_warn() {
         let e = cfg("mode: chunked\nchunk_column: amount\nchunk_size: 100000\n");
