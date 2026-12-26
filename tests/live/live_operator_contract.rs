@@ -2253,21 +2253,57 @@ fn a_partition_token_without_partition_by_is_refused_by_every_command(kind: Sour
 
 /// A change stream whose login lacks a right to read the log: check, doctor and run give one refusal, and pass once it is granted.
 fn a_stream_its_login_may_not_read_is_refused_by_every_command(kind: SourceType) {
+    each_missing_log_right(kind, &mut |right, rig, grant| {
+        unreadable_until(right, rig, grant)
+    });
+    if kind == SourceType::Mssql {
+        use crate::live_cdc_column_grants_mssql as grants;
+        grants::a_computed_column_is_refused_without_its_formula_and_delivered_after_the_printed_grant();
+        grants::a_computed_column_over_a_column_left_out_of_the_capture_is_refused();
+    }
+}
+
+/// The stand entry of the logins of [`each_missing_log_right`], the scope they take it in, and what hands their streams to a judge.
+type LogRights = (((&'static str, &'static str), Scope), fn(RightJudge<'_>));
+
+/// The [`LogRights`] of the source `kind`.
+fn log_rights(kind: SourceType) -> LogRights {
+    let shared = (stream_entry(kind), Scope::ObjectsOnly);
     match kind {
-        SourceType::Postgres => crate::live_cdc::a_stream_waits_for_each_right(),
-        SourceType::Mysql => crate::live_cdc_column_grants::a_stream_waits_for_each_right(),
-        SourceType::Mssql => {
-            use crate::live_cdc_column_grants_mssql as grants;
-            grants::a_stream_waits_for_each_right();
-            grants::a_computed_column_is_refused_without_its_formula_and_delivered_after_the_printed_grant();
-            grants::a_computed_column_over_a_column_left_out_of_the_capture_is_refused();
-        }
+        SourceType::Postgres => (shared, crate::live_cdc::a_stream_waits_for_each_right),
+        SourceType::Mysql => (
+            shared,
+            crate::live_cdc_column_grants::a_stream_waits_for_each_right,
+        ),
+        SourceType::Mssql => (
+            (stream_entry(kind), Scope::InTurn),
+            crate::live_cdc_column_grants_mssql::a_stream_waits_for_each_right,
+        ),
         #[cfg(not(feature = "oracle"))]
         SourceType::Oracle => unreachable!("the Oracle cell needs the `oracle` feature"),
         #[cfg(feature = "oracle")]
-        SourceType::Oracle => crate::live_cdc_column_grants_oracle::a_stream_waits_for_each_right(),
-        SourceType::Mongo => crate::live_cdc_column_grants_mongo::a_stream_waits_for_each_right(),
+        SourceType::Oracle => (
+            shared,
+            crate::live_cdc_column_grants_oracle::a_stream_waits_for_each_right,
+        ),
+        SourceType::Mongo => (
+            (
+                (MongoAuthRs::NAME, MongoAuthRs::SERVICE),
+                Scope::ObjectsOnly,
+            ),
+            crate::live_cdc_column_grants_mongo::a_stream_waits_for_each_right,
+        ),
     }
+}
+
+/// The stand entry the logins of [`each_missing_log_right`] live on, and the scope they take it in.
+pub(crate) fn log_right_entry(kind: SourceType) -> ((&'static str, &'static str), Scope) {
+    log_rights(kind).0
+}
+
+/// Hands `judge` a change stream of the source `kind` per right to read the log that its login lacks.
+pub(crate) fn each_missing_log_right(kind: SourceType, judge: RightJudge<'_>) {
+    log_rights(kind).1(judge)
 }
 
 /// A stream over a column whose name is lower case and starts with an underscore delivers its changes.
@@ -2283,7 +2319,7 @@ fn a_stream_over_an_underscored_column_is_delivered(kind: SourceType) {
 }
 
 /// The CDC stream of the source `kind` a checkpoint row walks, `initial: snapshot` from its first run.
-fn checkpoint_stream(kind: SourceType, tag: &str) -> CdcScenario {
+pub(crate) fn checkpoint_stream(kind: SourceType, tag: &str) -> CdcScenario {
     stream_with_column(kind, tag, None, |r| r.cdc("initial: snapshot"))
 }
 
@@ -2319,17 +2355,13 @@ fn stream_with_column(
     }
 }
 
-/// RIVET_SOURCE_CDC_CHECKPOINT_SHARED on the source `kind`: a second config of the stream (its own export, destination and slot, one checkpoint) read the checkpoint first; this export is refused on every attempt, its own checkpoint or the other config deleted delivers, the shared file deleted does not.
-fn a_checkpoint_another_config_reads_is_refused_and_walked_out(kind: SourceType) {
-    needs_stream::<()>(kind);
-    let mut s = checkpoint_stream(kind, "oc_ckshare");
-    s.insert(1);
-    s.settle();
-    let config = s.rig.config_path();
+/// Run `other.yaml`, written beside the config of `rig`: the same stream and checkpoint under an export, a destination and (PostgreSQL) a slot of its own.
+pub(crate) fn another_config_reads_the_checkpoint(rig: &Rig) -> Option<Slot> {
+    let config = rig.config_path();
     let dir = config.parent().expect("the rig's directory").to_path_buf();
     let mine = std::fs::read_to_string(&config).expect("the rendered config");
-    let name = s.rig.export_name().to_string();
-    let out = s.rig.out_dir().display().to_string();
+    let name = rig.export_name().to_string();
+    let out = rig.out_dir().display().to_string();
     let mut other = mine
         .replace(
             &format!("- name: {name}\n"),
@@ -2339,7 +2371,7 @@ fn a_checkpoint_another_config_reads_is_refused_and_walked_out(kind: SourceType)
             &format!("path: \"{out}\""),
             &format!("path: \"{out}_other\""),
         );
-    let _slot = mine.split("slot: ").nth(1).map(|rest| {
+    let slot = mine.split("slot: ").nth(1).map(|rest| {
         let slot = rest
             .split([',', '}', '\n', ' '])
             .next()
@@ -2354,13 +2386,25 @@ fn a_checkpoint_another_config_reads_is_refused_and_walked_out(kind: SourceType)
         "{other}"
     );
     std::fs::write(dir.join("other.yaml"), &other).unwrap();
-    let other_cfg = dir.join("other.yaml");
     let first = run_rivet_in_dir(&dir, &["run", "--config", "other.yaml"], &[]);
     assert!(
         first.status.success(),
         "the other config reads first:\n{}",
         String::from_utf8_lossy(&first.stderr)
     );
+    slot
+}
+
+/// RIVET_SOURCE_CDC_CHECKPOINT_SHARED on the source `kind`: a second config of the stream (its own export, destination and slot, one checkpoint) read the checkpoint first; this export is refused on every attempt, its own checkpoint or the other config deleted delivers, the shared file deleted does not.
+fn a_checkpoint_another_config_reads_is_refused_and_walked_out(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut s = checkpoint_stream(kind, "oc_ckshare");
+    s.insert(1);
+    s.settle();
+    let config = s.rig.config_path();
+    let dir = config.parent().expect("the rig's directory").to_path_buf();
+    let _slot = another_config_reads_the_checkpoint(&s.rig);
+    let other_cfg = dir.join("other.yaml");
     s.insert(2);
     s.settle();
     let own = dir.join("own.ckpt");

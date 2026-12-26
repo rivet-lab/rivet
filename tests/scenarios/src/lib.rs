@@ -16,6 +16,7 @@ pub mod fuzz;
 pub mod kind;
 pub mod leftover;
 pub mod partition;
+pub mod phase;
 pub mod runner;
 pub mod side;
 pub mod source_method;

@@ -37,8 +37,8 @@ mod materialize;
 mod oracle;
 mod remedy;
 pub use remedy::{
-    Refused, Remedy, Then, Walk, assert_names_the_columns_left_out, assert_refused, refused_until,
-    unreadable_until,
+    Refused, Remedy, RightJudge, Then, Walk, assert_names_the_columns_left_out, assert_refused,
+    refused_until, unreadable_until,
 };
 mod sabotage;
 pub use sabotage::{Damage, Stopped, Survived};

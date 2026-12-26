@@ -633,7 +633,8 @@
         "core",
         "lean",
         "full",
-        "mongo"
+        "mongo",
+        "object-stores"
       ],
       "half": null,
       "seed_sql": null,
@@ -669,7 +670,8 @@
         "smoke-mysql",
         "smoke-mssql",
         "smoke-oracle",
-        "smoke-mongo"
+        "smoke-mongo",
+        "object-stores"
       ],
       "half": null,
       "seed_sql": null,
@@ -700,7 +702,8 @@
         "core",
         "lean",
         "full",
-        "mongo"
+        "mongo",
+        "object-stores"
       ],
       "half": null,
       "seed_sql": null,
@@ -1130,7 +1133,8 @@
       "stacks": [
         "lean",
         "full",
-        "mongo"
+        "mongo",
+        "smoke-mongo"
       ],
       "half": null,
       "seed_sql": null,

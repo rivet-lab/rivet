@@ -70,3 +70,45 @@ There is no count for I3: the copies of a run decision in check, doctor and plan
 - A seam PR lowers the D5 pin it makes redundant in the same PR.
 - Not covered by this ADR, and candidates for the same treatment: state, lease and checkpoint identity (one key for export + source + destination); docs checked against clap, schema and the error registry; network calls x silent peer.
 - Cost: a seam refactor touches every call site of its class once. The alternative measured over two weeks is one new instance per audit per class.
+
+---
+
+## Amendment (2026-12-25): a refusal known before the run is graded on every pre-run command
+
+**Why.** A search of 2026-12-25 found seven decisions written twice whose copies already answered differently. `check_equals_run` was green on the same code. Measured on 710923f over five engines (1862 PASS, 78 accepted RED, 119 NOT_GRADED):
+
+- 19 of the 23 stored-state codes were printed as NOT_GRADED in a passing test. Three of them were among the seven.
+- An accepted RED row named a command and two codes, not a cell, so a new cell with the same codes was accepted too.
+- `check` and `doctor` asked again after each of 2461 refused runs of the existing live tests differed from `run` in about twenty more cases, most of them stored state and the destination prefix.
+
+"One error code is raised in one place" was considered and is not the rule: 118 of the 235 codes are raised in more than one function, many for a good reason (each engine's converter refuses its own value), and it would have caught none of the seven. Their code was raised in one place, or there was no code; `check` did not ask that place.
+
+I3 now reads: a pre-run command passes only what `run` will do from the config, the catalog, the server settings, **the stored state and the destination prefix**.
+
+### D6 - The code axis of I3
+
+1. The phase table (`tests/scenarios/src/phase.rs`) holds every registered code and does not compile without a new one. Its row for a code says when the code is decided: before the run (config, catalog, server settings, stored state, destination prefix) or later (a value, the run itself, a service that stops answering it, a flag of `run`, another command).
+2. A code decided before the run names its cell: an offline probe, a `check_equals_run` case, or a live test that provokes it with a plain `run`. A row with no cell does not compile.
+3. In that cell `check`, `doctor` and `plan` refuse with the code and exit of `run`. The live rig asks them after every refused plain `run`, so each existing refusal test is a cell and no second matrix is written. A `run` with a flag the pre-run commands do not take (`--resume`, `--force`) is not compared, a `run --strict` is compared with `check --strict`, and `plan` is asked for a batch export only: it plans no change stream.
+4. A code that is decided before the run in one case and by a value in another (`SOURCE_CDC_TRUNCATED`: a table created again, or a truncate in the log) is compared only in the cells its row names.
+5. A cell names the code it provokes. A cell in which `run` ends otherwise is RED, not NOT_GRADED.
+6. An accepted RED row names its mode and shape. The list only shrinks, and a new cell never enters it.
+7. The matrix blocks a pull request: one CI job per engine, required through the `Tests` check. The comparison inside the other live tests runs nightly.
+
+What it does not catch: a second copy that has no code of its own and still answers the same. It is caught when the copies disagree on a cell. A result that differs without a refusal (rows lost with exit 0) is graded by the delivered rows, not by this axis.
+
+### D7 - Limits on size
+
+A class that collects decisions is where a second copy goes unseen. Owner's numbers of 2026-12-25, with no exception list:
+
+| Limit | Number | How it is counted |
+|---|---|---|
+| own fields of a struct | 10 | every field that is not plain `pub`; a fully open record does not count |
+| own methods of a type | 30 | summed over its inherent `impl` blocks |
+| length of a function | 150 code lines, then 100 | clippy `too_many_lines` |
+
+Each limit lands as a lint at zero hits, after the types over it are split; until then nothing holds it.
+
+### State of the amendment
+
+Built with it: the phase of every code and the cell of every code decided before the run (D6.1, D6.2; the phase table names a graded scenario row that holds the code, checked when it compiles), the shape-bound accepted list (D6.6), setting cases that must provoke their own code (D6.5), six more offline probes, the CI job (D6.7), and the comparison in the live rig (D6.3, D6.4; `Rig::held_to_the_pre_run_commands`, with no exception list).
