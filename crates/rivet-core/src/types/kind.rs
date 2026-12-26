@@ -1,6 +1,5 @@
 //! The common kinds: types that mean the same on every engine, classified once from a `RivetType`.
 
-use crate::types::kind_doc;
 use crate::types::{RivetType, TimeUnit};
 
 crate::enum_with_all! {
@@ -188,7 +187,7 @@ pub fn assert_engine_only_rows_are_declared(
         answered, seen,
         "{engine:?}: the kinds the engine answers are not the kinds its rows read"
     );
-    kind_doc::assert_doc_column_matches(engine, &seen);
+    crate::types::kind_doc::assert_doc_column_matches(engine, &seen);
     assert_rows_are_declared(engine, rows);
 }
 

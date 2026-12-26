@@ -6,7 +6,7 @@ use std::time::Instant;
 use crate::config::{CDC_SILENT_STOP, SourceType};
 use crate::error::Result;
 use crate::source::cdc::{
-    ChangeEvent, ChangeStream, Position, RowImage, TxnSeq, open_partial_image_refusal, sink,
+    ChangeEvent, ChangeStream, Position, RowImage, TxnSeq, open_partial_image_refusal,
 };
 
 /// What a drain's read found.
@@ -44,7 +44,8 @@ impl Silence {
 
     /// The stream handed out `ev`: a change of `tables`, or of any table when none is named, starts the count again.
     fn heard(&mut self, engine: SourceType, tables: &[String], ev: &ChangeEvent) {
-        let named = |t: &String| sink::table_matches(engine, t, &ev.schema, &ev.table);
+        let named =
+            |t: &String| crate::source::cdc::sink::table_matches(engine, t, &ev.schema, &ev.table);
         if self.since.is_some() && (tables.is_empty() || tables.iter().any(named)) {
             self.since = Some(Instant::now());
         }

@@ -17,6 +17,7 @@ use crate::common::pg;
 use crate::common::refusal;
 use crate::common::runner;
 use crate::common::runner::RIVET_BIN;
+use crate::common::unique_name;
 
 /// Builder for a single-export rivet config. Defaults: parquet, local
 /// destination inside the rig's tempdir, `until_current` CDC runs.
@@ -37,6 +38,7 @@ mod oracle;
 mod remedy;
 pub use remedy::{
     Refused, Remedy, Then, Walk, assert_names_the_columns_left_out, assert_refused, refused_until,
+    unreadable_until,
 };
 mod sabotage;
 pub use sabotage::{Damage, Stopped, Survived};
@@ -844,7 +846,7 @@ impl Rig {
         // CLEARS the directory it hands back, so they were deleting each other's
         // output as well. Loud, but only because the oracle is strict.
         let (host, container) =
-            env::live_shared_workdir(&crate::common::unique_name(&format!("rig_{}", self.name)));
+            env::live_shared_workdir(&unique_name(&format!("rig_{}", self.name)));
         self.dest_override = Some(host);
         self.oracle_container_dir = Some(container);
         self
@@ -1141,7 +1143,7 @@ impl CdcScenario {
                 Self::oracle_with(label, |rig, _| shape(rig, "ID"))
             }
             crate::common::LiveSource::Mongo => {
-                let collection = crate::common::unique_name(label);
+                let collection = unique_name(label);
                 Self::mongo_collection_with(label, &collection, |rig, _| shape(rig, "_id"))
             }
         };
@@ -1164,7 +1166,7 @@ impl CdcScenario {
     /// run is the anchor. For scenarios whose subject is that first run.
     pub fn mysql_with(label: &str, cols: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
         use mysql::prelude::Queryable as _;
-        let table = crate::common::unique_name(label);
+        let table = unique_name(label);
         let mut conn = cdc_conn();
         conn.query_drop(format!("CREATE TABLE {table} ({cols})"))
             .unwrap();
@@ -1197,8 +1199,8 @@ impl CdcScenario {
         ids: std::ops::RangeInclusive<i64>,
         shape: impl FnOnce(Rig, &str) -> Rig,
     ) -> Self {
-        let table = crate::common::unique_name(label);
-        let slot = crate::common::unique_name(&format!("{label}_slot"));
+        let table = unique_name(label);
+        let slot = unique_name(&format!("{label}_slot"));
         let sguard = pg::Slot::new(slot.clone());
         let mut client = postgres::Client::connect(env::postgres_cdc_url(), postgres::NoTls)
             .expect("connect postgres-cdc");
@@ -1246,7 +1248,7 @@ impl CdcScenario {
 
     /// [`Self::mongo_with`] on the replica set member listening on `PORT`.
     pub fn mongo_on(port: u16, label: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
-        Self::mongo_collection_on(port, label, &crate::common::unique_name(label), shape)
+        Self::mongo_collection_on(port, label, &unique_name(label), shape)
     }
 
     /// [`Self::mongo_with`] with the collection named `collection`: a warehouse that every cell shares one schema of needs the table named per cell.
@@ -1265,7 +1267,7 @@ impl CdcScenario {
         collection: &str,
         shape: impl FnOnce(Rig, &str) -> Rig,
     ) -> Self {
-        let db = crate::common::unique_name(label);
+        let db = unique_name(label);
         let table = collection.to_string();
         let m = mongo::MongoTest::connect(port, &db);
         m.drop_collection(&table);
@@ -1320,7 +1322,7 @@ impl CdcScenario {
 
     /// [`Self::mssql`] shaped before the first run, unpinned — see [`Self::mysql_with`].
     pub fn mssql_with(label: &str, cols: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
-        let table = crate::common::unique_name(label);
+        let table = unique_name(label);
         let ci = format!("dbo_{table}");
         mssql::mssql_cdc_exec(&format!("CREATE TABLE dbo.{table} ({cols})"));
         // Build the drop guard RIGHT AFTER CREATE, BEFORE sp_cdc_enable_* — a
@@ -1706,7 +1708,7 @@ mod rig_render_goldens {
             Rig::mongo_batch("t").export_name(),
             Rig::mongo_cdc("t").export_name()
         );
-        let minted = crate::common::unique_name("t");
+        let minted = unique_name("t");
         assert_eq!(Rig::pg_batch(&minted).export_name(), minted);
     }
 

@@ -3,8 +3,7 @@
 use arrow::datatypes::DataType;
 use serde::Serialize;
 
-use crate::types::ident;
-use crate::types::{RivetType, TimeUnit, TypeFidelity, TypeMapping};
+use crate::types::{RivetType, TypeFidelity, TypeMapping};
 
 crate::enum_with_all! {
     /// A supported downstream warehouse target.
@@ -63,10 +62,12 @@ impl ExportTarget {
 
     /// Flags a column name `rivet load` renames (BigQuery look-alikes) or refuses.
     fn grade_column_name(self, spec: &mut TargetColumnSpec) {
-        if self == ExportTarget::DuckDb || ident::is_safe_load_ident(&spec.column_name) {
+        if self == ExportTarget::DuckDb
+            || crate::types::ident::is_safe_load_ident(&spec.column_name)
+        {
             return;
         }
-        let (status, note) = match ident::latin_fold(&spec.column_name) {
+        let (status, note) = match crate::types::ident::latin_fold(&spec.column_name) {
             Some(latin) if self == ExportTarget::BigQuery => (
                 TargetStatus::Warn,
                 format!("Cyrillic look-alike letters: loads as `{latin}`"),
@@ -553,7 +554,10 @@ fn snowflake_recovery_sql(specs: &[TargetColumnSpec], table: &str) -> String {
 }
 
 mod bigquery {
-    use super::*;
+    use crate::types::target::{
+        BqType, Resolved, TargetColumnSpec, TargetInput, unsupported_reason,
+    };
+    use crate::types::{RivetType, TimeUnit};
 
     /// BigQuery NUMERIC precision/scale limits.
     const NUMERIC_MAX_P: u8 = 29;
@@ -682,7 +686,10 @@ mod bigquery {
 }
 
 mod duckdb {
-    use super::*;
+    use crate::types::target::{
+        DuckType, Resolved, TargetColumnSpec, TargetInput, unsupported_reason,
+    };
+    use crate::types::{RivetType, TimeUnit};
 
     pub(super) fn resolve(input: &TargetInput<'_>) -> TargetColumnSpec {
         native(input.rivet_type).into_spec(input)
@@ -748,7 +755,10 @@ mod duckdb {
 }
 
 mod snowflake {
-    use super::*;
+    use crate::types::target::{
+        Resolved, SfType, TargetColumnSpec, TargetInput, unsupported_reason,
+    };
+    use crate::types::{RivetType, TimeUnit};
 
     /// Snowflake NUMBER precision and scale limits.
     const NUMBER_MAX_P: u8 = 38;
@@ -994,9 +1004,11 @@ pub(crate) fn clickhouse_range(kind: TemporalKind) -> ValueRange {
 }
 
 mod clickhouse {
-    use crate::types::target;
-
-    use super::*;
+    use crate::types::target::{
+        ChType, Resolved, TargetColumnSpec, TargetInput, TemporalKind, clickhouse_range,
+        unsupported_reason,
+    };
+    use crate::types::{RivetType, TimeUnit};
 
     pub(super) fn resolve(input: &TargetInput<'_>) -> TargetColumnSpec {
         native(input.rivet_type).into_spec(input)
@@ -1060,7 +1072,10 @@ mod clickhouse {
                 };
                 Resolved::diverge(
                     ChType::Decimal64(p),
-                    ChType::DateTime64(p, Some(target::CLICKHOUSE_TIMESTAMP_ZONE.into())),
+                    ChType::DateTime64(
+                        p,
+                        Some(crate::types::target::CLICKHOUSE_TIMESTAMP_ZONE.into()),
+                    ),
                     "ClickHouse has no TIME type: rivet load declares seconds since midnight as \
                      Decimal64, keeping the fraction; a plain Parquet autoload reads the time as \
                      a DateTime64 on 1970-01-01",
@@ -1076,7 +1091,10 @@ mod clickhouse {
                 };
                 let range = clickhouse_range(TemporalKind::Timestamp);
                 Resolved::warn(
-                    ChType::DateTime64(p, Some(target::CLICKHOUSE_TIMESTAMP_ZONE.into())),
+                    ChType::DateTime64(
+                        p,
+                        Some(crate::types::target::CLICKHOUSE_TIMESTAMP_ZONE.into()),
+                    ),
                     format!(
                         "{} holds {}; rivet load refuses a part holding a value outside it, pushed \
                          or pulled through a named collection, but any other reader of the Parquet \

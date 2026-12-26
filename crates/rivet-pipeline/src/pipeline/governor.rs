@@ -607,7 +607,7 @@ mod tests {
         );
         let drain = src.find("Some(governor),").expect("drain call site");
         let bail = src
-            .find("super::incomplete_run_check(")
+            .find("chunked::incomplete_run_check(")
             .expect("the incomplete-run bail");
         assert!(
             drain < bail,

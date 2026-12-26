@@ -237,7 +237,7 @@ pub struct ExportConfig {
     /// Change-data-capture settings, required when `mode: cdc`. Reuses the
     /// export's `table`, `destination`, and `format`; carries only the
     /// CDC-specific knobs (resume checkpoint, per-engine stream params).
-    #[serde(default, deserialize_with = "super::cdc::read_cdc_block")]
+    #[serde(default, deserialize_with = "crate::config::cdc::read_cdc_block")]
     pub cdc: Option<CdcExportConfig>,
     pub cursor_column: Option<String>,
     /// Secondary column for [`IncrementalCursorMode::Coalesce`] only (see ADR-0007).

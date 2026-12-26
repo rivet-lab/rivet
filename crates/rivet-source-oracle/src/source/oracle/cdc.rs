@@ -1285,19 +1285,29 @@ fn enter_the_root(conn: &Connection, con_name: &str) -> Result<()> {
     }
     let switched = conn.execute("ALTER SESSION SET CONTAINER = CDB$ROOT", &[]);
     switched.map(drop).ora().map_err(|e| {
-        if crate::source::oracle::privilege_denied(&e) {
-            crate::source::cdc::log_unreadable(
-                "oracle",
-                &format!("{e:#}"),
-                crate::source::cdc::ORACLE_CDC_HINT,
-            )
-        } else {
+        denied_log(e, |e| {
             e.context(
                 "oracle cdc: the capture user must be a COMMON user (C##…) with SET \
                  CONTAINER, LOGMINING and EXECUTE_CATALOG_ROLE granted CONTAINER=ALL",
             )
-        }
+        })
     })
+}
+
+/// `e` as the refusal of an unreadable log when the server denied a right, `otherwise` of it when it did not.
+fn denied_log(
+    e: anyhow::Error,
+    otherwise: impl FnOnce(anyhow::Error) -> anyhow::Error,
+) -> anyhow::Error {
+    if crate::source::oracle::privilege_denied(&e) {
+        crate::source::cdc::log_unreadable(
+            "oracle",
+            &format!("{e:#}"),
+            crate::source::cdc::ORACLE_CDC_HINT,
+        )
+    } else {
+        otherwise(e)
+    }
 }
 
 /// Switch to the root and read the database identity; refuse a source that cannot be mined.
@@ -1307,6 +1317,7 @@ fn root_identity(conn: &Connection, con_name: String, con_dbid: String) -> Resul
         incarnation = pdb_incarnation(conn)?;
         enter_the_root(conn, &con_name)?;
     }
+    refuse_an_unreadable_log(conn)?;
     let r = rows(
         conn,
         "SELECT TO_CHAR(dbid), db_unique_name, TO_CHAR(resetlogs_change#), log_mode, \
@@ -1353,7 +1364,8 @@ fn low_water_here(conn: &Connection) -> Result<u64> {
         conn,
         "SELECT TO_CHAR(d.current_scn), TO_CHAR(t.start_scn) \
            FROM v$database d LEFT JOIN v$transaction t ON 1 = 1",
-    )?;
+    )
+    .map_err(|e| denied_log(e, |e| e))?;
     let parse = |c: &Option<String>| c.as_deref().and_then(|s| s.parse::<u64>().ok());
     let current = r.first().and_then(|r| r.first().and_then(parse));
     let starts: Option<Vec<u64>> = r
@@ -1786,7 +1798,6 @@ impl OracleChangeStream {
         };
         let low_water = low_water_here(&conn)?;
         let identity = root_identity(&conn, con_name, con_dbid)?;
-        refuse_an_unreadable_log(&conn)?;
         let frontier = pin_frontier(&conn, low_water)?;
         let from = match Position::load(checkpoint)? {
             Some(pos) => resumed_from(&pos, checkpoint, &identity)?,
