@@ -398,12 +398,11 @@ pub(crate) fn claim_run<'s>(
         state.newest_running_run(export, &source)?.as_deref(),
         plan.strategy.is_resumable(),
     );
-    if seeded!("live-run-refusal-without-a-code", true, false) {
-        #[expect(clippy::disallowed_methods, reason = "the seeded uncoded run refusal")]
-        let uncoded = anyhow::Error::msg(refusal);
-        return Err(uncoded);
-    }
-    crate::rivet_bail!(crate::error::codes::STATE_RUN_IN_PROGRESS, "{}", refusal)
+    Err(seeded!(
+        "live-run-refusal-without-a-code",
+        crate::seeded::uncoded(refusal),
+        crate::error::coded(crate::error::codes::STATE_RUN_IN_PROGRESS, refusal)
+    ))
 }
 
 /// Under the run lease, recover a chunk run whose process died.

@@ -16,7 +16,7 @@ fn the_plan_coder_names_a_missing_relation_and_keeps_any_other_error() {
     let missing = || {
         let (url, _queries) = answering_server(Answer::Error("42P01"));
         let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
-        anyhow::Error::new(client.query("SELECT 1", &[]).unwrap_err())
+        anyhow::Error::uncoded(client.query("SELECT 1", &[]).unwrap_err())
     };
     let export = crate::config::sample_export("orders");
     let coded = missing_relation_of(&export)(missing());
@@ -85,9 +85,7 @@ fn an_unreachable_postgres_baseline_leg_with_an_override_is_refused_as_not_admit
     let mut config = one_export_config("postgres", "").unwrap();
     config.exports[0].columns = [("id".to_string(), "string".to_string())].into();
     let leg = named_leg(&config, "agree_int_only");
-    let mut src = crate::engines::ENGINES
-        .create_source(&config.source)
-        .map_err(|e| format!("{e:#}"));
+    let mut src = crate::engines::ENGINES.create_source(&config.source);
     assert!(src.is_err(), "the fixture source must be unreachable");
     let err = plan_and_admit(
         Probe {
@@ -243,7 +241,7 @@ fn admitted(config: &Config, catalog: ScriptedCatalog) -> Result<()> {
     let probe = ScriptedSource::over(catalog)
         .exports_nothing()
         .typed(crate::engines::of(config.source.source_type).types());
-    let mut src: std::result::Result<Box<dyn Source>, String> = Ok(Box::new(probe));
+    let mut src: std::result::Result<Box<dyn Source>, anyhow::Error> = Ok(Box::new(probe));
     plan_and_admit(
         Probe {
             engines: crate::engines::ENGINES,

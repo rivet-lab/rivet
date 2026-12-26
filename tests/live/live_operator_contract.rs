@@ -1588,6 +1588,67 @@ fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(kind: Sour
     }
 }
 
+/// `validate` answers for the deliveries of the config's own source, and `metrics`, `journal` and `state files` list the runs of every source under the export's name.
+fn delivery_of_another_host(mut rig: Rig, url: &str) {
+    rig.run_ok();
+    let export = rig.export_name().to_string();
+    let other = unreachable(url);
+    let answers = |rig: &Rig| {
+        let rows = |args: &[&str]| {
+            let out = rig.cli(args);
+            assert!(out.status.success(), "{args:?}: {}", text(&out));
+            serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout)
+                .unwrap_or_else(|e| panic!("{args:?} printed no JSON list: {e}\n{}", text(&out)))
+        };
+        let statuses: Vec<String> = rows(&["metrics", "--export", &export, "--json"])
+            .iter()
+            .map(|m| m["status"].as_str().unwrap_or_default().to_string())
+            .collect();
+        let files = rows(&["state", "files", "--export", &export, "--json"]).len();
+        let journal = rig.cli(&["journal", "--export", &export]);
+        (statuses, files, text(&journal).matches("run_id:").count())
+    };
+    rig.rebuilt(|r| r.source_url(&other));
+    std::fs::remove_file(rig.out_dir().join("manifest.json")).expect("the first run's manifest");
+    std::fs::remove_file(rig.out_dir().join("_SUCCESS")).expect("the first run's marker");
+    let validate = rig.cli(&["validate"]);
+    assert!(
+        validate.status.success(),
+        "validate reports the delivery of another host as lost\n{}",
+        text(&validate)
+    );
+    rig.rebuilt(|r| r.source_url(url));
+    let lost = rig.cli(&["validate"]);
+    assert!(
+        lost.status.code() == Some(3) && text(&lost).contains("[RIVET_VERIFY_DELIVERY_ABSENT]"),
+        "validate misses the lost delivery of this source\n{}",
+        text(&lost)
+    );
+    rig.rebuilt(|r| r.source_url(&other));
+    assert!(
+        !rig.run().status.success(),
+        "fixture: nothing listens at {other}"
+    );
+    let both = (vec!["failed".to_string(), "success".to_string()], 1, 2);
+    assert_eq!(answers(&rig), both, "a run is missing under the other host");
+    rig.rebuilt(|r| r.source_url(url));
+    assert_eq!(answers(&rig), both, "a run is missing under the first host");
+}
+
+/// The operator-contract row `delivery_of_another_host` on the source `kind`.
+fn validate_calls_a_delivery_lost_only_for_its_own_source(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, _guard) = id_v_table(engine, "oc_history", ROWS);
+            delivery_of_another_host(engine.rig(&table), engine.url());
+        }
+        LiveSource::Mongo => {
+            let (url, _m, _guard) = mongo_db("oc_history", 20);
+            delivery_of_another_host(Rig::mongo_batch("t").source_url(&url), &url);
+        }
+    }
+}
+
 // (c) refusal -> remedy
 
 const ALREADY_COMPLETE: Refused = Refused::by_code("RIVET_DEST_ALREADY_COMPLETE", 5);
@@ -9189,6 +9250,42 @@ fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_oracle() {
 fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_calls_a_delivery_lost_only_for_its_own_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_calls_a_delivery_lost_only_for_its_own_source(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_calls_a_delivery_lost_only_for_its_own_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_calls_a_delivery_lost_only_for_its_own_source(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_calls_a_delivery_lost_only_for_its_own_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_calls_a_delivery_lost_only_for_its_own_source(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_calls_a_delivery_lost_only_for_its_own_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_calls_a_delivery_lost_only_for_its_own_source(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_calls_a_delivery_lost_only_for_its_own_source_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_calls_a_delivery_lost_only_for_its_own_source(SourceType::Mongo)
 }
 
 #[test]

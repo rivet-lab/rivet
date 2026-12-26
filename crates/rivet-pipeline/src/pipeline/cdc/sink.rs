@@ -1,5 +1,7 @@
 //! CDC file sink — canonical change stream → typed Arrow `RecordBatch` → a temp part → the existing **commit seam** (`write_part_file` → `Destination`), then a `RunManifest` + `_SUCCESS` at clean end.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -265,9 +267,12 @@ fn unwritten_part(e: anyhow::Error) -> anyhow::Error {
 impl OpenPart {
     /// An empty part under `schema`.
     fn create(schema: &SchemaRef, format: FormatType) -> Result<Self> {
-        let tmp = NamedTempFile::new()?;
+        let tmp = NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         let fmt = crate::format::create_format(format, part_compression(format), None, None);
-        let writer = fmt.create_writer(schema, Box::new(tmp.reopen()?))?;
+        let writer = fmt.create_writer(
+            schema,
+            Box::new(tmp.reopen().or_code(&codes::RUN_PART_NOT_WRITTEN)?),
+        )?;
         Ok(Self {
             tmp,
             writer,
@@ -280,7 +285,7 @@ impl OpenPart {
     fn write(&mut self, rows: &RecordBatch, columns: &[TypeMapping]) -> Result<()> {
         self.writer.write_batch(rows)?;
         self.writer.release_past(WRITER_MEMORY)?;
-        self.held.rows += i64::try_from(rows.num_rows())?;
+        self.held.rows += i64::try_from(rows.num_rows()).or_code(&codes::INTERNAL_RUN_INVARIANT)?;
         for (name, sum) in slice_column_sums(rows, columns) {
             let e = self.held.sums.entry(name).or_insert(0);
             *e = e.wrapping_add(sum);
@@ -1362,11 +1367,12 @@ fn flush(
                 .cloned()
                 .collect::<Vec<_>>(),
         ));
-        let bare = RecordBatch::try_new(base, arrays.clone())?;
+        let bare =
+            RecordBatch::try_new(base, arrays.clone()).or_code(&codes::INTERNAL_TYPE_BUILDER)?;
         arrays.push(crate::enrich::row_hash_array(&bare, &covered)?);
-        RecordBatch::try_new(schema.clone(), arrays)?
+        RecordBatch::try_new(schema.clone(), arrays).or_code(&codes::INTERNAL_TYPE_BUILDER)?
     } else {
-        RecordBatch::try_new(schema.clone(), arrays)?
+        RecordBatch::try_new(schema.clone(), arrays).or_code(&codes::INTERNAL_TYPE_BUILDER)?
     };
     crate::source::refuse_decimal_overflow(&batch)?;
     crate::source::refuse_non_json(&batch, |c| overridden.contains(c))?;
@@ -1516,14 +1522,19 @@ mod partition_budget_tests {
     #[test]
     fn a_part_the_disk_refused_names_the_temporary_directory() {
         let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
-        let named = format!("{:#}", super::unwritten_part(anyhow::Error::from(full)));
+        let named = format!(
+            "{:#}",
+            crate::pipeline::cdc::sink::unwritten_part(anyhow::Error::uncoded(full))
+        );
         let dir = std::env::temp_dir().display().to_string();
         assert!(
             named.contains(&dir) && named.contains("TMPDIR"),
             "got: {named}"
         );
         assert!(named.ends_with("no storage space"), "got: {named}");
-        let other = super::unwritten_part(anyhow::Error::from("x".parse::<i64>().unwrap_err()));
+        let other = crate::pipeline::cdc::sink::unwritten_part(anyhow::Error::uncoded(
+            "x".parse::<i64>().unwrap_err(),
+        ));
         assert_eq!(format!("{other:#}"), "invalid digit found in string");
     }
 
@@ -3721,7 +3732,7 @@ mod tests {
         );
 
         let rows = state
-            .get_metrics(Some("t"), 100)
+            .get_metrics(Some(crate::state::RunScope::new("t", "pg://a/db")), 100)
             .expect("read export_metrics");
         assert_eq!(
             rows.len(),
@@ -3750,7 +3761,7 @@ mod tests {
             })
             .unwrap();
         let after = state
-            .get_metrics(Some("t"), 100)
+            .get_metrics(Some(crate::state::RunScope::new("t", "pg://a/db")), 100)
             .expect("read export_metrics");
         assert_eq!(
             after.len(),

@@ -1,5 +1,6 @@
 //! **`rivet plan`** — build and display a `PlanArtifact` without executing.
 
+use anyhow::OrCode as _;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -190,7 +191,8 @@ pub fn run_plan_command(
         })
         .collect();
     let recs = if annotate_waves {
-        repack_from_history(recs, &cost_of, &isolate_of, &state)
+        let source = config.source.state_key();
+        repack_from_history(recs, &cost_of, &isolate_of, &source, &state)
     } else {
         recs
     };
@@ -228,7 +230,7 @@ pub fn run_plan_command(
     let safe_of = effective_parallel_safe(&recs, &config, &fields, &written);
     let wave_of = effective_wave(&recs, &config, &fields, &written);
     if pool_estimate_is_printable(&format, artifacts.len()) {
-        print_pool_estimate(&artifacts, &safe_of, &state);
+        print_pool_estimate(&artifacts, &safe_of, &config.source.state_key(), &state);
     }
 
     emit_artifacts(&artifacts, &format, multi_export, config_path, &wave_of)?;
@@ -359,6 +361,7 @@ fn build_plan_artifact(
                 &mut diag,
                 &planned,
                 config.source.source_type,
+                &config.source.state_key(),
                 state,
             );
             let mut warnings: Vec<String> =
@@ -425,7 +428,13 @@ fn build_plan_artifact(
         _ => String::new(),
     };
 
-    let history = match state.get_metrics(Some(&export.name), 20) {
+    let history = match state.get_metrics(
+        Some(crate::state::RunScope::new(
+            &export.name,
+            &config.source.state_key(),
+        )),
+        20,
+    ) {
         Ok(metrics) => Some(crate::plan::HistorySnapshot::summarize(&metrics)),
         Err(e) => {
             log::warn!(
@@ -559,10 +568,12 @@ fn pool_estimate_is_printable(format: &PlanOutputFormat, exports: usize) -> bool
 fn print_pool_estimate(
     artifacts: &[PlanArtifact],
     safe_of: &std::collections::HashMap<String, bool>,
+    source: &str,
     state: &StateStore,
 ) {
     let predicted = super::pool::predict_items(
         state,
+        source,
         artifacts.iter().map(|a| {
             (
                 a.export_name.as_str(),
@@ -619,7 +630,11 @@ fn emit_artifacts(
         }
         PlanOutputFormat::Json(None) => {
             if artifacts.len() > 1 {
-                println!("{}", serde_json::to_string_pretty(artifacts)?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(artifacts)
+                        .or_code(&crate::error::codes::INTERNAL_RUN_INVARIANT)?
+                );
             } else if let Some(artifact) = artifacts.first() {
                 println!("{}", artifact.to_json_pretty()?);
             }
@@ -694,9 +709,10 @@ fn repack_from_history(
     recs: Vec<(String, u32, bool)>,
     cost_of: &std::collections::HashMap<String, crate::plan::CostClass>,
     isolate_of: &std::collections::HashSet<String>,
+    source: &str,
     state: &crate::state::StateStore,
 ) -> Vec<(String, u32, bool)> {
-    let (items, measured_n) = history_pack_items(&recs, cost_of, state);
+    let (items, measured_n) = history_pack_items(&recs, cost_of, source, state);
     let waves = crate::plan::waves::pack(&items, 4096);
     log::warn!(
         "plan --annotate-waves: packed {} export(s) into {} wave(s) from run history \
@@ -725,6 +741,7 @@ fn repack_from_history(
 fn history_pack_items(
     recs: &[(String, u32, bool)],
     cost_of: &std::collections::HashMap<String, crate::plan::CostClass>,
+    source: &str,
     state: &crate::state::StateStore,
 ) -> (Vec<crate::plan::waves::PackItem>, usize) {
     let mut measured_n = 0usize;
@@ -732,7 +749,10 @@ fn history_pack_items(
         .iter()
         .map(|(name, rec_wave, _)| {
             let tier = *rec_wave;
-            let (from, peak_rss) = super::pool::predict_secs_and_rss(state, name);
+            let (from, peak_rss) = crate::pipeline::pool::predict_secs_and_rss(
+                state,
+                crate::state::RunScope::new(name, source),
+            );
             if matches!(from, super::pool::PredictedFrom::Measured(_)) {
                 measured_n += 1;
             }
@@ -1103,7 +1123,7 @@ mod tests {
             .iter()
             .map(|(n, _, _)| (n.clone(), crate::plan::CostClass::High))
             .collect();
-        let (items, measured_n) = history_pack_items(&recs, &cost_of, &state);
+        let (items, measured_n) = history_pack_items(&recs, &cost_of, "pg://a/db", &state);
         assert_eq!(items.len(), 4, "fixture: every rec becomes a pack item");
         assert_eq!(
             measured_n, 2,
@@ -1190,7 +1210,13 @@ mod tests {
             .map(|(n, _, _)| (n.clone(), crate::plan::CostClass::High))
             .collect();
 
-        let packed = repack_from_history(recs, &cost_of, &std::collections::HashSet::new(), &state);
+        let packed = repack_from_history(
+            recs,
+            &cost_of,
+            &std::collections::HashSet::new(),
+            "pg://a/db",
+            &state,
+        );
         let wave = |n: &str| packed.iter().find(|(m, _, _)| m == n).unwrap().1;
         assert!(
             wave("slowpoke") < wave("newcomer") || wave("slowpoke") == wave("newcomer"),
@@ -1241,7 +1267,13 @@ mod tests {
             .iter()
             .map(|(n, _, _)| (n.clone(), crate::plan::CostClass::High))
             .collect();
-        let packed = repack_from_history(recs, &cost_of, &std::collections::HashSet::new(), &state);
+        let packed = repack_from_history(
+            recs,
+            &cost_of,
+            &std::collections::HashSet::new(),
+            "pg://a/db",
+            &state,
+        );
         let wave = |n: &str| packed.iter().find(|(m, _, _)| m == n).unwrap().1;
         assert_eq!(
             wave("chronic"),
@@ -1286,7 +1318,13 @@ mod tests {
             .iter()
             .map(|(n, _, _)| (n.clone(), crate::plan::CostClass::Medium))
             .collect();
-        let packed = repack_from_history(recs, &cost_of, &std::collections::HashSet::new(), &state);
+        let packed = repack_from_history(
+            recs,
+            &cost_of,
+            &std::collections::HashSet::new(),
+            "pg://a/db",
+            &state,
+        );
         let wave = |n: &str| packed.iter().find(|(m, _, _)| m == n).unwrap().1;
         assert_eq!(
             wave("doomed"),
@@ -1338,7 +1376,7 @@ mod tests {
             .collect();
         let mut isolate = std::collections::HashSet::new();
         isolate.insert("lonely".to_string());
-        let packed = repack_from_history(recs, &cost_of, &isolate, &state);
+        let packed = repack_from_history(recs, &cost_of, &isolate, "pg://a/db", &state);
         let ps = |n: &str| packed.iter().find(|(m, _, _)| m == n).unwrap().2;
         assert!(
             !ps("lonely"),
@@ -1710,7 +1748,13 @@ mod tests {
             Some("RIVET_PLAN_SOURCE_UNREADABLE")
         );
         assert_eq!(crate::error::classify_exit(&missing), 1);
-        let dropped = super::source_unreadable("orders", test_anyhow!("connection reset by peer"));
+        let dropped = crate::pipeline::plan_cmd::source_unreadable(
+            "orders",
+            crate::test_stub::socket_failed(
+                std::io::ErrorKind::ConnectionReset,
+                "connection reset by peer",
+            ),
+        );
         assert_eq!(crate::error::classify_exit(&dropped), 2);
     }
 

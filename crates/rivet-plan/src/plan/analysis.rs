@@ -119,6 +119,7 @@ pub fn overlay_measured_rows(
     diag: &mut super::diagnostic::ExportDiagnostic,
     export: &ExportConfig,
     source: crate::config::SourceType,
+    source_key: &str,
     state: &crate::state::StateStore,
 ) {
     if !is_whole_table_mode(&diag.mode) {
@@ -126,7 +127,10 @@ pub fn overlay_measured_rows(
         return;
     }
     let measured = state
-        .get_metrics(Some(&diag.export_name), 25)
+        .get_metrics(
+            Some(crate::state::RunScope::new(&diag.export_name, source_key)),
+            25,
+        )
         .ok()
         .and_then(|ms| {
             ms.into_iter()
@@ -905,6 +909,7 @@ mod tests {
             &mut diag,
             &export,
             crate::config::SourceType::Mssql,
+            "pg://a/db",
             &scope_state("postgres", None),
         );
         assert_eq!(
@@ -920,7 +925,13 @@ mod tests {
         let export = cfg("table: rivet_type_matrix\nmode: full\n");
         let mut diag = scope_diag();
         let state = scope_state("mssql", Some("file:///elsewhere/rivet_type_matrix/"));
-        overlay_measured_rows(&mut diag, &export, crate::config::SourceType::Mssql, &state);
+        overlay_measured_rows(
+            &mut diag,
+            &export,
+            crate::config::SourceType::Mssql,
+            "pg://a/db",
+            &state,
+        );
         assert_eq!(diag.row_estimate, None, "{:?}", diag.row_source);
     }
 
@@ -934,6 +945,7 @@ mod tests {
             &mut diag,
             &export,
             crate::config::SourceType::Mssql,
+            "pg://a/db",
             &scope_state("mssql", Some(&want)),
         );
         assert_eq!(diag.row_estimate, Some(4));
@@ -980,6 +992,7 @@ mod tests {
             &mut diag,
             &export,
             crate::config::SourceType::Postgres,
+            "pg://a/db",
             &state,
         );
         assert_eq!(diag.row_estimate, Some(835_700_000), "measured must win");
@@ -1038,6 +1051,7 @@ mod tests {
             &mut diag,
             &export,
             crate::config::SourceType::Postgres,
+            "pg://a/db",
             &state,
         );
         assert_eq!(diag.row_estimate, Some(10_000_000));
@@ -1090,6 +1104,7 @@ mod tests {
             &mut diag,
             &export,
             crate::config::SourceType::Postgres,
+            "pg://a/db",
             &state,
         );
         assert_eq!(
@@ -1148,6 +1163,7 @@ mod tests {
             &mut diag,
             &export,
             crate::config::SourceType::Postgres,
+            "pg://a/db",
             &state,
         );
         assert_eq!(

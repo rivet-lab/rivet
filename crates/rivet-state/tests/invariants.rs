@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use rivet_state::facade::state::{FilePart, StateStore};
+use rivet_state::facade::state::{FilePart, RunScope, StateStore};
 
 /// File-backed store for tests that use `claim_next_chunk_task`.
 /// Workers reopen the DB path via `open_at_ref`;
@@ -257,7 +257,9 @@ fn i4_metric_records_terminal_status_success() {
         })
         .unwrap();
 
-    let m = &state.get_metrics(Some("exp"), 1).unwrap()[0];
+    let m = &state
+        .get_metrics(Some(RunScope::new("exp", "pg://a/db")), 1)
+        .unwrap()[0];
     assert_eq!(m.status, "success");
     assert_eq!(m.total_rows, 500);
     assert_ne!(
@@ -291,7 +293,9 @@ fn i4_metric_records_terminal_status_failed() {
         })
         .unwrap();
 
-    let m = &state.get_metrics(Some("exp"), 1).unwrap()[0];
+    let m = &state
+        .get_metrics(Some(RunScope::new("exp", "pg://a/db")), 1)
+        .unwrap()[0];
     assert_eq!(m.status, "failed");
     assert_eq!(m.error_message.as_deref(), Some("connection refused"));
     assert_ne!(m.status, "running");

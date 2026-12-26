@@ -329,7 +329,10 @@ mod tests {
                 }
                 CursorEdge::AtOrPastCursor => {
                     let stored = request.cursor.and_then(|c| c.last_cursor_value.as_deref());
-                    let stored: i64 = stored.expect("a stored cursor").parse()?;
+                    let stored: i64 = stored
+                        .expect("a stored cursor")
+                        .parse()
+                        .map_err(anyhow::Error::uncoded)?;
                     newest.filter(|id| *id >= stored)
                 }
             };
@@ -337,7 +340,9 @@ mod tests {
             sink.on_schema(schema.clone())?;
             if let Some(id) = found {
                 let ids = Arc::new(Int64Array::from(vec![id]));
-                sink.on_batch(&RecordBatch::try_new(schema, vec![ids])?)?;
+                sink.on_batch(
+                    &RecordBatch::try_new(schema, vec![ids]).map_err(anyhow::Error::uncoded)?,
+                )?;
             }
             Ok(())
         })
