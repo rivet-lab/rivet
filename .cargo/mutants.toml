@@ -545,8 +545,6 @@ exclude_re = [
     "^crates/rivet-source-pg/src/source/postgres/cdc\\.rs:\\d+:\\d+: replace PgChangeStream::parse -> Result<Option<ChangeEvent>> with Ok\\(None\\)$",
     # PgChangeStream::refuse_grants_moved re-reads the grants after each peek on a live client; stub run by hand 2026-11-19 (live_cdc_column_grants_postgres::a_revoke_during_a_run_is_refused_by_code_and_the_next_run_delivers_the_row_without_the_column_in_cdc_postgres RED).
     "^crates/rivet-source-pg/src/source/postgres/cdc\\.rs:\\d+:\\d+: replace PgChangeStream::refuse_grants_moved -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    # PgChangeStream::next_spooled replays a spilled tail of a live slot; stub run by hand 2026-11-19 (live_cdc_column_grants_postgres::a_spilled_transaction_delivers_no_hidden_column_in_cdc_postgres timed out, never passed).
-    "^crates/rivet-source-pg/src/source/postgres/cdc\\.rs:\\d+:\\d+: replace PgChangeStream::next_spooled -> Result<Option<ChangeEvent>> with Ok\\(None\\)$",
     # denied_by_server reads a server's typed 42501 verdict, which only a live server can raise; stub runs by hand 2026-11-19 (live_cdc_column_grants_postgres::a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remedy_in_batch_postgres RED for both).
     "^crates/rivet-source-pg/src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace denied_by_server -> Option<String> with None$",
     "^crates/rivet-source-pg/src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace == with != in denied_by_server$",
