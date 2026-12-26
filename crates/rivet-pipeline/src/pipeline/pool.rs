@@ -404,7 +404,7 @@ pub(crate) fn advise_split(
 
 #[cfg(test)]
 mod lower_bound_tests {
-    use super::lower_bound_hedge;
+    use crate::pipeline::pool::lower_bound_hedge;
 
     /// The "LOWER BOUND" claim has ONE source, fed the reconciled counts, shared by `plan` and `apply --pool`.
     #[test]
@@ -629,7 +629,7 @@ mod tests {
 
 #[cfg(test)]
 mod prediction_tests {
-    use super::{
+    use crate::pipeline::pool::{
         POOL_PLACEHOLDER_SECS, PoolItem, PredictedFrom, SPLIT_CENSUS_LOOKAHEAD, UnitHistory,
         classification_counts, newest_generation, pool_order, predict_items, predict_secs,
         reconcile_split_seed, repartitioned_unit_prediction, split_history_census, split_unit_from,

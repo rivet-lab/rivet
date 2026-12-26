@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::config::{Config, DestinationType, ExportConfig, SourceConfig};
 use crate::error::Result;
 
-use super::partition_expand;
+use crate::pipeline::partition_expand;
 
 /// Proof that a run set may go to `--parallel-export-processes` children.
 #[derive(Clone, Copy, Debug)]

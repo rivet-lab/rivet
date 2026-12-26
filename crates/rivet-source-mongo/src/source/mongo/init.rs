@@ -144,10 +144,12 @@ pub(super) fn answers() -> init::InitEngine {
 mod tests {
     #[test]
     fn reject_mongo_schema_refuses_explicit_schema_but_allows_absent() {
-        assert!(super::reject_schema(Some("mydb")).is_err());
-        assert!(super::reject_schema(Some("  ")).is_ok());
-        assert!(super::reject_schema(None).is_ok());
-        let err = super::reject_schema(Some("mydb")).unwrap_err().to_string();
+        assert!(crate::source::mongo::init::reject_schema(Some("mydb")).is_err());
+        assert!(crate::source::mongo::init::reject_schema(Some("  ")).is_ok());
+        assert!(crate::source::mongo::init::reject_schema(None).is_ok());
+        let err = crate::source::mongo::init::reject_schema(Some("mydb"))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("not supported for MongoDB"), "got: {err}");
     }
 }

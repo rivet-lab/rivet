@@ -8,8 +8,8 @@ use std::sync::Arc;
 use mysql::binlog::events::{OptionalMetaExtractor, TableMapEvent};
 use mysql::prelude::Queryable;
 
-use super::folded_name::Spelling;
 use crate::error::Result;
+use crate::mysql::folded_name::Spelling;
 use crate::source::cdc::value::RivetValue;
 
 /// The collations of `ascii`, whose bytes are UTF-8 as they are.

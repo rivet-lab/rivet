@@ -2,9 +2,9 @@
 //!
 //! Oracles: the refusal codes of the real binary, and the ids and decimals re-read from the parts.
 
-use super::live_init_delta::rivet_ok_in;
-use super::live_mode_transition::delivered_ids;
 use crate::common::*;
+use crate::live_init_delta::rivet_ok_in;
+use crate::live_mode_transition::delivered_ids;
 use arrow::datatypes::DataType;
 use rivet::config::SourceType;
 

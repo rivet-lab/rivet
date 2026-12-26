@@ -3,7 +3,7 @@
 use crate::common::need::{Mysql, needs};
 use crate::common::*;
 
-use super::helpers::{
+use crate::helpers::{
     MysqlCleanup, assert_mysql_doc_parquet_schema, assert_mysql_doc_parquet_values,
     read_parquet_batches, run_mysql_matrix_export, setup_mysql_matrix_table,
 };

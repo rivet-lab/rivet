@@ -1,6 +1,8 @@
 //! Range sub-export synthesis for `apply --pool --split` (#167).
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::pipeline::keyset;
+use crate::pipeline::planning;
 use std::path::Path;
 
 use std::collections::HashMap;
@@ -114,7 +116,7 @@ pub fn probe_and_synthesize(
     let Some(key) = splittable_key(giant) else {
         return Ok(None);
     };
-    let plan = super::planning::build_plan_coded(engines, config, giant, config_dir, None)?;
+    let plan = planning::build_plan_coded(engines, config, giant, config_dir, None)?;
     let mut src = engines.create_source(&plan.source)?;
     if probes_null_keys(giant) {
         let probe = crate::sql::null_key_probe_sql(plan.sql_engine()?, &key, &plan.base_query);
@@ -131,7 +133,7 @@ pub fn probe_and_synthesize(
             );
         }
     }
-    let bounds = super::keyset::sample_key_boundaries(src.as_mut(), &plan, &key, n, n, None, None)?;
+    let bounds = keyset::sample_key_boundaries(src.as_mut(), &plan, &key, n, n, None, None)?;
     if bounds.is_empty() {
         return Ok(None);
     }

@@ -159,7 +159,7 @@ pub(crate) fn refuse_inexact_load_keys(
 fn admits_load_keys(config: &Config, export: &ExportConfig) -> bool {
     let mode = crate::plan::load_settings::load_mode_of(config, export);
     config.load.is_some()
-        && super::key_admission::admits_keys(mode)
+        && crate::preflight::key_admission::admits_keys(mode)
         && !seeded!(
             "load-key-check-skips-cdc",
             mode == crate::plan::load_settings::LoadMode::Cdc,
@@ -204,6 +204,7 @@ fn refuse_captured_units(
 mod tests {
     use crate::config::SourceType;
     use crate::plan::type_probe::report_units;
+    use crate::preflight::type_report;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
 
     /// A column no Arrow type carries is refused on the batch probe and kept as it is on the stream probe.
@@ -224,10 +225,10 @@ mod tests {
         };
         let overrides = ColumnOverrides::new();
         let batch =
-            super::probe_mappings(&mut unmapped(), ReadAs::Derived, "q", &overrides).unwrap();
+            type_report::probe_mappings(&mut unmapped(), ReadAs::Derived, "q", &overrides).unwrap();
         assert_eq!(batch[0].refusal.as_deref(), Some("no arrow type"));
         let stream =
-            super::probe_mappings(&mut unmapped(), ReadAs::Stream, "q", &overrides).unwrap();
+            type_report::probe_mappings(&mut unmapped(), ReadAs::Stream, "q", &overrides).unwrap();
         assert_eq!(stream[0].refusal, None);
     }
 
@@ -241,7 +242,7 @@ mod tests {
                 .unstreamable_with(|table| test_bail!("{table} is not capturable"))
         };
         let units = |relation: Option<&str>| {
-            vec![super::ReportUnit {
+            vec![type_report::ReportUnit {
                 table: None,
                 query: "q".into(),
                 relation: relation.map(str::to_string),
@@ -249,7 +250,7 @@ mod tests {
         };
         let config = cfg_from(OVERRIDE_PROBE_CFG);
         let read = |export: &ExportConfig, relation: Option<&str>| {
-            super::reports_through(
+            type_report::reports_through(
                 &mut refuses(),
                 export,
                 units(relation),
@@ -289,7 +290,7 @@ mod tests {
             .exports_nothing()
         };
         let declared = |t| ColumnOverrides::from([("v".to_string(), t)]);
-        let err = super::probe_mappings(
+        let err = type_report::probe_mappings(
             &mut table(),
             ReadAs::Stream,
             "q",
@@ -297,7 +298,7 @@ mod tests {
         )
         .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
-        super::probe_mappings(
+        type_report::probe_mappings(
             &mut table(),
             ReadAs::Stream,
             "q",
@@ -473,8 +474,8 @@ exports:
     #[test]
     fn only_a_cdc_export_is_typed_by_the_stream_builder() {
         let config = cfg_from(OVERRIDE_PROBE_CFG);
-        assert!(!super::is_stream(&config.exports[0]));
-        assert!(super::is_stream(&config.exports[1]));
+        assert!(!type_report::is_stream(&config.exports[0]));
+        assert!(type_report::is_stream(&config.exports[1]));
     }
 
     /// An incremental export with a load reads the source for its load keys, so an unreachable source refuses it.

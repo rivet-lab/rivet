@@ -19,12 +19,12 @@ use crate::common::*;
 
 use rivet::types::target::ExportTarget;
 
-use super::helpers::{
+use crate::helpers::{
     MssqlCleanup, MysqlCleanup, PgCleanup, run_mssql_matrix_export, run_mysql_matrix_export,
     run_pg_matrix_export, setup_mssql_matrix_table, setup_mysql_matrix_table,
     setup_pg_matrix_table,
 };
-use super::kind_load::assert_every_kind_is_read_as_reported;
+use crate::kind_load::assert_every_kind_is_read_as_reported;
 
 /// `path` is the in-container glob (relative to `/work` thanks to the
 /// `user_files_path` patch). Returns the single object the query yields, or

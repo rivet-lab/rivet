@@ -831,11 +831,12 @@ mod tests {
 mod error_code_tests {
     #[test]
     fn an_unknown_method_or_tool_is_refused_by_code() {
-        let err = super::dispatch("nope", &serde_json::json!({}), None, None).unwrap_err();
+        let err = crate::mcp::dispatch("nope", &serde_json::json!({}), None, None).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
-        let err = super::dispatch("tools/call", &serde_json::json!({}), None, None).unwrap_err();
+        let err =
+            crate::mcp::dispatch("tools/call", &serde_json::json!({}), None, None).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
-        let err = super::call_tool("nope", &serde_json::Value::Null, None, None).unwrap_err();
+        let err = crate::mcp::call_tool("nope", &serde_json::Value::Null, None, None).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
     }
 }

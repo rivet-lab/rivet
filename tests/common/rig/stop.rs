@@ -6,8 +6,8 @@
 //! the same coded refusal twice. [`graceful_is_worse`] holds a SIGTERM or SIGINT to the SIGKILL of
 //! the same point.
 
-use super::sabotage::Survived;
-use super::*;
+use crate::common::rig::sabotage::Survived;
+use crate::common::rig::*;
 use crate::common::signal::signal_pid;
 use rustix::process::Signal;
 

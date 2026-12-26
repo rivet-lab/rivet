@@ -450,7 +450,7 @@ mod tests {
 
 #[cfg(test)]
 mod format_bytes_tests {
-    use super::format_bytes;
+    use crate::config::resolve::format_bytes;
 
     #[test]
     fn test_format_bytes() {

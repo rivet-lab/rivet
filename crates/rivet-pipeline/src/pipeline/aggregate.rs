@@ -7,10 +7,11 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::error::Result;
+use crate::pipeline::ipc;
 use crate::state::{ExportMetric, RunAggregate, RunAggregateEntry, StateStore};
 
-use super::summary::RunSummary;
-use super::{format_bytes, strip_chunked_recovery_hint};
+use crate::pipeline::summary::RunSummary;
+use crate::pipeline::{format_bytes, strip_chunked_recovery_hint};
 
 /// Machine-readable view of one `export_metrics` row for `rivet metrics --json`.
 #[derive(Debug, Clone, Serialize)]
@@ -128,10 +129,10 @@ pub(super) fn snapshot_leg_names(
 
 /// A child's `Finished` event of one of `legs` as an entry; `None` for any other event.
 pub(super) fn snapshot_leg_entry(
-    ev: &super::ipc::ChildEvent,
+    ev: &ipc::ChildEvent,
     legs: &std::collections::HashSet<String>,
 ) -> Option<RunAggregateEntry> {
-    let super::ipc::ChildEvent::Finished {
+    let ipc::ChildEvent::Finished {
         export_name,
         run_id,
         status,
@@ -533,11 +534,11 @@ impl ChildReport {
         &mut self,
         export: &str,
         legs: &std::collections::HashSet<String>,
-        ev: &super::ipc::ChildEvent,
+        ev: &ipc::ChildEvent,
     ) {
         #[expect(clippy::wildcard_enum_match_arm)]
         match ev {
-            super::ipc::ChildEvent::Finished {
+            ipc::ChildEvent::Finished {
                 export_name,
                 run_id,
                 mode,
@@ -764,8 +765,8 @@ mod tests {
     }
 
     /// The `Finished` event a child prints for a run of `name`.
-    fn finished(name: &str, rows: i64) -> super::super::ipc::ChildEvent {
-        super::super::ipc::ChildEvent::Finished {
+    fn finished(name: &str, rows: i64) -> ipc::ChildEvent {
+        ipc::ChildEvent::Finished {
             export_name: name.into(),
             run_id: format!("{name}_run"),
             status: "success".into(),
@@ -782,7 +783,7 @@ mod tests {
     }
 
     /// What the child running `pg_cdc` reported, built from its events.
-    fn report_of(events: &[super::super::ipc::ChildEvent]) -> ChildReports {
+    fn report_of(events: &[ipc::ChildEvent]) -> ChildReports {
         let legs = snapshot_leg_names(&cdc_export("cdc: { initial: snapshot }\n"));
         let mut report = ChildReport::default();
         for ev in events {
@@ -921,7 +922,7 @@ mod tests {
         state.record_metric_full(&row("theirs", "success")).unwrap();
         let export = cdc_export("cdc: { initial: snapshot }\n");
         let mut ev = finished("pg_cdc", 0);
-        if let super::super::ipc::ChildEvent::Finished { run_id, .. } = &mut ev {
+        if let ipc::ChildEvent::Finished { run_id, .. } = &mut ev {
             *run_id = "mine".into();
         }
         let entries = collect_child_entries(&state, &[&export], &HashMap::new(), &report_of(&[ev]));
@@ -939,7 +940,7 @@ mod tests {
         finished_metric(&state, "pg_cdc__snapshot_items", 40, 1);
         let export = cdc_export("cdc: { initial: snapshot }\n");
         let mut ev = finished("pg_cdc", 0);
-        if let super::super::ipc::ChildEvent::Finished {
+        if let ipc::ChildEvent::Finished {
             run_id,
             mode,
             status,
@@ -988,6 +989,7 @@ mod tests {
         assert_eq!((p.cur_rows, p.prev_rows), (3, prev.total_rows));
     }
     use super::*;
+    use crate::pipeline::ipc;
     use chrono::Duration;
 
     /// A comparable pair by default — same export mode both sides, so each test names only the dimension it is about.

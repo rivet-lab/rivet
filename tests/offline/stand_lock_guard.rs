@@ -1,8 +1,8 @@
 //! The stand locks (ADR-0043 S3): who waits for whom, and what is refused instead of waiting for ever.
 
-use super::stand::readiness::{Down, publisher_of};
-use super::stand::stand;
-use super::stand_lock::{Locks, Refused, Scope};
+use crate::stand::readiness::{Down, publisher_of};
+use crate::stand::stand;
+use crate::stand_lock::{Locks, Refused, Scope};
 use std::io::BufRead;
 use std::path::Path;
 use std::process::{Command, Stdio};

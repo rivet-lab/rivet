@@ -1,8 +1,8 @@
 //! Offline characterization of what each source engine does per native type.
 
-use super::override_table::override_is_read;
-use super::{Delivery, EngineTypes, RivetType, TimeUnit, TypeMapping};
 use crate::engine::SourceType;
+use crate::types::override_table::override_is_read;
+use crate::types::{Delivery, EngineTypes, RivetType, TimeUnit, TypeMapping};
 
 const KNOWN_RED: &str = "dev/release_oracle/known_red.py";
 

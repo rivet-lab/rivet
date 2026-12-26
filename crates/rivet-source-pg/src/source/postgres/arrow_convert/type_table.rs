@@ -2,8 +2,8 @@
 
 use postgres::types::{Kind, Type};
 
-use super::{pg_delivery, pg_type_to_rivet};
 use crate::config::SourceType;
+use crate::source::postgres::arrow_convert::{pg_delivery, pg_type_to_rivet};
 use crate::types::characterization::{Case, case, table_message, wrong_rows};
 use crate::types::{RivetType, SourceColumn, TypeMapping};
 

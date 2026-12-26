@@ -2,8 +2,10 @@
 
 use std::path::Path;
 
-use super::{ChangeEvent, ChangeStream, Position, RowImage, TxnSeq, open_partial_image_refusal};
 use crate::error::Result;
+use crate::source::cdc::{
+    ChangeEvent, ChangeStream, Position, RowImage, TxnSeq, open_partial_image_refusal,
+};
 
 /// What a drain's read found.
 #[derive(Debug)]

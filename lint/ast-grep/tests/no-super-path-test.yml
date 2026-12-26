@@ -1,0 +1,18 @@
+id: no-super-path
+valid:
+  - 'use crate::pipeline::commit::UnitId;'
+  - 'pub(super) fn f() {}'
+  - 'mod tests { use super::*; }'
+  - 'fn f() { let s = "super::g"; }'
+invalid:
+  - 'use super::commit::UnitId;'
+  - 'use super::super::commit::UnitId;'
+  - 'use super::{commit::UnitId, job};'
+  - 'use {super::commit::UnitId};'
+  - 'fn f() { super::g(); }'
+  - 'fn f(a: super::A) -> Vec<super::B> { vec![] }'
+  - 'impl super::T for A {}'
+  - 'fn f() { assert!(super::g()); }'
+  - 'mod tests { use super::f; }'
+  - 'pub(in super::a) fn f() {}'
+  - 'mod tests { use super::super::*; }'

@@ -8,12 +8,15 @@ use std::sync::mpsc;
 
 use crate::config::ExportConfig;
 use crate::error::Result;
+use crate::pipeline::aggregate;
+use crate::pipeline::parent_ui;
+use crate::pipeline::run_set;
 use crate::state::StateStore;
 
-use super::aggregate::ChildReports;
-use super::ipc::ChildEvent;
-use super::parent_ui::{ChildWaitStatus, UiMessage, sanitize_terminal};
 use crate::host_env::EnvVar;
+use crate::pipeline::aggregate::ChildReports;
+use crate::pipeline::ipc::ChildEvent;
+use crate::pipeline::parent_ui::{ChildWaitStatus, UiMessage, sanitize_terminal};
 
 /// Decode one stdout line from a CHILD PROCESS and adopt the process-local counters it carries into this process's totals.
 fn adopt_child_event(line: &str, retries_seen: &mut u64) -> serde_json::Result<ChildEvent> {
@@ -29,7 +32,7 @@ fn adopt_child_event(line: &str, retries_seen: &mut u64) -> serde_json::Result<C
 /// Re-invoke this binary once per export.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_exports_as_child_processes(
-    _run_set_allows: super::run_set::ChildProcessesOk,
+    _run_set_allows: run_set::ChildProcessesOk,
     config_path: &str,
     exports: &[&ExportConfig],
     validate: bool,
@@ -80,7 +83,7 @@ pub(super) fn run_exports_as_child_processes(
     let n_cards = exports.len();
     let ui_handle = std::thread::Builder::new()
         .name("rivet-ipc-ui".into())
-        .spawn(move || super::parent_ui::run_ui(rx, name_floor, n_cards))
+        .spawn(move || parent_ui::run_ui(rx, name_floor, n_cards))
         .ok();
 
     const CHILD_STDERR_LINE_CAP: usize = 5_000;
@@ -146,7 +149,7 @@ pub(super) fn run_exports_as_child_processes(
                 if let Some(stdout) = child.stdout.take() {
                     let tx = tx.clone();
                     let export_name = export.name.clone();
-                    let legs = super::aggregate::snapshot_leg_names(export);
+                    let legs = aggregate::snapshot_leg_names(export);
                     let sink = std::sync::Arc::clone(&child_reports);
                     let h = std::thread::Builder::new()
                         .name(format!("rivet-ipc-rx-{}", export.name))
@@ -538,12 +541,14 @@ mod child_reaper {
 
     #[cfg(test)]
     mod tests {
+        use crate::pipeline::parallel_children::child_reaper;
+
         /// Only the empty marker is a free slot.
         #[test]
         fn only_the_empty_marker_is_a_free_slot() {
-            assert!(!super::holds_child(super::EMPTY));
-            assert!(super::holds_child(1));
-            assert!(super::holds_child(i32::MAX));
+            assert!(!child_reaper::holds_child(child_reaper::EMPTY));
+            assert!(child_reaper::holds_child(1));
+            assert!(child_reaper::holds_child(i32::MAX));
         }
 
         /// A registered pid holds a slot until it is deregistered.
@@ -551,15 +556,15 @@ mod child_reaper {
         fn a_registered_pid_holds_a_slot_until_deregistered() {
             const PID: i32 = 4_194_301;
             let held = || {
-                super::SLOTS
+                child_reaper::SLOTS
                     .iter()
                     .map(|s| s.load(std::sync::atomic::Ordering::Acquire))
-                    .any(|v| v == PID && super::holds_child(v))
+                    .any(|v| v == PID && child_reaper::holds_child(v))
             };
             let pid = u32::try_from(PID).unwrap();
-            super::register(pid);
+            child_reaper::register(pid);
             assert!(held());
-            super::deregister(pid);
+            child_reaper::deregister(pid);
             assert!(!held());
         }
     }
@@ -594,19 +599,21 @@ fn forwarded_globals() -> Vec<String> {
 
 #[cfg(test)]
 mod forwarded_tests {
+    use crate::pipeline::parallel_children;
+
     /// The wait is handed on with its seconds; `--no-notify` only when this process was given it.
     #[test]
     fn each_forwarded_global_is_handed_on_as_this_process_holds_it() {
         crate::notify::silence();
-        assert_eq!(super::forwarded("--no-notify"), ["--no-notify"]);
-        let wait = super::forwarded("--lock-wait");
+        assert_eq!(parallel_children::forwarded("--no-notify"), ["--no-notify"]);
+        let wait = parallel_children::forwarded("--lock-wait");
         assert_eq!(wait[0], "--lock-wait");
         assert_eq!(wait[1], crate::state::lock_wait_s().to_string());
         assert_eq!(
-            super::forwarded("--no-notify").is_empty(),
+            parallel_children::forwarded("--no-notify").is_empty(),
             !crate::notify::silenced()
         );
-        assert!(super::forwarded("--json-errors").is_empty());
+        assert!(parallel_children::forwarded("--json-errors").is_empty());
     }
 
     /// In a process of its own: the wait set by `--lock-wait` is read back and handed on, and `--no-notify` only once this process is silenced.
@@ -616,10 +623,10 @@ mod forwarded_tests {
         if std::env::args().any(|a| a == MARK) {
             crate::state::set_lock_wait(7);
             assert_eq!(crate::state::lock_wait_s(), 7);
-            assert_eq!(super::forwarded_globals(), ["--lock-wait", "7"]);
+            assert_eq!(parallel_children::forwarded_globals(), ["--lock-wait", "7"]);
             crate::notify::silence();
             assert_eq!(
-                super::forwarded_globals(),
+                parallel_children::forwarded_globals(),
                 ["--no-notify", "--lock-wait", "7"]
             );
             return;
@@ -644,12 +651,14 @@ mod forwarded_tests {
 
 #[cfg(test)]
 mod foreign_counter_tests {
+    use crate::pipeline::parent_ui;
+
     use super::*;
 
     /// The process boundary MUST still fold the child's retry counter.
     #[test]
     fn a_child_processs_finished_line_folds_its_foreign_retry_counter() {
-        let _serial = super::super::parent_ui::retry_counter_test_lock()
+        let _serial = parent_ui::retry_counter_test_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
 
@@ -687,7 +696,7 @@ mod foreign_counter_tests {
     /// One child's `Finished` lines each carry its CUMULATIVE process counter, so the parent adds only the growth since that child's previous line.
     #[test]
     fn one_childs_cumulative_counter_is_folded_once_across_its_finished_lines() {
-        let _serial = super::super::parent_ui::retry_counter_test_lock()
+        let _serial = parent_ui::retry_counter_test_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let before = crate::destination::transient_retries_total();
@@ -734,8 +743,8 @@ mod foreign_counter_tests {
 
 #[cfg(test)]
 mod exit_propagation_tests {
-    use super::{aggregate_child_result, worst_exit_code};
     use crate::error::{ExitClass, classify_exit};
+    use crate::pipeline::parallel_children::{aggregate_child_result, worst_exit_code};
 
     #[test]
     fn worst_code_prefers_data_integrity_over_drift_and_generic() {
@@ -956,7 +965,7 @@ mod tests {
 
 #[cfg(test)]
 mod representative_tests {
-    use super::{error_class, representative_error};
+    use crate::pipeline::parallel_children::{error_class, representative_error};
 
     /// #197 (roast 2026-08-09): direct exact-string coverage of error_class, the pure class-key masker.
     #[test]

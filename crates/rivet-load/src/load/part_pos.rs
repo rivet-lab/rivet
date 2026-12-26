@@ -142,6 +142,7 @@ pub fn head_positions(store: &GcsStore, key: &str, meta: &ParquetMetaData) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::load::partition_budget;
     use arrow::array::RecordBatch;
     use arrow::datatypes::{Field, Schema};
     use parquet::arrow::ArrowWriter;
@@ -171,7 +172,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(name), file).unwrap();
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
-        let meta = super::super::partition_budget::read_footer(&store, name).unwrap();
+        let meta = partition_budget::read_footer(&store, name).unwrap();
         head_positions(&store, name, &meta).unwrap()
     }
 

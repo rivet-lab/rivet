@@ -611,7 +611,7 @@ fn collect_test_fn_names(dir: &Path, out: &mut HashSet<String>) {
         if path.extension().is_none_or(|e| e != "rs") {
             continue;
         }
-        let Some(text) = super::source_tree::text(&path) else {
+        let Some(text) = crate::source_tree::text(&path) else {
             continue;
         };
         test_fns_of(text, out);
@@ -900,7 +900,7 @@ fn every_row_varies_over_its_ledger_axis_or_nothing() {
             }
         }
     }
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         nothing,
         80,
         "ledger rows that declare `varies: none`",
@@ -1468,8 +1468,8 @@ fn commit_loops() -> BTreeMap<String, String> {
 /// The runner ledgers declare exactly `BatchRunner::ALL` plus `cdc`, and the cdc column still names a live drain.
 #[test]
 fn runner_matrix_columns_are_derived_from_the_batch_runners() {
-    super::nonvacuity::require_needle(
-        &super::nonvacuity::subject_text("crates/rivet-pipeline/src/pipeline/cdc/sink.rs"),
+    crate::nonvacuity::require_needle(
+        &crate::nonvacuity::subject_text("crates/rivet-pipeline/src/pipeline/cdc/sink.rs"),
         "crates/rivet-pipeline/src/pipeline/cdc/sink.rs",
         CDC_DRAIN,
         1,
@@ -1525,8 +1525,8 @@ fn runner_matrix_columns_are_derived_from_the_batch_runners() {
 /// that counted comments would report the seam applied in five runners today.
 #[test]
 fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
-    super::nonvacuity::require_needle(
-        &super::nonvacuity::subject_text("crates/rivet-pipeline/src/pipeline/finalize.rs"),
+    crate::nonvacuity::require_needle(
+        &crate::nonvacuity::subject_text("crates/rivet-pipeline/src/pipeline/finalize.rs"),
         "crates/rivet-pipeline/src/pipeline/finalize.rs",
         &format!("fn {TAIL_SEAM}"),
         1,
@@ -1541,7 +1541,7 @@ fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
         .filter(|s| s.seam.as_deref() == Some(Seam::JobTail.label()))
         .map(|s| s.id.as_str())
         .collect();
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         seam_rows.len(),
         2,
         "rows of the runner ledger that the job tail carries",
@@ -1561,7 +1561,7 @@ fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
     }
 
     let loops = commit_loops();
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         loops.len(),
         6,
         "commit loops (top-level fns that drain units) found under crates/rivet-pipeline/src/pipeline",
@@ -1665,8 +1665,8 @@ fn shared_harness_items() -> &'static HashMap<String, Item> {
     static ITEMS: std::sync::OnceLock<HashMap<String, Item>> = std::sync::OnceLock::new();
     ITEMS.get_or_init(|| {
         let mut items = HashMap::new();
-        for p in super::source_tree::files("tests/common", "rs") {
-            for (k, v) in numbered_items(super::source_tree::text(p).unwrap_or_default()) {
+        for p in crate::source_tree::files("tests/common", "rs") {
+            for (k, v) in numbered_items(crate::source_tree::text(p).unwrap_or_default()) {
                 items.entry(k).or_insert(v);
             }
         }
@@ -1771,7 +1771,7 @@ fn tree_items() -> &'static [HashMap<String, Item>] {
                     stack.push(p);
                 } else if p.extension().is_some_and(|x| x == "rs") {
                     out.push(numbered_items(
-                        super::source_tree::text(&p).unwrap_or_default(),
+                        crate::source_tree::text(&p).unwrap_or_default(),
                     ));
                 }
             }

@@ -1,8 +1,9 @@
 //! **Layer: Coordinator** — the single home for the runner-level post-finalize state writes.
 
-use super::summary::RunSummary;
-use super::unit_driver::ReachPhase as _;
 use crate::error::Result;
+use crate::pipeline::chunked;
+use crate::pipeline::summary::RunSummary;
+use crate::pipeline::unit_driver::ReachPhase as _;
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 
@@ -55,7 +56,7 @@ impl<'a> RunStore<'a> {
             self.state
                 .update_with_column(&self.plan.progress_key(), cursor_val)?;
 
-            super::UnitPhase::CursorCommit.reach();
+            crate::pipeline::UnitPhase::CursorCommit.reach();
 
             log::info!(
                 "export '{}': cursor updated to '{}'",
@@ -80,7 +81,7 @@ impl<'a> RunStore<'a> {
                     }
                 }
                 Progression::Chunked => {
-                    super::chunked::record_chunked_commit(
+                    chunked::record_chunked_commit(
                         self.state,
                         &self.plan.export_name,
                         &self.summary.run_id,
