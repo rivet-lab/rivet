@@ -165,6 +165,10 @@ source with a false `RIVET_SOURCE_CDC_LOG_GAP`.
 while the drain ran, then saves the drained frontier as the checkpoint. Each driver only says whether its drain
 was complete (`DrainEnd`).
 
+**Now a type holds it.** `source::cdc::drain::Drain` is the only caller of a stream's read. It numbers the changes of
+a transaction, counts them against the event cap, keeps the last commit taken and whether the source was told, and its
+`close()` is the function above and the only maker of a `DrainEnd`. Each driver still has its own loop.
+
 **Two facts above are out of date.** The NDJSON driver does `ack`: it acknowledges the last commit it printed
 once the drain ends, or a PostgreSQL slot never moves. And the drivers share more than a loop skeleton: the
 transaction order, the event cap that waits for a commit, the partial-image refusals and the acknowledgement were

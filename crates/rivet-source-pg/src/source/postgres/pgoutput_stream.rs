@@ -138,11 +138,47 @@ fn new_slot_plugin(version: i32, publishable: impl FnOnce() -> Result<bool>) -> 
     })
 }
 
+/// Refuse a slot this account or server may not read, by asking the server for the changes of one that does not exist yet.
+fn refuse_an_unreadable_slot(client: &mut Client, slot: &str) -> Result<()> {
+    let asked = client.query(
+        "SELECT 1 FROM pg_logical_slot_peek_changes($1, NULL, 1)",
+        &[&slot],
+    );
+    let Err(e) = asked else { return Ok(()) };
+    match e.as_db_error() {
+        Some(said) if *said.code() == SqlState::UNDEFINED_OBJECT => Ok(()),
+        Some(said) => Err(crate::error::coded(
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            format!(
+                "pg cdc: the first run creates replication slot '{slot}', and the server refuses to read one: {}. \
+                 It needs wal_level=logical and a role with the REPLICATION attribute; see the 'PostgreSQL — the \
+                 logical slot' section of docs/reference/cdc.md.",
+                said.message()
+            ),
+        )),
+        None => Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)),
+    }
+}
+
+/// The plugin the slot of `at` is created with; refused when the slot could not be read.
+fn plugin_of_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotPlugin> {
+    refuse_an_unreadable_slot(client, at.slot)?;
+    new_slot_plugin(server_version_num(client)?, || {
+        Ok(!at.tables.is_empty() && publication::publishable(client, at.tables)?)
+    })
+}
+
+/// Refuse what [`create_slot`] would be refused; writes nothing.
+pub(crate) fn rehearse_slot(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
+    match plugin_of_a_new_slot(client, at)? {
+        SlotPlugin::Pgoutput => publication::rehearse_for_a_new_slot(client, at),
+        SlotPlugin::TestDecoding | SlotPlugin::Other(_) => Ok(()),
+    }
+}
+
 /// Create the slot and the publication it is read through; a stream `pgoutput` cannot carry gets a `test_decoding` slot.
 pub(crate) fn create_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotPlugin> {
-    let plugin = new_slot_plugin(server_version_num(client)?, || {
-        Ok(!at.tables.is_empty() && publication::publishable(client, at.tables)?)
-    })?;
+    let plugin = plugin_of_a_new_slot(client, at)?;
     let created =
         plugin == SlotPlugin::Pgoutput && publication::publish_for_a_new_slot(client, at)?;
     let made = client.execute(
@@ -642,6 +678,7 @@ mod tests {
         let readable = crate::source::cdc::ReadableColumns {
             columns: vec!["id".to_string()],
             select: String::new(),
+            unreadable: Vec::new(),
         };
         let resolved = Arc::new(HashMap::from([("public.t".to_string(), readable)]));
         let configured = ["public.t".to_string()];

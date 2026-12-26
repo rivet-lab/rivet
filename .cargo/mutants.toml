@@ -474,7 +474,7 @@ exclude_re = [
     #
     # The DECISIONS these bodies used to hold have been lifted out and are graded
     # offline — `pins_log_for_reader`, `tx_cap_from_env`,
-    # `image_name_memo`, `pass_must_roll`, `drain_is_complete`,
+    # `image_name_memo`, `pass_must_roll`, `Drain::read`,
     # `named_image_arity_mismatch`. What is left
     # is sequencing, I/O and error context, which is what the exclusion claims and
     # all it claims; `live_only_purity_gate` holds each body at a shrink-only

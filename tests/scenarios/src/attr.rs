@@ -6654,6 +6654,28 @@ define_scenarios! {
             stem: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
         }),
     };
+    ContractFirstStreamIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "first_stream_is_one_verdict",
+        what: "2026-12-25 finding: a PostgreSQL change stream whose first run the server would refuse to start (a table without a replica identity, a publication of the operator's own that lacks the table or an operation, an account that may not publish or read a slot): `check` and `doctor` said good and `run` refused; all three now give one refusal and pass once it is cured. No other engine creates anything on the source when a stream starts",
+        codes: &[codes::SOURCE_CDC_PREREQUISITE],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "a_first_stream_postgres_cannot_start_is_refused_by_every_command",
+        }),
+    };
+    ContractGrownStreamIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "grown_stream_is_one_verdict",
+        what: "2026-12-25 finding: a PostgreSQL change stream that grows by a table its account may not add to the publication: `check` and `doctor` said good and `run` refused; all three now give one refusal and pass once the account owns the table. No other engine reads its stream through an object that lists tables and that rivet alters",
+        codes: &[codes::SOURCE_CDC_PREREQUISITE],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "a_table_postgres_cannot_add_to_a_stream_is_refused_by_every_command",
+        }),
+    };
     ContractQueryOverACollectionIsOneVerdict => {
         matrix: OperatorContract,
         id: "query_over_a_collection_is_one_verdict",
