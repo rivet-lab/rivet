@@ -211,3 +211,112 @@ pub(crate) fn is_unresolvable_name_error(code: Option<&SqlState>) -> bool {
 pub(crate) fn election_note_to_say(note: Option<&String>, say_note: bool) -> Option<&String> {
     note.filter(|_| say_note)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server, sent};
+    use postgres::types::Type;
+
+    /// A server that lists `rows` for any names: the configured name, schema, relation, kind, persistence, and whether the `search_path` leads to it.
+    fn listing(rows: &[[&str; 6]]) -> (Client, std::sync::mpsc::Receiver<Vec<String>>) {
+        let cells = |r: &[&str; 6]| {
+            let mut row: Vec<_> = r.iter().map(|c| Some(c.as_bytes().to_vec())).collect();
+            row[5] = Some(vec![u8::from(r[5] == "on path")]);
+            row
+        };
+        let mut columns = vec![Type::TEXT.oid(); 5];
+        columns.push(Type::BOOL.oid());
+        let (url, queries) = answering_server(Answer::Scripted(vec![Script {
+            statement: "AS on_search_path",
+            params: vec![Type::TEXT_ARRAY.oid(); 2],
+            columns,
+            rows: rows.iter().map(cells).collect(),
+        }]));
+        let client = crate::connect::postgres::connect_client(&url, None).unwrap();
+        (client, queries)
+    }
+
+    /// The names of one check are listed in one statement, each elected from its own rows and only from relations a stream can name.
+    #[test]
+    fn the_names_of_a_check_are_elected_from_one_listing() {
+        let (mut client, queries) = listing(&[
+            ["t", "public", "t", "r", "p", "on path"],
+            ["t", "other", "t", "r", "p", ""],
+            ["s.k", "s", "k", "m", "p", "on path"],
+            ["s.k", "z", "k", "r", "p", ""],
+            ["i", "public", "i", "i", "p", "on path"],
+            ["pg_class", "pg_catalog", "pg_class", "r", "p", "on path"],
+        ]);
+        let tables = ["t", "s.k", "i", "pg_class", "gone"].map(String::from);
+        let mut names = TableNames::quiet_of(&mut client, &tables);
+        let found: Vec<NamedTable> = tables
+            .iter()
+            .map(|t| names.of(&mut client, t).unwrap().clone())
+            .collect();
+        let named = |elected: Option<(&str, &str)>, path: Option<&str>| NamedTable {
+            elected: elected.map(|(s, t)| (s.into(), t.into())),
+            search_path_schema: path.map(String::from),
+        };
+        assert_eq!(
+            found,
+            [
+                named(Some(("public", "t")), Some("public")),
+                named(Some(("s", "k")), None),
+                named(None, None),
+                named(None, Some("pg_catalog")),
+                named(None, None),
+            ]
+        );
+        drop(client);
+        let asked = sent(queries);
+        let listings = asked.iter().filter(|q| q.contains("AS on_search_path"));
+        assert_eq!(listings.count(), 1, "{asked:?}");
+    }
+
+    /// A relation that leaves no change events is listed but never read as the one the `search_path` means.
+    #[test]
+    fn an_unlogged_or_partitioned_relation_is_not_capturable() {
+        for (kind, persistence, capturable) in [
+            ("r", "p", true),
+            ("m", "p", true),
+            ("r", "u", false),
+            ("p", "p", false),
+        ] {
+            let (mut client, _queries) =
+                listing(&[["t", "public", "t", kind, persistence, "on path"]]);
+            let found = found_for(&mut client, &["t"]).unwrap();
+            let [(cfg, one)] = found.as_slice() else {
+                panic!("one relation: {found:?}");
+            };
+            assert_eq!(cfg, "t");
+            assert_eq!(one.relation.capturable, capturable, "{kind}{persistence}");
+        }
+    }
+
+    /// Only the server's own schemas are left out; one that merely looks like them is the operator's.
+    #[test]
+    fn a_system_schema_is_the_servers_own() {
+        for own in [
+            "pg_catalog",
+            "information_schema",
+            "pg_temp_3",
+            "pg_toast",
+            "pg_toast_temp_3",
+        ] {
+            assert!(is_a_system_schema(own), "{own}");
+        }
+        for theirs in ["public", "pgatemp1", "pgtoast", "my_pg_temp"] {
+            assert!(!is_a_system_schema(theirs), "{theirs}");
+        }
+    }
+
+    /// Only the open says which twin it passed over.
+    #[test]
+    fn only_the_open_says_the_notes() {
+        let (mut client, _queries) = listing(&[]);
+        assert!(!TableNames::quiet().say_notes);
+        assert!(!TableNames::quiet_of(&mut client, &[]).say_notes);
+        assert!(TableNames::saying_notes(&mut client, &[]).say_notes);
+    }
+}
