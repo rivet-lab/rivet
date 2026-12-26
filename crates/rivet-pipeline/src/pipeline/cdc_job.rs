@@ -1145,6 +1145,28 @@ mod tests {
             .unwrap();
     }
 
+    /// A stream of one `table:` writes to the destination as written; each of `tables:` writes to a directory of its own.
+    #[test]
+    fn each_table_of_a_stream_goes_to_its_own_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, mut export) = anchored(dir.path(), "mysql", "./out");
+        let paths = |export: &crate::config::ExportConfig| -> Vec<(String, String)> {
+            let all = super::table_destinations(export).unwrap();
+            let path = |(t, d): (String, crate::config::DestinationConfig)| (t, d.path.unwrap());
+            all.into_iter().map(path).collect()
+        };
+        let written = export.destination.path.clone().unwrap();
+        assert_eq!(paths(&export), [("orders".to_string(), written.clone())]);
+        export.table = None;
+        export.tables = Some(vec!["orders".into(), "items".into()]);
+        let split = paths(&export);
+        let tables: Vec<&str> = split.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(tables, ["orders", "items"]);
+        for (table, path) in &split {
+            assert!(path.starts_with(&written) && path.contains(table), "{path}");
+        }
+    }
+
     /// A first run anchors; the loss of a recorded checkpoint is refused on every later run.
     #[test]
     fn a_recorded_file_anchor_that_is_gone_is_refused_and_a_first_run_is_not() {
