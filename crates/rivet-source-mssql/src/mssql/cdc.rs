@@ -1062,7 +1062,7 @@ impl MssqlChangeStream {
             }
         }
         let behind = self.types.seen.take().map_or(Vec::new(), |t| t.behind);
-        Err(super::capture_lag::refusal(
+        Err(crate::mssql::capture_lag::refusal(
             &self.relation.schema,
             &self.relation.table,
             &behind,
@@ -1083,7 +1083,7 @@ impl MssqlChangeStream {
             Ok(_) | Err(_) => {}
         }
         self.types.unread = true;
-        log::warn!(target: "rivet::source::mssql::cdc", "{}", super::capture_lag::unread_warning(&self.relation.schema, &self.relation.table));
+        log::warn!(target: "rivet::source::mssql::cdc", "{}", crate::mssql::capture_lag::unread_warning(&self.relation.schema, &self.relation.table));
         Ok(None)
     }
 
@@ -1203,20 +1203,6 @@ impl MssqlChangeStream {
     }
 }
 
-#[cfg(feature = "seeded")]
-impl MssqlChangeStream {
-    /// Whether `next` is the delete half of a key move whose insert follows it.
-    fn opens_a_key_move(&self, next: &Option<Result<ChangeEvent>>) -> bool {
-        let Some(Ok(ev)) = next else {
-            return false;
-        };
-        ev.op == ChangeOp::Delete
-            && self.held.first().is_some_and(|n| {
-                n.op == ChangeOp::Insert && n.table == ev.table && n.position == ev.position
-            })
-    }
-}
-
 impl ChangeStream for MssqlChangeStream {
     fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
         use crate::source::cdc::RowImage;
@@ -1272,7 +1258,16 @@ impl ChangeStream for MssqlChangeStream {
             let next = self.held.next(crate::source::cdc::spill::decode_event);
             if seeded!(
                 "pk-move-without-delete-mssql",
-                self.opens_a_key_move(&next),
+                next.as_ref()
+                    .and_then(|n| n.as_ref().ok())
+                    .is_some_and(|ev| {
+                        ev.op == ChangeOp::Delete
+                            && self.held.first().is_some_and(|n| {
+                                n.op == ChangeOp::Insert
+                                    && n.table == ev.table
+                                    && n.position == ev.position
+                            })
+                    }),
                 false
             ) {
                 continue;
@@ -2252,7 +2247,7 @@ mod tests {
 
 #[cfg(test)]
 mod window_tests {
-    use super::{Relation, Window};
+    use crate::mssql::cdc::{Relation, Window};
 
     /// The first poll reads from the instance's low end, a later one after the last change read, and an empty batch ends the drain.
     #[test]
