@@ -115,11 +115,11 @@ impl StateStore {
     pub fn get_files(&self, scope: Option<RunScope<'_>>, limit: usize) -> Result<Vec<FileRecord>> {
         let cols =
             "run_id, export_name, file_name, row_count, bytes, format, compression, created_at";
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         match scope {
             Some(scope) => {
                 let (own, others) = self.drop_other_sources(RunTable::Files, scope, 3)?;
-                #[expect(clippy::as_conversions)]
-                let mut params = vec![scope.export.into(), (limit as i64).into()];
+                let mut params = vec![scope.export.into(), limit.into()];
                 params.extend(others);
                 self.query(
                     &format!(
@@ -129,10 +129,9 @@ impl StateStore {
                     file_record,
                 )
             }
-            #[expect(clippy::as_conversions)]
             None => self.query(
                 &format!("SELECT {cols} FROM file_log ORDER BY id DESC LIMIT ?1"),
-                &[(limit as i64).into()],
+                &[limit.into()],
                 file_record,
             ),
         }

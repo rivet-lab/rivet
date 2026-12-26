@@ -317,11 +317,11 @@ impl StateStore {
     ) -> Result<Vec<ExportMetric>> {
         let extract = metric_from_row;
         let cols = METRIC_COLUMNS;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         match scope {
             Some(scope) => {
                 let (own, others) = self.drop_other_sources(RunTable::Metrics, scope, 3)?;
-                #[expect(clippy::as_conversions)]
-                let mut params = vec![scope.export.into(), (limit as i64).into()];
+                let mut params = vec![scope.export.into(), limit.into()];
                 params.extend(others);
                 self.query(
                     &format!(
@@ -331,10 +331,9 @@ impl StateStore {
                     extract,
                 )
             }
-            #[expect(clippy::as_conversions)]
             None => self.query(
                 &format!("SELECT {cols} FROM export_metrics ORDER BY id DESC LIMIT ?1"),
-                &[(limit as i64).into()],
+                &[limit.into()],
                 extract,
             ),
         }
