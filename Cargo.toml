@@ -232,6 +232,10 @@ codegen-units = 1
 # Costs ~+28% binary size (~14.6 -> ~18.8 MB) — the size-optimised `z` profile
 # is kept below as `release-min` for the distributable artifact.
 opt-level = 3
+overflow-checks = true
+
+[profile.release.package."*"]
+overflow-checks = false
 
 # Size-optimised profile for distributable artifacts. Use with:
 #   cargo build --profile release-min --bin rivet

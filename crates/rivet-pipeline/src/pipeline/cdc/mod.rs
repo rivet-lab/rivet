@@ -137,7 +137,10 @@ pub fn run_capture(
     let mut outputs = Vec::with_capacity(cap.outputs.len());
     let mut probes: std::collections::HashMap<String, Probe> = std::collections::HashMap::new();
     crate::test_hook::maybe_panic_at("cdc_before_resolve");
-    let image = stream.row_image(&cap_tables);
+    let image = match stream.row_image(&cap_tables) {
+        Ok(image) => image,
+        Err(e) => return (Vec::new(), Err(e)),
+    };
     match image {
         RowImage::Whole => {}
         RowImage::KeyOnlyDeletes { why } => log::warn!(

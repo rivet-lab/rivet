@@ -172,7 +172,7 @@ pub(crate) fn server_version_num(client: &mut Client) -> Result<i32> {
     Ok(v.parse().unwrap_or(0))
 }
 
-/// The first PostgreSQL version whose publications carry column lists and row filters.
+/// The first PostgreSQL version whose publications carry column lists, row filters and whole schemas.
 const NARROWED_FROM: i32 = 150_000;
 
 /// Read one publication from the catalog; `None` when it does not exist.
@@ -571,7 +571,7 @@ pub(crate) fn changed_by(client: &mut Client) -> Result<String> {
     };
     let mut sql = "SELECT p.xmin AS x FROM pg_publication p WHERE p.pubname = $1".to_string();
     sql.push_str(&member("pg_publication_rel", "prpubid"));
-    if server_version_num(client)? >= 150_000 {
+    if server_version_num(client)? >= NARROWED_FROM {
         sql.push_str(&member("pg_publication_namespace", "pnpubid"));
     }
     Ok(sql)
