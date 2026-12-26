@@ -2167,7 +2167,6 @@ mod tests {
         );
     }
 
-    /// Each kind of value is spelled as the type its column lands as.
     /// A part written before a rename lands by the name it holds the column under; a column that name is not the part's stays out of it.
     #[test]
     fn a_part_is_read_under_the_names_it_holds() {
@@ -2214,6 +2213,7 @@ mod tests {
         }
     }
 
+    /// Each kind of value is spelled as the type its column lands as.
     #[test]
     fn a_fill_is_spelled_as_its_columns_type() {
         let text = |t: &str| FillValue::Text(t.into());

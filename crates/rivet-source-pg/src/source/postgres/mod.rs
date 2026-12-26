@@ -95,16 +95,11 @@ fn filled_without_a_change_sql(table: TableName<'_>) -> String {
     )
 }
 
-/// Each column of `table` with its attribute number, the transaction that last altered its definition, and the file the rows are in: of a partitioned table, the file of its oldest partition.
+/// Each column of `table` with its attribute number, the transaction that last altered its definition, and the file its rows are in.
 fn column_marks_sql(table: TableName<'_>) -> String {
     format!(
         "SELECT a.attname::pg_catalog.text, a.attnum::pg_catalog.int8, a.xmin::pg_catalog.text, \
-                COALESCE(CASE WHEN c.relkind = 'p' THEN \
-                    (SELECT p.relid::pg_catalog.oid::pg_catalog.text || ':' \
-                            || pg_catalog.pg_relation_filenode(p.relid)::pg_catalog.text \
-                       FROM pg_catalog.pg_partition_tree(c.oid) p WHERE p.isleaf \
-                      ORDER BY p.relid::pg_catalog.oid LIMIT 1) \
-                    ELSE pg_catalog.pg_relation_filenode(c.oid)::pg_catalog.text END, '') \
+                COALESCE(pg_catalog.pg_relation_filenode(c.oid)::pg_catalog.text, '') \
            FROM pg_catalog.pg_class c \
            JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid \
           WHERE c.oid = pg_catalog.to_regclass('{}') AND a.attnum > 0 AND NOT a.attisdropped \

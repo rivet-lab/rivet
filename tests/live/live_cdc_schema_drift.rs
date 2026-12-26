@@ -1763,6 +1763,143 @@ fn a_column_added_under_a_dropped_name_stops_the_capture_instance(mut scn: CdcSc
     follow_rebaseline_remedy(&mut scn.rig, true);
 }
 
+/// The rows of a table of `source` and of its ClickHouse table, whose columns are `cols` by now, are the same.
+fn loaded_table_equals_the_source(
+    scn: &CdcScenario,
+    db: &Db,
+    cols: &[&str],
+    source: &dyn Fn(&str) -> Vec<String>,
+) {
+    load(&scn.rig);
+    let shown = |null: &dyn Fn(&str) -> String| {
+        let cells: Vec<String> = cols.iter().map(|c| null(c)).collect();
+        cells.join(", ")
+    };
+    let t = &scn.table;
+    let held = ch(&format!(
+        "SELECT concat_ws(' ', {}) FROM {}.{t} ORDER BY id FORMAT TSVRaw",
+        shown(&|c| format!("ifNull(toString({c}), 'NULL')")),
+        db.0
+    ));
+    let want = source(&format!(
+        "SELECT concat_ws(' ', {}) FROM {t} ORDER BY id",
+        shown(&|c| format!("coalesce({c}::text, 'NULL')")),
+    ));
+    assert_eq!(held.lines().collect::<Vec<_>>(), want, "{cols:?}");
+}
+
+/// A renamed column holds its values in the rows not changed since: read by a run between the renames or not, loaded or not, its old name taken by a new column, no row changed after it, and its own fill kept.
+fn a_rename_reaches_the_earlier_rows(
+    mut scn: CdcScenario,
+    db: &Db,
+    exec: &dyn Fn(&str),
+    source: &dyn Fn(&str) -> Vec<String>,
+) {
+    let t = scn.table.clone();
+    let alter = |what: &str| exec(&format!("ALTER TABLE {t} {what}"));
+    for id in 1..=3 {
+        scn.insert(id);
+    }
+    exec(&format!("UPDATE {t} SET w = 'one'"));
+    scn.rig.run_ok();
+    loaded_table_equals_the_source(&scn, db, &["id", "v", "w"], source);
+    exec(&format!("UPDATE {t} SET w = 'late' WHERE id = 2"));
+    scn.rig.run_ok();
+    alter("RENAME COLUMN w TO x");
+    exec(&format!("UPDATE {t} SET x = 'new' WHERE id = 3"));
+    scn.rig.run_ok();
+    alter("RENAME COLUMN x TO y");
+    alter("ADD COLUMN w INT DEFAULT 7");
+    scn.insert(4);
+    scn.rig.run_ok();
+    loaded_table_equals_the_source(&scn, db, &["id", "v", "y", "w"], source);
+    alter("RENAME COLUMN w TO q");
+    scn.rig.run_ok();
+    loaded_table_equals_the_source(&scn, db, &["id", "v", "y", "q"], source);
+    scn.insert(5);
+    exec(&format!("UPDATE {t} SET y = 'last' WHERE id = 1"));
+    scn.rig.run_ok();
+    loaded_table_equals_the_source(&scn, db, &["id", "v", "y", "q"], source);
+}
+
+/// A column renamed while a run is open: the rows that run read before the rename and those after it stand under the new name.
+fn an_open_run_takes_the_new_name(
+    mut scn: CdcScenario,
+    db: &Db,
+    exec: &dyn Fn(&str),
+    source: &dyn Fn(&str) -> Vec<String>,
+) {
+    let t = scn.table.clone();
+    let (child, _) = park_an_open_run(&mut scn);
+    exec(&format!("ALTER TABLE {t} RENAME COLUMN v TO x"));
+    for id in 4..=5 {
+        exec(&insert_into(&t, "id, x", &format!("{id}, {id}")));
+    }
+    let out = child.wait_with_output().expect("reap the open run");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    scn.rig
+        .replace_cdc_line("until_current", "until_current: true");
+    scn.rig.run_ok();
+    loaded_table_equals_the_source(&scn, db, &["id", "x"], source);
+}
+
+/// Run `q` on the CDC PostgreSQL server.
+fn pg_exec(q: &str) {
+    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .and_then(|mut c| c.batch_execute(q))
+        .expect(q);
+}
+
+/// PostgreSQL over the slot `slot` gives a scenario: a renamed column is carried, between runs and under an open one, and a replaced or rewritten column stops the stream.
+fn a_moved_column_is_carried_or_stops(
+    db: &Db,
+    exec: &dyn Fn(&str),
+    slot: fn(CdcScenario) -> CdcScenario,
+) {
+    const TEXT: &str = "id BIGINT PRIMARY KEY, v BIGINT, w VARCHAR(16)";
+    let source = |q: &str| -> Vec<String> {
+        let rows = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+            .and_then(|mut c| c.query(q, &[]))
+            .expect(q);
+        rows.iter().map(|r| r.get(0)).collect()
+    };
+    let loaded = |r: Rig, _: &str| into_clickhouse(r, db);
+    let open = |r: Rig, _: &str| into_clickhouse(equal_arity_shape(r), db);
+    let baselined = |r: Rig, _: &str| r.cdc("initial: snapshot").export_line(DRIFT_WARN);
+    let scn = slot(CdcScenario::pg_with("mv_name_pg", TEXT, loaded));
+    a_rename_reaches_the_earlier_rows(scn, db, exec, &source);
+    let scn = slot(CdcScenario::pg_with(
+        "mv_open_pg",
+        "id BIGINT PRIMARY KEY, v BIGINT",
+        open,
+    ));
+    an_open_run_takes_the_new_name(scn, db, exec, &source);
+    let replaced = |t: &str| {
+        format!("ALTER TABLE {t} DROP COLUMN w; ALTER TABLE {t} ADD COLUMN w VARCHAR(16)")
+    };
+    let rewritten =
+        |t: &str| format!("ALTER TABLE {t} ALTER COLUMN w TYPE VARCHAR(16) USING upper(w) || '!'");
+    let unlogged = Unlogged {
+        changes: [
+            (
+                &replaced,
+                "column `w` stands under a name another column had",
+            ),
+            (
+                &rewritten,
+                "column `w` was altered and the values of every row were written anew",
+            ),
+        ],
+        accepted: "every row not changed since keeps what it held",
+    };
+    let scn = slot(CdcScenario::pg_with("mv_stop_pg", TEXT, baselined));
+    stops_until_accepted_or_re_baselined(scn, exec, unlogged);
+}
+
 /// The CDC row `cdc_added_column_the_server_fills` on the source `kind`.
 fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
     const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
@@ -1785,7 +1922,7 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             let connect = || postgres::Client::connect(postgres_cdc_url(), postgres::NoTls);
-            let exec = |q: &str| connect().and_then(|mut c| c.batch_execute(q)).expect(q);
+            let exec = pg_exec;
             let source = |t: &str| {
                 let q = format!(
                     "SELECT concat_ws(' ', id, coalesce(c::text, 'NULL'), coalesce(d::text, 'NULL')) \
@@ -1808,8 +1945,9 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
             };
             std::thread::scope(|threads| {
                 for slot in over {
-                    let on = &on;
+                    let (on, db) = (&on, &db);
                     threads.spawn(move || on(slot));
+                    threads.spawn(move || a_moved_column_is_carried_or_stops(db, &pg_exec, slot));
                 }
             });
         }
@@ -1909,147 +2047,6 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
             );
         }
     }
-}
-
-/// The rows of a table of `source` and of its ClickHouse table, whose columns are `cols` by now, are the same.
-fn same_in_clickhouse(
-    scn: &CdcScenario,
-    db: &Db,
-    cols: &[&str],
-    source: &dyn Fn(&str) -> Vec<String>,
-) {
-    load(&scn.rig);
-    let shown = |null: &dyn Fn(&str) -> String| {
-        let cells: Vec<String> = cols.iter().map(|c| null(c)).collect();
-        cells.join(", ")
-    };
-    let t = &scn.table;
-    let held = ch(&format!(
-        "SELECT concat_ws(' ', {}) FROM {}.{t} ORDER BY id FORMAT TSVRaw",
-        shown(&|c| format!("ifNull(toString({c}), 'NULL')")),
-        db.0
-    ));
-    let want = source(&format!(
-        "SELECT concat_ws(' ', {}) FROM {t} ORDER BY id",
-        shown(&|c| format!("coalesce({c}::text, 'NULL')")),
-    ));
-    assert_eq!(held.lines().collect::<Vec<_>>(), want, "{cols:?}");
-}
-
-/// A renamed column holds its values in the rows not changed since: read by a run between the renames or not, loaded or not, its old name taken by a new column, no row changed after it, and its own fill kept.
-fn a_rename_reaches_the_earlier_rows(
-    mut scn: CdcScenario,
-    db: &Db,
-    exec: &dyn Fn(&str),
-    source: &dyn Fn(&str) -> Vec<String>,
-) {
-    let t = scn.table.clone();
-    let alter = |what: &str| exec(&format!("ALTER TABLE {t} {what}"));
-    for id in 1..=3 {
-        scn.insert(id);
-    }
-    exec(&format!("UPDATE {t} SET w = 'one'"));
-    scn.rig.run_ok();
-    same_in_clickhouse(&scn, db, &["id", "v", "w"], source);
-    exec(&format!("UPDATE {t} SET w = 'late' WHERE id = 2"));
-    scn.rig.run_ok();
-    alter("RENAME COLUMN w TO x");
-    exec(&format!("UPDATE {t} SET x = 'new' WHERE id = 3"));
-    scn.rig.run_ok();
-    alter("RENAME COLUMN x TO y");
-    alter("ADD COLUMN w INT DEFAULT 7");
-    scn.insert(4);
-    scn.rig.run_ok();
-    same_in_clickhouse(&scn, db, &["id", "v", "y", "w"], source);
-    alter("RENAME COLUMN w TO q");
-    scn.rig.run_ok();
-    same_in_clickhouse(&scn, db, &["id", "v", "y", "q"], source);
-    scn.insert(5);
-    exec(&format!("UPDATE {t} SET y = 'last' WHERE id = 1"));
-    scn.rig.run_ok();
-    same_in_clickhouse(&scn, db, &["id", "v", "y", "q"], source);
-}
-
-/// A column renamed while a run is open: the rows that run read before the rename and those after it stand under the new name.
-fn an_open_run_takes_the_new_name(
-    mut scn: CdcScenario,
-    db: &Db,
-    exec: &dyn Fn(&str),
-    source: &dyn Fn(&str) -> Vec<String>,
-) {
-    let t = scn.table.clone();
-    let (child, _) = park_an_open_run(&mut scn);
-    exec(&format!("ALTER TABLE {t} RENAME COLUMN v TO x"));
-    for id in 4..=5 {
-        exec(&insert_into(&t, "id, x", &format!("{id}, {id}")));
-    }
-    let out = child.wait_with_output().expect("reap the open run");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    scn.rig
-        .replace_cdc_line("until_current", "until_current: true");
-    scn.rig.run_ok();
-    same_in_clickhouse(&scn, db, &["id", "x"], source);
-}
-
-/// The CDC row `cdc_renamed_or_replaced_column_postgres`, over both slot kinds.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn pg_cdc_a_renamed_column_is_carried_and_a_replaced_or_rewritten_one_stops() {
-    let _held = needs::<(PostgresCdc, ClickHouse, FakeGcs)>();
-    ensure_gcs_bucket(BUCKET);
-    let db = Db::new("rivet_moved");
-    let connect = || postgres::Client::connect(postgres_cdc_url(), postgres::NoTls);
-    let exec = |q: &str| connect().and_then(|mut c| c.batch_execute(q)).expect(q);
-    let source = |q: &str| -> Vec<String> {
-        let rows = connect().and_then(|mut c| c.query(q, &[])).expect(q);
-        rows.iter().map(|r| r.get(0)).collect()
-    };
-    let loaded = |r: Rig, _: &str| into_clickhouse(r, &db);
-    let open = |r: Rig, _: &str| into_clickhouse(equal_arity_shape(r), &db);
-    let baselined = |r: Rig, _: &str| r.cdc("initial: snapshot").export_line(DRIFT_WARN);
-    let over: [fn(CdcScenario) -> CdcScenario; 2] = [|s| s, CdcScenario::on_text_slot];
-    let on = |slot: fn(CdcScenario) -> CdcScenario| {
-        const TEXT: &str = "id BIGINT PRIMARY KEY, v BIGINT, w VARCHAR(16)";
-        let scn = slot(CdcScenario::pg_with("mv_name_pg", TEXT, loaded));
-        a_rename_reaches_the_earlier_rows(scn, &db, &exec, &source);
-        let scn = slot(CdcScenario::pg_with(
-            "mv_open_pg",
-            "id BIGINT PRIMARY KEY, v BIGINT",
-            open,
-        ));
-        an_open_run_takes_the_new_name(scn, &db, &exec, &source);
-        let replaced = |t: &str| {
-            format!("ALTER TABLE {t} DROP COLUMN w; ALTER TABLE {t} ADD COLUMN w VARCHAR(16)")
-        };
-        let rewritten = |t: &str| {
-            format!("ALTER TABLE {t} ALTER COLUMN w TYPE VARCHAR(16) USING upper(w) || '!'")
-        };
-        let unlogged = Unlogged {
-            changes: [
-                (
-                    &replaced,
-                    "column `w` stands under a name another column had",
-                ),
-                (
-                    &rewritten,
-                    "column `w` was altered and the values of every row were written anew",
-                ),
-            ],
-            accepted: "every row not changed since keeps what it held",
-        };
-        let scn = slot(CdcScenario::pg_with("mv_stop_pg", TEXT, baselined));
-        stops_until_accepted_or_re_baselined(scn, &exec, unlogged);
-    };
-    std::thread::scope(|threads| {
-        for slot in over {
-            let on = &on;
-            threads.spawn(move || on(slot));
-        }
-    });
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix

@@ -178,7 +178,7 @@ seeds:
     switch: cdc-stale-column-read-on
     engines:
       postgres:
-        cells: [pg_cdc_a_renamed_column_is_carried_and_a_replaced_or_rewritten_one_stops, "lib:a_rewritten_column_stops_the_stream_where_the_load_would_not"]
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_postgres, "lib:a_rewritten_column_stops_the_stream_where_the_load_would_not"]
       mysql:
         na: "rivet does not read a column's move from the binlog yet: the switch sits on what PostgreSQL's catalog tells"
       oracle:
@@ -195,7 +195,7 @@ seeds:
     switch: load-leaves-a-renamed-column
     engines:
       postgres:
-        cells: [pg_cdc_a_renamed_column_is_carried_and_a_replaced_or_rewritten_one_stops]
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_postgres]
       mysql:
         na: "rivet does not read a column's move from the binlog yet: the switch sits on what PostgreSQL's catalog tells"
       oracle:

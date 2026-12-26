@@ -3519,23 +3519,13 @@ define_scenarios! {
         matrix: Cdc,
         also: &[Matrix::Sabotage, Matrix::FailLoud],
         id: "cdc_added_column_the_server_fills",
-        what: "a column added with a default: the rows not changed since hold a value the log never carried. On PostgreSQL (both slot kinds), MySQL and Oracle the run takes that value from the source's catalog, a run open at the time too (Oracle has none), and the ClickHouse table holds it in every earlier row, while a NULL written later stays NULL. Where each row has a value of its own (`random()`, a generated column) `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, until the stream is re-baselined or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, one under the name of a dropped column included, and MongoDB logs each document it fills.",
+        what: "a column added with a default: the rows not changed since hold a value the log never carried. On PostgreSQL (both slot kinds), MySQL and Oracle the run takes that value from the source's catalog, a run open at the time too (Oracle has none), and the ClickHouse table holds it in every earlier row, while a NULL written later stays NULL. Where each row has a value of its own (`random()`, a generated column) `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, until the stream is re-baselined or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. On PostgreSQL a renamed column holds its values in those rows too, between runs and under an open one, and a column dropped and added again under its name, or rewritten by ALTER TYPE ... USING under one type, stops the same three commands; MySQL and Oracle go on after these without a word. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, one under the name of a dropped column included, and MongoDB logs each document it fills.",
         codes: &[codes::SOURCE_CDC_COLUMN_NOT_LOGGED],
         needs: CDC,
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_cdc_schema_drift.rs",
             body: "an_added_column_the_server_fills_reaches_the_earlier_rows",
             stem: "an_added_column_the_server_fills_reaches_the_earlier_rows",
-        }),
-    };
-    CdcRenamedOrReplacedColumnPostgres => {
-        matrix: Cdc,
-        id: "cdc_renamed_or_replaced_column_postgres",
-        what: "PostgreSQL, both slot kinds: a column renamed between two runs, or while one is open, holds its values in the ClickHouse rows not changed since, whether the parts before it were loaded or not and though another column takes its old name; a column dropped and added again, or rewritten by ALTER TYPE ... USING under one type, stops `run`, `check` and `doctor` with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, until `rivet state accept` or a re-baseline. MySQL and Oracle go on without a word and have no row yet.",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/live_cdc_schema_drift.rs",
-            test: "pg_cdc_a_renamed_column_is_carried_and_a_replaced_or_rewritten_one_stops",
         }),
     };
     CdcColumnAddedWhileARunIsOpenMssql => {
