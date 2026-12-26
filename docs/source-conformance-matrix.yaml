@@ -114,6 +114,14 @@ scenarios:
     oracle: { test: source_type_mappings_oracle }
     mongo: { test: source_type_mappings_mongo }
 
+  - id: source_statement_mappings
+    what: "the catalog's statement_mappings lists every column of the query in order, typed as a run that sends the query itself reads it (MySQL: a literal is BIGINT there and INT in a derived table)"
+    postgres: { test: source_statement_mappings_postgres }
+    mysql: { test: source_statement_mappings_mysql }
+    mssql: { test: source_statement_mappings_mssql }
+    oracle: { test: source_statement_mappings_oracle }
+    mongo: { test: source_statement_mappings_mongo }
+
   - id: source_primary_key
     what: "the catalog's primary_key answers the key columns in KEY order (a two-column key declared `(b, a)`), and unknown for a table without a key (MongoDB: always `_id`)"
     postgres: { test: source_primary_key_postgres }

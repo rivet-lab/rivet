@@ -94,11 +94,12 @@ const COLUMNS: [&str; 6] = [
     "label",
 ];
 
-/// What one export handed its sink: each schema's column names, and the first column of every row.
+/// What one export handed its sink: each schema's column names, the type of the first column and its value in every row.
 #[derive(Default)]
 struct Collected {
     schemas: Vec<Vec<String>>,
     first_column: Vec<i64>,
+    first_type: Option<DataType>,
     rows: usize,
 }
 
@@ -110,6 +111,7 @@ impl BatchSink for Collected {
     fn on_schema(&mut self, schema: SchemaRef) -> Result<()> {
         self.schemas
             .push(schema.fields().iter().map(|f| f.name().clone()).collect());
+        self.first_type = Some(schema.field(0).data_type().clone());
         Ok(())
     }
     fn on_batch(&mut self, batch: &RecordBatch) -> Result<()> {
@@ -332,7 +334,17 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         SourceMethod::SampleGovernorPressure => samples_the_servers_counter(s, engine),
         SourceMethod::HarmCounters => counters_are_the_engines_own(s, way.counters),
         SourceMethod::ServerContext => context_names_the_engine(s, way.label),
-        SourceMethod::TypeMappings => maps_every_column(s, engine, table),
+        SourceMethod::TypeMappings => {
+            maps_every_column(s, engine, table, |c, q| {
+                c.type_mappings(q, &Default::default())
+            });
+        }
+        SourceMethod::StatementMappings => {
+            maps_every_column(s, engine, table, |c, q| {
+                c.statement_mappings(q, &Default::default())
+            });
+            types_a_literal_as_the_read_delivers_it(s, table);
+        }
         SourceMethod::PrimaryKey => answers_the_key_in_key_order(s, engine, table),
         SourceMethod::ReadableColumns => reads_every_column(s, engine, table),
         SourceMethod::ColumnNullable => tells_nullable_columns(s, engine, table),
@@ -470,12 +482,12 @@ fn introspects(s: &mut Noted, engine: SqlEngine, table: &str) {
     );
 }
 
+/// One of the catalog's two answers to the columns of a query.
+type Maps = fn(&mut dyn Catalog, &str) -> Result<Vec<TypeMapping>>;
+
 /// Every column of the query, in order, with a native and an Arrow type.
-fn maps_every_column(s: &mut Noted, engine: SqlEngine, table: &str) {
-    let types = s
-        .catalog()
-        .type_mappings(&format!("SELECT * FROM {table}"), &Default::default())
-        .expect("type_mappings");
+fn maps_every_column(s: &mut Noted, engine: SqlEngine, table: &str, maps: Maps) {
+    let types = maps(s.catalog(), &format!("SELECT * FROM {table}")).expect("the mappings");
     let names: Vec<&str> = types.iter().map(|t| t.column_name.as_str()).collect();
     assert_eq!(names, columns(engine, &COLUMNS));
     assert!(
@@ -488,6 +500,19 @@ fn maps_every_column(s: &mut Noted, engine: SqlEngine, table: &str) {
         Some(DataType::Timestamp(TimeUnit::Microsecond, None))
     );
     assert_eq!(types[5].arrow_type, Some(DataType::Utf8));
+}
+
+/// An integer literal has the Arrow type its read hands the sink.
+fn types_a_literal_as_the_read_delivers_it(s: &mut Noted, table: &str) {
+    let query = &format!("SELECT 1 AS a FROM {table}");
+    let described = s
+        .catalog()
+        .statement_mappings(query, &Default::default())
+        .expect("statement_mappings");
+    let mut sink = Collected::default();
+    export(s, query, None, &mut sink).expect("the literal is read");
+    assert_eq!(described[0].arrow_type.as_ref(), sink.first_type.as_ref());
+    assert!(sink.first_type.is_some());
 }
 
 /// Full types where the wire lacks them, nothing elsewhere.
@@ -848,7 +873,12 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
         ),
         SourceMethod::HarmCounters => counters_are_the_engines_own(s, "mongo_"),
         SourceMethod::ServerContext => context_names_the_engine(s, "mongodb"),
-        SourceMethod::TypeMappings => maps_the_document(s),
+        SourceMethod::TypeMappings => {
+            maps_the_document(s, |c, q| c.type_mappings(q, &Default::default()));
+        }
+        SourceMethod::StatementMappings => {
+            maps_the_document(s, |c, q| c.statement_mappings(q, &Default::default()));
+        }
         SourceMethod::PrimaryKey => assert_eq!(
             s.catalog().primary_key(TableName::written("t")).unwrap(),
             Some(vec!["_id".to_string()])
@@ -913,11 +943,8 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
 }
 
 /// A collection is its `_id` and its document, both text.
-fn maps_the_document(s: &mut Noted) {
-    let types = s
-        .catalog()
-        .type_mappings("SELECT * FROM t", &Default::default())
-        .unwrap();
+fn maps_the_document(s: &mut Noted, maps: Maps) {
+    let types = maps(s.catalog(), "SELECT * FROM t").unwrap();
     let names: Vec<&str> = types.iter().map(|t| t.column_name.as_str()).collect();
     assert_eq!(names, ["_id", "document"]);
     assert!(types.iter().all(|t| t.arrow_type == Some(DataType::Utf8)));
@@ -1415,6 +1442,42 @@ fn source_type_mappings_oracle() {
 fn source_type_mappings_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_source_answers(SourceType::Mongo, SourceMethod::TypeMappings)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_statement_mappings_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::StatementMappings)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_statement_mappings_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::StatementMappings)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_statement_mappings_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::StatementMappings)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_statement_mappings_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::StatementMappings)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_statement_mappings_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::StatementMappings)
 }
 
 #[test]

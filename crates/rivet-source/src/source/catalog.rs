@@ -21,6 +21,13 @@ pub trait Catalog {
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>>;
 
+    /// The `TypeMapping` of every column of a run that sends `query` itself; [`Catalog::type_mappings`] answers for one that reads it as a derived table.
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<TypeMapping>>;
+
     /// The primary key columns of `table` in key order.
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>>;
 

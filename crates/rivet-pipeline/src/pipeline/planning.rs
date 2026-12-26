@@ -1,6 +1,6 @@
 //! The decisions `run` takes before its first write, taken by `check`, `doctor` and `plan` through the same functions.
 
-use super::cdc_admission::{AdmittedStream, Stream};
+use super::cdc_admission::{AdmittedStream, Asker, Stream};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -112,7 +112,7 @@ pub(crate) fn admit_columns(
     )?;
     let mappings = match crate::plan::type_probe::probe_mappings(
         src,
-        crate::plan::type_probe::is_stream(export),
+        crate::plan::type_probe::ReadAs::of(export),
         &plan.base_query,
         &plan.column_overrides,
     ) {
@@ -385,7 +385,7 @@ pub fn plan_run(
             export,
             config_path,
         };
-        let admitted = AdmittedStream::of(stream, state.as_ref(), shared, false)
+        let admitted = AdmittedStream::of(stream, state.as_ref(), shared, Asker::Rehearsal)
             .and_then(|admitted| admitted.rehearse(state.as_ref()))
             .and_then(|legs| {
                 refuse_recorded_unit(engines, state.as_ref(), config, export, config_dir, params)
