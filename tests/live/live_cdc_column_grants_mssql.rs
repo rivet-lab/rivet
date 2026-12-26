@@ -16,7 +16,7 @@ is seen when rivet reads each batch of the change table, not when it happens: th
 and nothing of that batch is delivered, but a REVOKE undone before the next read is not seen.";
 
 /// A login that may SELECT only `columns` of `dbo.table`; dropped with it.
-struct GrantLogin(String);
+pub(crate) struct GrantLogin(pub(crate) String);
 
 impl GrantLogin {
     /// A login with `grant` on the table, the documented `cdc` schema read and the performance-state read `rivet check` probes.
@@ -39,11 +39,11 @@ impl GrantLogin {
     }
 
     /// As `new`, with `SELECT` on the whole table.
-    fn whole_table(table: &str) -> Self {
+    pub(crate) fn whole_table(table: &str) -> Self {
         Self::with(&format!("GRANT SELECT ON dbo.{table}"))
     }
 
-    fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         mssql_cdc_url().replace("sa:Rivet_Passw0rd!@", &format!("{}:{PW}@", self.0))
     }
 }
@@ -72,12 +72,26 @@ fn seeded_table(label: &str) -> String {
 
 /// Capture instance `ci` of `dbo.table` over `columns` (`None`: every column), with no gating role.
 fn capture(table: &str, ci: &str, columns: Option<&str>) {
+    capture_behind("NULL", table, ci, columns)
+}
+
+/// The gating role `sys.sp_cdc_enable_table` makes for a capture instance; dropped once the instance and its members are gone.
+struct Gate(String);
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        mssql_cdc_try_exec(&format!("DROP ROLE [{}];", self.0));
+    }
+}
+
+/// As `capture`, readable by the members of the database role `gate`.
+fn capture_behind(gate: &str, table: &str, ci: &str, columns: Option<&str>) {
     let list = columns
         .map(|c| format!(", @captured_column_list = N'{c}'"))
         .unwrap_or_default();
     mssql_cdc_exec(&format!(
         "EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'{table}', \
-         @role_name = NULL, @capture_instance = N'{ci}'{list};"
+         @role_name = {gate}, @capture_instance = N'{ci}'{list};"
     ));
     wait_for_a_max_lsn();
 }
@@ -799,4 +813,34 @@ fn a_revoke_between_two_batches_of_a_run_is_refused_by_code_and_the_second_batch
         vec![("insert".into(), 4, "dee".into())],
         "the batch read before the revoke stays and the batch after it is not read"
     );
+}
+
+/// Refuses a stream until its login holds each right to read the log.
+pub(crate) fn a_stream_waits_for_each_right() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let role = Gate(unique_name("cg_gate"));
+    let gate = format!("N'{}'", role.0);
+    let joins = format!("ALTER ROLE [{}] ADD MEMBER [{{login}}]", role.0);
+    for (gate, right, taken, given) in [
+        (
+            "NULL",
+            "SELECT on cdc.lsn_time_mapping",
+            "DENY SELECT ON cdc.lsn_time_mapping TO [{login}]",
+            "REVOKE SELECT ON cdc.lsn_time_mapping FROM [{login}]",
+        ),
+        (&gate, "membership of the gating role", "", &joins),
+    ] {
+        let table = seeded_table("cg_rights");
+        let ci = format!("dbo_{table}");
+        capture_behind(gate, &table, &ci, None);
+        let _table = MssqlCdcTable {
+            table: table.clone(),
+            ci: ci.clone(),
+        };
+        let login = GrantLogin::whole_table(&table);
+        let on_the_server = |sql: &str| mssql_cdc_exec(&sql.replace("{login}", &login.0));
+        on_the_server(taken);
+        let rig = Rig::mssql_cdc(&table, &ci).source_url(&login.url());
+        refused_until(right, &rig, || on_the_server(given));
+    }
 }

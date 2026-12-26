@@ -612,6 +612,19 @@ seeds:
       sqlite-state:
         cells: ["lib:a_migration_copies_the_old_state_beside_it_before_the_first_ddl"]
 
+  - name: state-migration-commit-dropped
+    class: a state schema migration whose COMMIT failed is reported as done, so the process goes on over a state that was not migrated and what it writes there is lost
+    history: "2026-12-26 on main 5ad186a9: a v39 SQLite state outside WAL with a reader open, `state finish-run` printed that the run was stamped, exit 0, and the row stayed `running`; `run` stopped as RIVET_STATE_NOT_WRITABLE with `cannot start a transaction within a transaction`"
+    scope: state
+    switch: state-migration-commit-dropped
+    engines:
+      postgres-state:
+        cells: ["lib:pg_a_migration_whose_commit_fails_is_refused_and_leaves_the_old_state"]
+      sqlite-state:
+        cells:
+          - "lib:a_migration_whose_commit_is_kept_out_by_a_reader_is_refused_and_runs_after_it"
+          - an_upgrade_beside_a_reader_of_a_state_outside_wal_is_refused_and_runs_after_it
+
   - name: migration-beside-a-live-lease
     class: "a rivet with a newer state schema migrates a state that a live run of the older release holds a lease on, even when it is then refused as busy, so the older release is refused RIVET_STATE_SCHEMA_NEWER on its next run"
     history: "0.32.2 pre-release gate on main 7fba31c4 after v38 (#650): the two previous-release cells of live_load_lease_keeper red at the rig oracle (`resume-point: export_load_spec` gained `source`) after this tree was refused `is writing` beside a 0.32.1 load holding the lease"
@@ -1184,6 +1197,30 @@ seeds:
       lib:
         cells:
           - "lib:a_repair_beside_a_live_run_is_refused_before_it_touches_anything"
+
+  - name: repair-completes-a-chunk-the-manifest-does-not-name
+    class: "a command records its work as done in the state before the manifest names it: `rivet repair --execute` marked the chunk repaired and then failed to update `manifest.json`, so `reconcile` and a second `repair` found nothing while the manifest kept the old rows"
+    history: "2026-12-26 - row of #1093 reproduced on main 5ad186a with an unwritable manifest.json: reconcile exit 0 and repair `nothing to repair` over a manifest of 45 rows for 44 in the source"
+    scope: source
+    switch: repair-completes-a-chunk-the-manifest-does-not-name
+    engines:
+      postgres:
+        cells:
+          - a_repair_the_manifest_does_not_name_is_still_owed_postgres
+      mysql:
+        cells:
+          - a_repair_the_manifest_does_not_name_is_still_owed_mysql
+      mssql:
+        cells:
+          - a_repair_the_manifest_does_not_name_is_still_owed_mssql
+      oracle:
+        cells:
+          - a_repair_the_manifest_does_not_name_is_still_owed_oracle
+      mongo:
+        na: "a MongoDB export has no range-chunk checkpoint to repair"
+      lib:
+        cells:
+          - "lib:a_chunk_is_repaired_only_once_the_manifest_names_its_part"
 
   - name: chunk-run-resumed-by-another-source
     class: an interrupted range-chunk run is looked up by export name alone and resumed by a same-named export of another source
@@ -9338,6 +9375,23 @@ seeds:
       mongo:
         na: "a document store has no literal column"
 
+  - name: check-skips-the-right-to-read-the-log
+    class: "check and doctor pass a change stream whose login may not read the change log, and run refuses it, on Oracle only once there is a change to mine"
+    history: "2026-12-25: `check` exit 0 on MySQL, MongoDB and Oracle; `run` refused without a code, with RIVET_SOURCE_QUERY_FAILED (Oracle) or as a log gap (SQL Server, outside the gating role)"
+    scope: source
+    switch: check-skips-the-right-to-read-the-log
+    engines:
+      postgres:
+        na: "the right to read a slot is asked with the first slot, seed check-skips-the-first-slot"
+      mysql:
+        cells: [a_stream_its_login_may_not_read_is_refused_by_every_command_mysql]
+      mssql:
+        cells: [a_stream_its_login_may_not_read_is_refused_by_every_command_mssql]
+      oracle:
+        cells: [a_stream_its_login_may_not_read_is_refused_by_every_command_oracle]
+      mongo:
+        cells: [a_stream_its_login_may_not_read_is_refused_by_every_command_mongo]
+
   - name: check-skips-the-first-slot
     class: "check and doctor pass a PostgreSQL change stream whose first run the server refuses to start: a table without a replica identity, a short publication of the operator's own, an account that may not publish or read a slot"
     history: "2026-12-25: `check` and `doctor` exit 0 and the first `run` refuses RIVET_SOURCE_CDC_PREREQUISITE, because the slot and the publication were asked about only when they were created"
@@ -11285,3 +11339,79 @@ seeds:
         cells: [a_run_past_its_cursor_warns_of_late_rows_mssql, "lib:a_continued_key_warns_of_late_rows"]
       oracle:
         cells: [a_run_past_its_cursor_warns_of_late_rows_oracle, "lib:a_continued_key_warns_of_late_rows"]
+
+  - name: mssql-catalog-read-joins-the-cdc-tables
+    class: "one statement reads the CDC tables and the table's columns, so beside an `ALTER` it holds the locks of one while it waits for the other and the server ends it as a deadlock victim (1205)"
+    history: "through v0.34.0 - the column-count and codepage checks of the open; the server chose rivet's read as the victim, the check was skipped, and an instance that lacked a column delivered it as NULL with exit 0 and moved the checkpoint. 2026-12-25 - the stored-type read had the same shape and failed the run"
+    scope: source
+    switch: mssql-catalog-read-joins-the-cdc-tables
+    engines:
+      postgres:
+        na: "the seed is a T-SQL catalog read; PostgreSQL reads its catalog from a snapshot and takes no row lock"
+      mysql:
+        na: "the seed is a T-SQL catalog read; the MySQL open reads server variables and the data dictionary, not a table another session writes"
+      mssql:
+        na: "a read the server ends as the victim is run again, so the joined read still answers, only later; the unit cell reads the statements"
+      mongo:
+        na: "the seed is a T-SQL catalog read; MongoDB has no capture catalog to join"
+      oracle:
+        na: "the seed is a T-SQL catalog read; Oracle readers take no lock on what they read"
+      lib:
+        cells: ["lib:each_catalog_statement_names_one_table"]
+
+  - name: mssql-cdc-read-ends-as-a-victim
+    class: "a CDC read the server ended as a deadlock victim (1205) ends the run, though the server only asks for it again"
+    history: "2026-12-26 - a poll beside an `ALTER`: sys.fn_cdc_get_min_lsn checks the caller's access over cdc.captured_columns and the table's columns in one statement of the server's own, which rivet cannot split; the run exited 2"
+    scope: source
+    switch: mssql-cdc-read-ends-as-a-victim
+    engines:
+      postgres:
+        na: "the seed is the reader of SQL Server batches (crates/rivet-source-mssql/src/mssql/instance_catalog.rs)"
+      mysql:
+        na: "the seed is the reader of SQL Server batches (crates/rivet-source-mssql/src/mssql/instance_catalog.rs)"
+      mssql:
+        na: "which session the server ends, and whether it has to, is timing: mssql_cdc_a_run_beside_an_alter_waits_and_delivers meets it in some runs only, so the unit cell hands the reader the error"
+      mongo:
+        na: "the seed is the reader of SQL Server batches (crates/rivet-source-mssql/src/mssql/instance_catalog.rs)"
+      oracle:
+        na: "the seed is the reader of SQL Server batches (crates/rivet-source-mssql/src/mssql/instance_catalog.rs)"
+      lib:
+        cells: ["lib:a_read_the_server_ended_as_a_deadlock_victim_is_run_again"]
+
+  - name: cdc-open-check-error-read-as-no
+    class: "a check of the CDC open whose question the server did not answer counts as passed, so the run goes on without its guard"
+    history: "through v0.34.0 - SQL Server: the column-count and codepage checks read a failed query as an empty answer (seen with error 1205); PostgreSQL: a failed replica-identity read published a keyless table; MySQL: a failed read passed a replica that does not re-log"
+    scope: source
+    switch: cdc-open-check-error-read-as-no
+    engines:
+      postgres:
+        cells: ["lib:live_a_replica_identity_read_the_server_cut_off_is_an_error_not_a_keyed_table"]
+      mysql:
+        cells: ["lib:live_no_question_of_the_open_reads_a_killed_session_as_a_no"]
+      mssql:
+        na: "since each read takes the locks of one table, no fixture makes the server fail exactly this read and answer the next ones; the unit cell hands the check a failed answer"
+      mongo:
+        na: "no check of this reader's open refuses a run on the server's answer to a question it may fail to answer"
+      oracle:
+        na: "no check of this reader's open refuses a run on the server's answer to a question it may fail to answer"
+      lib:
+        cells: ["lib:the_partial_image_refusal_counts_columns_without_the_grants_policy_only", "lib:an_open_check_the_server_cut_off_is_an_error_and_one_it_cannot_answer_is_unknown"]
+
+  - name: cdc-setup-hint-on-a-passing-error
+    class: "an error that clears on its own (a deadlock, a lost connection) is printed under the advice to set CDC up"
+    history: "through v0.34.0 - `with_setup_hint` asked only whether rivet raised the error itself; a SQL Server deadlock in the poll read as a missing sys.sp_cdc_enable_table"
+    scope: source
+    switch: cdc-setup-hint-on-a-passing-error
+    engines:
+      postgres:
+        na: "one shared function adds the hint for every engine (crates/rivet-source/src/source/cdc/mod.rs), graded offline"
+      mysql:
+        na: "one shared function adds the hint for every engine (crates/rivet-source/src/source/cdc/mod.rs), graded offline"
+      mssql:
+        na: "one shared function adds the hint for every engine (crates/rivet-source/src/source/cdc/mod.rs), graded offline"
+      mongo:
+        na: "one shared function adds the hint for every engine (crates/rivet-source/src/source/cdc/mod.rs), graded offline"
+      oracle:
+        na: "one shared function adds the hint for every engine (crates/rivet-source/src/source/cdc/mod.rs), graded offline"
+      lib:
+        cells: ["lib:an_error_that_clears_on_its_own_does_not_get_the_setup_hint"]

@@ -421,8 +421,8 @@ fn raise_deferred(poison: &Option<String>) -> Result<()> {
 pub trait ChangeStream {
     fn next_change(&mut self) -> Option<Result<ChangeEvent>>;
 
-    /// What the capture can supply for `tables`, asked on this stream's own connection.
-    fn row_image(&mut self, _tables: &[String]) -> RowImage;
+    /// What the capture can supply for `tables`, asked on this stream's own connection; a question the server did not answer is an error, never [`RowImage::Whole`].
+    fn row_image(&mut self, _tables: &[String]) -> Result<RowImage>;
 
     /// Log this source retains on the reader's behalf, worth saying before the run; only a PostgreSQL slot pins log.
     fn retention_warnings(&mut self) -> Vec<String>;
@@ -528,7 +528,7 @@ pub fn run(
     if let RowImage::Partial { why } = seeded!(
         "cdc-stdout-partial-image",
         RowImage::Whole,
-        stream.row_image(&tables)
+        stream.row_image(&tables)?
     ) {
         return Err(open_partial_image_refusal(stream.engine(), &why));
     }
@@ -815,8 +815,13 @@ pub fn resumes_from(engine: SourceType, ckpt: &Path, prior: PriorRun) -> Result<
     Ok(position)
 }
 
-/// Add an engine's setup hint only to errors rivet did not raise itself.
+/// Add an engine's setup hint only to errors rivet did not raise itself and that do not clear on their own: a deadlock or a lost connection says nothing of the setup.
 pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
+    if seeded!("cdc-setup-hint-on-a-passing-error", false, true)
+        && crate::error::retry::is_transient(&e)
+    {
+        return e;
+    }
     let rendered = format!("{e:#}");
     if let Some(coded) = e.downcast_ref::<crate::error::CodedError>()
         && !matches!(
@@ -852,6 +857,15 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
 }
 
 /// Setup/permission hints appended to a CDC start-up error.
+/// The refusal for a login the server does not let read its change log; `said` is what it lacks or the server's own words, `hint` the engine's list of rights.
+pub fn log_unreadable(engine: &str, said: &str, hint: &str) -> anyhow::Error {
+    let hint = hint.split_once(": ").map_or(hint, |(_, rights)| rights);
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        format!("{engine} cdc: this login may not read the change log: {said}\n  Hint: {hint}"),
+    )
+}
+
 pub const MYSQL_CDC_HINT: &str = "if this is a permissions/setup error: MySQL CDC needs binlog_format=ROW plus a REPLICATION SLAVE + REPLICATION CLIENT grant (and SELECT on the table) — see the 'MySQL — the binlog grants' section of docs/reference/cdc.md";
 pub const PG_CDC_HINT: &str = "if this is a permissions/setup error: PostgreSQL CDC needs wal_level=logical and a role with the REPLICATION attribute — see the 'PostgreSQL — the logical slot' section of docs/reference/cdc.md";
 pub const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: SQL Server CDC must be enabled on the table (sys.sp_cdc_enable_table) with SQL Server Agent running, and the reader needs SELECT on the cdc schema — see the 'SQL Server — CDC change tables' section of docs/reference/cdc.md";
@@ -1780,8 +1794,8 @@ mod mod_decisions {
                 SourceType::Mongo
             }
 
-            fn row_image(&mut self, _tables: &[String]) -> RowImage {
-                RowImage::Whole
+            fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
+                Ok(RowImage::Whole)
             }
 
             fn retention_warnings(&mut self) -> Vec<String> {
@@ -2042,6 +2056,28 @@ mod setup_hint_doc_pointers {
         assert!(!doc.contains("Spilling oversized transactions to disk is roadmap"));
     }
 
+    /// The refusal of an unreadable log carries its code, what the login lacks, and the hint without its "if this is".
+    #[test]
+    fn an_unreadable_log_names_what_the_login_lacks() {
+        for hint in [
+            crate::source::cdc::MYSQL_CDC_HINT,
+            crate::source::cdc::MONGO_CDC_HINT,
+        ] {
+            let refused = crate::source::cdc::log_unreadable("x", "no right", hint);
+            assert_eq!(
+                crate::error::code_of(&refused),
+                Some(crate::error::codes::SOURCE_CDC_PREREQUISITE)
+            );
+            let text = refused.to_string();
+            assert!(
+                text.contains("may not read the change log: no right"),
+                "{text}"
+            );
+            assert!(!text.contains("if this is"), "{text}");
+            assert!(text.contains("see the '"), "{text}");
+        }
+    }
+
     /// Every setup hint names a docs section that exists as a heading in the file it names.
     #[test]
     fn every_setup_hint_points_at_a_heading_that_exists() {
@@ -2149,6 +2185,18 @@ mod setup_hint {
             "permission denied for table t",
         );
         assert!(hinted(wrapper), "a driver-failure wrapper keeps the hint");
+    }
+
+    /// An error the next run may not meet names no setup step.
+    #[test]
+    fn an_error_that_clears_on_its_own_does_not_get_the_setup_hint() {
+        for passing in ["deadlock detected", "connection reset by peer"] {
+            let said = format!(
+                "{:#}",
+                super::with_setup_hint(test_anyhow!("{passing}"), super::MSSQL_CDC_HINT)
+            );
+            assert_eq!(said, passing);
+        }
     }
 
     #[test]
@@ -2279,8 +2327,8 @@ mod tests {
                 self.0.pop_front().map(Ok)
             }
 
-            fn row_image(&mut self, _tables: &[String]) -> RowImage {
-                RowImage::Whole
+            fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
+                Ok(RowImage::Whole)
             }
 
             fn retention_warnings(&mut self) -> Vec<String> {
@@ -2594,8 +2642,8 @@ mod tests {
             self.0.take().map(Ok)
         }
 
-        fn row_image(&mut self, _tables: &[String]) -> RowImage {
-            RowImage::Whole
+        fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
+            Ok(RowImage::Whole)
         }
 
         fn retention_warnings(&mut self) -> Vec<String> {
@@ -2673,8 +2721,8 @@ mod tests {
             Ok(())
         }
 
-        fn row_image(&mut self, _tables: &[String]) -> RowImage {
-            RowImage::Whole
+        fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
+            Ok(RowImage::Whole)
         }
 
         fn retention_warnings(&mut self) -> Vec<String> {
@@ -2822,8 +2870,8 @@ mod tests {
             self.events.pop_front().map(Ok)
         }
 
-        fn row_image(&mut self, _tables: &[String]) -> RowImage {
-            self.images.pop_front().unwrap_or(RowImage::Whole)
+        fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
+            Ok(self.images.pop_front().unwrap_or(RowImage::Whole))
         }
 
         fn retention_warnings(&mut self) -> Vec<String> {
@@ -2861,8 +2909,8 @@ mod tests {
             crate::config::SourceType::Mysql
         }
 
-        fn row_image(&mut self, _tables: &[String]) -> super::RowImage {
-            self.1.clone()
+        fn row_image(&mut self, _tables: &[String]) -> Result<super::RowImage> {
+            Ok(self.1.clone())
         }
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
             self.0.pop_front().map(Ok)
@@ -3250,8 +3298,8 @@ mod tests {
             panic!("run must not poll the stream when --max-events 0");
         }
 
-        fn row_image(&mut self, _tables: &[String]) -> RowImage {
-            RowImage::Whole
+        fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
+            Ok(RowImage::Whole)
         }
 
         fn retention_warnings(&mut self) -> Vec<String> {

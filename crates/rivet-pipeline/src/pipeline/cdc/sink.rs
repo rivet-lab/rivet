@@ -1672,8 +1672,8 @@ mod tests {
             Ok(())
         }
 
-        fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
-            crate::source::cdc::RowImage::Whole
+        fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
+            Ok(crate::source::cdc::RowImage::Whole)
         }
 
         fn retention_warnings(&mut self) -> Vec<String> {
@@ -1717,8 +1717,8 @@ mod tests {
             Some(self.1.clone())
         }
 
-        fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
-            crate::source::cdc::RowImage::Whole
+        fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
+            Ok(crate::source::cdc::RowImage::Whole)
         }
 
         fn retention_warnings(&mut self) -> Vec<String> {
@@ -1969,8 +1969,8 @@ mod tests {
             Ok(())
         }
 
-        fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
-            crate::source::cdc::RowImage::Whole
+        fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
+            Ok(crate::source::cdc::RowImage::Whole)
         }
 
         fn retention_warnings(&mut self) -> Vec<String> {
@@ -2049,8 +2049,8 @@ mod tests {
                 Ok(())
             }
 
-            fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
-                crate::source::cdc::RowImage::Whole
+            fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
+                Ok(crate::source::cdc::RowImage::Whole)
             }
 
             fn retention_warnings(&mut self) -> Vec<String> {
@@ -5629,8 +5629,8 @@ mod tests {
             self.0.ack(position)
         }
 
-        fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
-            crate::source::cdc::RowImage::Whole
+        fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
+            Ok(crate::source::cdc::RowImage::Whole)
         }
 
         fn retention_warnings(&mut self) -> Vec<String> {

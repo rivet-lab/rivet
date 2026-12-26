@@ -145,7 +145,7 @@ fn list_elements(raw: &[u8]) -> Option<Vec<Option<&[u8]>>> {
         1 => {}
         _ => return None,
     }
-    let n = word(12)?;
+    let n = usize::try_from(word(12)?).ok()?;
     let mut at = 20usize;
     let mut out = Vec::new();
     for _ in 0..n {
@@ -160,6 +160,15 @@ fn list_elements(raw: &[u8]) -> Option<Vec<Option<&[u8]>>> {
         at = end;
     }
     Some(out)
+}
+
+/// The number of types with a binary decoder that read `raw` as a value, after it was read as a message and as a list; for the fuzz target.
+pub fn read_any_bytes(raw: &[u8]) -> usize {
+    let _ = crate::source::postgres::pgoutput::decode(raw);
+    let _ = list_elements(raw);
+    (16..=3802)
+        .filter(|oid| value_from_binary(*oid, raw).is_ok())
+        .count()
 }
 
 /// A one-dimensional array as a list, or `None` when it or an element has no list form.
@@ -183,9 +192,12 @@ fn read_plain(ty: &WireType, raw: &[u8]) -> Option<RivetValue> {
     }
 }
 
-/// Whether `oid` is a catalog vector, whose empty value the server sends but does not take back.
+/// The catalog's vectors: lists of integers the server prints with spaces between, whose empty value it sends but does not take back.
+pub(crate) const VECTORS: [Type; 2] = [Type::INT2_VECTOR, Type::OID_VECTOR];
+
+/// Whether `oid` is a catalog vector.
 fn is_vector(oid: u32) -> bool {
-    oid == Type::INT2_VECTOR.oid() || oid == Type::OID_VECTOR.oid()
+    VECTORS.iter().any(|t| t.oid() == oid)
 }
 
 /// A vector's list as the server prints it, its numbers with spaces between; any other cell untouched.
@@ -421,6 +433,12 @@ fn render_statement(n: usize) -> String {
 mod tests {
     use super::*;
 
+    /// The fuzz entry reads its bytes as every type: eight bytes are a value of more types than none are.
+    #[test]
+    fn the_fuzz_entry_counts_the_types_that_read_the_bytes() {
+        assert_eq!([read_any_bytes(&[0; 8]), read_any_bytes(&[])], [12, 6]);
+    }
+
     /// A binary array: dimensions, then each element's length and bytes.
     fn array(dims: &[i32], elem: u32, cells: &[Option<&[u8]>]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -454,6 +472,18 @@ mod tests {
                 elem,
             },
         )
+    }
+
+    /// The server prints a list of a column declared text again, and a vector never.
+    #[test]
+    fn a_vector_is_not_printed_again_for_a_declared_text_column() {
+        let printed = |t: &Type| declared_text_oid(&built_in(t.oid()).unwrap());
+        assert_eq!(
+            printed(&Type::INT4_ARRAY),
+            Some(Type::INT4_ARRAY.oid()),
+            "a list"
+        );
+        assert_eq!(VECTORS.each_ref().map(printed), [None, None]);
     }
 
     /// A domain chain reads as its base, an enum as its label, an enum array as a list, a missing or cyclic type as gone.

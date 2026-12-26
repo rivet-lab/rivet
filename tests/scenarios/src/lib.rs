@@ -1,6 +1,7 @@
 //! Crash-boundary scenario bodies, one per `UnitPhase` the product declares. A body sees a stand and its destination only through `Stand` and `Destination`; this crate depends on rivet for the phase axis only, not on a parquet reader, DuckDB or the rig, and clippy.toml refuses `std::fs` reads and `std::process::Command`.
 
 #![forbid(unsafe_code)]
+#![deny(warnings)]
 #![deny(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::collections::BTreeSet;

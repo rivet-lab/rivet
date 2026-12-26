@@ -172,7 +172,7 @@ pub(crate) fn server_version_num(client: &mut Client) -> Result<i32> {
     Ok(v.parse().unwrap_or(0))
 }
 
-/// The first PostgreSQL version whose publications carry column lists and row filters.
+/// The first PostgreSQL version whose publications carry column lists, row filters and whole schemas.
 const NARROWED_FROM: i32 = 150_000;
 
 /// Read one publication from the catalog; `None` when it does not exist.
@@ -271,7 +271,7 @@ pub(crate) fn publishable(client: &mut Client, tables: &[String]) -> Result<bool
 fn refuse_keyless(client: &mut Client, tables: &[PubTable]) -> Result<()> {
     let quoted: Vec<String> = tables.iter().map(PubTable::quoted).collect();
     let mut why = Vec::new();
-    for (table, image) in PgChangeStream::old_images_on(client, &quoted) {
+    for (table, image) in PgChangeStream::old_images_on(client, &quoted)? {
         if let OldImage::NoKey(cause) = image {
             let (cause, remedy) = no_old_key_cause(&table, cause);
             why.push(format!("table {table} {cause}. {remedy}"));
@@ -571,7 +571,7 @@ pub(crate) fn changed_by(client: &mut Client) -> Result<String> {
     };
     let mut sql = "SELECT p.xmin AS x FROM pg_publication p WHERE p.pubname = $1".to_string();
     sql.push_str(&member("pg_publication_rel", "prpubid"));
-    if server_version_num(client)? >= 150_000 {
+    if server_version_num(client)? >= NARROWED_FROM {
         sql.push_str(&member("pg_publication_namespace", "pnpubid"));
     }
     Ok(sql)
