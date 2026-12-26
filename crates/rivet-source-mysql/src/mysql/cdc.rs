@@ -6727,7 +6727,10 @@ mod refusal_text_tests {
             Some("RIVET_SOURCE_CDC_PREREQUISITE")
         );
         assert!(refused.to_string().contains("REPLICATION SLAVE"));
-        assert_eq!(crate::error::error_code(&said(1205)), None);
+        assert_eq!(
+            crate::error::error_code(&said(1205)),
+            Some("RIVET_SOURCE_QUERY_FAILED")
+        );
     }
 
     /// ERROR 1236 is a log gap only under the two purge wordings.
