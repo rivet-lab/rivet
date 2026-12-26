@@ -278,7 +278,7 @@ pub fn dest_for_table(
 
 #[cfg(test)]
 mod tests {
-    use super::trim_probe_error;
+    use crate::destination::trim_probe_error;
 
     /// A store's answer loses its request and response, and a line of 1200 characters is the longest left whole.
     #[test]
