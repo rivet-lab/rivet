@@ -1275,7 +1275,11 @@ async fn instance_state(client: &mut MssqlClient, ci: &str) -> Result<InstanceSt
     let sql = instance_state_sql();
     let mut state = InstanceState::Missing;
     for ask in 0..MIN_LSN_ASKS {
-        let Some(row) = client.query(sql.as_str(), &[&ci]).await?.into_row().await? else {
+        let asked = instance_catalog::read_again(
+            async || client.query(sql.as_str(), &[&ci]).await?.into_row().await,
+            tiberius::error::Error::code,
+        );
+        let Some(row) = asked.await? else {
             break;
         };
         state = instance_state_of_row(

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::instance_catalog::captured_names;
+use super::instance_catalog::{captured_names, read_again};
 use super::{MssqlClient, MssqlSource};
 use crate::config::TlsConfig;
 use crate::error::Result;
@@ -146,13 +146,16 @@ pub(crate) struct Capture {
 pub(crate) fn captured_columns(src: &mut MssqlSource, instance: &str) -> Result<Option<Capture>> {
     let (rt, client) = src.session()?;
     let rows = rt
-        .block_on(async {
-            client
-                .query(captured_sql(), &[&instance])
-                .await?
-                .into_first_result()
-                .await
-        })
+        .block_on(read_again(
+            async || {
+                client
+                    .query(captured_sql(), &[&instance])
+                    .await?
+                    .into_first_result()
+                    .await
+            },
+            tiberius::error::Error::code,
+        ))
         .map_err(|e| {
             crate::error::coded_driver(
                 crate::error::codes::SOURCE_QUERY_FAILED,
