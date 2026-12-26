@@ -31,7 +31,7 @@ warehouse_cells = { max-threads = 1 }
 pool_split = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'test(/^live_oracle::every_seeded_oracle_table_exports_every_row$/) or test(/^live_oracle::wide_clob_rows_stay_within_the_memory_budget$/)'
+filter = 'test(/^live_oracle::every_(wide_)?seeded_oracle_table_exports_every_row$/) or test(/^live_oracle::wide_clob_rows_stay_within_the_memory_budget$/)'
 test-group = 'oracle'
 priority = 100
 slow-timeout = { period = "300s", terminate-after = 4 }
@@ -207,6 +207,7 @@ test(=live_operator_contract::a_first_cdc_run_whose_baseline_wrote_parts_keeps_i
 test(=live_operator_contract::a_refused_cdc_run_leaves_no_checkpoint_mssql) or
 test(=live_operator_contract::a_replaced_cdc_table_is_refused_by_code_mssql) or
 test(=live_operator_contract::a_second_cdc_run_beside_a_live_one_is_refused_by_code_mssql) or
+test(=live_operator_contract::a_stream_its_login_may_not_read_is_refused_by_every_command_mssql) or
 test(=live_operator_contract::a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mssql) or
 test(=live_operator_contract::a_stream_over_an_underscored_column_is_delivered_mssql) or
 test(=live_operator_contract::a_stream_with_a_reserved_or_missing_column_is_refused_by_every_command_mssql) or

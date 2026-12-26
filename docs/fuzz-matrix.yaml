@@ -20,6 +20,16 @@ scenarios:
     varies: none
     cell: { test: pg_test_decoding }
 
+  - id: fuzz_pg_pgoutput
+    what: "PostgreSQL: a message of the `pgoutput` plugin off the replication slot and a binary cell of every type are decoded or refused, never a panic or an allocation of the size the bytes claim (a Truncate that claimed 4294967295 relations aborted the process)"
+    varies: none
+    cell: { test: pg_pgoutput }
+
+  - id: fuzz_oracle_mine_value
+    what: "Oracle: the text of a LogMiner MINE_VALUE is decoded into a value of every kind or refused, never a panic (a NUMBER of `1E9223372036854775807` and an offset of `+99999999999999:00` ended the run)"
+    varies: none
+    cell: { test: oracle_mine_value }
+
   - id: fuzz_mongo_resume_token
     what: "MongoDB: a resume token read back from the checkpoint is decoded or refused, never a panic (`{\"rt\":{}}` ended the run in the bson deserializer before its shape was checked)"
     varies: none
@@ -44,8 +54,3 @@ scenarios:
     what: "MySQL: a TIME value of a binlog row event is decoded or refused by the patched mysql_common fork (blackbeam/rust_mysql_common#200), never a panic"
     varies: none
     cell: { gap: "2026-11-04: no target feeds arbitrary binlog TIME bytes to the fork; closes when the fuzz crate drives its decoder" }
-
-  - id: fuzz_oracle_mine_value
-    what: "Oracle: the text of a LogMiner MINE_VALUE is decoded into a typed cell or refused, never a panic"
-    varies: none
-    cell: { gap: "2026-10-08: `decode` of crates/rivet-source-oracle/src/source/oracle/cdc.rs panics on the first inputs of a target, a NUMBER of `1E9223372036854775807` and a time zone offset of `+00:9223372036854775807` or `+99999999999999:00`; closes with the product fix and a target over it, which needs the `oracle` feature in the fuzz crate" }

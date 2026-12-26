@@ -5,7 +5,9 @@
     clippy::disallowed_methods,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::disallowed_types
+    clippy::disallowed_types,
+    clippy::panic,
+    unreachable_pub
 )]
 
 #[macro_use]

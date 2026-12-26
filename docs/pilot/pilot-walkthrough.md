@@ -105,7 +105,7 @@ exports:
     format: parquet
     destination:
       type: local
-      path: ./output
+      path: ./output/{export}
     columns:
       price: decimal(10,2)          # bare NUMERIC needs an explicit precision/scale
 
@@ -120,7 +120,7 @@ exports:
     skip_empty: true
     destination:
       type: local
-      path: ./output
+      path: ./output/{export}
     columns:
       price: decimal(10,2)
 ```
