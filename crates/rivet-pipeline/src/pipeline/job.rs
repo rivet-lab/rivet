@@ -1300,7 +1300,7 @@ fn cdc_run_lease<'s>(
 pub(super) fn refuse_an_unwritable_state(state: &StateStore, export_name: &str) -> Result<()> {
     state
         .refuses_a_write()
-        .map_err(|e| match crate::error::error_code(&e) {
+        .map_err(|e| match crate::error::named_code(&e) {
             Some(_) => e,
             None => state_not_writable(export_name, &e),
         })
