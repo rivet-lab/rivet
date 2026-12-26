@@ -6,8 +6,8 @@
   `on_schema_drift: warn` to accept them.
 - **Behaviour change: `on_schema_drift: fail` refuses when the stored columns cannot be read.** `run` logged
   `schema tracking error` and exported a changed table with exit 0. **Now** `check`, `doctor`, `plan` and `run` answer
-  `RIVET_STATE_RECORD_UNREADABLE` (exit 1). `warn` and `continue` are unchanged. **What to do:** restore the state
-  database from its backup, or set `warn` for one run to record the columns anew.
+  `RIVET_STATE_RECORD_UNREADABLE` (exit 1). A batch export under `warn` or `continue` goes on as before. **What to do:**
+  restore the state database from its backup, or for a batch export set `warn` for one run to record the columns anew.
 - **SQL Server: `rivet load` keeps the digits of a decimal that a `query:` reads through a join or an expression.**
   The warehouse column was made as `decimal(38,0)`, so ClickHouse stored 1.25 as 1 at exit 0; the Parquet files held the
   right values. A `datetime2(7)` read the same way landed at microseconds. **Now** rivet asks the server for the type of

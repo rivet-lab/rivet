@@ -1291,6 +1291,32 @@ def _meta_leg(ora, files: list[str], engine: str, snapshot: bool, fmt: str = "pa
     return f"SELECT *, {', '.join(add)} FROM {rel}"
 
 
+def fill_text(value: object) -> str:
+    """A manifest's `filled_columns` value as SQL: its text, or bytes from their hex."""
+    if value == "null":
+        return "NULL"
+    if isinstance(value, dict) and "text" in value:
+        return _lit(value["text"])
+    if isinstance(value, dict) and "hex" in value:
+        return f"unhex({_lit(value['hex'])})"
+    raise Unreachable(f"a `filled_columns` value this grade cannot spell: {value!r}")
+
+
+def filled_legs(ora, files: list[str], fills: dict, types: dict, engine: str, snapshot: bool) -> list[str]:
+    """[`_meta_leg`] over parquet `files`, a part without a column of `fills` given the value its manifest states for the rows older than that column, as its type in `types`."""
+    import pyarrow.parquet as pq
+
+    lacking: dict = {}
+    for f in files:
+        names = set(pq.read_schema(f).names)
+        lacking.setdefault(tuple(c for c in fills if c not in names), []).append(f)
+    return [
+        f"SELECT *, {', '.join(f'CAST({fill_text(fills[c])} AS {types[c]}) AS {_qi(c)}' for c in cols)} FROM ({leg})" if cols else leg
+        for cols, group in lacking.items()
+        for leg in [_meta_leg(ora, group, engine, snapshot)]
+    ]
+
+
 def _image(rel: str) -> str:
     """`rel` with every column as text: the form a source image is kept in."""
     return f"(SELECT CAST(COLUMNS(*) AS VARCHAR) FROM {rel})"
@@ -1648,8 +1674,14 @@ def grade(spec: dict) -> dict:
         if cdc:
             if not key:
                 raise Unreachable("CDC on a relation with no primary key (and no census key): its values cannot be folded per row")
-            legs = [_meta_leg(ora, changes, engine, False, fmt)] if changes else []
-            legs += [_meta_leg(ora, snaps, engine, True, fmt)] if snaps else []
+            fills = {c["column"]: c["value"] for m in graded for c in _load(out_dir, m).get("filled_columns") or []}
+            if fmt == "parquet" and fills:
+                types = {**dict(_columns(ora, "source_rows")), **dict(_columns(ora, _parts(ora, changes + snaps)))}
+                fills = {c: v for c, v in fills.items() if c in types}
+                legs = filled_legs(ora, changes, fills, types, engine, False) + filled_legs(ora, snaps, fills, types, engine, True)
+            else:
+                legs = [_meta_leg(ora, changes, engine, False, fmt)] if changes else []
+                legs += [_meta_leg(ora, snaps, engine, True, fmt)] if snaps else []
             kl = ", ".join(_qi(k) for k in key)
             fresh = changes if fmt == "ndjson" else declared_parts(out_dir, spec["new_manifests"])
             if fresh:

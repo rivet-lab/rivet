@@ -1,5 +1,6 @@
 //! MySQL `Source` implementation.
 
+mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
 mod column_charset;
@@ -30,7 +31,7 @@ use mysql::{Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -1004,11 +1005,7 @@ fn mysql_run_export(
 
             if let Some(new) = ctl.cap_from_first_batch(
                 FirstBatch::of(&batch),
-                &CapRule::for_engine(
-                    SqlEngine::Mysql,
-                    tuning.batch_size_memory_mb,
-                    None::<ServerLimit>,
-                ),
+                &CapRule::for_engine(SqlEngine::Mysql, tuning.batch_size_memory_mb),
             ) {
                 row_buf.reserve(new);
             }
@@ -1141,6 +1138,22 @@ impl Catalog for MysqlSource {
             (&schema, bare),
         )
         .or_code(&codes::SOURCE_QUERY_FAILED)
+    }
+
+    fn filled_without_a_change(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+        under_grants: bool,
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        if under_grants {
+            return Ok(Vec::new());
+        }
+        let mut conn = self
+            .pool
+            .get_conn()
+            .or_code(&codes::SOURCE_CONNECT_FAILED)?;
+        added_columns::filled_without_a_change(conn.as_mut(), table, added)
     }
 
     fn captured_relations(

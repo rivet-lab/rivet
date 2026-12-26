@@ -1480,6 +1480,7 @@ pub(crate) fn run_manifest(run: &str, part: &str) -> crate::manifest::RunManifes
         checksum_render: None,
         checksum_key_column: None,
         nulled_cells: None,
+        filled_columns: None,
         row_hash: None,
         split_window: None,
     }
@@ -1498,6 +1499,7 @@ fn spec(status: TargetStatus) -> Vec<TargetColumnSpec> {
         status,
         note: None,
         cast_sql: None,
+        fill: None,
     }]
 }
 fn uris() -> Vec<String> {

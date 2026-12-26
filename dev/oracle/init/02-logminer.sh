@@ -28,5 +28,6 @@ GRANT SELECT ON v_$logmnr_contents TO c##rivetcdc CONTAINER = ALL;
 GRANT SELECT ON v_$logmnr_logs TO c##rivetcdc CONTAINER = ALL;
 GRANT SELECT ON v_$transaction TO c##rivetcdc CONTAINER = ALL;
 GRANT SELECT ON v_$pdb_incarnation TO c##rivetcdc CONTAINER = ALL;
+GRANT SELECT ON sys.ecol$ TO c##rivetcdc CONTAINER = ALL;
 EXIT
 SQL

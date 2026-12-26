@@ -12,6 +12,7 @@ fn cols(pairs: &[(&str, &str)]) -> Vec<SchemaColumn> {
         .map(|(n, t)| SchemaColumn {
             name: n.to_string(),
             data_type: t.to_string(),
+            fill: None,
         })
         .collect()
 }

@@ -3137,6 +3137,33 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
     Some(RivetValue::Bytes(val.as_bytes().to_vec()))
 }
 
+/// The columns a catalog read lists as `[name, value, oid, type label, element typtype]`, `value` the server's text of the one value its unwritten rows hold and null when each row has its own.
+pub(super) fn held_defaults(json: &str) -> Result<Vec<crate::source::catalog::Filled>> {
+    type Listed = (String, Option<String>, u32, String, Option<String>);
+    let listed: Vec<Listed> =
+        serde_json::from_str(json).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?;
+    Ok(listed
+        .into_iter()
+        .map(
+            |(column, text, oid, label, elem)| crate::source::catalog::Filled {
+                column,
+                value: text.and_then(|text| held_cell(&text, oid, &label, elem.as_deref())),
+            },
+        )
+        .collect())
+}
+
+/// The server's text of a value as the stream reads a cell of its type.
+fn held_cell(text: &str, oid: u32, label: &str, elem: Option<&str>) -> Option<RivetValue> {
+    if elem.is_some_and(|elem| array_is_server_text(oid, elem)) {
+        return map_pg_value("text", text, true);
+    }
+    match label {
+        "bit" | "bit varying" => map_pg_value(label, &format!("B'{text}'"), true),
+        _ => map_pg_value(label, text, true),
+    }
+}
+
 /// Whether the type is one of the catalog's vectors.
 fn is_vector(typ: &str) -> bool {
     crate::source::postgres::wire_types::VECTORS
@@ -3330,6 +3357,32 @@ mod tests {
                   re-spilled) on the next pass.",
             ]
         );
+    }
+
+    /// A stored value is read as the stream reads a cell of the type, a bit string and an array the server prints whole included; a column without one keeps none.
+    #[test]
+    fn a_stored_value_is_read_as_the_stream_reads_a_cell() {
+        use crate::source::cdc::value::RivetValue;
+        let bytes = |t: &str| Some(RivetValue::Bytes(t.as_bytes().to_vec()));
+        let json = r#"[["n","7",23,"integer",null],["b","101",1560,"bit",null],["w","it''s",25,"text",null],
+            ["l","{1,NULL}",1007,"integer[]","b"],["r",null,701,"double precision",null]]"#;
+        let read = crate::source::postgres::cdc::held_defaults(json).unwrap();
+        let want = [
+            ("n", Some(RivetValue::Int(7))),
+            ("b", bytes("101")),
+            ("w", bytes("it''s")),
+            (
+                "l",
+                Some(RivetValue::Array(vec![
+                    RivetValue::Int(1),
+                    RivetValue::Null,
+                ])),
+            ),
+            ("r", None),
+        ];
+        let got: Vec<_> = read.into_iter().map(|f| (f.column, f.value)).collect();
+        assert_eq!(got, want.map(|(c, v)| (c.to_string(), v)));
+        assert!(crate::source::postgres::cdc::held_defaults("{}").is_err());
     }
 
     /// A failed slot drop is retried, pausing once per retry, until it succeeds.

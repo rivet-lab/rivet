@@ -406,14 +406,54 @@ fn append_of_inputs<'a>(
     inputs: &'a LoadInputs,
     pk: &'a [String],
 ) -> load::Append<'a> {
-    append_of(
-        loader,
-        plan,
-        &inputs.uris,
-        pk,
-        inputs.integrity.file_rows,
-        inputs.ownership,
-    )
+    load::Append {
+        specs: &inputs.specs,
+        ..append_of(
+            loader,
+            plan,
+            &inputs.uris,
+            pk,
+            inputs.integrity.file_rows,
+            inputs.ownership,
+        )
+    }
+}
+
+/// The plan's columns with the values `runs` say their earlier rows hold, or the refusal of a warehouse that cannot show them.
+pub fn filled_specs(
+    plan: &load::plan::LoadPlan,
+    runs: &[(String, crate::manifest::RunManifest)],
+) -> Result<Vec<crate::types::target::TargetColumnSpec>> {
+    let mut specs = plan.specs.clone();
+    let mut unshown = std::collections::BTreeSet::new();
+    let shows = plan.load.target.kind().fills_an_added_column();
+    for fill in runs
+        .iter()
+        .flat_map(|(_, m)| m.filled_columns.iter().flatten())
+    {
+        match specs.iter_mut().find(|s| s.column_name == fill.column) {
+            Some(spec) if shows => spec.fill = Some(fill.value.clone()),
+            Some(_) => {
+                unshown.insert(fill.column.as_str());
+            }
+            None => {}
+        }
+    }
+    if unshown.is_empty() {
+        return Ok(specs);
+    }
+    Err(load::refused(
+        crate::error::codes::SOURCE_CDC_COLUMN_NOT_LOGGED,
+        format!(
+            "`{}`: column(s) {} were added to the source with a value in every earlier row, and a \
+             {} load cannot show it in the rows it already loaded, so they would stay NULL; \
+             nothing was written. Re-baseline the stream: {}",
+            plan.table,
+            unshown.into_iter().collect::<Vec<_>>().join(", "),
+            plan.load.target.name(),
+            crate::source::cdc::checkpoint_identity::RECOVER
+        ),
+    ))
 }
 
 /// Does this invocation have to resolve the source's `__pos` parse ENGINE?
@@ -645,6 +685,8 @@ pub fn require_pk<'a>(plan: &'a load::plan::LoadPlan, mode: &str) -> Result<&'a 
 
 /// What a load will consume: the reconciled integrity, the parquet URIs to load, and the extraction run_ids covered.
 pub struct LoadInputs {
+    /// The plan's columns, each with the value the runs say its earlier rows hold.
+    pub specs: Vec<crate::types::target::TargetColumnSpec>,
     pub integrity: load::reconcile::LoadIntegrity,
     pub uris: Vec<String>,
     pub source_run_ids: Vec<String>,
@@ -740,6 +782,34 @@ fn superseded_runs(
     }
 }
 
+/// Refuse a load of `new` over a target that another source's runs last loaded.
+fn refuse_another_source(
+    state: Option<&StateStore>,
+    target_fqtn: &str,
+    new: &[(String, crate::manifest::RunManifest)],
+) -> Result<()> {
+    if let Some(s) = state
+        && let Some((_, m)) = new.first()
+    {
+        let mine = crate::manifest::identity_source(m);
+        let prior = s.loaded_source_idents(target_fqtn).map_err(|e| {
+            e.context(format!(
+                "load: the ledger could not say which source last loaded `{target_fqtn}`, so this \
+                 load cannot rule out replacing another source's rows — nothing was written; fix \
+                 the state backend and re-run"
+            ))
+        })?;
+        if let Some(other) = conflicting_source_ident(&mine, &prior) {
+            crate::rivet_bail!(
+                crate::error::codes::LOAD_SOURCES_SHARED,
+                "{}",
+                source_conflict_refusal(target_fqtn, other, &mine)
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Reconcile the manifests under a load's prefix into its [`LoadInputs`], mode-aware and ledger-filtered.
 pub fn prepare_load(
     store: &crate::destination::gcs::GcsStore,
@@ -817,6 +887,7 @@ pub fn prepare_load(
         return Ok(seeded!(
             "empty-staging-empties-the-table",
             (plan.mode == load::plan::LoadMode::Full).then(|| LoadInputs {
+                specs: plan.specs.clone(),
                 integrity: load::reconcile::LoadIntegrity {
                     source_rows: Some(0),
                     file_rows: 0,
@@ -835,25 +906,8 @@ pub fn prepare_load(
         ));
     }
     late_runs_stop(&plan.table, &new, plan.pinned_run.as_ref())?;
-    if let Some(s) = state
-        && let Some((_, m)) = new.first()
-    {
-        let mine = crate::manifest::identity_source(m);
-        let prior = s.loaded_source_idents(target_fqtn).map_err(|e| {
-            e.context(format!(
-                "load: the ledger could not say which source last loaded `{target_fqtn}`, so this \
-                 load cannot rule out replacing another source's rows — nothing was written; fix \
-                 the state backend and re-run"
-            ))
-        })?;
-        if let Some(other) = conflicting_source_ident(&mine, &prior) {
-            crate::rivet_bail!(
-                crate::error::codes::LOAD_SOURCES_SHARED,
-                "{}",
-                source_conflict_refusal(target_fqtn, other, &mine)
-            );
-        }
-    }
+    let specs = filled_specs(plan, &new)?;
+    refuse_another_source(state, target_fqtn, &new)?;
     let manifests: Vec<_> = new.iter().map(|(_, m)| m.clone()).collect();
     for warning in &plan.rename_warnings {
         eprintln!("{warning}");
@@ -886,6 +940,7 @@ pub fn prepare_load(
     let ownership = ownership_of(state, target_fqtn, "load");
     let cleanable = cleanable_runs(listed, &loaded, &source_run_ids, plan.mode);
     Ok(Some(LoadInputs {
+        specs,
         integrity,
         uris,
         source_run_ids,

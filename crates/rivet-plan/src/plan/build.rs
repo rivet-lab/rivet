@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::config::capability::{Capability, KeysetFanOut};
 use crate::config::{Config, ExportConfig, ExportMode, SourceType};
 use crate::error::Result;
-use crate::sql::dialect::SqlEngine;
+use crate::sql::dialect::{SqlEngine, default_batch_rows};
 use crate::tuning::{SourceTuning, TuningProfile, merge_tuning_config};
 
 use crate::plan::contract::{
@@ -195,6 +195,19 @@ fn profile_label_of(
     }
 }
 
+/// The settings of a batch read, whose batch is the engine's own default where the config names none.
+fn batch_tuning(
+    config: &Config,
+    merged: Option<&crate::tuning::TuningConfig>,
+    fallback_profile: TuningProfile,
+) -> SourceTuning {
+    let tuning = SourceTuning::from_config_with_default_profile(merged, fallback_profile);
+    match SqlEngine::try_from(config.source.source_type) {
+        Ok(engine) => tuning.with_default_rows(merged, default_batch_rows(engine)),
+        Err(_) => tuning,
+    }
+}
+
 /// [`build_plan`], with the chunk planner's catalog probe asked on `probe` when the caller holds one.
 #[allow(clippy::too_many_arguments)]
 pub fn build_plan_on(
@@ -235,7 +248,7 @@ pub fn build_plan_on(
         .environment
         .map(|e| e.default_profile())
         .unwrap_or(TuningProfile::Balanced);
-    let tuning = SourceTuning::from_config_with_default_profile(merged.as_ref(), fallback_profile);
+    let tuning = batch_tuning(config, merged.as_ref(), fallback_profile);
     if let Some(src) = probe.as_deref_mut() {
         src.limit_statements(tuning.probe_limits())?;
     }

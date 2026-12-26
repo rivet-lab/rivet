@@ -319,6 +319,11 @@ GRANT REPLICATION SLAVE  ON *.* TO 'rivet_cdc'@'%';
 -- without a checkpoint.
 GRANT REPLICATION CLIENT ON *.* TO 'rivet_cdc'@'%';
 
+-- OPTIONAL: read the value a column added with a DEFAULT has in the rows older than
+-- it (information_schema.INNODB_COLUMNS). Without it the stream stops at such a column.
+-- PROCESS also shows the statements other sessions run.
+GRANT PROCESS ON *.* TO 'rivet_cdc'@'%';
+
 -- ONLY for `--output`: rivet resolves the table's column types with
 -- `SELECT * FROM <table> LIMIT 0` (metadata only, no rows). Not needed for NDJSON.
 GRANT SELECT ON `app`.`orders` TO 'rivet_cdc'@'%';
@@ -471,7 +476,7 @@ Limits:
 
 - Every source engine enforces the policy: MySQL here, PostgreSQL, SQL Server, Oracle and MongoDB in their sections below.
 - The binlog still leaves the server in full: the filter is in rivet, not in MySQL.
-- Without `columns_from: grants` a column added with a default is delivered from the next change of each row on; the rows not changed since hold NULL at the destination, because MySQL writes no row event for the default.
+- Without `columns_from: grants` a column added with a default does not stop the stream where the server keeps the value its earlier rows hold: see [A column added with a default](#a-column-added-with-a-default).
 - Why a name match is enough, where the stream cannot read a statement: a captured name is built of ASCII letters, digits, `_` and `.` (the stream's open refuses any other); every client character set MySQL allows (it refuses `ucs2`, `utf16`, `utf16le` and `utf32`) writes ASCII as the same ASCII bytes; a comment cannot split an identifier (`ord/**/ers` is two words); an identifier has no escape that spells a letter another way (a doubled backtick is a different name); and DDL run from a procedure or `EXECUTE` is logged with its own text, naming what it changes. A statement that changes a captured table therefore carries its name as bytes, and the match finds it.
 - Where the server folds case (`lower_case_table_names` 1 or 2, read when the stream opens) the name in a statement can be spelled with characters that are not the ASCII letters of the configured name: the server folds the Kelvin sign (`U+212A`) to `k` and `U+0130` to `i`. So under a folding server a name matches when it matches under ASCII case folding with a non-ASCII unit allowed to stand for one `k` or one `i` and for no other letter (a unit is a byte of `0x80` or more, with one ASCII byte after it when the client character set writes the character with two or more bytes; one letter may be spelled by up to four such units). The argument: the server folds one character to at most one ASCII character, and the characters it folds are the ones the MySQL 8.0.46 and 8.4.13 collation corpus lists in its `folds` header (`U+0130` to `i`, `U+212A` to `k`); every non-ASCII character of an allowed client character set starts with a byte of `0x80` or more; ASCII never folds to a non-ASCII character. The rule over-matches (`ship` also matches `sh<non-ASCII>p` when that was never folded to `i`), and an over-match is an accepted over-stop, not a delivered loss; text in another script (Chinese, Cyrillic) cannot stand for a letter other than `k` or `i`, so a name that holds any other letter is never matched by it. With `lower_case_table_names = 0` the rule is the exact ASCII-case-insensitive byte match above, as before. The match runs on the bytes the statement was logged with, so it holds whatever the client character set, and a spelling the server folds (`TRUNCATE TABLE shop.KINDS`, or the Kelvin sign for `k`) is refused with `RIVET_SOURCE_CDC_UNDECODABLE` (exit 5) like any other statement that names the table (`RIVET_SOURCE_CDC_TRUNCATED` is the code of a `TRUNCATE` or `DROP` spelled exactly as the configured name). Without `columns_from: grants` the statement is read, not matched by bytes, and a statement is matched to its table by the exact fold of the server: on a folding server the ASCII letters of the name match in either case, and `U+0130` and `U+212A` match `i` and `k` only in the spelling the client character set gives them (`C4B0` and `E284AA` in utf8mb3, utf8mb4 and binary, `81309032` and `8136BF32` in gb18030, `8FAAC4` and nothing for `k` in ujis and eucjpms, `DD` and nothing for `k` in latin5; no other character set can spell them). A name that holds no letter the fold changes is compared exactly, so a table whose name only resembles a captured one (another script, an accented letter) is not stopped on. On `lower_case_table_names` = 0 the compare is exact, as before.
 - Without `columns_from: grants`, and under it, three more statements that remove or move the rows of a captured table without a row event stop the stream before them with `RIVET_SOURCE_CDC_TRUNCATED` (exit 5; the re-baseline the message ends with is the remedy): `DROP DATABASE` or `DROP SCHEMA` of a database that holds a captured table (message: ``database `X`, which holds a captured table, was DROPped``), and `ALTER TABLE ... TRUNCATE PARTITION`, `DROP PARTITION` or `EXCHANGE PARTITION` of a captured table, or an `EXCHANGE PARTITION` that swaps one in (message: ``captured table `shop.kinds` had a partition truncated, dropped or exchanged``). MySQL logs none of them as row events, so every row they take out would stay live in the destination. Before this change they passed without a stop when `columns_from: grants` was off. `ANALYZE`, `OPTIMIZE`, `REBUILD` and `REORGANIZE PARTITION` change no row and continue. A `TRUNCATE`, `DROP TABLE` or statement-format write that the server resolves to a captured table through its case fold (`TRUNCATE TABLE SHOP.KINDS` on `lower_case_table_names` = 1) stops the same way; before this change it passed.
@@ -771,6 +776,9 @@ GRANT EXECUTE_CATALOG_ROLE TO c##rivetcdc CONTAINER = ALL;
 GRANT SELECT ON v_$database TO c##rivetcdc CONTAINER = ALL;   -- and the same for
 --   v_$archived_log, v_$log, v_$logfile, v_$logmnr_contents, v_$logmnr_logs, v_$transaction,
 --   v_$pdb_incarnation
+-- OPTIONAL: the value a column added with a DEFAULT has in the rows older than it.
+-- Without it the stream stops at such a column.
+GRANT SELECT ON sys.ecol$ TO c##rivetcdc CONTAINER = ALL;
 
 -- PER CAPTURED TABLE (its owner or a DBA), in the pluggable database:
 ALTER TABLE app.orders ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;
@@ -1199,11 +1207,12 @@ name it was written by. To rename a captured column without a stop, let the
 export catch up right before the `RENAME`, with no writes between the two.
 A column ADDED while a run is open
 (a continuous run, `until_current: false`) shows up in the first change that carries it: the run
-closes the table's part under the old schema, reads the table's columns again, judges the change by
+closes the table's part under the old schema, reads the table's columns again, stops if its earlier rows hold
+[values nobody can tell](#a-column-added-with-a-default), judges the change by
 `on_schema_drift` (`fail` stops the run there, before the change is acknowledged), and continues in
 a new part with the new column, so none of its values is dropped. One run's parts then carry two
 schemas; `rivet load` takes both into one change log (a part without the column reads it as
-NULL). A column RETYPED while a run is open is met the same way: the part under the old type is
+the value its default gave the earlier rows, else NULL). A column RETYPED while a run is open is met the same way: the part under the old type is
 closed, and the changes written after the retype continue in a new part under the new type, so
 text written into a column that was an integer lands as written. A bounded run
 (`until_current: true`, the default) resolves its schema after its read bound, so it never meets
@@ -1321,6 +1330,68 @@ So is a checkpoint written before the pluggable database was rewound (flashback 
 point-in-time recovery): the destination holds changes the database no longer has.
 Without `SELECT` on `v_$pdb_incarnation` rivet cannot see the rewind; every run and
 `rivet doctor` then print the missing grant.
+
+### A column added with a default
+
+`ALTER TABLE t ADD COLUMN x int DEFAULT 7` gives every row a value, and the log carries no change for it: only
+the rows changed later arrive with their 7. The server keeps the one value it shows in all the earlier rows, and
+rivet reads it from the catalog when it meets the column:
+
+- `rivet load` creates the ClickHouse column with that value as its `DEFAULT`, so the rows loaded before show it,
+  and gives it to the parts written before the column was there. A NULL or another value written later stays as
+  written.
+- A change made before the `ALTER` and read after it is written with the value.
+- The run's manifest names it in `filled_columns` (`[{"column": "x", "value": {"text": "7"}}]`). A reader of the
+  files gives it to every row of a part that has no such column.
+
+The value is the one the rows got at the `ALTER`: `DEFAULT now()` is one moment for all of them, and a default
+changed later does not change it.
+
+| Engine | Where the value is read | What the login needs |
+|---|---|---|
+| PostgreSQL | `pg_attribute.attmissingval` | nothing more |
+| MySQL | `information_schema.INNODB_COLUMNS` | [`PROCESS`](#mysql--the-binlog-grants) |
+| Oracle | `sys.ecol$` | [`SELECT` on it](#oracle--logminer) |
+| SQL Server | nowhere: a capture instance keeps the columns it was created with, so every added column stops with `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1) | |
+| MongoDB | not needed: an `updateMany` that fills a field is logged for each document | |
+
+Where there is no such value the stream stops with `RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED` (exit 5), whatever
+`on_schema_drift` says, and nothing past the last delivered change is acknowledged. `rivet check` and
+`rivet doctor` stop the same way; a run that is open when the column is added stops at the first change that
+carries it. That is so when:
+
+- each row has a value of its own: `random()`, an identity, `serial`, `AUTO_INCREMENT` or generated column, an
+  expression default of MySQL such as `(UUID())`;
+- the login may not read the value (the table above);
+- the table was rewritten between the `ALTER` and the run (`VACUUM FULL`, `CLUSTER`, a type change on PostgreSQL;
+  `ALTER TABLE ... FORCE`, `OPTIMIZE TABLE` on MySQL): the server then keeps the value in the rows alone. On
+  PostgreSQL such a table no longer tells a default set later from one the column was added with, so both stop;
+- the column was placed among the others (`AFTER`, `FIRST` on MySQL), is retyped by `columns:`, or the MySQL
+  table has a name outside ASCII;
+- the export loads into BigQuery or Snowflake, which cannot show a value in rows already loaded;
+- the stream runs with `columns_from: grants`: on MySQL it stops as
+  [that section](#mysql-statements-read-past-under-the-policy) says, and `state accept` does not lift that stop.
+
+Three ways on:
+
+- Grant what the table above names, when that is what is missing, and run again.
+- [Re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream: every row arrives with its value.
+- `rivet state accept -c <config> --export <name>`: the stream goes on, and the rows not changed since the
+  `ALTER` keep NULL in the new column until their next change. Right when the column was added empty and filled
+  by an `UPDATE`, which is logged, or when the old rows do not matter. It covers the columns there are now; the
+  next one stops the stream again.
+
+`rivet load` refuses a table that already has a column of that name with another default or none: one dropped at
+the source and added again. Its old values and the new ones cannot share the column, and the message says how to
+load the table anew.
+
+Limits:
+
+- A column added this way before an upgrade to the version that reads the value, and delivered since, is not
+  noticed: re-baseline the stream to fill it.
+- A column dropped and added again under one name between two runs is not noticed; neither is one filled by
+  `ALTER COLUMN x TYPE ... USING <value>` on PostgreSQL, nor one that took another's place by `RENAME`.
+- `_rivet_row_hash` of a row delivered before the column was added does not cover it.
 
 ### Another table under a captured name
 

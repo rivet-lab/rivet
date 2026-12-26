@@ -11,6 +11,7 @@ fn spec(name: &str, cast: Option<&str>, status: TargetStatus) -> TargetColumnSpe
         status,
         note: None,
         cast_sql: cast.map(String::from),
+        fill: None,
     }
 }
 
@@ -520,6 +521,7 @@ fn typed(name: &str, target_type: BqType) -> TargetColumnSpec {
         status: TargetStatus::Ok,
         note: None,
         cast_sql: None,
+        fill: None,
     }
 }
 

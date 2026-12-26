@@ -101,10 +101,8 @@ pub(crate) fn refuse_unvalidatable_export(export: &ExportConfig) -> Result<()> {
 }
 
 /// The refusals the source's own catalog decides before a write: an override the wire type cannot take, a missing relation, a strict or settle column.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn admit_columns(
-    src: &mut dyn Source,
-    state: Option<&StateStore>,
+    (src, state): (&mut dyn Source, Option<&StateStore>),
     config: &Config,
     plan: &ResolvedRunPlan,
     export: &ExportConfig,
@@ -266,7 +264,7 @@ pub fn plan_and_admit(
     .and_then(|p| refuse_recorded_unit(engines, state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
-            admit_columns(s, state, config, &p.planned.plan, export, config_dir, params, flags.strict)?;
+            admit_columns((s, state), config, &p.planned.plan, export, config_dir, params, flags.strict)?;
             if cut_chunks {
                 refuse_uncuttable_chunks(s, &p.planned.plan)?;
             }
@@ -373,59 +371,6 @@ fn refuse_stream_columns(
     Ok(())
 }
 
-/// The refusal `on_schema_drift: fail` gives when the stream opens over a table changed since its last run; a table that cannot be described is left to the run.
-fn refuse_stream_drift(
-    Stream {
-        engines,
-        config,
-        export,
-        ..
-    }: Stream<'_>,
-    state: Option<&StateStore>,
-    src: &mut (dyn Source + 'static),
-    strict: bool,
-) -> Result<()> {
-    let Some(state) = state.filter(|_| {
-        export.on_schema_drift == crate::config::SchemaDriftPolicy::Fail
-            && seeded!("check-skips-the-stream-drift", false, true)
-    }) else {
-        return Ok(());
-    };
-    let declared = crate::config::effective_columns(export, &config.exports);
-    let declared = crate::plan::parse_column_overrides_pub(&declared, &export.name)?;
-    let engine = (engines.of)(config.source.source_type);
-    let policy = crate::types::policy::TypePolicy::from_strict(strict);
-    let mut resolver = crate::source::cdc::CdcSchemaResolver::lent(engine, (engines.all)(), src);
-    let (tables, multi) = cdc_job::cdc_tables(export)?;
-    for table in &tables {
-        let readable = if config.source.columns_from_grants() {
-            let name = crate::sql::TableName::written(table);
-            match resolver.source().catalog().readable_columns(name) {
-                Ok(Some(readable)) => Some(readable),
-                _ => continue,
-            }
-        } else {
-            None
-        };
-        let overrides = crate::types::overrides_for_unit(&declared, Some(table));
-        let subject = format!("export '{}' table '{table}'", export.name);
-        let Ok(columns) = resolver
-            .resolve(table, &overrides, readable.as_ref())
-            .and_then(|c| crate::types::plan_columns(c, &policy, &subject))
-        else {
-            continue;
-        };
-        schema_drift::check_from_cdc_mappings(
-            state,
-            &cdc_job::cdc_drift_key(&export.name, table, multi),
-            &columns,
-            export.on_schema_drift,
-            &mut crate::state::PendingBaselines::default(),
-        )?;
-    }
-    Ok(())
-}
-
 /// Every selected batch export, and with `whole_run` its chunk windows (`rivet plan` cuts them itself) and every selected CDC export's capture prerequisites and pending baseline legs, planned and admitted as `run` would, in run order, stopping before the first write.
 pub fn plan_run(
     engines: crate::source::engine_interface::Engines,
@@ -490,7 +435,7 @@ pub fn plan_run(
             continue;
         }
         let admitted = AdmittedStream::of(stream, state.as_ref(), shared, Asker::Rehearsal)
-            .and_then(AdmittedStream::rehearse)
+            .and_then(|admitted| admitted.rehearse(state.as_ref()))
             .and_then(|legs| {
                 refuse_recorded_unit(engines, state.as_ref(), config, export, config_dir, params)
                     .map(|()| legs)
@@ -498,7 +443,6 @@ pub fn plan_run(
         let admitted = admitted.and_then(|legs| {
             if let Ok(s) = src.as_deref_mut() {
                 refuse_stream_columns(s, config, export, config_dir, params)?;
-                refuse_stream_drift(stream, state.as_ref(), s, flags.strict)?;
             }
             if seeded!("check-skips-the-prefix-mode", false, true) {
                 for (_, destination) in crate::pipeline::cdc_job::table_destinations(export)? {
@@ -718,8 +662,7 @@ mod tests {
         let plan = crate::plan::test_support::test_plan();
         let admit = |strict: bool| {
             admit_columns(
-                &mut lossy_source(),
-                None,
+                (&mut lossy_source(), None),
                 &config,
                 &plan,
                 &config.exports[0],
@@ -765,8 +708,7 @@ mod tests {
             let mut plan = crate::plan::test_support::test_plan();
             plan.format = format;
             admit_columns(
-                &mut probing(vec![m]),
-                None,
+                (&mut probing(vec![m]), None),
                 &config,
                 &plan,
                 &config.exports[0],
@@ -822,8 +764,7 @@ mod tests {
             plan.quality =
                 Some(serde_yaml_ng::from_str(&format!("unique_columns: [{unique}]")).unwrap());
             code_of(admit_columns(
-                &mut probing(int_columns(columns)),
-                None,
+                (&mut probing(int_columns(columns)), None),
                 &config,
                 &plan,
                 &config.exports[0],

@@ -567,6 +567,7 @@ mod load_ledger_tests {
                     status: TargetStatus::Ok,
                     note: None,
                     cast_sql: None,
+                    fill: None,
                 }];
                 let m = live_only_decisions::success_manifest("r-d", "part-0.parquet");
                 live_only_decisions::write_at(
@@ -636,6 +637,7 @@ mod load_ledger_tests {
             status: TargetStatus::Ok,
             note: None,
             cast_sql: None,
+            fill: None,
         };
         let one = || Some(vec![Some(1)]);
         let cases: [(&str, bool, Vec<u8>, bool); 6] = [
@@ -5056,6 +5058,7 @@ mod live_only_decisions {
             active_at_fetch: Some(Default::default()),
             marker_active: Default::default(),
             runs: Vec::new(),
+            specs: Vec::new(),
             cleanable: Vec::new(),
             ownership: load::Ownership::Own,
         };
@@ -5303,5 +5306,45 @@ mod checkpoint_keys_tests {
             cfg_with_ckpt(dir.path(), "mysql", serde_json::json!({"orders": [0, 2]}));
         refuse_unloadable_checkpoint_keys(crate::engines::of, &mysql, &plan("orders", None), &path)
             .unwrap();
+    }
+}
+
+mod filled_columns_tests {
+    use super::*;
+    use crate::load::plan::{LoadMode, LoadTarget};
+    use crate::manifest::{ColumnFill, RunManifest};
+    use crate::types::FillValue;
+
+    /// A run that says `column`'s earlier rows hold `value`.
+    fn said(column: &str, value: &str) -> (String, RunManifest) {
+        let mut run = crate::load_tests::driver::run_manifest("r", "x.parquet");
+        run.filled_columns = Some(vec![ColumnFill {
+            column: column.into(),
+            value: FillValue::Text(value.into()),
+        }]);
+        (String::new(), run)
+    }
+
+    /// A told value reaches the column of a ClickHouse load; a warehouse that cannot show it refuses by code, unless the load has no such column.
+    #[test]
+    fn a_told_value_reaches_clickhouse_and_is_refused_where_it_cannot_land() {
+        let mut plan = crate::load_tests::test_plan(LoadMode::Cdc, "gs://b/p/");
+        plan.specs = crate::load_tests::driver::spec_ok();
+        let runs = [said("id", "7"), said("gone", "1")];
+        let err = filled_specs(&plan, &runs).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED", 5);
+        assert!(format!("{err:#}").contains("column(s) id were"), "{err:#}");
+        assert!(filled_specs(&plan, &runs[1..]).unwrap()[0].fill.is_none());
+        plan.load.target = LoadTarget::Clickhouse {
+            url: "http://127.0.0.1:1".into(),
+            database: "d".into(),
+            user: "u".into(),
+            password_env: "RIVET_CH_WIRE_TEST_PASSWORD".into(),
+            named_collection: None,
+            ca_file: None,
+            allow_plaintext: false,
+        };
+        let specs = filled_specs(&plan, &runs).unwrap();
+        assert_eq!(specs[0].fill, Some(FillValue::Text("7".into())));
     }
 }

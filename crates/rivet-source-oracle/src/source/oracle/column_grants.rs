@@ -59,7 +59,7 @@ fn may_select(src: &OracleSource, owner: &str, table: &str, column: &str) -> Res
 }
 
 /// `false` for a server's denial of `asked`, `true` for an answer; any other failure stays one.
-fn answered<T>(asked: std::result::Result<T, oracledb::Error>) -> Result<bool> {
+pub(super) fn answered<T>(asked: std::result::Result<T, oracledb::Error>) -> Result<bool> {
     match asked {
         Ok(_) => Ok(true),
         Err(e)

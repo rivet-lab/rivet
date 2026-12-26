@@ -352,7 +352,7 @@ fn is_number_infinity(kind: ColKind, text: &str) -> bool {
 }
 
 /// Hex text (either case) as bytes; `None` on an odd length or a non-hex digit.
-fn decode_hex(text: &str) -> Option<Vec<u8>> {
+pub(super) fn decode_hex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;
     }
@@ -2441,9 +2441,8 @@ pub(crate) fn refuse_unmet_prerequisites(
     seeded!(
         "check-skips-the-right-to-read-the-log",
         Ok(()),
-        enter_the_root(&conn, &con_name).and_then(|()| refuse_an_unreadable_log(&conn))
-    )?;
-    root_identity(&conn, con_name, con_dbid).map(drop)
+        root_identity(&conn, con_name, con_dbid).map(drop)
+    )
 }
 
 /// What the capture reads in the root, as the catalog names it; the login needs a right on each.

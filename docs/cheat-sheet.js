@@ -280,6 +280,7 @@
         postgres: `ALTER ROLE ${user} WITH LOGIN REPLICATION;\n` +
           `GRANT SELECT ON ${t.includes('.') ? t : `${schema}.${t}`} TO ${user};`,
         mysql: `GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO '${user}'@'%';\n` +
+          `-- optional, for columns added with a DEFAULT: GRANT PROCESS ON *.* TO '${user}'@'%';\n` +
           `GRANT SELECT ON \`${db}\`.\`${n}\` TO '${user}'@'%';`,
         mssql: `-- one-time enable (sysadmin / db_owner)\nEXEC sys.sp_cdc_enable_db;\n` +
           `EXEC sys.sp_cdc_enable_table @source_schema = N'${schema}', @source_name = N'${n}',\n` +
@@ -293,6 +294,7 @@
           `GRANT EXECUTE_CATALOG_ROLE TO ${user} CONTAINER = ALL;\n` +
           ['database', 'archived_log', 'log', 'logfile', 'logmnr_contents', 'logmnr_logs', 'transaction']
             .map((v) => `GRANT SELECT ON v_$${v} TO ${user} CONTAINER = ALL;`).join('\n') + '\n' +
+          `-- optional, for columns added with a DEFAULT\nGRANT SELECT ON sys.ecol$ TO ${user} CONTAINER = ALL;\n` +
           `-- per captured table, in the pluggable database ${db}\n` +
           `ALTER TABLE ${t.includes('.') ? t : `${schema}.${t}`} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;\n` +
           `GRANT SELECT ON ${t.includes('.') ? t : `${schema}.${t}`} TO ${user};`,

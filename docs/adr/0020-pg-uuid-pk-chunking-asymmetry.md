@@ -195,3 +195,5 @@ holds:
   trigger).
 - ADR-0017 — per-runner durability ordering map (similar shape:
   acknowledged asymmetry with explicit operator-facing UX).
+
+**Note (2026-12-25):** the PostgreSQL read is a protocol portal read in portions, no longer `DECLARE CURSOR` and `FETCH`; what this decision says of its snapshot holds for the portal too.

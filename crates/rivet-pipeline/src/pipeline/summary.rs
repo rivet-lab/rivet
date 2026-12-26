@@ -113,9 +113,9 @@ pub struct RunSummary {
     pub key_native_type: Option<String>,
     /// `profile` from YAML, or `balanced (default)` if omitted.
     pub tuning_profile: String,
-    /// Configured `batch_size` from YAML/profile (FETCH cap before `batch_size_memory_mb` override).
+    /// Configured `batch_size` from YAML/profile (row cap before `batch_size_memory_mb` override).
     pub batch_size: usize,
-    /// When set, actual FETCH size is derived from schema (see logs).
+    /// When set, actual batch size is derived from schema (see logs).
     pub batch_size_memory_mb: Option<usize>,
     pub format: String,
     pub mode: String,
@@ -624,7 +624,7 @@ impl RunSummary {
         let temp_mb = temp as f64 / (1024.0 * 1024.0);
         let label = if temp > 100 * 1024 * 1024 {
             format!(
-                "{:.1} MB ⚠ shrink tuning.batch_size or set batch_size_memory_mb",
+                "{:.1} MB ⚠ a sort or hash of the query outgrows work_mem",
                 temp_mb
             )
         } else {
@@ -1407,7 +1407,7 @@ mod tests {
         s.pg_temp_bytes_delta = Some(200 * 1024 * 1024);
         let (_, value) = s.pg_temp_spill_row().expect("200MB spill → row");
         assert!(
-            value.contains('⚠') && value.contains("batch_size"),
+            value.contains('⚠') && value.contains("work_mem"),
             "spill over 100 MB carries the tuning hint: {value:?}"
         );
     }

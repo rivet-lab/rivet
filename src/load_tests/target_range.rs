@@ -169,6 +169,7 @@ mod tests {
             status: TargetStatus::Ok,
             note: None,
             cast_sql: None,
+            fill: None,
         };
         for (t, want) in [
             (BqType::Date, true),

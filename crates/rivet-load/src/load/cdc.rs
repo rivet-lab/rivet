@@ -95,6 +95,7 @@ pub fn meta_spec(name: &str, ty: TargetType) -> TargetColumnSpec {
         status: TargetStatus::Ok,
         note: None,
         cast_sql: None,
+        fill: None,
     }
 }
 

@@ -58,6 +58,8 @@ macro_rules! source_methods {
                     => fn refuse_read(&mut self, query: &str, cursor: Option<&IncrementalCursorPlan>) -> Result<()>;
                 NativeColumnTypes: "the catalog's native_column_types adds the full type where the wire metadata lacks it (MySQL `datetime(6)`), and nothing elsewhere"
                     => fn native_column_types(&mut self, table: TableName<'_>) -> Result<Vec<(String, String)>>;
+                FilledWithoutAChange: "the catalog's filled_without_a_change names the added columns the server gives earlier rows a value of without logging it, each with that value when the server tells one for all of them (PostgreSQL, MySQL and Oracle: a default, NOT NULL, an identity, a generated value), never a nullable one without a default; none where the capture stops at the column or logs it (SQL Server, MongoDB, MySQL under `columns_from: grants`)"
+                    => fn filled_without_a_change(&mut self, table: TableName<'_>, added: &[String], under_grants: bool) -> Result<Vec<Filled>>;
                 CapturedRelations: "the catalog's captured_relations answers the relation a stream's table name stands for, and none for a name that finds nothing on PostgreSQL (Oracle: the name as its catalog spells it; the other engines: an empty list)"
                     => fn captured_relations(&mut self, captured: &[String]) -> Result<Vec<Option<Vec<NamePart>>>>;
                 SchemasOf: "the catalog's schemas_of answers the schema a bare name is found in and the server's own number of the table, and none for a name that finds nothing (MySQL and MongoDB: an empty list)"

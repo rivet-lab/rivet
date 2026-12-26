@@ -18,7 +18,7 @@ pub(crate) fn detect_pg_transaction_pooler(client: &mut Client) -> bool {
 }
 
 /// The text formats every format-dependent read runs under (UTC, ISO dates, postgres intervals, hex bytea), set for one transaction.
-const TXN_FORMATS: &str = "SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO, MDY'; \
+pub(crate) const TXN_FORMATS: &str = "SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO, MDY'; \
      SET LOCAL IntervalStyle = 'postgres'; SET LOCAL bytea_output = 'hex'";
 
 /// The fifth format, for a reader of the server's own text of a value: a float in its shortest exact form.
