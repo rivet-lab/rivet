@@ -469,12 +469,10 @@ impl ResidentBytes {
             .as_ref()
             .is_some_and(|p| std::sync::Arc::ptr_eq(&p.0, &ev.position.0));
         if !shared {
-            self.bytes = self
-                .bytes
-                .saturating_add(json_resident_bytes(ev.position.json()));
+            self.bytes += json_resident_bytes(ev.position.json());
             self.at = Some(ev.position.clone());
         }
-        self.bytes = self.bytes.saturating_add(ev.estimated_bytes());
+        self.bytes += ev.estimated_bytes();
     }
 
     /// The bytes charged since the last reset.

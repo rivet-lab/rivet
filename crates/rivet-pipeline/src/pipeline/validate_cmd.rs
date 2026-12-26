@@ -598,7 +598,7 @@ fn render_pretty(h: &mut impl std::io::Write, results: &[ExportVerdict], hard_fa
             "  parts:     {} verified ({} md5, {} size-only), {} failed",
             v.parts_verified,
             v.parts_md5_verified,
-            v.parts_verified.saturating_sub(v.parts_md5_verified),
+            v.parts_verified - v.parts_md5_verified,
             v.parts_failed
         );
         let _ = writeln!(

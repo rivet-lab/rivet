@@ -201,7 +201,7 @@ fn narrower(from: Option<Room>, to: Option<Room>) -> bool {
         (Some(Room::Chars(a)), Some(Room::Chars(b)))
         | (Some(Room::Bytes(a)), Some(Room::Bytes(b)))
         | (Some(Room::Bytes(a)), Some(Room::Chars(b))) => a > b,
-        (Some(Room::Chars(a)), Some(Room::Bytes(b))) => a.saturating_mul(4) > b,
+        (Some(Room::Chars(a)), Some(Room::Bytes(b))) => a * 4 > b,
         (None, Some(_)) => true,
     }
 }
@@ -567,6 +567,14 @@ fn json_text(v: &Json) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A character takes up to four bytes, so a column of characters is held whole only by four times the bytes.
+    #[test]
+    fn a_character_column_needs_four_bytes_a_character() {
+        let held = |chars, bytes| !narrower(Some(Room::Chars(chars)), Some(Room::Bytes(bytes)));
+        assert!(held(10, 40));
+        assert!(!held(10, 39) && !held(10, 20));
+    }
 
     /// The text of `v` written under `written`, read by a column of `now`; `None` when refused.
     fn brought(written: &str, now: &str, v: &RivetValue) -> Option<RivetValue> {

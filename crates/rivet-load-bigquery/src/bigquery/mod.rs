@@ -496,7 +496,7 @@ impl TargetLoader for BigQueryLoader {
             self.append_renamed(&changes, &full, &batches, log_partition_decl)?;
         }
         let after = self.count_rows(&changes)?;
-        Ok(after.saturating_sub(before))
+        crate::load::rows_added(&changes, before, after)
     }
 
     fn flag_absent_from_buffer(
@@ -522,7 +522,7 @@ impl TargetLoader for BigQueryLoader {
         );
         let before = self.count_rows(&changes)?;
         self.run_sql(&sql, "load", &changes)?;
-        Ok(self.count_rows(&changes)?.saturating_sub(before))
+        crate::load::rows_added(&changes, before, self.count_rows(&changes)?)
     }
 
     fn warehouse(&self) -> &'static dyn crate::load::target::Warehouse {

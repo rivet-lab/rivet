@@ -278,7 +278,7 @@ fn correct_innodb_avg_row_length(raw_bytes: i64) -> i64 {
 fn type_probe_sql(query: &str, statement_timeout_s: u64) -> String {
     let limit = match statement_timeout_s {
         0 => String::new(),
-        s => format!("/*+ MAX_EXECUTION_TIME({}) */ ", s.saturating_mul(1000)),
+        s => format!("/*+ MAX_EXECUTION_TIME({}) */ ", s * 1000),
     };
     format!("SELECT {limit}* FROM ({query}) AS _rivet_type_probe LIMIT 0")
 }
@@ -608,10 +608,7 @@ impl SessionLimits {
     fn of(limits: crate::tuning::StatementLimits, defaults: Self) -> Self {
         let or = |asked: u64, server: u64| if asked > 0 { asked } else { server };
         Self {
-            max_exec_ms: or(
-                limits.statement_timeout_s.saturating_mul(1000),
-                defaults.max_exec_ms,
-            ),
+            max_exec_ms: or(limits.statement_timeout_s * 1000, defaults.max_exec_ms),
             lock_wait_s: or(limits.lock_timeout_s, defaults.lock_wait_s),
         }
     }
@@ -1010,7 +1007,7 @@ fn mysql_run_export(
                     None::<ServerLimit>,
                 ),
             ) {
-                row_buf.reserve(new.saturating_sub(row_buf.capacity()));
+                row_buf.reserve(new);
             }
 
             sink.on_batch(&batch)?;

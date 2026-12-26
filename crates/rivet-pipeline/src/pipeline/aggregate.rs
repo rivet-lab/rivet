@@ -175,9 +175,7 @@ pub(super) fn build(
     let total_exports = entries.len();
     let success_count = entries.iter().filter(|e| e.status == "success").count();
     let failed_count = entries.iter().filter(|e| e.status == "failed").count();
-    let skipped_count = total_exports
-        .saturating_sub(success_count)
-        .saturating_sub(failed_count);
+    let skipped_count = total_exports - success_count - failed_count;
     let total_rows = entries.iter().map(|e| e.rows).sum();
     let total_files = entries.iter().map(|e| e.files).sum();
     let total_bytes = entries.iter().map(|e| e.bytes).sum();
@@ -245,9 +243,8 @@ pub(super) fn incomparable(p: &ThroughputPair) -> Option<Incomparable> {
     if p.cur_ms < REGRESSION_MIN_MS || p.prev_ms < REGRESSION_MIN_MS {
         return Some(Incomparable::TooShort);
     }
-    let scale = REGRESSION_MAX_SCALE;
-    if p.cur_rows.saturating_mul(scale) < p.prev_rows
-        || p.prev_rows.saturating_mul(scale) < p.cur_rows
+    let scaled = |rows: i64| i128::from(rows) * i128::from(REGRESSION_MAX_SCALE);
+    if scaled(p.cur_rows) < i128::from(p.prev_rows) || scaled(p.prev_rows) < i128::from(p.cur_rows)
     {
         return Some(Incomparable::ScaleMismatch);
     }
