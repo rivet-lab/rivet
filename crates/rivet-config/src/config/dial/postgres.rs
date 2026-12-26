@@ -59,7 +59,7 @@ fn connect_with(
             let mut config = pg_config_ssl_forced(url)?;
             set(&mut config);
             config.connect(make_tls).map_err(|e| {
-                super::describe_connect_error(
+                crate::config::dial::describe_connect_error(
                     url,
                     anyhow::Error::surfaced(&codes::SOURCE_CONNECT_FAILED, e),
                 )
@@ -72,7 +72,7 @@ fn connect_with(
                 config.connect(NoTls)
             })
             .map_err(|e| {
-                super::describe_connect_error(
+                crate::config::dial::describe_connect_error(
                     url,
                     anyhow::Error::surfaced(&codes::SOURCE_CONNECT_FAILED, e),
                 )
