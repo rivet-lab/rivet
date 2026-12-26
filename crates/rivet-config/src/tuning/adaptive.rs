@@ -71,7 +71,7 @@ pub(crate) fn next_parallel(current: usize, min: usize, max: usize, under_pressu
     let hi = max.max(lo);
     let cur = current.clamp(lo, hi);
     if under_pressure {
-        cur.saturating_sub(1).max(lo)
+        (cur - 1).max(lo)
     } else {
         (cur + 1).min(hi)
     }

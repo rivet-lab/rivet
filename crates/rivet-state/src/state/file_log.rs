@@ -247,7 +247,9 @@ mod tests {
             .expect("record");
         }
 
-        let rows = s.get_metrics(Some("orders"), 10).expect("metrics");
+        let rows = s
+            .get_metrics(Some(crate::state::RunScope::new("orders", "")), 10)
+            .expect("metrics");
         assert_eq!(
             rows.len(),
             1,
@@ -274,7 +276,9 @@ mod tests {
             cursor_high: None,
         })
         .expect("re-record");
-        let again = s.get_metrics(Some("orders"), 10).expect("metrics");
+        let again = s
+            .get_metrics(Some(crate::state::RunScope::new("orders", "")), 10)
+            .expect("metrics");
         assert_eq!(
             again[0].total_rows, 42,
             "a re-recorded part must not inflate the aggregate — that is the difference \

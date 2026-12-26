@@ -35,7 +35,7 @@ fn temp_bytes_of_a_run(rig: &Rig, table: &str) -> (i64, i64) {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );
-    (server_bytes(&mut c, TEMP).saturating_sub(before), heap)
+    (server_bytes(&mut c, TEMP) - before, heap)
 }
 
 /// 1000-character rows sit just past a power of two, the width whose `FETCH` once outgrew `work_mem`; the budget is a tenth of the heap.

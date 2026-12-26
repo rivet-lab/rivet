@@ -334,7 +334,7 @@ pub(crate) fn render_markdown(r: &RunReport) -> String {
                 m.parts_verified
             ));
             if m.parts_verified > 0 {
-                let size_only = m.parts_verified.saturating_sub(m.parts_md5_verified);
+                let size_only = m.parts_verified - m.parts_md5_verified;
                 out.push_str(&format!(
                     " ({} md5, {} size-only)",
                     m.parts_md5_verified, size_only

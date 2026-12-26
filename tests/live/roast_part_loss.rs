@@ -43,7 +43,7 @@ fn csv_data_rows(dir: &std::path::Path) -> (usize, Vec<(std::path::PathBuf, usiz
     for path in files_with_extension(dir, "csv") {
         let content = std::fs::read_to_string(&path).expect("read csv part file");
         // A header-only file (the bug's signature) has 1 line → 0 data rows.
-        let rows = content.lines().count().saturating_sub(1);
+        let rows = content.lines().skip(1).count();
         total += rows;
         per_file.push((path, rows));
     }

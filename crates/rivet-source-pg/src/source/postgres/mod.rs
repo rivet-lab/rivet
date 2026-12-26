@@ -721,7 +721,7 @@ fn pg_run_export(
     let mut total_rows: usize = 0;
     let budget = tuning.batch_budget_mb();
     let cap = CapRule::for_engine(SqlEngine::Postgres, Some(budget));
-    let max_batch_bytes = budget.saturating_mul(1024 * 1024);
+    let max_batch_bytes = budget * 1024 * 1024;
 
     let (read, described) = prepare_read(&mut txn, built_sql, column_overrides, numeric_hints)?;
     let mut out = Batches {

@@ -71,11 +71,7 @@ impl CapRule {
             .arrow_bytes
             .checked_div(first.rows)?
             .max(self.min_arrow_row_bytes);
-        let rows = rows_in(
-            self.budget_mb.saturating_mul(BYTES_PER_MB),
-            arrow_row,
-            self.floor_rows,
-        )?;
+        let rows = rows_in(self.budget_mb * BYTES_PER_MB, arrow_row, self.floor_rows)?;
         Some(Fit { arrow_row, rows })
     }
 
@@ -355,9 +351,9 @@ mod tests {
     }
 
     #[test]
-    fn a_budget_in_bytes_past_the_word_saturates_instead_of_wrapping() {
-        let rule = budgeted(PROBE_BATCH_SIZE, Some(1 << 44));
-        assert_eq!(cap(&rule, 1_000, 10), Some(usize::MAX / 100));
+    fn the_largest_budget_a_config_takes_is_read_whole() {
+        let rule = budgeted(PROBE_BATCH_SIZE, Some((1 << 43) - 1));
+        assert_eq!(cap(&rule, 1_000, 10), Some(((1 << 63) - (1 << 20)) / 100));
     }
 
     #[test]

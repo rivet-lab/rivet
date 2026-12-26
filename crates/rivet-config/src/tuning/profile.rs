@@ -320,11 +320,10 @@ impl SourceTuning {
             (Some(mb), Some(schema)) => compute_batch_size_from_memory(mb, schema),
             _ => self.batch_size,
         };
-        let micros = u128::from(self.throttle_ms)
-            .saturating_mul(1_000)
-            .saturating_mul(u128::try_from(rows).unwrap_or(u128::MAX))
-            .checked_div(u128::try_from(batch).unwrap_or(u128::MAX))
-            .unwrap_or(0);
+        let micros =
+            (u128::from(self.throttle_ms) * 1_000 * u128::try_from(rows).unwrap_or(u128::MAX))
+                .checked_div(u128::try_from(batch).unwrap_or(u128::MAX))
+                .unwrap_or(0);
         std::time::Duration::from_micros(u64::try_from(micros).unwrap_or(u64::MAX))
     }
 
@@ -390,12 +389,11 @@ pub struct ResourceSummary {
 /// Ceiling on a single retry's exponential backoff.
 pub(crate) const MAX_RETRY_BACKOFF_MS: u64 = 60_000;
 
-/// Backoff (ms) for 1-based retry `attempt`: `base * 2^(attempt-1)` clamped to [`MAX_RETRY_BACKOFF_MS`], plus `extra_ms`, saturating.
+/// Backoff (ms) for 1-based retry `attempt`: `base * 2^(attempt-1)` clamped to [`MAX_RETRY_BACKOFF_MS`], plus `extra_ms`.
 pub fn retry_backoff_ms(base_ms: u64, attempt: u32, extra_ms: u64) -> u64 {
-    base_ms
-        .saturating_mul(2u64.saturating_pow(attempt.saturating_sub(1)))
-        .min(MAX_RETRY_BACKOFF_MS)
-        .saturating_add(extra_ms)
+    let past_the_ceiling = MAX_RETRY_BACKOFF_MS.ilog2() + 1;
+    let factor = 1u64 << (attempt.max(1) - 1).min(past_the_ceiling);
+    (base_ms.min(MAX_RETRY_BACKOFF_MS) * factor).min(MAX_RETRY_BACKOFF_MS) + extra_ms
 }
 
 #[cfg(test)]
@@ -769,7 +767,14 @@ mod retry_backoff_tests {
         assert_eq!(retry_backoff_ms(5_000, 5, 0), MAX_RETRY_BACKOFF_MS);
         assert_eq!(retry_backoff_ms(5_000, 10, 0), MAX_RETRY_BACKOFF_MS);
         assert_eq!(retry_backoff_ms(5_000, 10, 500), MAX_RETRY_BACKOFF_MS + 500);
+        assert_eq!(retry_backoff_ms(5_000, 0, 0), 5_000);
+        assert_eq!(retry_backoff_ms(1, 16, 0), 32_768);
+        assert_eq!(retry_backoff_ms(1, 17, 0), MAX_RETRY_BACKOFF_MS);
+        assert_eq!(
+            retry_backoff_ms(u64::MAX, u32::MAX, 0),
+            MAX_RETRY_BACKOFF_MS
+        );
+        assert_eq!(retry_backoff_ms(0, u32::MAX, 7), 7);
         assert_eq!(retry_backoff_ms(5_000, 100, 0), MAX_RETRY_BACKOFF_MS);
-        assert_eq!(retry_backoff_ms(u64::MAX, u32::MAX, u64::MAX), u64::MAX);
     }
 }
