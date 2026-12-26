@@ -4490,6 +4490,7 @@ dependencies = [
  "chrono",
  "log",
  "oracledb",
+ "proptest",
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-source",
