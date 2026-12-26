@@ -259,8 +259,11 @@ def plan_apply(w: Walk) -> None:
     finally:
         w.engine.rename(f"{gone}_away", gone)
     before = set(w.parts())
-    w.cli("apply rivet.yaml --resume", why="the table is back")
-    each("apply --resume after the repair")
+    said = w.cli("apply rivet.yaml --resume", want=5, code="RIVET_DEST_COMMITTED_PART_GONE", why="the files it delivered earlier were taken away")
+    w.check("the refusal claims no _SUCCESS the folder does not hold", "_SUCCESS" not in said, w.error)
+    w.cli(f"state reset -c rivet.yaml --export {names[1]}", why="the way out")
+    w.cli(f"run -c rivet.yaml --export {names[1]}", why="the way out")
+    each("after the way out")
     w.check("the finished tables were not exported again", before < set(w.parts()))
     w.part = "a plan file"
     shutil.rmtree(w.dir / "output")
