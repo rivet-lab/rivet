@@ -123,6 +123,10 @@ define_matrix! {
         slug: "fuzz",
         header: "# Fuzz matrix: the parsers of untrusted input rivet owns, each mapped to the cargo-fuzz target that feeds it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `FuzzTarget::ALL` and `UNFUZZED` of tests/scenarios/src/fuzz.rs).\n#\n# Columns = `SourceType::ALL`. A target reads bytes and never a server, so every row runs once and opens with the engines whose input it is. A `test:` names the entry fn of src/fuzz.rs,\n# which is also the binary of fuzz/fuzz_targets the nightly job runs (.github/workflows/fuzz.yml); an entry fn, a binary or a job without a row is red. A parser named with no target is a gap.\n# Input a driver crate decodes, or a JSON field read through a checked getter, has no row: no parser of rivet reads it.\n\n"
     };
+    CdcCliSurface => {
+        slug: "cdc-cli-surface",
+        header: "# CDC command matrix: every flag of `rivet cdc`, mapped to the live test whose command line holds it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CdcFlag::ALL` of tests/scenarios/src/cdc_flag.rs).\n#\n# Columns = `SourceType::ALL`. A row is a flag of the clap tree (tests/offline/scenario_matrix_guard.rs compares the two). A cell drives `rivet cdc` on its engine\n# (tests/live/live_cdc_cli_surface.rs) and is red when a flag it stands for was in no command line of it. A row with `only:` is an option of one engine's stream and has that engine's cell only:\n# the command accepts the option on every other engine and does not read it. The same stream through a config is docs/cdc-matrix.yaml.\n\n"
+    };
 }
 
 /// What a row varies over, read off its body: nothing, or the columns of a product enum.
@@ -256,7 +260,8 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         | Matrix::TypeFidelity
         | Matrix::CdcTypeFidelity
         | Matrix::SourceConformance
-        | Matrix::Fuzz => ("SourceType", Axis::Source.columns()),
+        | Matrix::Fuzz
+        | Matrix::CdcCliSurface => ("SourceType", Axis::Source.columns()),
     }
 }
 
@@ -3084,11 +3089,21 @@ define_scenarios! {
     ChunkingSnapshotFullOracleEverySeededTable => {
         matrix: Chunking,
         id: "snapshot_full__oracle_every_seeded_table",
-        what: "Oracle: every seeded table exports with the Parquet row count equal to its COUNT(*); a repeated run is not graded.",
+        what: "Oracle: every seeded table but the two widest exports with the Parquet row count equal to its COUNT(*); a repeated run is not graded.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_oracle.rs",
             test: "every_seeded_oracle_table_exports_every_row",
+        }),
+    };
+    ChunkingSnapshotFullOracleWideSeededTables => {
+        matrix: Chunking,
+        id: "snapshot_full__oracle_wide_seeded_tables",
+        what: "Oracle: the two widest seeded tables export with the Parquet row count equal to its COUNT(*); a repeated run is not graded.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "every_wide_seeded_oracle_table_exports_every_row",
         }),
     };
     ChunkingIncrementalCursor => {
@@ -6625,6 +6640,28 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
             stem: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
+        }),
+    };
+    ContractFirstStreamIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "first_stream_is_one_verdict",
+        what: "2026-12-25 finding: a PostgreSQL change stream whose first run the server would refuse to start (a table without a replica identity, a publication of the operator's own that lacks the table or an operation, an account that may not publish or read a slot): `check` and `doctor` said good and `run` refused; all three now give one refusal and pass once it is cured. No other engine creates anything on the source when a stream starts",
+        codes: &[codes::SOURCE_CDC_PREREQUISITE],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "a_first_stream_postgres_cannot_start_is_refused_by_every_command",
+        }),
+    };
+    ContractGrownStreamIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "grown_stream_is_one_verdict",
+        what: "2026-12-25 finding: a PostgreSQL change stream that grows by a table its account may not add to the publication: `check` and `doctor` said good and `run` refused; all three now give one refusal and pass once the account owns the table. No other engine reads its stream through an object that lists tables and that rivet alters",
+        codes: &[codes::SOURCE_CDC_PREREQUISITE],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "a_table_postgres_cannot_add_to_a_stream_is_refused_by_every_command",
         }),
     };
     ContractQueryOverACollectionIsOneVerdict => {

@@ -128,7 +128,7 @@ fn admit_row_image(
     tables: &[String],
     engine: crate::config::SourceType,
 ) -> Result<()> {
-    match stream.row_image(tables) {
+    match stream.row_image(tables)? {
         RowImage::Whole => {}
         RowImage::KeyOnlyDeletes { why } => log::warn!(
             "{} cdc: {why}. Counts still reconcile, but a per-row hash over deletes will differ \

@@ -111,7 +111,7 @@ impl BatchSink for Collected {
     fn on_schema(&mut self, schema: SchemaRef) -> Result<()> {
         self.schemas
             .push(schema.fields().iter().map(|f| f.name().clone()).collect());
-        self.first_type = Some(schema.field(0).data_type().clone());
+        self.first_type = schema.fields().first().map(|f| f.data_type().clone());
         Ok(())
     }
     fn on_batch(&mut self, batch: &RecordBatch) -> Result<()> {

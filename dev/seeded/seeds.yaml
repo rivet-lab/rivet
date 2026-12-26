@@ -900,7 +900,7 @@ seeds:
         cells: [mssql_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run]
       oracle:
         switch: capped-run-skips-remainder
-        cells: [oracle_cdc_cli_writes_csv_parts_and_stops_at_the_cap_on_a_commit]
+        cells: [cdc_command_capped_csv_oracle]
 
   - name: remedy-does-not-recover
     class: a CDC data-loss message prescribes a re-baseline that cannot be followed from the state that printed it
@@ -3262,6 +3262,7 @@ seeds:
       postgres:
         switch: message-only-window-ends-the-drain
         cells:
+          - cdc_command_capped_csv_postgres
           - pg_cdc_cli_rollover_1_delivers_the_pending_changes
           - pg_cdc_rollover_1_delivers_the_commits_behind_an_idle_runs_barrier
       mysql:
@@ -6358,6 +6359,25 @@ seeds:
         switch: column-grants-boundary-unsaid
         cells: [a_view_account_delivers_no_hidden_field_by_name_or_value_in_batch_mongo]
 
+  - name: column-grants-left-out-unsaid
+    class: "under `columns_from: grants` a column the account may not SELECT is left out of a CDC run's output with no word, so a column added later is missing and nobody is told, exit 0"
+    history: "issue #1855 (2026-12-25); RED on 0.34.0: the run after an ADD COLUMN without a grant writes no log line"
+    scope: source
+    engines:
+      postgres:
+        switch: column-grants-left-out-unsaid
+        cells: [a_cdc_run_under_column_grants_delivers_no_hidden_value_postgres]
+      mssql:
+        switch: column-grants-left-out-unsaid
+        cells: [a_cdc_run_under_column_grants_delivers_no_hidden_value_mssql]
+      mysql:
+        switch: column-grants-left-out-unsaid
+        cells: [a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql]
+      oracle:
+        na: "Oracle has no column-level SELECT: a table is readable whole or not at all, so no single column is left out for want of a grant"
+      mongo:
+        na: "MongoDB lists no fields to compare with: the fields are the ones of the view the operator wrote"
+
   - name: column-grants-schema-change-names-no-column
     class: "the refusal of a changed column set under `columns_from: grants` says only that something changed: the operator is not told which column appeared or was lost, nor the two ways it happens"
     history: "PR #719 review B8 (2026-10-29); RED from this patch: the refusal text carries no gained/lost column"
@@ -9369,6 +9389,23 @@ seeds:
       mongo:
         na: "a document store has no literal column"
 
+  - name: check-skips-the-first-slot
+    class: "check and doctor pass a PostgreSQL change stream whose first run the server refuses to start: a table without a replica identity, a short publication of the operator's own, an account that may not publish or read a slot"
+    history: "2026-12-25: `check` and `doctor` exit 0 and the first `run` refuses RIVET_SOURCE_CDC_PREREQUISITE, because the slot and the publication were asked about only when they were created"
+    scope: source
+    switch: check-skips-the-first-slot
+    engines:
+      postgres:
+        cells: [a_first_stream_postgres_cannot_start_is_refused_by_every_command]
+      mysql:
+        na: "the first run creates nothing on the source, it notes a binlog position"
+      mssql:
+        na: "the first run creates nothing on the source: the capture instance is the operator's"
+      oracle:
+        na: "the first run creates nothing on the source, it notes an SCN"
+      mongo:
+        na: "the first run creates nothing on the source, it notes a resume token"
+
   - name: check-run-refusal-split
     class: "check, plan and doctor pass a batch export that run then refuses by code: a column the export's format cannot write (csv of a nested list; parquet of a negative-scale decimal) and a column no Arrow type carries and no `columns:` entry declares, because those two refusals were raised only where run opens its writer or converts a row"
     history: "issues #912 and #918; RED on main 2026-11-19 by the no_silent_null matrix CHECK_RUN_SPLIT verdict (batch full tier: mssql 10 pairs, mysql 19, oracle 19, postgres 24)"
@@ -11299,3 +11336,79 @@ seeds:
         cells: [a_run_past_its_cursor_warns_of_late_rows_mssql, "lib:a_continued_key_warns_of_late_rows"]
       oracle:
         cells: [a_run_past_its_cursor_warns_of_late_rows_oracle, "lib:a_continued_key_warns_of_late_rows"]
+
+  - name: mssql-catalog-read-joins-the-cdc-tables
+    class: "one statement reads the CDC tables and the table's columns, so beside an `ALTER` it holds the locks of one while it waits for the other and the server ends it as a deadlock victim (1205)"
+    history: "through v0.34.0 - the column-count and codepage checks of the open; the server chose rivet's read as the victim, the check was skipped, and an instance that lacked a column delivered it as NULL with exit 0 and moved the checkpoint. 2026-12-25 - the stored-type read had the same shape and failed the run"
+    scope: source
+    switch: mssql-catalog-read-joins-the-cdc-tables
+    engines:
+      postgres:
+        na: "the seed is a T-SQL catalog read; PostgreSQL reads its catalog from a snapshot and takes no row lock"
+      mysql:
+        na: "the seed is a T-SQL catalog read; the MySQL open reads server variables and the data dictionary, not a table another session writes"
+      mssql:
+        na: "a read the server ends as the victim is run again, so the joined read still answers, only later; the unit cell reads the statements"
+      mongo:
+        na: "the seed is a T-SQL catalog read; MongoDB has no capture catalog to join"
+      oracle:
+        na: "the seed is a T-SQL catalog read; Oracle readers take no lock on what they read"
+      lib:
+        cells: ["lib:each_catalog_statement_names_one_table"]
+
+  - name: mssql-cdc-read-ends-as-a-victim
+    class: "a CDC read the server ended as a deadlock victim (1205) ends the run, though the server only asks for it again"
+    history: "2026-12-26 - a poll beside an `ALTER`: sys.fn_cdc_get_min_lsn checks the caller's access over cdc.captured_columns and the table's columns in one statement of the server's own, which rivet cannot split; the run exited 2"
+    scope: source
+    switch: mssql-cdc-read-ends-as-a-victim
+    engines:
+      postgres:
+        na: "the seed is the reader of SQL Server batches (crates/rivet-source-mssql/src/mssql/instance_catalog.rs)"
+      mysql:
+        na: "the seed is the reader of SQL Server batches (crates/rivet-source-mssql/src/mssql/instance_catalog.rs)"
+      mssql:
+        na: "which session the server ends, and whether it has to, is timing: mssql_cdc_a_run_beside_an_alter_waits_and_delivers meets it in some runs only, so the unit cell hands the reader the error"
+      mongo:
+        na: "the seed is the reader of SQL Server batches (crates/rivet-source-mssql/src/mssql/instance_catalog.rs)"
+      oracle:
+        na: "the seed is the reader of SQL Server batches (crates/rivet-source-mssql/src/mssql/instance_catalog.rs)"
+      lib:
+        cells: ["lib:a_read_the_server_ended_as_a_deadlock_victim_is_run_again"]
+
+  - name: cdc-open-check-error-read-as-no
+    class: "a check of the CDC open whose question the server did not answer counts as passed, so the run goes on without its guard"
+    history: "through v0.34.0 - SQL Server: the column-count and codepage checks read a failed query as an empty answer (seen with error 1205)"
+    scope: source
+    switch: cdc-open-check-error-read-as-no
+    engines:
+      postgres:
+        na: "the patched code is the SQL Server reader's open (crates/rivet-source-mssql/src/mssql/cdc.rs)"
+      mysql:
+        na: "the patched code is the SQL Server reader's open (crates/rivet-source-mssql/src/mssql/cdc.rs)"
+      mssql:
+        na: "since each read takes the locks of one table, no fixture makes the server fail exactly this read and answer the next ones; the unit cell hands the check a failed answer"
+      mongo:
+        na: "the patched code is the SQL Server reader's open (crates/rivet-source-mssql/src/mssql/cdc.rs)"
+      oracle:
+        na: "the patched code is the SQL Server reader's open (crates/rivet-source-mssql/src/mssql/cdc.rs)"
+      lib:
+        cells: ["lib:the_partial_image_refusal_counts_columns_without_the_grants_policy_only"]
+
+  - name: cdc-setup-hint-on-a-passing-error
+    class: "an error that clears on its own (a deadlock, a lost connection) is printed under the advice to set CDC up"
+    history: "through v0.34.0 - `with_setup_hint` asked only whether rivet raised the error itself; a SQL Server deadlock in the poll read as a missing sys.sp_cdc_enable_table"
+    scope: source
+    switch: cdc-setup-hint-on-a-passing-error
+    engines:
+      postgres:
+        na: "one shared function adds the hint for every engine (crates/rivet-source/src/source/cdc/mod.rs), graded offline"
+      mysql:
+        na: "one shared function adds the hint for every engine (crates/rivet-source/src/source/cdc/mod.rs), graded offline"
+      mssql:
+        na: "one shared function adds the hint for every engine (crates/rivet-source/src/source/cdc/mod.rs), graded offline"
+      mongo:
+        na: "one shared function adds the hint for every engine (crates/rivet-source/src/source/cdc/mod.rs), graded offline"
+      oracle:
+        na: "one shared function adds the hint for every engine (crates/rivet-source/src/source/cdc/mod.rs), graded offline"
+      lib:
+        cells: ["lib:an_error_that_clears_on_its_own_does_not_get_the_setup_hint"]

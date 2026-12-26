@@ -81,7 +81,7 @@ pub fn readable_relation(
 ) -> Result<(String, String, ReadableColumns)> {
     let catalog = src.query_rows(&catalog_sql(configured))?;
     let mut relation: Option<(String, String)> = None;
-    let mut columns = Vec::new();
+    let (mut columns, mut unreadable) = (Vec::new(), Vec::new());
     for row in &catalog {
         let [Some(owner), Some(table), Some(name)] = row.as_slice() else {
             continue;
@@ -93,6 +93,8 @@ pub fn readable_relation(
             may_select(src, owner, table, name)?
         ) {
             columns.push(name.clone());
+        } else {
+            unreadable.push(name.clone());
         }
     }
     let Some((owner, table)) = relation.filter(|_| !columns.is_empty()) else {
@@ -105,7 +107,12 @@ pub fn readable_relation(
         );
     };
     let select = projection_sql(&owner, &table, &columns);
-    Ok((owner, table, ReadableColumns { columns, select }))
+    let readable = ReadableColumns {
+        columns,
+        select,
+        unreadable,
+    };
+    Ok((owner, table, readable))
 }
 
 /// Refuse a key column the account may not read: without it a row cannot be told apart from another.

@@ -194,12 +194,16 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql() {
         format!("UPDATE rivet.{table} SET pass = '{SECRET}a' WHERE id = 1"),
         format!("UPDATE rivet.{table} SET pass = '{SECRET}b', name = 'ann2' WHERE id = 1"),
         format!("INSERT INTO rivet.{table} VALUES (2, 'bob', '{SECRET}ins')"),
-        format!("INSERT INTO rivet.{table} VALUES (3, 'cid', '{SECRET}c')"),
+        format!("ALTER TABLE rivet.{table} ADD COLUMN note VARCHAR(20)"),
+        format!("UPDATE rivet.{table} SET note = '{SECRET}note' WHERE id = 1"),
+        format!("INSERT INTO rivet.{table} VALUES (3, 'cid', '{SECRET}c', '{SECRET}new')"),
         format!("DELETE FROM rivet.{table} WHERE id = 2"),
     ] {
         c.query_drop(sql).unwrap();
     }
-    rig.run_ok();
+    let run = rig.run_args(&[]);
+    assert_names_the_columns_left_out(&run, &table, "`pass`");
+    assert_names_the_columns_left_out(&run, &table, "`pass`, `note`");
 
     let parts: Vec<_> = parquet_dirs(&rig.out_dir())
         .iter()
@@ -207,8 +211,10 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql() {
         .collect();
     let (names, cells) = names_and_cells(&parts);
     assert!(
-        !names.iter().any(|n| n.eq_ignore_ascii_case("pass")),
-        "`pass` is a column of the delivered parts: {names:?}"
+        !names
+            .iter()
+            .any(|n| ["pass", "note"].iter().any(|h| n.eq_ignore_ascii_case(h))),
+        "a hidden column is one of the delivered parts: {names:?}"
     );
     assert!(
         !cells.iter().any(|v| v.contains(SECRET)),
@@ -1011,26 +1017,13 @@ fn a_qualified_table_does_not_capture_a_table_named_by_its_qualified_string_in_a
 /// The binlog `(file, position)` at the end of the last commit after `start` that wrote `table`.
 fn commit_end_after(start: &(String, u64), table: &str) -> (String, u64) {
     let mut c = root();
-    let events: Vec<(u64, String, u64, Vec<u8>)> = c
-        .query_map(
-            format!("SHOW BINLOG EVENTS IN '{}' FROM {}", start.0, start.1),
-            |r: mysql::Row| {
-                (
-                    r.get::<u64, _>(1).unwrap_or(0),
-                    r.get::<String, _>(2).unwrap_or_default(),
-                    r.get::<u64, _>(4).unwrap_or(0),
-                    r.get::<Vec<u8>, _>(5).unwrap_or_default(),
-                )
-            },
-        )
-        .unwrap();
     let (mut wrote, mut last) = (false, None);
-    for (_, kind, end, info) in events {
-        wrote |= kind == "Table_map"
-            && String::from_utf8_lossy(&info).contains(&format!("(rivet.{table})"));
-        if kind == "Xid" {
+    for e in mysql_binlog_events(&mut c, &start.0, start.1) {
+        wrote |= e.kind == "Table_map"
+            && String::from_utf8_lossy(&e.info).contains(&format!("(rivet.{table})"));
+        if e.kind == "Xid" {
             if wrote {
-                last = Some((start.0.clone(), end));
+                last = Some((start.0.clone(), e.end));
             }
             wrote = false;
         }
@@ -1705,14 +1698,15 @@ fn big_table(label: &str, rows: u32) -> (String, MysqlCdcTable) {
     (table, guard)
 }
 
-/// A first run over a throttled snapshot of a big table; `act` runs while the snapshot is read.
+/// A first run over a throttled snapshot of a big table; `act` runs once the server has sent that table's rows, so after the run read the grants.
 fn the_policy_is_one_value_per_run(
     label: &str,
     granted: &str,
     two_tables: bool,
     act: impl FnOnce(&str, &GrantUser),
 ) {
-    let (first, _first) = big_table(label, 60);
+    const ROWS: u32 = 60;
+    let (first, _first) = big_table(label, ROWS);
     let (second, _second) = seeded(&format!("{label}_b"));
     let user = GrantUser::new(&first, granted);
     root()
@@ -1742,8 +1736,10 @@ fn the_policy_is_one_value_per_run(
     let mut c = root();
     while c
         .exec_first::<u64, _, _>(
-            "SELECT COUNT(*) FROM performance_schema.processlist WHERE USER = ? AND TIME >= 1",
-            (user.0.as_str(),),
+            "SELECT COUNT(*) FROM performance_schema.threads \
+             JOIN performance_schema.events_statements_current USING (THREAD_ID) \
+             WHERE PROCESSLIST_USER = ? AND ROWS_SENT = ?",
+            (user.0.as_str(), ROWS),
         )
         .unwrap()
         .unwrap_or(0)
