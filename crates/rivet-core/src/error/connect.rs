@@ -294,6 +294,9 @@ impl ConnectFailed {
 
 impl std::fmt::Display for ConnectFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if seeded!("column-grants-connect-hint-lost", true, false) {
+            return f.write_str(&self.without_advice());
+        }
         write!(
             f,
             "{} — {} (driver: {})",

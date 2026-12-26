@@ -2185,11 +2185,7 @@ pub fn run_export_job_inner(
         export
     };
     let mut meta = MetaConn::open(opts.engines, &config.source);
-    let probe = if seeded!(
-        "column-grants-connect-hint-lost",
-        false,
-        config.source.columns_from_grants()
-    ) {
+    let probe = if config.source.columns_from_grants() {
         match meta.require() {
             Ok(src) => Some(src),
             Err(e) => {
