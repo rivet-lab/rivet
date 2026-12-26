@@ -98,3 +98,5 @@ read now runs without pauses, and the runner sleeps the same row-proportional
 time after it, before the next one. The batch that the formula divides by is the
 one `batch_size_memory_mb` gives for the schema, on every engine. An unpaged
 read keeps the pause between its batches: it has no gap to sleep in.
+
+The wide-table case above no longer occurs on PostgreSQL since 2026-12-25: a batch is a portion of a protocol portal, which `work_mem` does not cap.

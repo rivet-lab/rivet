@@ -159,6 +159,7 @@ const INJECTORS: &[(&str, Inj)] = &[
     ("RIVET_SOURCE_CDC_LOG_GAP", Inj::Before(Scenario::ContractLogGoneAfterAChangesRun)),
     ("RIVET_SOURCE_CDC_TRUNCATED", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
     ("RIVET_SOURCE_CDC_UNDECODABLE", Inj::Later(By::Value)),
+    ("RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED", Inj::Before(Scenario::CdcAddedColumnTheServerFills)),
     ("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", Inj::Later(By::Value)),
     ("RIVET_SOURCE_CDC_PREREQUISITE", Inj::Before(Scenario::ContractCheckDoctorRunRefuseAPartialCdcRowImage)),
     ("RIVET_SOURCE_CDC_ANCHOR_NOT_RELEASED", Inj::Later(By::Run)),

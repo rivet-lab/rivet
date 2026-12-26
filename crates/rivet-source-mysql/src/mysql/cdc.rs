@@ -31,7 +31,7 @@ use crate::source::cdc::checkpoint_identity::IdentityVerdict;
 use crate::source::cdc::identity::CapturedTable;
 use crate::source::cdc::tx_buffer::Committed;
 use crate::source::cdc::value::{RivetValue, WireLabels};
-use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position};
+use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, Waiting};
 use crate::source::column_grants as grants;
 
 /// How a MySQL transaction buffer is named to the operator.
@@ -135,6 +135,12 @@ fn kept_of(
 /// The checkpoint key holding the start time of a file named with no commit in it, which tells it from a later file of the same name.
 const FILE_STARTED: &str = "file_started";
 
+/// The offset of a binlog's first event, after its magic number.
+const BINLOG_START: u64 = 4;
+
+/// How often the server says that an idle dump is alive, which wakes a reader to count its silence.
+const HEARTBEAT_NANOS: u64 = 5_000_000_000;
+
 /// Moves the checkpoint of a source with no committed row changes off a binlog the server may purge.
 #[derive(Default)]
 struct QuietEnd {
@@ -171,7 +177,7 @@ impl QuietEnd {
             .verdict()
             .enforce()?;
         }
-        if bound.is_some_and(|(f, _)| f == file) {
+        if bound.is_none_or(|(f, _)| f == file) {
             self.bound_started = Some(started);
         }
         Ok(())
@@ -262,13 +268,47 @@ struct LogPlace {
     bound: Option<(String, u64)>,
     /// Bound tripped — the stream ended at the open-time ceiling.
     past_bound: bool,
+    /// The wait of a dump that stays up; `None` for a bounded one and one that has ended.
+    follow: Option<Follow>,
     /// What moves the checkpoint off a binlog the drain read to its end.
     quiet: QuietEnd,
     /// The server's `(server_uuid, gtid_executed)` at open, written into EVERY position this stream persists.
     identity: (String, String),
 }
 
+/// How a dump that stays up waits for more log.
+struct Follow {
+    /// Where the log ended when the dump opened.
+    opened_at: (String, u64),
+    /// The dump has read the log up to there.
+    caught_up: bool,
+    /// The dump read an event since it last paused, and stands outside a transaction.
+    woke: bool,
+}
+
 impl LogPlace {
+    /// Note that a dump that stays up read an event that ends at `log_pos`.
+    fn note_read(&mut self, log_pos: u64) {
+        if let Some(follow) = self.follow.as_mut().filter(|f| !f.caught_up) {
+            let (file, pos) = &follow.opened_at;
+            follow.caught_up = !commit_past_bound(file, *pos, Some(&(self.file.clone(), log_pos)));
+        }
+    }
+
+    /// Let a dump that stays up pause, once it handed out what it holds, unless a transaction is open.
+    fn wake(&mut self, in_transaction: bool) {
+        if let Some(follow) = &mut self.follow {
+            follow.woke = !in_transaction;
+        }
+    }
+
+    /// Whether the dump pauses here, once for each event read outside a transaction.
+    fn pauses(&mut self) -> bool {
+        self.follow
+            .as_mut()
+            .is_some_and(|follow| std::mem::take(&mut follow.woke))
+    }
+
     /// A checkpoint position at `log_pos` in the current file, carrying the server identity.
     fn position_at(&self, log_pos: u64) -> Position {
         Position::new(json!({
@@ -1185,16 +1225,24 @@ impl MysqlChangeStream {
         identity: (String, String),
         configured_tables: Vec<String>,
     ) -> Result<Self> {
-        let bound = if mode.is_bounded() {
-            Some(Self::current_coordinates(&mut conn)?)
+        let end = Self::current_coordinates(&mut conn)?;
+        let (bound, follow) = if mode.is_bounded() {
+            (Some(end), None)
         } else {
-            None
+            let follow = Follow {
+                opened_at: end,
+                caught_up: false,
+                woke: false,
+            };
+            (None, Some(follow))
         };
         let row_image = Self::row_image_on(&mut conn)?;
         let scope = Scope::read(&mut conn, configured_tables)?;
         let utc = Self::keeps_utc(&mut conn)?;
         conn.query_drop(format!(
-            "SET SESSION net_write_timeout = {DUMP_WRITE_TIMEOUT_SECS}"
+            "SET SESSION net_write_timeout = {DUMP_WRITE_TIMEOUT_SECS}, \
+             @master_heartbeat_period = {HEARTBEAT_NANOS}, \
+             @source_heartbeat_period = {HEARTBEAT_NANOS}"
         ))
         .map_err(|e| {
             crate::error::coded_driver(
@@ -1219,6 +1267,7 @@ impl MysqlChangeStream {
                 file,
                 bound,
                 past_bound: false,
+                follow,
                 quiet: QuietEnd {
                     held_file,
                     ..QuietEnd::default()
@@ -1610,12 +1659,14 @@ impl MysqlChangeStream {
         let Some(ev) = self.stream.next() else {
             self.refuse_changed_grants()?;
             self.place.quiet.drained = true;
+            self.place.follow = None;
             return Ok(None);
         };
+        let ev = ev.map_err(|e| binlog_read_error(e, &self.place.file))?;
+        self.place.note_read(u64::from(ev.header().log_pos()));
         let LogPlace {
             file, quiet, bound, ..
         } = &mut self.place;
-        let ev = ev.map_err(|e| binlog_read_error(e, file))?;
         if let Ok(EventType::FORMAT_DESCRIPTION_EVENT) = ev.header().event_type() {
             quiet.note_started(file, ev.header().timestamp(), bound.as_ref())?;
         }
@@ -1803,6 +1854,7 @@ impl MysqlChangeStream {
             }
             _ => {}
         }
+        self.place.wake(self.grants.in_transaction);
         Ok(true)
     }
 }
@@ -3359,7 +3411,7 @@ fn render_row(r: mysql::binlog::row::BinlogRow) -> (Vec<RivetValue>, Vec<usize>)
 }
 
 /// `None` ⇒ this cell has no faithful representation.
-fn binlog_value_to_rivet(bv: &BinlogValue) -> Option<RivetValue> {
+pub(super) fn binlog_value_to_rivet(bv: &BinlogValue) -> Option<RivetValue> {
     match bv {
         BinlogValue::Value(v) => Some(RivetValue::from_mysql(v)),
         BinlogValue::Jsonb(j) => match serde_json::Value::try_from(j.clone()) {
@@ -3445,18 +3497,28 @@ impl Iterator for MysqlChangeStream {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some(e) = self.spill_error.take() {
-                return Some(Err(e));
-            }
-            if let Some(ev) = self.committed.next(crate::source::cdc::spill::decode_event) {
-                return Some(ev);
-            }
-            match self.fill() {
-                Ok(true) => continue,
-                Ok(false) => return None,
-                Err(e) => return Some(Err(e)),
+            let ev = self.next_change();
+            if ev.is_some() || self.waiting().is_none() {
+                return ev;
             }
         }
+    }
+}
+
+impl Waiting for MysqlChangeStream {
+    fn caught_up(&self) -> bool {
+        self.place.follow.as_ref().is_some_and(|f| f.caught_up)
+    }
+
+    /// End at the start of the file the dump is in, where a resume finds its first event.
+    fn stop(&mut self) -> Result<()> {
+        self.refuse_changed_grants()?;
+        let place = &mut self.place;
+        place.follow = None;
+        place.past_bound = true;
+        place.quiet.drained = true;
+        place.bound = Some((place.file.clone(), BINLOG_START));
+        Ok(())
     }
 }
 
@@ -3496,6 +3558,30 @@ fn bare_event_route(resolved: Option<&str>, schema: &str) -> BareRoute {
 }
 
 impl ChangeStream for MysqlChangeStream {
+    fn waiting(&mut self) -> Option<&mut dyn Waiting> {
+        self.place.follow.as_ref()?;
+        Some(self)
+    }
+
+    fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
+        loop {
+            if let Some(e) = self.spill_error.take() {
+                return Some(Err(e));
+            }
+            if let Some(ev) = self.committed.next(crate::source::cdc::spill::decode_event) {
+                return Some(ev);
+            }
+            if self.place.pauses() {
+                return None;
+            }
+            match self.fill() {
+                Ok(true) => continue,
+                Ok(false) => return None,
+                Err(e) => return Some(Err(e)),
+            }
+        }
+    }
+
     fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
         Ok(self.row_image.clone())
     }
@@ -3513,10 +3599,6 @@ impl ChangeStream for MysqlChangeStream {
 
     fn engine(&self) -> crate::config::SourceType {
         crate::config::SourceType::Mysql
-    }
-
-    fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
-        self.next()
     }
 
     fn retention_warnings(&mut self) -> Vec<String> {
@@ -7189,6 +7271,57 @@ mod quiet_end_tests {
         }
     }
 
+    /// A dump that stays up pauses outside a transaction, tells when it read the log to its end at open, and stops at the start of the file it is in.
+    #[test]
+    fn a_dump_that_stays_up_pauses_and_stops_at_the_file_it_is_in() {
+        use crate::mysql::cdc::{Dial, MysqlChangeStream};
+        use crate::source::cdc::{ChangeStream, DrainMode};
+        let open = || {
+            let url = crate::mysql::fake_server::dumping_quiet_files(
+                ("binlog.000008", "157"),
+                &[
+                    ("binlog.000007", 60),
+                    ("binlog.000008", 65),
+                    ("binlog.000009", 70),
+                ],
+            );
+            MysqlChangeStream::open_on(
+                crate::mysql::dial_conn(&url, None).unwrap(),
+                Dial::of(&url, None),
+                7,
+                ("binlog.000007".into(), 157),
+                DrainMode::Continuous,
+                ("uuid".into(), String::new()),
+                Vec::new(),
+            )
+            .unwrap()
+        };
+        let mut stream = open();
+        while stream.place.file != "binlog.000009" {
+            assert!(stream.next_change().is_none(), "a pause");
+            let behind = stream.place.file == "binlog.000007";
+            let wait = stream.waiting().expect("the dump stays up");
+            assert!(!(behind && wait.caught_up()));
+        }
+        assert!(stream.next_change().is_none());
+        assert!(stream.drained_frontier().is_none(), "it still reads");
+        let wait = stream.waiting().unwrap();
+        assert!(wait.caught_up());
+        wait.stop().unwrap();
+        assert!(stream.next_change().is_none() && stream.waiting().is_none());
+        let at = stream.drained_frontier().unwrap();
+        let at = at.json();
+        assert_eq!(
+            (&at["file"], &at["pos"], &at[FILE_STARTED]),
+            (&"binlog.000009".into(), &4.into(), &70.into())
+        );
+        let mut inside = open();
+        inside.grants.in_transaction = true;
+        assert!(inside.next_change().is_none());
+        assert!(inside.waiting().is_none(), "read on to the end of the dump");
+        assert!(inside.drained_frontier().is_none());
+    }
+
     /// The columns the log names and the account may not read are kept in table order, whatever the case of a name; a later set replaces them.
     #[test]
     fn the_hidden_columns_are_the_logged_ones_the_account_may_not_read() {
@@ -7341,6 +7474,7 @@ mod scope_and_place_tests {
             file: "binlog.000007".into(),
             bound: Some(("binlog.000007".into(), 400)),
             past_bound: false,
+            follow: None,
             quiet: QuietEnd::default(),
             identity: ("uuid".into(), String::new()),
         };

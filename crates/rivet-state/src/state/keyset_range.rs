@@ -3,6 +3,7 @@
 use crate::error::Result;
 
 use crate::state::StateStore;
+use crate::state::file_log;
 
 /// One persisted range of a parallel keyset run.
 #[derive(Debug, Clone)]
@@ -22,6 +23,8 @@ pub struct KeysetRangePart {
     pub file_name: String,
     pub rows: i64,
     pub bytes: i64,
+    pub content_fingerprint: String,
+    pub content_md5: String,
 }
 
 impl StateStore {
@@ -166,8 +169,8 @@ impl StateStore {
     ) -> Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
         let file_sql = "INSERT INTO file_log \
-             (run_id, export_name, file_name, row_count, bytes, format, compression, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+             (run_id, export_name, file_name, row_count, bytes, format, compression, created_at, content_fingerprint, content_md5) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
         let done_sql = "UPDATE keyset_range SET done = 1, updated_at = ?1, max_key = ?5 \
              WHERE export_name = ?2 AND range_index = ?3 AND run_id = ?4";
         self.transaction(|| {
@@ -183,6 +186,8 @@ impl StateStore {
                         format.into(),
                         compression.into(),
                         now.as_str().into(),
+                        file_log::recorded(&p.content_fingerprint).into(),
+                        file_log::recorded(&p.content_md5).into(),
                     ],
                 )?;
             }
@@ -242,6 +247,8 @@ mod tests {
             file_name: "p0.parquet".into(),
             rows: 3,
             bytes: 30,
+            content_fingerprint: String::new(),
+            content_md5: String::new(),
         };
         s.commit_keyset_range("run-1", "exp", (0, None), &[part], "parquet", None)
             .unwrap_err();
@@ -385,6 +392,8 @@ mod tests {
                     file_name: "exp_run-1_pk_w1_0.parquet".to_string(),
                     rows: 42,
                     bytes: 100,
+                    content_fingerprint: String::new(),
+                    content_md5: String::new(),
                 }],
                 "parquet",
                 Some("zstd"),

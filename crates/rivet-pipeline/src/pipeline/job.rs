@@ -174,6 +174,7 @@ fn capture_open_forensics(
                         .as_ref()
                         .map(|t| format!("{t:?}"))
                         .unwrap_or_else(|| m.source_native_type.clone()),
+                    fill: None,
                 })
                 .collect();
             if let Some((_, key)) = strategy_key_column(plan) {
@@ -668,8 +669,9 @@ fn pg_temp_bytes_warning(
     }
     #[expect(clippy::as_conversions)]
     let mb = delta as f64 / (1024.0 * 1024.0);
-    let remedy = "Consider lowering `tuning.batch_size` or setting \
-                  `tuning.batch_size_memory_mb` below PG's `work_mem`.";
+    let remedy = "The read itself writes none, so look for a sort, a hash or a join of the \
+                  export's query that outgrows PG's `work_mem`: index the column it orders \
+                  by, or raise `work_mem` for the export's role.";
     Some(if concurrent_siblings {
         format!(
             "export '{export_name}': PG temp_bytes spill +{mb:.1} MB during this export's \
@@ -1989,20 +1991,26 @@ fn cdc_outcome_with_legs(
     (result, summary)
 }
 
-/// Record one finished baseline snapshot in the state DB, right after it lands; best-effort.
+/// Record one finished baseline snapshot in the state DB, right after it lands, in place of the columns the stream last read; best-effort.
 fn record_snapshot_done(
     state: &StateStore,
     export_name: &str,
     synth: &ExportConfig,
     summary: &RunSummary,
 ) {
+    summary.pending_baselines.clone().commit(state);
     if let Some(table) = synth.snapshot_label.as_deref().or(synth.table.as_deref())
-        && let Err(e) = state.mark_snapshot_done(
-            export_name,
-            table,
-            &synth.destination.state_key(),
-            &summary.journal.run_id,
-        )
+        && let Err(e) =
+            crate::pipeline::cdc_added::forget_streamed_columns(state, export_name, table).and_then(
+                |()| {
+                    state.mark_snapshot_done(
+                        export_name,
+                        table,
+                        &synth.destination.state_key(),
+                        &summary.journal.run_id,
+                    )
+                },
+            )
     {
         log::warn!(
             "cdc: snapshot-completion persist failed for '{}' table '{}': {:#}",
@@ -2919,6 +2927,8 @@ mod tests {
             format: "parquet",
             compression: None,
             cursor_high: Some("3"),
+            content_fingerprint: "",
+            content_md5: "",
         })
         .unwrap();
         st
@@ -3322,6 +3332,7 @@ mod tests {
         let held = vec![crate::state::SchemaColumn {
             name: "id".into(),
             data_type: "Int64".into(),
+            fill: None,
         }];
         let outcome = |status: &str, ok: bool| {
             let st = crate::state::StateStore::open_in_memory().unwrap();
@@ -4330,6 +4341,8 @@ mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: Some("1"),
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         let anchored = || state.get_resume_run_id(name, &key.source).unwrap();

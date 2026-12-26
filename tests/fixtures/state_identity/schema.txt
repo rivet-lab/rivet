@@ -159,7 +159,9 @@ table file_log
   column compression TEXT notnull=0 default=None pk=0
   column created_at TEXT notnull=1 default=None pk=0
   column cursor_high TEXT notnull=0 default=None pk=0
-  sql CREATE TABLE "file_log" ( id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, export_name TEXT NOT NULL, file_name TEXT NOT NULL, row_count INTEGER NOT NULL, bytes INTEGER NOT NULL, format TEXT NOT NULL, compression TEXT, created_at TEXT NOT NULL , cursor_high TEXT)
+  column content_fingerprint TEXT notnull=0 default=None pk=0
+  column content_md5 TEXT notnull=0 default=None pk=0
+  sql CREATE TABLE "file_log" ( id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, export_name TEXT NOT NULL, file_name TEXT NOT NULL, row_count INTEGER NOT NULL, bytes INTEGER NOT NULL, format TEXT NOT NULL, compression TEXT, created_at TEXT NOT NULL , cursor_high TEXT, content_fingerprint TEXT, content_md5 TEXT)
   index idx_file_log_export unique=0 partial=0 on (export_name,id) sql CREATE INDEX idx_file_log_export ON file_log(export_name, id DESC)
   index idx_file_log_run unique=0 partial=0 on (run_id,file_name) sql CREATE INDEX idx_file_log_run ON file_log(run_id, file_name)
 table keyset_range
@@ -280,4 +282,4 @@ table strategy_snapshot
   column probe_w INTEGER notnull=0 default=None pk=0
   sql CREATE TABLE strategy_snapshot ( id INTEGER PRIMARY KEY AUTOINCREMENT, export_name TEXT NOT NULL, source_schema TEXT, source_table TEXT NOT NULL, row_estimate BIGINT, total_bytes BIGINT, avg_row_bytes BIGINT, chosen_mode TEXT NOT NULL, strategy_kind TEXT, key_column TEXT, chunk_size BIGINT, rivet_version TEXT NOT NULL, captured_at TEXT NOT NULL , catalog_rows INTEGER, density REAL, estimate_method TEXT, probe_k INTEGER, probe_w INTEGER)
   index idx_strategy_snapshot_export unique=0 partial=0 on (export_name,id) sql CREATE INDEX idx_strategy_snapshot_export ON strategy_snapshot(export_name, id DESC)
-schema_version 40
+schema_version 41

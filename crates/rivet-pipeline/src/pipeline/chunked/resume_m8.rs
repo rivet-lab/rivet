@@ -213,20 +213,8 @@ pub(crate) fn rehydrate_manifest_parts_probed(
             }
         }
         next_id = crate::manifest::part_id_after(next_id)?;
-        #[expect(clippy::as_conversions)]
-        let (rows, bytes) = (f.row_count, f.bytes.max(0) as u64);
-        let adopted = commit::adopt_part(
-            summary,
-            crate::manifest::ManifestPart {
-                part_id: next_id,
-                path: f.file_name,
-                rows,
-                size_bytes: bytes,
-                content_fingerprint: String::new(),
-                content_md5: String::new(),
-                status: crate::manifest::PartStatus::Committed,
-            },
-        )?;
+        let part = commit::logged_part(next_id, f);
+        let adopted = commit::adopt_part(summary, part)?;
         if adopted {
             rehydrated += 1;
         }
@@ -391,7 +379,7 @@ pub(crate) fn apply_m8_resume_decisions(
             ResumeDecision::Skip => {
                 stats.skipped += 1;
                 if let Some(p) = manifest_part_by_path.get(path.as_str()) {
-                    crate::pipeline::commit::adopt_part(summary, (*p).clone())?;
+                    commit::adopt_part(summary, (*p).clone())?;
                 }
             }
             ResumeDecision::Rewrite => {
@@ -712,6 +700,7 @@ pub(crate) mod tests {
             column_checksums: None,
             checksum_key_column: None,
             nulled_cells: None,
+            filled_columns: None,
         }
     }
 
@@ -816,6 +805,8 @@ pub(crate) mod tests {
                     format: "parquet",
                     compression: None,
                     cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
                 })
                 .unwrap();
         }
@@ -857,6 +848,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         state
@@ -869,6 +862,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         let mut summary =
@@ -972,6 +967,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         state
@@ -984,6 +981,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         let mut summary =
@@ -1046,6 +1045,8 @@ pub(crate) mod tests {
                     format: "parquet",
                     compression: None,
                     cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
                 })
                 .unwrap();
         }
@@ -1115,6 +1116,8 @@ pub(crate) mod tests {
                     format: "parquet",
                     compression: None,
                     cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
                 })
                 .unwrap();
         }
@@ -1173,6 +1176,8 @@ pub(crate) mod tests {
                     format: "parquet",
                     compression: None,
                     cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
                 })
                 .unwrap();
         }
@@ -1231,6 +1236,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         state
@@ -1243,6 +1250,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
 
@@ -1471,6 +1480,8 @@ pub(crate) mod tests {
                     format: "parquet",
                     compression: Some("zstd"),
                     cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
                 })
                 .unwrap();
         }
@@ -1532,6 +1543,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: Some("zstd"),
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         state
@@ -1544,6 +1557,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: Some("zstd"),
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
 
@@ -1689,6 +1704,8 @@ pub(crate) mod tests {
                     format: "parquet",
                     compression: None,
                     cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
                 })
                 .unwrap();
         }
@@ -1780,6 +1797,8 @@ pub(crate) mod tests {
                     format: "parquet",
                     compression: None,
                     cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
                 })
                 .unwrap();
         }
@@ -1995,6 +2014,8 @@ pub(crate) mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         let plan = m8_plan(dir.path());
@@ -2040,7 +2061,7 @@ pub(crate) mod tests {
                 run_id,
                 String::from("orders"),
             );
-            crate::pipeline::commit::adopt_part(&mut summary, m8_part(unlogged, 10, 5)).unwrap();
+            commit::adopt_part(&mut summary, m8_part(unlogged, 10, 5)).unwrap();
 
             let stats = apply_m8_resume_decisions(&state, run_id, &plan, &mut summary).unwrap();
 

@@ -3515,6 +3515,19 @@ define_scenarios! {
             stem: "a_value_written_before_a_type_change_lands_as_written",
         }),
     };
+    CdcAddedColumnTheServerFills => {
+        matrix: Cdc,
+        also: &[Matrix::Sabotage, Matrix::FailLoud],
+        id: "cdc_added_column_the_server_fills",
+        what: "a column added with a default: the rows not changed since hold a value the log never carried. On PostgreSQL (both slot kinds), MySQL and Oracle the run takes that value from the source's catalog, a run open at the time too (Oracle has none), and the ClickHouse table holds it in every earlier row, while a NULL written later stays NULL. Where each row has a value of its own (`random()`, a generated column) `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, until the stream is re-baselined or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, and MongoDB logs each document it fills.",
+        codes: &[codes::SOURCE_CDC_COLUMN_NOT_LOGGED],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cdc_schema_drift.rs",
+            body: "an_added_column_the_server_fills_reaches_the_earlier_rows",
+            stem: "an_added_column_the_server_fills_reaches_the_earlier_rows",
+        }),
+    };
     CdcColumnAddedWhileARunIsOpenMssql => {
         matrix: Cdc,
         id: "cdc_column_added_while_a_run_is_open_mssql",
@@ -8042,6 +8055,30 @@ define_scenarios! {
             file: "tests/live/live_cut_mid_read.rs",
             body: "a_connection_cut_mid_read_is_retried",
             stem: "a_connection_cut_mid_read_is_retried",
+        }),
+    };
+    ResiliencePausedRunReadsOn => {
+        matrix: Resilience,
+        id: "paused_run_reads_on",
+        what: "a run stopped by SIGSTOP and continued by SIGCONT while it waits for the source's next rows ends with exit 0 and delivers every source row exactly once",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_resume.rs",
+            body: "a_run_paused_while_it_waits_for_rows_delivers_each_once",
+            stem: "a_run_paused_while_it_waits_for_rows_delivers_each_once",
+        }),
+    };
+    ResiliencePausedRunByKeyReadsOn => {
+        matrix: Resilience,
+        id: "paused_run_by_key_reads_on",
+        what: "a run by key that has written a file is stopped by SIGSTOP and continued by SIGCONT while it waits for the source's next rows: it ends with exit 0 and delivers every source row exactly once, with no retry, which would repeat rows",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_resume.rs",
+            body: "a_run_by_key_paused_after_its_first_file_delivers_each_once",
+            stem: "a_run_by_key_paused_after_its_first_file_delivers_each_once",
         }),
     };
     ResilienceStateStoreWriteFailLoud => {

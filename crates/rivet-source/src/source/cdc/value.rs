@@ -25,7 +25,7 @@ fn epoch_days(d: NaiveDate) -> i32 {
 }
 
 /// A typed, owned CDC cell value.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RivetValue {
     Null,
     Bool(bool),

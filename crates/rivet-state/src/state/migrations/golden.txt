@@ -39,6 +39,7 @@ v37 sqlite 9859121b7f6cab87 pg v37 080d797020826d8d
 v38 sqlite e44365ce1d0870ea pg v38 b32639f9f262e519
 v39 sqlite d4a812e7da033a01 pg v39 1ddf957f5901d8f0
 v40 sqlite c0ee987c4b08e72c pg v40 a039e80fc1405711
+v41 sqlite d2c3b1cbfcdbbea3 pg v41 fcb47f4ac63992a2
 # schema
 index export_metrics_one_running_per_run on export_metrics: CREATE UNIQUE INDEX export_metrics_one_running_per_run
              ON export_metrics(run_id) WHERE status = 'running'
@@ -201,7 +202,7 @@ table file_log on file_log: CREATE TABLE "file_log" (
             format TEXT NOT NULL,
             compression TEXT,
             created_at TEXT NOT NULL
-        , cursor_high TEXT)
+        , cursor_high TEXT, content_fingerprint TEXT, content_md5 TEXT)
 table keyset_range on keyset_range: CREATE TABLE keyset_range (
             export_name TEXT NOT NULL,
             source      TEXT,
@@ -309,6 +310,6 @@ chunk_task: id=2 | run_id="run-2" | chunk_index=1 | start_key="100" | end_key="1
 export_state: export_name="cdc_all" | prefix="postgres://db.host:5432/app" | last_cursor_value=NULL | last_run_at=<varies> | resume_run_id="run-3" | cursor_column=NULL | stream="[\"public.a\",\"public.b\"]" | resume_owner="cdc" | source_schema="" | population="" | destination=NULL
 export_state: export_name="events" | prefix="postgres://db.host:5432/app" | last_cursor_value=NULL | last_run_at=<varies> | resume_run_id="run-2" | cursor_column=NULL | stream="" | resume_owner="chunked" | source_schema="" | population="" | destination=NULL
 export_state: export_name="orders" | prefix="postgres://db.host:5432/app" | last_cursor_value="2026-12-01 00:00:00" | last_run_at=<varies> | resume_run_id=NULL | cursor_column="updated_at" | stream="public.orders" | resume_owner=NULL | source_schema="public" | population="" | destination="{\"destination\":\"s3://b/runs/{date}/{export}/\",\"format\":\"parquet\"}"
-schema_version: version=40
+schema_version: version=41
 sqlite_sequence: name="chunk_task" | seq=2
 sqlite_sequence: name="load_spec_version" | seq=0

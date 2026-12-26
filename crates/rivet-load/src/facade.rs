@@ -42,7 +42,7 @@ pub mod load {
             aggregate_load_failures, append_passes, buffer_uris, build_missing_base, cdc_done_line,
             cdc_ok_line, cdc_work, cleanable_runs, closing_record_applies,
             conflicting_source_ident, consumable_run_ids, empty_prefix_note, execute_load,
-            failures_of, full_done_line, full_leg, generate_run_id, hand_off_state,
+            failures_of, filled_specs, full_done_line, full_leg, generate_run_id, hand_off_state,
             holds_whole_table_pass, is_baseline_leg, journals_of, load_incremental_job,
             load_one_cdc_base, needs_source_engine, no_outcome_error, no_success_note,
             nothing_to_load, open_state, ownership_after_leg, prepare_load, rebaseline_action,

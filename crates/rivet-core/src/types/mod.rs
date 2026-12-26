@@ -7,6 +7,7 @@ pub(crate) mod decimal;
 mod delivery;
 pub(crate) mod engine_types;
 mod fidelity;
+mod fill;
 pub(crate) mod ident;
 pub(crate) mod kind;
 #[cfg(any(test, feature = "testkit"))]
@@ -29,6 +30,7 @@ pub use delivery::{
     time_beyond_day, uuid36,
 };
 pub use fidelity::TypeFidelity;
+pub use fill::FillValue;
 pub use mapping::{
     META_TEXT_FORM, TypeMapping, build_arrow_field, derive_fidelity, rivet_type_to_arrow,
 };

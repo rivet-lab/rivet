@@ -529,14 +529,17 @@ fn accept_captured_tables(
 ) -> Result<()> {
     let state = StateStore::open(config_path)?;
     let source = config.source.state_key();
-    let what = "accept its replaced table";
+    let what = "accept its replaced table or added column";
     let _held = chunked::claim_export_progress(&state, &export.name, &source, what)?;
     let (was, tables) = cdc_tables::CapturedNumbers::read(engines, config, export, &state, None)?;
-    match tables.accept(engines, &was, config, export, &state, config_path)? {
+    let replaced = tables.accept(engines, &was, config, export, &state, config_path)?;
+    let added = crate::pipeline::cdc_added::accept(engines, config, export, &state)?;
+    let kept: Vec<String> = replaced.into_iter().chain(added).collect();
+    match (!kept.is_empty()).then(|| kept.join("; ")) {
         Some(message) => journal_acceptance(&state, &export.name, message),
         None => {
             println!(
-                "Export '{}' is a cdc export: it stores a log position, not a cursor, and its tables are the ones it read before, so `state accept` has nothing to keep for it; nothing changed.",
+                "Export '{}' is a cdc export: it stores a log position, not a cursor, and its tables and their columns are the ones it read before, so `state accept` has nothing to keep for it; nothing changed.",
                 export.name
             );
             Ok(())
@@ -1335,6 +1338,8 @@ exports:
                 format: "parquet",
                 compression: Some("zstd"),
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         drop(state);
@@ -1476,6 +1481,8 @@ exports:
                     format: "parquet",
                     compression: None,
                     cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
                 })
                 .unwrap();
         };

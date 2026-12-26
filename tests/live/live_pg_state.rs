@@ -121,6 +121,8 @@ fn pg_keyset_range_round_trips_and_commits() {
                 file_name: "pk_w1_0.parquet".to_string(),
                 rows: 7,
                 bytes: 70,
+                content_fingerprint: String::new(),
+                content_md5: String::new(),
             }],
             "parquet",
             None,
@@ -149,10 +151,12 @@ fn pg_schema_drift_detection() {
         SchemaColumn {
             name: "id".into(),
             data_type: "Int64".into(),
+            fill: None,
         },
         SchemaColumn {
             name: "name".into(),
             data_type: "Utf8".into(),
+            fill: None,
         },
     ];
     let no_change = s.detect_schema_change(export, &v1).unwrap();
@@ -162,14 +166,17 @@ fn pg_schema_drift_detection() {
         SchemaColumn {
             name: "id".into(),
             data_type: "Int64".into(),
+            fill: None,
         },
         SchemaColumn {
             name: "name".into(),
             data_type: "Utf8".into(),
+            fill: None,
         },
         SchemaColumn {
             name: "email".into(),
             data_type: "Utf8".into(),
+            fill: None,
         },
     ];
     let change = s.detect_schema_change(export, &v2).unwrap().unwrap();
