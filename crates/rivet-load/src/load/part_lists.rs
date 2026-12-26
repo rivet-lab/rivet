@@ -2,8 +2,9 @@
 
 use super::part_pos::{Chunk, Chunks};
 use crate::destination::gcs::GcsStore;
+use crate::error::codes;
 use crate::source::cdc::ChangeOp;
-use anyhow::{Context, Result};
+use anyhow::{Context, OrCode as _, Result};
 use arrow::array::{Array, RecordBatch, StringArray};
 use arrow::datatypes::DataType;
 use bytes::Bytes;
@@ -21,9 +22,11 @@ const BATCH_ROWS: usize = 8192;
 /// The first of `columns` holding a NULL in a row of `batch` that is not a delete.
 fn first_null<'c>(batch: &RecordBatch, columns: &'c [String]) -> Result<Option<&'c str>> {
     let ops = match batch.column_by_name("__op") {
-        Some(op) => {
-            Some(arrow::compute::cast(op, &DataType::Utf8).context("casting `__op` to text")?)
-        }
+        Some(op) => Some(
+            arrow::compute::cast(op, &DataType::Utf8)
+                .or_code(&codes::INTERNAL_LOAD_INVARIANT)
+                .context("casting `__op` to text")?,
+        ),
         None => None,
     };
     let ops = ops
@@ -81,7 +84,8 @@ pub fn first_null_list<'c>(
     let root_of = |leaf: usize| schema.get_column_root(leaf).name();
     let listed = |leaf: usize| columns.iter().any(|c| c == root_of(leaf));
     let reader_meta =
-        ArrowReaderMetadata::try_new(Arc::new(meta.clone()), ArrowReaderOptions::new())?;
+        ArrowReaderMetadata::try_new(Arc::new(meta.clone()), ArrowReaderOptions::new())
+            .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?;
     for group in 0..meta.num_row_groups() {
         let row_group = meta.row_group(group);
         let may_hold_null = |leaf: usize| {
@@ -111,9 +115,12 @@ pub fn first_null_list<'c>(
                 .with_row_groups(vec![group])
                 .with_projection(ProjectionMask::leaves(schema, leaves.iter().copied()))
                 .with_batch_size(BATCH_ROWS)
-                .build()?;
+                .build()
+                .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?;
         for batch in reader {
-            if let Some(name) = first_null(&batch?, columns)? {
+            if let Some(name) =
+                first_null(&batch.or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?, columns)?
+            {
                 return Ok(Some(name));
             }
         }

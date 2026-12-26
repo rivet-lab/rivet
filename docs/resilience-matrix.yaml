@@ -162,12 +162,12 @@ scenarios:
     cell: { test: s3_export_recovers_when_destination_comes_back_after_transient_outage }
 
   - id: source_connection_cut_mid_row_retried
-    what: "a source connection cut while a row is being read is retried on a fresh connection and the export delivers every source row exactly once"
-    postgres: { test: postgres_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once }
-    mysql: { test: mysql_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once }
-    mssql: { gap: "no live cut cell yet: the SQL Server source lifts a tiberius streaming error into text (crates/rivet-source-mssql/src/mssql/mod.rs, SOURCE_QUERY_FAILED), so a peer closing the socket inside a token reads 'bytes remaining on stream' and the retry classifier has no type to read; not reproduced live on 2026-11-06" }
-    oracle: { gap: "no live mid-stream cut cell: the Oracle source lifts oracledb errors into text read by is_oracle_lost_session; not reproduced live on 2026-11-06" }
-    mongo: { gap: "graded under a name this row does not read: mongo_export_recovers_after_mid_stream_connection_cut_with_retries (tests/live/live_mongo_retry_and_faults.rs) cuts a MongoDB reply and requires a retry and every document once" }
+    what: "a source connection cut while the rows are being read is retried on a fresh connection and the export delivers every source row exactly once"
+    postgres: { test: a_connection_cut_mid_read_is_retried_postgres }
+    mysql: { test: a_connection_cut_mid_read_is_retried_mysql }
+    mssql: { test: a_connection_cut_mid_read_is_retried_mssql }
+    oracle: { test: a_connection_cut_mid_read_is_retried_oracle }
+    mongo: { test: a_connection_cut_mid_read_is_retried_mongo }
 
   - id: state_store_write_fail_loud
     what: "a state store that cannot be written (SQLite rivet_state.db) fails the run loudly, never a success that skips the cursor. One cell on PostgreSQL: the state store (crates/rivet-state/src/state) reads no engine."

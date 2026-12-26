@@ -1,5 +1,7 @@
 //! **Layer: Execution** — MongoDB source engine (document store).
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::sync::Arc;
 
 use arrow::array::{ArrayRef, StringBuilder};
@@ -73,13 +75,18 @@ impl MongoSession {
                 .enable_all()
                 .build(),
         )?;
+        let failed_heartbeat = Arc::new(std::sync::Mutex::new(None));
+        let heartbeat = Arc::clone(&failed_heartbeat);
         let (client, db) = rt
             .block_on(async {
-                let mut opts = ClientOptions::parse(url).await?;
+                let mut opts = ClientOptions::parse(url)
+                    .await
+                    .or_code(&codes::SOURCE_QUERY_FAILED)?;
                 default_server_selection_timeout(&mut opts);
                 if let Some(cfg) = tls {
                     opts.tls = Some(tls_to_mongo(cfg));
                 }
+                opts.sdam_event_handler = Some(keep_failed_heartbeat(heartbeat));
                 let db = opts.default_database.clone().ok_or_else(|| {
                     crate::error::coded(
                         crate::error::codes::CONFIG_SOURCE_URL_INVALID,
@@ -87,11 +94,25 @@ impl MongoSession {
                             .to_string(),
                     )
                 })?;
-                let client = Client::with_options(opts)?;
-                client.database(&db).run_command(doc! { "ping": 1 }).await?;
+                let client = Client::with_options(opts).or_code(&codes::SOURCE_QUERY_FAILED)?;
+                client
+                    .database(&db)
+                    .run_command(doc! { "ping": 1 })
+                    .await
+                    .or_code(&codes::SOURCE_QUERY_FAILED)?;
                 Ok::<_, anyhow::Error>((client, db))
             })
-            .map_err(|e| crate::source::describe_connect_error(url, e))?;
+            .map_err(|e| {
+                let seen = failed_heartbeat
+                    .lock()
+                    .ok()
+                    .and_then(|mut kept| kept.take());
+                let met = match seen {
+                    Some(cause) => met_by_heartbeat(url, is_tls_on(tls), &cause),
+                    None => crate::unreachable::met_at_dial(url, &e),
+                };
+                crate::source::describe_connect_met(url, e, met)
+            })?;
         Ok(Self { rt, client, db })
     }
 
@@ -105,6 +126,43 @@ impl MongoSession {
     pub fn block_on<T>(&self, fut: impl std::future::Future<Output = T>) -> T {
         self.rt.block_on(fut)
     }
+}
+
+/// The last heartbeat the driver could not complete: server selection reports it as text only.
+type FailedHeartbeat = Arc<std::sync::Mutex<Option<mongodb::error::Error>>>;
+
+/// A handler that keeps the driver's error of the last failed heartbeat in `slot`.
+fn keep_failed_heartbeat(
+    slot: FailedHeartbeat,
+) -> mongodb::event::EventHandler<mongodb::event::sdam::SdamEvent> {
+    mongodb::event::EventHandler::callback(move |event| {
+        if let mongodb::event::sdam::SdamEvent::ServerHeartbeatFailed(failed) = event
+            && let Ok(mut kept) = slot.lock()
+        {
+            *kept = Some(failed.failure);
+        }
+    })
+}
+
+/// Whether the session's connections are opened under TLS.
+fn is_tls_on(tls: Option<&TlsConfig>) -> bool {
+    tls.is_some_and(|cfg| matches!(tls_to_mongo(cfg), mongodb::options::Tls::Enabled(_)))
+}
+
+/// What the dial met, by the driver's error of its failed heartbeat: under TLS a peer that closes before its first answer failed the handshake.
+fn met_by_heartbeat(
+    url: &str,
+    tls: bool,
+    cause: &mongodb::error::Error,
+) -> Option<crate::unreachable::DialFailure> {
+    use std::io::ErrorKind::{InvalidData, UnexpectedEof};
+    if tls
+        && let mongodb::error::ErrorKind::Io(io) = &*cause.kind
+        && matches!(io.kind(), InvalidData | UnexpectedEof)
+    {
+        return Some(crate::unreachable::DialFailure::Tls);
+    }
+    crate::unreachable::met_by_driver(url, cause)
 }
 
 /// Cap server selection at 10 s unless the URL sets `serverSelectionTimeoutMS` (the driver's 30 s default made an unreachable or TLS-refusing server take ~90 s to fail).
@@ -137,12 +195,14 @@ fn list_collection_uuids(session: &MongoSession, collection: &str) -> Result<Opt
     match listed {
         Ok(uuids) => Ok(Some(uuids)),
         Err(e) if seeded!("mongo-listing-failure-fails-open", true, not_allowed(&e)) => Ok(None),
-        Err(e) => Err(anyhow::Error::new(e).context(format!(
-            "listing MongoDB collection `{}.{collection}` failed — the run stops rather than \
+        Err(e) => Err(
+            anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e).context(format!(
+                "listing MongoDB collection `{}.{collection}` failed — the run stops rather than \
              read a collection it cannot confirm is the one it started on; run again once the \
              server answers",
-            session.db()
-        ))),
+                session.db()
+            )),
+        ),
     }
 }
 
@@ -275,19 +335,11 @@ impl MongoSource {
                 self.started_as.get(collection).map(Vec::as_slice)
             ),
         );
-        let refusal = if seeded!("collection-refusal-uncoded-on-run", true, false) {
-            refusal.map_err(|e| {
-                let text = e.to_string();
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "the seeded uncoded collection refusal"
-                )]
-                let uncoded = anyhow::Error::msg(text);
-                uncoded
-            })
-        } else {
+        let refusal = seeded!(
+            "collection-refusal-uncoded-on-run",
+            refusal.map_err(|e| crate::seeded::uncoded(e.to_string())),
             refusal
-        };
+        );
         refusal?;
         if let Some(uuid) = listed.as_deref().and_then(<[_]>::first) {
             self.started_as
@@ -358,13 +410,14 @@ impl MongoSource {
     ) -> Result<Vec<TypeMapping>> {
         let mut mappings = blob_mappings(overrides)?;
         if let Some(c) = collection
-            && mappings[0].rivet_type == RivetType::String
+            && let Some(id) = mappings.first_mut()
+            && id.rivet_type == RivetType::String
             && let Some((lo, hi)) = self.id_span(c)?
             && let (Some(lo_id), Some(hi_id)) = (lo.get("_id"), hi.get("_id"))
         {
             let (native, fidelity) = id_types::flat_id_label(lo_id, hi_id);
-            mappings[0].source_native_type = native.to_string();
-            mappings[0].fidelity = fidelity;
+            id.source_native_type = native.to_string();
+            id.fidelity = fidelity;
         }
         Ok(mappings)
     }
@@ -408,9 +461,14 @@ impl MongoSource {
                     doc! { "$sort": { "_id": 1 } },
                     doc! { "$project": { "_id": 1 } },
                 ])
-                .await?;
+                .await
+                .or_code(&codes::SOURCE_QUERY_FAILED)?;
             let mut ids = Vec::new();
-            while let Some(d) = cursor.try_next().await? {
+            while let Some(d) = cursor
+                .try_next()
+                .await
+                .or_code(&codes::SOURCE_QUERY_FAILED)?
+            {
                 if let Some(id) = d.get("_id") {
                     ids.push(id.clone());
                 }
@@ -422,13 +480,19 @@ impl MongoSource {
         }
         let mut bounds = vec![Bson::MinKey];
         for i in 1..n {
-            bounds.push(ids[i * ids.len() / n].clone());
+            let at = i * ids.len() / n;
+            bounds.push(ids.get(at).cloned().ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                    format!("mongo: no sampled _id {at} among {}", ids.len()),
+                )
+            })?);
         }
         bounds.push(Bson::MaxKey);
         Ok(bounds
-            .windows(2)
-            .filter(|w| w[0] != w[1])
-            .map(|w| (w[0].clone(), w[1].clone()))
+            .array_windows()
+            .filter(|[lo, hi]| lo != hi)
+            .map(|[lo, hi]| (lo.clone(), hi.clone()))
             .collect())
     }
 }
@@ -603,7 +667,7 @@ fn hex_to_bytes(s: &str) -> Result<Vec<u8>> {
     (0..s.len())
         .step_by(2)
         .map(|i| {
-            u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| {
+            u8::from_str_radix(s.get(i..i + 2).unwrap_or_default(), 16).map_err(|e| {
                 crate::error::coded(
                     crate::error::codes::STATE_CURSOR_INCOMPARABLE,
                     e.to_string(),
@@ -621,7 +685,7 @@ fn document_to_json(doc: &Document, canonical: bool) -> Result<String> {
     } else {
         bson.into_relaxed_extjson()
     };
-    Ok(serde_json::to_string(&value)?)
+    serde_json::to_string(&value).or_code(&codes::INTERNAL_SOURCE_INVARIANT)
 }
 
 /// Finish the accumulated builders into a `RecordBatch` and hand it to the sink.
@@ -632,7 +696,8 @@ fn flush(
     sink: &mut dyn BatchSink,
 ) -> Result<()> {
     let columns: Vec<ArrayRef> = vec![Arc::new(ids.finish()), Arc::new(docs.finish())];
-    let batch = RecordBatch::try_new(schema.clone(), columns)?;
+    let batch =
+        RecordBatch::try_new(schema.clone(), columns).or_code(&codes::INTERNAL_TYPE_BUILDER)?;
     sink.on_batch(&batch)?;
     Ok(())
 }
@@ -864,14 +929,18 @@ impl Source for MongoSource {
             if no_cursor_timeout {
                 find = find.no_cursor_timeout(true);
             }
-            let mut cursor = find.await?;
+            let mut cursor = find.await.or_code(&codes::SOURCE_QUERY_FAILED)?;
             let mut ids = StringBuilder::new();
             let mut docs = StringBuilder::new();
             let mut in_batch = 0usize;
             let mut batch_bytes = 0usize;
             let mut total = 0usize;
             let mut max_id: Option<Bson> = None;
-            while let Some(d) = cursor.try_next().await? {
+            while let Some(d) = cursor
+                .try_next()
+                .await
+                .or_code(&codes::SOURCE_QUERY_FAILED)?
+            {
                 let id = id_to_string(d.get("_id"));
                 let json = document_to_json(&d, canonical)?;
                 batch_bytes += id.len() + json.len();
@@ -922,7 +991,8 @@ impl Source for MongoSource {
             .collection::<Document>(coll_name);
         let n = self
             .session
-            .block_on(async move { coll.count_documents(doc! {}).await })?;
+            .block_on(async move { coll.count_documents(doc! {}).await })
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         Ok(Some(n.to_string()))
     }
 
@@ -961,7 +1031,8 @@ impl Source for MongoSource {
 fn last_from_identifier(sql: &str) -> Option<&str> {
     const MARKER: &str = "from ";
     let start = sql.to_ascii_lowercase().rfind(MARKER)? + MARKER.len();
-    let ident = sql[start..]
+    let ident = sql
+        .get(start..)?
         .trim_start()
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
         .next()?;
@@ -1051,6 +1122,26 @@ mod fake_server;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A connection closed before its first answer is a failed handshake under TLS alone, and a refused one is told by its kind.
+    #[test]
+    fn a_failed_heartbeat_is_a_handshake_only_under_tls() {
+        use crate::unreachable::DialFailure;
+        use std::io::ErrorKind::{ConnectionRefused, UnexpectedEof};
+        let met = |tls: Option<&TlsConfig>, kind: std::io::ErrorKind| {
+            let cause = mongodb::error::Error::from(std::io::Error::from(kind));
+            met_by_heartbeat(
+                "mongodb://127.0.0.1:1/db?serverSelectionTimeoutMS=300",
+                is_tls_on(tls),
+                &cause,
+            )
+        };
+        let on = TlsConfig::default();
+        assert_eq!(met(Some(&on), UnexpectedEof), Some(DialFailure::Tls));
+        assert_eq!(met(None, UnexpectedEof), None);
+        let refused = met(Some(&on), ConnectionRefused);
+        assert!(matches!(refused, Some(DialFailure::Unreachable(_))));
+    }
 
     /// A page starts after its cursor; an edge read takes one document, at the cursor or the newest.
     #[test]

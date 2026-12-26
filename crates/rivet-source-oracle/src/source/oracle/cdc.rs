@@ -7,8 +7,6 @@ use std::sync::Arc;
 use chrono::NaiveDateTime;
 use oracledb::{Connection, Cursor, Row};
 
-use super::ddl::{DdlReader, RowMove};
-use super::{Ora, connect};
 use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
@@ -16,6 +14,8 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, TxnFramer,
 };
+use crate::source::oracle::ddl::{DdlReader, RowMove};
+use crate::source::oracle::{KEYS_SQL, Ora, TextRows, connect, rows_about, text_rows};
 use crate::types::kind::CommonKind;
 
 /// How an Oracle commit group buffer is named to the operator.
@@ -443,10 +443,9 @@ pub(crate) fn parse_datetime(text: &str) -> Option<NaiveDateTime> {
 
 /// `+HH:MM` / `-HH:MM` as seconds east of UTC, less than one day.
 fn parse_offset(text: &str) -> Option<i64> {
-    let (sign, rest) = match text.as_bytes().first()? {
-        b'+' => (1, &text[1..]),
-        b'-' => (-1, &text[1..]),
-        _ => return None,
+    let (sign, rest) = match text.strip_prefix('-') {
+        Some(rest) => (-1i64, rest),
+        None => (1, text.strip_prefix('+')?),
     };
     let (h, m) = rest.split_once(':')?;
     let (h, m) = (h.parse::<u8>().ok()?, m.parse::<u8>().ok()?);
@@ -645,13 +644,11 @@ pub(crate) fn plan_logs(
         }
     }
     let log_gap = |why: String| {
-        if seeded!("oracle-cdc-log-gap-uncoded", true, false) {
-            #[expect(clippy::disallowed_methods, reason = "the seeded uncoded log gap")]
-            let uncoded = anyhow::Error::msg(why);
-            uncoded
-        } else {
+        seeded!(
+            "oracle-cdc-log-gap-uncoded",
+            crate::seeded::uncoded(why),
             crate::source::cdc::checkpoint_identity::log_gap(why)
-        }
+        )
     };
     if threads.is_empty() {
         return Err(log_gap(format!(
@@ -663,7 +660,12 @@ pub(crate) fn plan_logs(
     }
     let mut out = Vec::new();
     for (thread, files) in threads {
-        let oldest = &files[0];
+        let oldest = files.first().ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                format!("oracle cdc: thread {thread} was listed with no redo log"),
+            )
+        })?;
         if oldest.first > start {
             return Err(log_gap(format!(
                 "oracle cdc: the oldest redo log still available for thread {thread} starts at SCN \
@@ -673,14 +675,14 @@ pub(crate) fn plan_logs(
                 crate::source::cdc::checkpoint_identity::RECOVER
             )));
         }
-        for w in files.windows(2) {
-            if w[1].sequence != w[0].sequence + 1 {
+        for [older, newer] in files.array_windows() {
+            if newer.sequence != older.sequence + 1 {
                 return Err(log_gap(format!(
                     "oracle cdc: redo sequence {} of thread {thread} is missing (have {} then {}) — \
                      the changes it held are LOST to this stream. Restore the archived log, or: {}",
-                    w[0].sequence + 1,
-                    w[0].sequence,
-                    w[1].sequence,
+                    older.sequence + 1,
+                    older.sequence,
+                    newer.sequence,
                     crate::source::cdc::checkpoint_identity::RECOVER
                 )));
             }
@@ -747,6 +749,15 @@ impl std::fmt::Display for LogSetFault {
 
 impl std::error::Error for LogSetFault {}
 
+impl crate::error::Coded for LogSetFault {
+    fn code(&self) -> crate::error::Code {
+        match self {
+            Self::Hole(..) => crate::error::codes::SOURCE_CDC_LOG_GAP,
+            Self::Reused { .. } => crate::error::codes::SOURCE_CDC_LOG_SET_CHANGED,
+        }
+    }
+}
+
 /// Whether `e` may be cured by re-listing the logs.
 pub(crate) fn re_plannable(e: &anyhow::Error) -> bool {
     e.is::<LogSetFault>() || names_a_log_set_change(&format!("{e:#}"))
@@ -786,10 +797,13 @@ pub(crate) fn log_set_changed_error(e: anyhow::Error) -> anyhow::Error {
     if !names_a_log_set_change(&format!("{e:#}")) {
         return e;
     }
-    e.context(format!(
-        "oracle cdc: the redo log changed under LogMiner {REMINE_ATTEMPTS} times while mining \
-         (a log switch reused or archived a file it had registered); nothing past the last \
-         acknowledged change was checkpointed, so rerunning resumes without loss"
+    e.context(crate::error::CodedError::new(
+        crate::error::codes::SOURCE_CDC_LOG_SET_CHANGED,
+        format!(
+            "oracle cdc: the redo log changed under LogMiner {REMINE_ATTEMPTS} times while mining \
+             (a log switch reused or archived a file it had registered); nothing past the last \
+             acknowledged change was checkpointed, so rerunning resumes without loss"
+        ),
     ))
 }
 
@@ -857,18 +871,8 @@ fn scalar(conn: &Connection, sql: &str) -> Result<Option<String>> {
 }
 
 /// Every row of `sql`, each cell as text.
-/// A catalog query's rows, every cell as text.
-type TextRows = Vec<Vec<Option<String>>>;
-
 fn rows(conn: &Connection, sql: &str) -> Result<TextRows> {
-    let cursor = conn.query(sql, &[]).ora()?;
-    let n = cursor.columns().len();
-    cursor
-        .map(|r| {
-            let r = r.ora()?;
-            (0..n).map(|i| r.get::<Option<String>>(i).ora()).collect()
-        })
-        .collect()
+    text_rows(conn.query(sql, &[]).ora()?)
 }
 
 fn scn(conn: &Connection, sql: &str) -> Result<u64> {
@@ -991,11 +995,15 @@ fn refuse_unmineable_rows(
     rows: &[Vec<Option<String>>],
     major: u32,
 ) -> Result<(String, String, Vec<CatalogColumn>)> {
-    let cell = |r: &Vec<Option<String>>, i: usize| r[i].clone().unwrap_or_default();
-    let (owner, table) = (cell(&rows[0], 0), cell(&rows[0], 1));
+    let [Some(owner), Some(table), ..] = rows.first().map_or(&[][..], Vec::as_slice) else {
+        crate::rivet_bail!(
+            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+            "oracle cdc: the catalog answered no owner and table name for a captured table"
+        );
+    };
     let catalog: Vec<CatalogColumn> = rows.iter().map(|r| catalog_column(r)).collect();
-    refuse_unmineable(&owner, &table, &catalog, major)?;
-    Ok((owner, table, catalog))
+    refuse_unmineable(owner, table, &catalog, major)?;
+    Ok((owner.clone(), table.clone(), catalog))
 }
 
 /// Refuse `configured` when LogMiner cannot capture it whole, asked through the catalog reads of `read`; a table the catalog does not show is left to the run.
@@ -1131,17 +1139,17 @@ fn resolve_tables(
         )?;
         let (ev_schema, ev_table) = event_spelling(cfg);
         let names: Arc<[String]> = columns.iter().map(|(n, _)| n.clone()).collect();
-        let rowid_stable = scalar(
+        let rowid_stable = rows_about(
             conn,
-            &format!(
-                "SELECT CASE WHEN row_movement = 'DISABLED' AND iot_type IS NULL THEN 'Y' END \
-                   FROM all_tables WHERE owner = {} AND table_name = {}",
-                lit(&o),
-                lit(&t)
-            ),
+            "SELECT 'Y' FROM all_tables WHERE owner = :own AND table_name = :tab \
+                AND row_movement = 'DISABLED' AND iot_type IS NULL",
+            Some(&o),
+            &t,
         )?
-        .is_some();
-        let parents = parents_of(&o, &t, &mut |o, t| rows(conn, &parents_sql(o, t)))?;
+        .iter()
+        .flatten()
+        .any(Option::is_some);
+        let parents = parents_of(&o, &t, &mut |o, t| parents_step(conn, o, t))?;
         out.push(Captured {
             owner: o,
             table: t,
@@ -1156,18 +1164,30 @@ fn resolve_tables(
     Ok(out)
 }
 
-/// The tables one step up from `owner.table` over a cascading or partitioning foreign key, and its cluster.
-fn parents_sql(owner: &str, table: &str) -> String {
-    let (owner, table) = (lit(owner), lit(table));
-    format!(
-        "SELECT c.r_owner, p.table_name FROM all_constraints c LEFT JOIN all_constraints p \
-         ON p.owner = c.r_owner AND p.constraint_name = c.r_constraint_name \
-         WHERE c.owner = {owner} AND c.table_name = {table} AND c.constraint_type = 'R' \
-         AND (c.delete_rule = 'CASCADE' OR c.constraint_name IN (SELECT ref_ptn_constraint_name \
-         FROM all_part_tables WHERE owner = {owner} AND table_name = {table})) \
-         UNION SELECT cluster_owner, cluster_name FROM all_tables \
-         WHERE owner = {owner} AND table_name = {table} AND cluster_name IS NOT NULL"
-    )
+/// The tables one step up from `:own.:tab` over a cascading or partitioning foreign key.
+const PARENTS_SQL: &str = "SELECT c.r_owner, p.table_name \
+     FROM all_constraints c LEFT JOIN all_constraints p \
+     ON p.owner = c.r_owner AND p.constraint_name = c.r_constraint_name \
+     WHERE c.owner = :own AND c.table_name = :tab AND c.constraint_type = 'R' \
+     AND (c.delete_rule = 'CASCADE' OR c.constraint_name IN (SELECT ref_ptn_constraint_name \
+     FROM all_part_tables WHERE owner = :own AND table_name = :tab))";
+
+/// The rows [`parents_of`] asks for one table: its cluster, and the parents of its foreign keys when it has any.
+fn parents_step(conn: &Connection, owner: &str, table: &str) -> Result<TextRows> {
+    let mut found = rows_about(
+        conn,
+        "SELECT cluster_owner, cluster_name FROM all_tables \
+          WHERE owner = :own AND table_name = :tab AND cluster_name IS NOT NULL",
+        Some(owner),
+        table,
+    )?;
+    let has_foreign_key = rows_about(conn, KEYS_SQL, Some(owner), table)?
+        .iter()
+        .any(|r| r.first().is_some_and(|kind| kind.as_deref() == Some("R")));
+    if has_foreign_key {
+        found.extend(rows_about(conn, PARENTS_SQL, Some(owner), table)?);
+    }
+    Ok(found)
 }
 
 /// Every table above `owner.table` whose emptied rows take this one's with them.
@@ -1221,13 +1241,11 @@ fn logging_check(conn: &Connection, tables: &[Captured]) -> Result<Option<String
         .flatten()
         .is_some_and(|v| v == "YES");
     for t in tables {
-        let groups: Vec<String> = rows(
+        let groups: Vec<String> = rows_about(
             conn,
-            &format!(
-                "SELECT log_group_type FROM all_log_groups WHERE owner = {} AND table_name = {}",
-                lit(&t.owner),
-                lit(&t.table)
-            ),
+            "SELECT log_group_type FROM all_log_groups WHERE owner = :own AND table_name = :tab",
+            Some(&t.owner),
+            &t.table,
         )?
         .into_iter()
         .filter_map(|r| r.into_iter().next().flatten())
@@ -1256,19 +1274,34 @@ fn none_when_denied(read: Result<Option<String>>) -> Result<Option<String>> {
     }
 }
 
+/// Switch a session of the pluggable database `con_name` to the root; a database without containers has none.
+fn enter_the_root(conn: &Connection, con_name: &str) -> Result<()> {
+    if con_name.is_empty() {
+        return Ok(());
+    }
+    let switched = conn.execute("ALTER SESSION SET CONTAINER = CDB$ROOT", &[]);
+    switched.map(drop).ora().map_err(|e| {
+        if crate::source::oracle::privilege_denied(&e) {
+            crate::source::cdc::log_unreadable(
+                "oracle",
+                &format!("{e:#}"),
+                crate::source::cdc::ORACLE_CDC_HINT,
+            )
+        } else {
+            e.context(
+                "oracle cdc: the capture user must be a COMMON user (C##…) with SET \
+                 CONTAINER, LOGMINING and EXECUTE_CATALOG_ROLE granted CONTAINER=ALL",
+            )
+        }
+    })
+}
+
 /// Switch to the root and read the database identity; refuse a source that cannot be mined.
 fn root_identity(conn: &Connection, con_name: String, con_dbid: String) -> Result<OraIdentity> {
     let mut incarnation = None;
     if !con_name.is_empty() {
         incarnation = pdb_incarnation(conn)?;
-        conn.execute("ALTER SESSION SET CONTAINER = CDB$ROOT", &[])
-            .ora()
-            .map_err(|e| {
-                e.context(
-                    "oracle cdc: the capture user must be a COMMON user (C##…) with SET \
-                     CONTAINER, LOGMINING and EXECUTE_CATALOG_ROLE granted CONTAINER=ALL",
-                )
-            })?;
+        enter_the_root(conn, &con_name)?;
     }
     let r = rows(
         conn,
@@ -1470,23 +1503,19 @@ fn contents_select(tables: &[Captured]) -> Vec<String> {
             .collect();
         format!("CASE{arms} END")
     };
-    let mut select = vec![String::new(); presence_slot(slots)];
-    for (slot, fixed) in select.iter_mut().zip(FIXED_COLUMNS) {
-        *slot = fixed.into();
-    }
+    let mut select: Vec<String> = FIXED_COLUMNS.map(String::from).into();
     for j in 0..slots {
-        select[presence_slot(j)] = per_slot(j, &|s| {
+        select.push(per_slot(j, &|s| {
             format!(
                 "TO_CHAR(SYS.DBMS_LOGMNR.COLUMN_PRESENT(REDO_VALUE, {s}) * 2 \
                  + SYS.DBMS_LOGMNR.COLUMN_PRESENT(UNDO_VALUE, {s}))"
             )
-        });
-        select[value_slot(j, Side::Redo)] = per_slot(j, &|s| {
-            format!("SYS.DBMS_LOGMNR.MINE_VALUE(REDO_VALUE, {s})")
-        });
-        select[value_slot(j, Side::Undo)] = per_slot(j, &|s| {
-            format!("SYS.DBMS_LOGMNR.MINE_VALUE(UNDO_VALUE, {s})")
-        });
+        }));
+        for side in ["REDO_VALUE", "UNDO_VALUE"] {
+            select.push(per_slot(j, &|s| {
+                format!("SYS.DBMS_LOGMNR.MINE_VALUE({side}, {s})")
+            }));
+        }
     }
     select
 }
@@ -1753,6 +1782,7 @@ impl OracleChangeStream {
         };
         let low_water = low_water_here(&conn)?;
         let identity = root_identity(&conn, con_name, con_dbid)?;
+        refuse_an_unreadable_log(&conn)?;
         let frontier = pin_frontier(&conn, low_water)?;
         let from = match Position::load(checkpoint)? {
             Some(pos) => resumed_from(&pos, checkpoint, &identity)?,
@@ -2050,8 +2080,16 @@ impl OracleChangeStream {
         .position();
         let mut slots: Vec<Option<ChangeEvent>> =
             group.into_iter().map(|m| Some(m.event)).collect();
-        let mut events: Vec<ChangeEvent> =
-            order.into_iter().filter_map(|i| slots[i].take()).collect();
+        let mut events: Vec<ChangeEvent> = order
+            .into_iter()
+            .map(|i| slots.get_mut(i).and_then(Option::take))
+            .collect::<Option<_>>()
+            .ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                    format!("oracle cdc: the changes committed at SCN {commit} were not ordered"),
+                )
+            })?;
         TxnFramer::close_group(&mut events, &pos);
         seeded!(
             "committed-every-event",
@@ -2226,15 +2264,16 @@ pub(crate) fn joins_commit_group(commit: u64, next: u64) -> bool {
 pub(crate) fn commit_group_order(rows: &[(&str, u64)]) -> Vec<usize> {
     let mut run = 0usize;
     let mut keys = Vec::with_capacity(rows.len());
-    for (i, (xid, seq)) in rows.iter().enumerate() {
-        if i > 0 && rows[i - 1].0 != *xid {
+    let mut held = None;
+    for (xid, seq) in rows {
+        if held.replace(xid).is_some_and(|before| before != xid) {
             run += 1;
         }
         keys.push((run, *seq));
     }
-    let mut idx: Vec<usize> = (0..rows.len()).collect();
-    idx.sort_by_key(|&i| keys[i]);
-    idx
+    let mut order: Vec<_> = keys.into_iter().enumerate().collect();
+    order.sort_by_key(|(_, key)| *key);
+    order.into_iter().map(|(i, _)| i).collect()
 }
 
 impl Drop for OracleChangeStream {
@@ -2379,8 +2418,54 @@ pub(crate) fn refuse_unmet_prerequisites(
     tables: &[String],
 ) -> Result<()> {
     let conn = connect(url, tls)?;
-    container(&conn)?;
-    vetted_tables(&conn, tables, None).map(|_| ())
+    let (_, con_name, _) = container(&conn)?;
+    vetted_tables(&conn, tables, None)?;
+    seeded!(
+        "check-skips-the-right-to-read-the-log",
+        Ok(()),
+        enter_the_root(&conn, &con_name).and_then(|()| refuse_an_unreadable_log(&conn))
+    )
+}
+
+/// What the capture reads in the root, as the catalog names it; the login needs a right on each.
+const MINED_WITH: [&str; 8] = [
+    "DBMS_LOGMNR",
+    "V_$ARCHIVED_LOG",
+    "V_$DATABASE",
+    "V_$LOG",
+    "V_$LOGFILE",
+    "V_$LOGMNR_CONTENTS",
+    "V_$LOGMNR_LOGS",
+    "V_$TRANSACTION",
+];
+
+/// What `held` (the objects the login may use and its LOGMINING privilege) lacks to mine the redo.
+fn rights_missing(held: &[String]) -> Vec<&'static str> {
+    let needed = MINED_WITH.into_iter().chain(["LOGMINING"]);
+    needed.filter(|n| !held.iter().any(|h| h == n)).collect()
+}
+
+/// Refuse a login that may not mine in the root, where the session is.
+fn refuse_an_unreadable_log(conn: &Connection) -> Result<()> {
+    let named = MINED_WITH.map(|n| format!("'{n}'")).join(", ");
+    let held = rows(
+        conn,
+        &format!(
+            "SELECT object_name FROM all_objects \
+              WHERE owner = 'SYS' AND object_type IN ('VIEW', 'PACKAGE') AND object_name IN ({named}) \
+             UNION SELECT privilege FROM session_privs WHERE privilege = 'LOGMINING'"
+        ),
+    )?;
+    let held: Vec<String> = held.into_iter().flatten().flatten().collect();
+    let missing = rights_missing(&held);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(crate::source::cdc::log_unreadable(
+        "oracle",
+        &format!("in CDB$ROOT it lacks {}", missing.join(", ")),
+        crate::source::cdc::ORACLE_CDC_HINT,
+    ))
 }
 
 pub(crate) fn pin_checkpoint_at_current(
@@ -2398,6 +2483,21 @@ pub(crate) fn pin_checkpoint_at_current(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Each right the capture mines with is missed by its own name, and a login that holds them all lacks nothing.
+    #[test]
+    fn a_login_lacks_exactly_the_rights_it_does_not_hold() {
+        let all: Vec<String> = MINED_WITH
+            .into_iter()
+            .chain(["LOGMINING"])
+            .map(String::from)
+            .collect();
+        assert!(rights_missing(&all).is_empty());
+        for gone in &all {
+            let held: Vec<String> = all.iter().filter(|h| *h != gone).cloned().collect();
+            assert_eq!(rights_missing(&held), [gone]);
+        }
+    }
+
     fn captured(owner: &str, table: &str, cols: &[&str]) -> Captured {
         Captured {
             owner: owner.into(),
@@ -2853,9 +2953,6 @@ mod tests {
                 ("A".to_string(), cell("TOP")),
             ]
         );
-        let sql = parents_sql("O'X", "T");
-        assert_eq!(sql.matches("owner = 'O''X' AND").count(), 3, "{sql}");
-        assert!(sql.contains("c.delete_rule = 'CASCADE'"), "{sql}");
     }
 
     #[test]

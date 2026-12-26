@@ -1,7 +1,17 @@
 //! Rivet's MySQL source engine (ADR-0044): its driver, row loop, decoders, CDC reader and catalog SQL text.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::unreachable, clippy::indexing_slicing, clippy::string_slice)
+)]
 #![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
-#![deny(clippy::disallowed_methods, clippy::print_stdout, clippy::print_stderr)]
+#![deny(
+    clippy::disallowed_methods,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::panic,
+    unreachable_pub
+)]
 
 #[macro_use]
 extern crate rivet_core;

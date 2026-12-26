@@ -1,11 +1,17 @@
 //! Rivet's config layer (ADR-0044): the config model and its parsing, tuning profiles, enrichment, quality checks and the journal.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::unreachable, clippy::indexing_slicing, clippy::string_slice)
+)]
 #![deny(
     clippy::disallowed_macros,
     clippy::disallowed_methods,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::disallowed_types
+    clippy::disallowed_types,
+    clippy::panic,
+    unreachable_pub
 )]
 
 #[macro_use]

@@ -22,6 +22,8 @@ mod source;
 pub(crate) mod url;
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::error::codes;
+use anyhow::OrCode as _;
 pub use cdc::*;
 pub use cursor::IncrementalCursorMode;
 pub use destination::*;
@@ -276,8 +278,8 @@ impl Config {
             .and_then(|(_, rest)| rest.split([' ', ',']).next())
             .and_then(|n| n.parse().ok())?;
         let line = yaml.lines().nth(line_no.checked_sub(1)?)?;
-        let leading = &line[..line.len() - line.trim_start().len()];
-        leading.contains('\t').then(|| {
+        let mut leading = line.chars().take_while(|c| c.is_whitespace());
+        leading.any(|c| c == '\t').then(|| {
             format!(
                 "line {line_no} is indented with a TAB — YAML requires spaces. Replace the tab(s) with spaces."
             )
@@ -306,7 +308,8 @@ impl Config {
 
     /// Reject `format: csv` paired with an explicitly-requested compression codec (Finding #10).
     fn check_csv_compression(yaml: &str) -> crate::error::Result<()> {
-        let root: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
+        let root: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(yaml).or_code(&codes::CONFIG_YAML_INVALID)?;
         let Some(exports) = root.get("exports").and_then(|e| e.as_sequence()) else {
             return Ok(());
         };
@@ -352,7 +355,8 @@ impl Config {
 
     /// V13: reject a `source.tls` block that pairs an *explicitly chosen* enforced `mode:` with a verification-disabling danger knob (`accept_invalid_certs` / `accept_invalid_hostnames`).
     fn check_tls_mode_downgrade(yaml: &str) -> crate::error::Result<()> {
-        let root: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
+        let root: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(yaml).or_code(&codes::CONFIG_YAML_INVALID)?;
         let Some(tls) = root.get("source").and_then(|s| s.get("tls")) else {
             return Ok(());
         };
@@ -405,7 +409,8 @@ impl Config {
         ) {
             return Ok(());
         }
-        let root: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
+        let root: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(yaml).or_code(&codes::CONFIG_YAML_INVALID)?;
         let Some(load) = root.get("load") else {
             return Ok(());
         };
@@ -440,7 +445,8 @@ impl Config {
     fn check_misplaced_tuning_fields(yaml: &str) -> crate::error::Result<()> {
         const TUNING_FIELDS: &[&str] = crate::config::TUNING_FIELD_NAMES;
 
-        let root: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
+        let root: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(yaml).or_code(&codes::CONFIG_YAML_INVALID)?;
 
         if let Some(source) = root.get("source") {
             let misplaced: Vec<&str> = TUNING_FIELDS
@@ -448,13 +454,13 @@ impl Config {
                 .copied()
                 .filter(|&f| source.get(f).is_some())
                 .collect();
-            if !misplaced.is_empty() {
+            if let Some(first) = misplaced.first() {
                 crate::config_bail!(
                     crate::error::codes::CONFIG_YAML_INVALID,
                     "source: field(s) [{}] belong under 'source.tuning:', not directly under 'source:'. \
                      Example:\n  source:\n    tuning:\n      {}: <value>",
                     misplaced.join(", "),
-                    misplaced[0],
+                    first,
                 );
             }
         }
@@ -470,7 +476,7 @@ impl Config {
                     .copied()
                     .filter(|&f| export.get(f).is_some())
                     .collect();
-                if !misplaced.is_empty() {
+                if let Some(first) = misplaced.first() {
                     crate::config_bail!(
                         crate::error::codes::CONFIG_YAML_INVALID,
                         "export '{}' (index {}): field(s) [{}] belong under 'exports[].tuning:', \
@@ -479,7 +485,7 @@ impl Config {
                         i,
                         misplaced.join(", "),
                         name,
-                        misplaced[0],
+                        first,
                     );
                 }
             }
@@ -1450,19 +1456,15 @@ fn line_has_unquoted_brace_value(line: &str) -> bool {
         return false;
     }
     let bytes = line.as_bytes();
-    let mut sep = None;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b':' && (i + 1 == bytes.len() || bytes[i + 1].is_ascii_whitespace()) {
-            sep = Some(i + 1);
-            break;
-        }
-        i += 1;
-    }
-    let Some(value_start) = sep else {
+    let ends_key = |i: usize| bytes.get(i + 1).is_none_or(u8::is_ascii_whitespace);
+    let Some((_, value)) = line
+        .match_indices(':')
+        .find(|(i, _)| ends_key(*i))
+        .and_then(|(i, _)| line.split_at_checked(i + 1))
+    else {
         return false;
     };
-    let value = line[value_start..].trim_start();
+    let value = value.trim_start();
     if value.is_empty() || value.starts_with('#') {
         return false;
     }
@@ -1475,7 +1477,7 @@ fn line_has_unquoted_brace_value(line: &str) -> bool {
             b'\'' if !in_double => in_single = !in_single,
             b'"' if !in_single => in_double = !in_double,
             b'{' if !in_single && !in_double => {
-                if j > 0 && vbytes[j - 1] == b'$' {
+                if vbytes.get(..j).is_some_and(|head| head.ends_with(b"$")) {
                     continue;
                 }
                 return true;

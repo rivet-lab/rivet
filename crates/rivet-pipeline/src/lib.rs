@@ -1,11 +1,17 @@
 //! Rivet's pipeline layer (ADR-0044): the runners that drive a resolved plan from source to destination.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::unreachable, clippy::indexing_slicing, clippy::string_slice)
+)]
 #![deny(
     clippy::disallowed_macros,
     clippy::disallowed_methods,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::disallowed_types
+    clippy::disallowed_types,
+    clippy::panic,
+    unreachable_pub
 )]
 
 #[macro_use]
@@ -19,6 +25,8 @@ mod notify;
 mod pipeline;
 
 pub(crate) use rivet_config::facade::{config, enrich, journal, quality, tuning};
+#[cfg(feature = "seeded")]
+pub(crate) use rivet_core::facade::seeded;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::{

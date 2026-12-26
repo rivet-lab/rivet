@@ -941,14 +941,14 @@ exclude_re = [
     #   'ORA_PKMV_…'", status failed, rows 0). Only this stub is excluded: the body's refusal
     #   decisions stay in the corpus.
     "replace resolve_tables -> Result<Vec<Captured>> with Ok\\(vec!\\[\\]\\)$",
-    # - PgChangeStream::old_images_on -> vec![] (Postgres `&mut Client`) reads no replica
+    # - PgChangeStream::old_images_on -> Ok(vec![]) (Postgres `&mut Client`) reads no replica
     #   identity, so the run-start warning is never said:
     #   pg_cdc_warns_about_a_table_whose_changes_carry_no_old_image fails `want "postgres cdc:
     #   table … has a DEFERRABLE primary key, …" in:` (8 passed -> 7 passed, 1 failed -> passed).
     #   The other seven pg_cdc_ key-move tests stay green under it: the stub feeds warnings only,
     #   the split reads the event's own old image. Its decisions are the unit-tested old_image,
     #   no_old_key_warning and row_image_verdict; the row mapping needs a `postgres::Row`.
-    "replace PgChangeStream::old_images_on -> Vec<\\(String, OldImage\\)> with vec!\\[\\]$",
+    "replace PgChangeStream::old_images_on -> Result<Vec<\\(String, OldImage\\)>> with Ok\\(vec!\\[\\]\\)$",
     # - copy_pg_state_before_migration (state/migrations.rs) is the PostgreSQL pre-migration
     #   copy: CREATE SCHEMA + CREATE TABLE (LIKE …) + INSERT … SELECT through a live
     #   `postgres::Transaction`, so its stub is unkillable OFFLINE. Its decisions are the
@@ -965,9 +965,8 @@ exclude_re = [
     "replace MongoSource::id_span -> Result<Option<\\(Document, Document\\)>> with Ok\\(",
     # 2026-11-11: MongoChangeStream::next_change is the live change-stream pump over a server cursor, its keyed-_id decision lives in id_types::admit_change (unit-tested); live cell a_mongo_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source fails the None stub (the stream ends with no event, the view stays at the snapshot); closes with an offline MongoDB fake.
     "replace <impl ChangeStream for MongoChangeStream>::next_change -> Option<Result<ChangeEvent>> with None$",
-    # 2026-11-14: a `seeded!` match guard whose good arm is `false` is that constant in the shipped build (stop_class, load_block, keyset_key_refusal); the stub to it is the code as shipped, and dev/seeded/recall.py grades the switch; closes never.
-    "replace match guard seeded!\\(.*, false ?\\) with false in stop_class$",
-    "replace match guard seeded!\\(.*, false ?\\) with false in load_block$",
+    # 2026-11-14: a `seeded!` match guard whose good arm is `false` is that constant in the shipped build (kind_class, keyset_key_refusal); the stub to it is the code as shipped, and dev/seeded/recall.py grades the switch; closes never.
+    "replace match guard seeded!\\(.*, false ?\\) with false in kind_class$",
     "replace match guard seeded!\\(.*, false ?\\) with false in keyset_key_refusal$",
     # 2026-11-21: a `seeded!` match guard whose good arm is `false` is that constant in the shipped build (flag_value); the stub to it is the code as shipped, and dev/seeded/recall.py grades cdc-bool-cell-any-nonzero-true; closes never.
     "replace match guard seeded!\\(.*, false ?\\) with false in flag_value$",
