@@ -28,6 +28,12 @@ impl std::fmt::Display for NotSql {
 
 impl std::error::Error for NotSql {}
 
+impl crate::error::Coded for NotSql {
+    fn code(&self) -> crate::error::Code {
+        crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED
+    }
+}
+
 impl TryFrom<SourceType> for SqlEngine {
     type Error = NotSql;
 

@@ -1,10 +1,11 @@
 //! The partitions a load touches, estimated from the Parquet footers it is about to load.
 
 use crate::destination::gcs::GcsStore;
+use crate::error::codes;
 use crate::load;
 use crate::load::plan::{Granularity, PartitionKey, TablePartition};
 use crate::types::target::{TemporalKind, ValueRange};
-use anyhow::{Context, Result};
+use anyhow::{Context, OrCode as _, Result};
 use chrono::{DateTime, Datelike};
 use parquet::basic::{LogicalType, TimeUnit, TimestampType, Type as PhysicalType};
 use parquet::file::FOOTER_SIZE;
@@ -179,9 +180,12 @@ fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<Parqu
         .get(end.len().saturating_sub(FOOTER_SIZE)..)
         .unwrap_or_default()
         .try_into()
+        .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)
         .context("the Parquet footer tail is not 8 bytes")?;
     #[expect(clippy::as_conversions)]
-    let len = FooterTail::try_new(&tail)?.metadata_length() as u64;
+    let len = FooterTail::try_new(&tail)
+        .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?
+        .metadata_length() as u64;
     if size < tail_len + len {
         crate::rivet_bail!(
             crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,
@@ -189,10 +193,11 @@ fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<Parqu
         );
     }
     if let Some(metadata) = metadata_in(&end, len) {
-        return Ok(ParquetMetaDataReader::decode_metadata(metadata)?);
+        return ParquetMetaDataReader::decode_metadata(metadata)
+            .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE);
     }
     let bytes = store.read_range(key, size - tail_len - len, len)?;
-    Ok(ParquetMetaDataReader::decode_metadata(&bytes)?)
+    ParquetMetaDataReader::decode_metadata(&bytes).or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)
 }
 
 /// The `len` metadata bytes that sit before the 8-byte tail of `end`, an object's last bytes.

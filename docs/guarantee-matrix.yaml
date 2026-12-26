@@ -61,7 +61,7 @@ guarantees:
       - file: docs/semantics.md
         sentence: "**Uncategorized errors default to `Permanent`** (they are *not* retried)"
     held_by:
-      all: { test: test_classify_permanent_errors, asserts: "should NOT be transient: {}" }
+      all: { test: no_word_of_an_error_decides_a_retry, asserts: "assert_eq!(classify_error(&bare), PERMANENT, \"{msg}\");" }
 
   - id: cursor_and_manifest_stay_behind_a_crash_after_the_write
     stated:

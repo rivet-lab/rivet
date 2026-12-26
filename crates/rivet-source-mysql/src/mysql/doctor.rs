@@ -1,5 +1,7 @@
 //! The MySQL answers to `rivet doctor`: source auth and the binlog health of a change stream.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::path::Path;
 
 use mysql::prelude::Queryable;
@@ -16,8 +18,9 @@ impl EngineDoctor for super::MysqlEngine {
         _mongo: Option<&MongoConfig>,
     ) -> Result<()> {
         let pool = super::connect_pool(url, tls)?;
-        let mut conn = pool.get_conn()?;
-        conn.query_drop("SELECT 1")?;
+        let mut conn = pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)?;
+        conn.query_drop("SELECT 1")
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         Ok(())
     }
 
@@ -174,19 +177,22 @@ fn mysql_checks(
     checks: &mut Vec<DoctorCheck>,
 ) -> Result<()> {
     let pool = super::connect_pool(url, tls)?;
-    let mut conn = pool.get_conn()?;
+    let mut conn = pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)?;
 
-    let vars: Vec<(String, String)> = conn.query(
-        "SHOW GLOBAL VARIABLES WHERE Variable_name IN \
+    let vars: Vec<(String, String)> = conn
+        .query(
+            "SHOW GLOBAL VARIABLES WHERE Variable_name IN \
          ('log_bin','binlog_format','binlog_row_image','binlog_row_metadata')",
-    )?;
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     checks.push(mysql_binlog_config_verdict(&vars));
     if binlog_disabled(&vars) {
         return Ok(());
     }
 
     let logs: Vec<(String, u64)> = conn
-        .query_iter("SHOW BINARY LOGS")?
+        .query_iter("SHOW BINARY LOGS")
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
         .filter_map(|r| r.ok())
         .filter_map(|row| {
             let file: Option<String> = row.get(0);

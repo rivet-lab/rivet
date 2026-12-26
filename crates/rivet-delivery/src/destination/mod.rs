@@ -150,7 +150,7 @@ impl<D: Destination + 'static> CodedWrites<D> {
 
 /// `err` from writing `remote_key`, under `RIVET_DEST_MANIFEST_NOT_WRITTEN` unless it already carries a code.
 fn code_write_failure(err: anyhow::Error, remote_key: &str) -> anyhow::Error {
-    let coded = crate::error::error_code(&err).is_some();
+    let coded = crate::error::named_code(&err).is_some();
     if seeded!("refused-write-uncoded-on-run", true, coded) {
         return err;
     }
@@ -511,7 +511,7 @@ mod coded_writes_tests {
     #[test]
     fn a_write_the_prefix_refuses_carries_the_destination_code_and_the_os_words() {
         let err = write(|| {
-            anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            anyhow::Error::uncoded(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
         });
         crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_NOT_WRITTEN", 1);
         assert!(format!("{err:#}").contains("part-0.parquet"), "{err:#}");
