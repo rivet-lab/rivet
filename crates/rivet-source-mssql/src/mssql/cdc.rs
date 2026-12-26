@@ -2251,6 +2251,44 @@ mod tests {
 }
 
 #[cfg(test)]
+mod window_tests {
+    use super::{Relation, Window};
+
+    /// The first poll reads from the instance's low end, a later one after the last change read, and an empty batch ends the drain.
+    #[test]
+    fn a_poll_reads_on_from_the_last_change() {
+        let mut window = Window {
+            from_lsn: None,
+            bound: Some("0f".into()),
+            batch_limit: 7,
+            exhausted: false,
+        };
+        let first = window.poll_sql("dbo_t");
+        assert!(first.contains("sys.fn_cdc_get_min_lsn('dbo_t')"), "{first}");
+        assert!(first.contains("0x0f") && first.contains('7'), "{first}");
+        window.advance(Some("0a".into()));
+        let next = window.poll_sql("dbo_t");
+        assert!(next.contains("sys.fn_cdc_increment_lsn(0x0a)"), "{next}");
+        assert!(!window.exhausted);
+        window.advance(None);
+        assert!(window.exhausted && window.from_lsn.as_deref() == Some("0a"));
+    }
+
+    /// A configured name, bare or with its schema, means the captured table and no other.
+    #[test]
+    fn a_relation_answers_to_its_configured_names() {
+        let relation = Relation {
+            capture_instance: "dbo_t".into(),
+            schema: "dbo".into(),
+            table: "t".into(),
+        };
+        for (configured, is) in [("t", true), ("dbo.t", true), ("u", false), ("x.t", false)] {
+            assert_eq!(relation.is(configured), is, "{configured}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod identity_tests {
     use super::*;
     use crate::source::cdc::Position;
