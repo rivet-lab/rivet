@@ -20,12 +20,11 @@ from dev.pytools import registry
 from dev.release_oracle.core import docker_exec
 
 from .stand import GCS, Postgres, parquet_rows
-from .walk import SQL, UNPRIVILEGED, Walk, journey
+from .walk import UNPRIVILEGED, Walk
 
 UNFINISHED, GONE = "RIVET_STATE_CHUNK_RUN_UNFINISHED", "RIVET_DEST_COMMITTED_PART_GONE"
 
 
-@journey("J09", SQL)
 def interrupted(w: Walk) -> None:
     """A chunked run killed in the middle: the refusals around it, `--resume`, reconcile and repair, and each way to break what it wrote."""
     t = w.table("t", 2000)
@@ -159,7 +158,6 @@ def stuck(w: Walk, t: str, of: str) -> None:
     w.cli("run -c rivet.yaml --resume", want=5, code="RIVET_DEST_PREFIX_FOREIGN_EXPORT", why="another export's folder without _SUCCESS")
 
 
-@journey("J09-keyset", SQL)
 def interrupted_keyset(w: Walk) -> None:
     """The chunked config as `init` writes it, killed in the middle and simply run again."""
     t = w.table("t", 2000)
@@ -173,7 +171,6 @@ def interrupted_keyset(w: Walk) -> None:
     w.cli(f"reconcile -c rivet.yaml --export {w.engine.export(t)}", want=None, why="reconcile on a keyset export")
 
 
-@journey("J09-mongo", ("mongo",))
 def interrupted_collection(w: Walk) -> None:
     """A MongoDB run killed in the middle and simply run again."""
     t = w.table("t", 2000)
@@ -195,7 +192,6 @@ def column_ranges(body: bytes) -> list[tuple[int, int, str]]:
     return [(start := c.dictionary_page_offset or c.data_page_offset, start + c.total_compressed_size, c.path_in_schema) for c in chunks]
 
 
-@journey("J09-byte")
 def one_byte(w: Walk) -> None:
     """One bit changed in a delivered file, at many places: `validate` must see every change that alters the data, and never crash."""
     t = w.table("t", 200)
@@ -224,7 +220,6 @@ def one_byte(w: Walk) -> None:
     w.cli("validate -c rivet.yaml", why="the file is back")
 
 
-@journey("J09-bucket-byte")
 def one_byte_in_the_bucket(w: Walk) -> None:
     """The same in the bucket, where the store itself gives the checksum."""
     t = w.table("t", 200)
@@ -243,7 +238,6 @@ def one_byte_in_the_bucket(w: Walk) -> None:
     w.cli("validate -c rivet.yaml", why="the file is back")
 
 
-@journey("J12")
 def state_copy(w: Walk) -> None:
     """The SQLite state copied to PostgreSQL, the next run from there, and a second copy refused."""
     entry, db = registry.stand_entries()["postgres-state"], f"{w.short}_{w.engine.name}"
@@ -282,7 +276,6 @@ def state_copy(w: Walk) -> None:
         on_server(Postgres().statement("drop state database", db=db))
 
 
-@journey("J13")
 def state_refusals(w: Walk) -> None:
     """A state from a newer release, a damaged one, and a reset that waits for a run."""
     t, state = w.table("t", 300), w.state
@@ -319,7 +312,6 @@ def state_refusals(w: Walk) -> None:
     w.cli(run_it, why="after the reset")
 
 
-@journey("J13-upgrade")
 def state_upgrade(w: Walk) -> None:
     """A state an older release wrote: no right to migrate, no room for the copy, another process inside, and the cursor after it all."""
     if w.older is None:
@@ -351,7 +343,6 @@ def state_upgrade(w: Walk) -> None:
         w.check("the cursor came through the migration: the 10 new rows", len(new) == 10, len(new))
 
 
-@journey("J13-locked")
 def state_locked(w: Walk) -> None:
     """A state of this very version whose write lock another process holds past the wait."""
     t = w.table("t", 60)

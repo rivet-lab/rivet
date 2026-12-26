@@ -16,9 +16,9 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .core import Ledger, rivet_bin, run_lanes
-from .journeys import exports, loads, recovery  # noqa: F401
 from .journeys.stand import ENGINES, GCS
-from .journeys.walk import JOURNEYS, STOPPED, Step, keyed, walk
+from .journeys.table import JOURNEYS
+from .journeys.walk import STOPPED, Step, keyed, walk
 from .regression import _require_prev_binary
 
 __all__ = ["SERVERS", "verify_operator_walk"]
@@ -60,8 +60,8 @@ def verify_operator_walk(led: Ledger) -> None:
         def graded(sub: Ledger) -> None:
             """Walk it twice and compare."""
             with sub.span(f"walk {name} {engine}"):
-                before = walk(name, engine, Path(prev).resolve(), older, root / "previous", graded=False)
-                now = walk(name, engine, rivet_bin().resolve(), older, root / "this", graded=True)
+                before = walk(name, JOURNEYS[name], engine, Path(prev).resolve(), older, root / "previous", graded=False)
+                now = walk(name, JOURNEYS[name], engine, rivet_bin().resolve(), older, root / "this", graded=True)
             red, both = judge(before, now)
             for line in both:
                 sub.skip(f"{name}[{engine}] fails on both releases: {line}")
@@ -100,7 +100,7 @@ if __name__ == "__main__":
     else:
         GCS.create()
         name, engine = sys.argv[1:3]
-        steps = walk(name, engine, rivet_bin().resolve(), None, LOGS.resolve() / "this", graded=False)
+        steps = walk(name, JOURNEYS[name], engine, rivet_bin().resolve(), None, LOGS.resolve() / "this", graded=False)
         for s in steps:
             print("ok  " if s.ok else "FAIL", s.name, "" if s.ok else s.detail)
         sys.exit(0 if all(s.ok for s in steps) else 1)

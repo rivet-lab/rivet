@@ -17,13 +17,12 @@ from pathlib import Path
 from typing import Self
 
 from .stand import CLICKHOUSE, GCS, Mongo, Postgres, Rows, parquet_rows
-from .walk import SQL, Walk, journey, wait_for
+from .walk import Walk, wait_for
 
 NOTHING_LISTENS = "127.0.0.1:1"
 RUN, LOAD = "run -c rivet.yaml --validate", "load -c rivet.yaml"
 
 
-@journey("J06")
 def batch_load(w: Walk) -> None:
     """run and load on a schedule, then a damaged and a missing staged file, a load killed at each step, a dead warehouse, and somebody else's table."""
     t, db = w.table("t", 1000), w.database()
@@ -100,7 +99,6 @@ def batch_load(w: Walk) -> None:
     w.same("ClickHouse holds the source", w.loaded(db, name), w.source(other))
 
 
-@journey("J06-incremental", SQL)
 def incremental_load(w: Walk) -> None:
     """Incremental runs into a ClickHouse view, one load skipped between two runs, and everything twice."""
     t, db = w.table("t", 500), w.database()
@@ -180,7 +178,6 @@ class CutAtInsert:
                 pass
 
 
-@journey("J06-outage")
 def load_outage(w: Walk) -> None:
     """ClickHouse goes away in the middle of a load, before and after it took the INSERT; then two loads at once."""
     t, db = w.table("t", 600), w.database()
@@ -233,7 +230,6 @@ def folded(w: Walk) -> Rows:
     return state
 
 
-@journey("J07", cdc=True)
 def cdc_cycle(w: Walk) -> None:
     """Snapshot, changes, run and load over and over; then crashes, kills, two runs at once, a damaged checkpoint, a TRUNCATE and a lost slot."""
     t, db = w.table("t", 1000), w.database()
@@ -341,7 +337,6 @@ def damaged_checkpoint(w: Walk, t: str, path: Path, cycle: Callable[[str], None]
     cycle("the removed checkpoint is back")
 
 
-@journey("J07-files", cdc=True)
 def cdc_files(w: Walk) -> None:
     """CDC into files read by DuckDB, and a change file cut short and removed."""
     t = w.table("t", 200)
@@ -381,7 +376,6 @@ def operations(paths: list[str]) -> Counter[str]:
         return Counter(dict(c.execute("SELECT __op, count(*) FROM read_parquet(?,union_by_name=true) GROUP BY 1", [paths]).fetchall()))
 
 
-@journey("J08", cdc=True)
 def cdc_command(w: Walk) -> None:
     """`rivet cdc` into files and onto stdout, a table that is not there, and a damaged checkpoint."""
     t = w.table("t", 50)
@@ -422,7 +416,6 @@ def cdc_command(w: Walk) -> None:
         w.check("the changes made meanwhile arrived", len(w.all_parts("out")) > files)
 
 
-@journey("J08-throttle")
 def throttled(w: Walk) -> None:
     """`tuning.throttle_ms` slows the source read: 60 rows, 5 a batch, half a second a batch."""
     t = w.table("t", 60)

@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from dev.release_oracle.core import ROOT, run
 
 from .stand import Rows
-from .walk import SQL, UNPRIVILEGED, Walk, journey
+from .walk import UNPRIVILEGED, Walk
 
 CLOSED = re.compile(r"127\.0\.0\.1:\d+")
 
@@ -28,7 +28,6 @@ def parses(text: str) -> bool:
     return True
 
 
-@journey("J01")
 def quickstart(w: Walk) -> None:
     """init, run, run again, and an `init` over an existing config."""
     t = w.table("t", 1000)
@@ -48,7 +47,6 @@ def quickstart(w: Walk) -> None:
     w.cli("run -c other.yaml --validate", why="the way out: another path")
 
 
-@journey("J02")
 def readiness(w: Walk) -> None:
     """doctor, check, a reconciled run, then a missing table, a dead host, a closed port, a wrong password and a missing bucket."""
     t = w.table("t", 1000)
@@ -78,7 +76,6 @@ def readiness(w: Walk) -> None:
     w.cli("run -c rivet.yaml --validate --reconcile", why="all repaired")
 
 
-@journey("J03")
 def observe(w: Walk) -> None:
     """The commands that only read the state: they name the run and its files and change nothing."""
     t = w.table("t", 500)
@@ -109,7 +106,6 @@ def fresh(w: Walk, before: set[str]) -> list[str]:
     return [p for p in w.all_parts() if p not in before]
 
 
-@journey("J04", SQL)
 def incremental(w: Walk) -> None:
     """Incremental runs through an edited query, a changed cursor, a read-only state, a crash, a reset beside a run and a drifted schema."""
     t = w.table("t", 1000)
@@ -184,7 +180,6 @@ def incremental(w: Walk) -> None:
     w.cli(run_it, want=4, why="a new column under on_schema_drift: fail")
 
 
-@journey("J04-resume", ("mongo",))
 def mongo_resume(w: Walk) -> None:
     """MongoDB has no incremental mode: `init` refuses it, and `resume` by `_id` takes its place."""
     t = w.table("t", 1000)
@@ -223,7 +218,6 @@ def age(path: os.PathLike, hours: int) -> None:
         json.dump(plan, f)
 
 
-@journey("J05")
 def plan_apply(w: Walk) -> None:
     """Waves, every parallel way to apply, a table gone in the middle, a plan file, a stale plan and a moved cursor."""
     ts = tables(w, 400)
@@ -285,7 +279,6 @@ def plan_apply(w: Walk) -> None:
     w.same("--force exported all of it", w.files(w.parts()), w.source(first))
 
 
-@journey("J05-cursor", SQL)
 def plan_cursor(w: Walk) -> None:
     """A plan of an incremental export is refused once another run moved the cursor."""
     t = w.table("t", 400)
@@ -302,7 +295,6 @@ def plan_cursor(w: Walk) -> None:
     w.same("after the new plan the files hold the source", w.files(w.all_parts()), w.source(t))
 
 
-@journey("J05-gone")
 def resume_over_damage(w: Walk) -> None:
     """`apply --resume` over a finished export: intact, with a part gone, and over a folder another export finished."""
     t = w.table("t", 300)
@@ -327,7 +319,6 @@ def resume_over_damage(w: Walk) -> None:
     w.check("exit 0 never stands for a table that did not arrive", w.rc != 0 or len(w.all_parts()) > 1, w.rc)
 
 
-@journey("J10")
 def read_back(w: Walk) -> None:
     """The files read back value by value, and the documented verifier on the engines it knows."""
     t = w.table("t", 3000)
@@ -358,7 +349,6 @@ def waves(plan: object) -> dict[str, int]:
     return ({name: wave} if name and wave is not None else {}) | {k: v for x in plan.values() for k, v in waves(x).items()}
 
 
-@journey("J14")
 def scheduler(w: Walk) -> None:
     """The scheduler recipe: a JSON plan on stdout, one `run --export` per task, and a task that dies and is retried."""
     ts = tables(w, 300)
@@ -377,7 +367,6 @@ def scheduler(w: Walk) -> None:
         w.same(f"{n} holds the source", w.files(of_export(w.parts(), n)), w.source(t))
 
 
-@journey("J15")
 def types(w: Walk) -> None:
     """The type report for every target, and `--strict` over inexact and wrongly declared columns."""
     t = w.table("t", 50)
@@ -417,7 +406,6 @@ def types(w: Walk) -> None:
     w.cli("run -c rivet.yaml --strict --validate", why="the way out: a decimal")
 
 
-@journey("J16", ("postgres",))
 def binary_help(w: Walk) -> None:
     """Completions, the schemas the binary prints, and two wrong words; no server is asked."""
     for shell in ("bash", "zsh", "fish", "powershell", "elvish"):

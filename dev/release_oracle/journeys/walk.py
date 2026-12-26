@@ -278,31 +278,21 @@ class Journey:
     """One journey: its script, the engines that walk it, and whether it reads the CDC server."""
 
     script: Callable[[Walk], None]
-    engines: tuple[str, ...]
-    cdc: bool
+    engines: Sequence[str] = tuple(ENGINES)
+    cdc: bool = False
 
 
-JOURNEYS: dict[str, Journey] = {}
 SQL = tuple(name for name, e in ENGINES.items() if not isinstance(e, Mongo))
 
 
-def journey(name: str, engines: Sequence[str] = tuple(ENGINES), cdc: bool = False) -> Callable:
-    """Register a script as the journey `name`."""
-    def register(script: Callable[[Walk], None]) -> Callable[[Walk], None]:
-        """Keep the script in the table."""
-        JOURNEYS[name] = Journey(script, tuple(engines), cdc)
-        return script
-    return register
-
-
-def walk(name: str, engine: str, rivet: Path, older: Path | None, root: Path, graded: bool) -> list[Step]:
+def walk(name: str, journey: Journey, engine: str, rivet: Path, older: Path | None, root: Path, graded: bool) -> list[Step]:
     """Every step of the journey `name` on `engine` with the binary `rivet`, the one the gate grades or the release before it; `root` keeps the logs."""
     where = root / f"{name}_{engine}"
     shutil.rmtree(where, ignore_errors=True)
     where.mkdir(parents=True)
-    with Walk(name, ENGINES[engine], rivet, older, where, JOURNEYS[name].cdc, graded) as w:
+    with Walk(name, ENGINES[engine], rivet, older, where, journey.cdc, graded) as w:
         try:
-            JOURNEYS[name].script(w)
+            journey.script(w)
         except Exception as e:  # noqa: BLE001
             w.record(STOPPED, False, f"{type(e).__name__}: {e}")
         return w.steps

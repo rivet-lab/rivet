@@ -43,13 +43,6 @@ runner = "owner, by hand when the certs expire: python3 dev/clickhouse/tls_certs
 review = "2027-03-07"
 
 [[row]]
-path = "dev/correctness/verify_export.py"
-kind = "manual"
-reason = "2026-12-07: user-facing recipe docs/recipes/verify-your-export.md"
-runner = "a user, by hand: python3 dev/correctness/verify_export.py --source-type ..."
-review = "2027-03-07"
-
-[[row]]
 path = "dev/pytools/dev_scripts.py"
 kind = "manual"
 reason = "2026-12-07: UAT smoke and scenario commands of dev/USER_TEST_PLAN.md"
