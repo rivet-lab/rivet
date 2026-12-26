@@ -163,7 +163,7 @@ pub enum CdcBackfill {
 fn backfill_written_means_a_value<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<CdcBackfill>, D::Error> {
-    CdcBackfill::deserialize(d).map(Some).map_err(|_| {
+    CdcBackfill::deserialize(d).map(Some).map_err(|_shape| {
         serde::de::Error::custom(
             "`cdc.backfill` must be `auto` or a list of export names (`[orders, customers]`); \
              leave the key out for a stream with no baseline",
@@ -282,8 +282,8 @@ pub(crate) fn baseline_checkpoint_refusal(
 pub fn effective_columns(
     export: &ExportConfig,
     all: &[ExportConfig],
-) -> std::collections::HashMap<String, String> {
-    let mut merged = std::collections::HashMap::new();
+) -> std::collections::BTreeMap<String, String> {
+    let mut merged = std::collections::BTreeMap::new();
     for (table, recipe) in resolve_backfill(export, all).unwrap_or_default() {
         for (k, v) in recipe.columns.iter().filter(|(k, _)| !k.contains('.')) {
             merged.insert(format!("{}.{k}", bare(&table)), v.clone());
@@ -1198,9 +1198,9 @@ mod tests {
     /// A schema-qualified capture (`dbo.orders`.
     #[test]
     fn effective_columns_reach_the_stream_for_a_schema_qualified_capture() {
-        use std::collections::HashMap;
+        use std::collections::BTreeMap;
         let mut orders = recipe("orders", "dbo.orders");
-        orders.columns = HashMap::from([("price".to_string(), "decimal(12,4)".to_string())]);
+        orders.columns = BTreeMap::from([("price".to_string(), "decimal(12,4)".to_string())]);
         let auto = stream(&["dbo.orders"], CdcBackfill::Auto(AutoWord::Auto));
         let all = vec![orders, auto.clone()];
 
@@ -1217,19 +1217,19 @@ mod tests {
     /// One map for the leg, the stream and the spec.
     #[test]
     fn effective_columns_qualifies_each_recipe_to_its_table_and_lets_the_stream_win() {
-        use std::collections::HashMap;
+        use std::collections::BTreeMap;
         let mut orders = recipe("orders", "orders");
-        orders.columns = HashMap::from([
+        orders.columns = BTreeMap::from([
             ("price".to_string(), "decimal(12,4)".to_string()),
             ("orders.note".to_string(), "string".to_string()),
         ]);
         let mut history = recipe("hist", "ext_ref_id_history");
-        history.columns = HashMap::from([("price".to_string(), "decimal(8,2)".to_string())]);
+        history.columns = BTreeMap::from([("price".to_string(), "decimal(8,2)".to_string())]);
         let mut auto = stream(
             &["orders", "ext_ref_id_history"],
             CdcBackfill::Auto(AutoWord::Auto),
         );
-        auto.columns = HashMap::from([("flag".to_string(), "bool".to_string())]);
+        auto.columns = BTreeMap::from([("flag".to_string(), "bool".to_string())]);
         let all = vec![orders.clone(), history.clone(), auto.clone()];
 
         let m = effective_columns(&auto, &all);
@@ -1268,7 +1268,7 @@ mod tests {
         assert_eq!(effective_columns(&plain, &all), plain.columns);
 
         let mut twin = orders.clone();
-        twin.columns = std::collections::HashMap::from([
+        twin.columns = std::collections::BTreeMap::from([
             ("price".to_string(), "decimal(8,2)".to_string()),
             ("orders.price".to_string(), "decimal(12,4)".to_string()),
         ]);

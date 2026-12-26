@@ -538,10 +538,13 @@ fn an_untyped_numeric_declared_decimal_is_the_source_value_or_a_coded_stop() {
         let rig = ENGINE
             .rig(&table)
             .export_line("columns: {n: \"decimal(10,2)\"}");
+        let out = rig.run();
         assert_refused(
-            &rig.run(),
+            &out,
             Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
         );
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("column `n` holds"), "{unheld}: {said}");
     }
 }
 

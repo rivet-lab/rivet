@@ -3,7 +3,7 @@
 use crate::config::capability::EngineCapabilities as _;
 use std::path::Path;
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::config::capability::Capability;
 use crate::config::{Config, ExportConfig, ExportMode, SourceType, SplitSynth};
@@ -206,8 +206,7 @@ pub(crate) fn completed_units_tile(
 ) -> bool {
     let keyed = list_split_prefix(dest_config, family).unwrap_or_default();
     let census = crate::manifest::census::ManifestCensus::new(&keyed);
-    let mut latest: std::collections::BTreeMap<usize, &crate::manifest::RunManifest> =
-        Default::default();
+    let mut latest: BTreeMap<usize, &crate::manifest::RunManifest> = Default::default();
     for run in census.completed_split_units(family) {
         let m = run.manifest;
         if m.split_window.is_none() {
@@ -306,7 +305,7 @@ fn reconstruct_units_from_manifests(
     splittable_key(giant)?;
     let prefix = format!("{}#", giant.name);
     let mut key: Option<String> = None;
-    let mut bmap: std::collections::BTreeMap<usize, String> = std::collections::BTreeMap::new();
+    let mut bmap: BTreeMap<usize, String> = BTreeMap::new();
     let mut manifested: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for m in manifests {
         let (Some(w), Some(ord)) = (
@@ -369,7 +368,7 @@ fn reconstruct_units_from_manifests(
 pub(crate) struct Realized {
     pub(crate) dest: crate::config::DestinationConfig,
     pub(crate) family: String,
-    pub(crate) seeds: HashMap<String, PredictedFrom>,
+    pub(crate) seeds: BTreeMap<String, PredictedFrom>,
 }
 
 /// Drop the in-progress checkpoints (keyset anchor + chunk run) of every unit that runs over a new window.
@@ -540,12 +539,17 @@ pub(crate) fn skip_completed(
 }
 
 /// A split unit resumes only when it has a checkpoint to resume; any other export keeps the run-wide flag.
-pub(crate) fn unit_resume(export: &ExportConfig, resume: bool, state: &StateStore) -> bool {
+pub(crate) fn unit_resume(
+    export: &ExportConfig,
+    source: &str,
+    resume: bool,
+    state: &StateStore,
+) -> bool {
     match export.split {
         Some(_) => {
             resume
                 && state
-                    .has_resumable_checkpoint(&export.name)
+                    .has_resumable_checkpoint(crate::state::RunScope::new(&export.name, source))
                     .unwrap_or(false)
         }
         None => resume,
@@ -643,15 +647,18 @@ mod tests {
         giant.mode = ExportMode::Chunked;
         giant.chunk_by_key = Some("id".into());
         let unit = synthesize(&giant, "id", &["10".into()]).remove(0);
-        assert!(unit_resume(&plain, true, &state));
-        assert!(!unit_resume(&plain, false, &state));
+        assert!(unit_resume(&plain, "pg://a/db", true, &state));
+        assert!(!unit_resume(&plain, "pg://a/db", false, &state));
         assert!(
-            !unit_resume(&unit, true, &state),
+            !unit_resume(&unit, "pg://a/db", true, &state),
             "a never-started unit runs fresh"
         );
         state.create_chunk_run("r0", &unit.name, "h", 3).unwrap();
-        assert!(unit_resume(&unit, true, &state), "a crashed unit resumes");
-        assert!(!unit_resume(&unit, false, &state));
+        assert!(
+            unit_resume(&unit, "pg://a/db", true, &state),
+            "a crashed unit resumes"
+        );
+        assert!(!unit_resume(&unit, "pg://a/db", false, &state));
     }
 
     /// A unit forced fresh (or re-sampled) must not leave its crashed chunk run in_progress.
@@ -738,7 +745,7 @@ mod tests {
                 ..Default::default()
             },
             family: "orders".into(),
-            seeds: HashMap::new(),
+            seeds: BTreeMap::new(),
         };
         let with = |name: &str, status: &str| {
             let mut s = RunSummary::stub_for_testing("r", name);
@@ -785,7 +792,7 @@ mod tests {
         let realized = Realized {
             dest,
             family: "orders".into(),
-            seeds: HashMap::new(),
+            seeds: BTreeMap::new(),
         };
         skip_completed(
             &crate::pipeline::finalize::tests::pg_config(),

@@ -2,7 +2,7 @@
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::sql::TableName;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::capability::{Capability, KeysetFanOut};
@@ -69,7 +69,7 @@ pub fn build_plan(
     config: &Config,
     export: &ExportConfig,
     config_dir: &Path,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
 ) -> Result<ResolvedRunPlan> {
     build_plan_on(
         None, engines, config, export, config_dir, false, false, false, params,
@@ -206,7 +206,7 @@ pub fn build_plan_on(
     validate: bool,
     reconcile: bool,
     resume: bool,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
 ) -> Result<ResolvedRunPlan> {
     if export.mode == ExportMode::Cdc {
         crate::rivet_bail!(
@@ -614,7 +614,7 @@ fn confirm_one_chunk_estimate(
     {
         return Ok(());
     }
-    let sql = crate::sql::bounded_count_sql(source_type, tbl, ceiling.saturating_add(1));
+    let sql = crate::sql::bounded_count_sql(source_type, tbl, ceiling + 1);
     let read = src
         .query_scalar(&sql)?
         .and_then(|n| n.trim().parse::<i64>().ok())
@@ -671,9 +671,7 @@ fn resolve_chunked_strategy(
         }
     }
 
-    let max_attempts = export
-        .chunk_max_attempts
-        .unwrap_or_else(|| tuning.max_retries.saturating_add(1).max(1));
+    let max_attempts = attempts_of(export, tuning.max_retries)?;
 
     let range_sliced = export.chunk_by_days.is_none();
     let can_probe_type = range_sliced && export.table.is_some();
@@ -775,6 +773,24 @@ fn resolve_chunked_strategy(
     )
 }
 
+/// How many times one chunk is tried: `chunk_max_attempts`, or the first try and `max_retries` more.
+fn attempts_of(export: &ExportConfig, max_retries: u32) -> Result<u32> {
+    export
+        .chunk_max_attempts
+        .or(max_retries.checked_add(1))
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+                format!(
+                    "export '{}': tuning.max_retries {max_retries} leaves no number for the first \
+                     attempt. Set a value up to {}.",
+                    export.name,
+                    u32::MAX - 1
+                ),
+            )
+        })
+}
+
 /// Decision half of [`resolve_chunked_strategy`], split at the introspection seam so strategy selection is unit-testable with a synthetic [`crate::source::TableIntrospection`].
 fn heavy_chunk_warning(
     name: &str,
@@ -782,13 +798,12 @@ fn heavy_chunk_warning(
     avg_row_bytes: Option<i64>,
     memory_mb_set: bool,
 ) -> Option<String> {
-    const HEAVY_CHUNK_BYTES: i64 = 512 * 1024 * 1024;
+    const HEAVY_CHUNK_BYTES: i128 = 512 * 1024 * 1024;
     if memory_mb_set {
         return None;
     }
     let row_bytes = avg_row_bytes.filter(|b| *b > 0)?;
-    let bytes_per_chunk =
-        crate::config::quantity::Knob::saturating_i64(chunk_size).saturating_mul(row_bytes);
+    let bytes_per_chunk = crate::config::quantity::Knob::wide(chunk_size) * i128::from(row_bytes);
     if bytes_per_chunk < HEAVY_CHUNK_BYTES {
         return None;
     }
@@ -1137,6 +1152,18 @@ mod tests {
     use crate::plan::test_support::engines;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
 
+    /// A chunk is tried once and `max_retries` times more; a count with no room for the first try is refused.
+    #[test]
+    fn a_chunk_is_tried_once_more_than_it_is_retried() {
+        let mut export = minimal_export();
+        assert_eq!(attempts_of(&export, 0).unwrap(), 1);
+        assert_eq!(attempts_of(&export, u32::MAX - 1).unwrap(), u32::MAX);
+        let err = attempts_of(&export, u32::MAX).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_VALUE_OUT_OF_RANGE", 1);
+        export.chunk_max_attempts = Some(2);
+        assert_eq!(attempts_of(&export, u32::MAX).unwrap(), 2);
+    }
+
     fn minimal_source_config() -> SourceConfig {
         SourceConfig {
             source_type: SourceType::Postgres,
@@ -1191,7 +1218,7 @@ mod tests {
              \x20   format: parquet\n    destination: {{ type: local, path: ./out }}\n"
         );
         std::fs::write(&path, yaml).unwrap();
-        let params: HashMap<String, String> = params
+        let params: BTreeMap<String, String> = params
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
@@ -1258,7 +1285,7 @@ mod tests {
                     \x20   format: parquet\n    destination: { type: local, path: \"${out}/orders\" }\n";
         std::fs::write(&path, yaml).unwrap();
         let delivered_to = |out: &str| {
-            let params = HashMap::from([("out".to_string(), out.to_string())]);
+            let params = BTreeMap::from([("out".to_string(), out.to_string())]);
             let config = Config::load_with_params(path.to_str().unwrap(), Some(&params)).unwrap();
             let export = &config.exports[0];
             let plan = build_plan(engines, &config, export, dir.path(), None);
@@ -1366,7 +1393,7 @@ mod tests {
         let inline = "    query: \"SELECT id FROM orders WHERE region = '${region}'\"";
         let whole = planned(dir.path(), inline, &[("region", "eu")]);
         let path = dir.path().join("rivet.yaml");
-        let params: HashMap<String, String> = [("region".to_string(), "eu".to_string())].into();
+        let params: BTreeMap<String, String> = [("region".to_string(), "eu".to_string())].into();
         let config = Config::load_with_params(path.to_str().unwrap(), Some(&params)).unwrap();
         let mut unit = config.exports[0].clone();
         unit.split = Some(crate::config::SplitSynth {

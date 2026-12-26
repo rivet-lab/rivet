@@ -371,7 +371,7 @@ fn int_value<T: TryFrom<i128>>(v: &RivetValue) -> Result<T, FixRefusal> {
             .ok_or_else(|| FixRefusal::by_value("is not an exact integer"))?,
         _ => return Err(NO_READING.into()),
     };
-    T::try_from(wide).map_err(|_| {
+    T::try_from(wide).map_err(|_too_large| {
         FixRefusal::by_value(
             "overflows the column's integer width (a BIT(64) with bit 63 set, or a BIGINT \
              UNSIGNED past i64::MAX); map the column to decimal(20,0) or a wider type",
@@ -1365,7 +1365,10 @@ impl MysqlCellFix {
             }
             (MysqlCellFix::ZeroDate, V::Bytes(b)) if is_no_calendar_day(b) => V::Null,
             (MysqlCellFix::SingleText, V::Float(f)) => {
-                let single: f32 = f.to_string().parse().map_err(|_| "is not a FLOAT")?;
+                let single: f32 = f
+                    .to_string()
+                    .parse()
+                    .map_err(|_not_a_number| "is not a FLOAT")?;
                 V::Bytes(single.to_string().into_bytes())
             }
             (MysqlCellFix::BitBool, V::Bytes(b)) => V::Bool(b.iter().any(|x| *x != 0)),

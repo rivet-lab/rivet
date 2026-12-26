@@ -37,7 +37,7 @@ fn mongo_batch_byte_cap(max_batch_memory_mb: Option<usize>) -> usize {
     const DEFAULT: usize = 256 * 1024 * 1024;
     const MAX: usize = 1024 * 1024 * 1024;
     max_batch_memory_mb
-        .map(|mb| mb.saturating_mul(1024 * 1024).min(MAX))
+        .map(|mb| mb.min(MAX / (1024 * 1024)) * 1024 * 1024)
         .filter(|&b| b > 0)
         .unwrap_or(DEFAULT)
 }
@@ -643,12 +643,16 @@ fn decode_id_cursor(token: &str) -> Result<Bson> {
     {
         return Ok(id.clone());
     }
-    ObjectId::parse_str(token).map(Bson::ObjectId).map_err(|_| {
-        crate::error::coded(
-            crate::error::codes::STATE_CURSOR_INCOMPARABLE,
-            format!("MongoDB keyset cursor '{token}' is neither a typed token nor ObjectId hex"),
-        )
-    })
+    ObjectId::parse_str(token)
+        .map(Bson::ObjectId)
+        .map_err(|_not_an_id| {
+            crate::error::coded(
+                crate::error::codes::STATE_CURSOR_INCOMPARABLE,
+                format!(
+                    "MongoDB keyset cursor '{token}' is neither a typed token nor ObjectId hex"
+                ),
+            )
+        })
 }
 
 fn hex_to_bytes(s: &str) -> Result<Vec<u8>> {

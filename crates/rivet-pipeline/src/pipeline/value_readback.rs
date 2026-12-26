@@ -18,7 +18,7 @@ pub(crate) fn validate_recorded_checksums(
     };
 
     for rec in recorded {
-        let want: u64 = rec.checksum.parse().map_err(|_| {
+        let want: u64 = rec.checksum.parse().map_err(|_not_a_number| {
             crate::error::coded(
                 crate::error::codes::DEST_CONTROL_ARTIFACT_INVALID,
                 format!(
@@ -124,16 +124,15 @@ fn part_row_count_mismatch(
         .filter(|p| p.status == crate::manifest::PartStatus::Committed);
     for (part, path) in committed.zip(paths) {
         if manifest.format == crate::config::FormatType::Csv.label() {
-            let records = crate::format::csv::count_csv_records(path).map_err(|e| {
+            let records = crate::format::csv::csv_data_rows(path).map_err(|e| {
                 crate::error::coded(
                     crate::error::codes::VALIDATE_UNVERIFIED,
                     format!("part row count: read {}: {e}", part.path),
                 )
             })?;
-            let actual = i64::try_from(records.saturating_sub(1)).unwrap_or(i64::MAX);
-            if actual != part.rows {
+            if crate::config::quantity::Knob::wide(records) != i128::from(part.rows) {
                 return Ok(Some(format!(
-                    "part '{}' declares {} rows but holds {actual} CSV records after the header",
+                    "part '{}' declares {} rows but holds {records} CSV records after the header",
                     part.path, part.rows
                 )));
             }

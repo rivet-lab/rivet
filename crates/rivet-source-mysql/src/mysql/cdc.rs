@@ -602,10 +602,20 @@ fn look_id() -> u32 {
     4_000_000_000 | (std::process::id() & 0x00FF_FFFF)
 }
 
+/// Where an event of `size` bytes that ends at `end` begins; an end inside the event is no position in the file.
+fn start_of(end: u64, size: u64) -> Result<u64> {
+    end.checked_sub(size).ok_or_else(|| {
+        crate::source::cdc::checkpoint_identity::undecodable(format!(
+            "mysql cdc: a commit of {size} bytes ends at byte {end} of the binary log"
+        ))
+    })
+}
+
 /// How many bytes the `logs` of a server hold after `pos` of `file`.
 fn unread_bytes(logs: &[(String, u64)], file: &str, pos: u64) -> u64 {
     let after = logs.iter().skip_while(|(name, _)| name != file);
-    after.map(|(_, size)| size).sum::<u64>().saturating_sub(pos)
+    let held = after.map(|(_, size)| size).sum::<u64>();
+    held - pos.min(held)
 }
 
 /// When the file the checkpoint `pos` names was started, for a checkpoint that recorded it.
@@ -1736,8 +1746,7 @@ impl MysqlChangeStream {
         };
         #[expect(clippy::as_conversions)]
         let log_pos = ev.header().log_pos() as u64;
-        #[expect(clippy::as_conversions)]
-        let event_start = log_pos.saturating_sub(ev.header().event_size() as u64);
+        let size = u64::from(ev.header().event_size());
         let data = ev.read_data().or_code(&codes::SOURCE_CDC_UNDECODABLE)?;
         if grants_re_read_due(
             self.grants.pending.is_some(),
@@ -1760,7 +1769,10 @@ impl MysqlChangeStream {
             }
             Some(EventData::RowsEvent(re)) => self.buffer_rows(&re, log_pos)?,
             Some(EventData::XidEvent(x)) => {
-                if !self.close_transaction_at(log_pos, json!({"at": event_start, "xid": x.xid})) {
+                if !self.close_transaction_at(
+                    log_pos,
+                    json!({"at": start_of(log_pos, size)?, "xid": x.xid}),
+                ) {
                     return Ok(false);
                 }
             }
@@ -1773,7 +1785,7 @@ impl MysqlChangeStream {
                 self.tx.buffer.clear();
             }
             Some(EventData::QueryEvent(qe)) if is_commit_statement(&qe.query()) => {
-                let commit = json!({"at": event_start, "query": qe.query()});
+                let commit = json!({"at": start_of(log_pos, size)?, "query": qe.query()});
                 if !self.close_transaction_at(log_pos, commit) {
                     return Ok(false);
                 }
@@ -2411,7 +2423,7 @@ fn alter_spec_starts(tokens: &[AlterToken], at: usize) -> Vec<usize> {
         #[expect(clippy::wildcard_enum_match_arm)]
         match tok {
             AlterToken::Punct('(') => depth += 1,
-            AlterToken::Punct(')') => depth = depth.saturating_sub(1),
+            AlterToken::Punct(')') => depth -= usize::from(depth > 0),
             AlterToken::Punct(',') if depth == 0 => starts.push(i + 1),
             _ => {}
         }
@@ -3524,6 +3536,23 @@ impl ChangeStream for MysqlChangeStream {
 
 #[cfg(test)]
 mod tests {
+    /// A bracket that nothing opened leaves the commas after it between specifications.
+    #[test]
+    fn an_unmatched_bracket_does_not_hide_the_next_specification() {
+        use crate::mysql::cdc::AlterToken::Punct;
+        let tokens = [Punct(')'), Punct(','), Punct('('), Punct(','), Punct(')')];
+        assert_eq!(crate::mysql::cdc::alter_spec_starts(&tokens, 0), [0, 2]);
+    }
+
+    /// An event starts its own size before its end, and one that would start before the file is refused.
+    #[test]
+    fn an_event_that_would_start_before_its_file_is_refused() {
+        assert_eq!(crate::mysql::cdc::start_of(154, 31).unwrap(), 123);
+        assert_eq!(crate::mysql::cdc::start_of(31, 31).unwrap(), 0);
+        let err = crate::mysql::cdc::start_of(30, 31).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_UNDECODABLE", 5);
+    }
+
     /// What a server holds past a position is the rest of its file and every later file.
     #[test]
     fn unread_bytes_count_from_the_position_to_the_last_file() {

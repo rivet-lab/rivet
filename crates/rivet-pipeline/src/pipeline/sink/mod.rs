@@ -74,7 +74,7 @@ pub(crate) struct ExportSink {
     /// When set, this column is removed from Arrow batches before enrichment and write (the coalesce cursor).
     pub(in crate::pipeline) strip_internal_column: Option<String>,
     /// Running per-column max byte length for string/binary columns (Epic 8).
-    pub(in crate::pipeline) column_max_bytes: std::collections::HashMap<String, u64>,
+    pub(in crate::pipeline) column_max_bytes: std::collections::BTreeMap<String, u64>,
     /// Hard cap on a single Arrow batch in bytes (`max_batch_memory_mb * 1024²`).
     pub(in crate::pipeline) max_batch_memory_bytes: Option<usize>,
     /// Hard ceiling on a single cell/value in bytes (`max_value_mb * 1024²`).
@@ -432,7 +432,7 @@ impl ExportSink {
             max_file_size: plan.max_file_size_bytes,
             completed_parts: Vec::new(),
             strip_internal_column,
-            column_max_bytes: std::collections::HashMap::new(),
+            column_max_bytes: std::collections::BTreeMap::new(),
             max_batch_memory_bytes: plan.tuning.max_batch_memory_mb.map(|mb| mb * 1024 * 1024),
             max_value_bytes: plan.tuning.max_value_bytes(),
             batch_memory_policy: plan.tuning.on_batch_memory_exceeded,
@@ -788,9 +788,7 @@ impl ExportSink {
             if batch_bytes > limit {
                 let batch_mb = batch_bytes / (1024 * 1024);
                 let limit_mb = limit / (1024 * 1024);
-                let suggested = dest_batch
-                    .num_rows()
-                    .saturating_mul(limit)
+                let suggested = (dest_batch.num_rows() * limit)
                     .checked_div(batch_bytes)
                     .unwrap_or(1)
                     .max(1);

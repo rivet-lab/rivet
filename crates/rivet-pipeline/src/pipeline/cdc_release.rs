@@ -5,7 +5,7 @@ use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::Position;
 use crate::source::engine_interface::{CdcAnchor, CdcSlots, Engines, ReplacedTable, SlotMove};
-use crate::state::{ProgressKey, StateStore};
+use crate::state::{ProgressKey, RunScope, StateStore};
 
 use super::summary::RunSummary;
 
@@ -170,7 +170,9 @@ impl FirstRun {
         );
         let destination = export.destination.state_key();
         if state.captured_tables(&key, &destination).ok()?.is_some()
-            || state.cdc_delivery_recorded(&export.name).ok()?
+            || state
+                .cdc_delivery_recorded(RunScope::new(&export.name, &key.source))
+                .ok()?
         {
             return None;
         }
@@ -270,7 +272,7 @@ impl FirstRun {
         ) {
             return;
         }
-        match state.cdc_delivery_recorded(&self.export) {
+        match state.cdc_delivery_recorded(RunScope::new(&self.export, &self.key.source)) {
             Ok(false) => {}
             Ok(true) => return,
             Err(e) => {
@@ -564,6 +566,28 @@ mod tests {
         assert!(slots.exists("s_o").unwrap());
         assert!(dir.path().join("cdc/o.ckpt").exists());
         assert!(slots.drops.borrow().is_empty());
+    }
+
+    /// A delivery another source's run made under the same export name neither withholds the proof of a first run nor keeps its anchor.
+    #[test]
+    fn a_delivery_of_another_source_neither_withholds_the_proof_nor_keeps_the_anchor() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, config, export) = config_in(dir.path());
+        let state = StateStore::open_in_memory().unwrap();
+        state
+            .begin_run_under_lease("r1", "o", "postgres://other:5432/app", "out", "2026-01-01")
+            .unwrap();
+        state
+            .mark_snapshot_done("o", "orders", "out/snapshot", "r1")
+            .unwrap();
+        let slots = FakeSlots::holding(&[]);
+        let first = FirstRun::proven(&config, &export, &state, &path, Some((pg_slots(), &slots)))
+            .expect("this source has delivered nothing");
+        slots.held.borrow_mut().push("s_o".into());
+        write_checkpoint(dir.path());
+        first.release(&state, &stopped(), Some(&slots));
+        assert!(!slots.exists("s_o").unwrap());
+        assert!(!dir.path().join("cdc/o.ckpt").exists());
     }
 
     /// A slot that cannot be dropped does not stop the checkpoint and the capture record from being released.

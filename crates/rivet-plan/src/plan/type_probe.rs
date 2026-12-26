@@ -12,7 +12,7 @@ use crate::types::narrowing::downgrade_narrowing_overrides;
 pub fn report_units(
     export: &ExportConfig,
     config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<Vec<(Option<String>, String)>> {
     match export.multiplex_tables() {
         Some(tables) => tables
@@ -36,7 +36,7 @@ pub fn refuse_override_wire_mismatch_on(
     export: &ExportConfig,
     column_overrides: &ColumnOverrides,
     config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<()> {
     if column_overrides.is_empty() {
         return Ok(());
@@ -239,7 +239,7 @@ pub fn resolved_units(
     config: &Config,
     export: &ExportConfig,
     config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
     on_unresolved: OnUnresolvedCapture,
 ) -> Result<Vec<ReportUnit>> {
     let SourceReach { engines, url, tls } = reach;
@@ -368,7 +368,7 @@ pub fn capture_load_units(
     export: &ExportConfig,
     column_overrides: &ColumnOverrides,
     config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<Vec<CapturedUnit>> {
     let url = config.source.resolve_url()?;
     let url = url.expose();

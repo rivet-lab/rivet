@@ -82,7 +82,7 @@ fn declared_column(
 /// The scale of a `numeric(p,s)` as declared: PostgreSQL 15 and later report a negative one as an 11-bit value (-2 as 2046), and no declared scale exceeds 1000.
 fn declared_scale(reported: i32) -> i32 {
     match reported {
-        1001..=2047 => reported.saturating_sub(2048),
+        1001..=2047 => reported - 2048,
         _ => reported,
     }
 }
@@ -241,7 +241,7 @@ fn density_probe(client: &mut Client, info: &mut init::TableInfo) {
     }
     let mut counts = Vec::with_capacity(offsets.len());
     for off in &offsets {
-        let hi = off.saturating_add(PROBE_W - 1);
+        let hi = window_end(*off, PROBE_W);
         match client.query_one(
             &format!("SELECT COUNT(*) FROM {rel} WHERE {kq} BETWEEN {off} AND {hi}"),
             &[],

@@ -118,7 +118,7 @@ fn declared_parts(
 ) -> impl Iterator<Item = &crate::manifest::ManifestPart> {
     let kept = seeded!(
         "last-part-left-out-of-the-manifest",
-        parts.len().saturating_sub(1),
+        parts.len().max(1) - 1,
         parts.len()
     );
     parts.iter().take(kept)
@@ -1329,7 +1329,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::state::StateStore::open_in_memory().unwrap();
 
-        let shape_of = |bytes: u64| -> std::collections::HashMap<String, u64> {
+        let shape_of = |bytes: u64| -> std::collections::BTreeMap<String, u64> {
             [("payload".to_string(), bytes)].into()
         };
         let warned = |summary: &crate::pipeline::summary::RunSummary| {
@@ -2144,9 +2144,9 @@ pub(crate) mod tests {
         let mut summary = RunSummary::stub_for_testing(run_id, String::from("orders"));
         summary.status = status.into();
         state
-            .record_metric_full(&crate::pipeline::job::build_metric_row(
-                &summary, &plan, "balanced",
-            ))
+            .record_metric_full(
+                &crate::pipeline::job::build_metric_row(&summary, &plan, "balanced").unwrap(),
+            )
             .unwrap();
     }
 

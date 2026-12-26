@@ -106,7 +106,7 @@ impl Config {
 
     pub fn load_with_params(
         path: &str,
-        params: Option<&std::collections::HashMap<String, String>>,
+        params: Option<&std::collections::BTreeMap<String, String>>,
     ) -> crate::error::Result<Self> {
         let contents = std::fs::read_to_string(path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -1036,6 +1036,8 @@ impl Config {
         }
         Knob::workers(&scope, export.parallel)?;
         Knob::megabytes(&scope, "chunk_size_memory_mb", export.chunk_size_memory_mb)?;
+        let budget = export.destination.oneshot_budget_mb;
+        Knob::megabytes(&scope, "destination.oneshot_budget_mb", budget)?;
         if let Some(p) = &export.parquet {
             p.check_ceilings(&scope)?;
         }
@@ -1156,9 +1158,9 @@ impl Config {
     /// Output file size and compression level are in range.
     fn validate_export_output(&self, export: &ExportConfig) -> crate::error::Result<()> {
         if let Some(ref size_str) = export.max_file_size {
-            parse_file_size(size_str).map_err(|_| {
+            parse_file_size(size_str).map_err(|e| {
                 ConfigRule::MaxFileSizeInvalid.refuse(format!(
-                    "export '{}': invalid max_file_size '{}'",
+                    "export '{}': invalid max_file_size '{}': {e:#}",
                     export.name, size_str
                 ))
             })?;

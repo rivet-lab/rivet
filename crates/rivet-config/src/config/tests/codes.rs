@@ -208,7 +208,7 @@ fn an_out_of_range_value_is_coded_value_out_of_range() {
     assert_refused(
         &yaml("", &format!("{QUERY}    max_file_size: lots\n")),
         code,
-        "invalid max_file_size 'lots'",
+        "invalid max_file_size 'lots': invalid file size: 'LOTS' — expected a number",
     );
     assert_refused(
         &yaml(
@@ -368,8 +368,12 @@ fn a_setting_past_what_rivet_can_compute_with_is_refused_at_load() {
         yaml("", &format!("{mode}    {knob}: {v}\n"))
     };
     let fanned = |knob: &str, v: u64| yaml("", &format!("{QUERY}    {knob}: {v}\n"));
+    let dest = |knob: &str, v: u64| {
+        let path = format!("path: ./out\n      {knob}: {v}");
+        yaml("", QUERY).replace("path: ./out", &path)
+    };
     type Form<'a> = &'a dyn Fn(&str, u64) -> String;
-    let forms: [(Form, &str, u64); 12] = [
+    let forms: [(Form, &str, u64); 15] = [
         (&parquet, "target_row_group_mb", mb),
         (&parquet, "max_row_group_mb", mb),
         (&tuning, "batch_size_memory_mb", mb),
@@ -380,7 +384,10 @@ fn a_setting_past_what_rivet_can_compute_with_is_refused_at_load() {
         (&shared, "max_value_mb", mb),
         (&tuning, "statement_timeout_s", seconds),
         (&shared, "statement_timeout_s", seconds),
+        (&tuning, "lock_timeout_s", seconds),
+        (&shared, "lock_timeout_s", seconds),
         (&export, "chunk_size_memory_mb", mb),
+        (&dest, "oneshot_budget_mb", mb),
         (&fanned, "parallel", 64),
     ];
     let engines = [

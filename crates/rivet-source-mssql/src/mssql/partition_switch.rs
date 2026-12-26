@@ -50,9 +50,9 @@ fn skip_blank(mut sql: &str) -> &str {
                 };
                 rest = rest.get(at..).unwrap_or_default();
                 if let Some(inner) = rest.strip_prefix("/*") {
-                    (rest, depth) = (inner, depth.saturating_add(1));
+                    (rest, depth) = (inner, depth + 1);
                 } else if let Some(outer) = rest.strip_prefix("*/") {
-                    (rest, depth) = (outer, depth.saturating_sub(1));
+                    (rest, depth) = (outer, depth - 1);
                 } else {
                     rest = rest.get(1..).unwrap_or_default();
                 }
