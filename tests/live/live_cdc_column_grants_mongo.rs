@@ -570,10 +570,8 @@ fn a_cdc_stream_without_the_policy_delivers_every_field_as_before_mongo() {
     );
 }
 
-/// A change stream whose login lacks a right to read the log: `check`, `doctor` and `run` give one refusal, and pass once it is granted.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_stream_its_login_may_not_read_is_refused_by_every_command_mongo() {
+/// Refuses a stream until its login holds each right to read the log.
+pub(crate) fn a_stream_waits_for_each_right() {
     let account = ViewAccount::new(&unique_name("cg_rights"), "base");
     account.admin.seed_int_id("base", 1);
     account.grant(vec![account.privilege("", &["listCollections", "find"])]);

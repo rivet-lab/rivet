@@ -6614,48 +6614,38 @@ define_scenarios! {
             stem: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
         }),
     };
-    ContractLogRightsAreOneVerdictMysql => {
+    ContractLogRightsAreOneVerdict => {
         matrix: OperatorContract,
-        id: "log_rights_are_one_verdict_mysql",
-        what: "2026-12-25 finding: MySQL: a login without `REPLICATION SLAVE` or without `REPLICATION CLIENT`: `check` said good and `run` refused; `check`, `doctor` and `run` now give one refusal and pass once the right is granted",
+        id: "log_rights_are_one_verdict",
+        what: "2026-12-25 finding: a login without a right to read the change log (`REPLICATION`; `REPLICATION SLAVE` or `REPLICATION CLIENT`; SELECT on the `cdc` schema or the gating role; LOGMINING, `DBMS_LOGMNR` or the `V_$` views, which an earlier `run` with nothing to mine passed too; `changeStream`): `check` said good and `run` refused; `check`, `doctor` and `run` now give one refusal and pass once the right is granted",
         codes: &[codes::SOURCE_CDC_PREREQUISITE],
-        needs: &[],
-        body: Body::External(External {
-            file: "tests/live/live_cdc_column_grants.rs",
-            test: "a_stream_its_login_may_not_read_is_refused_by_every_command_mysql",
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stream_its_login_may_not_read_is_refused_by_every_command",
+            stem: "a_stream_its_login_may_not_read_is_refused_by_every_command",
         }),
     };
-    ContractLogRightsAreOneVerdictMssql => {
+    ContractFirstStreamIsOneVerdict => {
         matrix: OperatorContract,
-        id: "log_rights_are_one_verdict_mssql",
-        what: "2026-12-25 finding: SQL Server: a login without SELECT on the `cdc` schema or on a captured column: `check` said good and `run` refused; `check`, `doctor` and `run` now give one refusal and pass once the right is granted",
+        id: "first_stream_is_one_verdict",
+        what: "2026-12-25 finding: a PostgreSQL change stream whose first run the server would refuse to start (a table without a replica identity, a publication of the operator's own that lacks the table or an operation, an account that may not publish or read a slot): `check` and `doctor` said good and `run` refused; all three now give one refusal and pass once it is cured. No other engine creates anything on the source when a stream starts",
         codes: &[codes::SOURCE_CDC_PREREQUISITE],
         needs: &[],
         body: Body::External(External {
-            file: "tests/live/live_cdc_column_grants_mssql.rs",
-            test: "a_stream_its_login_may_not_read_is_refused_by_every_command_mssql",
+            file: "tests/live/live_cdc.rs",
+            test: "a_first_stream_postgres_cannot_start_is_refused_by_every_command",
         }),
     };
-    ContractLogRightsAreOneVerdictOracle => {
+    ContractGrownStreamIsOneVerdict => {
         matrix: OperatorContract,
-        id: "log_rights_are_one_verdict_oracle",
-        what: "2026-12-25 finding: Oracle: a login without LOGMINING, `DBMS_LOGMNR` or the `V_$` views, which an earlier `run` with nothing to mine passed too: `check` said good and `run` refused; `check`, `doctor` and `run` now give one refusal and pass once the right is granted",
+        id: "grown_stream_is_one_verdict",
+        what: "2026-12-25 finding: a PostgreSQL change stream that grows by a table its account may not add to the publication: `check` and `doctor` said good and `run` refused; all three now give one refusal and pass once the account owns the table. No other engine reads its stream through an object that lists tables and that rivet alters",
         codes: &[codes::SOURCE_CDC_PREREQUISITE],
         needs: &[],
         body: Body::External(External {
-            file: "tests/live/live_cdc_column_grants_oracle.rs",
-            test: "a_stream_its_login_may_not_read_is_refused_by_every_command_oracle",
-        }),
-    };
-    ContractLogRightsAreOneVerdictMongo => {
-        matrix: OperatorContract,
-        id: "log_rights_are_one_verdict_mongo",
-        what: "2026-12-25 finding: MongoDB: a login without the `changeStream` action: `check` said good and `run` refused; `check`, `doctor` and `run` now give one refusal and pass once the right is granted",
-        codes: &[codes::SOURCE_CDC_PREREQUISITE],
-        needs: &[],
-        body: Body::External(External {
-            file: "tests/live/live_cdc_column_grants_mongo.rs",
-            test: "a_stream_its_login_may_not_read_is_refused_by_every_command_mongo",
+            file: "tests/live/live_cdc.rs",
+            test: "a_table_postgres_cannot_add_to_a_stream_is_refused_by_every_command",
         }),
     };
     ContractQueryOverACollectionIsOneVerdict => {

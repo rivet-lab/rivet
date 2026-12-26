@@ -603,7 +603,8 @@ Notes:
   `pgoutput` slot is read through; a `test_decoding` slot does not use it.
   - **Who creates it.** rivet, before the slot, when its account has `CREATE` on the database and
     owns the tables. Otherwise the run stops with `RIVET_SOURCE_CDC_PREREQUISITE` and prints the
-    `CREATE PUBLICATION` statement for an account that may run it. rivet drops a publication of
+    `CREATE PUBLICATION` statement for an account that may run it. `rivet check` and
+    `rivet doctor` answer the same before the first run. rivet drops a publication of
     its own when it drops the slot it created for a failed first run. When you retire a stream,
     drop both the slot and the publication.
   - **One you create** may hold more tables than the export captures, or be `FOR ALL TABLES`. It

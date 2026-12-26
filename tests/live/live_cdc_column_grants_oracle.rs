@@ -457,10 +457,8 @@ fn the_policy_says_what_it_does_not_guarantee_at_check_and_at_the_start_of_a_run
     );
 }
 
-/// A change stream whose login lacks a right to read the log: `check`, `doctor` and `run` give one refusal, and pass once it is granted. Without a change to mine an earlier `run` passed and the next one refused.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_stream_its_login_may_not_read_is_refused_by_every_command_oracle() {
+/// Refuses a stream until its login holds each right to read the log.
+pub(crate) fn a_stream_waits_for_each_right() {
     let _oracle = needs::<Oracle>();
     let table = cdc_table("cg_rights", "id NUMBER(18) PRIMARY KEY");
     let user = OracleUser::common("cg_miner", table.name());

@@ -217,7 +217,7 @@ const GATE_PASSED_SQL: &str = "SELECT CASE \
     FROM cdc.change_tables ct \
     WHERE ct.capture_instance = @P1 AND NOT EXISTS (SELECT TOP 0 1 FROM cdc.lsn_time_mapping)";
 
-/// Refuse a login the server answers nothing about capture instance `ci`: no SELECT on the cdc schema, outside the gating role, or without a captured column.
+/// Refuse a login the server answers nothing about capture instance `ci`: without SELECT on the cdc schema, or outside the gating role.
 fn refuse_an_unreadable_log(
     rt: &tokio::runtime::Runtime,
     client: &mut Client<Compat<TcpStream>>,
@@ -226,26 +226,21 @@ fn refuse_an_unreadable_log(
     let refused = |said: &str| {
         crate::source::cdc::log_unreadable("sqlserver", said, crate::source::cdc::MSSQL_CDC_HINT)
     };
-    let mut ask = |sql: &str| {
-        rt.block_on(async { client.query(sql, &[&ci]).await?.into_row().await })
-            .map(|row| row.and_then(|r| r.get::<i32, _>(0)))
-    };
-    match ask(GATE_PASSED_SQL) {
-        Ok(Some(0)) => {
-            return Err(refused(&format!(
+    let asked = rt.block_on(async {
+        client
+            .query(GATE_PASSED_SQL, &[&ci])
+            .await?
+            .into_row()
+            .await
+    });
+    match asked {
+        Ok(row) if row.as_ref().and_then(|r| r.get::<i32, _>(0)) == Some(0) => {
+            Err(refused(&format!(
                 "it is outside the gating role of capture instance '{ci}' (cdc.change_tables.role_name)"
-            )));
+            )))
         }
-        Ok(_) => {}
-        Err(e) if is_denied(e.code()) => return Err(refused(&e.to_string())),
-        Err(e) => return Err(e.into()),
-    }
-    match ask(&format!("SELECT {}", crate::mssql::INSTANCE_READABLE_SQL)) {
-        Ok(Some(0)) => Err(refused(&format!(
-            "it may not SELECT every column capture instance '{ci}' captures"
-        ))),
         Ok(_) => Ok(()),
-        Err(e) if is_denied(e.code()) => Ok(()),
+        Err(e) if is_denied(e.code()) => Err(refused(&e.to_string())),
         Err(e) => Err(e.into()),
     }
 }

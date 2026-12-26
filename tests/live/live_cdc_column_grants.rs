@@ -3529,10 +3529,8 @@ fn a_database_dropped_with_a_captured_table_is_met_as_before_by_the_unreadable_c
     );
 }
 
-/// A change stream whose login lacks a right to read the log: `check`, `doctor` and `run` give one refusal, and pass once it is granted.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_stream_its_login_may_not_read_is_refused_by_every_command_mysql() {
+/// Refuses a stream until its login holds each right to read the log.
+pub(crate) fn a_stream_waits_for_each_right() {
     let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _guard) = seeded("cg_rights");
     for right in ["REPLICATION SLAVE", "REPLICATION CLIENT"] {

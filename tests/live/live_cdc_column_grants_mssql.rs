@@ -814,10 +814,8 @@ fn a_revoke_between_two_batches_of_a_run_is_refused_by_code_and_the_second_batch
     );
 }
 
-/// A change stream whose login lacks a right to read the log: `check`, `doctor` and `run` give one refusal, and pass once it is granted.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_stream_its_login_may_not_read_is_refused_by_every_command_mssql() {
+/// Refuses a stream until its login holds each right to read the log.
+pub(crate) fn a_stream_waits_for_each_right() {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let role = Gate(unique_name("cg_gate"));
     let gate = format!("N'{}'", role.0);
