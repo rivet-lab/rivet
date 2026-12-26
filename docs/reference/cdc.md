@@ -591,9 +591,10 @@ Notes:
   `SELECT pg_drop_replication_slot('rivet_slot');`.
 - **The slot's plugin.** On PostgreSQL 14 and newer a slot rivet creates uses `pgoutput`, which
   sends typed binary values and only the captured tables. On 12 and 13 it uses `test_decoding`,
-  and so does a stream PostgreSQL cannot publish: one that captures a materialized view, or one
-  that names no table and so captures the whole database. Neither plugin needs an extension. A slot
-  that exists keeps its plugin: a `test_decoding` slot is read as before on every version, a
+  and so does a stream PostgreSQL cannot publish whole: one that captures a materialized view, one
+  that captures a table with a stored generated column on 14 to 17 (`pgoutput` sends its value only
+  from 18 on), or one that names no table and so captures the whole database. Neither plugin needs
+  an extension. A slot that exists keeps its plugin: a `test_decoding` slot is read as before on every version, a
   `pgoutput` slot on 14 and newer (refused on 12 and 13).
   [`rivet state move-slot`](cli.md#rivet-state-move-slot) moves an old slot to `pgoutput` at the
   position it holds, with no re-baseline. A slot with any other plugin
@@ -619,6 +620,11 @@ Notes:
   - **A table with no replica identity.** PostgreSQL refuses the application's `UPDATE` and
     `DELETE` on such a table once it is published. rivet does not publish it, and asks for
     `ALTER TABLE <t> REPLICA IDENTITY FULL` (or a primary key) first.
+  - **Stored generated columns.** On PostgreSQL 18 rivet creates its publication `WITH
+    (publish_generated_columns = stored)`. One you made without it is refused when a captured table
+    has such a column, naming the `ALTER PUBLICATION` to run. On 14 to 17 a table that gets such a
+    column while a `pgoutput` slot reads it stops the stream the same way: drop the slot and
+    re-baseline, and the new slot is a `test_decoding` one.
   - **A table added to `tables:` later** joins rivet's own publication on the next run. In a
     publication you made, add it yourself first.
   - **Open transactions.** Rows of a transaction that was open while a table joined the
@@ -662,6 +668,7 @@ EXEC sys.sp_cdc_enable_table
 -- RUNTIME READER (what rivet connects as — least privilege):
 CREATE USER rivet_cdc FOR LOGIN rivet_cdc;
 GRANT SELECT ON SCHEMA::cdc TO rivet_cdc;          -- read the change tables + functions
+GRANT VIEW DEFINITION ON dbo.orders TO rivet_cdc;  -- only for a table with computed columns
 ALTER ROLE cdc_reader ADD MEMBER rivet_cdc;        -- if a gating role was set above
 ```
 
@@ -680,11 +687,18 @@ Notes:
   `SWITCH` instead, enable a partitioned table with `@allow_partition_switch = 0`; the server
   ignores that setting on a table that is not partitioned. A login that may not read
   `cdc.ddl_history` still reads the stream, and every run warns that this check is off.
+- **Computed columns.** The change table holds NULL for a computed column, persisted or not, so rivet
+  has the server compute it from the stored columns of the same change, by the formula the table has
+  now. That needs `VIEW DEFINITION` on the table, `EXECUTE` on a function the formula calls, and every
+  column the formula reads in the capture instance. Without them, or when a stored change holds a
+  value the formula fails on (a division by zero, on which a `SELECT` of the table fails too), the
+  stream stops with `RIVET_SOURCE_CDC_PREREQUISITE`, naming the columns and the server's error. A
+  formula that depends on the time or on other tables gives its value at the read, not at the change.
 - **Edition gate:** CDC is on Enterprise / Standard / Developer — **not Express or
   Web**. On Express, use Change Tracking instead (different, lighter, but only
   tells you *which* rows changed, not the data).
 - Enabling CDC needs `sysadmin`/`db_owner`; the **runtime reader needs only the
-  `SELECT` grant** above.
+  grants** above.
 - **Retention:** the cleanup job keeps ~3 days by default. If rivet is offline
   longer than retention, the saved LSN falls below `sys.fn_cdc_get_min_lsn()` and
   the read errors — [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream.

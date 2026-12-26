@@ -334,7 +334,7 @@ impl ServiceAccountKey {
         let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
         // SecOps: an encoding failure must not carry the library's error text
         // upward — see `encoding_key` for why the underlying error is dropped.
-        let token = jsonwebtoken::encode(&header, claims, &key).map_err(|_| {
+        let token = jsonwebtoken::encode(&header, claims, &key).map_err(|_may_quote_the_key| {
             crate::error::coded(
                 crate::error::codes::DEST_CREDENTIALS_INVALID,
                 format!(
@@ -355,7 +355,7 @@ impl ServiceAccountKey {
     /// at fault, which is everything an operator needs to fix it.
     fn encoding_key(&self) -> Result<jsonwebtoken::EncodingKey> {
         jsonwebtoken::EncodingKey::from_rsa_pem(self.private_key_pem.expose().as_bytes()).map_err(
-            |_| {
+            |_may_quote_the_key| {
                 crate::error::coded(
                     crate::error::codes::DEST_CREDENTIALS_INVALID,
                     format!(

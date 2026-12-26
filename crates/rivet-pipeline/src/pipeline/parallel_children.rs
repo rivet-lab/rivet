@@ -1,6 +1,6 @@
 //! Multi-export execution by spawning one `rivet` child process per export (`--parallel-export-processes`).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -36,16 +36,16 @@ pub(super) fn run_exports_as_child_processes(
     reconcile: bool,
     resume: bool,
     force: bool,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
     strict: bool,
     name_floor: usize,
-) -> (Result<()>, HashMap<String, String>, String, ChildReports) {
+) -> (Result<()>, BTreeMap<String, String>, String, ChildReports) {
     let exe = match std::env::current_exe() {
         Ok(p) => p,
         Err(e) => {
             return (
                 Err(executable_unresolved(e)),
-                HashMap::new(),
+                BTreeMap::new(),
                 String::new(),
                 ChildReports::new(),
             );
@@ -59,7 +59,7 @@ pub(super) fn run_exports_as_child_processes(
     if let Err(e) = StateStore::open(config_path) {
         return (
             Err(e.context("failed to open / migrate state DB before spawning children")),
-            HashMap::new(),
+            BTreeMap::new(),
             String::new(),
             ChildReports::new(),
         );
@@ -85,7 +85,7 @@ pub(super) fn run_exports_as_child_processes(
 
     const CHILD_STDERR_LINE_CAP: usize = 5_000;
     type StderrBuf = std::sync::Arc<std::sync::Mutex<(Vec<String>, usize)>>;
-    let stderr_bufs: std::sync::Arc<HashMap<String, StderrBuf>> = std::sync::Arc::new(
+    let stderr_bufs: std::sync::Arc<BTreeMap<String, StderrBuf>> = std::sync::Arc::new(
         exports
             .iter()
             .map(|e| {
@@ -101,10 +101,10 @@ pub(super) fn run_exports_as_child_processes(
 
     let mut children: Vec<(String, std::process::Child)> = Vec::with_capacity(exports.len());
     let mut reader_handles: Vec<std::thread::JoinHandle<()>> = Vec::with_capacity(exports.len());
-    let mut spawn_failures: HashMap<String, String> = HashMap::new();
+    let mut spawn_failures: BTreeMap<String, String> = BTreeMap::new();
     child_reaper::install_once();
     for export in exports {
-        let mut cmd = Command::new(&exe);
+        let mut cmd = child_command(&exe);
         cmd.args(forwarded_globals())
             .arg("run")
             .arg("--config")
@@ -131,11 +131,6 @@ pub(super) fn run_exports_as_child_processes(
                 cmd.arg("--param").arg(format!("{k}={v}"));
             }
         }
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env(EnvVar::IpcEvents.name(), "1")
-            .env(EnvVar::ParentOwnsSelfCheck.name(), "1");
         if has_siblings(exports.len()) {
             cmd.env(EnvVar::ConcurrentSiblings.name(), "1");
         }
@@ -235,7 +230,7 @@ pub(super) fn run_exports_as_child_processes(
     }
 
     let mut failures = Vec::new();
-    let mut wait_failures: HashMap<String, String> = HashMap::new();
+    let mut wait_failures: BTreeMap<String, String> = BTreeMap::new();
     let mut child_exit_codes: Vec<i32> = Vec::new();
 
     type WaitOutcome = (String, std::io::Result<std::process::ExitStatus>);
@@ -306,8 +301,8 @@ pub(super) fn run_exports_as_child_processes(
         let _ = h.join();
     }
 
-    let mut stderr_snapshot: HashMap<String, Vec<String>> = HashMap::new();
-    let mut truncated_snapshot: HashMap<String, usize> = HashMap::new();
+    let mut stderr_snapshot: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut truncated_snapshot: BTreeMap<String, usize> = BTreeMap::new();
     for (name, buf) in stderr_bufs.as_ref() {
         let guard = match buf.lock() {
             Ok(g) => g,
@@ -322,13 +317,11 @@ pub(super) fn run_exports_as_child_processes(
     }
     let stderr_dump = render_child_stderr(exports, &stderr_snapshot, &truncated_snapshot);
 
+    for (name, msg) in &spawn_failures {
+        failures.push(format!("export '{name}': {msg}"));
+    }
     let mut all_failures = spawn_failures;
     all_failures.extend(wait_failures);
-    for (name, msg) in &all_failures {
-        if !failures.iter().any(|f| f.contains(name)) {
-            failures.push(format!("export '{name}': {msg}"));
-        }
-    }
 
     let any_success = exports.iter().any(|e| !all_failures.contains_key(&e.name));
     let failed_msgs: Vec<(String, String)> = all_failures
@@ -349,6 +342,17 @@ pub(super) fn run_exports_as_child_processes(
     let result = aggregate_child_result(&failures, &child_exit_codes);
     let reports = std::mem::take(&mut *child_reports.lock().unwrap_or_else(|p| p.into_inner()));
     (result, all_failures, stderr_dump, reports)
+}
+
+/// The command every child starts from: its output piped to the parent, and both markers of a child that leaves the self-check to that parent.
+pub(super) fn child_command(exe: &Path) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env(EnvVar::IpcEvents.name(), "1")
+        .env(EnvVar::ParentOwnsSelfCheck.name(), "1");
+    cmd
 }
 
 /// #153: when K+ children fail with the SAME error class before any success, surface ONE representative excerpt instead of a silent wait then a flood of identical ✗ cards (the field.
@@ -387,8 +391,7 @@ pub(super) fn representative_error(
     if any_success || failed.len() < threshold {
         return None;
     }
-    let mut counts: std::collections::HashMap<String, (usize, String)> =
-        std::collections::HashMap::new();
+    let mut counts: BTreeMap<String, (usize, String)> = BTreeMap::new();
     for (_, msg) in failed {
         let m = msg.trim();
         if m.is_empty() {
@@ -794,8 +797,8 @@ mod exit_propagation_tests {
 
 fn render_child_stderr(
     exports: &[&ExportConfig],
-    buffers: &HashMap<String, Vec<String>>,
-    truncated: &HashMap<String, usize>,
+    buffers: &BTreeMap<String, Vec<String>>,
+    truncated: &BTreeMap<String, usize>,
 ) -> String {
     let any = exports
         .iter()
@@ -858,7 +861,7 @@ mod tests {
     fn empty_buffers_returns_empty_string() {
         let exp = make_export("orders");
         let exports = vec![&exp];
-        let out = render_child_stderr(&exports, &HashMap::new(), &HashMap::new());
+        let out = render_child_stderr(&exports, &BTreeMap::new(), &BTreeMap::new());
         assert!(out.is_empty(), "no stderr → empty output, got: {out:?}");
     }
 
@@ -866,12 +869,12 @@ mod tests {
     fn single_export_with_stderr_lines_rendered() {
         let exp = make_export("orders");
         let exports = vec![&exp];
-        let mut buffers = HashMap::new();
+        let mut buffers = BTreeMap::new();
         buffers.insert(
             "orders".to_string(),
             vec!["INFO starting".to_string(), "WARN slow query".to_string()],
         );
-        let out = render_child_stderr(&exports, &buffers, &HashMap::new());
+        let out = render_child_stderr(&exports, &buffers, &BTreeMap::new());
         assert!(out.contains("── orders ──"), "should have header: {out}");
         assert!(out.contains("INFO starting"), "should have line 1: {out}");
         assert!(out.contains("WARN slow query"), "should have line 2: {out}");
@@ -882,9 +885,9 @@ mod tests {
     fn truncated_count_appended() {
         let exp = make_export("payments");
         let exports = vec![&exp];
-        let mut buffers = HashMap::new();
+        let mut buffers = BTreeMap::new();
         buffers.insert("payments".to_string(), vec!["some line".to_string()]);
-        let mut truncated = HashMap::new();
+        let mut truncated = BTreeMap::new();
         truncated.insert("payments".to_string(), 42usize);
         let out = render_child_stderr(&exports, &buffers, &truncated);
         assert!(
@@ -897,9 +900,9 @@ mod tests {
     fn export_not_in_buffers_is_skipped() {
         let exp = make_export("users");
         let exports = vec![&exp];
-        let mut buffers = HashMap::new();
+        let mut buffers = BTreeMap::new();
         buffers.insert("other".to_string(), vec!["line".to_string()]);
-        let out = render_child_stderr(&exports, &buffers, &HashMap::new());
+        let out = render_child_stderr(&exports, &buffers, &BTreeMap::new());
         assert!(out.is_empty(), "unrelated export not rendered: {out:?}");
     }
 
@@ -908,10 +911,10 @@ mod tests {
         let exp_a = make_export("alpha");
         let exp_b = make_export("beta");
         let exports = vec![&exp_a, &exp_b];
-        let mut buffers = HashMap::new();
+        let mut buffers = BTreeMap::new();
         buffers.insert("alpha".to_string(), vec!["line_a".to_string()]);
         buffers.insert("beta".to_string(), vec!["line_b".to_string()]);
-        let out = render_child_stderr(&exports, &buffers, &HashMap::new());
+        let out = render_child_stderr(&exports, &buffers, &BTreeMap::new());
         let pos_a = out.find("alpha").expect("alpha in output");
         let pos_b = out.find("beta").expect("beta in output");
         assert!(pos_a < pos_b, "alpha rendered before beta");
@@ -921,9 +924,9 @@ mod tests {
     fn export_with_empty_lines_vec_not_rendered() {
         let exp = make_export("events");
         let exports = vec![&exp];
-        let mut buffers = HashMap::new();
+        let mut buffers = BTreeMap::new();
         buffers.insert("events".to_string(), vec![]);
-        let out = render_child_stderr(&exports, &buffers, &HashMap::new());
+        let out = render_child_stderr(&exports, &buffers, &BTreeMap::new());
         assert!(out.is_empty(), "empty lines vec → no output: {out:?}");
     }
 
@@ -943,9 +946,9 @@ mod tests {
         let exp = make_export("orders");
         let exports = vec![&exp];
         let raw = "ERROR \u{1b}]0;pwned\u{07}\u{1b}[2Jboom";
-        let mut buffers = HashMap::new();
+        let mut buffers = BTreeMap::new();
         buffers.insert("orders".to_string(), vec![sanitize_terminal(raw)]);
-        let out = render_child_stderr(&exports, &buffers, &HashMap::new());
+        let out = render_child_stderr(&exports, &buffers, &BTreeMap::new());
         assert!(
             dangerous(&out).is_empty(),
             "child stderr render leaked control bytes: {out:?}"

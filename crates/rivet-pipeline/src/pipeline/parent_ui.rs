@@ -1,6 +1,6 @@
 //! **Layer: Observability** — parent-side renderer of `rivet run --parallel-export-processes`: one live stderr line per export.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -136,7 +136,7 @@ fn flush_finished_cards(renderer: &Renderer, printed: &mut HashSet<String>, widt
 }
 
 /// Pick stable column widths for the name and mode columns by combining the observed maxima with `MIN_NAME_COL` / `MIN_MODE_COL` floors so the layout stays aligned even when only short names / modes have been observed yet.
-fn column_widths(cards: &HashMap<String, CardState>, name_floor: usize) -> (usize, usize) {
+fn column_widths(cards: &BTreeMap<String, CardState>, name_floor: usize) -> (usize, usize) {
     let mut name = name_floor;
     let mut mode = 0usize;
     for c in cards.values() {
@@ -148,7 +148,7 @@ fn column_widths(cards: &HashMap<String, CardState>, name_floor: usize) -> (usiz
 
 /// Owns the on-screen state and knows how to repaint it.
 struct Renderer {
-    cards: HashMap<String, CardState>,
+    cards: BTreeMap<String, CardState>,
     order: Vec<String>,
     /// Number of lines printed to stderr by the last `redraw()`.
     last_drawn_lines: usize,
@@ -160,7 +160,7 @@ struct Renderer {
 impl Renderer {
     fn new(width: usize, name_floor: usize) -> Self {
         Self {
-            cards: HashMap::new(),
+            cards: BTreeMap::new(),
             order: Vec::new(),
             last_drawn_lines: 0,
             width,

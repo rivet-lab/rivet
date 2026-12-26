@@ -88,7 +88,7 @@ fn oneshot_pool(config: &DestinationConfig) -> Result<&'static AtomicI64> {
     let mb = config
         .oneshot_budget_mb
         .unwrap_or(DEFAULT_ONESHOT_BUDGET_MB);
-    let bytes = i64::try_from(u128::from(mb) * 1024 * 1024).map_err(|_| {
+    let bytes = i64::try_from(u128::from(mb) * 1024 * 1024).map_err(|_too_big| {
         crate::error::coded(
             crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
             format!("destination.oneshot_budget_mb {mb} is more bytes than rivet can count"),

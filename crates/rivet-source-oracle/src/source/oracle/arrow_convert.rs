@@ -461,7 +461,7 @@ fn append_raw_of_width(
     width: i32,
     name: &str,
 ) -> Result<()> {
-    b.append_value(v).map_err(|_| {
+    b.append_value(v).map_err(|_other_width| {
         crate::error::coded(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
             format!(
@@ -555,7 +555,7 @@ fn number_f64(column: &str, text: &str) -> Result<f64> {
 
 /// The integer an Oracle NUMBER's text holds, or a coded refusal naming the column when it holds a fraction or overflows `T`.
 fn integer<T: std::str::FromStr>(column: &str, text: &str) -> Result<T> {
-    text.parse::<T>().map_err(|_| {
+    text.parse::<T>().map_err(|_not_a_number| {
         crate::error::coded(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
             format!(

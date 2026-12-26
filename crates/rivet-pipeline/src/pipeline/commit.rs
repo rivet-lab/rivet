@@ -63,7 +63,7 @@ pub(crate) struct Observations {
     /// The run's dest schema (first non-empty page/sink wins).
     pub(in crate::pipeline) drift_schema: Option<arrow::datatypes::Schema>,
     /// Max observed byte length per column (shape-drift warn input).
-    pub(in crate::pipeline) column_max_bytes: std::collections::HashMap<String, u64>,
+    pub(in crate::pipeline) column_max_bytes: std::collections::BTreeMap<String, u64>,
     /// What the sink measured against the `quality:` rules; graded once at the seam.
     pub(in crate::pipeline) quality: crate::quality::QualityTracker,
 }
@@ -680,8 +680,8 @@ pub(crate) mod tests {
             "an empty contribution still covers its unit"
         );
 
-        let s1: std::collections::HashMap<String, u64> = [("t".to_string(), 100u64)].into();
-        let s2: std::collections::HashMap<String, u64> = [("t".to_string(), 40u64)].into();
+        let s1: std::collections::BTreeMap<String, u64> = [("t".to_string(), 100u64)].into();
+        let s2: std::collections::BTreeMap<String, u64> = [("t".to_string(), 40u64)].into();
         for column_max_bytes in [s1, s2] {
             led.observe(Observations {
                 column_max_bytes,

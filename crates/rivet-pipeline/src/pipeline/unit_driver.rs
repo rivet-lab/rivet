@@ -585,7 +585,7 @@ fn page_part_cursor(pi: usize, n_parts: usize, high_water: &Option<String>) -> O
 
 /// A row count as the `i64` the state store and the progress bar carry; a count past `i64::MAX` is refused by code.
 fn rows_as_i64(rows: usize) -> Result<i64> {
-    i64::try_from(rows).map_err(|_| {
+    i64::try_from(rows).map_err(|_too_large| {
         crate::error::coded(
             crate::error::codes::INTERNAL_RUN_INVARIANT,
             format!("a chunk read {rows} rows, more than the state store can count"),

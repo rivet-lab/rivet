@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use super::instance_catalog::{instance_objects, literal};
+use crate::mssql::computed_columns::{Captured, Origin};
 
 /// How long a run waits for the capture job, one question a step.
 pub(super) const STEP: Duration = Duration::from_secs(1);
@@ -15,17 +16,20 @@ pub(super) struct Types {
     pub(super) behind: Vec<String>,
     /// Every column with its type in the table.
     all: Vec<String>,
+    /// Where the value of each captured column comes from.
+    pub(super) captured: Captured,
 }
 
 /// The system type of a `rowversion` column, kept in the change table as the bytes it is.
 const ROWVERSION: i32 = 189;
 
-/// What a row of the answer describes: a column of the source table, one of the change table, or a captured column.
+/// What a row of the answer describes: a column of the source table, one of the change table, a captured column, or a formula of the source table.
 const SOURCE: &str = "s";
 const CHANGES: &str = "c";
 const CAPTURED: &str = "i";
+const FORMULA: &str = "f";
 
-/// The four reads behind [`Types::of`], each of one table and in its own statement.
+/// The five reads behind [`Types::of`], each of one table and in its own statement.
 pub(super) fn types_sql(capture_instance: &str) -> String {
     let types_of = |side: &str, object: &str| {
         format!(
@@ -36,8 +40,10 @@ pub(super) fn types_sql(capture_instance: &str) -> String {
     };
     format!(
         "{} {} {} \
-         SELECT '{CAPTURED}', column_name, column_id, 0, '' FROM cdc.captured_columns \
-          WHERE object_id = @changes ORDER BY column_ordinal;",
+         SELECT '{CAPTURED}', column_name, column_id, CAST(is_computed AS int), '' \
+           FROM cdc.captured_columns WHERE object_id = @changes ORDER BY column_ordinal; \
+         SELECT '{FORMULA}', name, column_id, 1, ISNULL(definition, '') \
+           FROM sys.computed_columns WHERE object_id = @source;",
         instance_objects(&literal(capture_instance)),
         types_of(SOURCE, "@source"),
         types_of(CHANGES, "@changes"),
@@ -50,8 +56,9 @@ pub(super) struct Column {
     pub(super) side: String,
     pub(super) name: String,
     pub(super) id: i32,
+    /// The system type; of a captured column, whether it was computed when the instance was made.
     pub(super) system_type: i32,
-    /// The type with its length, precision and scale.
+    /// The type with its length, precision and scale; of a formula, its text, empty when the login may not see it.
     pub(super) spelled: String,
 }
 
@@ -72,7 +79,21 @@ impl Types {
                 behind.push(name.clone());
             }
         }
-        Self { behind, all }
+        let captured = Captured::of(on(CAPTURED).map(|c| {
+            let named = |side: &'static str| on(side).find(|other| other.name == c.name);
+            let origin = match named(FORMULA) {
+                Some(formula) if formula.spelled.is_empty() => Origin::Hidden,
+                Some(formula) => Origin::Computed(formula.spelled.clone()),
+                None if c.system_type != 0 && on(SOURCE).next().is_none() => Origin::Hidden,
+                None => Origin::Stored,
+            };
+            (c.name.clone(), origin)
+        }));
+        Self {
+            behind,
+            all,
+            captured,
+        }
     }
 
     /// Whether no captured column was shown.
@@ -154,6 +175,38 @@ mod tests {
                 "a side the login may not see says nothing"
             );
         }
+    }
+
+    /// A formula is found by the column's name; one the login may not see is hidden, and so is a captured computed column of a table it sees nothing of. A computed column dropped since is read as stored.
+    #[test]
+    fn a_computed_column_is_known_by_its_formula_or_as_hidden() {
+        let row = |side: &str, name: &str, system_type: i32, spelled: &str| Column {
+            side: side.to_string(),
+            name: name.to_string(),
+            id: 1,
+            system_type,
+            spelled: spelled.to_string(),
+        };
+        let origin = |rows: &[Column]| {
+            let captured = [row(CAPTURED, "id", 0, ""), row(CAPTURED, "x", 1, "")];
+            let types = Types::of(&[&captured[..], rows].concat());
+            let of = |names: Vec<&str>| names.join(",");
+            (of(types.captured.computed()), of(types.captured.hidden()))
+        };
+        let table = row(SOURCE, "id", 56, "56:4:10:0");
+        let is = |computed: &str, hidden: &str| (computed.to_string(), hidden.to_string());
+        let formula = |text: &str| row(FORMULA, "x", 1, text);
+        assert_eq!(origin(&[table.clone(), formula("([id])")]), is("x", ""));
+        let polled =
+            |text: &str| Types::of(&[table.clone(), row(CAPTURED, "x", 1, ""), formula(text)]);
+        assert_ne!(
+            polled("([id])"),
+            polled("([id]+(1))"),
+            "a formula replaced between two polls is seen"
+        );
+        assert_eq!(origin(&[table.clone(), formula("")]), is("", "x"));
+        assert_eq!(origin(&[]), is("", "x"));
+        assert_eq!(origin(&[table]), is("", ""));
     }
 
     #[test]

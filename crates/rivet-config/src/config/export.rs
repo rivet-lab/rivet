@@ -427,7 +427,7 @@ pub struct ExportConfig {
     /// Overrides take priority over autodetection and are validated at
     /// plan time — an invalid type string fails before the export runs.
     #[serde(default)]
-    pub columns: std::collections::HashMap<String, String>,
+    pub columns: std::collections::BTreeMap<String, String>,
 
     /// Downstream warehouse this export targets (`bigquery` / `bq`,
     /// `duckdb`). When set, `rivet check --type-report` resolves each column
@@ -551,7 +551,7 @@ impl ExportConfig {
     pub fn resolve_query(
         &self,
         config_dir: &Path,
-        params: Option<&std::collections::HashMap<String, String>>,
+        params: Option<&std::collections::BTreeMap<String, String>>,
     ) -> crate::error::Result<String> {
         Ok(self.resolve_query_and_template(config_dir, params)?.0)
     }
@@ -560,7 +560,7 @@ impl ExportConfig {
     pub fn resolve_query_and_template(
         &self,
         config_dir: &Path,
-        params: Option<&std::collections::HashMap<String, String>>,
+        params: Option<&std::collections::BTreeMap<String, String>>,
     ) -> crate::error::Result<(String, Option<String>)> {
         if let Some(table) = self.table_name() {
             validate_table_shortcut_ident(&self.name, table.as_written())?;
@@ -692,7 +692,7 @@ pub struct QualityConfig {
     pub row_count_min: Option<usize>,
     pub row_count_max: Option<usize>,
     #[serde(default)]
-    pub null_ratio_max: std::collections::HashMap<String, f64>,
+    pub null_ratio_max: std::collections::BTreeMap<String, f64>,
     #[serde(default)]
     pub unique_columns: Vec<String>,
     /// Cap on the number of distinct values tracked per column during uniqueness checks.
@@ -1185,7 +1185,7 @@ mod tests {
         }
     }
 
-    fn params(pairs: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
+    fn params(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
         pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))

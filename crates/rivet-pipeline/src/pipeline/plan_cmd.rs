@@ -1,7 +1,7 @@
 //! **`rivet plan`** — build and display a `PlanArtifact` without executing.
 
 use anyhow::OrCode as _;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use crate::config::{Config, ExportConfig};
@@ -87,7 +87,7 @@ pub fn run_plan_command(
     engines: crate::source::engine_interface::Engines,
     config_path: &str,
     export_name: Option<&str>,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
     format: PlanOutputFormat,
     annotate_waves: bool,
     date: Option<chrono::NaiveDate>,
@@ -299,7 +299,7 @@ fn refuse_what_run_refuses(
     config: &Config,
     config_path: &str,
     export_name: Option<&str>,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
 ) -> Result<()> {
     for (_, verdict) in super::planning::plan_run(
         engines,
@@ -322,7 +322,7 @@ fn build_plan_artifact(
     export: &crate::config::ExportConfig,
     config_path: &str,
     config_dir: &Path,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
     state: &StateStore,
     date: Option<chrono::NaiveDate>,
     sealing: bool,
@@ -580,7 +580,7 @@ fn print_pool_estimate(
                 safe_of.get(&a.export_name).copied().unwrap_or(false),
             )
         }),
-        &std::collections::HashMap::new(),
+        &BTreeMap::new(),
     );
     let items: Vec<super::pool::PoolItem> = predicted.iter().map(|(i, _)| i.clone()).collect();
     let classified: Vec<super::pool::PredictedFrom> =

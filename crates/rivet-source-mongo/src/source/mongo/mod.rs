@@ -643,12 +643,16 @@ fn decode_id_cursor(token: &str) -> Result<Bson> {
     {
         return Ok(id.clone());
     }
-    ObjectId::parse_str(token).map(Bson::ObjectId).map_err(|_| {
-        crate::error::coded(
-            crate::error::codes::STATE_CURSOR_INCOMPARABLE,
-            format!("MongoDB keyset cursor '{token}' is neither a typed token nor ObjectId hex"),
-        )
-    })
+    ObjectId::parse_str(token)
+        .map(Bson::ObjectId)
+        .map_err(|_not_an_id| {
+            crate::error::coded(
+                crate::error::codes::STATE_CURSOR_INCOMPARABLE,
+                format!(
+                    "MongoDB keyset cursor '{token}' is neither a typed token nor ObjectId hex"
+                ),
+            )
+        })
 }
 
 fn hex_to_bytes(s: &str) -> Result<Vec<u8>> {
