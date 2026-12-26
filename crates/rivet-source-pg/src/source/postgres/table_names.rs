@@ -308,6 +308,25 @@ mod tests {
         }
     }
 
+    /// Two spellings of one table give its publication one entry, and a name the catalog does not hold is refused.
+    #[test]
+    fn a_publication_names_each_captured_table_once() {
+        use crate::source::postgres::publication::quoted_tables;
+        let (mut client, _queries) = listing(&[
+            ["t", "public", "t", "r", "p", "on path"],
+            ["public.t", "public", "t", "r", "p", "on path"],
+            ["s.k", "s", "k", "r", "p", "on path"],
+        ]);
+        let mut quoted = |tables: &[&str]| {
+            let tables: Vec<String> = tables.iter().map(|t| t.to_string()).collect();
+            let mut names = TableNames::quiet_of(&mut client, &tables);
+            quoted_tables(&mut client, &tables, &mut names)
+        };
+        let named = quoted(&["t", "public.t", "s.k"]).unwrap();
+        assert_eq!(named, [r#""public"."t""#, r#""s"."k""#]);
+        assert!(quoted(&["t", "gone"]).is_err());
+    }
+
     /// Only the open says which twin it passed over.
     #[test]
     fn only_the_open_says_the_notes() {
