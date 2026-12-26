@@ -1462,7 +1462,7 @@ pub(super) fn refuse_unresumable_anchor(
     plan: &ResolvedRunPlan,
     progress: &crate::state::ProgressClaim<'_>,
 ) -> Result<()> {
-    let kp = keyset_plan(plan);
+    let kp = keyset_plan(plan)?;
     let parallel = matches!(
         crate::pipeline::unit_driver::runner_of(plan),
         crate::pipeline::BatchRunner::KeysetParallel
