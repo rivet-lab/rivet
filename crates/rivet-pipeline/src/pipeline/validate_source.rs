@@ -236,9 +236,7 @@ pub(crate) fn grade_export(
         Err(detail) => return Ok(vec![Failure::SourceReadbackMismatch { detail }]),
     };
 
-    let mut src = engines
-        .create_source(source)
-        .map_err(|e| crate::pipeline::single::attach_connect_hint(e, source))?;
+    let mut src = engines.create_source(source)?;
     let projected =
         crate::plan::build::project_table_read(Some(src.as_mut()), engines.of, source, export)?;
     let base_query = projected

@@ -1,7 +1,6 @@
-use crate::config::capability::EngineCapabilities as _;
 use crate::config::{Config, DestinationType};
+use crate::error::Result;
 use crate::error::codes;
-use crate::error::{Result, categorize_source_error, source_error_hint};
 use crate::plan::cursor_admission::admit_exports;
 use crate::preflight::cdc_health;
 use crate::source::preflight::{DoctorCheck, HarmNote};
@@ -236,19 +235,7 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
         Err(e) => {
             all_ok = false;
             keep_first_transient(&mut transient, &e);
-            let category = categorize_source_error(&e);
-            let hints = config.source.source_type.connect_hints();
-            let hint = source_error_hint(category, &e, hints).map(|h| h.to_string());
-            emit_check(
-                &mut checks,
-                json,
-                DoctorCheck {
-                    name: format!("Source {}", category),
-                    ok: false,
-                    detail: Some(trim_probe_error(&e)),
-                    hint,
-                },
-            );
+            emit_check(&mut checks, json, failed_source_check(&e));
         }
     }
 
@@ -509,6 +496,24 @@ fn remove_destination_probe(dest: &crate::config::DestinationConfig, probe_key: 
     }
 }
 
+/// The failed check of a source that gave `err`: a failed connect is named by its cause, with the cause's advice as the hint.
+fn failed_source_check(err: &anyhow::Error) -> DoctorCheck {
+    let (category, detail, hint) = match crate::error::connect_failure(err) {
+        Some(failed) => (
+            failed.category(),
+            failed.without_advice(),
+            Some(failed.advice().to_string()),
+        ),
+        None => ("error".to_string(), trim_probe_error(err), None),
+    };
+    DoctorCheck {
+        name: format!("Source {category}"),
+        ok: false,
+        detail: Some(detail),
+        hint,
+    }
+}
+
 /// L21: trim a raw probe error to its root cause for the `[FAIL]` line.
 pub(super) fn trim_probe_error(err: &anyhow::Error) -> String {
     let raw = format!("{err:#}");
@@ -679,6 +684,7 @@ pub(super) fn destination_error_hint(
 mod tests {
     use super::*;
     use crate::config::SourceType;
+    use crate::config::capability::EngineCapabilities as _;
 
     /// A check's detail is redacted where it is recorded, so the text line and the JSON report carry the same masked string.
     #[test]
@@ -764,18 +770,12 @@ mod tests {
         assert!(!checks[0].ok);
     }
 
+    /// Every `tls.mode` a TLS hint names is one the loader accepts.
     #[test]
     fn every_tls_mode_a_tls_hint_names_is_one_the_loader_accepts() {
-        let err = test_anyhow!("TLS handshake failed: certificate verify failed");
-        for engine in [
-            SourceType::Postgres,
-            SourceType::Mysql,
-            SourceType::Mssql,
-            SourceType::Oracle,
-            SourceType::Mongo,
-        ] {
-            let hint =
-                source_error_hint("error", &err, engine.connect_hints()).expect("a TLS hint");
+        for engine in SourceType::ALL {
+            let hint = engine.connect_hints().tls;
+            assert!(hint.contains("`tls."), "{engine:?}: {hint}");
             for named in hint.split("`tls.mode: ").skip(1) {
                 let mode = named.split('`').next().unwrap();
                 serde_yaml_ng::from_str::<crate::config::TlsMode>(mode).unwrap_or_else(|e| {
@@ -785,12 +785,44 @@ mod tests {
                 });
             }
         }
-        assert_eq!(
-            source_error_hint("error", &err, SourceType::Postgres.connect_hints()),
-            Some(
-                "TLS handshake failed. Set `tls.ca_file: /path/to/ca-bundle.pem` if your DB uses a private CA, or `tls.mode: require` to encrypt without verifying the certificate; if the server has no TLS at all, `tls.mode: disable` (trusted networks only)."
-            )
-        );
+    }
+
+    /// A failed connect of any engine is named by its cause, with the cause's advice as the hint and once only; any other failure keeps its words and gets no hint.
+    #[test]
+    fn a_failed_source_is_named_by_its_cause() {
+        use crate::error::{ConnectCause, Said};
+        for engine in SourceType::ALL {
+            let url = "x://u:p@db.invalid:1/d";
+            for cause in ConnectCause::ALL {
+                let said = Said::of(&test_anyhow!("driver words"));
+                let err = crate::config::dial::source_dial_failed(engine, url, cause, said)
+                    .context("outer");
+                let check = failed_source_check(&err);
+                let hint = check.hint.expect("a hint");
+                let detail = check.detail.expect("a detail");
+                assert!(!check.ok && !hint.is_empty(), "{engine:?} {cause:?}");
+                assert!(!detail.contains(&hint), "{detail}");
+                assert!(detail.contains("(driver: driver words)"), "{detail}");
+                assert!(format!("{err:#}").contains(&hint), "{err:#}");
+                let named = match cause {
+                    ConnectCause::LoginRefused => "Source auth error",
+                    ConnectCause::DatabaseUnknown if engine == SourceType::Oracle => {
+                        "Source unknown service"
+                    }
+                    ConnectCause::DatabaseUnknown => "Source unknown database",
+                    ConnectCause::HostUnknown
+                    | ConnectCause::PortClosed
+                    | ConnectCause::NoAnswer => "Source connectivity error",
+                    ConnectCause::TlsFailed => "Source TLS error",
+                    ConnectCause::ServerBusy => "Source transient",
+                    ConnectCause::Other => "Source error",
+                };
+                assert_eq!(check.name, named, "{engine:?} {cause:?}");
+            }
+        }
+        let other = failed_source_check(&test_anyhow!("no such thing"));
+        assert_eq!((other.name.as_str(), other.hint), ("Source error", None));
+        assert_eq!(other.detail.as_deref(), Some("no such thing"));
     }
 
     /// The advisory is said in text mode, and only when the account was asked and may not read the metrics.
@@ -1007,21 +1039,6 @@ exports:
             hint.is_some(),
             "no actionable hint produced for 'connection refused' (category {:?})",
             cat
-        );
-    }
-
-    #[test]
-    fn source_host_that_cannot_resolve_stays_connectivity_by_the_seams_marker() {
-        let err = crate::connect::describe_connect_error(
-            "postgresql://u:p@rivet-no-such-host.invalid:5432/db",
-            test_anyhow!(
-                "error connecting to server: failed to lookup address information: Name or service not known"
-            ),
-        );
-        assert_eq!(
-            categorize_source_error(&err),
-            "connectivity error",
-            "{err:#}"
         );
     }
 

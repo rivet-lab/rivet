@@ -3,30 +3,21 @@
 pub(crate) mod postgres;
 pub(crate) mod tls;
 
-use crate::config::TlsConfig;
+use crate::config::capability::EngineCapabilities as _;
 use crate::config::url::host_is_loopback;
-use crate::error::Result;
-use crate::unreachable::{Surface, describe_unreachable};
+use crate::config::{SourceType, TlsConfig};
+use crate::error::{ConnectCause, Result, Said, Surface};
+use crate::unreachable::connect_failed;
 use crate::url_text::host_port_span;
 
-/// [`describe_connect_error`] for a driver that tells what its dial met apart from the error it returns.
-pub fn describe_connect_met(
+/// The error of a source dial of `url` that failed for `cause`.
+pub fn source_dial_failed(
+    engine: SourceType,
     url: &str,
-    err: anyhow::Error,
-    met: Option<crate::unreachable::DialFailure>,
+    cause: ConnectCause,
+    said: Said,
 ) -> anyhow::Error {
-    crate::error::coded_flat(
-        crate::error::codes::SOURCE_CONNECT_FAILED,
-        crate::unreachable::describe_met(url, Surface::Source, err, met),
-    )
-}
-
-/// Name the `url:` host and port when a connection failed before the server answered; other errors pass through unchanged.
-pub fn describe_connect_error(url: &str, err: anyhow::Error) -> anyhow::Error {
-    crate::error::coded_flat(
-        crate::error::codes::SOURCE_CONNECT_FAILED,
-        describe_unreachable(url, Surface::Source, err),
-    )
+    connect_failed(Surface::Source(engine.connect_hints()), url, cause, said)
 }
 
 /// Refuse a URL that carries no host authority (`mysql://`, `postgres:///db`) with a parse error that echoes no URL, before any engine setup hint can blanket it.

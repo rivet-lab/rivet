@@ -2,7 +2,7 @@
 
 pub mod mysql {
     pub use crate::mysql::{
-        MysqlEngine, MysqlProxyKind, MysqlSource, connect_pool, type_mappings_on,
+        MysqlEngine, MysqlProxyKind, MysqlSource, connect_pool, connect_session, type_mappings_on,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub mod fake_server {

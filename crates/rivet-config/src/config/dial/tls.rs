@@ -1,13 +1,13 @@
-//! Postgres transport security: [`TlsConfig`] into a `native_tls::TlsConnector`.
+//! Postgres transport security: [`TlsConfig`] into a `native_tls::TlsConnectorBuilder`.
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
 
-/// Build a `native_tls::TlsConnector` from a [`TlsConfig`] whose mode enforces TLS; the caller handles `TlsMode::Disable`.
-pub(crate) fn build_native_tls(cfg: &TlsConfig) -> Result<native_tls::TlsConnector> {
+/// The `native_tls` builder of a [`TlsConfig`] whose mode enforces TLS; the caller handles `TlsMode::Disable`.
+pub(crate) fn native_tls_builder(cfg: &TlsConfig) -> Result<native_tls::TlsConnectorBuilder> {
     debug_assert!(
         cfg.mode.is_enforced(),
-        "build_native_tls called with Disable mode"
+        "native_tls_builder called with Disable mode"
     );
 
     let mut builder = native_tls::TlsConnector::builder();
@@ -53,12 +53,7 @@ pub(crate) fn build_native_tls(cfg: &TlsConfig) -> Result<native_tls::TlsConnect
         builder.danger_accept_invalid_hostnames(true);
     }
 
-    builder.build().map_err(|e| {
-        crate::error::coded(
-            crate::error::codes::SOURCE_CONNECT_FAILED,
-            format!("tls: could not initialize native-tls connector: {}", e),
-        )
-    })
+    Ok(builder)
 }
 
 #[cfg(test)]
@@ -78,20 +73,21 @@ mod tests {
     fn an_unreadable_or_non_pem_ca_file_is_refused_by_code() {
         let mut c = cfg(TlsMode::VerifyFull);
         c.ca_file = Some("/nonexistent/rivet-test-ca.pem".into());
-        let err = build_native_tls(&c).unwrap_err();
+        let err = native_tls_builder(&c).map(drop).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CONFIG_TLS_CA_INVALID", 1);
         let f = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(f.path(), b"not a certificate").unwrap();
         c.ca_file = Some(f.path().to_string_lossy().into_owned());
-        let err = build_native_tls(&c).unwrap_err();
+        let err = native_tls_builder(&c).map(drop).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CONFIG_TLS_CA_INVALID", 1);
     }
 
     #[test]
     fn builder_succeeds_for_enforced_modes() {
-        assert!(build_native_tls(&cfg(TlsMode::Require)).is_ok());
-        assert!(build_native_tls(&cfg(TlsMode::VerifyCa)).is_ok());
-        assert!(build_native_tls(&cfg(TlsMode::VerifyFull)).is_ok());
+        let built = |mode| native_tls_builder(&cfg(mode)).is_ok_and(|b| b.build().is_ok());
+        assert!(built(TlsMode::Require));
+        assert!(built(TlsMode::VerifyCa));
+        assert!(built(TlsMode::VerifyFull));
     }
 
     #[test]
@@ -101,7 +97,7 @@ mod tests {
             ca_file: Some("/nonexistent/rivet-test-ca.pem".into()),
             ..Default::default()
         };
-        let err = build_native_tls(&c).unwrap_err();
+        let err = native_tls_builder(&c).map(drop).unwrap_err();
         assert!(err.to_string().contains("cannot read ca_file"), "{err}");
     }
 
@@ -114,7 +110,7 @@ mod tests {
             ca_file: Some(tmp.path().to_string_lossy().into_owned()),
             ..Default::default()
         };
-        let err = build_native_tls(&c).unwrap_err();
+        let err = native_tls_builder(&c).map(drop).unwrap_err();
         assert!(err.to_string().contains("not valid PEM"), "{err}");
     }
 }

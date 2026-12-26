@@ -40,9 +40,7 @@ fn expand_one(
     params: Option<&BTreeMap<String, String>>,
     out: &mut Vec<ExportConfig>,
 ) -> Result<()> {
-    let mut src = engines
-        .create_source(source)
-        .map_err(|e| crate::pipeline::single::attach_connect_hint(e, source))?;
+    let mut src = engines.create_source(source)?;
     let projected =
         crate::plan::build::project_table_read(Some(src.as_mut()), engines.of, source, export)?;
     let base_query = projected
