@@ -6502,6 +6502,24 @@ mod refusal_text_tests {
         let at = MysqlChangeStream::current_coordinates(&mut conn).unwrap();
         assert_eq!(at, ("binlog.000007".to_string(), 157));
 
+        const OLDER_LIST: (&str, Reply) = ("SHOW SLAVE HOSTS", Ok(&["1"]));
+        let asked = |url: &str| {
+            let mut conn = connect_conn(url, None).unwrap();
+            MysqlChangeStream::refuse_an_unreadable_log(&mut conn, DrainMode::Continuous)
+        };
+        asked(&scripted(&[
+            NO_PROXY,
+            ("SHOW REPLICAS", Err(UNKNOWN_STATEMENT)),
+            OLDER_LIST,
+        ]))
+        .unwrap();
+        asked(&scripted(&[
+            NO_PROXY,
+            ("SHOW REPLICAS", Err(PRIVILEGE_MISSING)),
+            OLDER_LIST,
+        ]))
+        .unwrap_err();
+
         let denied = scripted(&[
             NO_PROXY,
             ("SHOW BINARY LOG STATUS", Err(PRIVILEGE_MISSING)),
