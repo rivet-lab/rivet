@@ -279,7 +279,7 @@ fn promote_unique_key(cols: &mut [ColumnInfo], single_column_uniques: &[String])
     if let Some(c) = single_column_uniques
         .iter()
         .find_map(|u| cols.iter().position(|c| &c.name == u && !c.is_nullable))
-        .map(|i| &mut cols[i])
+        .and_then(|i| cols.get_mut(i))
     {
         c.is_primary_key = true;
         c.is_indexed = true;

@@ -37,12 +37,11 @@ pub fn wkb_hex_of_internal(internal: &[u8], remedy: &str) -> std::result::Result
             "a spatial value has SRID {srid}, which the hex_wkb form cannot carry (WKB holds no SRID, and a geographic SRS stores its axes in the other order than ST_AsBinary writes them); rivet refuses rather than delivering coordinates without their SRS. {remedy}"
         ));
     }
-    let well_formed =
-        wkb.len() >= 5 && wkb[0] == 1 && (1..=7).contains(&wkb[1]) && wkb[2..5] == [0, 0, 0];
+    let well_formed = matches!(wkb, [1, 1..=7, 0, 0, 0, ..]);
     if !well_formed {
         return Err(format!(
             "a spatial value does not hold little-endian WKB after its SRID (starts {}); rivet refuses rather than writing NULL",
-            crate::types::hex_bytes(&wkb[..wkb.len().min(5)])
+            crate::types::hex_bytes(wkb.get(..5).unwrap_or(wkb))
         ));
     }
     Ok(crate::types::hex_bytes(seeded!(

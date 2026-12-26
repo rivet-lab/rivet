@@ -10,10 +10,10 @@ use crate::load::target::{Targets, Warehouse};
 
 /// The target choice `rivet-load` receives as a value (Rule 7).
 #[derive(Debug)]
-pub struct Assembly;
+pub(crate) struct Assembly;
 
 /// The one target choice, shared by every load a command runs.
-pub fn targets() -> Arc<dyn Targets> {
+pub(crate) fn targets() -> Arc<dyn Targets> {
     Arc::new(Assembly)
 }
 
@@ -50,7 +50,7 @@ fn warehouse_of(target: &LoadTarget) -> &'static dyn Warehouse {
 }
 
 /// The one place a resolved plan's [`LoadTarget`] maps to a concrete [`TargetLoader`](crate::load::TargetLoader) adapter.
-pub fn build_loader(
+pub(crate) fn build_loader(
     plan: &crate::load::plan::LoadPlan,
     run_id: &str,
     journal: &crate::load::result::JobJournal,

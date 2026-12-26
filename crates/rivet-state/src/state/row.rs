@@ -94,70 +94,120 @@ fn pg_params(params: &[StateParam]) -> Vec<&(dyn postgres::types::ToSql + Sync)>
         .collect()
 }
 
-/// Column access over either backend's row.
-pub(super) trait StateRow {
-    fn text(&self, i: usize) -> String;
-    fn opt_text(&self, i: usize) -> Option<String>;
-    fn i64(&self, i: usize) -> i64;
-    fn opt_i64(&self, i: usize) -> Option<i64>;
-    fn opt_bool(&self, i: usize) -> Option<bool>;
+/// One row of either backend; a column its reader cannot hold is kept as the read's failure.
+pub(super) struct StateRow<'a> {
+    row: BackendRow<'a>,
+    refused: std::cell::RefCell<Option<anyhow::Error>>,
 }
 
-impl StateRow for rusqlite::Row<'_> {
-    fn text(&self, i: usize) -> String {
-        #[expect(clippy::unwrap_used)]
-        self.get(i).unwrap()
+enum BackendRow<'a> {
+    Sqlite(&'a rusqlite::Row<'a>),
+    Postgres(&'a postgres::Row),
+}
+
+impl<'a> StateRow<'a> {
+    /// `map` over `row`, or the coded refusal of the first column it could not read.
+    fn mapped<T>(row: BackendRow<'a>, map: impl Fn(&StateRow<'_>) -> T) -> Result<T> {
+        let read = StateRow {
+            row,
+            refused: std::cell::RefCell::default(),
+        };
+        let value = map(&read);
+        match read.refused.into_inner() {
+            Some(e) => Err(e),
+            None => Ok(value),
+        }
     }
-    fn opt_text(&self, i: usize) -> Option<String> {
-        #[expect(clippy::unwrap_used)]
-        self.get(i).unwrap()
+
+    /// The value read, or the type's default with the failure kept for [`Self::mapped`].
+    fn keep<T: Default>(&self, i: usize, read: Result<T>) -> T {
+        read.unwrap_or_else(|cause| {
+            self.refused
+                .borrow_mut()
+                .get_or_insert_with(|| unreadable_column(&self.name(i), &cause));
+            T::default()
+        })
     }
-    fn i64(&self, i: usize) -> i64 {
-        #[expect(clippy::unwrap_used)]
-        self.get(i).unwrap()
+
+    /// The name of column `i`, or its position when the row has no such column.
+    fn name(&self, i: usize) -> String {
+        match self.row {
+            BackendRow::Sqlite(r) => r.as_ref().column_name(i).ok().map(str::to_string),
+            BackendRow::Postgres(r) => r.columns().get(i).map(|c| c.name().to_string()),
+        }
+        .unwrap_or_else(|| format!("#{i}"))
     }
-    fn opt_i64(&self, i: usize) -> Option<i64> {
-        #[expect(clippy::unwrap_used)]
-        self.get(i).unwrap()
+
+    /// Column `i` as the backend's own reader of `T` gives it.
+    fn get<T>(&self, i: usize) -> T
+    where
+        T: Default + rusqlite::types::FromSql + for<'b> postgres::types::FromSql<'b>,
+    {
+        self.keep(
+            i,
+            match self.row {
+                BackendRow::Sqlite(r) => r.get(i).map_err(Into::into),
+                BackendRow::Postgres(r) => r.try_get(i).map_err(Into::into),
+            },
+        )
     }
-    fn opt_bool(&self, i: usize) -> Option<bool> {
-        #[expect(clippy::unwrap_used)]
-        self.get(i).unwrap()
+
+    pub(super) fn text(&self, i: usize) -> String {
+        self.get(i)
+    }
+    pub(super) fn opt_text(&self, i: usize) -> Option<String> {
+        self.get(i)
+    }
+    pub(super) fn i64(&self, i: usize) -> i64 {
+        match self.row {
+            BackendRow::Sqlite(_) => self.get(i),
+            BackendRow::Postgres(r) => self.keep(
+                i,
+                pg_int(r, i).and_then(|v| v.ok_or_else(|| pg_mismatch("it is NULL"))),
+            ),
+        }
+    }
+    pub(super) fn opt_i64(&self, i: usize) -> Option<i64> {
+        match self.row {
+            BackendRow::Sqlite(_) => self.get(i),
+            BackendRow::Postgres(r) => self.keep(i, pg_int(r, i)),
+        }
+    }
+    pub(super) fn opt_bool(&self, i: usize) -> Option<bool> {
+        self.get(i)
     }
 }
 
-impl StateRow for postgres::Row {
-    fn text(&self, i: usize) -> String {
-        self.get(i)
-    }
-    fn opt_text(&self, i: usize) -> Option<String> {
-        self.get(i)
-    }
-    fn i64(&self, i: usize) -> i64 {
-        pg_int(self, i)
-            .unwrap_or_else(|| panic!("state column {} is NULL", self.columns()[i].name()))
-    }
-    fn opt_i64(&self, i: usize) -> Option<i64> {
-        pg_int(self, i)
-    }
-    fn opt_bool(&self, i: usize) -> Option<bool> {
-        self.get(i)
-    }
+/// The coded refusal of a state column that does not hold what rivet stores there.
+fn unreadable_column(name: &str, cause: &anyhow::Error) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::STATE_BACKEND_FAILED,
+        format!("state column {name} cannot be read: {cause:#}"),
+    )
+}
+
+/// Why a PostgreSQL state column holds no integer.
+fn pg_mismatch(why: &str) -> anyhow::Error {
+    crate::error::coded(crate::error::codes::STATE_BACKEND_FAILED, why)
 }
 
 /// Read Postgres column `i` of any integer width (INT2/INT4/INT8) as i64.
-fn pg_int(row: &postgres::Row, i: usize) -> Option<i64> {
+fn pg_int(row: &postgres::Row, i: usize) -> Result<Option<i64>> {
     use postgres::types::Type;
-    let col = &row.columns()[i];
-    match *col.type_() {
-        Type::INT2 => row.get::<_, Option<i16>>(i).map(i64::from),
-        Type::INT4 => row.get::<_, Option<i32>>(i).map(i64::from),
-        Type::INT8 => row.get(i),
-        ref other => panic!(
-            "state column {} is {other}, not an integer (INT2/INT4/INT8)",
-            col.name()
-        ),
-    }
+    let col = row
+        .columns()
+        .get(i)
+        .ok_or_else(|| pg_mismatch("the row has no such column"))?;
+    Ok(match *col.type_() {
+        Type::INT2 => row.try_get::<_, Option<i16>>(i)?.map(i64::from),
+        Type::INT4 => row.try_get::<_, Option<i32>>(i)?.map(i64::from),
+        Type::INT8 => row.try_get(i)?,
+        ref other => {
+            return Err(pg_mismatch(&format!(
+                "it is {other}, not an integer (INT2/INT4/INT8)"
+            )));
+        }
+    })
 }
 
 impl StateStore {
@@ -166,21 +216,24 @@ impl StateStore {
         &self,
         sql: &str,
         params: &[StateParam],
-        map: impl Fn(&dyn StateRow) -> T,
+        map: impl Fn(&StateRow<'_>) -> T,
     ) -> Result<Vec<T>> {
         match &self.conn {
             StateConn::Sqlite(c) => {
                 let mut stmt = c.prepare(sql)?;
-                let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
-                    Ok(map(row))
-                })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(Into::into)
+                let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next()? {
+                    out.push(StateRow::mapped(BackendRow::Sqlite(row), &map)?);
+                }
+                Ok(out)
             }
             StateConn::Postgres(client) => {
                 let mut c = client.borrow_mut();
                 let rows = c.query(&pg_sql(sql), &pg_params(params))?;
-                Ok(rows.iter().map(|row| map(row)).collect())
+                rows.iter()
+                    .map(|row| StateRow::mapped(BackendRow::Postgres(row), &map))
+                    .collect()
             }
         }
     }
@@ -190,7 +243,7 @@ impl StateStore {
         &self,
         sql: &str,
         params: &[StateParam],
-        map: impl Fn(&dyn StateRow) -> T,
+        map: impl Fn(&StateRow<'_>) -> T,
     ) -> Result<Option<T>> {
         Ok(self.query(sql, params, map)?.into_iter().next())
     }
@@ -354,30 +407,50 @@ mod tests {
                 &[],
             )
             .unwrap();
-        let r: &dyn StateRow = &row;
-        assert_eq!((r.i64(0), r.i64(1), r.i64(2)), (-7, 70000, 5_000_000_000));
-        assert_eq!((r.opt_i64(1), r.opt_i64(3)), (Some(70000), None));
-        let msg = |f: &dyn Fn()| {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the test catches the panic it provokes"
-            )]
-            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-            let e = caught.unwrap_err();
-            e.downcast_ref::<String>().cloned().unwrap_or_default()
-        };
+        let read = |i: usize| StateRow::mapped(BackendRow::Postgres(&row), |r| r.i64(i));
+        let opt = |i: usize| StateRow::mapped(BackendRow::Postgres(&row), |r| r.opt_i64(i));
         assert_eq!(
-            msg(&|| {
-                r.i64(3);
-            }),
-            "state column d is NULL"
+            (read(0).unwrap(), read(1).unwrap(), read(2).unwrap()),
+            (-7, 70000, 5_000_000_000)
         );
+        assert_eq!((opt(1).unwrap(), opt(3).unwrap()), (Some(70000), None));
+        for (got, says) in [
+            (read(3).map(|_| ()), "state column d cannot be read: "),
+            (opt(4).map(|_| ()), "state column e cannot be read: "),
+            (read(9).map(|_| ()), "state column #9 cannot be read: "),
+        ] {
+            let e = got.unwrap_err();
+            crate::error::assert_coded(&e, "RIVET_STATE_BACKEND_FAILED", 1);
+            assert!(format!("{e:#}").contains(says), "{e:#}");
+        }
+    }
+
+    /// A SQLite column holding another type than rivet stores is a coded refusal that names it, never a panic.
+    #[test]
+    fn a_state_column_of_another_type_is_refused_by_name() {
+        let s = StateStore::open_in_memory().unwrap();
+        let read = |sql: &str| s.query(sql, &[], |r| (r.text(0), r.i64(1), r.opt_bool(2)));
         assert_eq!(
-            msg(&|| {
-                r.opt_i64(4);
-            }),
-            "state column e is text, not an integer (INT2/INT4/INT8)"
+            read("SELECT 'a', 1, NULL").unwrap(),
+            [("a".to_string(), 1, None)]
         );
+        for (sql, column) in [
+            ("SELECT x'ff' AS name, 1, NULL", "name"),
+            ("SELECT 'a', 'many' AS total, NULL", "total"),
+            ("SELECT 'a', NULL AS total, 'no' AS done", "total"),
+            ("SELECT 'a', 1", "#2"),
+        ] {
+            let e = read(sql).unwrap_err();
+            assert_eq!(
+                crate::error::code_of(&e),
+                Some(crate::error::codes::STATE_BACKEND_FAILED),
+                "{sql}"
+            );
+            assert!(
+                format!("{e:#}").contains(&format!("state column {column} cannot be read")),
+                "{sql}: {e:#}"
+            );
+        }
     }
 
     const INSERT: &str = "INSERT INTO export_state (export_name, last_cursor_value, last_run_at) \

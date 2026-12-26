@@ -512,7 +512,11 @@ pub(super) fn trim_probe_error(err: &anyhow::Error) -> String {
     .filter_map(|m| lower.find(m))
     .min();
     let mut out = match cut {
-        Some(i) => flat[..i].trim_end_matches([' ', ',']).to_string(),
+        Some(i) => flat
+            .get(..i)
+            .unwrap_or(&flat)
+            .trim_end_matches([' ', ','])
+            .to_string(),
         None => raw.trim().to_string(),
     };
     const MAX: usize = 1200;
