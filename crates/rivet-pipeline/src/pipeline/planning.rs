@@ -1,6 +1,6 @@
 //! The decisions `run` takes before its first write, taken by `check`, `doctor` and `plan` through the same functions.
 
-use super::cdc_admission::{AdmittedStream, Stream};
+use super::cdc_admission::{AdmittedStream, Asker, Stream};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -385,7 +385,7 @@ pub fn plan_run(
             export,
             config_path,
         };
-        let admitted = AdmittedStream::of(stream, state.as_ref(), shared, false)
+        let admitted = AdmittedStream::of(stream, state.as_ref(), shared, Asker::Rehearsal)
             .and_then(AdmittedStream::rehearse)
             .and_then(|legs| {
                 refuse_recorded_unit(engines, state.as_ref(), config, export, config_dir, params)
@@ -893,6 +893,7 @@ mod tests {
         let readable = crate::source::cdc::ReadableColumns {
             columns: vec!["id".into()],
             select: "SELECT id FROM t".into(),
+            unreadable: Vec::new(),
         };
         let ask = |catalog: ScriptedCatalog, grants: bool| {
             let mut src = ScriptedSource::over(catalog);

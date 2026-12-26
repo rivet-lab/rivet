@@ -6307,6 +6307,25 @@ seeds:
         switch: column-grants-boundary-unsaid
         cells: [a_view_account_delivers_no_hidden_field_by_name_or_value_in_batch_mongo]
 
+  - name: column-grants-left-out-unsaid
+    class: "under `columns_from: grants` a column the account may not SELECT is left out of a CDC run's output with no word, so a column added later is missing and nobody is told, exit 0"
+    history: "issue #1855 (2026-12-25); RED on 0.34.0: the run after an ADD COLUMN without a grant writes no log line"
+    scope: source
+    engines:
+      postgres:
+        switch: column-grants-left-out-unsaid
+        cells: [a_cdc_run_under_column_grants_delivers_no_hidden_value_postgres]
+      mssql:
+        switch: column-grants-left-out-unsaid
+        cells: [a_cdc_run_under_column_grants_delivers_no_hidden_value_mssql]
+      mysql:
+        switch: column-grants-left-out-unsaid
+        cells: [a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql]
+      oracle:
+        na: "Oracle has no column-level SELECT: a table is readable whole or not at all, so no single column is left out for want of a grant"
+      mongo:
+        na: "MongoDB lists no fields to compare with: the fields are the ones of the view the operator wrote"
+
   - name: column-grants-schema-change-names-no-column
     class: "the refusal of a changed column set under `columns_from: grants` says only that something changed: the operator is not told which column appeared or was lost, nor the two ways it happens"
     history: "PR #719 review B8 (2026-10-29); RED from this patch: the refusal text carries no gained/lost column"
@@ -9317,6 +9336,23 @@ seeds:
         na: "the describe call names the statement itself"
       mongo:
         na: "a document store has no literal column"
+
+  - name: check-skips-the-first-slot
+    class: "check and doctor pass a PostgreSQL change stream whose first run the server refuses to start: a table without a replica identity, a short publication of the operator's own, an account that may not publish or read a slot"
+    history: "2026-12-25: `check` and `doctor` exit 0 and the first `run` refuses RIVET_SOURCE_CDC_PREREQUISITE, because the slot and the publication were asked about only when they were created"
+    scope: source
+    switch: check-skips-the-first-slot
+    engines:
+      postgres:
+        cells: [a_first_stream_postgres_cannot_start_is_refused_by_every_command]
+      mysql:
+        na: "the first run creates nothing on the source, it notes a binlog position"
+      mssql:
+        na: "the first run creates nothing on the source: the capture instance is the operator's"
+      oracle:
+        na: "the first run creates nothing on the source, it notes an SCN"
+      mongo:
+        na: "the first run creates nothing on the source, it notes a resume token"
 
   - name: check-run-refusal-split
     class: "check, plan and doctor pass a batch export that run then refuses by code: a column the export's format cannot write (csv of a nested list; parquet of a negative-scale decimal) and a column no Arrow type carries and no `columns:` entry declares, because those two refusals were raised only where run opens its writer or converts a row"
