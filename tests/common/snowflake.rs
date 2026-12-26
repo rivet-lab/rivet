@@ -1,6 +1,7 @@
 //! A live Snowflake target for a rig: the `load:` line, and the cleanup of what a cell created.
 
-use super::bigquery::{gcs_delete_prefix, gcs_list, gcs_put, staging_bucket_or_skip};
+use crate::common::bigquery::{gcs_delete_prefix, gcs_list, gcs_put, staging_bucket_or_skip};
+use crate::common::sf_reader;
 
 /// One cell's Snowflake target: a schema the stand owns and the cell's own GCS prefix.
 pub struct SfLive {
@@ -31,8 +32,8 @@ impl SfLive {
     pub fn from_env(label: &str) -> Option<Self> {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         let Some(connection) = var("RIVET_SF_CONNECTION") else {
-            super::skip_needs(
-                super::Need::Credential,
+            crate::common::skip_needs(
+                crate::common::Need::Credential,
                 &format!("{label}: RIVET_SF_CONNECTION is unset (no Snowflake stand)"),
             );
             return None;
@@ -52,7 +53,7 @@ impl SfLive {
             schema: need("RIVET_SF_SCHEMA"),
             integration: need("RIVET_SF_STORAGE_INTEGRATION"),
             bucket,
-            prefix: format!("rivet-live/{}", super::unique_name(label)),
+            prefix: format!("rivet-live/{}", crate::common::unique_name(label)),
         })
     }
 
@@ -87,7 +88,7 @@ impl SfLive {
 
     /// Every row of `sql`, read through the DuckDB reader (a second client, never rivet's own transport).
     pub fn read(&self, sql: &str) -> Vec<Vec<serde_json::Value>> {
-        super::sf_reader::snowflake_rows(&self.connection, &self.database, &self.warehouse, sql)
+        sf_reader::snowflake_rows(&self.connection, &self.database, &self.warehouse, sql)
             .unwrap_or_else(|e| panic!("{e}"))
     }
 

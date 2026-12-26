@@ -1,13 +1,14 @@
 //! **Layer: Execution**
 
+use anyhow::OrCode as _;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 
-use super::ExportSink;
 use crate::error::Result;
+use crate::pipeline::sink::ExportSink;
 use crate::plan::ResolvedRunPlan;
 use crate::source::BatchSink;
 
@@ -67,7 +68,8 @@ impl PipelinedSink {
                     }
                 }
                 Ok(sink)
-            })?;
+            })
+            .or_code(&crate::error::codes::RUN_PART_NOT_WRITTEN)?;
         Ok(Self {
             tx: Some(tx),
             worker: Some(worker),
@@ -156,7 +158,7 @@ impl BatchSink for PipelinedSink {
 
 #[cfg(test)]
 mod tests {
-    use super::PipelinedSink;
+    use crate::pipeline::sink::pipelined::PipelinedSink;
 
     /// `RIVET_PIPELINE_WRITES` unset gives the default depth, `0` turns the worker off, a count sets it.
     #[test]

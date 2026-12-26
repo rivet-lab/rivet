@@ -462,6 +462,30 @@ scenarios:
     mssql: { test: refusal_load_short_part_chunked_mssql }
     oracle: { test: refusal_load_short_part_chunked_oracle }
 
+  - id: run_quality_failed
+    what: "RIVET_RUN_QUALITY_FAILED: an export under its `quality: row_count_min` exits 3 and publishes no `_SUCCESS`"
+    code: [RIVET_RUN_QUALITY_FAILED]
+    varies: none
+    cell: { test: quality_gate_failure_exits_data_integrity_3 }
+
+  - id: run_reconcile_mismatch
+    what: "RIVET_RUN_RECONCILE_MISMATCH: `rivet reconcile` over a source that lost a row since the export exits 3"
+    code: [RIVET_RUN_RECONCILE_MISMATCH]
+    varies: none
+    cell: { test: reconcile_mismatch_exits_data_integrity_3 }
+
+  - id: run_retry_would_duplicate
+    what: "RIVET_RUN_RETRY_WOULD_DUPLICATE: a transient failure after parts were written, in a mode that cannot tell which rows it delivered, is not retried"
+    code: [RIVET_RUN_RETRY_WOULD_DUPLICATE]
+    varies: none
+    cell: { test: duplicate_guard_is_typed_data_integrity_exit_3 }
+
+  - id: run_schema_drift
+    what: "RIVET_RUN_SCHEMA_DRIFT: a column retyped at the source since the stored baseline exits 4 under `on_schema_drift: fail`"
+    code: [RIVET_RUN_SCHEMA_DRIFT]
+    varies: none
+    cell: { test: the_chunked_gate_judges_the_catalog_mappings_against_the_stored_baseline }
+
   - id: refusal_plan_artifact_stale
     what: "RIVET_PLAN_ARTIFACT_STALE: a plan artifact older than 24 h, or whose cursor snapshot the state no longer matches, applied without `--force`"
     code: [RIVET_PLAN_ARTIFACT_STALE]
@@ -752,6 +776,16 @@ scenarios:
     mssql: { test: mssql_cdc_log_gone_before_the_first_changes_run_is_refused }
     oracle: { test: oracle_cdc_log_gone_before_the_first_changes_run_is_refused }
     mongo: { test: mongo_cdc_log_gone_before_the_first_changes_run_is_refused }
+
+  - id: cdc_added_column_the_server_fills
+    what: "a column added with a default: the rows not changed since hold a value the log never carried. On PostgreSQL (both slot kinds), MySQL and Oracle the run takes that value from the source's catalog, a run open at the time too (Oracle has none), and the ClickHouse table holds it in every earlier row, while a NULL written later stays NULL. Where each row has a value of its own (`random()`, a generated column) `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, until the stream is re-baselined or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, and MongoDB logs each document it fills."
+    code: [RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED]
+    needs: [mode_cdc]
+    postgres: { test: an_added_column_the_server_fills_reaches_the_earlier_rows_postgres }
+    mysql: { test: an_added_column_the_server_fills_reaches_the_earlier_rows_mysql }
+    mssql: { test: an_added_column_the_server_fills_reaches_the_earlier_rows_mssql }
+    oracle: { test: an_added_column_the_server_fills_reaches_the_earlier_rows_oracle }
+    mongo: { test: an_added_column_the_server_fills_reaches_the_earlier_rows_mongo }
 
   - id: cdc_table_put_back_is_refused_until_rebaselined
     what: "a table taken out of `tables:` and put back is not continued over its old baseline: it is refused (RIVET_STATE_CDC_TABLE_REJOINED, exit 5) on every run until its files are moved out and its `cdc_snapshot` row deleted, and moving only the files is refused again; the next run re-reads the table and captures it again, and the destination then holds the source."

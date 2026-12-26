@@ -15,12 +15,12 @@ fn postgres_denied() -> anyhow::Error {
     use crate::connect::postgres::wire_recorder::{Answer, answering_server};
     let (url, _queries) = answering_server(Answer::Error("42501"));
     let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
-    anyhow::Error::new(client.query("SELECT 1", &[]).expect_err("refused"))
+    anyhow::Error::uncoded(client.query("SELECT 1", &[]).expect_err("refused"))
 }
 
 /// The MySQL server's ER_TABLEACCESS_DENIED_ERROR (1142).
 fn mysql_denied() -> anyhow::Error {
-    anyhow::Error::new(::mysql::Error::MySqlError(::mysql::MySqlError {
+    anyhow::Error::uncoded(::mysql::Error::MySqlError(::mysql::MySqlError {
         state: "42000".into(),
         message: "SELECT command denied to user 'u' for table 't'".into(),
         code: 1142,
@@ -69,7 +69,7 @@ fn a_denial_any_server_raised_is_coded_on_every_source_type() {
                 crate::engines::ENGINES,
                 CaptureMeta::Lent(&mut src),
                 (crate::engines::ENGINES.of)(t),
-                "",
+                &crate::secret::Secret::new(""),
                 None,
             )
             .and_then(|mut r| {

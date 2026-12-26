@@ -333,10 +333,10 @@ fn a_column_grant_account_reads_only_its_columns_in_every_batch_mode_mysql() {
             .source_line("columns_from: grants")
             .into_full_batch()
             .restage(mode, lines);
-        let check = rig.cli(&["check"]);
+        let check = rig.cli(&["check", "--strict"]);
         assert!(
             check.status.success(),
-            "{mode}: check under a column grant:\n{}",
+            "{mode}: check --strict under a column grant:\n{}",
             String::from_utf8_lossy(&check.stderr)
         );
         rig.run_ok();
@@ -1483,34 +1483,42 @@ fn said_by(out: &std::process::Output) -> String {
     )
 }
 
+/// `run` and `check` over `source` refuse the cursor and the chunk key `column` its login may not read, by one code and before any write.
+pub(crate) fn a_hidden_cursor_or_chunk_column_is_refused(column: &str, source: impl Fn() -> Rig) {
+    for (what, mode, more) in [
+        ("cursor_column", "incremental", None),
+        ("chunk_by_key", "chunked", Some("chunk_size: 1")),
+    ] {
+        let key = format!("{what}: {column}");
+        let lines: Vec<&str> = std::iter::once(key.as_str()).chain(more).collect();
+        let rig = source()
+            .source_line("columns_from: grants")
+            .into_full_batch()
+            .restage(mode, &lines);
+        for command in ["run", "check"] {
+            let out = rig.cli(&[command]);
+            let said = said_by(&out);
+            assert_refused(&out, Refused::by_code("RIVET_SOURCE_COLUMNS_UNREADABLE", 1));
+            assert!(
+                said.contains(&format!("`{column}`"))
+                    && said.contains(what)
+                    && !said.contains("ERROR 1054"),
+                "{command}, {what}: the refusal names the column and the setting, not the server's error:\n{said}"
+            );
+        }
+        assert_refused_before_any_write(&rig.out_dir(), &rig.checkpoint());
+    }
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_mysql() {
     let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded("cg_cur");
     let user = GrantUser::select_only(&table, "id, name");
-    for (what, mode, lines) in [
-        ("cursor_column", "incremental", &["cursor_column: pass"][..]),
-        (
-            "chunk_by_key",
-            "chunked",
-            &["chunk_by_key: pass", "chunk_size: 1"][..],
-        ),
-    ] {
-        let rig = Rig::mysql_cdc(&table)
-            .source_url(&user.url())
-            .source_line("columns_from: grants")
-            .into_full_batch()
-            .restage(mode, lines);
-        let out = rig.run();
-        let said = said_by(&out);
-        assert_refused(&out, Refused::by_code("RIVET_SOURCE_COLUMNS_UNREADABLE", 1));
-        assert!(
-            said.contains("`pass`") && said.contains(what) && !said.contains("ERROR 1054"),
-            "{what}: the refusal names the column and the setting, not the server's error:\n{said}"
-        );
-        assert_refused_before_any_write(&rig.out_dir(), &rig.checkpoint());
-    }
+    a_hidden_cursor_or_chunk_column_is_refused("pass", || {
+        Rig::mysql_cdc(&table).source_url(&user.url())
+    });
 }
 
 #[test]
@@ -3534,7 +3542,7 @@ pub(crate) fn a_stream_waits_for_each_right() {
         let on_the_server = |sql: String| root().query_drop(sql).unwrap();
         on_the_server(format!("REVOKE {right} ON *.* FROM '{}'@'%'", user.0));
         let rig = Rig::mysql_cdc(&table).source_url(&user.url());
-        refused_until(right, &rig, || {
+        unreadable_until(right, &rig, || {
             on_the_server(format!("GRANT {right} ON *.* TO '{}'@'%'", user.0))
         });
     }

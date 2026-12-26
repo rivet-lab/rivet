@@ -16,14 +16,21 @@ use crate::source::engine_interface::{
     CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
     no_key_ranges,
 };
+use crate::source::postgres;
+use crate::source::postgres::cdc;
+use crate::source::postgres::column_grants;
+use crate::source::postgres::init;
+use crate::source::postgres::pgoutput_stream;
+use crate::source::postgres::preflight;
+use crate::source::postgres::slots;
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The PostgreSQL engine, as the shared source code asks it.
 pub struct PostgresEngine;
 
 /// The slot and publication a stream reads through.
-pub(super) fn slot_of<'a>(at: &CdcAnchor<'a>) -> super::pgoutput_stream::SlotRef<'a> {
-    super::pgoutput_stream::SlotRef {
+pub(super) fn slot_of<'a>(at: &CdcAnchor<'a>) -> pgoutput_stream::SlotRef<'a> {
+    pgoutput_stream::SlotRef {
         slot: at.slot,
         publication: at.publication.unwrap_or(at.slot),
         tables: at.tables,
@@ -41,7 +48,7 @@ impl EngineInterface for PostgresEngine {
     }
 
     fn init(&self) -> crate::source::init::InitEngine {
-        super::init::answers()
+        init::answers()
     }
 
     fn connect(
@@ -50,11 +57,13 @@ impl EngineInterface for PostgresEngine {
         tls: Option<&TlsConfig>,
         _mongo: Option<&MongoConfig>,
     ) -> Result<Box<dyn Source>> {
-        Ok(Box::new(super::PostgresSource::connect_with_tls(url, tls)?))
+        Ok(Box::new(postgres::PostgresSource::connect_with_tls(
+            url, tls,
+        )?))
     }
 
     fn columns_from_grants_boundary(&self) -> &'static str {
-        super::column_grants::BOUNDARY
+        column_grants::BOUNDARY
     }
 
     fn resolve_column_grants(
@@ -65,11 +74,11 @@ impl EngineInterface for PostgresEngine {
         declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
-        super::column_grants::resolve_grants(url, tls, tables, declared)
+        column_grants::resolve_grants(url, tls, tables, declared)
     }
 
     fn column_denied_by_server(&self, err: &anyhow::Error) -> Option<String> {
-        super::column_grants::denied_by_server(err)
+        column_grants::denied_by_server(err)
     }
 
     fn refuse_unmet_cdc_prerequisites(
@@ -81,7 +90,7 @@ impl EngineInterface for PostgresEngine {
         _capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
-        super::cdc::PgChangeStream::refuse_unmet_prerequisites(
+        cdc::PgChangeStream::refuse_unmet_prerequisites(
             url,
             tls,
             tables,
@@ -91,7 +100,7 @@ impl EngineInterface for PostgresEngine {
     }
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
-        drop(super::cdc::PgChangeStream::open(
+        drop(cdc::PgChangeStream::open(
             anchor.url,
             slot_of(anchor),
             anchor.prior,
@@ -107,15 +116,15 @@ impl EngineInterface for PostgresEngine {
     }
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
-        super::cdc::refuse_a_lost_position(at.url, at.tls, slot_of(at), at.prior, at.checkpoint)
+        cdc::refuse_a_lost_position(at.url, at.tls, slot_of(at), at.prior, at.checkpoint)
     }
 
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
-        super::cdc::refuse_an_unpublished_table(at.url, at.tls, slot_of(at))
+        cdc::refuse_an_unpublished_table(at.url, at.tls, slot_of(at))
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {
-        &super::cdc::CELL_RULES
+        &cdc::CELL_RULES
     }
 
     fn open_change_stream(
@@ -127,9 +136,9 @@ impl EngineInterface for PostgresEngine {
         let opts = &cfg.opts;
         let prior = prior_run(cfg)?;
         Ok(Box::new(
-            super::cdc::PgChangeStream::open(
+            cdc::PgChangeStream::open(
                 url,
-                super::pgoutput_stream::SlotRef {
+                pgoutput_stream::SlotRef {
                     slot: &opts.slot,
                     publication: opts.publication.as_deref().unwrap_or(&opts.slot),
                     tables: &opts.configured_tables,
@@ -169,7 +178,7 @@ impl EngineInterface for PostgresEngine {
     }
 
     fn cdc_slots(&self) -> Option<&'static dyn CdcSlots> {
-        Some(&super::slots::PgSlots)
+        Some(&slots::PgSlots)
     }
 
     fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
@@ -204,7 +213,7 @@ impl EngineInterface for PostgresEngine {
     }
 
     fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
-        super::preflight::open(source)
+        preflight::open(source)
     }
 
     fn refuse_uncapturable_cdc_tables(
@@ -222,8 +231,8 @@ impl EngineInterface for PostgresEngine {
         tls: Option<&TlsConfig>,
         tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
-        let mut client = super::connect_client(url, tls)?;
-        super::column_grants::readable_columns_of(&mut client, tables)
+        let mut client = postgres::connect_client(url, tls)?;
+        column_grants::readable_columns_of(&mut client, tables)
     }
 
     fn capture_instance_relation(

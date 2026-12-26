@@ -2,8 +2,8 @@
 
 use serde::Serialize;
 
-use super::target::{ExportTarget, TargetColumnSpec, TargetInput, TargetStatus};
-use super::{Delivery, TextForm, TypeMapping};
+use crate::types::target::{ExportTarget, TargetColumnSpec, TargetInput, TargetStatus};
+use crate::types::{Delivery, TextForm, TypeMapping};
 
 /// The closed outcome of one column, as one source engine's mapper delivers it, in one target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

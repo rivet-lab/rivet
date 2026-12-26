@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::error::Result;
 use crate::pipeline::RunSummary;
+use crate::pipeline::chunked;
 use crate::pipeline::retry::{Attempt, RetryClass, classify_error, retry_backoff_ms, should_retry};
 use crate::plan::ResolvedRunPlan;
 
@@ -18,12 +19,8 @@ pub(super) struct RetryTally {
 impl RetryTally {
     /// Add the counts to the summary and zero them.
     pub(super) fn fold_into(&self, summary: &mut RunSummary) {
-        summary.retries = summary
-            .retries
-            .saturating_add(self.retries.swap(0, Ordering::Relaxed));
-        summary.reconnects = summary
-            .reconnects
-            .saturating_add(self.reconnects.swap(0, Ordering::Relaxed));
+        summary.retries += self.retries.swap(0, Ordering::Relaxed);
+        summary.reconnects += self.reconnects.swap(0, Ordering::Relaxed);
     }
 }
 
@@ -34,7 +31,7 @@ pub(super) fn reuses_idle_connection(attempt: u32) -> bool {
 
 /// A source for `attempt`: an idle connection on the first, a fresh one on a retry.
 pub(super) fn open_for_attempt(
-    idle: &super::IdleSources,
+    idle: &chunked::IdleSources,
     cfg: &crate::config::SourceConfig,
     attempt: u32,
 ) -> Result<Box<dyn crate::source::Source>> {
@@ -130,11 +127,19 @@ mod tests {
         p
     }
 
+    /// A dropped connection.
+    fn reset() -> anyhow::Error {
+        crate::test_stub::socket_failed(
+            std::io::ErrorKind::ConnectionReset,
+            "connection reset by peer",
+        )
+    }
+
     /// Drives `run_with_retries` with an export that fails `fails` times with `err`.
     fn drive(
         max_retries: u32,
         fails: usize,
-        err: &str,
+        err: impl Fn() -> anyhow::Error,
     ) -> (Result<u32>, Vec<u32>, Option<u32>, RunSummary) {
         let tally = RetryTally::default();
         let opened = RefCell::new(Vec::new());
@@ -151,7 +156,7 @@ mod tests {
             |src: &mut u32| {
                 calls.set(calls.get() + 1);
                 if calls.get() <= fails {
-                    return Err(test_anyhow!("{err}"));
+                    return Err(err());
                 }
                 Ok(*src)
             },
@@ -164,7 +169,7 @@ mod tests {
 
     #[test]
     fn a_chunk_retries_transient_failures_and_keeps_the_winning_source() {
-        let (r, opened, kept, s) = drive(3, 2, "connection reset by peer");
+        let (r, opened, kept, s) = drive(3, 2, reset);
         assert_eq!(r.unwrap(), 2, "the third attempt's source exported");
         assert_eq!(opened, vec![0, 1, 2], "one open per attempt");
         assert_eq!(kept, Some(2));
@@ -177,7 +182,7 @@ mod tests {
 
     #[test]
     fn a_chunk_gives_up_after_max_retries_with_the_last_error() {
-        let (r, opened, kept, s) = drive(2, 5, "connection reset by peer");
+        let (r, opened, kept, s) = drive(2, 5, reset);
         assert!(r.unwrap_err().to_string().contains("connection reset"));
         assert_eq!(opened, vec![0, 1, 2]);
         assert_eq!(kept, None, "a failed chunk's connection is not kept");
@@ -186,7 +191,7 @@ mod tests {
 
     #[test]
     fn a_permanent_error_is_not_retried() {
-        let (r, opened, _, s) = drive(3, 1, "syntax error at or near SELECT");
+        let (r, opened, _, s) = drive(3, 1, || test_anyhow!("syntax error at or near SELECT"));
         assert!(r.is_err());
         assert_eq!(opened, vec![0]);
         assert_eq!((s.retries, s.reconnects), (0, 0));
@@ -194,7 +199,14 @@ mod tests {
 
     #[test]
     fn a_same_connection_retry_is_not_counted_as_a_reconnect() {
-        let (r, _, _, s) = drive(3, 1, "deadlock detected");
+        let (r, _, _, s) = drive(3, 1, || {
+            let same = RetryClass::Transient {
+                needs_reconnect: false,
+                extra_delay_ms: 0,
+            };
+            let code = crate::error::codes::SOURCE_QUERY_FAILED;
+            anyhow::Error::new(crate::error::CodedError::new(code, "deadlock detected").over(same))
+        });
         assert!(r.is_ok());
         assert_eq!((s.retries, s.reconnects), (1, 0));
     }
@@ -209,7 +221,10 @@ mod tests {
             &tally,
             |_| {
                 opens.set(opens.get() + 1);
-                Err(test_anyhow!("connection refused"))
+                Err(crate::test_stub::socket_failed(
+                    std::io::ErrorKind::ConnectionRefused,
+                    "connection refused",
+                ))
             },
             |s: &mut u32| Ok(*s),
             |_| {},

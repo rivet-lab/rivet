@@ -1623,7 +1623,10 @@ fn oracle_cdc_refuses_a_table_it_cannot_resolve_before_the_first_ack() {
     let err = rig(&t, &ckpt, &d.path().join("out"))
         .tables(&[real.as_str(), typo.as_str()])
         .run_expect_fail();
-    assert!(err.contains("not found or not readable"), "{err}");
+    assert!(
+        err.contains("[RIVET_SOURCE_TABLE_NOT_FOUND]") && err.contains("not found or not readable"),
+        "{err}"
+    );
     assert!(
         !ckpt.exists(),
         "no anchor is written for a config that cannot run"

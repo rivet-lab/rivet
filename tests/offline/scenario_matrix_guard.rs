@@ -1,6 +1,6 @@
 //! Every scenario-sourced matrix in `docs/` and its wrapper cells are the generator's output over the registry of tests/scenarios (ADR-0042 D8 amendment of 2026-12-21).
 
-use super::chunking_matrix_guard::{all_fn_names, test_fns_of};
+use crate::chunking_matrix_guard::{all_fn_names, test_fns_of};
 use rivet::config::capability::{Capability, EngineCapabilities as _};
 use rivet::config::capability_cells::cell;
 use rivet::config::load::{LoadTargetKind, PartitionForm};
@@ -13,6 +13,7 @@ use rivet_scenarios::attr::{
     Axis, Body, Column, Decl, External, ExternalPerSource, Matrix, Ran, Scenario,
     codes_without_a_row, matrix_columns,
 };
+use rivet_scenarios::cdc_axis::{self, CdcDrill, CdcField, CdcHook, CdcPromise, GradedBy};
 use rivet_scenarios::cdc_flag::{self, CdcFlag};
 use rivet_scenarios::csv::CsvPromise;
 use rivet_scenarios::fuzz::{FuzzTarget, UNFUZZED};
@@ -78,7 +79,7 @@ fn registry() -> serde_json::Value {
     serde_json::json!({ "matrices": matrices, "artifacts": artifacts(), "runners": runners() })
 }
 
-/// Every derived row of `matrix`: the common kinds, the partition forms, the source methods, the fuzz targets or the `rivet cdc` flags it lists.
+/// Every derived row of `matrix`: the common kinds, the partition forms, the source methods, the fuzz targets the `rivet cdc` flags or the stream axes it lists.
 fn derived(matrix: Matrix) -> Vec<serde_json::Value> {
     [
         kinds(matrix),
@@ -86,6 +87,7 @@ fn derived(matrix: Matrix) -> Vec<serde_json::Value> {
         methods(matrix),
         fuzzed(matrix),
         cdc_flags(matrix),
+        cdc_axes(matrix),
     ]
     .concat()
 }
@@ -109,11 +111,86 @@ fn cdc_flags(matrix: Matrix) -> Vec<serde_json::Value> {
     CdcFlag::ALL.iter().map(row).collect()
 }
 
+/// The rows of the cdc-axis matrix: a field, a crash point or a promise each, then the ones held elsewhere or open; none for another matrix.
+fn cdc_axes(matrix: Matrix) -> Vec<serde_json::Value> {
+    if matrix != Matrix::CdcAxis {
+        return Vec::new();
+    }
+    let live = |e: SourceType, test: String, body: &str, kind: String| {
+        let live = serde_json::json!({ "file": cdc_axis::FILE, "body": body, "variant": format!("{e:?}"), "kind": kind });
+        serde_json::json!({ "column": e.label(), "test": test, "wrapper": null, "live": live })
+    };
+    let drilled =
+        |e: SourceType, d: CdcDrill| live(e, d.test(e), CdcDrill::BODY, format!("CdcDrill::{d:?}"));
+    let crashed =
+        |e: SourceType, h: CdcHook| live(e, h.test(e), CdcHook::BODY, format!("CdcHook::{h:?}"));
+    let row = |id: &str, what: &str, only: Option<&str>, cells: Vec<serde_json::Value>| serde_json::json!({ "id": id, "what": what, "axis": Axis::Source.kind(), "only": only, "cells": cells });
+    let fields = CdcField::ALL.iter().map(|f| {
+        let engines = f.engines();
+        let only = (engines.len() < SourceType::ALL.len()).then(|| engines[0].label());
+        let cells = engines.iter().map(|e| drilled(*e, f.drill())).collect();
+        row(f.id(), f.what(), only, cells)
+    });
+    let hooks = CdcHook::ALL.iter().map(|h| {
+        let cells = SourceType::ALL.iter().map(|e| crashed(*e, *h)).collect();
+        row(h.id(), h.what(), None, cells)
+    });
+    let promises = CdcPromise::ALL.iter().map(|p| {
+        let cell = |e: &SourceType| match p.graded_by() {
+            GradedBy::Drill(d) => drilled(*e, d),
+            GradedBy::Crash(h) => crashed(*e, h),
+        };
+        row(
+            p.id(),
+            p.what(),
+            None,
+            SourceType::ALL.iter().map(cell).collect(),
+        )
+    });
+    let elsewhere = cdc_axis::ELSEWHERE.iter().map(|r| {
+        let cells: Vec<_> = r.held.iter().map(|test| serde_json::json!({ "column": null, "test": test, "wrapper": null, "live": null })).collect();
+        serde_json::json!({ "id": r.id, "what": r.what, "axis": Axis::Once.kind(), "gap": r.held.err(), "cells": cells })
+    });
+    fields
+        .chain(hooks)
+        .chain(promises)
+        .chain(elsewhere)
+        .collect()
+}
+
+/// The field rows are the fields of the `cdc:` block in the config's JSON schema, and the crash rows the `cdc_` points the product can be crashed at.
+#[test]
+fn the_cdc_axis_rows_are_the_fields_and_the_crash_points_of_a_stream() {
+    let schema = std::fs::read_to_string("schemas/rivet.schema.json").expect("the config schema");
+    let schema: serde_json::Value = serde_json::from_str(&schema).expect("the schema is JSON");
+    let block = schema["$defs"]["CdcExportConfig"]["properties"].as_object();
+    let fields: BTreeSet<&str> = block
+        .expect("the `cdc:` block")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let rows: BTreeSet<&str> = CdcField::ALL.iter().map(|f| f.id()).collect();
+    assert_eq!(rows, fields);
+    let surface = crate::harness_env_hygiene_guard::product_env_surface();
+    let points: BTreeSet<&str> = surface
+        .keys()
+        .filter_map(|site| {
+            site.split_once("maybe_panic_at \"cdc_")
+                .map(|(_, p)| p.trim_end_matches('"'))
+        })
+        .collect();
+    let rows: BTreeSet<&str> = CdcHook::ALL
+        .iter()
+        .map(|h| h.id().trim_start_matches("cdc_"))
+        .collect();
+    assert_eq!(rows, points);
+}
+
 /// The flag rows and the flags clap gives `rivet cdc` are one set, named once each.
 #[test]
 fn the_cdc_flag_rows_are_the_flags_of_the_command() {
     let rows: BTreeSet<String> = CdcFlag::ALL.iter().map(|f| f.name().into()).collect();
-    assert_eq!(rows, super::cli_reference::subcommand_flags("cdc"));
+    assert_eq!(rows, crate::cli_reference::subcommand_flags("cdc"));
     assert_eq!(rows.len(), CdcFlag::ALL.len(), "a flag is named twice");
 }
 

@@ -1,6 +1,8 @@
 use crate::error::Result;
+use crate::error::codes;
+use anyhow::OrCode as _;
 
-use super::StateStore;
+use crate::state::StateStore;
 
 /// One column in a schema snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -8,6 +10,9 @@ pub struct SchemaColumn {
     pub name: String,
     #[serde(rename = "type")]
     pub data_type: String,
+    /// The one value the source holds in every row older than this column, as the stream reads its cell; `None` when those rows are NULL or no stream read them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<serde_json::Value>,
 }
 
 /// Compute the canonical schema fingerprint for a set of columns.
@@ -35,6 +40,7 @@ pub fn arrow_schema_to_columns(schema: &arrow::datatypes::Schema) -> Vec<SchemaC
         .map(|f| SchemaColumn {
             name: f.name().clone(),
             data_type: format!("{:?}", f.data_type()),
+            fill: None,
         })
         .collect()
 }
@@ -99,13 +105,13 @@ impl StateStore {
             |r| r.text(0),
         )?;
         Ok(match json {
-            Some(s) => Some(serde_json::from_str(&s)?),
+            Some(s) => Some(serde_json::from_str(&s).or_code(&codes::STATE_RECORD_UNREADABLE)?),
             None => None,
         })
     }
 
     pub fn store_schema(&self, export_name: &str, columns: &[SchemaColumn]) -> Result<()> {
-        let json = serde_json::to_string(columns)?;
+        let json = serde_json::to_string(columns).or_code(&codes::INTERNAL_STATE_INVARIANT)?;
         let now = chrono::Utc::now().to_rfc3339();
         self.execute(
             "INSERT INTO export_schema (export_name, columns_json, updated_at)
@@ -114,6 +120,15 @@ impl StateStore {
                 columns_json = excluded.columns_json,
                 updated_at = excluded.updated_at",
             &[export_name.into(), json.into(), now.into()],
+        )?;
+        Ok(())
+    }
+
+    /// Forget the stored schema of `export_name`.
+    pub fn forget_schema(&self, export_name: &str) -> Result<()> {
+        self.execute(
+            "DELETE FROM export_schema WHERE export_name = ?1",
+            &[export_name.into()],
         )?;
         Ok(())
     }
@@ -211,6 +226,7 @@ mod tests {
             vec![SchemaColumn {
                 name: "id".into(),
                 data_type: ty.into(),
+                fill: None,
             }]
         };
         let mut pending = PendingBaselines::default();
@@ -229,10 +245,12 @@ mod tests {
             SchemaColumn {
                 name: "id".into(),
                 data_type: "Int64".into(),
+                fill: None,
             },
             SchemaColumn {
                 name: "name".into(),
                 data_type: "Utf8".into(),
+                fill: None,
             },
         ];
         let change = s.detect_schema_change("orders", &cols).unwrap();
@@ -246,6 +264,7 @@ mod tests {
         let cols = vec![SchemaColumn {
             name: "id".into(),
             data_type: "Int64".into(),
+            fill: None,
         }];
         s.detect_schema_change("t", &cols).unwrap();
         let change = s.detect_schema_change("t", &cols).unwrap();
@@ -258,15 +277,18 @@ mod tests {
         let v1 = vec![SchemaColumn {
             name: "id".into(),
             data_type: "Int64".into(),
+            fill: None,
         }];
         let v2 = vec![
             SchemaColumn {
                 name: "id".into(),
                 data_type: "Int64".into(),
+                fill: None,
             },
             SchemaColumn {
                 name: "added".into(),
                 data_type: "Utf8".into(),
+                fill: None,
             },
         ];
         assert!(
@@ -290,6 +312,7 @@ mod tests {
         let v1 = vec![SchemaColumn {
             name: "id".into(),
             data_type: "Int64".into(),
+            fill: None,
         }];
         s.detect_schema_change("t", &v1).unwrap();
 
@@ -297,10 +320,12 @@ mod tests {
             SchemaColumn {
                 name: "id".into(),
                 data_type: "Int64".into(),
+                fill: None,
             },
             SchemaColumn {
                 name: "email".into(),
                 data_type: "Utf8".into(),
+                fill: None,
             },
         ];
         let change = s.detect_schema_change("t", &v2).unwrap().unwrap();
@@ -315,10 +340,12 @@ mod tests {
             SchemaColumn {
                 name: "id".into(),
                 data_type: "Int64".into(),
+                fill: None,
             },
             SchemaColumn {
                 name: "old_field".into(),
                 data_type: "Utf8".into(),
+                fill: None,
             },
         ];
         s.detect_schema_change("t", &v1).unwrap();
@@ -326,6 +353,7 @@ mod tests {
         let v2 = vec![SchemaColumn {
             name: "id".into(),
             data_type: "Int64".into(),
+            fill: None,
         }];
         let change = s.detect_schema_change("t", &v2).unwrap().unwrap();
         assert_eq!(change.removed, vec!["old_field"]);
@@ -337,12 +365,14 @@ mod tests {
         let v1 = vec![SchemaColumn {
             name: "price".into(),
             data_type: "Float64".into(),
+            fill: None,
         }];
         s.detect_schema_change("t", &v1).unwrap();
 
         let v2 = vec![SchemaColumn {
             name: "price".into(),
             data_type: "Utf8".into(),
+            fill: None,
         }];
         let change = s.detect_schema_change("t", &v2).unwrap().unwrap();
         assert_eq!(change.type_changed.len(), 1);
@@ -358,6 +388,7 @@ mod tests {
         let v1 = vec![SchemaColumn {
             name: "id".into(),
             data_type: "Int64".into(),
+            fill: None,
         }];
         s.detect_schema_change("t", &v1).unwrap();
 
@@ -365,10 +396,12 @@ mod tests {
             SchemaColumn {
                 name: "id".into(),
                 data_type: "Int64".into(),
+                fill: None,
             },
             SchemaColumn {
                 name: "new_col".into(),
                 data_type: "Utf8".into(),
+                fill: None,
             },
         ];
         let change = s.detect_schema_change("t", &v2).unwrap().unwrap();
@@ -392,6 +425,7 @@ mod tests {
         let v1 = vec![SchemaColumn {
             name: "id".into(),
             data_type: "Int64".into(),
+            fill: None,
         }];
         s.detect_schema_change("t", &v1).unwrap();
 
@@ -399,10 +433,12 @@ mod tests {
             SchemaColumn {
                 name: "id".into(),
                 data_type: "Int64".into(),
+                fill: None,
             },
             SchemaColumn {
                 name: "extra".into(),
                 data_type: "Utf8".into(),
+                fill: None,
             },
         ];
         let change = s.detect_schema_change("t", &v2).unwrap().unwrap();
@@ -421,6 +457,7 @@ mod tests {
         SchemaColumn {
             name: name.into(),
             data_type: ty.into(),
+            fill: None,
         }
     }
 

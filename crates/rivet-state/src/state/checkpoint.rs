@@ -1,8 +1,10 @@
+use crate::error::codes;
+use anyhow::OrCode as _;
 use rusqlite::TransactionBehavior;
 
 use crate::error::Result;
 
-use super::{RunScope, StateConn, StateStore};
+use crate::state::{RunScope, StateConn, StateStore};
 
 /// One row from `chunk_task` for display / debugging.
 #[derive(Debug, Clone)]
@@ -47,17 +49,17 @@ impl StateStore {
         Ok(names)
     }
 
-    /// Whether this export has a resumable checkpoint.
-    pub fn has_resumable_checkpoint(&self, export_name: &str) -> Result<bool> {
-        let in_progress = self.query_opt(
-            "SELECT 1 FROM chunk_run WHERE export_name = ?1 AND status = 'in_progress' LIMIT 1",
-            &[export_name.into()],
-            |r| r.i64(0),
+    /// Whether `scope` has a resumable checkpoint: an in-progress chunk run or a held run id of its source, or of none.
+    pub fn has_resumable_checkpoint(&self, scope: RunScope<'_>) -> Result<bool> {
+        let mut held = self.query(
+            "SELECT DISTINCT source FROM chunk_run WHERE export_name = ?1 AND status = 'in_progress'",
+            &[scope.export.into()],
+            |r| r.opt_text(0),
         )?;
-        if in_progress.is_some() {
-            return Ok(true);
-        }
-        self.has_resume_run_id_in_any_scope(export_name)
+        held.extend(self.sources_with_a_resume_run_id(scope.export)?);
+        Ok(held
+            .iter()
+            .any(|stored| crate::state::run_status_store::is_of_scope(scope, stored.as_deref())))
     }
 
     /// Latest `in_progress` chunk run of `export_name` under `source`, or (`None`) the one that recorded no source.
@@ -170,7 +172,7 @@ impl StateStore {
     /// Open the `in_progress` chunk run of `key`'s stream with its task list and anchor the stream on it, in one transaction.
     pub fn open_chunk_run(
         &self,
-        key: &super::ProgressKey,
+        key: &crate::state::ProgressKey,
         run_id: &str,
         plan_hash: &str,
         max_chunk_attempts: u32,
@@ -190,7 +192,11 @@ impl StateStore {
     }
 
     /// Record `key`'s stream as the owner of a chunk run that recorded no source, and anchor the stream on it.
-    pub(super) fn adopt_chunk_run(&self, key: &super::ProgressKey, run_id: &str) -> Result<()> {
+    pub(super) fn adopt_chunk_run(
+        &self,
+        key: &crate::state::ProgressKey,
+        run_id: &str,
+    ) -> Result<()> {
         self.transaction(|| {
             self.execute(
                 "UPDATE chunk_run SET source = ?1 WHERE run_id = ?2 AND source IS NULL",
@@ -288,8 +294,9 @@ impl StateStore {
         now: &str,
         run_id: &str,
     ) -> Result<Option<(i64, String, String)>> {
-        let mut stmt = tx.prepare(
-            "UPDATE chunk_task
+        let mut stmt = tx
+            .prepare(
+                "UPDATE chunk_task
              SET status = 'running', attempts = attempts + 1, updated_at = ?1
              WHERE rowid = (
                SELECT ct.rowid FROM chunk_task ct
@@ -304,10 +311,17 @@ impl StateStore {
                LIMIT 1
              )
              RETURNING chunk_index, start_key, end_key",
-        )?;
-        let mut rows = stmt.query(rusqlite::params![now, run_id])?;
-        let out = match rows.next()? {
-            Some(row) => Some((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .or_code(&codes::STATE_BACKEND_FAILED)?;
+        let mut rows = stmt
+            .query(rusqlite::params![now, run_id])
+            .or_code(&codes::STATE_BACKEND_FAILED)?;
+        let out = match rows.next().or_code(&codes::STATE_BACKEND_FAILED)? {
+            Some(row) => Some((
+                row.get(0).or_code(&codes::STATE_BACKEND_FAILED)?,
+                row.get(1).or_code(&codes::STATE_BACKEND_FAILED)?,
+                row.get(2).or_code(&codes::STATE_BACKEND_FAILED)?,
+            )),
             None => None,
         };
         Ok(out)
@@ -323,10 +337,10 @@ impl StateStore {
                     None,
                     Some(self.write_turn())
                 );
-                let tx =
-                    rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+                let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+                    .or_code(&codes::STATE_BACKEND_FAILED)?;
                 let res = Self::claim_next_chunk_in_sqlite_tx(&tx, &now, run_id)?;
-                tx.commit()?;
+                tx.commit().or_code(&codes::STATE_BACKEND_FAILED)?;
                 Ok(res)
             }
             StateConn::Postgres(client) => {
@@ -351,12 +365,7 @@ impl StateStore {
                          RETURNING chunk_index, start_key, end_key",
                         &[&now, &run_id],
                     )
-                    .map_err(|e| {
-                        crate::error::coded(
-                            crate::error::codes::STATE_BACKEND_FAILED,
-                            format!("state(pg): claim chunk: {}", super::pg_detail(&e)),
-                        )
-                    })?;
+                    .map_err(|e| crate::state::pg_failed("state(pg): claim chunk", &e))?;
                 Ok(rows.first().map(|row| (row.get(0), row.get(1), row.get(2))))
             }
         }
@@ -604,6 +613,8 @@ impl StateStore {
 
 #[cfg(test)]
 mod tests {
+    use crate::state::write_turn;
+
     use super::*;
 
     fn store_on_disk() -> (tempfile::TempDir, StateStore) {
@@ -990,7 +1001,7 @@ mod tests {
         s.create_chunk_run("run_b", "other", "deadbeef", 2).unwrap();
         s.insert_chunk_tasks("run_b", &[(1, 5)]).unwrap();
         let cfg = dir.path().join("rivet.yaml");
-        let hold = super::super::write_turn::PATIENCE * 2;
+        let hold = write_turn::PATIENCE * 2;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let writer = {
             let stop = stop.clone();
@@ -1024,8 +1035,8 @@ mod tests {
 
     fn sqlite_path_of(s: &StateStore) -> std::path::PathBuf {
         match &s.state_ref {
-            super::super::StateRef::Sqlite(p) => p.clone(),
-            super::super::StateRef::Postgres(_) => unreachable!("a SQLite store"),
+            crate::state::StateRef::Sqlite(p) => p.clone(),
+            crate::state::StateRef::Postgres(_) => unreachable!("a SQLite store"),
         }
     }
 
@@ -1073,7 +1084,7 @@ mod tests {
                 .expect("the sibling");
         });
         wait_until("the sibling holds the first overdue place", || {
-            super::super::write_turn::counts(&db).1 >= 1
+            write_turn::counts(&db).1 >= 1
         });
         let replan = std::thread::scope(|sc| {
             let r = sc.spawn(|| {
@@ -1083,7 +1094,7 @@ mod tests {
             let reached = {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
                 loop {
-                    if super::super::write_turn::counts(&db).1 >= 2 {
+                    if write_turn::counts(&db).1 >= 2 {
                         break true;
                     }
                     if std::time::Instant::now() >= deadline {
@@ -1111,11 +1122,11 @@ mod tests {
         s.insert_chunk_tasks("run_a", &[(1, 5), (6, 10)]).unwrap();
         let db = sqlite_path_of(&s);
         for i in 0..2i64 {
-            let before = super::super::write_turn::counts(&db).0;
+            let before = write_turn::counts(&db).0;
             let r = s.claim_next_chunk_task("run_a");
             assert!(matches!(&r, Ok(Some((idx, _, _))) if *idx == i), "{r:?}");
             assert_eq!(
-                super::super::write_turn::counts(&db).0,
+                write_turn::counts(&db).0,
                 before + 1,
                 "claim {i} asked for no turn"
             );

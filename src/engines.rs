@@ -284,7 +284,7 @@ pub mod without_oracle {
 
 #[cfg(test)]
 mod without_oracle_tests {
-    use super::without_oracle::OracleFeatureMissing;
+    use crate::engines::without_oracle::OracleFeatureMissing;
     use crate::source::engine_interface::EngineInterface as _;
     use std::path::Path;
 
@@ -402,6 +402,7 @@ mod without_oracle_tests {
 #[cfg(test)]
 mod doctor_answers_tests {
     use crate::config::{Config, ExportConfig, SourceType};
+    use crate::engines::without_oracle;
     use crate::source::preflight::EngineDoctor;
     use std::path::Path;
 
@@ -436,7 +437,7 @@ mod doctor_answers_tests {
             .into_iter()
             .filter(|s| cfg!(feature = "oracle") || *s != SourceType::Oracle);
         for source_type in built {
-            let engine = super::doctor_of(source_type);
+            let engine = crate::engines::doctor_of(source_type);
             let (name, url, auth_says, health_says) = match source_type {
                 SourceType::Postgres => (
                     "postgres",
@@ -498,7 +499,7 @@ mod doctor_answers_tests {
     /// A build without the `oracle` feature refuses the doctor of an Oracle source and has no advisory.
     #[test]
     fn the_doctor_answers_of_an_oracle_less_build_name_the_missing_feature() {
-        let engine = super::without_oracle::OracleFeatureMissing;
+        let engine = without_oracle::OracleFeatureMissing;
         assert!(engine.harm_permission_note().is_none());
         let url = "oracle://u@127.0.0.1:1/app";
         let auth = engine.check_source_auth(url, None, None).err();
@@ -532,7 +533,7 @@ mod column_grants_dispatch_tests {
 
     fn refusal(engine: SourceType, url: &str) -> String {
         let tables = vec!["orders".to_string()];
-        let err = super::of(engine)
+        let err = crate::engines::of(engine)
             .resolve_column_grants(url, None, &tables, &HashMap::new(), None)
             .expect_err("an unreachable source refuses");
         format!("{err:#}").to_lowercase()
@@ -557,7 +558,7 @@ mod column_grants_dispatch_tests {
     /// Each engine says its own boundary, and PostgreSQL's names the change stream as a client-side projection.
     #[test]
     fn each_engine_says_its_own_boundary() {
-        let say = |e| super::of(e).columns_from_grants_boundary();
+        let say = |e| crate::engines::of(e).columns_from_grants_boundary();
         assert!(say(SourceType::Postgres).contains("PostgreSQL change stream"));
         assert_ne!(say(SourceType::Postgres), say(SourceType::Mysql));
         assert_ne!(say(SourceType::Postgres), say(SourceType::Mongo));
@@ -573,8 +574,8 @@ mod grants_boundary_tests {
     /// The boundary a MongoDB source states is its own, and each engine states one.
     #[test]
     fn each_engine_that_enforces_grants_states_its_own_boundary() {
-        let mongo = super::of(SourceType::Mongo).columns_from_grants_boundary();
-        let mysql = super::of(SourceType::Mysql).columns_from_grants_boundary();
+        let mongo = crate::engines::of(SourceType::Mongo).columns_from_grants_boundary();
+        let mysql = crate::engines::of(SourceType::Mysql).columns_from_grants_boundary();
         assert!(
             mongo.contains("view") && !mysql.contains("view"),
             "{mongo}\n{mysql}"
@@ -595,13 +596,13 @@ mod denial_breadth_tests {
         let err = client.query("SELECT 1", &[]).expect_err("refused");
         drop(client);
         drop(queries);
-        anyhow::Error::new(err)
+        anyhow::Error::uncoded(err)
     }
 
     /// Under `columns_from: grants` the typed denial of every server is coded, whatever the source engine: a state backend on PostgreSQL can raise one beside a MySQL source.
     #[test]
     fn the_denial_judges_are_every_engine_so_a_denial_from_any_server_is_coded() {
-        let mysql = anyhow::Error::new(::mysql::Error::MySqlError(::mysql::MySqlError {
+        let mysql = anyhow::Error::uncoded(::mysql::Error::MySqlError(::mysql::MySqlError {
             state: "42000".into(),
             message: "SELECT command denied".into(),
             code: 1143,
@@ -610,7 +611,7 @@ mod denial_breadth_tests {
             let coded = crate::source::column_grants::code_a_revoked_column(
                 err,
                 "e",
-                Some(super::all()),
+                Some(crate::engines::all()),
                 false,
             );
             assert_eq!(
@@ -619,7 +620,7 @@ mod denial_breadth_tests {
                 "{server}"
             );
         }
-        assert_eq!(super::all().len(), SourceType::ALL.len());
+        assert_eq!(crate::engines::all().len(), SourceType::ALL.len());
     }
 }
 
@@ -679,7 +680,7 @@ mod init_answers_tests {
                     "collection orders",
                 ),
             };
-            let answers = super::of(engine).init();
+            let answers = crate::engines::of(engine).init();
             assert_eq!(
                 (answers.schema_scope)(url, Some(" sales ")).unwrap(),
                 named,
@@ -693,8 +694,11 @@ mod init_answers_tests {
             assert_eq!((answers.table_scope)(&info), one, "{engine:?}");
         }
         assert_eq!(
-            (super::of(SourceType::Mongo).init().schema_scope)("mongodb+srv://u:p@h", None)
-                .unwrap(),
+            (crate::engines::of(SourceType::Mongo).init().schema_scope)(
+                "mongodb+srv://u:p@h",
+                None
+            )
+            .unwrap(),
             "MongoDB database \"(default)\""
         );
     }
@@ -708,7 +712,7 @@ mod init_answers_tests {
             filter: &filter,
             cdc: false,
         };
-        (super::of(engine).init().scan)(&request, &mut Vec::new())
+        (crate::engines::of(engine).init().scan)(&request, &mut Vec::new())
     }
 
     #[test]
@@ -807,7 +811,7 @@ mod pipeline_answer_tests {
         let tables = vec!["orders".to_string()];
         for engine in SourceType::ALL {
             let (slots, collections) = asks_the_server(engine);
-            let e = super::of(engine);
+            let e = crate::engines::of(engine);
             let url = dead_url(engine);
             assert_eq!(e.cdc_slots().is_some(), slots, "{engine:?}");
             if let Some(kept) = e.cdc_slots() {
@@ -861,7 +865,7 @@ mod pipeline_answer_tests {
     fn each_engine_reads_its_baseline_relations() {
         let tables = vec!["orders".to_string()];
         for engine in SourceType::ALL {
-            let e = super::of(engine);
+            let e = crate::engines::of(engine);
             let url = dead_url(engine);
             let plain = e.cdc_baseline_reads(url, None, "o", &tables, None);
             let named = e.cdc_baseline_reads(url, None, "o", &tables, Some("dbo_orders"));

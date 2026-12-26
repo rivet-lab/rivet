@@ -80,8 +80,9 @@ fn facts_pg(
     let base_table_owned = preflight_base_table(export, base_query);
     let base_table = base_table_owned.as_deref();
 
-    let auto_pk: Option<String> = auto_pk_probe_target(export, base_table)
-        .and_then(|t| super::single_int_pk_on(client, crate::sql::TableName::written(t)).ok()?);
+    let auto_pk: Option<String> = auto_pk_probe_target(export, base_table).and_then(|t| {
+        crate::source::postgres::single_int_pk_on(client, crate::sql::TableName::written(t)).ok()?
+    });
 
     let range_col = preflight_range_col_resolved(export, auto_pk.as_deref());
 
@@ -178,7 +179,7 @@ fn estimate_rows_pg(
 
 /// A missing relation as the shared `RIVET_SOURCE_TABLE_NOT_FOUND`.
 fn schema_fail_pg(e: postgres::Error, export: &ExportConfig) -> Option<anyhow::Error> {
-    let cause = anyhow::Error::new(e);
+    let cause = anyhow::Error::surfaced(&crate::error::codes::SOURCE_QUERY_FAILED, e);
     if crate::source::names_a_missing_relation(&cause) {
         return Some(crate::source::code_a_missing_relation(
             cause,
@@ -257,7 +258,7 @@ fn column_has_btree_pg(
     qualified_table: &str,
     column: &str,
 ) -> Option<bool> {
-    let named = super::NAMED_RELATION;
+    let named = crate::source::postgres::NAMED_RELATION;
     let sql = format!(
         "SELECT 1 \
                FROM pg_index i \

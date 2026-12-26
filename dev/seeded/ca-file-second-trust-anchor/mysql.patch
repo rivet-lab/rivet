@@ -8,7 +8,7 @@ diff --git a/Cargo.toml b/Cargo.toml
 -mysql = { git = "https://github.com/rivet-lab/rust-mysql-simple", rev = "fa791fe955a645cf111257aa7eca07ceadea6efe" }
  tiberius = { git = "https://github.com/rivet-lab/tiberius", rev = "3630ffbc9e5b06379f8dda3f5db72b01fdfaebea" }
  opentls = { git = "https://github.com/rivet-lab/opentls", rev = "b7c9d874d51a37f5d0fc8757db3a59dcf374375a" }
- 
+ oracledb = { git = "https://github.com/rivet-lab/rust-oracledb", rev = "e8b3d042a5f1ae1af6f77969cf28b0c574989b3e" }
 diff --git a/Cargo.lock b/Cargo.lock
 --- a/Cargo.lock
 +++ b/Cargo.lock

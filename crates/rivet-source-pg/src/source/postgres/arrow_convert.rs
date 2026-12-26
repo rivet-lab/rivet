@@ -1,5 +1,7 @@
 //! Postgres → Arrow conversion machinery.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,7 +26,7 @@ use crate::types::kind::CommonKind;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping, build_arrow_field};
 
 use crate::source::interval_iso::pg_interval_to_iso8601;
-use crate::source::value_within_ceiling;
+use crate::source::{unheld_decimal, value_within_ceiling};
 
 /// PostgreSQL `uuid` rows materialised as their canonical 16-byte form.
 #[derive(Clone)]
@@ -171,7 +173,7 @@ fn side_a<T>(cell: Result<Option<T>>) -> Option<T> {
 
 /// Narrow a widened integer to the declared width, refusing a value that does not fit.
 fn narrow_int<T: TryFrom<i64>>(v: i64, col: &str, wire: &str, declared: &str) -> Result<T> {
-    T::try_from(v).map_err(|_| {
+    T::try_from(v).map_err(|_too_large| {
         anyhow::Error::new(crate::error::CodedError::new(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
             format!(
@@ -249,7 +251,10 @@ fn unrepresentable_temporal(col: &str, kind: &str, cause: impl std::fmt::Display
 }
 
 fn pg_numeric_optional_utf8_string(row: &Row, col_idx: usize) -> Result<Option<String>> {
-    match row.try_get::<_, Option<PgNumericWire<'_>>>(col_idx)? {
+    match row
+        .try_get::<_, Option<PgNumericWire<'_>>>(col_idx)
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
+    {
         None => Ok(None),
         Some(w) => Ok(numeric_raw_to_optional_decimal_text(w.0)),
     }
@@ -379,7 +384,7 @@ pub(super) fn rivet_type_for_pg_column(
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> crate::error::Result<RivetType> {
     crate::types::resolve_column(
-        &super::PostgresEngine,
+        &crate::source::postgres::PostgresEngine,
         column_overrides,
         col.name(),
         col.type_().name(),
@@ -655,7 +660,8 @@ pub(super) fn rows_to_record_batch_typed(
         }
         arrays.push(arr);
     }
-    let batch = RecordBatch::try_new(schema.clone(), arrays)?;
+    let batch =
+        RecordBatch::try_new(schema.clone(), arrays).or_code(&codes::INTERNAL_TYPE_BUILDER)?;
     let a =
         crate::source::value_checksum::source_checksums(schema, &PgCellSource { columns, rows });
     let b = crate::source::value_checksum::arrow_batch_checksums(&batch);
@@ -981,7 +987,10 @@ fn build_array(
         DataType::FixedSizeBinary(16) => {
             let mut b = FixedSizeBinaryBuilder::with_capacity(rows.len(), 16);
             for row in rows {
-                match row.try_get::<_, Option<PgUuidBytes>>(col_idx)? {
+                match row
+                    .try_get::<_, Option<PgUuidBytes>>(col_idx)
+                    .or_code(&codes::SOURCE_QUERY_FAILED)?
+                {
                     None => b.append_null(),
                     #[expect(clippy::expect_used)]
                     Some(PgUuidBytes(bytes)) => b
@@ -1024,7 +1033,10 @@ fn build_pg_text_array(
         }
         Type::JSON | Type::JSONB => {
             for row in rows {
-                match row.try_get::<_, Option<PgJsonRawText<'_>>>(col_idx)? {
+                match row
+                    .try_get::<_, Option<PgJsonRawText<'_>>>(col_idx)
+                    .or_code(&codes::SOURCE_QUERY_FAILED)?
+                {
                     None => b.append_null(),
                     Some(PgJsonRawText(text)) => {
                         value_within_ceiling(column, text.len(), max_value_bytes)?;
@@ -1041,7 +1053,10 @@ fn build_pg_text_array(
         }
         Type::UUID => {
             for row in rows {
-                match row.try_get::<_, Option<PgUuidBytes>>(col_idx)? {
+                match row
+                    .try_get::<_, Option<PgUuidBytes>>(col_idx)
+                    .or_code(&codes::SOURCE_QUERY_FAILED)?
+                {
                     None => b.append_null(),
                     Some(PgUuidBytes(bytes)) => {
                         b.append_value(uuid::Uuid::from_bytes(bytes).to_string())
@@ -1348,7 +1363,10 @@ fn pg_numeric_optional_plain(row: &Row, col_idx: usize) -> Result<Option<String>
             None => Err(crate::error::coded(
                 crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
                 format!(
-                    "PostgreSQL NUMERIC: unsupported NaN/infinity payload (column idx {col_idx})",
+                    "postgres: column `{col}` holds NaN or an infinity, which no decimal holds — \
+                     rivet refuses rather than writing NULL. Declare `{col}: text` to deliver the \
+                     server's text, or leave these rows out in the export's `query:`.",
+                    col = pg_column(row, col_idx)?.name()
                 ),
             )),
         },
@@ -1397,17 +1415,21 @@ impl<'a> PgFromSql<'a> for PgDecimalFallback {
     }
 }
 
-fn pg_numeric_optional_scaled_i128(row: &Row, col_idx: usize, scale: i8) -> Result<Option<i128>> {
-    match pg_numeric_optional_plain(row, col_idx)? {
-        Some(t) => crate::types::decimal::decimal_str_to_scaled_i128(&t, scale)
-            .map(Some)
-            .ok_or_else(|| {
-                crate::error::coded(
-                    crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                    format!("cannot parse DECIMAL {t:?} as decimal(scale={scale})"),
-                )
-            }),
-        None => Ok(None),
+fn pg_numeric_optional_scaled_i128(
+    row: &Row,
+    col_idx: usize,
+    precision: u8,
+    scale: i8,
+) -> Result<Option<i128>> {
+    let Some(text) = pg_numeric_optional_plain(row, col_idx)? else {
+        return Ok(None);
+    };
+    match crate::types::decimal::decimal_str_to_scaled_i128(&text, scale) {
+        Some(v) => Ok(Some(v)),
+        None => {
+            let column = pg_column(row, col_idx)?.name();
+            Err(unheld_decimal(column, text, precision, scale))
+        }
     }
 }
 
@@ -1420,13 +1442,15 @@ fn pg_numeric_to_decimal128(
 ) -> Result<Arc<dyn Array>> {
     let mut b = Decimal128Builder::with_capacity(rows.len());
     for row in rows {
-        match pg_numeric_optional_scaled_i128(row, col_idx, scale)? {
+        match pg_numeric_optional_scaled_i128(row, col_idx, precision, scale)? {
             Some(v) => b.append_value(v),
             None => b.append_null(),
         }
     }
     Ok(Arc::new(
-        b.finish().with_precision_and_scale(precision, scale)?,
+        b.finish()
+            .with_precision_and_scale(precision, scale)
+            .or_code(&codes::INTERNAL_TYPE_BUILDER)?,
     ))
 }
 
@@ -1442,25 +1466,25 @@ fn pg_numeric_to_decimal256(
     for row in rows {
         match pg_numeric_optional_plain(row, col_idx)? {
             Some(t) => {
-                let v = decimal_str_to_scaled_i256(&t, scale).ok_or_else(|| {
-                    crate::error::coded(
-                        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                        format!("cannot parse DECIMAL {t:?} as decimal({precision},{scale})"),
-                    )
-                })?;
+                let Some(v) = decimal_str_to_scaled_i256(&t, scale) else {
+                    let column = pg_column(row, col_idx)?.name();
+                    return Err(unheld_decimal(column, t, precision, scale));
+                };
                 b.append_value(v);
             }
             None => b.append_null(),
         }
     }
     Ok(Arc::new(
-        b.finish().with_precision_and_scale(precision, scale)?,
+        b.finish()
+            .with_precision_and_scale(precision, scale)
+            .or_code(&codes::INTERNAL_TYPE_BUILDER)?,
     ))
 }
 
 #[cfg(test)]
 mod decimal_override_tests {
-    use super::PgDecimalFallback;
+    use crate::source::postgres::arrow_convert::PgDecimalFallback;
     use postgres::types::{FromSql, Type};
 
     /// A `decimal` override on a PG integer column reads the integer exactly.
@@ -1496,8 +1520,8 @@ mod decimal_override_tests {
 
 #[cfg(test)]
 mod cell_refusal_tests {
-    use super::{narrow_int, pg_cell_error};
     use crate::error::CodedError;
+    use crate::source::postgres::arrow_convert::{narrow_int, pg_cell_error};
     use postgres::types::{Type, WrongType};
 
     fn code(e: &anyhow::Error) -> &'static str {
@@ -1588,7 +1612,8 @@ mod cell_refusal_tests {
 
 #[cfg(test)]
 mod server_text_projection_tests {
-    use super::{
+    use crate::source::postgres::arrow_convert;
+    use crate::source::postgres::arrow_convert::{
         ColumnOverrides, HashMap, RivetType, TypeMapping, pg_delivery, pg_server_text,
         pg_server_text_query, pg_text_columns, pg_text_delivered, pg_text_projected,
         pg_text_render,
@@ -1744,7 +1769,7 @@ mod server_text_projection_tests {
         let mapping = |t: RivetType| {
             TypeMapping::from_source(&crate::types::SourceColumn::simple("c", "numeric", true), t)
         };
-        let bare = super::bare_numeric();
+        let bare = arrow_convert::bare_numeric();
         let labelled = pg_delivery(mapping(bare.clone()), false);
         assert_eq!(
             labelled.delivery,
@@ -1825,7 +1850,7 @@ mod server_text_projection_tests {
 
 #[cfg(test)]
 mod temporal_refusal_tests {
-    use super::{PgInt, PgTimeMicros};
+    use crate::source::postgres::arrow_convert::{PgInt, PgTimeMicros};
     use crate::types::MICROS_PER_DAY;
     use postgres::types::{FromSql, Type};
 
@@ -1891,7 +1916,7 @@ mod temporal_refusal_tests {
     /// Side A keeps a decoded value and turns only a decode error into a missing cell.
     #[test]
     fn side_a_keeps_the_value_and_drops_only_an_error() {
-        use super::side_a;
+        use crate::source::postgres::arrow_convert::side_a;
         assert_eq!(side_a(Ok(Some(7i16))), Some(7));
         assert_eq!(side_a::<i16>(Ok(None)), None);
         assert_eq!(side_a::<i16>(Err(test_anyhow!("x"))), None);
@@ -1920,7 +1945,7 @@ mod temporal_refusal_tests {
 
 #[cfg(test)]
 mod time_arithmetic_tests {
-    use super::naive_time_to_micros;
+    use crate::source::postgres::arrow_convert::naive_time_to_micros;
     use chrono::NaiveTime;
 
     /// Pins every arithmetic step of the `time` conversion.
@@ -1942,7 +1967,8 @@ mod type_table;
 
 #[cfg(test)]
 mod type_map_tests {
-    use super::{
+    use crate::source::postgres::arrow_convert;
+    use crate::source::postgres::arrow_convert::{
         bare_numeric, pg_column_rivet_type, pg_common_kind, pg_type_to_rivet, unmapped_column_line,
     };
     use crate::types::kind::CommonKind;
@@ -2034,7 +2060,7 @@ mod type_map_tests {
         });
         crate::types::kind::assert_engine_only_rows_are_declared(
             crate::config::SourceType::Postgres,
-            &super::common_kinds(),
+            &arrow_convert::common_kinds(),
             rows,
         );
     }
@@ -2127,7 +2153,7 @@ mod type_map_tests {
 
 #[cfg(test)]
 mod numeric_string_path_tests {
-    use super::numeric_raw_to_optional_decimal_text;
+    use crate::source::postgres::arrow_convert::numeric_raw_to_optional_decimal_text;
 
     /// PostgreSQL `numeric` binary header, built from the wire spec by hand.
     fn wire(sign: u16) -> Vec<u8> {
@@ -2181,7 +2207,7 @@ mod numeric_string_path_tests {
 
 #[cfg(test)]
 mod renderer_twins {
-    use super::pg_interval_to_iso8601;
+    use crate::source::postgres::arrow_convert::pg_interval_to_iso8601;
     use crate::types::{iso8601_duration, uuid36};
 
     /// Inputs on which the PG interval renderer and the canonical one agree.
@@ -2239,7 +2265,7 @@ mod renderer_twins {
 
 #[cfg(test)]
 mod array_decode_message_text {
-    use super::array_decode_message;
+    use crate::source::postgres::arrow_convert::array_decode_message;
 
     /// The refusal names the column, the nested-array cause, the temporal bounds cause and the text override remedy.
     #[test]
@@ -2255,7 +2281,7 @@ mod array_decode_message_text {
 
 #[cfg(test)]
 mod unrepresentable_temporal_text {
-    use super::unrepresentable_temporal;
+    use crate::source::postgres::arrow_convert::unrepresentable_temporal;
 
     /// The refusal names the text override of its own column as the remedy.
     #[test]
@@ -2324,7 +2350,7 @@ mod array_element_tests {
 
     #[test]
     fn an_array_is_read_by_its_element_type() {
-        use super::{Utf8ListRead as R, utf8_list_read};
+        use crate::source::postgres::arrow_convert::{Utf8ListRead as R, utf8_list_read};
         let en = Type::new(
             "st".into(),
             90_000,
@@ -2354,5 +2380,74 @@ mod array_element_tests {
         assert_eq!(non_empty_text(String::new()), None);
         assert_eq!(non_empty_text("0".into()), Some("0".into()));
         assert_eq!(non_empty_text("1.50".into()), Some("1.50".into()));
+    }
+}
+
+#[cfg(test)]
+mod numeric_cell_tests {
+    use crate::connect::postgres::connect_client;
+    use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
+    use crate::source::postgres::arrow_convert;
+    use arrow::array::{Array, Decimal128Array, Decimal256Array};
+    use postgres::Row;
+
+    /// One `numeric` cell as the wire writes it: weight 0, `sign`, `scale` and the base-10000 `digits`.
+    fn cell(sign: u16, scale: u16, digits: &[u16]) -> Option<Vec<u8>> {
+        let count = u16::try_from(digits.len()).unwrap();
+        let head = [count, 0, sign, scale];
+        Some(
+            head.iter()
+                .chain(digits)
+                .flat_map(|n| n.to_be_bytes())
+                .collect(),
+        )
+    }
+
+    /// The rows a server answers with these cells of one `numeric` column named `c`.
+    fn rows_of(cells: Vec<Option<Vec<u8>>>) -> Vec<Row> {
+        let (url, _queries) = answering_server(Answer::Scripted(vec![Script {
+            statement: "SELECT",
+            params: vec![],
+            columns: vec![1700],
+            rows: cells.into_iter().map(|c| vec![c]).collect(),
+        }]));
+        let mut client = connect_client(&url, None).unwrap();
+        client.query("SELECT c FROM t", &[]).unwrap()
+    }
+
+    #[test]
+    fn a_numeric_cell_reads_as_its_exact_decimal_and_null_as_null() {
+        let rows = rows_of(vec![cell(0, 2, &[1, 2500]), None, cell(0x4000, 2, &[3])]);
+        let narrow = arrow_convert::pg_numeric_to_decimal128(10, 2, 0, &rows).unwrap();
+        let narrow = narrow.as_any().downcast_ref::<Decimal128Array>().unwrap();
+        assert_eq!(
+            narrow.iter().collect::<Vec<_>>(),
+            [Some(125), None, Some(-300)]
+        );
+        let wide = arrow_convert::pg_numeric_to_decimal256(60, 2, 0, &rows).unwrap();
+        let wide = wide.as_any().downcast_ref::<Decimal256Array>().unwrap();
+        let wide: Vec<_> = wide.iter().map(|v| v.map(|v| v.as_i128())).collect();
+        assert_eq!(wide, [Some(125), None, Some(-300)]);
+    }
+
+    #[test]
+    fn a_numeric_cell_no_decimal_holds_is_refused_naming_its_column() {
+        for (sent, said) in [
+            (
+                cell(0, 3, &[1, 50]),
+                "column `c` holds 1.005, which decimal(",
+            ),
+            (cell(0xC000, 0, &[]), "column `c` holds NaN or an infinity"),
+        ] {
+            let rows = rows_of(vec![sent]);
+            for read in [
+                arrow_convert::pg_numeric_to_decimal128(10, 2, 0, &rows),
+                arrow_convert::pg_numeric_to_decimal256(60, 2, 0, &rows),
+            ] {
+                let err = read.unwrap_err();
+                crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+                assert!(err.to_string().contains(said), "{err}");
+            }
+        }
     }
 }

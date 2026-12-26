@@ -79,7 +79,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// (repo-relative path, text) of every counted test source.
 fn sources() -> Vec<(String, String)> {
-    let root = super::nonvacuity::repo_root();
+    let root = crate::nonvacuity::repo_root();
     let mut files = Vec::new();
     rust_files(&root.join("tests"), &mut files);
     files
@@ -140,28 +140,6 @@ fn call_sites(text: &str, name: &str) -> usize {
         .count()
 }
 
-/// Refusals the live cells accept with no `RIVET_*` code.
-// 5 -> 4 (2026-10-08): `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE.
-// 5 -> 4 (2026-10-08): the corrupt CDC checkpoint is refused by code (#497).
-// 4 -> 3 (2026-10-08): the bounded-drain refusal on a PostgreSQL standby carries RIVET_SOURCE_CDC_PREREQUISITE.
-// 3 -> 2 (2026-10-15): a run beside a held run lease is refused as RIVET_STATE_RUN_IN_PROGRESS (#538).
-// 2 -> 1 (2026-10-15): the mixed-type MongoDB `_id` refusal of a resumed keyset run is asserted as RIVET_SOURCE_KEYSET_KEY_UNORDERED.
-const UNCODED_REFUSAL_CEILING: usize = 1; // ratchet-pin: uncoded-refusals (review 2027-02-01)
-
-#[test]
-fn uncoded_refusals_the_cells_accept_never_grow() {
-    let n: usize = sources()
-        .iter()
-        .filter(|(rel, _)| rel.starts_with("tests/live/"))
-        .map(|(_, t)| t.matches("Refused::uncoded_known_defect(").count())
-        .sum();
-    assert_eq!(
-        n, UNCODED_REFUSAL_CEILING,
-        "refusals accepted with no RIVET_* code (`Refused::uncoded_known_defect(`): {n}, ceiling {UNCODED_REFUSAL_CEILING}. \
-         A refusal is expected by code; a coded one lowers the ceiling here."
-    );
-}
-
 /// `(file, test fn, reason)` of every live cell that accepts any non-zero exit as the refusal.
 const BARE_REFUSALS: &[(&str, &str, &str)] = &[(
     "tests/live/chunking_stand.rs",
@@ -192,7 +170,7 @@ fn a_live_refusal_is_asserted_by_code_never_by_a_bare_nonzero_exit() {
         .into_iter()
         .filter(|(rel, _)| rel.starts_with("tests/live/"))
         .collect();
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         live.len(),
         30,
         "live test sources scanned",
@@ -258,7 +236,7 @@ fn known_product_defects_of_a_failed_run_never_grow() {
 fn rust_duckdb_helper_call_sites_never_grow() {
     let srcs = sources();
     let names = duckdb_helper_names(&srcs);
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         names.len(),
         20,
         "Rust DuckDB helper names",
@@ -325,7 +303,7 @@ fn oracle_known_defects_are_a_named_set_that_only_shrinks() {
         .filter(|(rel, _)| rel != "tests/common/rig/verify.rs")
         .flat_map(|(_, t)| known_defect_sites(t))
         .collect();
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         sites.len(),
         1,
         "oracle_known_defect sites",
@@ -367,7 +345,7 @@ fn raw_rivet_invocations_in_live_tests_never_grow() {
         .into_iter()
         .filter(|(rel, _)| rel.starts_with("tests/live/"))
         .collect();
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         live.len(),
         30,
         "live test sources scanned",

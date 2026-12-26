@@ -4,8 +4,8 @@ pub mod config {
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::config::sample_export;
     pub use crate::config::{
-        CdcExportConfig, CdcInitialMode, ChunkKey, ColumnsFrom, CompressionType, Config,
-        ConfigRule, DEFAULT_MYSQL_SERVER_ID, DEFAULT_PG_SLOT, DestinationConfig,
+        CDC_SILENT_STOP, CdcExportConfig, CdcInitialMode, ChunkKey, ColumnsFrom, CompressionType,
+        Config, ConfigRule, DEFAULT_MYSQL_SERVER_ID, DEFAULT_PG_SLOT, DestinationConfig,
         DestinationCredential, DestinationType, ExportConfig, ExportMode, FormatType,
         IncrementalCursorMode, MetaColumns, MongoConfig, MongoJsonMode, MongoReadConcern,
         NotificationsConfig, NotifyEvent, ParquetConfig, PartitionGranularity, PartitionSynth,
@@ -36,8 +36,8 @@ pub mod config {
     }
     pub mod dial {
         pub use crate::config::dial::{
-            TlsRequiredError, describe_connect_error, driver_runtime, require_tls_or_loopback,
-            require_url_has_host,
+            TlsRequiredError, describe_connect_error, describe_connect_met, driver_runtime,
+            require_tls_or_loopback, require_url_has_host,
         };
         pub mod postgres {
             pub use crate::config::dial::postgres::{connect_client, connect_client_noticing};

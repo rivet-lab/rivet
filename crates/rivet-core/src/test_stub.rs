@@ -8,6 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+/// A socket's own error of `kind` that says `text`, as a driver hands it on.
+pub fn socket_failed(kind: io::ErrorKind, text: &str) -> anyhow::Error {
+    anyhow::Error::uncoded(io::Error::new(kind, text))
+}
+
 /// A listener on a fresh loopback port whose accepts give up once the thread that bound it has ended.
 pub struct Listener {
     inner: Arc<TcpListener>,
@@ -136,7 +141,7 @@ pub(crate) mod http {
     impl Stand {
         /// Serve `script`, which is handed each request and how many earlier requests had the same method and path.
         pub fn start(script: impl Fn(&Seen, usize) -> (u16, String) + Send + 'static) -> Self {
-            let listener = super::bind();
+            let listener = crate::test_stub::bind();
             let endpoint = format!(
                 "http://{}",
                 listener

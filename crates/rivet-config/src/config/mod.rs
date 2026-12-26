@@ -22,6 +22,8 @@ mod source;
 pub(crate) mod url;
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::error::codes;
+use anyhow::OrCode as _;
 pub use cdc::*;
 pub use cursor::IncrementalCursorMode;
 pub use destination::*;
@@ -104,7 +106,7 @@ impl Config {
 
     pub fn load_with_params(
         path: &str,
-        params: Option<&std::collections::HashMap<String, String>>,
+        params: Option<&std::collections::BTreeMap<String, String>>,
     ) -> crate::error::Result<Self> {
         let contents = std::fs::read_to_string(path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -306,7 +308,8 @@ impl Config {
 
     /// Reject `format: csv` paired with an explicitly-requested compression codec (Finding #10).
     fn check_csv_compression(yaml: &str) -> crate::error::Result<()> {
-        let root: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
+        let root: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(yaml).or_code(&codes::CONFIG_YAML_INVALID)?;
         let Some(exports) = root.get("exports").and_then(|e| e.as_sequence()) else {
             return Ok(());
         };
@@ -352,7 +355,8 @@ impl Config {
 
     /// V13: reject a `source.tls` block that pairs an *explicitly chosen* enforced `mode:` with a verification-disabling danger knob (`accept_invalid_certs` / `accept_invalid_hostnames`).
     fn check_tls_mode_downgrade(yaml: &str) -> crate::error::Result<()> {
-        let root: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
+        let root: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(yaml).or_code(&codes::CONFIG_YAML_INVALID)?;
         let Some(tls) = root.get("source").and_then(|s| s.get("tls")) else {
             return Ok(());
         };
@@ -405,7 +409,8 @@ impl Config {
         ) {
             return Ok(());
         }
-        let root: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
+        let root: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(yaml).or_code(&codes::CONFIG_YAML_INVALID)?;
         let Some(load) = root.get("load") else {
             return Ok(());
         };
@@ -440,7 +445,8 @@ impl Config {
     fn check_misplaced_tuning_fields(yaml: &str) -> crate::error::Result<()> {
         const TUNING_FIELDS: &[&str] = crate::config::TUNING_FIELD_NAMES;
 
-        let root: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
+        let root: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(yaml).or_code(&codes::CONFIG_YAML_INVALID)?;
 
         if let Some(source) = root.get("source") {
             let misplaced: Vec<&str> = TUNING_FIELDS
@@ -1030,6 +1036,8 @@ impl Config {
         }
         Knob::workers(&scope, export.parallel)?;
         Knob::megabytes(&scope, "chunk_size_memory_mb", export.chunk_size_memory_mb)?;
+        let budget = export.destination.oneshot_budget_mb;
+        Knob::megabytes(&scope, "destination.oneshot_budget_mb", budget)?;
         if let Some(p) = &export.parquet {
             p.check_ceilings(&scope)?;
         }
@@ -1150,9 +1158,9 @@ impl Config {
     /// Output file size and compression level are in range.
     fn validate_export_output(&self, export: &ExportConfig) -> crate::error::Result<()> {
         if let Some(ref size_str) = export.max_file_size {
-            parse_file_size(size_str).map_err(|_| {
+            parse_file_size(size_str).map_err(|e| {
                 ConfigRule::MaxFileSizeInvalid.refuse(format!(
-                    "export '{}': invalid max_file_size '{}'",
+                    "export '{}': invalid max_file_size '{}': {e:#}",
                     export.name, size_str
                 ))
             })?;

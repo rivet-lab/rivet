@@ -2,11 +2,13 @@
 
 use crate::config::{ExportConfig, ExportMode};
 use crate::error::Result;
+use crate::error::codes;
 use crate::source::preflight::{
     ExportProbe, PreflightSchemaError, ProbeFacts, ProbedSource, Reading, auto_pk_probe_target,
     incremental_key_expr, index_probe_target, preflight_base_table, preflight_range_col_resolved,
     resolve_preflight_base_query,
 };
+use anyhow::OrCode as _;
 
 /// MySQL's preflight probe: one connection and the server's connection cap, read once.
 struct MysqlProbe {
@@ -18,7 +20,7 @@ struct MysqlProbe {
 /// Connect and read the server's connection cap.
 pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
     let pool = crate::mysql::connect_pool(source.url, source.tls)?;
-    let mut conn = pool.get_conn()?;
+    let mut conn = pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)?;
     let db_max_connections = fetch_max_connections_mysql(&mut conn);
     Ok(Box::new(MysqlProbe {
         conn,
@@ -41,7 +43,7 @@ fn fetch_max_connections_mysql(conn: &mut mysql::PooledConn) -> Option<u32> {
 
 /// A missing table (ER_NO_SUCH_TABLE, 1146) as the shared `RIVET_SOURCE_TABLE_NOT_FOUND`.
 fn mysql_schema_error(e: mysql::Error, export: &ExportConfig) -> Option<anyhow::Error> {
-    let cause = anyhow::Error::new(e);
+    let cause = anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e);
     if crate::source::names_a_missing_relation(&cause) {
         return Some(crate::source::code_a_missing_relation(
             cause,
@@ -241,7 +243,7 @@ fn single_int_pk_mysql(
     let (schema, table) = qualified_table.schema_and_name();
     let schema = match schema {
         Some(schema) => schema.to_string(),
-        None => answered(super::current_database(conn).map(Some)).unwrap_or_default(),
+        None => answered(crate::mysql::current_database(conn).map(Some)).unwrap_or_default(),
     };
     let col = answered(conn.exec_first(
         "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
@@ -305,6 +307,8 @@ fn column_has_index_mysql(
 
 #[cfg(test)]
 mod tests {
+    use crate::mysql::preflight;
+
     #[test]
     fn the_schema_verdict_codes_a_missing_table_and_names_the_other_schema_errors() {
         use crate::config::ExportConfig;
@@ -319,9 +323,11 @@ mod tests {
                 code,
             })
         };
-        let missing =
-            super::mysql_schema_error(server(1146, "Table 'rivet.orders' doesn't exist"), &orders)
-                .expect("a missing table is a verdict");
+        let missing = preflight::mysql_schema_error(
+            server(1146, "Table 'rivet.orders' doesn't exist"),
+            &orders,
+        )
+        .expect("a missing table is a verdict");
         assert_eq!(
             crate::error::error_code(&missing),
             Some("RIVET_SOURCE_TABLE_NOT_FOUND"),
@@ -339,7 +345,7 @@ mod tests {
             ),
             (1064, "You have an error in your SQL syntax"),
         ] {
-            let err = super::mysql_schema_error(server(code, message), &orders)
+            let err = preflight::mysql_schema_error(server(code, message), &orders)
                 .unwrap_or_else(|| panic!("MySQL error {code} is a schema verdict"));
             let text = format!("{err:#}");
             assert!(
@@ -349,7 +355,7 @@ mod tests {
             );
         }
         assert!(
-            super::mysql_schema_error(server(1213, "Deadlock found"), &orders).is_none(),
+            preflight::mysql_schema_error(server(1213, "Deadlock found"), &orders).is_none(),
             "an operational error stays fail-soft"
         );
     }

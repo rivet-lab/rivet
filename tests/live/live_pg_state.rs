@@ -121,6 +121,8 @@ fn pg_keyset_range_round_trips_and_commits() {
                 file_name: "pk_w1_0.parquet".to_string(),
                 rows: 7,
                 bytes: 70,
+                content_fingerprint: String::new(),
+                content_md5: String::new(),
             }],
             "parquet",
             None,
@@ -149,10 +151,12 @@ fn pg_schema_drift_detection() {
         SchemaColumn {
             name: "id".into(),
             data_type: "Int64".into(),
+            fill: None,
         },
         SchemaColumn {
             name: "name".into(),
             data_type: "Utf8".into(),
+            fill: None,
         },
     ];
     let no_change = s.detect_schema_change(export, &v1).unwrap();
@@ -162,14 +166,17 @@ fn pg_schema_drift_detection() {
         SchemaColumn {
             name: "id".into(),
             data_type: "Int64".into(),
+            fill: None,
         },
         SchemaColumn {
             name: "name".into(),
             data_type: "Utf8".into(),
+            fill: None,
         },
         SchemaColumn {
             name: "email".into(),
             data_type: "Utf8".into(),
+            fill: None,
         },
     ];
     let change = s.detect_schema_change(export, &v2).unwrap().unwrap();
@@ -209,7 +216,15 @@ fn pg_metrics_record_and_query() {
     })
     .unwrap();
 
-    let metrics = s.get_metrics(Some(&metrics_export), 10).unwrap();
+    let metrics = s
+        .get_metrics(
+            Some(rivet::state::RunScope::new(
+                &metrics_export,
+                "pg://tests/state",
+            )),
+            10,
+        )
+        .unwrap();
     assert_eq!(metrics.len(), 1);
     assert_eq!(metrics[0].status, "success");
     assert_eq!(metrics[0].total_rows, 100_000);
@@ -505,7 +520,7 @@ fn pg_several_writers_migrating_one_database_at_once_all_succeed() {
                 s.spawn(move || {
                     // Line up AFTER the connect, so the overlap is the migration.
                     let conn = postgres::Client::connect(&url, postgres::NoTls)
-                        .map_err(|e| anyhow::anyhow!("connect: {e:#}"))?;
+                        .map_err(|e| rivet_core::test_anyhow!("connect: {e:#}"))?;
                     drop(conn);
                     start.wait();
                     // `open_at_ref` is the seam the pool's workers use, and it

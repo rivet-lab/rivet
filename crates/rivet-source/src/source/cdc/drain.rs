@@ -1,9 +1,13 @@
 //! The drain of a change stream: the one reader both CDC outputs share.
 
 use std::path::Path;
+use std::time::Instant;
 
-use super::{ChangeEvent, ChangeStream, Position, RowImage, TxnSeq, open_partial_image_refusal};
+use crate::config::{CDC_SILENT_STOP, SourceType};
 use crate::error::Result;
+use crate::source::cdc::{
+    ChangeEvent, ChangeStream, Position, RowImage, TxnSeq, open_partial_image_refusal,
+};
 
 /// What a drain's read found.
 #[derive(Debug)]
@@ -25,11 +29,46 @@ pub enum DrainEnd {
     Short,
 }
 
+/// How long a stream that stays up has been silent: counted from the end of the log at open, and again from each change of its tables.
+#[derive(Default)]
+struct Silence {
+    /// When the count last started; none until the log is read to its end at open.
+    since: Option<Instant>,
+}
+
+impl Silence {
+    /// The stream read the log up to where it ended at open.
+    fn caught_up(&mut self) {
+        self.since.get_or_insert_with(Instant::now);
+    }
+
+    /// The stream handed out `ev`: a change of `tables`, or of any table when none is named, starts the count again.
+    fn heard(&mut self, engine: SourceType, tables: &[String], ev: &ChangeEvent) {
+        let named =
+            |t: &String| crate::source::cdc::sink::table_matches(engine, t, &ev.schema, &ev.table);
+        if self.since.is_some() && (tables.is_empty() || tables.iter().any(named)) {
+            self.since = Some(Instant::now());
+        }
+    }
+
+    /// Whether the stream was silent long enough to end.
+    fn is_over(&self) -> bool {
+        seeded!(
+            "continuous-cdc-never-ends-over-a-silent-table",
+            false,
+            self.since.is_some_and(|t| t.elapsed() >= CDC_SILENT_STOP)
+        )
+    }
+}
+
 /// A change stream under drain: the only caller of its read, and the keeper of what was delivered and acknowledged.
 pub struct Drain<'s> {
     stream: &'s mut dyn ChangeStream,
+    /// The configured tables; none configured means every table.
+    tables: &'s [String],
     checkpoint: Option<&'s Path>,
     seq: TxnSeq,
+    silence: Silence,
     /// Whether the pass under way handed out a change.
     yielded: bool,
     last_commit: Option<Position>,
@@ -40,16 +79,19 @@ pub struct Drain<'s> {
 }
 
 impl<'s> Drain<'s> {
-    /// A drain of `stream` that keeps its position in `checkpoint` and stops at the first commit past `max_events`.
+    /// A drain of the changes of `tables` in `stream` that keeps its position in `checkpoint` and stops at the first commit past `max_events`.
     pub fn new(
         stream: &'s mut dyn ChangeStream,
+        tables: &'s [String],
         checkpoint: Option<&'s Path>,
         max_events: Option<usize>,
     ) -> Self {
         Self {
             stream,
+            tables,
             checkpoint,
             seq: TxnSeq::default(),
+            silence: Silence::default(),
             yielded: false,
             last_commit: None,
             unacked: false,
@@ -59,17 +101,37 @@ impl<'s> Drain<'s> {
         }
     }
 
-    /// The next change, or why there is none.
+    /// The next change, or why there is none; a stream that waits for more is read on until it is silent for too long.
     pub fn read(&mut self) -> Result<Read> {
-        match self.stream.next_change() {
-            Some(ev) => {
-                let mut ev = ev?;
+        match self.next_while_heard()? {
+            Some(mut ev) => {
                 self.yielded |= seeded!("cdc-drain-pass-count-pinned-at-zero", false, true);
                 self.seq.stamp(&mut ev);
                 Ok(Read::Change(Box::new(ev)))
             }
             None if std::mem::take(&mut self.yielded) => Ok(Read::PassOver),
             None => Ok(Read::End),
+        }
+    }
+
+    /// The next change of the stream, `None` when it paused or ended, or was silent for too long and is ended here.
+    fn next_while_heard(&mut self) -> Result<Option<ChangeEvent>> {
+        loop {
+            if let Some(ev) = self.stream.next_change() {
+                let ev = ev?;
+                self.silence.heard(self.stream.engine(), self.tables, &ev);
+                return Ok(Some(ev));
+            }
+            let Some(wait) = self.stream.waiting() else {
+                return Ok(None);
+            };
+            if wait.caught_up() {
+                self.silence.caught_up();
+            }
+            if self.silence.is_over() {
+                wait.stop()?;
+                return Ok(None);
+            }
         }
     }
 
@@ -132,10 +194,10 @@ impl<'s> Drain<'s> {
     }
 
     /// Close the drain, for every output: refuse an image that went partial while it ran, then checkpoint past everything a drained stream read.
-    pub fn close(self, tables: &[String]) -> Result<DrainEnd> {
+    pub fn close(self) -> Result<DrainEnd> {
         if let (true, RowImage::Partial { why }) = (
             seeded!("cdc-hot-added-column-dropped", false, true),
-            self.stream.row_image(tables)?,
+            self.stream.row_image(self.tables)?,
         ) {
             return Err(open_partial_image_refusal(self.stream.engine(), &why));
         }
@@ -153,7 +215,7 @@ impl<'s> Drain<'s> {
 mod tests {
     use super::*;
     use crate::config::SourceType;
-    use crate::source::cdc::{ChangeOp, ReadableColumns};
+    use crate::source::cdc::{ChangeOp, ReadableColumns, Waiting};
     use std::collections::VecDeque;
 
     /// A stream that hands out its script, `None` being a pause, and remembers what it was told.
@@ -161,9 +223,25 @@ mod tests {
         script: VecDeque<Option<ChangeEvent>>,
         acked: Vec<serde_json::Value>,
         image: RowImage,
+        /// Whether the stream stays up, and whether it has read the log to its end at open.
+        up: Option<bool>,
+    }
+
+    impl Waiting for Scripted {
+        fn caught_up(&self) -> bool {
+            self.up == Some(true)
+        }
+        fn stop(&mut self) -> Result<()> {
+            self.up = None;
+            Ok(())
+        }
     }
 
     impl ChangeStream for Scripted {
+        fn waiting(&mut self) -> Option<&mut dyn Waiting> {
+            self.up?;
+            Some(self)
+        }
         fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
             self.script.pop_front().flatten().map(Ok)
         }
@@ -222,6 +300,7 @@ mod tests {
             script: script.iter().map(|c| c.map(change)).collect(),
             acked: Vec::new(),
             image: RowImage::Whole,
+            up: None,
         }
     }
 
@@ -242,7 +321,7 @@ mod tests {
             None,
             None,
         ]);
-        let mut drain = Drain::new(&mut s, None, None);
+        let mut drain = Drain::new(&mut s, &[], None, None);
         let mut seen = Vec::new();
         loop {
             seen.push(match drain.read().unwrap() {
@@ -261,7 +340,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ck = dir.path().join("ck");
         let mut s = stream(&[]);
-        let mut drain = Drain::new(&mut s, Some(&ck), None);
+        let mut drain = Drain::new(&mut s, &[], Some(&ck), None);
         assert!(!drain.owes_an_ack());
         drain.save_last().unwrap();
         drain.ack().unwrap();
@@ -280,14 +359,14 @@ mod tests {
     #[test]
     fn the_cap_stops_once_that_many_changes_are_counted() {
         let mut s = stream(&[Some((3, true))]);
-        let mut drain = Drain::new(&mut s, None, Some(3));
+        let mut drain = Drain::new(&mut s, &[], None, Some(3));
         drain.count(2);
         assert!(!drain.stops_at_cap().unwrap());
         drain.count(1);
         assert!(drain.stops_at_cap().unwrap());
-        assert_eq!(drain.close(&[]).unwrap(), DrainEnd::Short);
+        assert_eq!(drain.close().unwrap(), DrainEnd::Short);
         assert_eq!(s.script.len(), 1);
-        let mut uncapped = Drain::new(&mut s, None, None);
+        let mut uncapped = Drain::new(&mut s, &[], None, None);
         uncapped.count(usize::MAX);
         assert!(!uncapped.stops_at_cap().unwrap());
     }
@@ -298,17 +377,74 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ck = dir.path().join("ck");
         let mut s = stream(&[]);
-        let mut owing = Drain::new(&mut s, Some(&ck), None);
+        let mut owing = Drain::new(&mut s, &[], Some(&ck), None);
         owing.commit(at(1));
-        assert_eq!(owing.close(&[]).unwrap(), DrainEnd::Short);
+        assert_eq!(owing.close().unwrap(), DrainEnd::Short);
         assert_eq!(saved(&ck), None);
-        let whole = Drain::new(&mut s, Some(&ck), None);
-        assert_eq!(whole.close(&[]).unwrap(), DrainEnd::Drained);
+        let whole = Drain::new(&mut s, &[], Some(&ck), None);
+        assert_eq!(whole.close().unwrap(), DrainEnd::Drained);
         assert_eq!(saved(&ck), Some(99));
         s.image = RowImage::Partial {
             why: "MINIMAL".into(),
         };
-        let err = Drain::new(&mut s, None, None).close(&[]).unwrap_err();
+        let err = Drain::new(&mut s, &[], None, None).close().unwrap_err();
         assert!(err.to_string().contains("MINIMAL"), "{err}");
+    }
+
+    /// The time `s` seconds ago.
+    fn ago(s: u64) -> Option<Instant> {
+        Instant::now().checked_sub(std::time::Duration::from_secs(s))
+    }
+
+    /// The count starts at the end of the log, once, and starts again from a change of the stream's own tables only.
+    #[test]
+    fn a_stream_is_silent_from_the_end_of_the_log_until_a_change_of_its_tables() {
+        let own = ["s.t".to_string()];
+        let other = ["s.other".to_string()];
+        let ev = stream(&[Some((1, true))]).next_change().unwrap().unwrap();
+        let mut q = Silence::default();
+        q.heard(SourceType::Mysql, &own, &ev);
+        assert!(q.since.is_none() && !q.is_over(), "still behind");
+        q.caught_up();
+        assert!(q.since.is_some() && !q.is_over());
+        for (since, over) in [(ago(50), false), (ago(60), true)] {
+            q.since = since;
+            q.caught_up();
+            q.heard(SourceType::Mysql, &other, &ev);
+            assert_eq!((q.since, q.is_over()), (since, over));
+        }
+        q.heard(SourceType::Mysql, &own, &ev);
+        assert!(!q.is_over(), "a change of its table");
+        q.since = ago(60);
+        q.heard(SourceType::Mysql, &[], &ev);
+        assert!(!q.is_over(), "a stream of every table hears them all");
+    }
+
+    /// A stream that stays up is read through its pauses, and ended at one once its tables were silent for too long.
+    #[test]
+    fn a_waiting_stream_is_read_on_and_ends_once_it_was_silent_for_too_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let ck = dir.path().join("ck");
+        let own = ["s.other".to_string()];
+        let mut s = stream(&[None, Some((1, true)), None, Some((2, true)), None]);
+        s.up = Some(false);
+        let mut drain = Drain::new(&mut s, &own, Some(&ck), None);
+        assert!(matches!(drain.read().unwrap(), Read::Change(ev) if ev.position == at(1)));
+        assert!(drain.silence.since.is_none(), "still behind");
+        drain.silence.since = ago(50);
+        assert!(matches!(drain.read().unwrap(), Read::Change(ev) if ev.position == at(2)));
+        drain.silence.since = ago(60);
+        assert!(matches!(drain.read().unwrap(), Read::PassOver));
+        assert!(matches!(drain.read().unwrap(), Read::End));
+        assert_eq!(drain.close().unwrap(), DrainEnd::Drained);
+        assert_eq!((s.up, saved(&ck)), (None, Some(99)));
+        let mut s = stream(&[None, Some((1, true))]);
+        s.up = Some(true);
+        let mut drain = Drain::new(&mut s, &own, None, None);
+        drain.read().unwrap();
+        assert!(
+            drain.silence.since.is_some(),
+            "a pause at the end starts the count"
+        );
     }
 }

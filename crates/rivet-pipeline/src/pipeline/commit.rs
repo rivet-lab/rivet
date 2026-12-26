@@ -2,13 +2,13 @@
 
 use std::path::Path;
 
-use super::manifest_writer;
-use super::summary::RunSummary;
-use super::unit_driver::ReachPhase as _;
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::manifest::{ManifestInconsistency, part_id_after};
+use crate::pipeline::manifest_writer;
+use crate::pipeline::summary::RunSummary;
+use crate::pipeline::unit_driver::ReachPhase as _;
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 
@@ -39,9 +39,30 @@ pub(in crate::pipeline) fn adopt_part(
     summary.bytes_written = bytes;
     summary.files_produced += 1;
     summary.files_committed += 1;
-    summary.files_adopted += 1;
+    summary.adopted.insert(part.path.clone());
     summary.manifest_parts.push(part);
     Ok(true)
+}
+
+/// A part the state logged, as a manifest declares it: its checksums are the ones rivet took when it wrote the part, empty on a row older than v41.
+pub(in crate::pipeline) fn logged_part(
+    part_id: u32,
+    logged: crate::state::FileRecord,
+) -> crate::manifest::ManifestPart {
+    let (content_fingerprint, content_md5) = seeded!(
+        "resumed-part-declared-without-its-checksum",
+        (String::new(), String::new()),
+        (logged.content_fingerprint, logged.content_md5)
+    );
+    crate::manifest::ManifestPart {
+        part_id,
+        path: logged.file_name,
+        rows: logged.row_count,
+        size_bytes: u64::try_from(logged.bytes).unwrap_or_default(),
+        content_fingerprint,
+        content_md5,
+        status: crate::manifest::PartStatus::Committed,
+    }
 }
 
 /// ADR-0029: the COMMIT UNIT a durable part and its Form-B checksum contribution both belong to.
@@ -63,7 +84,7 @@ pub(crate) struct Observations {
     /// The run's dest schema (first non-empty page/sink wins).
     pub(in crate::pipeline) drift_schema: Option<arrow::datatypes::Schema>,
     /// Max observed byte length per column (shape-drift warn input).
-    pub(in crate::pipeline) column_max_bytes: std::collections::HashMap<String, u64>,
+    pub(in crate::pipeline) column_max_bytes: std::collections::BTreeMap<String, u64>,
     /// What the sink measured against the `quality:` rules; graded once at the seam.
     pub(in crate::pipeline) quality: crate::quality::QualityTracker,
 }
@@ -228,6 +249,19 @@ pub(crate) struct PartRecord {
     pub fingerprint: String,
     /// Base64 MD5 of the part body (GCS `md5Hash` encoding), computed from the local temp file alongside the fingerprint.
     pub md5: String,
+}
+
+impl PartRecord {
+    /// The row a finished keyset range logs for this part.
+    pub(crate) fn range_part(&self) -> crate::state::KeysetRangePart {
+        crate::state::KeysetRangePart {
+            file_name: self.file_name.clone(),
+            rows: self.rows,
+            bytes: i64::try_from(self.bytes).unwrap_or(i64::MAX),
+            content_fingerprint: self.fingerprint.clone(),
+            content_md5: self.md5.clone(),
+        }
+    }
 }
 
 /// How a committed part is journaled.
@@ -408,7 +442,7 @@ pub(crate) fn record_part(
     unit: UnitId,
 ) -> bool {
     if seeded!("file-log-row-before-the-file-write-boundary", false, true) {
-        super::UnitPhase::FileWrite.reach();
+        crate::pipeline::UnitPhase::FileWrite.reach();
     }
 
     let recorded = manifest_writer::record_committed_part_with_fingerprint(
@@ -465,6 +499,8 @@ pub(crate) fn record_part(
             compression: Some(plan.compression.label()),
             mode: plan.strategy.mode_label(),
             cursor_high,
+            content_fingerprint: &part.fingerprint,
+            content_md5: &part.md5,
         })
     {
         log::warn!(
@@ -476,15 +512,58 @@ pub(crate) fn record_part(
     }
 
     if seeded!("file-log-row-before-the-file-write-boundary", true, false) {
-        super::UnitPhase::FileWrite.reach();
+        crate::pipeline::UnitPhase::FileWrite.reach();
     }
-    super::UnitPhase::ManifestUpdate.reach();
+    crate::pipeline::UnitPhase::ManifestUpdate.reach();
     deduped
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A part and its checksums go into the state and come back into a manifest; a row without them is declared without them.
+    #[test]
+    fn a_part_the_state_logged_is_declared_with_its_checksums() {
+        let store = StateStore::open_in_memory().unwrap();
+        let part = |file_name, content_fingerprint, content_md5| crate::state::FilePart {
+            run_id: "r",
+            export_name: "orders",
+            file_name,
+            rows: 3,
+            bytes: 9,
+            format: "parquet",
+            compression: None,
+            cursor_high: None,
+            content_fingerprint,
+            content_md5,
+        };
+        let with = ("xxh3:0123456789abcdef", "CY9rzUYh03PK3k6DJie09g==");
+        store.record_file(part("a", with.0, with.1)).unwrap();
+        store.record_file(part("b", "", "")).unwrap();
+        let declared: Vec<_> = store
+            .list_files_for_run("r")
+            .unwrap()
+            .into_iter()
+            .map(|f| logged_part(7, f))
+            .map(|p| {
+                (
+                    p.part_id,
+                    p.rows,
+                    p.size_bytes,
+                    p.content_fingerprint,
+                    p.content_md5,
+                )
+            })
+            .collect();
+        assert_eq!(
+            declared,
+            [
+                (7, 3, 9, with.0.to_string(), with.1.to_string()),
+                (7, 3, 9, String::new(), String::new())
+            ]
+        );
+    }
 
     /// A drained part is journaled under its own chunk or page, or its place in the run.
     #[test]
@@ -680,8 +759,8 @@ pub(crate) mod tests {
             "an empty contribution still covers its unit"
         );
 
-        let s1: std::collections::HashMap<String, u64> = [("t".to_string(), 100u64)].into();
-        let s2: std::collections::HashMap<String, u64> = [("t".to_string(), 40u64)].into();
+        let s1: std::collections::BTreeMap<String, u64> = [("t".to_string(), 100u64)].into();
+        let s2: std::collections::BTreeMap<String, u64> = [("t".to_string(), 40u64)].into();
         for column_max_bytes in [s1, s2] {
             led.observe(Observations {
                 column_max_bytes,
@@ -1111,7 +1190,7 @@ pub(crate) mod tests {
             let err = adopt_part(&mut full, bad).unwrap_err();
             crate::error::assert_coded(&err, "RIVET_DEST_CONTROL_ARTIFACT_INVALID", 5);
             assert_eq!(
-                (full.total_rows, full.files_adopted),
+                (full.total_rows, full.adopted.len()),
                 (1, 0),
                 "nothing adopted"
             );
@@ -1125,7 +1204,7 @@ pub(crate) mod tests {
             (
                 summary.total_rows,
                 summary.files_committed,
-                summary.files_adopted
+                summary.adopted.len()
             ),
             (50, 1, 1)
         );

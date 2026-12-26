@@ -12,9 +12,9 @@ pub mod load {
         ShapeControl, TargetLoader, adopt_full_load_table, adoptable, before_write,
         check_loaded_rows, check_staged_rows, column_list, create_current_view,
         ensure_safe_load_uris, ensure_target_own, is_safe_load_ident, no_attempt_made, open_store,
-        probe_load_target, probe_with, refuse_stale_buffer, refused, run_load, run_load_buffer,
-        run_load_cdc, run_load_incremental, scheme_of, split_object_uri, truncate, validate_specs,
-        warehouse_http_code, warehouse_http_error,
+        probe_load_target, probe_with, refuse_stale_buffer, refused, rows_added, run_load,
+        run_load_buffer, run_load_cdc, run_load_incremental, scheme_of, split_object_uri, truncate,
+        validate_specs, warehouse_http_code, warehouse_http_error,
     };
     pub mod cdc {
         pub use crate::load::cdc::{
@@ -42,7 +42,7 @@ pub mod load {
             aggregate_load_failures, append_passes, buffer_uris, build_missing_base, cdc_done_line,
             cdc_ok_line, cdc_work, cleanable_runs, closing_record_applies,
             conflicting_source_ident, consumable_run_ids, empty_prefix_note, execute_load,
-            failures_of, full_done_line, full_leg, generate_run_id, hand_off_state,
+            failures_of, filled_specs, full_done_line, full_leg, generate_run_id, hand_off_state,
             holds_whole_table_pass, is_baseline_leg, journals_of, load_incremental_job,
             load_one_cdc_base, needs_source_engine, no_outcome_error, no_success_note,
             nothing_to_load, open_state, ownership_after_leg, prepare_load, rebaseline_action,

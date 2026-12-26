@@ -1,5 +1,7 @@
 //! **Layer: Observability**
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -145,13 +147,14 @@ impl RunReport {
 /// Write `summary.json` and `summary.md` to `.rivet/runs/<run_id>/`.
 pub fn write_run_report(config_path: &str, summary: &RunSummary, kind: &str) -> Result<PathBuf> {
     let dir = report_dir(config_path, &summary.run_id);
-    std::fs::create_dir_all(&dir)?;
+    std::fs::create_dir_all(&dir).or_code(&codes::CLI_OUTPUT_UNWRITABLE)?;
 
     let report = RunReport::from_summary(summary, config_path, kind);
 
-    let json = serde_json::to_string_pretty(&report)?;
-    std::fs::write(dir.join("summary.json"), json)?;
-    std::fs::write(dir.join("summary.md"), render_markdown(&report))?;
+    let json = serde_json::to_string_pretty(&report).or_code(&codes::INTERNAL_RUN_INVARIANT)?;
+    std::fs::write(dir.join("summary.json"), json).or_code(&codes::CLI_OUTPUT_UNWRITABLE)?;
+    std::fs::write(dir.join("summary.md"), render_markdown(&report))
+        .or_code(&codes::CLI_OUTPUT_UNWRITABLE)?;
 
     Ok(dir)
 }
@@ -331,7 +334,7 @@ pub(crate) fn render_markdown(r: &RunReport) -> String {
                 m.parts_verified
             ));
             if m.parts_verified > 0 {
-                let size_only = m.parts_verified.saturating_sub(m.parts_md5_verified);
+                let size_only = m.parts_verified - m.parts_md5_verified;
                 out.push_str(&format!(
                     " ({} md5, {} size-only)",
                     m.parts_md5_verified, size_only
@@ -433,7 +436,7 @@ pub(crate) fn render_markdown(r: &RunReport) -> String {
 /// Render run journals as a pretty-printed JSON array for `rivet journal --json`.
 #[allow(dead_code)]
 pub(super) fn journals_to_json(journals: &[RunJournal]) -> Result<String> {
-    Ok(serde_json::to_string_pretty(journals)?)
+    serde_json::to_string_pretty(journals).or_code(&codes::INTERNAL_RUN_INVARIANT)
 }
 
 fn verdict_badge(status: &str) -> &'static str {

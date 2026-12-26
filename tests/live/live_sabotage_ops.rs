@@ -5,9 +5,9 @@
 //! the SIGKILL of the same point by `graceful_is_worse`. A lease whose owner cannot be seen dead (it
 //! names another host, or a pid that is alive again) must expire and let the next run through.
 
-use super::live_sabotage::{mongo_rig, seeded};
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_sabotage::{mongo_rig, seeded};
 use rivet::config::SourceType;
 
 /// An export shape: its mode and export lines.

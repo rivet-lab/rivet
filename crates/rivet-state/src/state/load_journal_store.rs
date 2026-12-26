@@ -1,9 +1,10 @@
+use anyhow::OrCode as _;
 use std::collections::HashSet;
 
 use crate::error::Result;
 
-use super::StateStore;
-use super::run_status_store::prefix_overlaps;
+use crate::state::StateStore;
+use crate::state::run_status_store::prefix_overlaps;
 
 /// One `rivet load` invocation's ledger record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +57,8 @@ impl LoadStatus {
 impl StateStore {
     /// Log one load into `load_run` and — only for a **successful** load.
     pub fn store_load(&self, rec: &LoadRecord) -> Result<()> {
-        let run_ids_json = serde_json::to_string(&rec.source_run_ids)?;
+        let run_ids_json = serde_json::to_string(&rec.source_run_ids)
+            .or_code(&crate::error::codes::INTERNAL_STATE_INVARIANT)?;
         let mark_loaded = rec.status == LoadStatus::Success.as_str();
         self.transaction(|| {
             self.execute(
@@ -138,6 +140,20 @@ impl StateStore {
              UNION ALL SELECT 1 AS x FROM loaded_source_run WHERE target_table = ?1) owned",
                 LoadStatus::Success.as_str(),
             )
+        );
+        Ok(self
+            .query_opt(&sql, &[target_table.into()], |r| r.i64(0))?
+            .unwrap_or(0)
+            > 0)
+    }
+
+    /// Whether a load into `target_table` is on record as started and never as finished.
+    pub fn has_unfinished_load(&self, target_table: &str) -> Result<bool> {
+        let sql = format!(
+            "SELECT COUNT(*) FROM load_run WHERE target_table = ?1 AND mode <> 'compact' \
+             AND status IN ('{}', '{}')",
+            LoadStatus::Writing.as_str(),
+            LoadStatus::Failed.as_str(),
         );
         Ok(self
             .query_opt(&sql, &[target_table.into()], |r| r.i64(0))?
@@ -254,6 +270,13 @@ mod tests {
     fn a_table_is_rivets_own_only_after_its_first_successful_load() {
         let s = StateStore::open_in_memory().unwrap();
         assert!(!s.has_landed_load("p.d.t").unwrap());
+        let mut compact = rec("compact", "p.d.t", &[], 0, "failed");
+        compact.mode = "compact".into();
+        s.store_load(&compact).unwrap();
+        assert!(
+            !s.has_unfinished_load("p.d.t").unwrap(),
+            "a failed compact is no load"
+        );
         s.store_load(&rec("skip", "p.d.t", &[], 0, "success"))
             .unwrap();
         assert!(
@@ -263,6 +286,11 @@ mod tests {
         for status in ["refused", "failed", "writing"] {
             s.store_load(&rec(status, "p.d.t", &["r1"], 0, status))
                 .unwrap();
+            assert_eq!(
+                s.has_unfinished_load("p.d.t").unwrap(),
+                status != "refused",
+                "a refused load wrote nothing"
+            );
             assert!(
                 !s.has_landed_load("p.d.t").unwrap(),
                 "a {status} load before any success does not make the table rivet's own"

@@ -4,7 +4,9 @@ use arrow::datatypes::SchemaRef;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::memory::{compute_batch_size_from_memory, estimate_row_bytes};
+use crate::tuning::memory::{
+    DEFAULT_BATCH_TARGET_MB, compute_batch_size_from_memory, estimate_row_bytes,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceTuning {
@@ -210,6 +212,23 @@ impl SourceTuning {
         tuning
     }
 
+    /// The budget one batch is sized by: `batch_size_memory_mb`, and half of a `max_batch_memory_mb` that is tighter, so a wider row later still fits.
+    pub fn batch_budget_mb(&self) -> usize {
+        let budget = self.batch_size_memory_mb.unwrap_or(DEFAULT_BATCH_TARGET_MB);
+        self.max_batch_memory_mb
+            .map_or(budget, |max| budget.min(max.div_ceil(2)))
+    }
+
+    /// `rows` as the batch size of the default profile where `config` names neither one nor a batch limit it was chosen under.
+    pub fn with_default_rows(mut self, config: Option<&TuningConfig>, rows: usize) -> Self {
+        let named =
+            config.is_some_and(|c| c.batch_size.is_some() || c.max_batch_memory_mb.is_some());
+        if !named && self.configured_profile == TuningProfile::Balanced {
+            self.batch_size = rows;
+        }
+        self
+    }
+
     fn from_profile(profile: TuningProfile) -> Self {
         match profile {
             TuningProfile::Fast => Self {
@@ -301,11 +320,10 @@ impl SourceTuning {
             (Some(mb), Some(schema)) => compute_batch_size_from_memory(mb, schema),
             _ => self.batch_size,
         };
-        let micros = u128::from(self.throttle_ms)
-            .saturating_mul(1_000)
-            .saturating_mul(u128::try_from(rows).unwrap_or(u128::MAX))
-            .checked_div(u128::try_from(batch).unwrap_or(u128::MAX))
-            .unwrap_or(0);
+        let micros =
+            (u128::from(self.throttle_ms) * 1_000 * u128::try_from(rows).unwrap_or(u128::MAX))
+                .checked_div(u128::try_from(batch).unwrap_or(u128::MAX))
+                .unwrap_or(0);
         std::time::Duration::from_micros(u64::try_from(micros).unwrap_or(u64::MAX))
     }
 
@@ -371,12 +389,11 @@ pub struct ResourceSummary {
 /// Ceiling on a single retry's exponential backoff.
 pub(crate) const MAX_RETRY_BACKOFF_MS: u64 = 60_000;
 
-/// Backoff (ms) for 1-based retry `attempt`: `base * 2^(attempt-1)` clamped to [`MAX_RETRY_BACKOFF_MS`], plus `extra_ms`, saturating.
+/// Backoff (ms) for 1-based retry `attempt`: `base * 2^(attempt-1)` clamped to [`MAX_RETRY_BACKOFF_MS`], plus `extra_ms`.
 pub fn retry_backoff_ms(base_ms: u64, attempt: u32, extra_ms: u64) -> u64 {
-    base_ms
-        .saturating_mul(2u64.saturating_pow(attempt.saturating_sub(1)))
-        .min(MAX_RETRY_BACKOFF_MS)
-        .saturating_add(extra_ms)
+    let past_the_ceiling = MAX_RETRY_BACKOFF_MS.ilog2() + 1;
+    let factor = 1u64 << (attempt.max(1) - 1).min(past_the_ceiling);
+    (base_ms.min(MAX_RETRY_BACKOFF_MS) * factor).min(MAX_RETRY_BACKOFF_MS) + extra_ms
 }
 
 #[cfg(test)]
@@ -571,6 +588,53 @@ mod tests {
     }
 
     #[test]
+    fn the_default_rows_yield_to_a_named_batch_size_and_to_another_profile() {
+        let batch = |cfg: TuningConfig| {
+            let t = SourceTuning::from_config(Some(&cfg)).with_default_rows(Some(&cfg), 50_000);
+            (t.batch_size, t.batch_size_memory_mb)
+        };
+        let safe = TuningConfig {
+            profile: Some(TuningProfile::Safe),
+            ..Default::default()
+        };
+        let named = TuningConfig {
+            batch_size: Some(700),
+            ..Default::default()
+        };
+        let limited = TuningConfig {
+            max_batch_memory_mb: Some(8),
+            ..Default::default()
+        };
+        let budget = TuningConfig {
+            batch_size_memory_mb: Some(16),
+            ..Default::default()
+        };
+        assert_eq!(batch(TuningConfig::default()), (50_000, Some(32)));
+        assert_eq!(batch(budget), (50_000, Some(16)));
+        assert_eq!(batch(named), (700, None));
+        assert_eq!(batch(limited), (10_000, Some(32)));
+        assert_eq!(batch(safe), (2_000, None));
+        let unset = SourceTuning::from_config(None).with_default_rows(None, 50_000);
+        assert_eq!(unset.batch_size, 50_000);
+    }
+
+    #[test]
+    fn a_batch_is_sized_under_half_of_a_tighter_batch_limit() {
+        let mb = |budget, max| {
+            SourceTuning {
+                batch_size_memory_mb: budget,
+                max_batch_memory_mb: max,
+                ..SourceTuning::from_config(None)
+            }
+            .batch_budget_mb()
+        };
+        assert_eq!(mb(Some(16), None), 16);
+        assert_eq!(mb(None, None), DEFAULT_BATCH_TARGET_MB);
+        assert_eq!(mb(Some(16), Some(9)), 5);
+        assert_eq!(mb(Some(16), Some(64)), 16);
+    }
+
+    #[test]
     fn effective_batch_size_without_memory() {
         let t = SourceTuning::from_config(None);
         assert_eq!(t.effective_batch_size(None), 10_000);
@@ -692,7 +756,7 @@ mod tests {
 
 #[cfg(test)]
 mod retry_backoff_tests {
-    use super::{MAX_RETRY_BACKOFF_MS, retry_backoff_ms};
+    use crate::tuning::profile::{MAX_RETRY_BACKOFF_MS, retry_backoff_ms};
 
     #[test]
     fn retry_backoff_doubles_then_caps_and_never_overflows() {
@@ -703,7 +767,14 @@ mod retry_backoff_tests {
         assert_eq!(retry_backoff_ms(5_000, 5, 0), MAX_RETRY_BACKOFF_MS);
         assert_eq!(retry_backoff_ms(5_000, 10, 0), MAX_RETRY_BACKOFF_MS);
         assert_eq!(retry_backoff_ms(5_000, 10, 500), MAX_RETRY_BACKOFF_MS + 500);
+        assert_eq!(retry_backoff_ms(5_000, 0, 0), 5_000);
+        assert_eq!(retry_backoff_ms(1, 16, 0), 32_768);
+        assert_eq!(retry_backoff_ms(1, 17, 0), MAX_RETRY_BACKOFF_MS);
+        assert_eq!(
+            retry_backoff_ms(u64::MAX, u32::MAX, 0),
+            MAX_RETRY_BACKOFF_MS
+        );
+        assert_eq!(retry_backoff_ms(0, u32::MAX, 7), 7);
         assert_eq!(retry_backoff_ms(5_000, 100, 0), MAX_RETRY_BACKOFF_MS);
-        assert_eq!(retry_backoff_ms(u64::MAX, u32::MAX, u64::MAX), u64::MAX);
     }
 }

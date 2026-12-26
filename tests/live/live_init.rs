@@ -10,9 +10,9 @@
 //! | I4 | Schema-wide MySQL init | Seeded table name appears in YAML; `source.type = mysql` |
 //! | I5 | Unreachable DB URL | Non-zero exit; stderr contains actionable message |
 
-use super::live_init_delta::rivet_ok_in;
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_init_delta::rivet_ok_in;
 
 /// The schema-wide scaffold of `url`: `check` and `run` over its `table` export agree, and the run delivers.
 fn scaffold_that_runs(url: &str, table: &str) -> InitConfig {

@@ -12,7 +12,7 @@ name = "rivet_core"
 path = "src/lib.rs"
 
 [dependencies]
-anyhow = "1"
+anyhow = { workspace = true }
 aho-corasick = "1"
 arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
 arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
@@ -48,15 +48,17 @@ zeroize = { version = "1", features = ["derive"] }
 mach2 = "0.6"
 
 [dev-dependencies]
+anyhow = { workspace = true, features = ["uncoded"] }
 mysql_common = { version = "0.37", default-features = false, features = ["binlog"] }
 proptest = "1"
+tempfile = "3"
 rivet-env = { workspace = true, features = ["testkit"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "process", "system", "time"] }
 
 [features]
 oracle = []
-seeded = []
-testkit = ["dep:rustix", "rivet-env/testkit"]
+seeded = ["anyhow/uncoded"]
+testkit = ["anyhow/uncoded", "dep:rustix", "rivet-env/testkit"]
 
 [lints]
 workspace = true

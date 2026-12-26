@@ -3,7 +3,10 @@
 use chrono::{Datelike, Timelike};
 use serde_json::Value as Json;
 
-use super::value::{FixRefusal, MysqlCellFix, RivetValue, epoch_text, parse_enum_labels};
+use crate::source::cdc::checkpoint_identity;
+use crate::source::cdc::value::{
+    FixRefusal, MysqlCellFix, RivetValue, epoch_text, parse_enum_labels,
+};
 
 /// The mark of a written type whose text depends on a server time zone other than UTC.
 pub const LOCAL_ZONE: &str = " local";
@@ -201,7 +204,7 @@ fn narrower(from: Option<Room>, to: Option<Room>) -> bool {
         (Some(Room::Chars(a)), Some(Room::Chars(b)))
         | (Some(Room::Bytes(a)), Some(Room::Bytes(b)))
         | (Some(Room::Bytes(a)), Some(Room::Chars(b))) => a > b,
-        (Some(Room::Chars(a)), Some(Room::Bytes(b))) => a.saturating_mul(4) > b,
+        (Some(Room::Chars(a)), Some(Room::Bytes(b))) => a * 4 > b,
         (None, Some(_)) => true,
     }
 }
@@ -262,8 +265,8 @@ impl Retyped {
                  what MySQL made of it. {} {}",
                 self.written,
                 self.now,
-                super::checkpoint_identity::ALTER_BACK,
-                super::checkpoint_identity::RECOVER
+                checkpoint_identity::ALTER_BACK,
+                checkpoint_identity::RECOVER
             ),
             code: Some(crate::error::codes::SOURCE_CDC_CELL_UNSUPPORTED),
             by_value: false,
@@ -567,6 +570,14 @@ fn json_text(v: &Json) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A character takes up to four bytes, so a column of characters is held whole only by four times the bytes.
+    #[test]
+    fn a_character_column_needs_four_bytes_a_character() {
+        let held = |chars, bytes| !narrower(Some(Room::Chars(chars)), Some(Room::Bytes(bytes)));
+        assert!(held(10, 40));
+        assert!(!held(10, 39) && !held(10, 20));
+    }
 
     /// The text of `v` written under `written`, read by a column of `now`; `None` when refused.
     fn brought(written: &str, now: &str, v: &RivetValue) -> Option<RivetValue> {

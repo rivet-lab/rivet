@@ -640,6 +640,66 @@ fn full_runs_accumulate_in_one_prefix(kind: SourceType) {
     );
 }
 
+/// The keys every paused cell exports.
+const PAUSED_ROWS: i64 = 5000;
+
+/// `rig` paused while its source keeps back the rows past `held_after` bytes and `mid_run` holds, then continued: it ends well and delivers every key once.
+fn delivers_each_key_once_over_a_pause(rig: Rig, held_after: usize, mid_run: fn(&Rig) -> bool) {
+    use arrow::array::AsArray;
+    let (rig, forward) = rig.behind_a_forward();
+    forward.hold_answers_after(held_after);
+    let (run, ()) = rig
+        .beside_a_held_run(
+            |r| forward.holds_an_answer() && mid_run(r),
+            |_| forward.let_answers_through(),
+        )
+        .answered_while_alive();
+    assert!(
+        run.status.success(),
+        "the paused run must finish:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let mut keys: Vec<i64> = read_all_parts(&rig.out_dir())
+        .iter()
+        .flat_map(|part| {
+            let ids = arrow::compute::cast(part.column(0), &arrow::datatypes::DataType::Int64);
+            let ids = ids.expect("the key column holds integers");
+            ids.as_primitive::<arrow::datatypes::Int64Type>()
+                .values()
+                .to_vec()
+        })
+        .collect();
+    keys.sort_unstable();
+    assert!(
+        keys.iter().copied().eq(1..=PAUSED_ROWS),
+        "a run paused in the middle of a read must deliver each key of 1..={PAUSED_ROWS} once, it delivered {}: {keys:?}",
+        keys.len()
+    );
+}
+
+/// A full run paused while it waits for rows delivers every key once.
+fn a_run_paused_while_it_waits_for_rows_delivers_each_once(kind: SourceType) {
+    let seeded = seeded_full(kind, PAUSED_ROWS);
+    delivers_each_key_once_over_a_pause(seeded.rig, 48 * 1024, |_| true);
+}
+
+/// A run by key paused after it has written a file, where a retry would repeat rows, delivers every key once.
+fn a_run_by_key_paused_after_its_first_file_delivers_each_once(kind: SourceType) {
+    let e = sql(kind);
+    let _duckdb = e.alive_with::<DuckDb>();
+    let columns = format!("id {} PRIMARY KEY, name VARCHAR(20) NOT NULL", e.int64());
+    let (table, _guard) = e.create("paused_key", &columns);
+    e.insert_rows(&table, "id, name", 1..=PAUSED_ROWS, |i| {
+        format!("({i}, 'n{i}')")
+    });
+    let rig = e.staged(
+        e.rig(&table),
+        "chunked",
+        &["chunk_by_key: id", "chunk_size: 500"],
+    );
+    delivers_each_key_once_over_a_pause(rig, 48 * 1024, Rig::has_a_part);
+}
+
 /// The third incremental run delivers exactly the rows inserted after the first, and the unchanged second run adds no file.
 fn incremental_third_run_delivers_only_the_new_rows(kind: SourceType) {
     let e = sql(kind);
@@ -820,6 +880,71 @@ fn rapid_incremental_runs_keep_every_part_mssql() {
 fn rapid_incremental_runs_keep_every_part_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     rapid_incremental_runs_keep_every_part(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_paused_while_it_waits_for_rows_delivers_each_once_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_paused_while_it_waits_for_rows_delivers_each_once(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_paused_while_it_waits_for_rows_delivers_each_once_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_paused_while_it_waits_for_rows_delivers_each_once(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_paused_while_it_waits_for_rows_delivers_each_once_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_paused_while_it_waits_for_rows_delivers_each_once(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_paused_while_it_waits_for_rows_delivers_each_once_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_paused_while_it_waits_for_rows_delivers_each_once(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_paused_while_it_waits_for_rows_delivers_each_once_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_paused_while_it_waits_for_rows_delivers_each_once(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_by_key_paused_after_its_first_file_delivers_each_once_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_by_key_paused_after_its_first_file_delivers_each_once(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_by_key_paused_after_its_first_file_delivers_each_once_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_by_key_paused_after_its_first_file_delivers_each_once(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_by_key_paused_after_its_first_file_delivers_each_once_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_by_key_paused_after_its_first_file_delivers_each_once(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_by_key_paused_after_its_first_file_delivers_each_once_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_by_key_paused_after_its_first_file_delivers_each_once(SourceType::Oracle)
 }
 
 // @generated end

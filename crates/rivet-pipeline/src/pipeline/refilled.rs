@@ -5,6 +5,8 @@ use arrow::record_batch::RecordBatch;
 
 use crate::config::SourceType;
 use crate::error::Result;
+use crate::pipeline::keyset;
+use crate::pipeline::sink;
 use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, ResolvedRunPlan};
 use crate::source::engine_interface::Engines;
 use crate::source::{BatchSink, CursorEdge, ExportRequest, Source};
@@ -29,7 +31,7 @@ impl BatchSink for EdgeSink<'_> {
     fn on_batch(&mut self, batch: &RecordBatch) -> Result<()> {
         self.rows += batch.num_rows();
         if let Some(schema) = &self.schema {
-            let read = super::sink::extract_last_cursor_value;
+            let read = sink::extract_last_cursor_value;
             self.value = read(batch, self.column, schema, self.source).or(self.value.take());
         }
         Ok(())
@@ -52,7 +54,7 @@ struct Place {
 /// The cursor a plan that continues from a stored one walks.
 fn cursor_plan(plan: &ResolvedRunPlan) -> Option<IncrementalCursorPlan> {
     if let ExtractionStrategy::Keyset(kp) = &plan.strategy {
-        return kp.incremental.then(|| super::keyset::key_plan_of(kp));
+        return kp.incremental.then(|| keyset::key_plan_of(kp));
     }
     if let ExtractionStrategy::Incremental(p) = &plan.strategy {
         return Some(p.clone());
@@ -237,7 +239,15 @@ pub(super) fn refuse_progress_past_the_source(
     }
     let key = plan.progress_key();
     let stored = state.get(&key.export_name, &key.source)?;
-    refuse_when_behind(plan, behind(src, plan, &stored)?)
+    let compared = plan
+        .strategy
+        .needs_cursor_state()
+        .then_some(&stored)
+        .filter(|_| seeded!("check-uncodes-an-incomparable-cursor", false, true));
+    let was = behind(src, plan, &stored).map_err(|e| {
+        crate::pipeline::unit_driver::refuse_an_incomparable_cursor(e, compared, plan)
+    })?;
+    refuse_when_behind(plan, was)
 }
 
 /// Move the cursor stored under `key` back to the newest row the source holds, on the operator's word: what was done, `None` when the source is not behind it.
@@ -321,7 +331,10 @@ mod tests {
                 }
                 CursorEdge::AtOrPastCursor => {
                     let stored = request.cursor.and_then(|c| c.last_cursor_value.as_deref());
-                    let stored: i64 = stored.expect("a stored cursor").parse()?;
+                    let stored: i64 = stored
+                        .expect("a stored cursor")
+                        .parse()
+                        .map_err(anyhow::Error::uncoded)?;
                     newest.filter(|id| *id >= stored)
                 }
             };
@@ -329,7 +342,9 @@ mod tests {
             sink.on_schema(schema.clone())?;
             if let Some(id) = found {
                 let ids = Arc::new(Int64Array::from(vec![id]));
-                sink.on_batch(&RecordBatch::try_new(schema, vec![ids])?)?;
+                sink.on_batch(
+                    &RecordBatch::try_new(schema, vec![ids]).map_err(anyhow::Error::uncoded)?,
+                )?;
             }
             Ok(())
         })

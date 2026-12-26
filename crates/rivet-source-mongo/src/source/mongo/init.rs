@@ -1,5 +1,7 @@
 //! `rivet init` introspection for MongoDB.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use mongodb::bson::Document;
 
 use crate::error::Result;
@@ -14,12 +16,16 @@ fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<MongoSes
 /// List the user collections in the URL's database, skipping the internal `system.*` namespaces so the scaffold never emits an export for them.
 fn list_tables(session: &MongoSession) -> Result<Vec<String>> {
     let db = session.client().database(session.db());
-    let all = session.block_on(db.list_collection_names().into_future())?;
-    let plain = session.block_on(
-        db.list_collection_names()
-            .filter(mongodb::bson::doc! { "type": "collection" })
-            .into_future(),
-    )?;
+    let all = session
+        .block_on(db.list_collection_names().into_future())
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    let plain = session
+        .block_on(
+            db.list_collection_names()
+                .filter(mongodb::bson::doc! { "type": "collection" })
+                .into_future(),
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     let skipped: Vec<&String> = all
         .iter()
         .filter(|n| !n.starts_with("system.") && !plain.contains(n))
@@ -138,10 +144,12 @@ pub(super) fn answers() -> init::InitEngine {
 mod tests {
     #[test]
     fn reject_mongo_schema_refuses_explicit_schema_but_allows_absent() {
-        assert!(super::reject_schema(Some("mydb")).is_err());
-        assert!(super::reject_schema(Some("  ")).is_ok());
-        assert!(super::reject_schema(None).is_ok());
-        let err = super::reject_schema(Some("mydb")).unwrap_err().to_string();
+        assert!(crate::source::mongo::init::reject_schema(Some("mydb")).is_err());
+        assert!(crate::source::mongo::init::reject_schema(Some("  ")).is_ok());
+        assert!(crate::source::mongo::init::reject_schema(None).is_ok());
+        let err = crate::source::mongo::init::reject_schema(Some("mydb"))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("not supported for MongoDB"), "got: {err}");
     }
 }

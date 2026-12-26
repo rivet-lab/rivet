@@ -40,8 +40,9 @@ pub(crate) enum ChunkSource {
     Precomputed(Vec<(i64, i64)>),
 }
 
-use super::RunSummary;
 use crate::error::Result;
+use crate::pipeline::RunSummary;
+use crate::pipeline::schema_drift;
 use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
 use crate::state::StateStore;
 
@@ -72,7 +73,7 @@ pub(super) fn prepare_chunk_plan(
 ) -> Result<Vec<(i64, i64)>> {
     let ranges = chunk_windows(src, plan, chunked_plan(plan)?)?;
     if let Some(st) = state {
-        super::schema_drift::check_from_type_mappings(src, st, plan, summary)?;
+        schema_drift::check_from_type_mappings(src, st, plan, summary)?;
     }
     Ok(ranges)
 }
@@ -85,7 +86,7 @@ pub(super) fn check_drift_only(
     summary: &mut RunSummary,
 ) -> Result<()> {
     let Some(st) = state else { return Ok(()) };
-    super::schema_drift::check_from_type_mappings(src, st, plan, summary)
+    schema_drift::check_from_type_mappings(src, st, plan, summary)
 }
 
 /// The ranges a resumed run plans again: the source's key span as it is now under `Detect`, none for a sealed plan.
@@ -398,12 +399,11 @@ pub(crate) fn claim_run<'s>(
         state.newest_running_run(export, &source)?.as_deref(),
         plan.strategy.is_resumable(),
     );
-    if seeded!("live-run-refusal-without-a-code", true, false) {
-        #[expect(clippy::disallowed_methods, reason = "the seeded uncoded run refusal")]
-        let uncoded = anyhow::Error::msg(refusal);
-        return Err(uncoded);
-    }
-    crate::rivet_bail!(crate::error::codes::STATE_RUN_IN_PROGRESS, "{}", refusal)
+    Err(seeded!(
+        "live-run-refusal-without-a-code",
+        crate::seeded::uncoded(refusal),
+        crate::error::coded(crate::error::codes::STATE_RUN_IN_PROGRESS, refusal)
+    ))
 }
 
 /// Under the run lease, recover a chunk run whose process died.
@@ -593,6 +593,30 @@ pub(crate) fn refuse_changed_chunk_plan(
     state.refuse_changed_run_shape(&plan.progress_key(), run_id)
 }
 
+/// Refuse to resume the interrupted chunk run `(id, plan hash)` when `plan` is not the plan it ran or its stored windows are not ones rivet writes.
+pub(super) fn refuse_unresumable_run(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    cp: &ChunkedPlan,
+    (rid, stored_hash): (&str, &str),
+    config_path: &str,
+) -> Result<()> {
+    refuse_changed_chunk_plan(state, plan, rid, cp, stored_hash, "resume", config_path)?;
+    let Err(why) = stored_windows(&state.list_chunk_tasks_for_run(rid)?) else {
+        return Ok(());
+    };
+    crate::rivet_bail!(
+        crate::error::codes::STATE_CHUNK_WINDOWS_BROKEN,
+        "export '{}': the chunk windows stored for interrupted run '{rid}' {why}. \
+         rivet never writes such windows, so the checkpoint was changed outside \
+         rivet, and resuming it would read keys twice or not at all. `rivet state \
+         reset-chunks -c {config_path} -e {}` abandons the run; the next run plans the \
+         export again and reads every key",
+        plan.export_name,
+        plan.export_name
+    )
+}
+
 pub(super) fn ensure_chunk_checkpoint_plan(
     state: &StateStore,
     plan: &ResolvedRunPlan,
@@ -612,27 +636,7 @@ pub(super) fn ensure_chunk_checkpoint_plan(
     if resume {
         match crashed {
             Some((rid, stored_hash)) => {
-                refuse_changed_chunk_plan(
-                    state,
-                    plan,
-                    &rid,
-                    cp,
-                    &stored_hash,
-                    "resume",
-                    config_path,
-                )?;
-                if let Err(why) = stored_windows(&state.list_chunk_tasks_for_run(&rid)?) {
-                    crate::rivet_bail!(
-                        crate::error::codes::STATE_CHUNK_WINDOWS_BROKEN,
-                        "export '{}': the chunk windows stored for interrupted run '{rid}' {why}. \
-                         rivet never writes such windows, so the checkpoint was changed outside \
-                         rivet, and resuming it would read keys twice or not at all. `rivet state \
-                         reset-chunks -c {config_path} -e {}` abandons the run; the next run plans the \
-                         export again and reads every key",
-                        plan.export_name,
-                        plan.export_name
-                    );
-                }
+                refuse_unresumable_run(state, plan, cp, (&rid, &stored_hash), config_path)?;
                 replan_resumed_run(state, &plan.export_name, &rid, chunks)?;
                 summary.run_id = rid.clone();
                 state.set_resume_run_id(progress.key(), &rid)?;
@@ -731,13 +735,13 @@ mod tests {
 
     #[test]
     fn only_precomputed_ranges_that_read_rows_need_the_drift_gate() {
-        assert!(!super::precomputed_ranges_need_the_drift_gate(&[]));
-        assert!(super::precomputed_ranges_need_the_drift_gate(&[(1, 10)]));
+        assert!(!chunked::precomputed_ranges_need_the_drift_gate(&[]));
+        assert!(chunked::precomputed_ranges_need_the_drift_gate(&[(1, 10)]));
     }
 
     #[test]
     fn a_dead_owners_plan_resumes_unless_resume_was_asked_or_nothing_crashed() {
-        use super::{CrashedChunkRun::*, crashed_chunk_run_action};
+        use crate::pipeline::chunked::{CrashedChunkRun::*, crashed_chunk_run_action};
         for force in [false, true] {
             assert_eq!(crashed_chunk_run_action(false, true, force), Resume);
             assert_eq!(crashed_chunk_run_action(true, true, force), Nothing);
@@ -765,13 +769,13 @@ mod tests {
     #[test]
     fn a_live_owner_is_refused_without_a_remedy_that_touches_it() {
         assert_eq!(
-            super::live_run_refusal("t", Some("r1"), true),
+            chunked::live_run_refusal("t", Some("r1"), true),
             "export 't': chunk checkpoint run 'r1' still in progress in another live rivet \
              process (it holds the export's run lease); wait for it to finish — if it is \
              stopped instead, the next run resumes it"
         );
         assert_eq!(
-            super::live_run_refusal("t", None, false),
+            chunked::live_run_refusal("t", None, false),
             "export 't': a run still in progress in another live rivet process (it holds the \
              export's run lease); wait for it to finish — if it is stopped instead, the next \
              run starts over"
@@ -816,6 +820,7 @@ mod tests {
 
     use super::*;
 
+    use crate::pipeline::chunked;
     use crate::plan::test_support::test_plan;
     use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
 
@@ -1508,8 +1513,9 @@ mod tests {
 
 #[cfg(test)]
 mod incomplete_run_tests {
-    use super::{chunk_failures, incomplete_run_check};
     use crate::error::{assert_coded, coded, codes};
+    use crate::pipeline::chunked;
+    use crate::pipeline::chunked::{chunk_failures, incomplete_run_check};
     use crate::state::ChunkTaskInfo;
 
     const REMEDY: &str = "2 chunk task(s) of export 'orders' not completed; fix the cause, then \
@@ -1546,7 +1552,7 @@ mod incomplete_run_tests {
             ("chunk 1".to_string(), test_anyhow!("never reached")),
         ];
         let (pending, tasks, kept) =
-            super::settle_after_reclaims(&s, "run_1", 2, failures).unwrap();
+            chunked::settle_after_reclaims(&s, "run_1", 2, failures).unwrap();
         assert_eq!((pending, tasks.len()), (1, 2));
         let kept: Vec<String> = kept.into_iter().map(|(label, _)| label).collect();
         assert_eq!(kept, ["chunk 1"]);
@@ -1566,7 +1572,7 @@ mod incomplete_run_tests {
             task(1, "failed", Some("still failed")),
             task(10, "failed", None),
         ];
-        let kept: Vec<String> = super::without_completed_chunks(failures, &tasks)
+        let kept: Vec<String> = chunked::without_completed_chunks(failures, &tasks)
             .into_iter()
             .map(|(label, _)| label)
             .collect();

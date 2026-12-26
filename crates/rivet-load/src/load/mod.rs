@@ -2,8 +2,7 @@
 
 pub use crate::destination::gcs::GcsStore;
 use crate::types::target::{TargetColumnSpec, TargetStatus};
-use anyhow::{Context, Result};
-use staging::{Cleanup, maybe_cleanup};
+use anyhow::Result;
 use std::sync::Arc;
 
 pub(crate) mod cdc;
@@ -44,6 +43,19 @@ pub struct CompactReport {
     pub merge_jobs: usize,
     /// Whether a buffer existed to compact at all.
     pub had_buffer: bool,
+}
+
+/// The rows a statement added to `table`, from its counts around it; a table that shrank under the load is refused.
+pub fn rows_added(table: &str, before: u64, after: u64) -> Result<u64> {
+    after.checked_sub(before).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::LOAD_COUNT_MISMATCH,
+            format!(
+                "`{table}` held {before} rows before the load and {after} after it: something else \
+                 removed rows from it at the same time"
+            ),
+        )
+    })
 }
 
 impl CompactReport {
@@ -529,7 +541,9 @@ pub fn probe_with(
         if asked.contains(&credential) {
             continue;
         }
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let left = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .unwrap_or_default();
         if left.is_zero() {
             log::warn!(
                 target: "rivet::load", "check: did not ask {} with the credential of export '{}': the {} s `rivet \
@@ -562,19 +576,24 @@ fn ask_within(
     target: &plan::LoadTarget,
     credential: &crate::config::DestinationCredential,
 ) -> Result<Option<Missing>> {
+    use std::sync::mpsc::RecvTimeoutError;
     let (tx, rx) = std::sync::mpsc::channel();
     let (ask, target, credential) = (Arc::clone(ask), target.clone(), credential.clone());
     std::thread::spawn(move || {
         let _ = tx.send(ask(&target, &credential));
     });
-    rx.recv_timeout(left).map_err(|_| {
-        crate::error::coded(
+    rx.recv_timeout(left).map_err(|e| match e {
+        RecvTimeoutError::Timeout => crate::error::coded(
             crate::error::codes::LOAD_WAREHOUSE_UNAVAILABLE,
             format!(
                 "no answer within the {} s budget of the check",
                 budget.as_secs()
             ),
-        )
+        ),
+        RecvTimeoutError::Disconnected => crate::error::coded(
+            crate::error::codes::INTERNAL_LOAD_INVARIANT,
+            "the check of the warehouse stopped before it had an answer",
+        ),
     })?
 }
 
@@ -583,6 +602,8 @@ fn ask_within(
 pub enum Ownership {
     Own,
     Foreign,
+    /// No load into it is on record as landed, and one is on record as started: stopped, failed, or its last ledger write lost.
+    Unfinished,
     /// No ledger to ask (a stateless load) — absent BY DESIGN, so proceed with a note.
     Unknown,
     /// A ledger exists and could NOT ANSWER.
@@ -608,6 +629,15 @@ fn ensure_own(fqtn: &str, ownership: Ownership, verb: &str, kind: ObjectKind) ->
              record of a successful rivet load into it — it may hold someone else's data, or \
              what a first rivet load that never completed left behind (such a load consumed no \
              run, so the next load delivers its rows again). {way_on}"
+        ),
+        Ownership::Unfinished => crate::rivet_bail!(
+            crate::error::codes::LOAD_TARGET_NOT_RIVETS,
+            "refusing to {verb} `{fqtn}`: it exists, and this state DB's load ledger has no \
+             record of a successful rivet load into it, only of one that started writing and is \
+             not recorded as finished: it was stopped, it failed, or its last ledger write was \
+             lost. What stands there may be that load's rows or someone else's data. That load \
+             consumed no run, so the next load delivers its rows again from the staged files; a \
+             run whose staged files are gone has to be exported again. {way_on}"
         ),
         Ownership::Unreadable => crate::rivet_bail!(
             crate::error::codes::LOAD_LEDGER_UNREADABLE,
@@ -766,7 +796,6 @@ pub fn run_load(
     specs: &[TargetColumnSpec],
     uris: &[String],
     expected_rows: Option<u64>,
-    cleanup: Option<(&GcsStore, &Cleanup)>,
     ownership: Ownership,
 ) -> Result<LoadReport> {
     before_write(whole_table_preflight(
@@ -781,11 +810,10 @@ pub fn run_load(
     let rows_loaded = loader.materialize(table, specs, uris, expected_rows)?;
     check_loaded_rows(&loader.fqtn(table), rows_loaded, expected_rows)?;
 
-    let source_cleaned = maybe_cleanup(cleanup);
     Ok(LoadReport {
         rows_loaded,
         target_table: loader.fqtn(table),
-        source_cleaned,
+        source_cleaned: false,
     })
 }
 
@@ -847,7 +875,7 @@ fn whole_table_preflight(
     ensure_overwritable(loader, table, ownership)
 }
 
-/// What an append-mode load lands: the target, the table, its columns and parts, the expected delta, the source cleanup and the ownership verdict.
+/// What an append-mode load lands: the target, the table, its columns and parts, the expected delta and the ownership verdict.
 #[derive(Clone, Copy)]
 pub struct Append<'a> {
     pub loader: &'a dyn TargetLoader,
@@ -856,7 +884,6 @@ pub struct Append<'a> {
     pub uris: &'a [String],
     pub pk: &'a [String],
     pub expected_delta: Option<u64>,
-    pub cleanup: Option<(&'a GcsStore, &'a Cleanup)>,
     pub ownership: Ownership,
     /// The rows may be another version of ones the log holds: at an equal cursor value they win.
     pub outranks_held: bool,
@@ -872,7 +899,7 @@ fn mark_over_held(a: &Append<'_>) -> Result<Option<i64>> {
     Ok(Some(chrono::Utc::now().timestamp_micros()))
 }
 
-/// **CDC load driver.** Append the change log, gate the appended delta against `expected_delta` (`None` skips the gate), (re)build the current-state dedup view, then clean up the source.
+/// **CDC load driver.** Append the change log, gate the appended delta against `expected_delta` (`None` skips the gate), (re)build the current-state dedup view.
 #[allow(private_interfaces)]
 /// The shared append-log + dedup-view driver for the two append modes (CDC and incremental).
 fn append_and_view(
@@ -888,7 +915,6 @@ fn append_and_view(
         uris,
         pk,
         expected_delta,
-        cleanup,
         ownership: _,
         outranks_held: _,
     } = a;
@@ -923,14 +949,13 @@ fn append_and_view(
 
     build_view(loader)?;
     crate::test_hook::maybe_panic_at("load_after_append");
-    let source_cleaned = maybe_cleanup(cleanup);
 
     Ok(CdcLoadReport {
         rows_appended,
         changes_table: loader.fqtn(&format!("{table}__changes")),
         target: loader.fqtn(table),
         target_kind: ChangelogTarget::View,
-        source_cleaned,
+        source_cleaned: false,
         baseline: None,
     })
 }
@@ -1117,7 +1142,6 @@ pub fn run_load_buffer(a: Append<'_>, label: &str) -> Result<CdcLoadReport> {
         uris,
         pk,
         expected_delta,
-        cleanup,
         ownership,
         outranks_held: _,
     } = a;
@@ -1139,13 +1163,12 @@ pub fn run_load_buffer(a: Append<'_>, label: &str) -> Result<CdcLoadReport> {
             table
         );
     }
-    let source_cleaned = maybe_cleanup(cleanup);
     Ok(CdcLoadReport {
         rows_appended,
         changes_table: loader.fqtn(&format!("{table}__changes")),
         target: loader.fqtn(table),
         target_kind: ChangelogTarget::Base,
-        source_cleaned,
+        source_cleaned: false,
         baseline: None,
     })
 }
@@ -1195,7 +1218,12 @@ pub fn split_object_uri(uri: &str) -> Result<(&str, &str)> {
         .iter()
         .find_map(|s| uri.strip_prefix(s))
         .and_then(|rest| rest.split_once('/'))
-        .with_context(|| format!("not a `gs://`, `s3://` or `az://` bucket/path URI: {uri}"))?;
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                format!("not a `gs://`, `s3://` or `az://` bucket/path URI: {uri}"),
+            )
+        })?;
     if key.trim_matches('/').is_empty() {
         crate::rivet_bail!(
             crate::error::codes::LOAD_STAGING_PREFIX_INVALID,
@@ -1228,4 +1256,62 @@ pub fn scheme_of(uri: &str) -> &str {
 #[allow(private_interfaces)]
 pub fn open_store(dest: &crate::config::DestinationConfig) -> Result<GcsStore> {
     GcsStore::new(dest)
+}
+
+#[cfg(test)]
+mod ask_within_tests {
+    use super::*;
+
+    /// A check whose thread died says so; only a check that ran out of time names the budget.
+    #[test]
+    fn a_dead_check_is_not_reported_as_a_slow_warehouse() {
+        let budget = std::time::Duration::from_secs(20);
+        let target = plan::LoadTarget::Bigquery {
+            project: "p".into(),
+            dataset: "d".into(),
+        };
+        let ambient = crate::config::DestinationCredential::Ambient;
+        let dead: Arc<Ask> = Arc::new(|_, _| std::panic::resume_unwind(Box::new("gone")));
+        let e = ask_within(budget, budget, &dead, &target, &ambient)
+            .err()
+            .unwrap();
+        crate::error::assert_coded(&e, "RIVET_INTERNAL_LOAD_INVARIANT", 6);
+        assert!(
+            e.to_string().contains("stopped before it had an answer"),
+            "{e}"
+        );
+        let slow: Arc<Ask> = Arc::new(|_, _| {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            Ok(None)
+        });
+        let e = ask_within(
+            std::time::Duration::from_millis(50),
+            budget,
+            &slow,
+            &target,
+            &ambient,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            e.to_string().contains("no answer within the 20 s budget"),
+            "{e}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::load::rows_added;
+
+    /// The rows a load added are the difference of the two counts, and a table that shrank is refused, not read as zero rows.
+    #[test]
+    fn a_table_that_shrank_under_the_load_is_refused() {
+        assert_eq!(rows_added("t__changes", 3, 10).unwrap(), 7);
+        assert_eq!(rows_added("t__changes", 3, 3).unwrap(), 0);
+        let err = rows_added("t__changes", 10, 4).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_LOAD_COUNT_MISMATCH", 3);
+        let text = format!("{err:#}");
+        assert!(text.contains("`t__changes` held 10 rows"), "{text}");
+    }
 }

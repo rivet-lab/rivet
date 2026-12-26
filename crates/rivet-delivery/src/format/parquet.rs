@@ -1,3 +1,5 @@
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::io::Write;
 
 use arrow::datatypes::SchemaRef;
@@ -66,12 +68,12 @@ pub(crate) struct ParquetFormatWriter {
     inner: ArrowWriter<Box<dyn Write + Send>>,
 }
 
-impl super::Format for ParquetFormat {
+impl crate::format::Format for ParquetFormat {
     fn create_writer(
         &self,
         schema: &SchemaRef,
         writer: Box<dyn Write + Send>,
-    ) -> Result<Box<dyn super::FormatWriter + Send>> {
+    ) -> Result<Box<dyn crate::format::FormatWriter + Send>> {
         for field in schema.fields() {
             refuse_column(field.name(), field.data_type())?;
         }
@@ -88,7 +90,8 @@ impl super::Format for ParquetFormat {
         }
         let props = builder.build();
 
-        let inner = ArrowWriter::try_new(writer, schema.clone(), Some(props))?;
+        let inner = ArrowWriter::try_new(writer, schema.clone(), Some(props))
+            .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         Ok(Box::new(ParquetFormatWriter { inner }))
     }
 
@@ -97,14 +100,16 @@ impl super::Format for ParquetFormat {
     }
 }
 
-impl super::FormatWriter for ParquetFormatWriter {
+impl crate::format::FormatWriter for ParquetFormatWriter {
     fn write_batch(&mut self, batch: &RecordBatch) -> Result<()> {
-        self.inner.write(batch)?;
+        self.inner
+            .write(batch)
+            .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         Ok(())
     }
 
     fn finish(self: Box<Self>) -> Result<()> {
-        self.inner.close()?;
+        self.inner.close().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         Ok(())
     }
 
@@ -127,7 +132,7 @@ impl super::FormatWriter for ParquetFormatWriter {
 
     fn release_past(&mut self, bytes: usize) -> Result<()> {
         if self.inner.memory_size() > bytes {
-            self.inner.flush()?;
+            self.inner.flush().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         }
         Ok(())
     }

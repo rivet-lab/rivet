@@ -6,33 +6,20 @@
 //! A sabotage cell (docs/sabotage-matrix.yaml) enters through [`Rig::refuses_twice_and_walks_out`]:
 //! one named remedy must deliver the source, and one WRONG remedy ([`Remedy::wrong`]) must be walked.
 
-use super::*;
+use crate::common::rig::*;
 use rivet_scenarios::side::refusal;
 
 /// A refusal expected by its registry code and the exit class that code's kind decides.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Refused<'a> {
-    /// `None` only for [`Refused::uncoded_known_defect`].
-    code: Option<&'a str>,
+    code: &'a str,
     exit: i32,
 }
 
 impl<'a> Refused<'a> {
     /// The refusal `[code]` with exit class `exit`.
     pub const fn by_code(code: &'a str, exit: i32) -> Self {
-        Refused {
-            code: Some(code),
-            exit,
-        }
-    }
-
-    /// A refusal that carries no `RIVET_*` code today, which is the known defect `why` names: it must stay uncoded (a code is "now passes"), and each site is counted by an offline ceiling.
-    pub fn uncoded_known_defect(exit: i32, why: &str) -> Refused<'static> {
-        assert!(
-            !why.trim().is_empty(),
-            "an uncoded refusal is a known defect: say which code the registry owes it"
-        );
-        Refused { code: None, exit }
+        Refused { code, exit }
     }
 
     /// The busy stop this tree's rivet gives beside a live run holding a lease on a state at schema `held`: the migration refused under an older one, else the run lease.
@@ -45,10 +32,7 @@ impl<'a> Refused<'a> {
 
     /// The `refusal` token of this refusal for a verdict line.
     fn named(self) -> String {
-        match self.code {
-            Some(_) => refusal(self.code, Some(self.exit)),
-            None => format!("{}, a known defect", refusal(None, Some(self.exit))),
-        }
+        refusal(Some(self.code), Some(self.exit))
     }
 }
 
@@ -81,6 +65,17 @@ pub fn refused_until(case: &str, rig: &Rig, cure: impl FnOnce()) {
         );
     }
     rig.run_ok();
+}
+
+/// [`refused_until`] for a login that lacks a right to read the change log: `rivet cdc` refuses it too, and writes no anchor.
+pub fn unreadable_until(case: &str, rig: &Rig, cure: impl FnOnce()) {
+    eprintln!("{case}: rivet cdc");
+    let own = tempfile::tempdir().unwrap();
+    let anchor = own.path().join("cli.ckpt");
+    let out = rig.cli_cdc_raw(false, &["--checkpoint", anchor.to_str().unwrap()]);
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    assert!(!anchor.exists(), "{case}: `rivet cdc` wrote an anchor");
+    refused_until(case, rig, cure);
 }
 
 /// What the invocation must do once a remedy has been applied.
@@ -207,14 +202,7 @@ pub(crate) fn ended(s: &Said) -> String {
 /// Why `cycles` are not one and the same refusal `want`, else `None`.
 pub(crate) fn not_the_refusal(cycles: &[&Said], want: Refused) -> Option<String> {
     for (n, s) in cycles.iter().enumerate() {
-        if let (None, Some(code), true) = (want.code, &s.code, s.exit != Some(0)) {
-            return Some(format!(
-                "known defect now passes: cycle {} ended with {}; expect the refusal by code",
-                n + 1,
-                refusal(Some(code), s.exit)
-            ));
-        }
-        if s.code.as_deref() != want.code || s.exit != Some(want.exit) {
+        if s.code.as_deref() != Some(want.code) || s.exit != Some(want.exit) {
             return Some(format!(
                 "cycle {} ended with {}, expected {}",
                 n + 1,
@@ -296,7 +284,7 @@ pub(crate) fn not_the_outcome(
             "exit 0 and the source delivered".to_string(),
         ),
         Then::Refuses(want) => (
-            after.code.as_deref() == want.code && after.exit == Some(want.exit),
+            after.code.as_deref() == Some(want.code) && after.exit == Some(want.exit),
             want.named(),
         ),
     };
@@ -437,6 +425,16 @@ impl Rig {
         let old = std::mem::replace(self, state.builder.builder_copy());
         self.oracle_xfailed.set(old.oracle_xfailed.replace(true));
         *self.past_renders.borrow_mut() = old.past_renders.take();
+    }
+
+    /// `check`, `doctor` and, for a batch export, `plan` refuse as `want` what the run would refuse.
+    pub fn refused_before_the_run(&self, batch: bool, envs: &[(&str, &str)], want: Refused) {
+        for command in ["check", "doctor", "plan"] {
+            if command != "plan" || batch {
+                eprintln!("rivet {command}");
+                assert_refused(&self.cli_env(&[command], envs), want);
+            }
+        }
     }
 
     /// Refuse `argv` (`run`, `load`, ...) twice with the same exit, code and error line; then, for each remedy, put the refused state back, apply it and require the outcome it declares. Returns the refusal text and whether every remedy was applied.
@@ -624,7 +622,7 @@ mod tests {
     #[test]
     fn two_identical_coded_refusals_are_the_refusal() {
         let (a, b) = (refusal(5, CODED), refusal(5, CODED));
-        assert_eq!(a.code.as_deref(), WANT.code);
+        assert_eq!(a.code.as_deref(), Some(WANT.code));
         assert_eq!(not_the_refusal(&[&a, &b], WANT), None);
     }
 
@@ -646,29 +644,6 @@ mod tests {
         assert_eq!(
             why,
             "cycle 1 ended with refused[uncoded exit 5], expected refused[RIVET_STATE_RUN_IN_PROGRESS exit 5]"
-        );
-    }
-
-    #[test]
-    fn an_uncoded_known_defect_holds_only_while_the_refusal_stays_uncoded() {
-        let uncoded = CODED.replace("[RIVET_STATE_RUN_IN_PROGRESS] ", "");
-        let known =
-            Refused::uncoded_known_defect(1, "the registry owes it RIVET_STATE_RUN_IN_PROGRESS");
-        let (a, b) = (refusal(1, &uncoded), refusal(1, &uncoded));
-        assert_eq!(not_the_refusal(&[&a, &b], known), None);
-        let fixed = refusal(5, CODED);
-        assert_eq!(
-            not_the_refusal(&[&fixed, &fixed], known).as_deref(),
-            Some(
-                "known defect now passes: cycle 1 ended with refused[RIVET_STATE_RUN_IN_PROGRESS exit 5]; expect the refusal by code"
-            )
-        );
-        let passed = refusal(0, "");
-        assert_eq!(
-            not_the_refusal(&[&a, &passed], known).as_deref(),
-            Some(
-                "cycle 2 ended with success (exit 0), expected refused[uncoded exit 1], a known defect"
-            )
         );
     }
 

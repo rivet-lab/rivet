@@ -1,3 +1,4 @@
+use anyhow::OrCode as _;
 use std::sync::Arc;
 
 use arrow::array::{ArrayRef, Int64Array, TimestampMicrosecondArray};
@@ -172,7 +173,8 @@ pub fn enrich_batch(
         columns.push(row_hash_array(batch, &names)?);
     }
 
-    Ok(RecordBatch::try_new(enriched_schema.clone(), columns)?)
+    RecordBatch::try_new(enriched_schema.clone(), columns)
+        .or_code(&crate::error::codes::INTERNAL_TYPE_BUILDER)
 }
 
 /// The columns `_rivet_row_hash` covers, in projection order for `row_hash: true`; a declared name outside the projection is refused.
@@ -208,7 +210,7 @@ pub fn row_hash_array(batch: &RecordBatch, cols: &[String]) -> Result<ArrayRef> 
     let idx: Vec<usize> = cols
         .iter()
         .map(|c| {
-            batch.schema().index_of(c).map_err(|_| {
+            batch.schema().index_of(c).map_err(|_absent| {
                 crate::error::coded(
                     crate::error::codes::INTERNAL_RUN_INVARIANT,
                     format!("row_hash: column '{c}' vanished from the batch schema"),
@@ -1292,9 +1294,9 @@ mod error_code_tests {
         )]));
         let batch =
             arrow::record_batch::RecordBatch::try_new(schema, vec![Arc::new(union)]).unwrap();
-        let err = super::row_hash_array(&batch, &["u".to_string()]).unwrap_err();
+        let err = crate::enrich::row_hash_array(&batch, &["u".to_string()]).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CONFIG_CANON_TYPE_UNSUPPORTED", 1);
-        let err = super::row_hash_array(&batch, &["gone".to_string()]).unwrap_err();
+        let err = crate::enrich::row_hash_array(&batch, &["gone".to_string()]).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_INTERNAL_RUN_INVARIANT", 6);
     }
 }

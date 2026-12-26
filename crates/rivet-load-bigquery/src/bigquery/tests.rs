@@ -11,6 +11,7 @@ fn spec(name: &str, cast: Option<&str>, status: TargetStatus) -> TargetColumnSpe
         status,
         note: None,
         cast_sql: cast.map(String::from),
+        fill: None,
     }
 }
 
@@ -520,6 +521,7 @@ fn typed(name: &str, target_type: BqType) -> TargetColumnSpec {
         status: TargetStatus::Ok,
         note: None,
         cast_sql: None,
+        fill: None,
     }
 }
 
@@ -932,7 +934,6 @@ fn bigquery_live_load_round_trips() {
         &specs,
         &[uri],
         None,
-        None,
         crate::load::Ownership::Own,
     );
     let read_back = loader.row_count(&table);
@@ -988,11 +989,10 @@ fn bigquery_live_a_miscounted_load_leaves_the_table_and_its_policy() {
         &[typed("id", BqType::Int64)],
         &[short],
         Some(5),
-        None,
         crate::load::Ownership::Own,
     );
     let after_miscount = (loader.row_count(&table), policies());
-    let staging = loader.object_kind(&super::full_load_staging(&table));
+    let staging = loader.object_kind(&crate::bigquery::full_load_staging(&table));
     let _ = loader.run_sql(
         &format!("DROP TABLE IF EXISTS `{}`", loader.fqtn(&table)),
         "cleanup",
@@ -1052,7 +1052,7 @@ fn bigquery_live_a_full_load_keeps_the_tables_labels_and_descriptions() {
         );
         let props = || {
             let meta = loader.api()?.table_metadata(&dataset, &table)?;
-            anyhow::Ok(meta.as_ref().map(parse_table_props))
+            Ok::<_, anyhow::Error>(meta.as_ref().map(parse_table_props))
         };
         let before = props();
         let loaded = crate::load::run_load(
@@ -1061,7 +1061,6 @@ fn bigquery_live_a_full_load_keeps_the_tables_labels_and_descriptions() {
             &[typed("id", BqType::Int64)],
             std::slice::from_ref(&uri),
             Some(2),
-            None,
             crate::load::Ownership::Own,
         );
         let after = props();
@@ -1100,7 +1099,7 @@ fn bigquery_live_a_full_load_keeps_the_row_access_policies() {
     let seen = || {
         let api = loader.api()?;
         let rows = api.table_num_rows(&dataset, &table)?;
-        anyhow::Ok((rows, api.row_access_policies(&dataset, &table)?))
+        Ok::<_, anyhow::Error>((rows, api.row_access_policies(&dataset, &table)?))
     };
     let load = || {
         crate::load::run_load(
@@ -1109,7 +1108,6 @@ fn bigquery_live_a_full_load_keeps_the_row_access_policies() {
             &[typed("id", BqType::Int64)],
             std::slice::from_ref(&uri),
             Some(3),
-            None,
             crate::load::Ownership::Own,
         )
     };
@@ -1126,7 +1124,7 @@ fn bigquery_live_a_full_load_keeps_the_row_access_policies() {
     let (shown, refused, kept) = (seen(), load(), seen());
     let staging = loader
         .api()
-        .and_then(|api| api.table_metadata(&dataset, &super::full_load_staging(&table)));
+        .and_then(|api| api.table_metadata(&dataset, &crate::bigquery::full_load_staging(&table)));
     let _ = run(format!("DROP TABLE IF EXISTS `{fqtn}`"));
     made.expect("the table and its policies");
     narrowed.expect("one policy left");
@@ -1276,7 +1274,6 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
             uris: std::slice::from_ref(&uri),
             pk: &pk_cols,
             expected_delta: None,
-            cleanup: None,
             ownership: crate::load::Ownership::Own,
             outranks_held: false,
         },
@@ -1292,7 +1289,6 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
             uris: &[uri],
             pk: &pk_cols,
             expected_delta: None,
-            cleanup: None,
             ownership: crate::load::Ownership::Own,
             outranks_held: false,
         },
@@ -1385,7 +1381,6 @@ fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
             uris: &[],
             pk: &[],
             expected_delta: None,
-            cleanup: None,
             ownership: crate::load::Ownership::Own,
             outranks_held: false,
         },

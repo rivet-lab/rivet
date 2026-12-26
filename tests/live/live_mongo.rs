@@ -211,8 +211,9 @@ fn a_mongo_batch_export_over_a_cdc_prefix_is_refused_before_a_plan_anchor_or_cur
             br#"{"manifest_version":1,"run_id":"prior-cdc","mode":"cdc","parts":[]}"#,
         )
         .unwrap();
-        let run = rig.run();
-        assert_refused(&run, Refused::by_code("RIVET_DEST_PREFIX_MODE_MISMATCH", 5));
+        let refused = Refused::by_code("RIVET_DEST_PREFIX_MODE_MISMATCH", 5);
+        rig.refused_before_the_run(true, &[], refused);
+        assert_refused(&rig.run(), refused);
     }
 }
 

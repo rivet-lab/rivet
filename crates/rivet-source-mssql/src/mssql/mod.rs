@@ -4,6 +4,7 @@ mod arrow_convert;
 mod capture_lag;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+mod computed_columns;
 mod doctor;
 mod engine_types;
 mod init;
@@ -11,8 +12,11 @@ mod instance_catalog;
 mod interface;
 mod partition_switch;
 mod preflight;
+use crate::error::codes;
+use anyhow::OrCode as _;
 pub use interface::MssqlEngine;
 mod proxy;
+mod wire;
 
 pub use proxy::MssqlProxyKind;
 
@@ -29,7 +33,7 @@ use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -38,7 +42,7 @@ use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
 use crate::types::{ColumnOverrides, TypeMapping};
 
-type MssqlClient = Client<Compat<TcpStream>>;
+pub(crate) type MssqlClient = Client<Compat<wire::Wire>>;
 
 /// SQL Server source.
 const SERVER_COUNTERS_GRANTED: &str = "SELECT CAST(CASE WHEN HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER PERFORMANCE STATE') = 1 \
@@ -187,20 +191,22 @@ pub(crate) async fn dial(config: Config, at: &str) -> Result<MssqlClient> {
     let tcp = TcpStream::connect(config.get_addr()).await.map_err(|e| {
         crate::source::describe_connect_error(
             at,
-            crate::error::coded(
-                crate::error::codes::SOURCE_CONNECT_FAILED,
-                format!("mssql: TCP connect failed: {e}"),
-            ),
+            anyhow::Error::surfaced(&crate::error::codes::SOURCE_CONNECT_FAILED, e)
+                .context("mssql: TCP connect failed"),
         )
     })?;
     tcp.set_nodelay(true).ok();
-    Client::connect(config, tcp.compat_write())
+    let (wire, lost) = wire::Wire::watch(tcp);
+    Client::connect(config, wire.compat_write())
         .await
         .map_err(|e| {
-            crate::error::coded(
-                crate::error::codes::SOURCE_CONNECT_FAILED,
-                format!("mssql: login failed: {e}"),
-            )
+            let said = format!("mssql: login failed: {e}");
+            let code = crate::error::codes::SOURCE_CONNECT_FAILED;
+            if lost.seen() && !matches!(e, tiberius::error::Error::Server(_)) {
+                let gone = std::io::Error::from(std::io::ErrorKind::ConnectionAborted);
+                return crate::error::coded_from(code, said, &gone);
+            }
+            crate::error::coded_from(code, said, &e)
         })
 }
 
@@ -357,7 +363,7 @@ impl MssqlSource {
         if seconds == 0 {
             return Ok(());
         }
-        let set = format!("SET LOCK_TIMEOUT {}", seconds.saturating_mul(1000));
+        let set = format!("SET LOCK_TIMEOUT {}", seconds * 1000);
         let (rt, client) = self.session()?;
         rt.block_on(session_set(client, &set)).map_err(|e| {
             crate::error::coded_driver(
@@ -569,7 +575,7 @@ fn catalog_decimal_to_params(precision: u8, scale: u8) -> Option<(u8, i8)> {
 /// The bracketed `[schema].[table]`, or `[table]` when no schema is written, of a simple single-table T-SQL `SELECT … FROM [schema.]table` (no joins, no comma list, no subquery in `FROM`).
 fn parse_mssql_simple_from_table(query: &str) -> Option<String> {
     let parts = crate::sql::single_relation(query, false)?;
-    let written = parts.get(parts.len().saturating_sub(2)..)?;
+    let written = parts.rchunks(2).next()?;
     (parts.len() <= 3).then(|| bracketed(written.iter().map(|part| part.name.as_str())))
 }
 
@@ -730,6 +736,15 @@ impl Catalog for MssqlSource {
     }
 
     fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
+        Ok(Vec::new())
+    }
+
+    fn filled_without_a_change(
+        &mut self,
+        _table: TableName<'_>,
+        _added: &[String],
+        _under_grants: bool,
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
         Ok(Vec::new())
     }
 
@@ -960,7 +975,7 @@ impl Source for MssqlSource {
                                 first,
                                 request.tuning.batch_size_memory_mb,
                             ) {
-                                buf.reserve(new.saturating_sub(buf.capacity()));
+                                buf.reserve(new);
                             }
                             ctl.after_batch(|| None);
                             ctl.throttle(n);
@@ -1158,9 +1173,11 @@ impl MssqlSource {
                     "SELECT CONVERT(varchar(24), sys.fn_cdc_get_max_lsn(), 1)",
                     &[],
                 )
-                .await?
+                .await
+                .or_code(&codes::SOURCE_QUERY_FAILED)?
                 .into_row()
-                .await?
+                .await
+                .or_code(&codes::SOURCE_QUERY_FAILED)?
                 .and_then(|r| r.get::<&str, _>(0).map(|s| s.to_string()));
 
             let instance = match capture_instance {
@@ -1279,7 +1296,7 @@ async fn instance_state(client: &mut MssqlClient, ci: &str) -> Result<InstanceSt
             async || client.query(sql.as_str(), &[&ci]).await?.into_row().await,
             tiberius::error::Error::code,
         );
-        let Some(row) = asked.await? else {
+        let Some(row) = asked.await.or_code(&codes::SOURCE_QUERY_FAILED)? else {
             break;
         };
         state = instance_state_of_row(
@@ -1307,10 +1324,7 @@ fn cap_first_batch(
     first: Option<FirstBatch>,
     budget_mb: Option<usize>,
 ) -> Option<usize> {
-    ctl.cap_from_first_batch(
-        first?,
-        &CapRule::for_engine(SqlEngine::Mssql, budget_mb, None::<ServerLimit>),
-    )
+    ctl.cap_from_first_batch(first?, &CapRule::for_engine(SqlEngine::Mssql, budget_mb))
 }
 
 /// Emit one Arrow batch from `rows`, building (and emitting) the schema on the first call and reusing it thereafter.
@@ -1572,8 +1586,8 @@ fn introspect_mssql_on(src: &mut MssqlSource, table: TableName<'_>) -> Result<Ta
 
 #[cfg(test)]
 mod tls_posture_tests {
-    use super::mssql_trusts_cert_without_verify;
     use crate::config::{TlsConfig, TlsMode};
+    use crate::mssql::mssql_trusts_cert_without_verify;
 
     fn cfg(mode: TlsMode, accept: bool) -> TlsConfig {
         TlsConfig {
@@ -1586,8 +1600,8 @@ mod tls_posture_tests {
 
     #[test]
     fn incremental_read_isolation_prefers_rcsi_then_snapshot_then_locking() {
-        use super::IncrementalReadIsolation::*;
-        use super::incremental_read_isolation;
+        use crate::mssql::IncrementalReadIsolation::*;
+        use crate::mssql::incremental_read_isolation;
         assert_eq!(incremental_read_isolation(0, true), StatementSnapshot);
         assert_eq!(incremental_read_isolation(1, true), StatementSnapshot);
         assert_eq!(incremental_read_isolation(1, false), Snapshot);
@@ -1606,7 +1620,7 @@ mod tls_posture_tests {
 
     #[test]
     fn locking_read_warning_quotes_the_database_identifier() {
-        let w = super::locking_incremental_read_warning("a]b");
+        let w = crate::mssql::locking_incremental_read_warning("a]b");
         assert!(
             w.contains("`ALTER DATABASE [a]]b] SET ALLOW_SNAPSHOT_ISOLATION ON`"),
             "{w}"
@@ -1654,7 +1668,7 @@ mod tests {
             .expect("mssql url built from fields")
             .expose()
             .to_string();
-        let parsed = super::parse_mssql_url(&url).expect("built mssql url must parse back");
+        let parsed = crate::mssql::parse_mssql_url(&url).expect("built mssql url must parse back");
         assert_eq!(parsed.user, r"dom\svc", "user round-trips");
         assert_eq!(
             parsed.password, "p:a/s@s?w#d!%x",
@@ -1666,7 +1680,7 @@ mod tests {
     /// No emitted rows leaves the cap open; the first batch caps once, at the SQL Server floor.
     #[test]
     fn the_first_batch_caps_once_and_an_empty_one_leaves_the_cap_open() {
-        use super::{AdaptiveBatchController, FirstBatch, cap_first_batch};
+        use crate::mssql::{AdaptiveBatchController, FirstBatch, cap_first_batch};
         let tuning = crate::tuning::SourceTuning::from_config(None);
         let mut ctl = AdaptiveBatchController::new(&tuning, 100_000);
         assert_eq!(cap_first_batch(&mut ctl, None, Some(1)), None);
@@ -1683,7 +1697,7 @@ mod tests {
 
     #[test]
     fn a_narrow_first_batch_raises_the_probe_size_to_the_configured_one() {
-        use super::{AdaptiveBatchController, FirstBatch, cap_first_batch};
+        use crate::mssql::{AdaptiveBatchController, FirstBatch, cap_first_batch};
         let tuning = crate::tuning::SourceTuning::from_config(None);
         let mut ctl = AdaptiveBatchController::new(&tuning, 1_000);
         let narrow = FirstBatch::measured(500 * 64, 500);
@@ -1696,7 +1710,7 @@ mod tests {
     /// A missing minimum LSN is a missing instance, an unreadable one or an unscanned one, by the catalog and the login's rights alone.
     #[test]
     fn an_instance_without_a_floor_is_classified_by_catalog_and_permission() {
-        use super::{InstanceState, classify_instance};
+        use crate::mssql::{InstanceState, classify_instance};
         let floor = || Some("0x0000002800".to_string());
         assert_eq!(
             classify_instance(floor(), true, true),
@@ -1720,7 +1734,7 @@ mod tests {
     /// One minimum-LSN ask reads a zero or NULL floor by the catalog row and the login's rights, never by the floor alone.
     #[test]
     fn an_ask_row_is_read_into_the_state_the_catalog_and_the_rights_say() {
-        use super::{InstanceState, instance_state_of_row as read};
+        use crate::mssql::{InstanceState, instance_state_of_row as read};
         assert_eq!(
             read(Some("0x0000002800"), Some(1), Some(1)),
             InstanceState::Floor("0x0000002800".into())
@@ -1735,7 +1749,7 @@ mod tests {
         );
     }
 
-    use super::{
+    use crate::mssql::{
         catalog_decimal_to_params, parse_mssql_simple_from_table, parse_mssql_url, scalar_text,
     };
 
@@ -1989,7 +2003,7 @@ mod tests {
 
     #[test]
     fn numeric_display_inserts_the_point_exactly() {
-        use super::numeric_to_display as n;
+        use crate::mssql::numeric_to_display as n;
         assert_eq!(n(12345, 2), "123.45");
         assert_eq!(n(5, 3), "0.005", "zero-pad below 1");
         assert_eq!(n(-12345, 2), "-123.45");
@@ -2107,7 +2121,7 @@ mod tests {
 
 #[cfg(test)]
 mod key_probe_sql_tests {
-    use super::{
+    use crate::mssql::{
         describe_error_sql, describe_refusal, finer_than_microsecond_in_query_sql,
         finer_than_microsecond_sql, finer_time_sql, keyset_keys_sql, object_id, row_count_sql,
         schemas_of_sql, single_int_pk_sql, split_char31,
@@ -2255,7 +2269,7 @@ mod error_code_tests {
             "sqlserver://u:p@h:zz/db",
             "sqlserver://u:p@h",
         ] {
-            let err = super::parse_mssql_url(url).err().expect(url);
+            let err = crate::mssql::parse_mssql_url(url).err().expect(url);
             crate::error::assert_coded(&err, "RIVET_CONFIG_SOURCE_URL_INVALID", 1);
         }
     }

@@ -1,5 +1,7 @@
 //! CDC file sink — canonical change stream → typed Arrow `RecordBatch` → a temp part → the existing **commit seam** (`write_part_file` → `Destination`), then a `RunManifest` + `_SUCCESS` at clean end.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -13,8 +15,8 @@ use crate::config::{CompressionType, FormatType, SourceType};
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::manifest::{
-    MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource, ManifestStatus,
-    PartStatus, RunManifest, file_token,
+    ColumnFill, MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource,
+    ManifestStatus, PartStatus, RunManifest, file_token,
 };
 use crate::pipeline::commit::{PartRecord, write_part_file};
 use crate::pipeline::manifest_writer::{
@@ -24,8 +26,8 @@ use crate::source::cdc::identity::table_matches;
 use crate::source::cdc::tx_buffer::{TxTerms, check_tx_buffer_caps};
 use crate::source::cdc::value::{self, RivetValue};
 use crate::source::cdc::{
-    ChangeEvent, ChangeStream, Drain, PORTION, Read, ResidentBytes, max_tx_bytes, max_tx_rows,
-    named_image_arity_mismatch, partition_guard,
+    ChangeEvent, ChangeOp, ChangeStream, Drain, PORTION, Position, Read, ResidentBytes,
+    max_tx_bytes, max_tx_rows, named_image_arity_mismatch, partition_guard,
 };
 use crate::types::{TypeMapping, build_arrow_field};
 
@@ -34,6 +36,8 @@ pub(crate) struct TableOutput<'a> {
     pub table: String,
     /// Resolved source column type mappings — carry the Arrow type *and* its logical-type metadata (`json`/`uuid`/…), so the sink writes the same typed columns the batch export does (via [`build_arrow_field`]).
     pub columns: Vec<TypeMapping>,
+    /// The value every row older than a column holds in it, for the columns whose log names no change for those rows.
+    pub fills: Fills,
     pub dest: &'a dyn Destination,
     pub dest_uri: String,
     /// `_rivet_row_hash` on the drain, using the same Rust render the snapshot leg applies (repair-design.md §5h).
@@ -46,6 +50,61 @@ pub(crate) struct TableOutput<'a> {
     pub key: Vec<String>,
     /// Columns this table's `columns:` overrides name; a refused cell of one is an override mismatch.
     pub overridden: std::collections::HashSet<String>,
+}
+
+/// Added columns whose value in every row older than the column is known.
+#[derive(Default)]
+pub(crate) struct Fills {
+    /// Each with the cell the stream would read of it in such a row.
+    cells: Vec<(String, RivetValue)>,
+    /// Each with the value a part would hold, as the manifest states it.
+    stated: Vec<ColumnFill>,
+}
+
+impl Fills {
+    /// The fills of `held`, each cell taken through the same reading as a cell of the stream.
+    pub(crate) fn of(
+        columns: &[TypeMapping],
+        held: Vec<(String, RivetValue)>,
+        rules: &value::CellRules,
+        overridden: &std::collections::HashSet<String>,
+    ) -> Result<Self> {
+        let mut stated = Vec::with_capacity(held.len());
+        for (column, cell) in &held {
+            let Some(mapping) = columns.iter().find(|m| m.column_name == *column) else {
+                continue;
+            };
+            let row = [ChangeEvent {
+                op: ChangeOp::Insert,
+                schema: String::new(),
+                table: String::new(),
+                before: None,
+                after: Some(vec![cell.clone()]),
+                position: Position::new(serde_json::Value::Null),
+                committed: true,
+                image_names: Some(Arc::from([column.clone()])),
+                seq: 0,
+                poison: None,
+                row_id: None,
+                before_names: None,
+                before_poison: None,
+                image_labels: None,
+                image_types: None,
+            }];
+            let mut one = [mapping.clone()];
+            let plain = crate::config::RowHash::default();
+            let schema = ensure_schema(&mut None, &mut one, &row, &plain)?;
+            let (batch, _) = flush(&row, &schema, &one, rules, &plain, overridden)?;
+            stated.push(ColumnFill {
+                column: column.clone(),
+                value: crate::types::FillValue::of(batch.column(3).as_ref(), 0)?,
+            });
+        }
+        Ok(Self {
+            cells: held,
+            stated,
+        })
+    }
 }
 
 /// Everything the sink needs that isn't the stream itself.
@@ -77,7 +136,13 @@ pub(crate) struct SinkConfig<'a> {
 }
 
 /// Re-resolve one captured table's columns (and gate them by `on_schema_drift`) mid-run.
-pub(crate) type Reschema<'a> = Box<dyn FnMut(&str) -> Result<Vec<TypeMapping>> + 'a>;
+pub(crate) type Reschema<'a> = Box<dyn FnMut(&str) -> Result<Reread> + 'a>;
+
+/// The columns of a table read again, and the values its earlier rows hold in them.
+pub(crate) type Reread = (Vec<TypeMapping>, Fills);
+
+/// The column names of a row image.
+type Names = Arc<[String]>;
 
 /// The columns `ev` names that `columns` does not have and that are not in `gone` (names the table's catalog no longer has).
 fn columns_the_schema_lacks(
@@ -265,9 +330,12 @@ fn unwritten_part(e: anyhow::Error) -> anyhow::Error {
 impl OpenPart {
     /// An empty part under `schema`.
     fn create(schema: &SchemaRef, format: FormatType) -> Result<Self> {
-        let tmp = NamedTempFile::new()?;
+        let tmp = NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         let fmt = crate::format::create_format(format, part_compression(format), None, None);
-        let writer = fmt.create_writer(schema, Box::new(tmp.reopen()?))?;
+        let writer = fmt.create_writer(
+            schema,
+            Box::new(tmp.reopen().or_code(&codes::RUN_PART_NOT_WRITTEN)?),
+        )?;
         Ok(Self {
             tmp,
             writer,
@@ -280,7 +348,7 @@ impl OpenPart {
     fn write(&mut self, rows: &RecordBatch, columns: &[TypeMapping]) -> Result<()> {
         self.writer.write_batch(rows)?;
         self.writer.release_past(WRITER_MEMORY)?;
-        self.held.rows += i64::try_from(rows.num_rows())?;
+        self.held.rows += i64::try_from(rows.num_rows()).or_code(&codes::INTERNAL_RUN_INVARIANT)?;
         for (name, sum) in slice_column_sums(rows, columns) {
             let e = self.held.sums.entry(name).or_insert(0);
             *e = e.wrapping_add(sum);
@@ -341,6 +409,8 @@ struct Shape {
     gone: std::collections::HashSet<String>,
     /// The types its columns were last seen written under.
     written: WrittenTypes,
+    /// The names of the last image that lacked a filled column, and the same with it.
+    completed: Option<(Names, Names)>,
 }
 
 /// What a table has at the destination.
@@ -410,7 +480,7 @@ impl TableSink<'_> {
         lacking: &[String],
         reschema: &mut Option<Reschema<'_>>,
         settled: bool,
-    ) -> Result<Option<(Vec<TypeMapping>, String)>> {
+    ) -> Result<Option<(Reread, String)>> {
         let table = self.out.table.clone();
         if !lacking.is_empty() {
             let fresh = match reschema.as_mut() {
@@ -420,7 +490,7 @@ impl TableSink<'_> {
             let image_arity = ev.image_names.as_ref().map_or(0, |n| n.len());
             let Ok((added, gone)) = place_lacking(
                 lacking,
-                fresh.as_deref(),
+                fresh.as_ref().map(|(columns, _)| columns.as_slice()),
                 self.out.columns.len(),
                 image_arity,
             ) else {
@@ -459,7 +529,7 @@ impl TableSink<'_> {
             return Ok(None);
         };
         let fresh = re(&table)?;
-        let retyped = retyped_columns(&self.out.columns, &fresh);
+        let retyped = retyped_columns(&self.out.columns, &fresh.0);
         let moved = format!(
             "cdc: table `{table}` changed the type of column(s) {} while the run was open: \
              its earlier changes are in a part under the old type, the rest continue in a \
@@ -470,10 +540,40 @@ impl TableSink<'_> {
     }
 
     /// Reads the rest of the stream under `columns`.
-    fn continue_under(&mut self, columns: Vec<TypeMapping>) {
+    fn continue_under(&mut self, (columns, fills): Reread) {
         self.out.columns = columns;
+        self.out.fills = fills;
+        self.shape.completed = None;
         self.shape.schema = None;
         self.shape.gone.clear();
+    }
+
+    /// Gives a row image logged before a column was added the value the source shows in it since.
+    fn fill_columns_the_image_lacks(&mut self, ev: &mut ChangeEvent) {
+        let (Some(names), Some(after)) = (&ev.image_names, &mut ev.after) else {
+            return;
+        };
+        let lacks = |(column, _): &&(String, RivetValue)| !names.contains(column);
+        let missing: Vec<_> = self.out.fills.cells.iter().filter(lacks).collect();
+        if missing.is_empty() || seeded!("cdc-image-before-an-added-column-left-null", true, false)
+        {
+            return;
+        }
+        let cells = missing.iter().map(|(_, cell)| cell.clone());
+        after.extend(cells.clone());
+        if let (Some(before), None) = (&mut ev.before, &ev.before_names) {
+            before.extend(cells);
+        }
+        let whole = match &self.shape.completed {
+            Some((short, whole)) if Arc::ptr_eq(short, names) => whole.clone(),
+            Some(_) | None => {
+                let added = missing.iter().map(|(column, _)| column.clone());
+                let whole: Names = names.iter().cloned().chain(added).collect();
+                self.shape.completed = Some((names.clone(), whole.clone()));
+                whole
+            }
+        };
+        ev.image_names = Some(whole);
     }
 
     /// Stops at a change whose column the table no longer has while a new one stands in its place.
@@ -564,7 +664,7 @@ impl TableSink<'_> {
         for (ev, moved_in) in routed {
             let before = total.bytes();
             total.add(&ev);
-            self.buffer(ev, moved_in, total.bytes().saturating_sub(before))?;
+            self.buffer(ev, moved_in, total.bytes() - before)?;
         }
         Ok(added)
     }
@@ -596,8 +696,9 @@ impl TableSink<'_> {
             std::mem::take(&mut self.buf.rows)
         } else {
             let taken: Vec<ChangeEvent> = self.buf.rows.drain(..rows).collect();
-            let gone: usize = taken.iter().map(ChangeEvent::estimated_bytes).sum();
-            self.buf.bytes = self.buf.bytes.saturating_sub(gone);
+            if !taken.is_empty() {
+                self.buf.bytes = self.buf.rows.iter().map(ChangeEvent::estimated_bytes).sum();
+            }
             taken
         };
         if taken.is_empty() {
@@ -720,6 +821,8 @@ impl TableSink<'_> {
                 compression: Some(part_compression(format).label()),
                 mode: "cdc",
                 cursor_high: None,
+                content_fingerprint: &part.fingerprint,
+                content_md5: &part.md5,
             })
         {
             log::warn!(
@@ -785,8 +888,7 @@ impl FileSink<'_, '_> {
                 break;
             }
         }
-        let tables: Vec<String> = self.sinks.iter().map(|s| s.out.table.clone()).collect();
-        drain.close(&tables).map(drop)
+        drain.close().map(drop)
     }
 
     /// Take one change, rolling when a part is due; whether the event cap ends the drain with it.
@@ -826,7 +928,7 @@ impl FileSink<'_, '_> {
     }
 
     /// Buffer one change of the table at `at`, under the columns it was written by.
-    fn buffer(&mut self, at: usize, ev: ChangeEvent, drain: &mut Drain<'_>) -> Result<()> {
+    fn buffer(&mut self, at: usize, mut ev: ChangeEvent, drain: &mut Drain<'_>) -> Result<()> {
         ev.raise_poison()?;
         let committed = ev.committed;
         let sink = sink_at(&mut self.sinks, at)?;
@@ -843,6 +945,7 @@ impl FileSink<'_, '_> {
         }
         let sink = sink_at(&mut self.sinks, at)?;
         sink.refuse_a_replaced_column(&ev)?;
+        sink.fill_columns_the_image_lacks(&mut ev);
         self.read_bytes.fetch_add(
             u64::try_from(ev.payload_bytes()).unwrap_or(u64::MAX),
             std::sync::atomic::Ordering::Relaxed,
@@ -997,8 +1100,10 @@ pub(crate) fn run_to_files(
         held: 0,
         held_bytes: ResidentBytes::default(),
     };
+    let tables: Vec<String> = files.sinks.iter().map(|s| s.out.table.clone()).collect();
     let drained = files.drain(Drain::new(
         stream,
+        &tables,
         cfg.checkpoint.as_deref(),
         cfg.max_events,
     ));
@@ -1362,11 +1467,12 @@ fn flush(
                 .cloned()
                 .collect::<Vec<_>>(),
         ));
-        let bare = RecordBatch::try_new(base, arrays.clone())?;
+        let bare =
+            RecordBatch::try_new(base, arrays.clone()).or_code(&codes::INTERNAL_TYPE_BUILDER)?;
         arrays.push(crate::enrich::row_hash_array(&bare, &covered)?);
-        RecordBatch::try_new(schema.clone(), arrays)?
+        RecordBatch::try_new(schema.clone(), arrays).or_code(&codes::INTERNAL_TYPE_BUILDER)?
     } else {
-        RecordBatch::try_new(schema.clone(), arrays)?
+        RecordBatch::try_new(schema.clone(), arrays).or_code(&codes::INTERNAL_TYPE_BUILDER)?
     };
     crate::source::refuse_decimal_overflow(&batch)?;
     crate::source::refuse_non_json(&batch, |c| overridden.contains(c))?;
@@ -1503,6 +1609,7 @@ fn build_manifest(
                 .collect(),
         ),
         checksum_key_column: None,
+        filled_columns: (!out.fills.stated.is_empty()).then(|| out.fills.stated.clone()),
         nulled_cells: (!nulled.is_empty())
             .then(|| nulled.iter().map(|(c, n)| (c.clone(), *n)).collect()),
     }
@@ -1510,20 +1617,26 @@ fn build_manifest(
 
 #[cfg(test)]
 mod partition_budget_tests {
-    use super::unbudgetable_partition_warning;
+    use crate::pipeline::cdc::sink;
+    use crate::pipeline::cdc::sink::unbudgetable_partition_warning;
 
     /// A full disk names the temporary directory and keeps its cause; an error that is not the disk's stays as it was.
     #[test]
     fn a_part_the_disk_refused_names_the_temporary_directory() {
         let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
-        let named = format!("{:#}", super::unwritten_part(anyhow::Error::from(full)));
+        let named = format!(
+            "{:#}",
+            crate::pipeline::cdc::sink::unwritten_part(anyhow::Error::uncoded(full))
+        );
         let dir = std::env::temp_dir().display().to_string();
         assert!(
             named.contains(&dir) && named.contains("TMPDIR"),
             "got: {named}"
         );
         assert!(named.ends_with("no storage space"), "got: {named}");
-        let other = super::unwritten_part(anyhow::Error::from("x".parse::<i64>().unwrap_err()));
+        let other = crate::pipeline::cdc::sink::unwritten_part(anyhow::Error::uncoded(
+            "x".parse::<i64>().unwrap_err(),
+        ));
         assert_eq!(format!("{other:#}"), "invalid digit found in string");
     }
 
@@ -1552,7 +1665,7 @@ mod partition_budget_tests {
         )
         .unwrap();
         assert_eq!(
-            super::slice_column_sums(&batch, &[col("a"), col("b")]),
+            sink::slice_column_sums(&batch, &[col("a"), col("b")]),
             vec![
                 ("a".to_string(), array_checksum(arrays[3].as_ref())),
                 ("b".to_string(), array_checksum(arrays[4].as_ref())),
@@ -1607,6 +1720,7 @@ mod partition_budget_tests {
 #[cfg(test)]
 mod tests {
     use crate::config::SourceType;
+    use crate::pipeline::cdc::sink;
     use std::collections::VecDeque;
 
     use super::*;
@@ -1664,6 +1778,9 @@ mod tests {
             SourceType::Postgres
         }
 
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
+        }
         fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
             if self.events.is_empty() {
                 runaway_fuse();
@@ -1709,6 +1826,9 @@ mod tests {
     impl ChangeStream for FrontierStream {
         fn engine(&self) -> SourceType {
             SourceType::Mssql
+        }
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
         }
         fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
             self.0.next_change()
@@ -1941,6 +2061,9 @@ mod tests {
             SourceType::Postgres
         }
 
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
+        }
         fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
             runaway_fuse();
             self.events.pop_front().map(Ok)
@@ -2040,6 +2163,9 @@ mod tests {
                 SourceType::Postgres
             }
 
+            fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+                None
+            }
             fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
                 runaway_fuse();
                 match self.events.pop_front() {
@@ -3401,7 +3527,7 @@ mod tests {
             events: VecDeque::new(),
             acked: Vec::new(),
         };
-        let mut drain = Drain::new(&mut stream, None, None);
+        let mut drain = Drain::new(&mut stream, &[], None, None);
         for i in 0..i64::try_from(PORTION.0).unwrap() {
             let capped = files.take(in_one_transaction(i), &mut drain).unwrap();
             assert!(!capped);
@@ -3591,6 +3717,7 @@ mod tests {
                             partition_guard: None,
                             key: Vec::new(),
                             overridden: Default::default(),
+                            fills: Fills::default(),
                         },
                         TableOutput {
                             table: "b".into(),
@@ -3602,6 +3729,7 @@ mod tests {
                             partition_guard: None,
                             key: Vec::new(),
                             overridden: Default::default(),
+                            fills: Fills::default(),
                         },
                     ],
                     ..base
@@ -3721,7 +3849,7 @@ mod tests {
         );
 
         let rows = state
-            .get_metrics(Some("t"), 100)
+            .get_metrics(Some(crate::state::RunScope::new("t", "pg://a/db")), 100)
             .expect("read export_metrics");
         assert_eq!(
             rows.len(),
@@ -3750,7 +3878,7 @@ mod tests {
             })
             .unwrap();
         let after = state
-            .get_metrics(Some("t"), 100)
+            .get_metrics(Some(crate::state::RunScope::new("t", "pg://a/db")), 100)
             .expect("read export_metrics");
         assert_eq!(
             after.len(),
@@ -3861,8 +3989,8 @@ mod tests {
                 data_rows += std::fs::read_to_string(&path)
                     .unwrap()
                     .lines()
-                    .count()
-                    .saturating_sub(1);
+                    .skip(1)
+                    .count();
             }
         }
         assert_eq!(
@@ -4000,6 +4128,7 @@ mod tests {
                 partition_guard: None,
                 key: Vec::new(),
                 overridden: Default::default(),
+                fills: Fills::default(),
             }],
             engine: crate::config::SourceType::Mysql,
             cells: &FIXED,
@@ -4360,6 +4489,7 @@ mod tests {
                 partition_guard: None,
                 key: Vec::new(),
                 overridden: Default::default(),
+                fills: Fills::default(),
             }
         }
         let base = cfg(&busy, &cols, FormatType::Parquet, 1);
@@ -4617,6 +4747,7 @@ mod tests {
                 partition_guard: None,
                 key: Vec::new(),
                 overridden: Default::default(),
+                fills: Fills::default(),
             })
             .collect()
     }
@@ -5316,6 +5447,7 @@ mod tests {
                     partition_guard: None,
                     key: Vec::new(),
                     overridden: Default::default(),
+                    fills: Fills::default(),
                 },
                 TableOutput {
                     table: "b".into(),
@@ -5327,6 +5459,7 @@ mod tests {
                     partition_guard: None,
                     key: Vec::new(),
                     overridden: Default::default(),
+                    fills: Fills::default(),
                 },
             ],
             engine: crate::config::SourceType::Mysql,
@@ -5554,7 +5687,7 @@ mod tests {
         config.reschema = Some(Box::new(move |table: &str| {
             assert_eq!(table, "t");
             counter.set(counter.get() + 1);
-            Ok(fresh.clone())
+            Ok((fresh.clone(), Fills::default()))
         }));
         let (manifests, r) = run_to_files(&mut stream, config);
         r.unwrap();
@@ -5623,6 +5756,9 @@ mod tests {
         fn engine(&self) -> SourceType {
             SourceType::Postgres
         }
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
+        }
         fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
             self.0
                 .next_change()
@@ -5658,6 +5794,109 @@ mod tests {
         fn checkpoint_of(&self, position: &Position) -> Position {
             position.clone()
         }
+    }
+
+    /// The fill of `c`, whose earlier rows hold `old`.
+    fn c_was_old() -> Fills {
+        let held = vec![("c".to_string(), RivetValue::Bytes(b"old".to_vec()))];
+        Fills::of(&grown_columns(), held, &FIXED, &Default::default()).unwrap()
+    }
+
+    /// An image logged before a filled column was there gets the value, and so does its before-image; one with the column keeps its own, NULL too; the manifest states the value.
+    #[test]
+    fn an_image_older_than_a_filled_column_holds_the_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = local_dest(&dir);
+        let grown = grown_columns();
+        let mut update = insert(2);
+        update.op = ChangeOp::Update;
+        update.before = Some(vec![RivetValue::Int(1)]);
+        let mut delete = insert(5);
+        delete.op = ChangeOp::Delete;
+        delete.before = delete.after.take();
+        let mut null = insert_with_c(4, true);
+        null.after = Some(vec![RivetValue::Int(4), RivetValue::Null]);
+        let events = vec![insert(1), update, insert_with_c(3, true), null, delete];
+        let mut stream = FakeStream {
+            events: events.into(),
+            acked: Vec::new(),
+        };
+        let mut config = cfg(dest.as_ref(), &grown, FormatType::Csv, 100);
+        config.outputs[0].fills = c_was_old();
+        let (manifests, r) = run_to_files(&mut stream, config);
+        r.unwrap();
+        let stated = manifests[0].filled_columns.as_ref().unwrap();
+        assert_eq!(stated.len(), 1);
+        assert_eq!(
+            (stated[0].column.as_str(), &stated[0].value),
+            ("c", &crate::types::FillValue::Text("old".into()))
+        );
+        let part = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "csv"))
+            .unwrap();
+        let text = std::fs::read_to_string(part).unwrap();
+        let cells: Vec<&str> = text
+            .lines()
+            .skip(1)
+            .map(|l| l.rsplit(',').next().unwrap())
+            .collect();
+        assert_eq!(cells, ["old", "old", "x", "", ""], "{text}");
+    }
+
+    /// Images that lack different columns each get their own, under their own names.
+    #[test]
+    fn images_that_lack_different_filled_columns_each_get_theirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = local_dest(&dir);
+        let mut grown = grown_columns();
+        let mut d = grown_columns().remove(1);
+        d.column_name = "d".into();
+        grown.push(d);
+        let held = |c: &str, v: &str| (c.to_string(), RivetValue::Bytes(v.as_bytes().to_vec()));
+        let held = vec![held("c", "old c"), held("d", "old d")];
+        let mut with_d = insert_with_c(2, true);
+        with_d.image_names = Some(std::sync::Arc::from(vec!["v".to_string(), "d".to_string()]));
+        let mut stream = FakeStream {
+            events: vec![insert(1), with_d, insert(3)].into(),
+            acked: Vec::new(),
+        };
+        let mut config = cfg(dest.as_ref(), &grown, FormatType::Csv, 100);
+        config.outputs[0].fills = Fills::of(&grown, held, &FIXED, &Default::default()).unwrap();
+        let (_, r) = run_to_files(&mut stream, config);
+        r.unwrap();
+        let text: String = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "csv"))
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        assert_eq!(text.matches(",old c,old d").count(), 2, "{text}");
+        assert_eq!(text.matches(",old c,x").count(), 1, "{text}");
+    }
+
+    /// A column that appears while a run is open brings its fill: a later image without it gets the value.
+    #[test]
+    fn a_column_settled_while_a_run_is_open_fills_the_images_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dest, cols) = (local_dest(&dir), int_col());
+        let mut stream = FakeStream {
+            events: vec![insert(1), insert_with_c(2, true), insert(3)].into(),
+            acked: Vec::new(),
+        };
+        let mut config = cfg(dest.as_ref(), &cols, FormatType::Csv, 100);
+        config.reschema = Some(Box::new(|_: &str| Ok((grown_columns(), c_was_old()))));
+        let (manifests, r) = run_to_files(&mut stream, config);
+        r.unwrap();
+        assert!(manifests[0].filled_columns.is_some());
+        let held: String = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "csv"))
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        assert_eq!(held.matches(",old").count(), 1, "{held}");
     }
 
     /// An insert of `id` carrying the column `c`, which the run's schema lacks.
@@ -5707,7 +5946,9 @@ mod tests {
         let mut config = cfg(dest.as_ref(), &cols, FormatType::Parquet, rollover);
         config.checkpoint = Some(ck.clone());
         let grown = grown_columns();
-        config.reschema = Some(Box::new(move |_: &str| Ok(grown.clone())));
+        config.reschema = Some(Box::new(move |_: &str| {
+            Ok((grown.clone(), Fills::default()))
+        }));
         let fake = FakeStream {
             events: events.into(),
             acked: Vec::new(),
@@ -5798,7 +6039,7 @@ mod tests {
         config.columns_settled = settled;
         config.reschema = Some(Box::new(move |_: &str| {
             counter.set(counter.get() + 1);
-            Ok(fresh.clone())
+            Ok((fresh.clone(), Fills::default()))
         }));
         let mut stream = FakeStream {
             events: events.into(),
@@ -5947,7 +6188,7 @@ mod tests {
         let counter = std::rc::Rc::clone(&asked);
         config.reschema = Some(Box::new(move |_: &str| {
             counter.set(counter.get() + 1);
-            Ok(int_col())
+            Ok((int_col(), Fills::default()))
         }));
         let (manifests, r) = run_to_files(&mut stream, config);
         r.unwrap();
@@ -6051,9 +6292,9 @@ mod tests {
         };
         let dest = local_dest(&out);
         let mut c = cfg(dest.as_ref(), &cols, FormatType::Parquet, 10);
-        c.outputs[0].partition_guard = Some(super::partition_guard::PartitionGuard {
+        c.outputs[0].partition_guard = Some(sink::partition_guard::PartitionGuard {
             column: "v".into(),
-            unit: super::partition_guard::GuardUnit::Range {
+            unit: sink::partition_guard::GuardUnit::Range {
                 start: 0,
                 end: 100,
                 interval: 10,

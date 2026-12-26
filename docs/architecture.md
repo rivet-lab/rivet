@@ -15,9 +15,9 @@ Every export, regardless of mode, follows the same streaming shape:
 ```
 Source (PostgreSQL / MySQL / SQL Server / MongoDB)
   │
-  ├─ begin_query / DECLARE CURSOR
+  ├─ begin_query / bind a portal
   │
-  ├─ FETCH batch_size rows ─► Arrow RecordBatch ─► FormatWriter ─► temp file
+  ├─ read batch_size rows ─► Arrow RecordBatch ─► FormatWriter ─► temp file
   │       │                        │                    │
   │       │ sleep(throttle_ms)     │ (dropped after     │ flush per batch
   │       │                        │  hand-off)         │
@@ -166,8 +166,7 @@ The `resource` module implements the RSS sampler — macOS uses
 
 Rivet relies on a number of *session-scoped* primitives at connect time:
 Postgres `SET LOCAL statement_timeout`, MySQL `SET SESSION
-max_execution_time`, `SET time_zone = '+00:00'`, server-side cursors
-(`DECLARE CURSOR`), and per-statement diagnostics like
+max_execution_time`, `SET time_zone = '+00:00'`, PostgreSQL portals, and per-statement diagnostics like
 `pg_backend_pid()` and `CONNECTION_ID()`. Transaction-mode poolers
 (pgBouncer, ProxySQL with default settings) hand each statement to a
 different backend connection — silently making those primitives
@@ -264,8 +263,10 @@ src/
   resource.rs             RSS sampling (macOS + Linux)
   sql.rs                  Identifier quoting + cursor escaping (CC9 / CC10)
   test_budget.rs          Test-only wall-clock ceilings, widened under coverage
+  (crates/rivet-error)   Error: the one error type, built only with a registered code; imported as `anyhow`
   (crates/rivet-env)     EnvVar: every env name the product reads; the one crate that calls std::env::var
   test_num.rs             Test-only integer to float conversions
+  test_fail.rs            The one way test support fails a test
   test_arrow.rs           Test-only coercion to an Arrow array ref
   test_hook.rs            Test-only fault injection (see reference/testing.md)
   skip_log.rs             Test-only live-test skip recorder (see reference/testing.md)
@@ -291,7 +292,7 @@ src/
     mod.rs                  Source / BatchSink traits; ExportRequest; TableIntrospection;
                               create_source factory; warn_if_tls_disabled
     batch_controller.rs     Shared batch-loop driver (fetch → sink → throttle) across engines
-    postgres/               DECLARE CURSOR + FETCH N; PgTxnGuard (RAII); detect_pg_transaction_pooler
+    postgres/               portal read in portions; PgTxnGuard (RAII); detect_pg_transaction_pooler
       mod.rs, arrow_convert.rs, from_parse.rs, cdc.rs (PgChangeStream — logical slot)
     mysql/                  exec_iter (binary protocol); MysqlProxyKind (Direct/ProxySql/MaxScale/Multiplexed)
       mod.rs, arrow_convert.rs, proxy.rs (classify_mysql_proxy), cdc.rs (MysqlChangeStream — binlog)
@@ -316,7 +317,7 @@ src/
 
   pipeline/               Orchestration — the actual export work
     mod.rs, cli.rs            Pipeline entry points called by cli::dispatch
-    single.rs                 Single-export full / incremental loop (BEGIN → DECLARE → FETCH → COMMIT)
+    single.rs                 Single-export full / incremental loop (BEGIN → bind → read portions → COMMIT)
     job.rs                    Chunked-quality-gate wiring + per-job journal hand-off
     retry.rs                  classify_error → RetryClass {Permanent | Transient {needs_reconnect, extra_delay_ms}}
     summary.rs                RunSummary builder + per-export aggregate

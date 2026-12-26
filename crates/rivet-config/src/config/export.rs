@@ -5,11 +5,13 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::IncrementalCursorMode;
-use super::cdc::CdcExportConfig;
-use super::destination::DestinationConfig;
-use super::format::{CompressionProfile, CompressionType, FormatType, ParquetConfig};
-use super::resolve::{parse_file_size, resolve_vars};
+use crate::config::IncrementalCursorMode;
+use crate::config::cdc::CdcExportConfig;
+use crate::config::destination::DestinationConfig;
+use crate::config::format;
+use crate::config::format::{CompressionProfile, CompressionType, FormatType, ParquetConfig};
+use crate::config::quantity;
+use crate::config::resolve::{parse_file_size, resolve_vars};
 use crate::tuning::TuningConfig;
 
 /// A keyset key: one column, or a composite primary key's columns in order.
@@ -141,11 +143,11 @@ impl VerifyMode {
     }
 
     /// Whether no validation can meet this mode on `destination`, whose listing carries no part MD5.
-    pub fn unmeetable_on(self, destination: super::DestinationType) -> bool {
+    pub fn unmeetable_on(self, destination: crate::config::DestinationType) -> bool {
         self.requires_content()
             && matches!(
                 destination,
-                super::DestinationType::Local | super::DestinationType::S3
+                crate::config::DestinationType::Local | crate::config::DestinationType::S3
             )
     }
 }
@@ -235,7 +237,7 @@ pub struct ExportConfig {
     /// Change-data-capture settings, required when `mode: cdc`. Reuses the
     /// export's `table`, `destination`, and `format`; carries only the
     /// CDC-specific knobs (resume checkpoint, per-engine stream params).
-    #[serde(default, deserialize_with = "super::cdc::read_cdc_block")]
+    #[serde(default, deserialize_with = "crate::config::cdc::read_cdc_block")]
     pub cdc: Option<CdcExportConfig>,
     pub cursor_column: Option<String>,
     /// Secondary column for [`IncrementalCursorMode::Coalesce`] only (see ADR-0007).
@@ -427,7 +429,7 @@ pub struct ExportConfig {
     /// Overrides take priority over autodetection and are validated at
     /// plan time — an invalid type string fails before the export runs.
     #[serde(default)]
-    pub columns: std::collections::HashMap<String, String>,
+    pub columns: std::collections::BTreeMap<String, String>,
 
     /// Downstream warehouse this export targets (`bigquery` / `bq`,
     /// `duckdb`). When set, `rivet check --type-report` resolves each column
@@ -522,7 +524,7 @@ impl ExportConfig {
         if let Some(profile) = self.compression_profile {
             let explicit_codec =
                 (self.compression != CompressionType::default()).then_some(self.compression);
-            if let Some(msg) = super::format::compression_profile_override_warning(
+            if let Some(msg) = format::compression_profile_override_warning(
                 profile,
                 explicit_codec,
                 self.compression_level,
@@ -551,7 +553,7 @@ impl ExportConfig {
     pub fn resolve_query(
         &self,
         config_dir: &Path,
-        params: Option<&std::collections::HashMap<String, String>>,
+        params: Option<&std::collections::BTreeMap<String, String>>,
     ) -> crate::error::Result<String> {
         Ok(self.resolve_query_and_template(config_dir, params)?.0)
     }
@@ -560,7 +562,7 @@ impl ExportConfig {
     pub fn resolve_query_and_template(
         &self,
         config_dir: &Path,
-        params: Option<&std::collections::HashMap<String, String>>,
+        params: Option<&std::collections::BTreeMap<String, String>>,
     ) -> crate::error::Result<(String, Option<String>)> {
         if let Some(table) = self.table_name() {
             validate_table_shortcut_ident(&self.name, table.as_written())?;
@@ -593,7 +595,14 @@ impl ExportConfig {
                         );
                     }
                 }
-                let raw = std::fs::read_to_string(&joined)?;
+                let raw = std::fs::read_to_string(&joined).map_err(|e| {
+                    let why = format!(
+                        "export '{}': query_file '{}' cannot be read",
+                        self.name,
+                        joined.display()
+                    );
+                    crate::error::coded_io(crate::error::codes::CONFIG_FILE_UNREADABLE, why, e)
+                })?;
                 resolve_vars(&raw, params).map(|q| (q, Some(raw)))
             }
             (Some(_), Some(_)) => {
@@ -685,7 +694,7 @@ pub struct QualityConfig {
     pub row_count_min: Option<usize>,
     pub row_count_max: Option<usize>,
     #[serde(default)]
-    pub null_ratio_max: std::collections::HashMap<String, f64>,
+    pub null_ratio_max: std::collections::BTreeMap<String, f64>,
     #[serde(default)]
     pub unique_columns: Vec<String>,
     /// Cap on the number of distinct values tracked per column during uniqueness checks.
@@ -854,7 +863,7 @@ fn default_mode() -> ExportMode {
 }
 
 pub(crate) fn default_chunk_size() -> usize {
-    super::quantity::DEFAULT_COUNT
+    quantity::DEFAULT_COUNT
 }
 
 /// Whether `parallel` workers fan a read out: the one predicate behind every fan-out decision.
@@ -1178,7 +1187,7 @@ mod tests {
         }
     }
 
-    fn params(pairs: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
+    fn params(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
         pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1190,6 +1199,18 @@ mod tests {
         let exp = make_export_direct(Some("SELECT id FROM orders"), None);
         let q = exp.resolve_query(Path::new("/tmp"), None).unwrap();
         assert_eq!(q, "SELECT id FROM orders");
+    }
+
+    /// A query file that is not there is named with its export and its path.
+    #[test]
+    fn a_missing_query_file_is_named_in_the_refusal() {
+        let exp = make_export_direct(None, Some("gone.sql"));
+        let dir = tempfile::tempdir().unwrap();
+        let err = exp.resolve_query(dir.path(), None).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_FILE_UNREADABLE", 1);
+        let path = dir.path().join("gone.sql").display().to_string();
+        let said = format!("{err:#}");
+        assert!(said.contains(&exp.name) && said.contains(&path), "{said}");
     }
 
     #[test]
@@ -1330,19 +1351,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_query_file_missing_returns_error() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let exp = make_export_direct(None, Some("nonexistent.sql"));
-        let result = exp.resolve_query(dir.path(), None);
-        assert!(result.is_err());
-        let msg = format!("{:#}", result.unwrap_err());
-        assert!(
-            msg.contains("nonexistent.sql") || msg.contains("No such file"),
-            "got: {msg}"
-        );
-    }
-
-    #[test]
     fn resolve_query_both_set_returns_error() {
         let mut exp = make_export_direct(Some("SELECT 1"), None);
         exp.query_file = Some("file.sql".into());
@@ -1420,7 +1428,7 @@ mod tests {
 
 #[cfg(test)]
 mod wrappable_query_tests {
-    use super::wrappable_query;
+    use crate::config::export::wrappable_query;
 
     #[test]
     fn wrappable_query_drops_the_semicolon_and_ends_a_trailing_comment() {

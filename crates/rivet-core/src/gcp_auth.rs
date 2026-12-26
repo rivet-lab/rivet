@@ -34,8 +34,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::error::codes;
 use crate::secret::Secret;
-use anyhow::{Context, Result};
+use anyhow::{Context, OrCode, Result};
 use reqsign::ProvideCredential;
 use reqsign::google::{Credential as GoogleCredential, Token as GoogleToken};
 use serde::{Deserialize, Serialize};
@@ -333,7 +334,7 @@ impl ServiceAccountKey {
         let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
         // SecOps: an encoding failure must not carry the library's error text
         // upward — see `encoding_key` for why the underlying error is dropped.
-        let token = jsonwebtoken::encode(&header, claims, &key).map_err(|_| {
+        let token = jsonwebtoken::encode(&header, claims, &key).map_err(|_may_quote_the_key| {
             crate::error::coded(
                 crate::error::codes::DEST_CREDENTIALS_INVALID,
                 format!(
@@ -354,7 +355,7 @@ impl ServiceAccountKey {
     /// at fault, which is everything an operator needs to fix it.
     fn encoding_key(&self) -> Result<jsonwebtoken::EncodingKey> {
         jsonwebtoken::EncodingKey::from_rsa_pem(self.private_key_pem.expose().as_bytes()).map_err(
-            |_| {
+            |_may_quote_the_key| {
                 crate::error::coded(
                     crate::error::codes::DEST_CREDENTIALS_INVALID,
                     format!(
@@ -386,6 +387,7 @@ fn jwt_bearer_grant_body(assertion: &str) -> Secret {
 fn unix_now() -> Result<u64> {
     Ok(SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
+        .or_code(&codes::DEST_CREDENTIALS_INVALID)
         .context("system clock is before the Unix epoch — cannot sign a token assertion")?
         .as_secs())
 }
@@ -442,7 +444,7 @@ impl SharedToken {
         let stopped = self.stopped.lock().expect("ADC stop memory poisoned");
         let stop = stopped.as_ref()?;
         let in_force = stop.code.id == crate::error::codes::DEST_CREDENTIALS_INVALID.id
-            || now.saturating_duration_since(stop.at) < TRANSIENT_STOP_MEMORY;
+            || now.checked_duration_since(stop.at).unwrap_or_default() < TRANSIENT_STOP_MEMORY;
         seeded!(
             "token-grant-asked-again-by-opendal-retries",
             false,
@@ -582,12 +584,16 @@ impl ProvideCredential for AdcUserTokenLoader {
         _ctx: &reqsign::Context,
     ) -> reqsign::Result<Option<GoogleCredential>> {
         let refused = |e: anyhow::Error| {
-            reqsign::Error::credential_invalid("Google ADC gave no access token").with_source(e)
+            reqsign::Error::credential_invalid("Google ADC gave no access token")
+                .with_source(e.into_chain())
         };
-        let client = crate::http::shared_client().map_err(|e| refused(e.into()))?;
+        let client = crate::http::shared_client()
+            .or_code(&codes::DEST_CREDENTIALS_INVALID)
+            .map_err(refused)?;
         let minted = self.live_token(&client).await.map_err(refused)?;
-        let left =
-            Duration::from_secs(minted.expires_in_secs).saturating_sub(minted.minted_at.elapsed());
+        let left = Duration::from_secs(minted.expires_in_secs)
+            .checked_sub(minted.minted_at.elapsed())
+            .unwrap_or_default();
         let expires_at = reqsign::time::Timestamp::now()
             .checked_add(left)
             .ok_or_else(|| {
@@ -607,8 +613,8 @@ impl ProvideCredential for AdcUserTokenLoader {
 /// validity still has more than [`REFRESH_THRESHOLD`] of life left at `now`.
 fn token_still_fresh(minted_at: Instant, expires_in_secs: u64, now: Instant) -> bool {
     let lifetime = Duration::from_secs(expires_in_secs);
-    let age = now.saturating_duration_since(minted_at);
-    lifetime.saturating_sub(age) > REFRESH_THRESHOLD
+    let age = now.checked_duration_since(minted_at).unwrap_or_default();
+    lifetime > age + REFRESH_THRESHOLD
 }
 
 /// Why one grant request to the token endpoint failed.
@@ -625,7 +631,10 @@ fn token_status_is_transient(code: u16) -> bool {
 /// The failure of a send: transient when the transport failed, final when the request could never be made.
 fn send_failed(e: reqwest::Error) -> GrantFailure {
     if e.is_timeout() || e.is_connect() || e.is_request() {
-        return GrantFailure::Transient(anyhow::Error::new(e).context("ADC token request failed"));
+        return GrantFailure::Transient(
+            anyhow::Error::surfaced(&codes::DEST_CREDENTIALS_INVALID, e)
+                .context("ADC token request failed"),
+        );
     }
     GrantFailure::Final(crate::error::coded(
         crate::error::codes::DEST_CREDENTIALS_INVALID,
@@ -647,12 +656,10 @@ fn judge_status(status: reqwest::StatusCode) -> Result<(), GrantFailure> {
         token_status_is_transient(status.as_u16())
     ) {
         let text = format!("HTTP {status}");
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "a transient token-endpoint status has no Code"
-        )]
-        let uncoded = anyhow::Error::msg(text);
-        return Err(GrantFailure::Transient(uncoded));
+        return Err(GrantFailure::Transient(crate::error::coded(
+            crate::error::codes::DEST_TOKEN_ENDPOINT_UNAVAILABLE,
+            text,
+        )));
     }
     Err(GrantFailure::Final(crate::error::coded(
         crate::error::codes::DEST_CREDENTIALS_INVALID,
@@ -700,7 +707,10 @@ async fn request_grant(
         .map_err(send_failed)?;
     judge_status(resp.status())?;
     let payload = resp.text().await.map_err(|e| {
-        GrantFailure::Transient(anyhow::Error::new(e).context("reading token response"))
+        GrantFailure::Transient(
+            anyhow::Error::surfaced(&codes::DEST_CREDENTIALS_INVALID, e)
+                .context("reading token response"),
+        )
     })?;
     parse_token_response(&payload).map_err(GrantFailure::Final)
 }
@@ -818,6 +828,7 @@ pub fn load_adc_credentials() -> Result<Option<AdcCredentials>> {
     // heap buffer as soon as parsing is done.
     let data = Secret::new(
         std::fs::read_to_string(&path)
+            .or_code(&codes::DEST_CREDENTIALS_INVALID)
             .with_context(|| format!("reading ADC file {}", path.display()))?,
     );
     parse_adc_file(data.expose()).with_context(|| format!("parsing ADC file {}", path.display()))
@@ -863,7 +874,9 @@ pub(crate) fn adc_path() -> Option<PathBuf> {
 /// (`external_account` / workload identity, which needs an STS exchange) — the
 /// caller then falls back to whatever its API client does natively.
 pub fn parse_adc_file(data: &str) -> Result<Option<AdcCredentials>> {
-    let adc: AdcFile = serde_json::from_str(data).context("parsing ADC JSON")?;
+    let adc: AdcFile = serde_json::from_str(data)
+        .or_code(&codes::DEST_CREDENTIALS_INVALID)
+        .context("parsing ADC JSON")?;
     match adc.cred_type.as_str() {
         "authorized_user" => parse_authorized_user(adc).map(Some),
         "service_account" => parse_service_account(adc).map(Some),
@@ -1058,7 +1071,10 @@ impl BlockingAdcTokenSource {
             .map_err(send_failed)?;
         judge_status(resp.status())?;
         let payload = resp.text().map_err(|e| {
-            GrantFailure::Transient(anyhow::Error::new(e).context("reading token response"))
+            GrantFailure::Transient(
+                anyhow::Error::surfaced(&codes::DEST_CREDENTIALS_INVALID, e)
+                    .context("reading token response"),
+            )
         })?;
         parse_token_response(&payload).map_err(GrantFailure::Final)
     }

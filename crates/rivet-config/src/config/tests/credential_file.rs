@@ -1,4 +1,4 @@
-use super::*;
+use crate::config::tests::*;
 
 fn config_beside(dir: &std::path::Path, credentials_file: &str) -> String {
     let path = dir.join("rivet.yaml");

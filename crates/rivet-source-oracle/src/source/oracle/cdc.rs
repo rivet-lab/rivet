@@ -7,8 +7,6 @@ use std::sync::Arc;
 use chrono::NaiveDateTime;
 use oracledb::{Connection, Cursor, Row};
 
-use super::ddl::{DdlReader, RowMove};
-use super::{Ora, connect};
 use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
@@ -16,6 +14,10 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, TxnFramer,
 };
+use crate::source::oracle;
+use crate::source::oracle::arrow_convert;
+use crate::source::oracle::ddl::{DdlReader, RowMove};
+use crate::source::oracle::{KEYS_SQL, Ora, TextRows, connect, rows_about, text_rows};
 use crate::types::kind::CommonKind;
 
 /// How an Oracle commit group buffer is named to the operator.
@@ -143,7 +145,7 @@ impl ColKind {
     /// The common kinds the columns of this kind are read as.
     fn common_kinds(self) -> Vec<CommonKind> {
         match self {
-            Self::Number => super::arrow_convert::number_kinds(),
+            Self::Number => arrow_convert::number_kinds(),
             Self::Float => vec![CommonKind::F64],
             Self::Single => vec![CommonKind::F32],
             Self::Date | Self::Timestamp => vec![CommonKind::Naive],
@@ -167,12 +169,14 @@ pub(crate) fn decode(kind: ColKind, text: &str) -> std::result::Result<RivetValu
                 Err(_) => RivetValue::Bytes(plain.into_bytes()),
             }
         }
-        ColKind::Float => RivetValue::Float(text.trim().parse::<f64>().map_err(|_| bad())?),
-        ColKind::Single => {
-            RivetValue::Float(f64::from(text.trim().parse::<f32>().map_err(|_| bad())?))
+        ColKind::Float => {
+            RivetValue::Float(text.trim().parse::<f64>().map_err(|_not_a_number| bad())?)
         }
+        ColKind::Single => RivetValue::Float(f64::from(
+            text.trim().parse::<f32>().map_err(|_not_a_number| bad())?,
+        )),
         ColKind::SingleText => {
-            let single = text.trim().parse::<f32>().map_err(|_| bad())?;
+            let single = text.trim().parse::<f32>().map_err(|_not_a_number| bad())?;
             RivetValue::Bytes(single.to_string().into_bytes())
         }
         ColKind::Date | ColKind::Timestamp => {
@@ -348,7 +352,7 @@ fn is_number_infinity(kind: ColKind, text: &str) -> bool {
 }
 
 /// Hex text (either case) as bytes; `None` on an odd length or a non-hex digit.
-fn decode_hex(text: &str) -> Option<Vec<u8>> {
+pub(super) fn decode_hex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;
     }
@@ -434,7 +438,7 @@ pub(crate) fn parse_datetime(text: &str) -> Option<NaiveDateTime> {
         .parse()
         .ok()?;
     let dt = if bc {
-        dt.with_year(super::arrow_convert::chrono_year(-dt.year()))?
+        dt.with_year(arrow_convert::chrono_year(-dt.year()))?
     } else {
         dt
     };
@@ -644,13 +648,11 @@ pub(crate) fn plan_logs(
         }
     }
     let log_gap = |why: String| {
-        if seeded!("oracle-cdc-log-gap-uncoded", true, false) {
-            #[expect(clippy::disallowed_methods, reason = "the seeded uncoded log gap")]
-            let uncoded = anyhow::Error::msg(why);
-            uncoded
-        } else {
+        seeded!(
+            "oracle-cdc-log-gap-uncoded",
+            crate::seeded::uncoded(why),
             crate::source::cdc::checkpoint_identity::log_gap(why)
-        }
+        )
     };
     if threads.is_empty() {
         return Err(log_gap(format!(
@@ -751,6 +753,15 @@ impl std::fmt::Display for LogSetFault {
 
 impl std::error::Error for LogSetFault {}
 
+impl crate::error::Coded for LogSetFault {
+    fn code(&self) -> crate::error::Code {
+        match self {
+            Self::Hole(..) => crate::error::codes::SOURCE_CDC_LOG_GAP,
+            Self::Reused { .. } => crate::error::codes::SOURCE_CDC_LOG_SET_CHANGED,
+        }
+    }
+}
+
 /// Whether `e` may be cured by re-listing the logs.
 pub(crate) fn re_plannable(e: &anyhow::Error) -> bool {
     e.is::<LogSetFault>() || names_a_log_set_change(&format!("{e:#}"))
@@ -790,10 +801,13 @@ pub(crate) fn log_set_changed_error(e: anyhow::Error) -> anyhow::Error {
     if !names_a_log_set_change(&format!("{e:#}")) {
         return e;
     }
-    e.context(format!(
-        "oracle cdc: the redo log changed under LogMiner {REMINE_ATTEMPTS} times while mining \
-         (a log switch reused or archived a file it had registered); nothing past the last \
-         acknowledged change was checkpointed, so rerunning resumes without loss"
+    e.context(crate::error::CodedError::new(
+        crate::error::codes::SOURCE_CDC_LOG_SET_CHANGED,
+        format!(
+            "oracle cdc: the redo log changed under LogMiner {REMINE_ATTEMPTS} times while mining \
+             (a log switch reused or archived a file it had registered); nothing past the last \
+             acknowledged change was checkpointed, so rerunning resumes without loss"
+        ),
     ))
 }
 
@@ -861,18 +875,8 @@ fn scalar(conn: &Connection, sql: &str) -> Result<Option<String>> {
 }
 
 /// Every row of `sql`, each cell as text.
-/// A catalog query's rows, every cell as text.
-type TextRows = Vec<Vec<Option<String>>>;
-
 fn rows(conn: &Connection, sql: &str) -> Result<TextRows> {
-    let cursor = conn.query(sql, &[]).ora()?;
-    let n = cursor.columns().len();
-    cursor
-        .map(|r| {
-            let r = r.ora()?;
-            (0..n).map(|i| r.get::<Option<String>>(i).ora()).collect()
-        })
-        .collect()
+    text_rows(conn.query(sql, &[]).ora()?)
 }
 
 fn scn(conn: &Connection, sql: &str) -> Result<u64> {
@@ -1085,7 +1089,7 @@ fn catalog_of(
 ) -> Result<(String, String, Vec<CatalogColumn>)> {
     if cols.is_empty() {
         crate::rivet_bail!(
-            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            crate::error::codes::SOURCE_TABLE_NOT_FOUND,
             "oracle cdc: table `{cfg}` not found or not readable — Oracle stores unquoted names \
              upper-case; check the spelling and that the capture user can SELECT it"
         )
@@ -1139,17 +1143,17 @@ fn resolve_tables(
         )?;
         let (ev_schema, ev_table) = event_spelling(cfg);
         let names: Arc<[String]> = columns.iter().map(|(n, _)| n.clone()).collect();
-        let rowid_stable = scalar(
+        let rowid_stable = rows_about(
             conn,
-            &format!(
-                "SELECT CASE WHEN row_movement = 'DISABLED' AND iot_type IS NULL THEN 'Y' END \
-                   FROM all_tables WHERE owner = {} AND table_name = {}",
-                lit(&o),
-                lit(&t)
-            ),
+            "SELECT 'Y' FROM all_tables WHERE owner = :own AND table_name = :tab \
+                AND row_movement = 'DISABLED' AND iot_type IS NULL",
+            Some(&o),
+            &t,
         )?
-        .is_some();
-        let parents = parents_of(&o, &t, &mut |o, t| rows(conn, &parents_sql(o, t)))?;
+        .iter()
+        .flatten()
+        .any(Option::is_some);
+        let parents = parents_of(&o, &t, &mut |o, t| parents_step(conn, o, t))?;
         out.push(Captured {
             owner: o,
             table: t,
@@ -1164,18 +1168,30 @@ fn resolve_tables(
     Ok(out)
 }
 
-/// The tables one step up from `owner.table` over a cascading or partitioning foreign key, and its cluster.
-fn parents_sql(owner: &str, table: &str) -> String {
-    let (owner, table) = (lit(owner), lit(table));
-    format!(
-        "SELECT c.r_owner, p.table_name FROM all_constraints c LEFT JOIN all_constraints p \
-         ON p.owner = c.r_owner AND p.constraint_name = c.r_constraint_name \
-         WHERE c.owner = {owner} AND c.table_name = {table} AND c.constraint_type = 'R' \
-         AND (c.delete_rule = 'CASCADE' OR c.constraint_name IN (SELECT ref_ptn_constraint_name \
-         FROM all_part_tables WHERE owner = {owner} AND table_name = {table})) \
-         UNION SELECT cluster_owner, cluster_name FROM all_tables \
-         WHERE owner = {owner} AND table_name = {table} AND cluster_name IS NOT NULL"
-    )
+/// The tables one step up from `:own.:tab` over a cascading or partitioning foreign key.
+const PARENTS_SQL: &str = "SELECT c.r_owner, p.table_name \
+     FROM all_constraints c LEFT JOIN all_constraints p \
+     ON p.owner = c.r_owner AND p.constraint_name = c.r_constraint_name \
+     WHERE c.owner = :own AND c.table_name = :tab AND c.constraint_type = 'R' \
+     AND (c.delete_rule = 'CASCADE' OR c.constraint_name IN (SELECT ref_ptn_constraint_name \
+     FROM all_part_tables WHERE owner = :own AND table_name = :tab))";
+
+/// The rows [`parents_of`] asks for one table: its cluster, and the parents of its foreign keys when it has any.
+fn parents_step(conn: &Connection, owner: &str, table: &str) -> Result<TextRows> {
+    let mut found = rows_about(
+        conn,
+        "SELECT cluster_owner, cluster_name FROM all_tables \
+          WHERE owner = :own AND table_name = :tab AND cluster_name IS NOT NULL",
+        Some(owner),
+        table,
+    )?;
+    let has_foreign_key = rows_about(conn, KEYS_SQL, Some(owner), table)?
+        .iter()
+        .any(|r| r.first().is_some_and(|kind| kind.as_deref() == Some("R")));
+    if has_foreign_key {
+        found.extend(rows_about(conn, PARENTS_SQL, Some(owner), table)?);
+    }
+    Ok(found)
 }
 
 /// Every table above `owner.table` whose emptied rows take this one's with them.
@@ -1229,13 +1245,11 @@ fn logging_check(conn: &Connection, tables: &[Captured]) -> Result<Option<String
         .flatten()
         .is_some_and(|v| v == "YES");
     for t in tables {
-        let groups: Vec<String> = rows(
+        let groups: Vec<String> = rows_about(
             conn,
-            &format!(
-                "SELECT log_group_type FROM all_log_groups WHERE owner = {} AND table_name = {}",
-                lit(&t.owner),
-                lit(&t.table)
-            ),
+            "SELECT log_group_type FROM all_log_groups WHERE owner = :own AND table_name = :tab",
+            Some(&t.owner),
+            &t.table,
         )?
         .into_iter()
         .filter_map(|r| r.into_iter().next().flatten())
@@ -1259,7 +1273,7 @@ fn pdb_incarnation(conn: &Connection) -> Result<Option<String>> {
 /// `read`, with a view the account may not read as `None`; any other failure stays one.
 fn none_when_denied(read: Result<Option<String>>) -> Result<Option<String>> {
     match read {
-        Err(e) if super::privilege_denied(&e) => Ok(None),
+        Err(e) if oracle::privilege_denied(&e) => Ok(None),
         other => other,
     }
 }
@@ -1271,19 +1285,29 @@ fn enter_the_root(conn: &Connection, con_name: &str) -> Result<()> {
     }
     let switched = conn.execute("ALTER SESSION SET CONTAINER = CDB$ROOT", &[]);
     switched.map(drop).ora().map_err(|e| {
-        if crate::source::oracle::privilege_denied(&e) {
-            crate::source::cdc::log_unreadable(
-                "oracle",
-                &format!("{e:#}"),
-                crate::source::cdc::ORACLE_CDC_HINT,
-            )
-        } else {
+        denied_log(e, |e| {
             e.context(
                 "oracle cdc: the capture user must be a COMMON user (C##…) with SET \
                  CONTAINER, LOGMINING and EXECUTE_CATALOG_ROLE granted CONTAINER=ALL",
             )
-        }
+        })
     })
+}
+
+/// `e` as the refusal of an unreadable log when the server denied a right, `otherwise` of it when it did not.
+fn denied_log(
+    e: anyhow::Error,
+    otherwise: impl FnOnce(anyhow::Error) -> anyhow::Error,
+) -> anyhow::Error {
+    if crate::source::oracle::privilege_denied(&e) {
+        crate::source::cdc::log_unreadable(
+            "oracle",
+            &format!("{e:#}"),
+            crate::source::cdc::ORACLE_CDC_HINT,
+        )
+    } else {
+        otherwise(e)
+    }
 }
 
 /// Switch to the root and read the database identity; refuse a source that cannot be mined.
@@ -1293,6 +1317,7 @@ fn root_identity(conn: &Connection, con_name: String, con_dbid: String) -> Resul
         incarnation = pdb_incarnation(conn)?;
         enter_the_root(conn, &con_name)?;
     }
+    refuse_an_unreadable_log(conn)?;
     let r = rows(
         conn,
         "SELECT TO_CHAR(dbid), db_unique_name, TO_CHAR(resetlogs_change#), log_mode, \
@@ -1339,7 +1364,8 @@ fn low_water_here(conn: &Connection) -> Result<u64> {
         conn,
         "SELECT TO_CHAR(d.current_scn), TO_CHAR(t.start_scn) \
            FROM v$database d LEFT JOIN v$transaction t ON 1 = 1",
-    )?;
+    )
+    .map_err(|e| denied_log(e, |e| e))?;
     let parse = |c: &Option<String>| c.as_deref().and_then(|s| s.parse::<u64>().ok());
     let current = r.first().and_then(|r| r.first().and_then(parse));
     let starts: Option<Vec<u64>> = r
@@ -1772,7 +1798,6 @@ impl OracleChangeStream {
         };
         let low_water = low_water_here(&conn)?;
         let identity = root_identity(&conn, con_name, con_dbid)?;
-        refuse_an_unreadable_log(&conn)?;
         let frontier = pin_frontier(&conn, low_water)?;
         let from = match Position::load(checkpoint)? {
             Some(pos) => resumed_from(&pos, checkpoint, &identity)?,
@@ -2275,6 +2300,9 @@ impl Drop for OracleChangeStream {
 }
 
 impl ChangeStream for OracleChangeStream {
+    fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+        None
+    }
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
         if self.queue.is_empty()
             && let Some(why) = &self.truncated
@@ -2401,19 +2429,19 @@ fn vetted_tables(
     Ok(captured)
 }
 
-/// The open's refusals (container, table vetting, supplemental logging), asked before any anchor or snapshot part is written.
+/// The open's refusals (container, table vetting, the database's log mode and supplemental logging), asked before any anchor or snapshot part is written.
 pub(crate) fn refuse_unmet_prerequisites(
     url: &str,
     tls: Option<&TlsConfig>,
     tables: &[String],
 ) -> Result<()> {
     let conn = connect(url, tls)?;
-    let (_, con_name, _) = container(&conn)?;
+    let (_, con_name, con_dbid) = container(&conn)?;
     vetted_tables(&conn, tables, None)?;
     seeded!(
         "check-skips-the-right-to-read-the-log",
         Ok(()),
-        enter_the_root(&conn, &con_name).and_then(|()| refuse_an_unreadable_log(&conn))
+        root_identity(&conn, con_name, con_dbid).map(drop)
     )
 }
 
@@ -2472,6 +2500,8 @@ pub(crate) fn pin_checkpoint_at_current(
 
 #[cfg(test)]
 mod tests {
+    use crate::source::oracle::cdc;
+
     use super::*;
     /// Each right the capture mines with is missed by its own name, and a login that holds them all lacks nothing.
     #[test]
@@ -2681,7 +2711,7 @@ mod tests {
     /// The words of the tx-buffer refusal, the spill lines and the spill file, which live tests and the soak parse.
     #[test]
     fn the_tx_buffer_is_named_in_the_engines_own_words() {
-        let t = super::TX_TERMS;
+        let t = cdc::TX_TERMS;
         assert_eq!(
             [t.tag, t.subject, t.unit, t.label, t.repeats],
             [
@@ -2943,9 +2973,6 @@ mod tests {
                 ("A".to_string(), cell("TOP")),
             ]
         );
-        let sql = parents_sql("O'X", "T");
-        assert_eq!(sql.matches("owner = 'O''X' AND").count(), 3, "{sql}");
-        assert!(sql.contains("c.delete_rule = 'CASCADE'"), "{sql}");
     }
 
     #[test]
@@ -3587,8 +3614,8 @@ mod tests {
 
 #[cfg(test)]
 mod owed_tests {
-    use super::Owed;
     use crate::source::cdc::{ChangeEvent, ChangeOp, Position};
+    use crate::source::oracle::cdc::Owed;
 
     /// Something is owed from the first event handed out until the last commit handed out is acknowledged.
     #[test]
@@ -3625,7 +3652,7 @@ mod owed_tests {
 
 #[cfg(test)]
 mod renderer_twins {
-    use super::canonical_number;
+    use crate::source::oracle::cdc::canonical_number;
     use crate::types::decimal_plain;
 
     #[test]
@@ -3824,7 +3851,7 @@ mod error_code_tests {
         assert!(format!("{err:#}").contains("V XMLTYPE"), "{err:#}");
         assert_eq!(read, ["app.a", "app.b"]);
         let err = refuse_unmineable_tables(&tables, 19, |_| Ok(Vec::new())).unwrap_err();
-        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        crate::error::assert_coded(&err, "RIVET_SOURCE_TABLE_NOT_FOUND", 1);
         let err = refuse_unmineable_tables(&tables, 19, |_| {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "read failed")
         })
@@ -3849,7 +3876,7 @@ mod error_code_tests {
             .expect("a capturable table");
         assert_eq!((o.as_str(), t.as_str(), cols.len()), ("APP", "DOCS", 2));
         let missing = catalog_of("app.docs", &[], 19).unwrap_err();
-        crate::error::assert_coded(&missing, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        crate::error::assert_coded(&missing, "RIVET_SOURCE_TABLE_NOT_FOUND", 1);
         assert!(
             format!("{missing:#}").contains("`app.docs` not found"),
             "{missing:#}"
@@ -3864,7 +3891,10 @@ mod error_code_tests {
 #[cfg(test)]
 mod engine_interface_tests {
     use crate::source::cdc::*;
+    use crate::source::oracle;
     use crate::source::oracle::OracleEngine;
+    use crate::source::oracle::cdc;
+    use crate::source::oracle::column_grants;
 
     fn code_of(e: &anyhow::Error) -> Option<&'static str> {
         crate::error::error_code(e)
@@ -3873,7 +3903,7 @@ mod engine_interface_tests {
     /// A pluggable database is named, a database without containers is not, and the root is refused.
     #[test]
     fn the_root_is_refused_and_a_database_without_containers_has_no_name() {
-        let of = |id: &str| super::named_container(id.into(), "PDB".into(), "77".into());
+        let of = |id: &str| cdc::named_container(id.into(), "PDB".into(), "77".into());
         let named = |id: &str, name: &str, dbid: &str| (id.into(), name.into(), dbid.into());
         assert_eq!(of("3").unwrap(), named("3", "PDB", "77"));
         assert_eq!(of("0").unwrap(), named("0", "", ""));
@@ -3884,12 +3914,12 @@ mod engine_interface_tests {
     /// Only a denied view means "no incarnation"; a read that failed is not taken for one.
     #[test]
     fn an_incarnation_is_absent_only_when_its_view_is_denied() {
-        let read = |e: anyhow::Error| super::none_when_denied(Err(e));
+        let read = |e: anyhow::Error| cdc::none_when_denied(Err(e));
         assert_eq!(
-            super::none_when_denied(Ok(Some("7".into()))).unwrap(),
+            cdc::none_when_denied(Ok(Some("7".into()))).unwrap(),
             Some("7".into())
         );
-        let said = |number, text: &str| super::super::driver_failure(text.into(), Some(number));
+        let said = |number, text: &str| oracle::driver_failure(text.into(), Some(number));
         let denied = read(said(1031, "ORA-01031: insufficient privileges"));
         assert_eq!(denied.unwrap(), None);
         assert!(read(said(3113, "ORA-03113: end-of-file")).is_err());
@@ -3898,7 +3928,7 @@ mod engine_interface_tests {
     /// LogMiner needs ARCHIVELOG and minimal supplemental logging, which `ALL COLUMNS` logging implies.
     #[test]
     fn a_database_logminer_cannot_read_is_refused() {
-        let vet = super::refuse_unminable_database;
+        let vet = cdc::refuse_unminable_database;
         vet("ARCHIVELOG", "YES").unwrap();
         vet("ARCHIVELOG", "IMPLICIT").unwrap();
         for (mode, supplemental, said) in [
@@ -3914,14 +3944,14 @@ mod engine_interface_tests {
     /// A DDL whose transaction committed at the start or never in the window was not made after it.
     #[test]
     fn a_ddl_is_after_the_start_only_by_a_later_commit() {
-        let of = [Some("9"), Some("10"), Some("11"), None].map(|c| super::commit_is_after(c, 10));
+        let of = [Some("9"), Some("10"), Some("11"), None].map(|c| cdc::commit_is_after(c, 10));
         assert_eq!(of, [false, false, true, false]);
     }
 
     /// One changed column makes an UPDATE a change; an insert or a delete always is one.
     #[test]
     fn only_an_update_of_equal_columns_changes_no_value() {
-        let of = super::changes_no_value;
+        let of = cdc::changes_no_value;
         assert!(of(ChangeOp::Update, &[true, true]));
         assert!(!of(ChangeOp::Update, &[true, false]));
         assert!(!of(ChangeOp::Update, &[false, true]));
@@ -3939,14 +3969,14 @@ mod engine_interface_tests {
             "NUMBER",
             "VARCHAR2",
         ]
-        .map(super::is_stamp_type);
+        .map(cdc::is_stamp_type);
         assert_eq!(of, [true, true, true, false, false]);
     }
 
     /// Either sign alone, the operation or the status, means the row was not decoded.
     #[test]
     fn a_row_is_undecoded_by_its_operation_or_by_its_status() {
-        let not = super::not_decoded;
+        let not = cdc::not_decoded;
         assert!(!not("INSERT", "0"));
         assert!(not("UNSUPPORTED", "0"));
         assert!(not("INSERT", "2"));
@@ -3958,10 +3988,9 @@ mod engine_interface_tests {
         let dir = tempfile::tempdir().unwrap();
         let ckpt = dir.path().join("cdc.ckpt");
         for asked in [
-            super::refuse_unmet_prerequisites(url, None, &tables),
-            super::pin_checkpoint_at_current(url, None, &ckpt),
-            super::super::column_grants::resolve_grants(url, None, &tables, &Default::default())
-                .map(drop),
+            cdc::refuse_unmet_prerequisites(url, None, &tables),
+            cdc::pin_checkpoint_at_current(url, None, &ckpt),
+            column_grants::resolve_grants(url, None, &tables, &Default::default()).map(drop),
         ] {
             assert_names_refused_port(asked, ORACLE_CDC_HINT);
         }
@@ -3974,7 +4003,7 @@ mod engine_interface_tests {
         let driver = || test_anyhow!("oracle: ORA-01368: Redo log file header mismatch");
         let shown = format!(
             "{:#}",
-            with_setup_hint(super::log_set_changed_error(driver()), ORACLE_CDC_HINT)
+            with_setup_hint(cdc::log_set_changed_error(driver()), ORACLE_CDC_HINT)
         );
         assert!(
             shown.starts_with("oracle cdc: the redo log changed under LogMiner"),

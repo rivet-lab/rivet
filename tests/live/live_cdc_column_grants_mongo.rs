@@ -192,7 +192,7 @@ fn a_view_account_delivers_no_hidden_field_by_name_or_value_in_batch_mongo() {
     account.view_only("people_public");
 
     let rig = batch_rig(&account);
-    let check = rig.cli(&["check"]);
+    let check = rig.cli(&["check", "--strict"]);
     assert!(
         check.status.success(),
         "check under a view grant:\n{}",
@@ -241,6 +241,13 @@ fn refused_batch(account: &ViewAccount, url: &str, words: &[&str]) {
     let rig = Rig::mongo_batch(&account.base)
         .source_url(url)
         .source_line("columns_from: grants");
+    let checked = rig.cli(&["check", "--strict"]);
+    assert_eq!(
+        checked.status.code(),
+        Some(1),
+        "check --strict refuses what the run refuses:\n{}",
+        said_by(&checked)
+    );
     let out = rig.cli(&["run"]);
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_COLUMNS_UNREADABLE", 1));
     let said = said_by(&out);
@@ -417,7 +424,7 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo() {
     let pre_images = account.admin.enable_pre_images("people");
 
     let rig = cdc_rig(&account);
-    let check = rig.cli(&["check"]);
+    let check = rig.cli(&["check", "--strict"]);
     assert!(check.status.success(), "check:\n{}", said_by(&check));
     rig.run_ok();
 
@@ -576,7 +583,7 @@ pub(crate) fn a_stream_waits_for_each_right() {
     account.admin.seed_int_id("base", 1);
     account.grant(vec![account.privilege("", &["listCollections", "find"])]);
     let rig = Rig::mongo_cdc("base").source_url(&account.url());
-    refused_until("changeStream", &rig, || {
+    unreadable_until("changeStream", &rig, || {
         let whole = account.privilege("", &["listCollections", "find", "changeStream"]);
         account.on_admin(doc! { "updateRole": &account.role, "privileges": [whole] });
     });

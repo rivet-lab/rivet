@@ -1,5 +1,6 @@
 //! A loopback TCP forwarder in front of a stand service: the same server at another address.
 
+use crate::common::runner;
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -28,9 +29,40 @@ pub struct TcpForward {
     stop: Arc<AtomicBool>,
     accepted: Arc<AtomicUsize>,
     sent: Arc<Mutex<Vec<u8>>>,
+    answers: Arc<Answers>,
+}
+
+/// How much of the upstream's answers a connection gets before the forwarder keeps the rest back.
+struct Answers {
+    pass: AtomicUsize,
+    held: AtomicBool,
+    /// The bytes after which the connection is closed.
+    budget: AtomicUsize,
+}
+
+impl Answers {
+    /// Return once a connection that has `carried` bytes may be given them.
+    fn wait_for(&self, carried: usize) {
+        while carried > self.pass.load(SeqCst) {
+            self.held.store(true, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
 }
 
 impl TcpForward {
+    /// Close each connection once the server has sent `bytes` on it.
+    pub fn cut_after(&self, bytes: u64) {
+        self.answers
+            .budget
+            .store(usize::try_from(bytes).expect("a byte budget"), SeqCst);
+    }
+
+    /// Relay without a budget again.
+    pub fn lift(&self) {
+        self.answers.budget.store(usize::MAX, SeqCst);
+    }
+
     /// `url` with its `host:port` replaced by this forwarder's address.
     pub fn respell(&self, url: &str) -> String {
         let (scheme, rest) = url.split_once("://").expect("a URL with a scheme");
@@ -56,6 +88,12 @@ impl TcpForward {
         let counted = accepted.clone();
         let sent = Arc::new(Mutex::new(Vec::new()));
         let sink = sent.clone();
+        let answers = Arc::new(Answers {
+            pass: AtomicUsize::new(usize::MAX),
+            held: AtomicBool::new(false),
+            budget: AtomicUsize::new(usize::MAX),
+        });
+        let gate = answers.clone();
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
                 if stopped.load(SeqCst) {
@@ -69,8 +107,9 @@ impl TcpForward {
                     client.try_clone().expect("clone"),
                     server.try_clone().expect("clone"),
                     Some(sink.clone()),
+                    None,
                 );
-                relay(server, client, None);
+                relay(server, client, None, Some(gate.clone()));
             }
         });
         TcpForward {
@@ -78,7 +117,23 @@ impl TcpForward {
             stop,
             accepted,
             sent,
+            answers,
         }
+    }
+
+    /// Keep back what the upstream answers on a connection past its first `bytes`, until [`TcpForward::let_answers_through`].
+    pub fn hold_answers_after(&self, bytes: usize) {
+        self.answers.pass.store(bytes, SeqCst);
+    }
+
+    /// Whether an answer has been kept back.
+    pub fn holds_an_answer(&self) -> bool {
+        self.answers.held.load(SeqCst)
+    }
+
+    /// Pass on what was kept back and every later answer.
+    pub fn let_answers_through(&self) {
+        self.answers.pass.store(usize::MAX, SeqCst);
     }
 
     /// The times `needle` was sent upstream in clear text, as ASCII or UTF-16LE.
@@ -100,16 +155,33 @@ impl TcpForward {
 impl Drop for TcpForward {
     /// Stop accepting: flag the loop and wake it with one connection.
     fn drop(&mut self) {
+        self.let_answers_through();
         self.stop.store(true, SeqCst);
         let _ = TcpStream::connect(self.addr);
     }
 }
 
-/// Copy `from` into `to` on its own thread, recording what it carries into `tap`, then close both directions.
-fn relay(mut from: TcpStream, mut to: TcpStream, tap: Option<Arc<Mutex<Vec<u8>>>>) {
+/// Copy `from` into `to` on its own thread as `gate` lets it, recording what it carries into `tap`, then close both directions; past the gate's budget the rest is dropped and the connection closed.
+fn relay(
+    mut from: TcpStream,
+    mut to: TcpStream,
+    tap: Option<Arc<Mutex<Vec<u8>>>>,
+    gate: Option<Arc<Answers>>,
+) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 16384];
+        let mut carried = 0;
         while let Ok(n) = std::io::Read::read(&mut from, &mut buf) {
+            let left = gate.as_ref().map_or(usize::MAX, |g| g.budget.load(SeqCst));
+            let room = left - carried.min(left);
+            if n > room {
+                let _ = std::io::Write::write_all(&mut to, &buf[..room]);
+                break;
+            }
+            carried += n;
+            if let Some(gate) = &gate {
+                gate.wait_for(carried);
+            }
             if n == 0 || std::io::Write::write_all(&mut to, &buf[..n]).is_err() {
                 break;
             }
@@ -125,7 +197,7 @@ fn relay(mut from: TcpStream, mut to: TcpStream, tap: Option<Arc<Mutex<Vec<u8>>>
 /// Source connections one `rivet run --config cfg` opens through `forward`; its exit is asserted, and nothing but the run is counted.
 pub fn connections_opened_by_run(forward: &TcpForward, cfg: &std::path::Path) -> usize {
     let before = forward.accepted();
-    let (_, out) = super::runner::output_of(&mut super::runner::rivet_command(
+    let (_, out) = runner::output_of(&mut runner::rivet_command(
         &["run", "--config", cfg.to_str().unwrap()],
         &[],
     ));
@@ -201,6 +273,7 @@ impl StoreFront {
                 relay(
                     server.try_clone().expect("clone"),
                     client.try_clone().expect("clone"),
+                    None,
                     None,
                 );
                 let (denies, refused, written) = (denies.clone(), refused.clone(), written.clone());

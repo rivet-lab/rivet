@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{Ora as _, OracleSource};
 use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::ReadableColumns;
+use crate::source::oracle::{Ora as _, OracleSource};
 use crate::sql::quote_ident;
 
 /// What `columns_from: grants` guarantees, said once to the operator at `rivet check` and at the start of a change-stream run.
@@ -59,7 +59,7 @@ fn may_select(src: &OracleSource, owner: &str, table: &str, column: &str) -> Res
 }
 
 /// `false` for a server's denial of `asked`, `true` for an answer; any other failure stays one.
-fn answered<T>(asked: std::result::Result<T, oracledb::Error>) -> Result<bool> {
+pub(super) fn answered<T>(asked: std::result::Result<T, oracledb::Error>) -> Result<bool> {
     match asked {
         Ok(_) => Ok(true),
         Err(e)

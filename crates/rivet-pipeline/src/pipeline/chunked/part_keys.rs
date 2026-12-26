@@ -1,11 +1,13 @@
 //! Under `verify: content`, whether a part a crashed run committed holds the rows its chunk read.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use arrow::array::{Array, Float64Array, Int64Array};
 use arrow::datatypes::DataType;
 
-use super::resume_m8::Listed;
 use crate::destination::Destination;
 use crate::error::Result;
+use crate::pipeline::chunked::resume_m8::Listed;
 use crate::plan::{ExtractionStrategy, FormatType, ResolvedRunPlan};
 use crate::state::StateStore;
 
@@ -157,7 +159,8 @@ enum Keys {
 fn parquet_keys(bytes: Vec<u8>, column: &str, by_days: bool) -> Result<Keys> {
     let builder = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(
         bytes::Bytes::from(bytes),
-    )?;
+    )
+    .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     let schema = builder.schema().clone();
     let i = schema
         .fields()
@@ -171,8 +174,15 @@ fn parquet_keys(bytes: Vec<u8>, column: &str, by_days: bool) -> Result<Keys> {
         })?;
     let mask = parquet::arrow::ProjectionMask::roots(builder.parquet_schema(), [i]);
     let mut keys = Vec::new();
-    for batch in builder.with_projection(mask).build()? {
-        let col = batch?.column(0).clone();
+    for batch in builder
+        .with_projection(mask)
+        .build()
+        .or_code(&codes::RUN_PART_NOT_WRITTEN)?
+    {
+        let col = batch
+            .or_code(&codes::INTERNAL_TYPE_BUILDER)?
+            .column(0)
+            .clone();
         match keys_of(&col, by_days)? {
             Keys::Read(k) => keys.extend(k),
             unreadable => return Ok(unreadable),
@@ -188,7 +198,7 @@ fn keys_of(col: &dyn Array, by_days: bool) -> Result<Keys> {
     #[expect(clippy::wildcard_enum_match_arm)]
     let keys = match dt {
         DataType::Date32 | DataType::Date64 | DataType::Timestamp(..) if by_days => {
-            date32_keys(&cast(&DataType::Date32)?)
+            date32_keys(&cast(&DataType::Date32).or_code(&codes::INTERNAL_TYPE_BUILDER)?)
         }
         _ if by_days => return Ok(Keys::Unreadable(format!("a day key of type {dt}"))),
         DataType::Int8
@@ -199,7 +209,7 @@ fn keys_of(col: &dyn Array, by_days: bool) -> Result<Keys> {
         | DataType::UInt16
         | DataType::UInt32
         | DataType::UInt64 => {
-            let a = cast(&DataType::Int64)?;
+            let a = cast(&DataType::Int64).or_code(&codes::INTERNAL_TYPE_BUILDER)?;
             #[expect(clippy::expect_used)]
             let a = a
                 .as_any()
@@ -214,7 +224,7 @@ fn keys_of(col: &dyn Array, by_days: bool) -> Result<Keys> {
         | DataType::Decimal64(..)
         | DataType::Decimal128(..)
         | DataType::Decimal256(..) => {
-            let a = cast(&DataType::Float64)?;
+            let a = cast(&DataType::Float64).or_code(&codes::INTERNAL_TYPE_BUILDER)?;
             #[expect(clippy::expect_used)]
             let a = a
                 .as_any()
@@ -245,7 +255,8 @@ fn csv_keys(bytes: &[u8], column: &str, by_days: bool) -> Result<Keys> {
         .has_headers(true)
         .from_reader(bytes);
     let i = reader
-        .headers()?
+        .headers()
+        .or_code(&codes::RUN_PART_NOT_WRITTEN)?
         .iter()
         .position(|h| h.eq_ignore_ascii_case(column))
         .ok_or_else(|| {
@@ -258,7 +269,7 @@ fn csv_keys(bytes: &[u8], column: &str, by_days: bool) -> Result<Keys> {
     let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
     let mut keys = Vec::new();
     for record in reader.records() {
-        let record = record?;
+        let record = record.or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         let field = record.get(i).unwrap_or_default();
         let key = if field.is_empty() {
             Key::Null

@@ -2,6 +2,8 @@
 
 mod cursor;
 mod pipelined;
+use crate::error::codes;
+use anyhow::OrCode as _;
 pub(crate) use cursor::{extract_first_cursor_value, extract_key_tuple, extract_last_cursor_value};
 pub(crate) use pipelined::PipelinedSink;
 
@@ -72,7 +74,7 @@ pub(crate) struct ExportSink {
     /// When set, this column is removed from Arrow batches before enrichment and write (the coalesce cursor).
     pub(in crate::pipeline) strip_internal_column: Option<String>,
     /// Running per-column max byte length for string/binary columns (Epic 8).
-    pub(in crate::pipeline) column_max_bytes: std::collections::HashMap<String, u64>,
+    pub(in crate::pipeline) column_max_bytes: std::collections::BTreeMap<String, u64>,
     /// Hard cap on a single Arrow batch in bytes (`max_batch_memory_mb * 1024²`).
     pub(in crate::pipeline) max_batch_memory_bytes: Option<usize>,
     /// Hard ceiling on a single cell/value in bytes (`max_value_mb * 1024²`).
@@ -385,7 +387,7 @@ impl ExportSink {
     }
 
     pub(crate) fn new(plan: &ResolvedRunPlan) -> Result<Self> {
-        let tmp = tempfile::NamedTempFile::new()?;
+        let tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         let exported_at_us = chrono::Utc::now().timestamp_micros();
         #[expect(clippy::wildcard_enum_match_arm)]
         let strip_internal_column = match &plan.strategy {
@@ -430,7 +432,7 @@ impl ExportSink {
             max_file_size: plan.max_file_size_bytes,
             completed_parts: Vec::new(),
             strip_internal_column,
-            column_max_bytes: std::collections::HashMap::new(),
+            column_max_bytes: std::collections::BTreeMap::new(),
             max_batch_memory_bytes: plan.tuning.max_batch_memory_mb.map(|mb| mb * 1024 * 1024),
             max_value_bytes: plan.tuning.max_value_bytes(),
             batch_memory_policy: plan.tuning.on_batch_memory_exceeded,
@@ -459,7 +461,9 @@ impl ExportSink {
     }
 
     fn schema_without_internal(schema: &Schema, name: &str) -> Result<SchemaRef> {
-        let idx = schema.index_of(name)?;
+        let idx = schema
+            .index_of(name)
+            .or_code(&codes::INTERNAL_TYPE_BUILDER)?;
         let fields: Vec<_> = schema
             .fields()
             .iter()
@@ -472,7 +476,9 @@ impl ExportSink {
 
     fn record_batch_without_internal(batch: &RecordBatch, name: &str) -> Result<RecordBatch> {
         let schema = batch.schema();
-        let idx = schema.index_of(name)?;
+        let idx = schema
+            .index_of(name)
+            .or_code(&codes::INTERNAL_TYPE_BUILDER)?;
         let indices: Vec<usize> = (0..schema.fields().len()).filter(|&i| i != idx).collect();
         batch.project(&indices).map_err(|e| {
             crate::error::coded(
@@ -510,7 +516,10 @@ impl ExportSink {
         self.finish_writer()?;
         if self.part_rows > 0 {
             self.completed_parts.push(CompletedPart {
-                tmp: std::mem::replace(&mut self.tmp, tempfile::NamedTempFile::new()?),
+                tmp: std::mem::replace(
+                    &mut self.tmp,
+                    tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
+                ),
                 rows: self.part_rows,
             });
             self.part_rows = 0;
@@ -521,7 +530,10 @@ impl ExportSink {
     pub(in crate::pipeline) fn split_now(&mut self) -> Result<()> {
         self.finish_writer()?;
 
-        let old_tmp = std::mem::replace(&mut self.tmp, tempfile::NamedTempFile::new()?);
+        let old_tmp = std::mem::replace(
+            &mut self.tmp,
+            tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
+        );
         self.completed_parts.push(CompletedPart {
             tmp: old_tmp,
             rows: self.part_rows,
@@ -536,7 +548,11 @@ impl ExportSink {
                 self.compression_level,
                 self.parquet_row_group_rows,
             );
-            let file = self.tmp.as_file().try_clone()?;
+            let file = self
+                .tmp
+                .as_file()
+                .try_clone()
+                .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
             let buf_writer = BufWriter::with_capacity(256 * 1024, file);
             self.writer = Some(fmt.create_writer(schema, Box::new(buf_writer))?);
         }
@@ -772,9 +788,7 @@ impl ExportSink {
             if batch_bytes > limit {
                 let batch_mb = batch_bytes / (1024 * 1024);
                 let limit_mb = limit / (1024 * 1024);
-                let suggested = dest_batch
-                    .num_rows()
-                    .saturating_mul(limit)
+                let suggested = (dest_batch.num_rows() * limit)
                     .checked_div(batch_bytes)
                     .unwrap_or(1)
                     .max(1);
@@ -890,7 +904,11 @@ impl BatchSink for ExportSink {
             self.compression_level,
             self.parquet_row_group_rows,
         );
-        let file = self.tmp.as_file().try_clone()?;
+        let file = self
+            .tmp
+            .as_file()
+            .try_clone()
+            .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         let buf_writer = BufWriter::new(file);
         self.writer = Some(fmt.create_writer(&enriched, Box::new(buf_writer))?);
         self.quality.resolve_columns(&dest_schema)?;

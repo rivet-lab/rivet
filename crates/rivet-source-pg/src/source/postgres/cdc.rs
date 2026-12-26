@@ -1,6 +1,8 @@
 //! PostgreSQL CDC adapter — logical replication slot → canonical [`cdc::ChangeEvent`].
 #![allow(dead_code)]
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::collections::HashMap;
 
 use postgres::Client;
@@ -14,10 +16,18 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, PriorRun, ReadableColumns,
 };
+use crate::source::postgres::arrow_convert;
+use crate::source::postgres::column_grants;
+use crate::source::postgres::date_text;
 use crate::source::postgres::pgoutput::Assembler;
+use crate::source::postgres::pgoutput_stream;
 use crate::source::postgres::pgoutput_stream::{
     SlotRef, Wire, connect_watched, foreign_twin_test, keep_columns, wire_of,
 };
+use crate::source::postgres::publication;
+use crate::source::postgres::retyped_text;
+use crate::source::postgres::slot_move;
+use crate::source::postgres::slot_retention;
 use crate::source::postgres::td_line::{
     self, split_qualified_ident, split_top_level_commas, utf8_len,
 };
@@ -193,7 +203,7 @@ impl Scope {
 
     /// The columns the run may deliver of `schema`.`table`; `None` without `columns_from: grants` or for a table it does not capture.
     fn readable_of(&self, schema: &str, table: &str) -> Option<&[String]> {
-        super::column_grants::readable_of(
+        column_grants::readable_of(
             self.readable.as_deref()?,
             &self.tables,
             &self.bare_schema,
@@ -229,7 +239,7 @@ struct TextCells {
     /// The domain names the batch in hand has already asked the catalog about, so a name is asked once per batch, not per row.
     asked: std::collections::HashSet<String>,
     /// The cells of the batch in hand under the types their columns have now.
-    retyped: super::retyped_text::RetypedText,
+    retyped: retyped_text::RetypedText,
 }
 
 /// The run-start warning emitted when a logical replication slot has to be CREATED — i.e.
@@ -246,7 +256,10 @@ pub(crate) fn slot_created_warning(slot: &str) -> String {
 
 /// Whether the replication slot `slot` exists on the server at `url`.
 pub fn slot_exists(url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<bool> {
-    slot_exists_on(&mut super::connect_client(url, tls)?, slot)
+    slot_exists_on(
+        &mut crate::source::postgres::connect_client(url, tls)?,
+        slot,
+    )
 }
 
 /// Whether the replication slot `slot` exists on the server `client` is connected to.
@@ -255,7 +268,8 @@ pub(crate) fn slot_exists_on(client: &mut Client, slot: &str) -> Result<bool> {
         .query_one(
             "SELECT EXISTS(SELECT 1 FROM pg_replication_slots WHERE slot_name = $1)",
             &[&slot],
-        )?
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
         .get(0))
 }
 
@@ -295,7 +309,9 @@ pub(crate) trait CatalogRows {
 
 impl CatalogRows for Client {
     fn text_rows(&mut self, sql: &str, arg: &str) -> Result<Vec<Vec<Option<String>>>> {
-        let rows = self.query(sql, &[&arg])?;
+        let rows = self
+            .query(sql, &[&arg])
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         Ok(rows
             .iter()
             .map(|r| {
@@ -348,7 +364,7 @@ pub(crate) fn refuse_a_foreign_slot_plugin(slot: &str, existing: Option<SlotPlug
 
 /// Drop the replication slot `slot`, waiting for the server to release a slot the closed stream still holds.
 pub fn drop_slot(url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()> {
-    let mut client = super::connect_client(url, tls)?;
+    let mut client = crate::source::postgres::connect_client(url, tls)?;
     retry_drop(
         || {
             client
@@ -361,8 +377,8 @@ pub fn drop_slot(url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()> {
         |e| log::debug!(target: "rivet::source::postgres::cdc", "pg cdc: slot '{slot}' not dropped yet: {e}"),
         || std::thread::sleep(std::time::Duration::from_millis(200)),
     )
-    .map_err(anyhow::Error::from)?;
-    super::pgoutput_stream::drop_publications(&mut client, slot);
+    .or_code(&codes::SOURCE_QUERY_FAILED)?;
+    pgoutput_stream::drop_publications(&mut client, slot);
     Ok(())
 }
 
@@ -551,8 +567,9 @@ impl<'a> Probe<'a> {
             Self::Whole => Ok(crate::sql::TableName::written(table).select_all()),
             Self::Readable(resolved) => match (*resolved).and_then(|r| r.get(table)) {
                 Some(r) => Ok(r.select.clone()),
-                None => super::column_grants::readable_columns(client, table.trim())
-                    .map(|(_, _, r)| r.select),
+                None => {
+                    column_grants::readable_columns(client, table.trim()).map(|(_, _, r)| r.select)
+                }
             },
         }
     }
@@ -564,7 +581,7 @@ fn refuse_grants_moved_since_resolved(
     configured: &[String],
     resolved: &HashMap<String, ReadableColumns>,
 ) -> Result<()> {
-    let now = super::column_grants::readable_columns_now(client, configured)?;
+    let now = column_grants::readable_columns_now(client, configured)?;
     match crate::source::column_grants::first_grants_change(configured, resolved, &now) {
         Some(why) => Err(crate::error::coded(
             crate::error::codes::SOURCE_CDC_GRANTS_CHANGED,
@@ -650,7 +667,7 @@ impl PgChangeStream {
                         ),
                     )
                 } else {
-                    anyhow::Error::new(e)
+                    anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
                         .context(format!("pg cdc: listing catalog matches for `{cfg}`"))
                 }
             })?
@@ -710,7 +727,7 @@ impl PgChangeStream {
                      GROUP BY c.relkind, c.relpersistence, n.nspname, c.relname, c.oid",
                     &[&cfg.as_str(), &rs, &rt],
                 )
-                .with_context(|| {
+                .or_code(&codes::SOURCE_QUERY_FAILED).with_context(|| {
                     format!("pg cdc: reading pg_class to check that `{cfg}` is routable")
                 })?
             else {
@@ -753,7 +770,7 @@ impl PgChangeStream {
         mode: DrainMode,
         columns_from_grants: bool,
     ) -> Result<()> {
-        let mut client = super::connect_client(conn_str, tls)?;
+        let mut client = crate::source::postgres::connect_client(conn_str, tls)?;
         let probe = if columns_from_grants {
             Probe::Readable(None)
         } else {
@@ -770,8 +787,14 @@ impl PgChangeStream {
         say_note: bool,
         probe: Probe<'_>,
     ) -> Result<()> {
-        let wal_level: String = client.query_one("SHOW wal_level", &[])?.get(0);
-        let in_recovery: bool = client.query_one("SELECT pg_is_in_recovery()", &[])?.get(0);
+        let wal_level: String = client
+            .query_one("SHOW wal_level", &[])
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .get(0);
+        let in_recovery: bool = client
+            .query_one("SELECT pg_is_in_recovery()", &[])
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .get(0);
         if let Some(why) = server_refusal(&wal_level, mode.is_bounded(), in_recovery) {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "{why}");
         }
@@ -779,7 +802,7 @@ impl PgChangeStream {
         for table in configured_tables {
             crate::source::cdc::validate_table_ident(table)?;
             let select = probe.select_of(client, table)?;
-            super::prepare_fresh(client, &select).map_err(|e| {
+            crate::source::postgres::prepare_fresh(client, &select).map_err(|e| {
                 table_probe_refusal(table, e.code().map(|c| c.code()), &e.to_string())
             })?;
         }
@@ -830,7 +853,7 @@ impl PgChangeStream {
             client.batch_execute(
                 "SET datestyle = 'ISO, MDY'; SET bytea_output = 'hex'; SET intervalstyle = 'postgres'; \
                  SET extra_float_digits = 3; SET TimeZone = 'UTC';",
-            )?;
+            ).or_code(&codes::SOURCE_QUERY_FAILED)?;
         }
         if seeded!("cdc-anchor-written-before-the-refusal", false, true) {
             Self::refuse_unmet_prerequisites_on(
@@ -856,7 +879,7 @@ impl PgChangeStream {
             Some(plugin) => plugin,
             None => {
                 log::warn!(target: "rivet::source::postgres::cdc", "{}", slot_created_warning(slot));
-                super::pgoutput_stream::create_slot(&mut client, at)?
+                pgoutput_stream::create_slot(&mut client, at)?
             }
         };
         if seeded!("cdc-anchor-written-before-the-refusal", true, false) {
@@ -880,6 +903,7 @@ impl PgChangeStream {
             use anyhow::Context as _;
             let lsn: String = client
                 .query_one("SELECT pg_current_wal_lsn()::pg_catalog.text", &[])
+                .or_code(&codes::SOURCE_QUERY_FAILED)
                 .context(
                     "bounded (until_current) CDC pins its ceiling with pg_current_wal_lsn(), \
                      which is unavailable during recovery — on a standby, stream continuously \
@@ -969,7 +993,8 @@ impl PgChangeStream {
                 "SELECT lsn::pg_catalog.text, data FROM pg_logical_slot_peek_changes($1, NULL, $2)",
                 &[&self.slot.name, &self.slot.batch_limit],
             )
-        })?;
+        })
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
         self.refuse_grants_moved()?;
         let n_rows = rows.len();
         let mut tx = TxBuffer::new(&TX_TERMS, self.spill_dir.clone());
@@ -1128,7 +1153,7 @@ impl PgChangeStream {
             return Ok(refused.on(decode_line(lsn, line, &self.cells.types.domains, None)?));
         };
         let keep = |schema: &str, table: &str| {
-            super::column_grants::readable_of(
+            column_grants::readable_of(
                 resolved,
                 &self.scope.tables,
                 &self.scope.bare_schema,
@@ -1149,12 +1174,12 @@ impl PgChangeStream {
         &mut self,
         line: &mut td_line::Line<'_>,
         ahead: &[postgres::Row],
-    ) -> Result<super::retyped_text::Refused> {
+    ) -> Result<retyped_text::Refused> {
         let (schema, table) = split_qualified_ident(line.relations);
         if !self.scope.routes(&schema, &table)
             || seeded!("cdc-retyped-cell-lands-as-written", true, false)
         {
-            return Ok(super::retyped_text::Refused::default());
+            return Ok(retyped_text::Refused::default());
         }
         let hidden = self
             .scope
@@ -1171,7 +1196,7 @@ impl PgChangeStream {
             self.window.bound.is_none(),
         )?;
         if !asked {
-            return Ok(super::retyped_text::Refused::default());
+            return Ok(retyped_text::Refused::default());
         }
         let refused = self.cells.retyped.apply(line, &written);
         self.learn_types(line)?;
@@ -1349,10 +1374,12 @@ impl PgChangeStream {
                 "pg cdc: refusing to advance to a malformed LSN {lsn:?}"
             );
         }
-        self.client.execute(
-            &format!("SELECT pg_replication_slot_advance($1, '{lsn}'::pg_catalog.pg_lsn)"),
-            &[&self.slot.name],
-        )?;
+        self.client
+            .execute(
+                &format!("SELECT pg_replication_slot_advance($1, '{lsn}'::pg_catalog.pg_lsn)"),
+                &[&self.slot.name],
+            )
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         self.window.exhausted = false;
         Ok(())
     }
@@ -1383,7 +1410,7 @@ fn resumed_slot(
     checkpoint: Option<&std::path::Path>,
 ) -> Result<Option<SlotPlugin>> {
     let existing = slot_plugin_on(client, at.slot)?;
-    super::slot_move::check_for_an_interrupted_move(client, at, existing.is_some())?;
+    slot_move::check_for_an_interrupted_move(client, at, existing.is_some())?;
     match slot_action(at.slot, existing.is_some(), prior) {
         SlotAction::Reuse => {
             refuse_a_foreign_slot_plugin(at.slot, existing.clone())?;
@@ -1403,7 +1430,7 @@ pub(crate) fn refuse_a_lost_position(
     prior: PriorRun,
     checkpoint: Option<&std::path::Path>,
 ) -> Result<()> {
-    let mut client = super::connect_client(url, tls)?;
+    let mut client = crate::source::postgres::connect_client(url, tls)?;
     resumed_slot(&mut client, at, prior, checkpoint).map(drop)
 }
 
@@ -1413,15 +1440,15 @@ pub(crate) fn refuse_an_unpublished_table(
     tls: Option<&TlsConfig>,
     at: SlotRef<'_>,
 ) -> Result<()> {
-    let mut client = super::connect_client(url, tls)?;
+    let mut client = crate::source::postgres::connect_client(url, tls)?;
     match slot_plugin_on(&mut client, at.slot)? {
         Some(SlotPlugin::Pgoutput) if !at.tables.is_empty() => {
-            super::publication::refuse_a_short_publication(&mut client, at)
+            publication::refuse_a_short_publication(&mut client, at)
         }
         None => seeded!(
             "check-skips-the-first-slot",
             Ok(()),
-            super::pgoutput_stream::rehearse_slot(&mut client, at)
+            pgoutput_stream::rehearse_slot(&mut client, at)
         ),
         Some(_) => Ok(()),
     }
@@ -1452,7 +1479,7 @@ fn open_verdict_of(
         .query_one(
             "SELECT confirmed_flush_lsn::pg_catalog.text FROM pg_replication_slots WHERE slot_name = $1",
             &[&slot],
-        )?
+        ).or_code(&codes::SOURCE_QUERY_FAILED)?
         .get(0);
     match open_verdict(slot, &saved, own, confirmed.as_deref()) {
         OpenVerdict::Refuse(why) => Err(crate::source::cdc::checkpoint_identity::log_gap(why)),
@@ -1754,7 +1781,7 @@ impl ChangeStream for PgChangeStream {
     }
 
     fn retention_warnings(&mut self) -> Vec<String> {
-        super::slot_retention::pg_retention_warnings_on(&mut self.client, &self.slot.name)
+        slot_retention::pg_retention_warnings_on(&mut self.client, &self.slot.name)
     }
 
     fn checkpoint_of(&self, position: &Position) -> Position {
@@ -1769,6 +1796,9 @@ impl ChangeStream for PgChangeStream {
         self.scope.readable.as_ref()?.get(configured).cloned()
     }
 
+    fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+        None
+    }
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
         loop {
             while self.held.is_empty() && !self.window.exhausted {
@@ -1893,7 +1923,7 @@ fn search_path_schema(client: &mut Client, cfg: &str) -> Result<Option<String>> 
              WHERE c.oid = to_regclass($1) AND c.relkind IN ('r','m') AND c.relpersistence = 'p'",
             &[&cfg],
         )
-        .with_context(|| format!("pg cdc: resolving `{cfg}` through the search_path"))?
+        .or_code(&codes::SOURCE_QUERY_FAILED).with_context(|| format!("pg cdc: resolving `{cfg}` through the search_path"))?
         .map(|r| r.get(0)))
 }
 
@@ -2113,7 +2143,7 @@ fn decode_line<'a>(
         && !poisoned
         && let (Some(before), Some(after), Some(names), Some(before_names)) =
             (&before, &after, &image_names, &before_names)
-        && super::column_grants::only_unread_columns_changed(names, after, before_names, before)
+        && column_grants::only_unread_columns_changed(names, after, before_names, before)
     {
         return Ok(None);
     }
@@ -2361,7 +2391,7 @@ fn shifted_label_refusal(
 /// Whether batch delivers an array of this catalog type as the server's text, which CDC then keeps as the raw literal.
 fn array_is_server_text(oid: u32, elem_typtype: &str) -> bool {
     let server_text = match postgres::types::Type::from_oid(oid) {
-        Some(t) => super::arrow_convert::pg_server_text(&t),
+        Some(t) => arrow_convert::pg_server_text(&t),
         None => elem_typtype != "e",
     };
     server_text && !seeded!("cdc-array-text-parsed-as-list", true, false)
@@ -2523,7 +2553,8 @@ fn read_untouched_base(
 ) -> Result<Option<String>> {
     let rows = crate::connect::postgres::read_pinned_qualified(client, |c| {
         c.query(UNTOUCHED_TYPES_SQL, &[&slot, &names])
-    })?;
+    })
+    .or_code(&codes::SOURCE_QUERY_FAILED)?;
     let found: Vec<(String, Option<bool>)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
     Ok(untouched_base(names.len(), &found))
 }
@@ -2549,7 +2580,8 @@ fn read_written_names(
             "SELECT data FROM pg_catalog.pg_logical_slot_peek_changes($1, NULL, $2)",
             &[&slot, &batch_limit],
         )
-    })?;
+    })
+    .or_code(&codes::SOURCE_QUERY_FAILED)?;
     let mut names = std::collections::HashSet::new();
     for r in &rows {
         let Some(line) = td_line::tokenize(r.get(0)) else {
@@ -2608,7 +2640,7 @@ fn column_now(label: String, oid: u32, elem_typtype: Option<&str>) -> ColumnNow 
     let list = elem_typtype.is_some_and(|e| !array_is_server_text(oid, e));
     let text = match elem_typtype {
         None => postgres::types::Type::from_oid(oid)
-            .is_none_or(|t| super::arrow_convert::pg_text_delivered(&t)),
+            .is_none_or(|t| arrow_convert::pg_text_delivered(&t)),
         Some(e) => {
             array_is_server_text(oid, e)
                 && !seeded!(
@@ -2623,7 +2655,7 @@ fn column_now(label: String, oid: u32, elem_typtype: Option<&str>) -> ColumnNow 
             .as_ref()
             .map(|t| t.kind())
         {
-            Some(postgres::types::Kind::Array(e)) => super::arrow_convert::pg_text_delivered(e),
+            Some(postgres::types::Kind::Array(e)) => arrow_convert::pg_text_delivered(e),
             Some(_) => false,
             None => elem_typtype == Some("e"),
         };
@@ -2642,7 +2674,9 @@ fn read_column_types(
     schema: &str,
     table: &str,
 ) -> Result<HashMap<String, ColumnNow>> {
-    let rows = client.query(COLUMN_TYPES_SQL, &[&schema, &table])?;
+    let rows = client
+        .query(COLUMN_TYPES_SQL, &[&schema, &table])
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(rows
         .iter()
         .map(|r| {
@@ -2675,7 +2709,9 @@ fn run_types_query(
         std::borrow::Cow::Owned(REACHED_TYPES_SQL.replace("::pg_catalog.", "::")),
         std::borrow::Cow::Borrowed(REACHED_TYPES_SQL)
     );
-    let rows = client.query(&*sql, &[&schemas, &relations, &all, &decided, &labels])?;
+    let rows = client
+        .query(&*sql, &[&schemas, &relations, &all, &decided, &labels])
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(rows
         .iter()
         .map(|r| ReachedType {
@@ -3070,7 +3106,7 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
         );
     }
     if t == "date" {
-        return chrono::NaiveDate::parse_from_str(&super::date_text::signed_year(val), "%Y-%m-%d")
+        return chrono::NaiveDate::parse_from_str(&date_text::signed_year(val), "%Y-%m-%d")
             .ok()
             .and_then(|d| d.and_hms_opt(0, 0, 0))
             .map(RivetValue::DateTime);
@@ -3099,6 +3135,33 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
         );
     }
     Some(RivetValue::Bytes(val.as_bytes().to_vec()))
+}
+
+/// The columns a catalog read lists as `[name, value, oid, type label, element typtype]`, `value` the server's text of the one value its unwritten rows hold and null when each row has its own.
+pub(super) fn held_defaults(json: &str) -> Result<Vec<crate::source::catalog::Filled>> {
+    type Listed = (String, Option<String>, u32, String, Option<String>);
+    let listed: Vec<Listed> =
+        serde_json::from_str(json).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?;
+    Ok(listed
+        .into_iter()
+        .map(
+            |(column, text, oid, label, elem)| crate::source::catalog::Filled {
+                column,
+                value: text.and_then(|text| held_cell(&text, oid, &label, elem.as_deref())),
+            },
+        )
+        .collect())
+}
+
+/// The server's text of a value as the stream reads a cell of its type.
+fn held_cell(text: &str, oid: u32, label: &str, elem: Option<&str>) -> Option<RivetValue> {
+    if elem.is_some_and(|elem| array_is_server_text(oid, elem)) {
+        return map_pg_value("text", text, true);
+    }
+    match label {
+        "bit" | "bit varying" => map_pg_value(label, &format!("B'{text}'"), true),
+        _ => map_pg_value(label, text, true),
+    }
 }
 
 /// Whether the type is one of the catalog's vectors.
@@ -3260,7 +3323,7 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
 
 /// Parse a PostgreSQL timestamp rendering (`YYYY-MM-DD HH:MM:SS[.ffffff][±TZ][ BC]`).
 fn parse_pg_timestamp(val: &str) -> Option<RivetValue> {
-    let v = super::date_text::signed_year(val.trim_end());
+    let v = date_text::signed_year(val.trim_end());
     let v = v.as_ref();
     for fmt in ["%Y-%m-%d %H:%M:%S%.f%#z", "%Y-%m-%d %H:%M:%S%#z"] {
         if let Ok(dt) = chrono::DateTime::parse_from_str(v, fmt) {
@@ -3281,7 +3344,7 @@ mod tests {
     /// The words of the tx-buffer refusal, the spill lines and the spill file, which live tests and the soak parse.
     #[test]
     fn the_tx_buffer_is_named_in_the_engines_own_words() {
-        let t = super::TX_TERMS;
+        let t = cdc::TX_TERMS;
         assert_eq!(
             [t.tag, t.subject, t.unit, t.label, t.repeats],
             [
@@ -3294,6 +3357,32 @@ mod tests {
                   re-spilled) on the next pass.",
             ]
         );
+    }
+
+    /// A stored value is read as the stream reads a cell of the type, a bit string and an array the server prints whole included; a column without one keeps none.
+    #[test]
+    fn a_stored_value_is_read_as_the_stream_reads_a_cell() {
+        use crate::source::cdc::value::RivetValue;
+        let bytes = |t: &str| Some(RivetValue::Bytes(t.as_bytes().to_vec()));
+        let json = r#"[["n","7",23,"integer",null],["b","101",1560,"bit",null],["w","it''s",25,"text",null],
+            ["l","{1,NULL}",1007,"integer[]","b"],["r",null,701,"double precision",null]]"#;
+        let read = crate::source::postgres::cdc::held_defaults(json).unwrap();
+        let want = [
+            ("n", Some(RivetValue::Int(7))),
+            ("b", bytes("101")),
+            ("w", bytes("it''s")),
+            (
+                "l",
+                Some(RivetValue::Array(vec![
+                    RivetValue::Int(1),
+                    RivetValue::Null,
+                ])),
+            ),
+            ("r", None),
+        ];
+        let got: Vec<_> = read.into_iter().map(|f| (f.column, f.value)).collect();
+        assert_eq!(got, want.map(|(c, v)| (c.to_string(), v)));
+        assert!(crate::source::postgres::cdc::held_defaults("{}").is_err());
     }
 
     /// A failed slot drop is retried, pausing once per retry, until it succeeds.
@@ -3551,7 +3640,7 @@ mod tests {
         );
         assert_eq!(
             crate::error::error_code(&absent),
-            Some("RIVET_SOURCE_CDC_PREREQUISITE")
+            Some("RIVET_SOURCE_TABLE_NOT_FOUND")
         );
         assert_eq!(
             absent.to_string(),
@@ -3935,7 +4024,7 @@ mod tests {
 
     #[test]
     fn the_infinity_predicate_and_the_escaped_quote_path_are_graded() {
-        let inf = |typ: &str, val: &str| super::map_pg_value(typ, val, true).is_none();
+        let inf = |typ: &str, val: &str| cdc::map_pg_value(typ, val, true).is_none();
 
         assert!(inf("timestamp with time zone", "infinity"));
         assert!(inf("timestamp without time zone", "-infinity"));
@@ -3982,12 +4071,12 @@ mod tests {
 
         let line = "table public.\"o''brien\": TRUNCATE: (no-flags)";
         assert!(
-            super::td_line::find_outside_quotes(line, ": TRUNCATE:").is_some(),
+            cdc::td_line::find_outside_quotes(line, ": TRUNCATE:").is_some(),
             "a doubled quote is an escape, not a terminator — mutating the `i += 2` \
              that skips it desynchronises the scanner and the marker goes unseen, \
              which is how one apostrophe blinded the whole TRUNCATE guard before"
         );
-        let hits = super::truncate_targets("table public.t: TRUNCATE: (no-flags)");
+        let hits = cdc::truncate_targets("table public.t: TRUNCATE: (no-flags)");
         assert_eq!(
             hits,
             vec![("public".to_string(), "t".to_string())],
@@ -3996,6 +4085,8 @@ mod tests {
     }
 
     use super::*;
+    use crate::source::postgres::cdc;
+    use crate::source::postgres::publication;
     use postgres::NoTls;
 
     /// The TRUNCATE recogniser and its addressing, graded offline.
@@ -5726,6 +5817,17 @@ mod tests {
             let line = format!("table {schema}.t: INSERT: id[integer]:1");
             let asked = stream.bring_up(&mut tokenized(&line), &[]).is_err();
             assert_eq!(asked, captured, "the recorder answers no lookup");
+            let (url, _queries) = recording_server();
+            let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+            let unanswered = crate::source::postgres::retyped_text::RetypedText::default().ask(
+                &mut client,
+                &tokenized(&line),
+                &[],
+                None,
+                &|_, _, _| None,
+                false,
+            );
+            assert!(unanswered.is_err(), "a lookup with no answer is not a cast");
         }
     }
 
@@ -6411,7 +6513,7 @@ mod tests {
             Some("RIVET_SOURCE_CDC_PREREQUISITE"),
             "{text}"
         );
-        let version = super::super::publication::server_version_num(&mut admin).unwrap();
+        let version = publication::server_version_num(&mut admin).unwrap();
         let named = if version < 140_000 {
             "needs PostgreSQL 14 or newer".to_string()
         } else {
@@ -8650,7 +8752,8 @@ mod spill_tests {
 
 #[cfg(test)]
 mod slot_creation_warning_tests {
-    use super::slot_created_warning;
+    use crate::source::postgres::cdc;
+    use crate::source::postgres::cdc::slot_created_warning;
 
     /// A created slot means capture starts at the CURRENT WAL position, so anything written earlier is unreachable.
     #[test]
@@ -8677,12 +8780,12 @@ mod slot_creation_warning_tests {
     /// The anchor step (`initial: snapshot` / `backfill:`) can find both kinds of evidence; the refusal names both.
     #[test]
     fn the_missing_slot_refusal_names_the_checkpoint_and_the_snapshot_when_both_were_found() {
-        let both = super::PriorRun {
+        let both = cdc::PriorRun {
             checkpoint: true,
             snapshot: true,
         };
         assert_eq!(
-            super::pg_slot_missing_refusal("rivet_orders", both),
+            cdc::pg_slot_missing_refusal("rivet_orders", both),
             format!(
                 "pg cdc: slot 'rivet_orders' is missing but the checkpoint file holds a position from \
              a prior run and this export's snapshot is on record (the state DB's \
@@ -8696,7 +8799,7 @@ mod slot_creation_warning_tests {
     /// Every (slot exists × checkpoint × snapshot) cell: reuse, create on no evidence, refuse naming what was found.
     #[test]
     fn slot_action_reuses_creates_or_refuses_by_existence_and_evidence() {
-        use super::{PriorRun, SlotAction, slot_action};
+        use crate::source::postgres::cdc::{PriorRun, SlotAction, slot_action};
         let prior = |checkpoint, snapshot| PriorRun {
             checkpoint,
             snapshot,
@@ -8832,13 +8935,15 @@ mod slot_creation_warning_tests {
 
 #[cfg(test)]
 mod foreign_advance_tests {
-    use super::slot_advanced_by_another;
+    use crate::source::postgres::cdc::slot_advanced_by_another;
 
     /// A checkpoint an older release wrote (no `confirmed_first`) behind its slot is adopted once and rewritten.
     #[test]
     fn an_older_releases_checkpoint_behind_its_slot_is_adopted_once_then_the_guard_is_strict() {
-        use super::{CONFIRMED_FIRST, OpenVerdict, adopted, confirmed_first, open_verdict};
         use crate::source::cdc::Position;
+        use crate::source::postgres::cdc::{
+            CONFIRMED_FIRST, OpenVerdict, adopted, confirmed_first, open_verdict,
+        };
         use serde_json::json;
         let old = Position::new(json!({ "lsn": "0/16B3000" }));
         assert_eq!(
@@ -8885,21 +8990,23 @@ mod foreign_advance_tests {
 
 #[cfg(test)]
 mod engine_interface_tests {
+    use crate::source::postgres::cdc;
+    use crate::source::postgres::column_grants;
+
     use crate::source::cdc::*;
 
     #[test]
     fn each_read_before_the_first_write_names_the_refused_port() {
         let (url, tables) = ("postgresql://u:p@127.0.0.1:1/db", ["s.t".to_string()]);
         for asked in [
-            super::PgChangeStream::refuse_unmet_prerequisites(
+            cdc::PgChangeStream::refuse_unmet_prerequisites(
                 url,
                 None,
                 &tables,
                 DrainMode::Continuous,
                 false,
             ),
-            super::super::column_grants::resolve_grants(url, None, &tables, &Default::default())
-                .map(drop),
+            column_grants::resolve_grants(url, None, &tables, &Default::default()).map(drop),
         ] {
             assert_names_refused_port(asked, PG_CDC_HINT);
         }
@@ -8909,13 +9016,13 @@ mod engine_interface_tests {
     #[test]
     fn a_first_slot_nobody_answers_for_is_not_accepted() {
         let at = crate::source::postgres::pgoutput_stream::SlotRef::from("s");
-        let asked = super::refuse_an_unpublished_table("postgresql://u:p@127.0.0.1:1/db", None, at);
+        let asked = cdc::refuse_an_unpublished_table("postgresql://u:p@127.0.0.1:1/db", None, at);
         assert!(asked.is_err(), "no server has answered");
     }
 
     #[test]
     fn pg_cdc_open_names_the_refused_port() {
-        let open = super::PgChangeStream::open(
+        let open = cdc::PgChangeStream::open(
             "postgresql://u:p@127.0.0.1:1/db",
             "s",
             PriorRun::default(),

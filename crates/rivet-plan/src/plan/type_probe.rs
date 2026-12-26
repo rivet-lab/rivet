@@ -12,7 +12,7 @@ use crate::types::narrowing::downgrade_narrowing_overrides;
 pub fn report_units(
     export: &ExportConfig,
     config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<Vec<(Option<String>, String)>> {
     match export.multiplex_tables() {
         Some(tables) => tables
@@ -36,7 +36,7 @@ pub fn refuse_override_wire_mismatch_on(
     export: &ExportConfig,
     column_overrides: &ColumnOverrides,
     config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<()> {
     if column_overrides.is_empty() {
         return Ok(());
@@ -122,13 +122,13 @@ impl ReadAs {
     }
 
     /// How a batch run by `strategy` reads its base query.
-    pub fn by(strategy: &super::ExtractionStrategy) -> Self {
+    pub fn by(strategy: &crate::plan::ExtractionStrategy) -> Self {
         match strategy {
-            super::ExtractionStrategy::Snapshot => Self::Statement,
-            super::ExtractionStrategy::Incremental(_)
-            | super::ExtractionStrategy::Chunked(_)
-            | super::ExtractionStrategy::Keyset(_)
-            | super::ExtractionStrategy::TimeWindow { .. } => Self::Derived,
+            crate::plan::ExtractionStrategy::Snapshot => Self::Statement,
+            crate::plan::ExtractionStrategy::Incremental(_)
+            | crate::plan::ExtractionStrategy::Chunked(_)
+            | crate::plan::ExtractionStrategy::Keyset(_)
+            | crate::plan::ExtractionStrategy::TimeWindow { .. } => Self::Derived,
         }
     }
 }
@@ -239,7 +239,7 @@ pub fn resolved_units(
     config: &Config,
     export: &ExportConfig,
     config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
     on_unresolved: OnUnresolvedCapture,
 ) -> Result<Vec<ReportUnit>> {
     let SourceReach { engines, url, tls } = reach;
@@ -320,7 +320,11 @@ pub fn resolved_units(
             );
         }
     }
-    if config.source.columns_from_grants() {
+    if seeded!(
+        "check-type-report-probes-the-base-under-grants",
+        false,
+        config.source.columns_from_grants()
+    ) {
         let tables: Vec<String> = units.iter().filter_map(|u| u.relation.clone()).collect();
         let readable = engines(config.source.source_type).readable_columns(url, tls, &tables)?;
         for unit in &mut units {
@@ -364,7 +368,7 @@ pub fn capture_load_units(
     export: &ExportConfig,
     column_overrides: &ColumnOverrides,
     config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<Vec<CapturedUnit>> {
     let url = config.source.resolve_url()?;
     let url = url.expose();
@@ -414,6 +418,8 @@ fn captured_unit(
 
 #[cfg(test)]
 mod tests {
+    use crate::plan::type_probe;
+
     /// The load capture records the key the source's catalog answers for the unit's relation, and none without a relation.
     #[test]
     fn the_load_capture_records_the_catalog_key_of_the_units_relation() {
@@ -428,12 +434,12 @@ mod tests {
                 ScriptedCatalog::default().key_with(|table| Ok(Some(vec![format!("{table}_id")]))),
             )
             .exports_nothing();
-            let unit = super::ReportUnit {
+            let unit = type_probe::ReportUnit {
                 table: None,
                 query: "q".into(),
                 relation: relation.map(str::to_string),
             };
-            super::captured_unit(&mut src, &config.exports[0], &ColumnOverrides::new(), unit)
+            type_probe::captured_unit(&mut src, &config.exports[0], &ColumnOverrides::new(), unit)
                 .unwrap()
                 .primary_key
         };
@@ -444,7 +450,7 @@ mod tests {
     /// A full export sends its query as the statement unless it is partitioned; every other batch read wraps it.
     #[test]
     fn only_an_unpartitioned_full_export_is_read_as_its_own_statement() {
-        use super::{ExportMode, ReadAs};
+        use crate::plan::type_probe::{ExportMode, ReadAs};
         let read = |mode: ExportMode, partition: Option<&str>| {
             let mut export = crate::config::sample_export("e");
             export.mode = mode;
@@ -466,7 +472,7 @@ mod tests {
     /// The two callers must DIVERGE, and only where divergence is warranted.
     #[test]
     fn only_a_bare_name_makes_an_unresolvable_capture_fatal_and_only_for_the_load() {
-        use super::{
+        use crate::plan::type_probe::{
             OnUnresolvedCapture as On, degrade_is_unambiguous, unresolved_capture_is_fatal,
         };
 
@@ -498,14 +504,14 @@ mod tests {
                 reason: "no arrow type".into(),
             },
         );
-        let refused = super::refuse_unmapped(unmapped);
+        let refused = type_probe::refuse_unmapped(unmapped);
         assert_eq!(refused.refusal.as_deref(), Some("no arrow type"));
         for policy in [TypePolicy::warn_only(), TypePolicy::strict()] {
             let v = policy.validate(std::slice::from_ref(&refused));
             assert!(v.len() == 1 && v[0].fatal && v[0].refused, "{v:?}");
         }
         let mapped = col("id", RivetType::Int64);
-        assert_eq!(super::refuse_unmapped(mapped.clone()).refusal, None);
+        assert_eq!(type_probe::refuse_unmapped(mapped.clone()).refusal, None);
         let own = col(
             "x",
             RivetType::Unsupported {
@@ -515,7 +521,7 @@ mod tests {
         )
         .with_refusal("own remedy");
         assert_eq!(
-            super::refuse_unmapped(own).refusal.as_deref(),
+            type_probe::refuse_unmapped(own).refusal.as_deref(),
             Some("own remedy")
         );
     }

@@ -21,7 +21,11 @@ mod console;
 pub mod facade;
 
 mod change_order;
+mod durable;
 mod engine;
+#[cfg(any(test, feature = "testkit"))]
+#[macro_use]
+mod test_fail;
 #[macro_use]
 mod error;
 mod gcp_auth;

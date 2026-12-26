@@ -22,16 +22,10 @@ const R_DOCTOR: &str = "2026-11-08: doctor passes a config run refuses; closes w
 const R_LOADS: &str = "2026-11-10: state loads on a config path that does not exist prints an empty list and exits 0; closes when it opens the config through the seam its state siblings use";
 const R_STRICT: &str = "2026-11-08: check --strict refuses a config target run accepts; closes when run and check agree on config target";
 
-const R_UNCODED: &str = "2026-11-10: run or a pre-run command refuses without a RIVET_ code, so the pair cannot agree on the stop; closes when each refusal is raised through its coded seam";
 const R_STRICT_TYPE: &str = "2026-11-10: check --strict refuses an unsafe type mapping run delivers; closes when run and check --strict read one type-safety verdict";
 
 /// RED signatures accepted on main: `<pair> pre[..]` or `<pair> pre[..] run[..]` and a dated reason with what closes it; the list only shrinks.
 const ACCEPTED_RED: &[(&str, &str)] = &[
-    ("check-run pre[exit=1 code=-] run[exit=1 code=-]", R_UNCODED),
-    (
-        "doctor-run pre[exit=1 code=-] run[exit=1 code=-]",
-        R_UNCODED,
-    ),
     (
         "state-loads-run pre[exit=0 code=-] run[exit=1 code=RIVET_CONFIG_FILE_UNREADABLE]",
         R_LOADS,
@@ -81,10 +75,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         R_WRAP,
     ),
     (
-        "check-strict-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=-]",
-        R_UNCODED,
-    ),
-    (
         "check-strict-run pre[exit=1 code=RIVET_TYPE_UNSAFE_MAPPING] run[exit=0 code=-]",
         R_STRICT_TYPE,
     ),
@@ -95,10 +85,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
     (
         "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_TLS_CA_INVALID]",
         R_WRAP,
-    ),
-    (
-        "plan-apply pre[exit=1 code=-] run[exit=1 code=-]",
-        R_UNCODED,
     ),
     (
         "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_CONFIG_TLS_CA_INVALID]",

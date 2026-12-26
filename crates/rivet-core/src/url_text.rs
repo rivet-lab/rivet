@@ -82,7 +82,10 @@ pub fn split_host_port(hosts: &str, default_port: u16) -> Result<(&str, u16), &s
         },
     };
     match port {
-        Some(p) => p.parse::<u16>().map(|port| (host, port)).map_err(|_| p),
+        Some(p) => p
+            .parse::<u16>()
+            .map(|port| (host, port))
+            .map_err(|_not_a_port| p),
         None => Ok((host, default_port)),
     }
 }
@@ -306,7 +309,7 @@ pub(crate) mod corpus {
 
     /// Whether `url` holds an `@` after its authority, the shape main read as a userinfo end.
     pub fn at_after_authority(url: &str) -> bool {
-        super::authority(url).is_some_and(|a| a.rest.contains('@'))
+        crate::url_text::authority(url).is_some_and(|a| a.rest.contains('@'))
     }
 }
 

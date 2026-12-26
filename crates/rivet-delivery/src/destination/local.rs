@@ -1,3 +1,5 @@
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::path::{Component, Path, PathBuf};
 
 use crate::config::DestinationConfig;
@@ -101,13 +103,14 @@ fn stage(src: &Path, target: &Path, file_name: &str) -> Result<(PathBuf, std::fs
         let mut out = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp)?;
+            .open(&tmp)
+            .or_code(&codes::DEST_REQUEST_FAILED)?;
         let copied = (|| -> Result<bool> {
-            if !lock_live(&out)? {
+            if !lock_live(&out).or_code(&codes::DEST_REQUEST_FAILED)? {
                 return Ok(false);
             }
-            let mut input = std::fs::File::open(src)?;
-            std::io::copy(&mut input, &mut out)?;
+            let mut input = std::fs::File::open(src).or_code(&codes::DEST_REQUEST_FAILED)?;
+            std::io::copy(&mut input, &mut out).or_code(&codes::DEST_REQUEST_FAILED)?;
             Ok(true)
         })();
         match copied {
@@ -245,20 +248,25 @@ fn absent_is_removed(r: std::io::Result<()>) -> std::io::Result<()> {
 }
 
 /// `None` for an entry removed or renamed since its directory was read; every other error stays.
-fn unless_gone<T>(r: std::io::Result<T>) -> std::io::Result<Option<T>> {
-    match r {
+fn unless_gone<T>(r: std::io::Result<T>) -> Result<Option<T>> {
+    let kept = match r {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             seeded!("vanished-entry-fails-the-local-listing", Err(e), Ok(None))
         }
         r => r.map(Some),
-    }
+    };
+    kept.or_code(&codes::DEST_REQUEST_FAILED)
 }
 
-impl super::Destination for LocalDestination {
-    fn write(&self, local_path: &Path, remote_key: &str) -> Result<super::WriteOutcome> {
+impl crate::destination::Destination for LocalDestination {
+    fn write(
+        &self,
+        local_path: &Path,
+        remote_key: &str,
+    ) -> Result<crate::destination::WriteOutcome> {
         let target = self.safe_join(remote_key)?;
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
+            crate::durable::create_dir_all(parent).or_code(&codes::DEST_REQUEST_FAILED)?;
             sweep_once(parent);
         }
         let file_name = target
@@ -273,26 +281,26 @@ impl super::Destination for LocalDestination {
             .into_owned();
         let (tmp, staged) = stage(local_path, &target, &file_name)?;
         crate::test_hook::maybe_block_at("before_commit_rename");
-        let renamed = std::fs::rename(&tmp, &target);
+        let published = crate::durable::publish(&staged, &tmp, &target);
         unlock(&staged);
-        if let Err(e) = renamed {
+        if let Err(e) = published {
             remove_staging(&tmp);
-            return Err(e.into());
+            return Err(anyhow::Error::surfaced(&codes::DEST_REQUEST_FAILED, e));
         }
         log::info!(target: "rivet::destination::local", "wrote {}", target.display());
-        Ok(super::WriteOutcome::opaque())
+        Ok(crate::destination::WriteOutcome::opaque())
     }
 
-    fn capabilities(&self) -> super::DestinationCapabilities {
-        super::DestinationCapabilities {
-            commit_protocol: super::WriteCommitProtocol::Atomic,
+    fn capabilities(&self) -> crate::destination::DestinationCapabilities {
+        crate::destination::DestinationCapabilities {
+            commit_protocol: crate::destination::WriteCommitProtocol::Atomic,
             idempotent_overwrite: true,
             retry_safe: true,
             partial_write_risk: false,
         }
     }
 
-    fn list_prefix(&self, prefix: &str) -> Result<Vec<super::ObjectMeta>> {
+    fn list_prefix(&self, prefix: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
         let root = self.safe_join(prefix)?;
         if !root.exists() {
             return Ok(Vec::new());
@@ -309,7 +317,7 @@ impl super::Destination for LocalDestination {
                     .strip_prefix(base)
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_else(|_| dir.to_string_lossy().into_owned());
-                out.push(super::ObjectMeta {
+                out.push(crate::destination::ObjectMeta {
                     key: rel,
                     size_bytes: meta.len(),
                     content_md5: None,
@@ -331,7 +339,7 @@ impl super::Destination for LocalDestination {
                         .strip_prefix(base)
                         .map(|p| p.to_string_lossy().into_owned())
                         .unwrap_or_else(|_| path.to_string_lossy().into_owned());
-                    out.push(super::ObjectMeta {
+                    out.push(crate::destination::ObjectMeta {
                         key: rel,
                         size_bytes: m.len(),
                         content_md5: None,
@@ -344,36 +352,36 @@ impl super::Destination for LocalDestination {
 
     fn read(&self, key: &str) -> Result<Vec<u8>> {
         let path = self.safe_join(key)?;
-        Ok(std::fs::read(path)?)
+        std::fs::read(path).or_code(&codes::DEST_REQUEST_FAILED)
     }
 
-    fn head(&self, key: &str) -> Result<Option<super::ObjectMeta>> {
+    fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
         let path = self.safe_join(key)?;
         match std::fs::metadata(&path) {
-            Ok(m) if m.is_file() => Ok(Some(super::ObjectMeta {
+            Ok(m) if m.is_file() => Ok(Some(crate::destination::ObjectMeta {
                 key: key.to_string(),
                 size_bytes: m.len(),
                 content_md5: None,
             })),
             Ok(_) => Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(anyhow::Error::surfaced(&codes::DEST_REQUEST_FAILED, e)),
         }
     }
 
     fn remove(&self, key: &str) -> Result<()> {
-        Ok(absent_is_removed(std::fs::remove_file(
-            self.safe_join(key)?,
-        ))?)
+        absent_is_removed(std::fs::remove_file(self.safe_join(key)?))
+            .or_code(&codes::DEST_REQUEST_FAILED)
     }
 
     fn r#move(&self, from: &str, to: &str) -> Result<()> {
         let src = self.safe_join(from)?;
         let dst = self.safe_join(to)?;
         if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent).or_code(&codes::DEST_REQUEST_FAILED)?;
         }
-        Ok(rename_or_copy(&src, &dst, |a, b| std::fs::rename(a, b))?)
+        rename_or_copy(&src, &dst, |a, b| std::fs::rename(a, b))
+            .or_code(&codes::DEST_REQUEST_FAILED)
     }
 }
 
@@ -381,6 +389,7 @@ impl super::Destination for LocalDestination {
 mod tests {
     use super::*;
     use crate::config::DestinationType;
+    use crate::destination::local;
     use crate::destination::{Destination, WriteCommitProtocol};
     use std::io::Write;
 
@@ -445,6 +454,28 @@ mod tests {
         let target = dir.path().join("a/b/c/payload.csv");
         assert!(target.exists(), "nested target must exist");
         assert_eq!(std::fs::read(&target).unwrap(), b"hello\n");
+    }
+
+    /// A part, a manifest and `_SUCCESS` are on the disk before the write returns, so progress recorded after it never outlives them.
+    #[test]
+    fn a_write_returns_after_the_disk_holds_the_file_and_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dest_at(dir.path());
+        let src = source_file_with(b"rows\n");
+        let steps = crate::durable::steps_of(|| {
+            dest.write(src.path(), "t/part.parquet").unwrap();
+        });
+        let [made, bytes, name, names] = &steps[..] else {
+            panic!("{steps:?}");
+        };
+        let sub = dir.path().join("t");
+        assert_eq!(made, &("sync", dir.path().to_path_buf()));
+        assert_eq!(bytes.0, "sync");
+        assert!(is_staging_name(
+            &bytes.1.file_name().unwrap().to_string_lossy()
+        ));
+        assert_eq!(name, &("rename", sub.join("part.parquet")));
+        assert_eq!(names, &("sync", sub));
     }
 
     /// Writing twice to the same key must produce a deterministic final state (second payload wins).
@@ -935,7 +966,8 @@ mod tests {
         let of = |kind: ErrorKind| unless_gone::<()>(Err(Error::from(kind)));
         assert!(matches!(of(ErrorKind::NotFound), Ok(None)));
         let refused = of(ErrorKind::PermissionDenied).unwrap_err();
-        assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+        let kind = refused.downcast_ref::<Error>().map(Error::kind);
+        assert_eq!(kind, Some(ErrorKind::PermissionDenied));
         assert!(matches!(unless_gone(Ok(7)), Ok(Some(7))));
     }
 
@@ -996,7 +1028,7 @@ mod tests {
         dest.remove("_SUCCESS").unwrap();
         assert!(!dir.path().join("_SUCCESS").exists());
         dest.remove("_SUCCESS").unwrap();
-        assert!(super::absent_is_removed(Err(Error::from(ErrorKind::PermissionDenied))).is_err());
+        assert!(local::absent_is_removed(Err(Error::from(ErrorKind::PermissionDenied))).is_err());
     }
 
     #[test]

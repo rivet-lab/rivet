@@ -13,12 +13,11 @@ use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partitio
 use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
 use crate::load::result::{TableDone, Work};
 use crate::load::staging::{
-    bucket_writers, cleanup_target_leased, maybe_gc_orphans, still_writing, writers_at_record,
-    writers_before_fetch,
+    StagedCleanup, bucket_writers, maybe_gc_orphans, writers_at_record, writers_before_fetch,
 };
 use crate::state::LoadStatus;
 use crate::state::{LoadRecord, StateRef, StateStore};
-use anyhow::Context as _;
+use anyhow::{Context as _, OrCode as _};
 
 pub struct LoadArgs {
     pub config: String,
@@ -356,7 +355,6 @@ pub fn build_missing_base(
         &base_specs(plan, loader),
         &[],
         Some(0),
-        None,
         load::Ownership::Own,
     )?;
     Ok(())
@@ -380,17 +378,13 @@ fn lease_busy_message(target_fqtn: &str) -> String {
     )
 }
 
-/// The append input of one table's load: its plan, parts, key, expected delta and source cleanup.
+/// The append input of one table's load: its plan, parts, key and expected delta.
 fn append_of<'a>(
     loader: &'a dyn load::TargetLoader,
     plan: &'a load::plan::LoadPlan,
     uris: &'a [String],
     pk: &'a [String],
     expected_delta: u64,
-    cleanup: &'a Option<(
-        &'a crate::destination::gcs::GcsStore,
-        load::staging::Cleanup,
-    )>,
     ownership: load::Ownership,
 ) -> load::Append<'a> {
     load::Append {
@@ -400,7 +394,6 @@ fn append_of<'a>(
         uris,
         pk,
         expected_delta: Some(expected_delta),
-        cleanup: cleanup.as_ref().map(|(s, c)| (*s, c)),
         ownership,
         outranks_held: false,
     }
@@ -412,20 +405,55 @@ fn append_of_inputs<'a>(
     plan: &'a load::plan::LoadPlan,
     inputs: &'a LoadInputs,
     pk: &'a [String],
-    cleanup: &'a Option<(
-        &'a crate::destination::gcs::GcsStore,
-        load::staging::Cleanup,
-    )>,
 ) -> load::Append<'a> {
-    append_of(
-        loader,
-        plan,
-        &inputs.uris,
-        pk,
-        inputs.integrity.file_rows,
-        cleanup,
-        inputs.ownership,
-    )
+    load::Append {
+        specs: &inputs.specs,
+        ..append_of(
+            loader,
+            plan,
+            &inputs.uris,
+            pk,
+            inputs.integrity.file_rows,
+            inputs.ownership,
+        )
+    }
+}
+
+/// The plan's columns with the values `runs` say their earlier rows hold, or the refusal of a warehouse that cannot show them.
+pub fn filled_specs(
+    plan: &load::plan::LoadPlan,
+    runs: &[(String, crate::manifest::RunManifest)],
+) -> Result<Vec<crate::types::target::TargetColumnSpec>> {
+    let mut specs = plan.specs.clone();
+    let mut unshown = std::collections::BTreeSet::new();
+    let shows = plan.load.target.kind().fills_an_added_column();
+    for fill in runs
+        .iter()
+        .flat_map(|(_, m)| m.filled_columns.iter().flatten())
+    {
+        match specs.iter_mut().find(|s| s.column_name == fill.column) {
+            Some(spec) if shows => spec.fill = Some(fill.value.clone()),
+            Some(_) => {
+                unshown.insert(fill.column.as_str());
+            }
+            None => {}
+        }
+    }
+    if unshown.is_empty() {
+        return Ok(specs);
+    }
+    Err(load::refused(
+        crate::error::codes::SOURCE_CDC_COLUMN_NOT_LOGGED,
+        format!(
+            "`{}`: column(s) {} were added to the source with a value in every earlier row, and a \
+             {} load cannot show it in the rows it already loaded, so they would stay NULL; \
+             nothing was written. Re-baseline the stream: {}",
+            plan.table,
+            unshown.into_iter().collect::<Vec<_>>().join(", "),
+            plan.load.target.name(),
+            crate::source::cdc::checkpoint_identity::RECOVER
+        ),
+    ))
 }
 
 /// Does this invocation have to resolve the source's `__pos` parse ENGINE?
@@ -657,6 +685,8 @@ pub fn require_pk<'a>(plan: &'a load::plan::LoadPlan, mode: &str) -> Result<&'a 
 
 /// What a load will consume: the reconciled integrity, the parquet URIs to load, and the extraction run_ids covered.
 pub struct LoadInputs {
+    /// The plan's columns, each with the value the runs say its earlier rows hold.
+    pub specs: Vec<crate::types::target::TargetColumnSpec>,
     pub integrity: load::reconcile::LoadIntegrity,
     pub uris: Vec<String>,
     pub source_run_ids: Vec<String>,
@@ -752,6 +782,34 @@ fn superseded_runs(
     }
 }
 
+/// Refuse a load of `new` over a target that another source's runs last loaded.
+fn refuse_another_source(
+    state: Option<&StateStore>,
+    target_fqtn: &str,
+    new: &[(String, crate::manifest::RunManifest)],
+) -> Result<()> {
+    if let Some(s) = state
+        && let Some((_, m)) = new.first()
+    {
+        let mine = crate::manifest::identity_source(m);
+        let prior = s.loaded_source_idents(target_fqtn).map_err(|e| {
+            e.context(format!(
+                "load: the ledger could not say which source last loaded `{target_fqtn}`, so this \
+                 load cannot rule out replacing another source's rows — nothing was written; fix \
+                 the state backend and re-run"
+            ))
+        })?;
+        if let Some(other) = conflicting_source_ident(&mine, &prior) {
+            crate::rivet_bail!(
+                crate::error::codes::LOAD_SOURCES_SHARED,
+                "{}",
+                source_conflict_refusal(target_fqtn, other, &mine)
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Reconcile the manifests under a load's prefix into its [`LoadInputs`], mode-aware and ledger-filtered.
 pub fn prepare_load(
     store: &crate::destination::gcs::GcsStore,
@@ -781,14 +839,17 @@ pub fn prepare_load(
         Some(s) => match s.loaded_source_run_ids(target_fqtn) {
             Ok(set) => set,
             Err(e) if load::reconcile::ledger_read_failure_is_fatal(plan.mode) => {
-                crate::rivet_bail!(
+                return Err(crate::error::coded_over(
                     crate::error::codes::LOAD_LEDGER_UNREADABLE,
-                    "`{}`: cannot read which extraction runs are already loaded ({e:#}) — \
+                    format!(
+                        "`{}`: cannot read which extraction runs are already loaded ({e:#}) — \
                      refusing an append load rather than re-consuming every run the target \
                      may already hold. Fix the state backend and re-run; a `full` load is \
                      unaffected because it overwrites.",
-                    plan.table
-                );
+                        plan.table
+                    ),
+                    &e,
+                ));
             }
             Err(e) => {
                 log::warn!(
@@ -826,6 +887,7 @@ pub fn prepare_load(
         return Ok(seeded!(
             "empty-staging-empties-the-table",
             (plan.mode == load::plan::LoadMode::Full).then(|| LoadInputs {
+                specs: plan.specs.clone(),
                 integrity: load::reconcile::LoadIntegrity {
                     source_rows: Some(0),
                     file_rows: 0,
@@ -844,25 +906,8 @@ pub fn prepare_load(
         ));
     }
     late_runs_stop(&plan.table, &new, plan.pinned_run.as_ref())?;
-    if let Some(s) = state
-        && let Some((_, m)) = new.first()
-    {
-        let mine = crate::manifest::identity_source(m);
-        let prior = s.loaded_source_idents(target_fqtn).map_err(|e| {
-            e.context(format!(
-                "load: the ledger could not say which source last loaded `{target_fqtn}`, so this \
-                 load cannot rule out replacing another source's rows — nothing was written; fix \
-                 the state backend and re-run"
-            ))
-        })?;
-        if let Some(other) = conflicting_source_ident(&mine, &prior) {
-            crate::rivet_bail!(
-                crate::error::codes::LOAD_SOURCES_SHARED,
-                "{}",
-                source_conflict_refusal(target_fqtn, other, &mine)
-            );
-        }
-    }
+    let specs = filled_specs(plan, &new)?;
+    refuse_another_source(state, target_fqtn, &new)?;
     let manifests: Vec<_> = new.iter().map(|(_, m)| m.clone()).collect();
     for warning in &plan.rename_warnings {
         eprintln!("{warning}");
@@ -895,6 +940,7 @@ pub fn prepare_load(
     let ownership = ownership_of(state, target_fqtn, "load");
     let cleanable = cleanable_runs(listed, &loaded, &source_run_ids, plan.mode);
     Ok(Some(LoadInputs {
+        specs,
         integrity,
         uris,
         source_run_ids,
@@ -985,39 +1031,48 @@ pub fn active_run_note(active_runs: usize, prefix: &str) -> Option<String> {
 }
 
 impl LoadCtx<'_> {
-    /// Best-effort ledger write — a state-DB failure warns but never fails a load.
-    pub fn record(&self, source_run_ids: &[String], rows_loaded: i64, status: &str) {
-        if let Err(e) = self.try_record(source_run_ids, rows_loaded, status) {
-            eprintln!(
-                "  warning: load ledger write failed (load itself proceeded): {}",
-                crate::redact::redact_secrets(&format!("{e:#}"))
-            );
-        }
+    /// Best-effort ledger write (a state-DB failure warns but never fails a load), returning the runs the ledger does not hold as consumed by it.
+    pub fn record(&self, source_run_ids: &[String], rows_loaded: u64, status: &str) -> Vec<String> {
+        self.try_record(source_run_ids, rows_loaded, status)
+            .unwrap_or_else(|e| {
+                eprintln!(
+                    "  warning: load ledger write failed (load itself proceeded): {}",
+                    crate::redact::redact_secrets(&format!("{e:#}"))
+                );
+                source_run_ids.to_vec()
+            })
     }
 
-    /// One ledger row; the error is the caller's to judge.
-    fn try_record(&self, source_run_ids: &[String], rows_loaded: i64, status: &str) -> Result<()> {
-        let Some(s) = self.state else { return Ok(()) };
+    /// One ledger row, returning the given runs it left out as still writing; the error is the caller's to judge.
+    fn try_record(
+        &self,
+        source_run_ids: &[String],
+        rows_loaded: u64,
+        status: &str,
+    ) -> Result<Vec<String>> {
+        let Some(s) = self.state else {
+            return Ok(Vec::new());
+        };
         let Some(mut active) = writers_at_record(
             self.state,
             self.source_prefix,
             &self.marker_active,
             source_run_ids,
         ) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let fetch_sample_missing = self.active_at_fetch.is_none();
         match &self.active_at_fetch {
             Some(at_fetch) => active.extend(at_fetch.iter().cloned()),
             None => active.extend(source_run_ids.iter().cloned()),
         }
-        let source_run_ids = consumable_run_ids(source_run_ids, &active);
+        let consumable = consumable_run_ids(source_run_ids, &active);
+        let left_out = remaining_run_ids(source_run_ids, &consumable);
         if !fetch_sample_missing
             && let Some(note) = active_run_note(active.len(), self.source_prefix)
         {
             eprintln!("{note}");
         }
-        let source_run_ids = &source_run_ids[..];
         let rec = LoadRecord {
             source_ident: self.source_ident.clone(),
             load_id: self.load_id.to_string(),
@@ -1025,12 +1080,14 @@ impl LoadCtx<'_> {
             target_table: self.target_fqtn.to_string(),
             warehouse: self.warehouse.to_string(),
             mode: self.mode.ledger_str().to_string(),
-            source_run_ids: source_run_ids.to_vec(),
-            rows_loaded,
+            source_run_ids: consumable,
+            rows_loaded: i64::try_from(rows_loaded)
+                .or_code(&crate::error::codes::STATE_BACKEND_FAILED)?,
             status: status.to_string(),
             finished_at: chrono::Utc::now().to_rfc3339(),
         };
-        s.store_load(&rec)
+        s.store_load(&rec)?;
+        Ok(left_out)
     }
     /// Nothing new to load — the ledger already covers every run.
     pub fn record_skip(&self) {
@@ -1044,16 +1101,17 @@ impl LoadCtx<'_> {
     /// About to touch the warehouse.
     pub fn record_writing(&self) -> Result<()> {
         self.try_record(&[], 0, LoadStatus::Writing.as_str())
-            .context("load: the ledger cannot record that this load is about to write, so it does not write — a table written without that record reads as foreign to the next load")
+            .context("load: the ledger cannot record that this load is about to write, so it does not write — a table written without that record reads as foreign to the next load")?;
+        Ok(())
     }
     /// The load errored after consuming `run_ids`.
     #[cfg(any(test, feature = "testkit"))]
     pub fn record_failed(&self, run_ids: &[String]) {
         self.record(run_ids, 0, LoadStatus::Failed.as_str());
     }
-    /// The load appended/loaded `rows` from `run_ids`.
-    pub fn record_success(&self, run_ids: &[String], rows: i64) {
-        self.record(run_ids, rows, LoadStatus::Success.as_str());
+    /// The load appended/loaded `rows` from `run_ids`; returns the runs the ledger does not hold as consumed.
+    pub fn record_success(&self, run_ids: &[String], rows: u64) -> Vec<String> {
+        self.record(run_ids, rows, LoadStatus::Success.as_str())
     }
 }
 
@@ -1119,7 +1177,7 @@ pub fn execute_load<R>(
         &LoadInputs,
         &mut LegLedger<'_>,
     ) -> Result<(u64, R)>,
-    done: impl FnOnce(&LoadInputs, &R),
+    done: impl FnOnce(&LoadInputs, &mut R, bool),
 ) -> Result<Option<R>> {
     let store = &job.store;
     let loader = &job.loader;
@@ -1162,7 +1220,7 @@ pub fn execute_load<R>(
         Err(e) => {
             seeded!(
                 "load-refusal-not-journaled",
-                (),
+                Vec::new(),
                 ctx.record(&[], 0, load::ledger::ledger_status(&e))
             );
             return Err(e);
@@ -1192,10 +1250,11 @@ pub fn execute_load<R>(
     let mut legs = LegLedger {
         ctx: &ctx,
         consumed: Vec::new(),
+        unrecorded: Vec::new(),
     };
     let budgeted = budgeted_uris(job.plan.layout, &inputs.runs, &inputs.uris);
     let appends = job.mode != load::plan::LoadMode::Full;
-    let (rows, report) = match load::refuse_view_as_base(
+    let (rows, mut report, staged) = match load::refuse_view_as_base(
         &**loader,
         &job.plan.table,
         job.plan.layout.log_is_disposable(),
@@ -1216,9 +1275,10 @@ pub fn execute_load<R>(
     .and_then(|()| {
         lease_still_held(holds(&lease), &target_fqtn, false)?;
         load::before_write(ctx.record_writing())?;
-        let landed = run(&**loader, store, &inputs, &mut legs)?;
+        let staged = StagedCleanup::planned(job.plan, store, job.state, &inputs);
+        let (rows, report) = run(&**loader, store, &inputs, &mut legs)?;
         lease_still_held(holds(&lease), &target_fqtn, true)?;
-        Ok(landed)
+        Ok((rows, report, staged))
     }) {
         Ok(v) => v,
         Err(e) => {
@@ -1229,11 +1289,17 @@ pub fn execute_load<R>(
     };
     let remaining = remaining_run_ids(&inputs.source_run_ids, &legs.consumed);
     if closing_record_applies(&remaining, &legs.consumed) {
-        ctx.record_success(&remaining, i64::try_from(rows).unwrap_or(i64::MAX));
+        let left_out = ctx.record_success(&remaining, rows);
+        legs.unrecorded.extend(left_out);
     }
+    let cleaned = staged.run(seeded!(
+        "cleanup-deletes-what-the-ledger-lost",
+        &[][..],
+        &legs.unrecorded
+    ));
     job.journal
         .consumed(inputs.uris.len(), inputs.source_run_ids.len(), rows);
-    done(&inputs, &report);
+    done(&inputs, &mut report, cleaned);
     Ok(Some(report))
 }
 
@@ -1242,7 +1308,6 @@ pub fn load_one_cdc_base(
     job: LoadJob<'_>,
     pk: &[String],
     allow_source_drift: bool,
-    state: Option<&StateStore>,
 ) -> Result<Option<load::CdcLoadReport>> {
     let plan = job.plan;
     execute_load(
@@ -1303,28 +1368,12 @@ pub fn load_one_cdc_base(
                 let integrity =
                     load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
                 load::refuse_stale_buffer(loader, &plan.table, true)?;
-                let (cleanup, _prefix_lease) = match stream_uris {
-                    Some(_) => (None, None),
-                    None => cleanup_target_leased(
-                        plan,
-                        store,
-                        state,
-                        &inputs.cleanable,
-                        still_writing(
-                            &inputs.active_at_fetch,
-                            &inputs.marker_active,
-                            state.is_some(),
-                        )
-                        .as_ref(),
-                    ),
-                };
                 let r = load::run_load(
                     loader,
                     &plan.table,
                     &base_specs(plan, loader),
                     &uris,
                     Some(integrity.file_rows),
-                    cleanup.as_ref().map(|(s, c)| (*s, c)),
                     inputs.ownership,
                 )?;
                 eprintln!(
@@ -1350,27 +1399,7 @@ pub fn load_one_cdc_base(
                 let integrity =
                     load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
                 let ownership = ownership_after_leg(landed.len(), inputs.ownership);
-                let (cleanup, _prefix_lease) = cleanup_target_leased(
-                    plan,
-                    store,
-                    state,
-                    &inputs.cleanable,
-                    still_writing(
-                        &inputs.active_at_fetch,
-                        &inputs.marker_active,
-                        state.is_some(),
-                    )
-                    .as_ref(),
-                );
-                let append = append_of(
-                    loader,
-                    plan,
-                    &uris,
-                    pk,
-                    integrity.file_rows,
-                    &cleanup,
-                    ownership,
-                );
+                let append = append_of(loader, plan, &uris, pk, integrity.file_rows, ownership);
                 let r = load::run_load_buffer(append, "CDC")?;
                 landed.push(r.rows_appended);
                 report = Some(r);
@@ -1383,13 +1412,16 @@ pub fn load_one_cdc_base(
                 changes_table: loader.fqtn(&format!("{}__changes", plan.table)),
                 target: loader.fqtn(&plan.table),
                 target_kind: load::ChangelogTarget::Base,
-                source_cleaned: baseline_leg.as_ref().is_some_and(|b| b.source_cleaned),
+                source_cleaned: false,
                 baseline: None,
             });
             report.baseline = baseline_leg;
             Ok((landed.iter().sum(), report))
         },
-        |inputs, report| eprintln!("{}", cdc_done_line(&inputs.integrity, report)),
+        |inputs, report, cleaned| {
+            report.source_cleaned = cleaned;
+            eprintln!("{}", cdc_done_line(&inputs.integrity, report));
+        },
     )
 }
 
@@ -1482,13 +1514,15 @@ pub fn is_baseline_leg(m: &crate::manifest::RunManifest) -> bool {
 pub struct LegLedger<'a> {
     ctx: &'a LoadCtx<'a>,
     consumed: Vec<String>,
+    /// Landed runs the ledger does not hold as consumed.
+    unrecorded: Vec<String>,
 }
 
 impl LegLedger<'_> {
     /// Record `run_ids` as loaded with `rows`, ahead of the load's closing record.
     fn landed(&mut self, run_ids: &[String], rows: u64) {
-        self.ctx
-            .record_success(run_ids, i64::try_from(rows).unwrap_or(i64::MAX));
+        let left_out = self.ctx.record_success(run_ids, rows);
+        self.unrecorded.extend(left_out);
         self.consumed.extend(run_ids.iter().cloned());
     }
 }
@@ -1733,7 +1767,7 @@ fn load_one_cdc(
         journal: journal.clone(),
     };
     if plan.layout.compacts() {
-        return load_one_cdc_base(job, pk, allow_source_drift, state);
+        return load_one_cdc_base(job, pk, allow_source_drift);
     }
     execute_load(
         job,
@@ -1749,7 +1783,7 @@ fn load_one_cdc(
                 inputs.integrity.file_rows,
             );
         },
-        |loader, store, inputs, _legs| {
+        |loader, _store, inputs, _legs| {
             let shape = rebaseline_shape(&inputs.uris, &plan.gcs_prefix);
             let kind = load::before_write(loader.object_kind(&plan.table))?;
             if snapshot_over_full_table(shape, kind) {
@@ -1782,26 +1816,17 @@ fn load_one_cdc(
                     RebaselineAction::Proceed => {}
                 }
             }
-            let (cleanup, _prefix_lease) = cleanup_target_leased(
-                plan,
-                store,
-                state,
-                &inputs.cleanable,
-                still_writing(
-                    &inputs.active_at_fetch,
-                    &inputs.marker_active,
-                    state.is_some(),
-                )
-                .as_ref(),
-            );
             let report = load::run_load_cdc(
-                append_of_inputs(loader, plan, inputs, pk, &cleanup),
+                append_of_inputs(loader, plan, inputs, pk),
                 engine,
                 rebuild_changelog,
             )?;
             Ok((report.rows_appended, report))
         },
-        |inputs, report| eprintln!("{}", cdc_done_line(&inputs.integrity, report)),
+        |inputs, report, cleaned| {
+            report.source_cleaned = cleaned;
+            eprintln!("{}", cdc_done_line(&inputs.integrity, report));
+        },
     )
 }
 
@@ -1826,6 +1851,22 @@ impl IncrementalReport {
         match self {
             IncrementalReport::Table(r) => &r.target_table,
             IncrementalReport::Changelog(r) => &r.changes_table,
+        }
+    }
+
+    /// Say whether the load deleted its staged files.
+    fn set_source_cleaned(&mut self, cleaned: bool) {
+        match self {
+            IncrementalReport::Table(r) => r.source_cleaned = cleaned,
+            IncrementalReport::Changelog(r) => r.source_cleaned = cleaned,
+        }
+    }
+
+    /// The integrity line of the leg this report describes.
+    fn done_line(&self, integrity: &load::reconcile::LoadIntegrity) -> String {
+        match self {
+            IncrementalReport::Table(r) => full_done_line(integrity, r),
+            IncrementalReport::Changelog(r) => cdc_done_line(integrity, r),
         }
     }
 
@@ -1909,7 +1950,9 @@ fn passes_over_the_log(
         let rows = runs.iter().map(|(_, m)| u64::try_from(m.row_count));
         passes.push(LogPass {
             uris,
-            rows: rows.sum::<std::result::Result<u64, _>>()?,
+            rows: rows
+                .sum::<std::result::Result<u64, _>>()
+                .or_code(&crate::error::codes::INTERNAL_LOAD_INVARIANT)?,
             rereads,
         });
     }
@@ -1929,7 +1972,7 @@ pub fn runs_by_pass(
         })
 }
 
-/// Land `passes` one after another by `land`, so each may outrank the rows of those before it; the staged parts are cleaned up with the last.
+/// Land `passes` one after another by `land`, so each may outrank the rows of those before it.
 pub fn append_passes<'a>(
     whole: load::Append<'a>,
     passes: &'a [LogPass],
@@ -1937,13 +1980,11 @@ pub fn append_passes<'a>(
 ) -> Result<load::CdcLoadReport> {
     let mut landed: Option<load::CdcLoadReport> = None;
     for (nth, pass) in passes.iter().enumerate() {
-        let is_last = nth + 1 == passes.len();
         let before = landed.map_or(0, |r| r.rows_appended);
         let mut report = land(load::Append {
             uris: &pass.uris,
             expected_delta: Some(pass.rows),
             outranks_held: pass.rereads,
-            cleanup: whole.cleanup.filter(|_| is_last),
             ownership: seeded!(
                 "later-pass-refuses-its-own-table",
                 whole.ownership,
@@ -1954,7 +1995,12 @@ pub fn append_passes<'a>(
         report.rows_appended += before;
         landed = Some(report);
     }
-    landed.context("a load of no pass over the log")
+    landed.ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_LOAD_INVARIANT,
+            "a load of no pass over the log",
+        )
+    })
 }
 
 /// Whether a whole-table run joins the change log rather than landing as `<table>`.
@@ -2114,14 +2160,7 @@ fn load_one_incremental(
     {
         log::warn!(target: "rivet::load::orchestrate", "{warning}");
     }
-    load_incremental_job(
-        job,
-        pk,
-        &cursor,
-        allow_source_drift,
-        rebuild_changelog,
-        state,
-    )
+    load_incremental_job(job, pk, &cursor, allow_source_drift, rebuild_changelog)
 }
 
 /// The incremental load of one job: a whole-table run lands (or joins the log), deltas append.
@@ -2131,10 +2170,9 @@ pub fn load_incremental_job(
     cursor: &str,
     allow_source_drift: bool,
     rebuild_changelog: bool,
-    state: Option<&StateStore>,
 ) -> Result<Option<IncrementalReport>> {
     let plan = job.plan;
-    execute_load(
+    let landed = execute_load(
         job,
         |inputs| {
             eprintln!(
@@ -2192,22 +2230,6 @@ pub fn load_incremental_job(
                     first.1.run_id,
                     loader.fqtn(&plan.table)
                 );
-                let (cleanup, _prefix_lease) = if has_deltas {
-                    (None, None)
-                } else {
-                    cleanup_target_leased(
-                        plan,
-                        store,
-                        state,
-                        &inputs.cleanable,
-                        still_writing(
-                            &inputs.active_at_fetch,
-                            &inputs.marker_active,
-                            state.is_some(),
-                        )
-                        .as_ref(),
-                    )
-                };
                 load::refuse_stale_buffer(loader, &plan.table, base_and_buffer)?;
                 let mut base_specs = plan.specs.clone();
                 if load::plan::base_carries_delete_flag(base_and_buffer, plan.deleted_flag) {
@@ -2219,12 +2241,13 @@ pub fn load_incremental_job(
                     &base_specs,
                     &uris,
                     Some(integrity.file_rows),
-                    cleanup.as_ref().map(|(s, c)| (*s, c)),
                     inputs.ownership,
                 )?;
-                eprintln!("{}", full_done_line(&integrity, &r));
                 legs.landed(&landed_ids, r.rows_loaded);
-                report = Some(IncrementalReport::Table(r));
+                if has_deltas {
+                    eprintln!("{}", full_done_line(&integrity, &r));
+                }
+                report = Some((integrity, IncrementalReport::Table(r)));
             }
             if has_deltas {
                 if base_and_buffer && !landed_table {
@@ -2234,26 +2257,13 @@ pub fn load_incremental_job(
                 let integrity =
                     load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
                 let ownership = ownership_after_leg(usize::from(landed_table), inputs.ownership);
-                let (cleanup, _prefix_lease) = cleanup_target_leased(
-                    plan,
-                    store,
-                    state,
-                    &inputs.cleanable,
-                    still_writing(
-                        &inputs.active_at_fetch,
-                        &inputs.marker_active,
-                        state.is_some(),
-                    )
-                    .as_ref(),
-                );
-                let append = append_of(loader, plan, &[], pk, 0, &cleanup, ownership);
+                let append = append_of(loader, plan, &[], pk, 0, ownership);
                 let r = append_passes(append, &passes, |pass| match base_and_buffer {
                     true => load::run_load_buffer(pass, "incremental"),
                     false => load::run_load_incremental(pass, cursor, rebuild_changelog),
                 })?;
-                eprintln!("{}", cdc_done_line(&integrity, &r));
                 rows += r.rows_appended;
-                report = Some(IncrementalReport::Changelog(r));
+                report = Some((integrity, IncrementalReport::Changelog(r)));
             }
             let report = report.ok_or_else(|| {
                 load::refused(
@@ -2263,8 +2273,12 @@ pub fn load_incremental_job(
             })?;
             Ok((rows, report))
         },
-        |_, _| {},
-    )
+        |_, (integrity, report), cleaned| {
+            report.set_source_cleaned(cleaned);
+            eprintln!("{}", report.done_line(integrity));
+        },
+    )?;
+    Ok(landed.map(|(_, report)| report))
 }
 
 /// Load a single resolved table into its warehouse target, reconciling **source → file → warehouse** row counts end-to-end.
@@ -2300,38 +2314,26 @@ fn load_one(
                 inputs.integrity.file_rows,
             );
         },
-        |loader, store, inputs, _legs| full_leg(plan, state, loader, store, inputs),
-        |inputs, report| eprintln!("{}", full_done_line(&inputs.integrity, report)),
+        |loader, _store, inputs, _legs| full_leg(plan, loader, inputs),
+        |inputs, report, cleaned| {
+            report.source_cleaned = cleaned;
+            eprintln!("{}", full_done_line(&inputs.integrity, report));
+        },
     )
 }
 
-/// The full-mode load leg: land the latest snapshot, then clean the staged prefix under its lease.
+/// The full-mode load leg: land the latest snapshot.
 pub fn full_leg(
     plan: &load::plan::LoadPlan,
-    state: Option<&StateStore>,
     loader: &dyn load::TargetLoader,
-    store: &crate::destination::gcs::GcsStore,
     inputs: &LoadInputs,
 ) -> Result<(u64, load::LoadReport)> {
-    let (cleanup, _prefix_lease) = cleanup_target_leased(
-        plan,
-        store,
-        state,
-        &inputs.cleanable,
-        still_writing(
-            &inputs.active_at_fetch,
-            &inputs.marker_active,
-            state.is_some(),
-        )
-        .as_ref(),
-    );
     let report = load::run_load(
         loader,
         &plan.table,
         &plan.specs,
         &inputs.uris,
         Some(inputs.integrity.file_rows),
-        cleanup.as_ref().map(|(s, c)| (*s, c)),
         inputs.ownership,
     )?;
     Ok((report.rows_loaded, report))
@@ -2531,12 +2533,23 @@ mod load_message_tests {
             buffered.summary(),
             "3 rows buffered into p.d.orders__changes | `rivet compact` merges them into p.d.orders"
         );
+        let integrity = load::reconcile::LoadIntegrity {
+            source_rows: None,
+            file_rows: 7,
+            manifests: 1,
+        };
+        for (mut report, cleaned) in [(table, true), (delta, false)] {
+            report.set_source_cleaned(cleaned);
+            let line = report.done_line(&integrity);
+            assert!(line.starts_with("  integrity"), "{line}");
+            assert_eq!(line.contains(" (source cleaned)"), cleaned, "{line}");
+        }
     }
 }
 
 #[cfg(test)]
 mod overwritten_delta_tests {
-    use super::overwritten_delta_warning;
+    use crate::load::orchestrate::overwritten_delta_warning;
     use crate::state::LoadRecord;
 
     fn load(mode: &str, status: &str) -> LoadRecord {

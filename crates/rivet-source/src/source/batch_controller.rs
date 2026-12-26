@@ -8,8 +8,8 @@ pub(crate) use crate::tuning::memory::DEFAULT_BATCH_TARGET_MB;
 
 const BYTES_PER_MB: usize = 1024 * 1024;
 
-/// What the first batch measured: its Arrow bytes and its row count.
-#[derive(Clone, Copy)]
+/// What a batch, or a portion of several, measured: its Arrow bytes and its row count.
+#[derive(Clone, Copy, Default)]
 pub struct FirstBatch {
     arrow_bytes: usize,
     rows: usize,
@@ -24,6 +24,14 @@ impl FirstBatch {
         }
     }
 
+    /// This one and `next` measured together.
+    pub fn and(self, next: Self) -> Self {
+        Self {
+            arrow_bytes: self.arrow_bytes + next.arrow_bytes,
+            rows: self.rows + next.rows,
+        }
+    }
+
     /// A first batch of known measurements, for the tests that grade the rule without building a batch.
     #[cfg(any(test, feature = "testkit"))]
     pub fn measured(arrow_bytes: usize, rows: usize) -> Self {
@@ -31,20 +39,12 @@ impl FirstBatch {
     }
 }
 
-/// A server-side memory ceiling the engine reports, read at its own estimate of a row's width.
-pub struct ServerLimit {
-    pub bytes: usize,
-    pub width_percent: usize,
-    pub min_row_bytes: usize,
-}
-
-/// The engine's inputs to the memory-cap rule: its floor, its row-width floor, its budget and its server ceiling.
+/// The engine's inputs to the memory-cap rule: its floor, its row-width floor and its budget.
 pub struct CapRule {
     engine: SqlEngine,
     floor_rows: usize,
     min_arrow_row_bytes: usize,
-    budget_mb: Option<usize>,
-    server: Option<ServerLimit>,
+    budget_mb: usize,
 }
 
 /// What a rule measured on a first batch: the row width it divided by and the rows that fit.
@@ -54,73 +54,36 @@ struct Fit {
 }
 
 impl CapRule {
-    /// The rule of `engine`: its floors from the dialect module, the operator's budget (the default one where the engine has no server ceiling to hold it) and the server limit it reports.
-    pub fn for_engine(
-        engine: SqlEngine,
-        budget_mb: Option<usize>,
-        server: Option<ServerLimit>,
-    ) -> Self {
+    /// The rule of `engine`: its floors from the dialect module, and the operator's budget, or the default one.
+    pub fn for_engine(engine: SqlEngine, budget_mb: Option<usize>) -> Self {
         let floors = cap_floors(engine);
         Self {
             engine,
             floor_rows: floors.rows,
             min_arrow_row_bytes: floors.arrow_row_bytes,
-            budget_mb: if floors.default_budget {
-                Some(budget_mb.unwrap_or(DEFAULT_BATCH_TARGET_MB))
-            } else {
-                budget_mb
-            },
-            server,
+            budget_mb: budget_mb.unwrap_or(DEFAULT_BATCH_TARGET_MB),
         }
     }
 
-    /// Rows that fit every limit at the measured width, each limit floored at `floor_rows`; `None` when the batch has no measurable width.
+    /// Rows that fit the budget at the measured width, floored at `floor_rows`; `None` when the batch has no measurable width.
     fn fit(&self, first: FirstBatch) -> Option<Fit> {
         let arrow_row = first
             .arrow_bytes
             .checked_div(first.rows)?
             .max(self.min_arrow_row_bytes);
-        let budget = match self.budget_mb {
-            Some(mb) => Some(rows_in(
-                mb.saturating_mul(BYTES_PER_MB),
-                arrow_row,
-                self.floor_rows,
-            )?),
-            None => None,
-        };
-        let server = match &self.server {
-            Some(s) => {
-                let width = (arrow_row.saturating_mul(s.width_percent) / 100).max(s.min_row_bytes);
-                Some(rows_in(s.bytes, width, self.floor_rows)?)
-            }
-            None => None,
-        };
-        let rows = match (budget, server) {
-            (Some(b), Some(s)) => b.min(s),
-            (Some(one), None) | (None, Some(one)) => one,
-            (None, None) => return None,
-        };
+        let rows = rows_in(self.budget_mb * BYTES_PER_MB, arrow_row, self.floor_rows)?;
         Some(Fit { arrow_row, rows })
     }
 
-    /// The operator's line for a cap that ran: the engine, what was measured, each limit that applied and the batch size it gave.
+    /// The operator's line for a cap that ran: the engine, what was measured, the budget and the batch size it gave.
     fn describe(&self, first: FirstBatch, fit: &Fit, new: usize, configured: usize) -> String {
-        let limits = [
-            self.budget_mb.map(|mb| format!("budget {mb} MB")),
-            self.server
-                .as_ref()
-                .map(|s| format!("server limit {} B", s.bytes)),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(", ");
         format!(
-            "memory cap: {}: first batch {} B over {} row(s) = {} B a row; {limits}; batch_size → {new} (configured={configured})",
+            "memory cap: {}: first batch {} B over {} row(s) = {} B a row; budget {} MB; batch_size → {new} (configured={configured})",
             self.engine.source_type().label(),
             first.arrow_bytes,
             first.rows,
             fit.arrow_row,
+            self.budget_mb,
         )
     }
 }
@@ -188,9 +151,22 @@ impl AdaptiveBatchController {
         new
     }
 
-    /// One-shot cap from a schema-derived row estimate, never below the batch size already requested.
-    pub fn cap_to_estimate(&mut self, estimate: usize) -> Option<usize> {
-        self.apply_memory_cap(estimate.max(self.effective))
+    /// The rows of the next batch from the width of the last ones, asked again after every batch, or `None` when they stay; under pressure they never grow by it.
+    pub fn refit(&mut self, last: FirstBatch, rule: &CapRule) -> Option<usize> {
+        let fit = rule.fit(last)?;
+        let target = fit.rows.min(self.configured).max(1);
+        let paced = self.effective < self.base;
+        self.base = target;
+        let rows = if paced {
+            self.effective.min(target)
+        } else {
+            target
+        };
+        let changed = std::mem::replace(&mut self.effective, rows) != rows;
+        changed.then(|| {
+            log::info!(target: "rivet::source::batch_controller", "{}", rule.describe(last, &fit, rows, self.configured));
+            rows
+        })
     }
 
     fn apply_memory_cap(&mut self, memory_target: usize) -> Option<usize> {
@@ -284,7 +260,6 @@ mod tests {
             Some(16_777)
         );
         assert_eq!(c.cap_from_first_batch(first(2_000_000, 1_000), &rule), None);
-        assert_eq!(c.cap_to_estimate(5), None);
         assert_eq!(c.target(), 16_777);
     }
 
@@ -304,8 +279,7 @@ mod tests {
             engine: SqlEngine::Mysql,
             floor_rows,
             min_arrow_row_bytes: 64,
-            budget_mb: Some(budget_mb.unwrap_or(DEFAULT_BATCH_TARGET_MB)),
-            server: None,
+            budget_mb: budget_mb.unwrap_or(DEFAULT_BATCH_TARGET_MB),
         }
     }
 
@@ -329,7 +303,7 @@ mod tests {
     #[test]
     fn an_unset_budget_is_the_default_budget() {
         let rule = budgeted(1, None);
-        assert_eq!(rule.budget_mb, Some(DEFAULT_BATCH_TARGET_MB));
+        assert_eq!(rule.budget_mb, DEFAULT_BATCH_TARGET_MB);
         assert_eq!(cap(&rule, 64_000, 1_000), Some(1_048_576));
         assert_eq!(cap(&budgeted(1, Some(1)), 64_000, 1_000), Some(16_384));
     }
@@ -341,11 +315,11 @@ mod tests {
     #[test]
     fn each_engine_rule_carries_its_own_floors() {
         for engine in SqlEngine::ALL {
-            let rule = CapRule::for_engine(engine, Some(1), None);
+            let rule = CapRule::for_engine(engine, Some(1));
             assert_eq!(rule.floor_rows, engine_floor(engine), "{engine:?}");
         }
-        let oracle = CapRule::for_engine(SqlEngine::Oracle, None, None);
-        let mysql = CapRule::for_engine(SqlEngine::Mysql, None, None);
+        let oracle = CapRule::for_engine(SqlEngine::Oracle, None);
+        let mysql = CapRule::for_engine(SqlEngine::Mysql, None);
         assert_eq!((oracle.floor_rows, mysql.floor_rows), (1, 500));
     }
 
@@ -354,7 +328,7 @@ mod tests {
         let wide = 1 << 30;
         for engine in SqlEngine::ALL {
             let floor = engine_floor(engine);
-            let rule = CapRule::for_engine(engine, Some(1), None);
+            let rule = CapRule::for_engine(engine, Some(1));
             let mut c = AdaptiveBatchController::new(&tuning(false, 0), usize::MAX);
             let got = c.cap_from_first_batch(first(wide, 1), &rule);
             let held = if floor == PROBE_BATCH_SIZE {
@@ -368,39 +342,23 @@ mod tests {
     }
 
     #[test]
-    fn only_postgres_keeps_an_unset_budget_unset_and_a_one_byte_width_floor() {
+    fn every_engine_has_the_default_budget_and_the_width_floor() {
         for engine in SqlEngine::ALL {
-            let rule = CapRule::for_engine(engine, None, None);
-            if engine == SqlEngine::Postgres {
-                assert_eq!(rule.budget_mb, None, "{engine:?}");
-                assert_eq!(rule.min_arrow_row_bytes, 1, "{engine:?}");
-            } else {
-                assert_eq!(rule.budget_mb, Some(DEFAULT_BATCH_TARGET_MB), "{engine:?}");
-                assert_eq!(rule.min_arrow_row_bytes, 64, "{engine:?}");
-            }
+            let rule = CapRule::for_engine(engine, None);
+            assert_eq!(rule.budget_mb, DEFAULT_BATCH_TARGET_MB, "{engine:?}");
+            assert_eq!(rule.min_arrow_row_bytes, 64, "{engine:?}");
         }
     }
 
     #[test]
-    fn a_budget_in_bytes_past_the_word_saturates_instead_of_wrapping() {
-        let rule = budgeted(PROBE_BATCH_SIZE, Some(1 << 44));
-        assert_eq!(cap(&rule, 1_000, 10), Some(usize::MAX / 100));
+    fn the_largest_budget_a_config_takes_is_read_whole() {
+        let rule = budgeted(PROBE_BATCH_SIZE, Some((1 << 43) - 1));
+        assert_eq!(cap(&rule, 1_000, 10), Some(((1 << 63) - (1 << 20)) / 100));
     }
 
     #[test]
-    fn the_operator_line_names_the_engine_the_width_and_each_limit_that_applied() {
-        let server = ServerLimit {
-            bytes: 2_936_012,
-            width_percent: 120,
-            min_row_bytes: 64,
-        };
-        let pg = CapRule::for_engine(SqlEngine::Postgres, None, Some(server));
-        let fit = pg.fit(first(1_000_000, 1_000)).unwrap();
-        assert_eq!(
-            pg.describe(first(1_000_000, 1_000), &fit, 2_446, 10_000),
-            "memory cap: postgres: first batch 1000000 B over 1000 row(s) = 1000 B a row; server limit 2936012 B; batch_size → 2446 (configured=10000)"
-        );
-        let my = CapRule::for_engine(SqlEngine::Mysql, Some(16), None);
+    fn the_operator_line_names_the_engine_the_width_and_the_budget() {
+        let my = CapRule::for_engine(SqlEngine::Mysql, Some(16));
         let fit = my.fit(first(1_000_000, 1_000)).unwrap();
         assert_eq!(
             my.describe(first(1_000_000, 1_000), &fit, 16_777, 20_000),
@@ -409,31 +367,30 @@ mod tests {
     }
 
     #[test]
-    fn a_server_limit_and_the_budget_take_the_smaller_row_count() {
-        let rule = |mb| {
-            CapRule::for_engine(
-                SqlEngine::Postgres,
-                mb,
-                Some(ServerLimit {
-                    bytes: 2_936_012,
-                    width_percent: 120,
-                    min_row_bytes: 64,
-                }),
-            )
-        };
-        assert_eq!(cap(&rule(None), 1_000_000, 1_000), Some(2_446));
-        assert_eq!(cap(&rule(Some(2)), 1_000_000, 1_000), Some(2_097));
-        assert_eq!(cap(&rule(Some(64)), 1_000_000, 1_000), Some(2_446));
-        assert_eq!(
-            cap(&rule(None), 10, 10),
-            Some(45_875),
-            "server width floored at 64 B"
-        );
-        assert_eq!(
-            cap(&rule(Some(1)), 1_000_000_000, 10),
-            Some(100),
-            "each leg floored"
-        );
+    fn a_refit_follows_the_width_of_the_last_batch_both_ways() {
+        let two = first(1_000, 2).and(first(500, 3));
+        assert_eq!((two.arrow_bytes, two.rows), (1_500, 5));
+        let rule = budgeted(1, Some(1));
+        let mut c = AdaptiveBatchController::new(&tuning(false, 0), 5_000);
+        assert_eq!(c.refit(first(100_000, 1_000), &rule), Some(5_000));
+        assert_eq!(c.refit(first(0, 0), &rule), None, "nothing was read");
+        assert_eq!(c.target(), 5_000, "never past the configured rows");
+        assert_eq!(c.refit(first(1_000_000, 1_000), &rule), Some(1_048));
+        assert_eq!(c.refit(first(500_000, 1_000), &rule), Some(2_097));
+        assert_eq!(c.refit(first(500_000, 1_000), &rule), None, "as it was");
+        assert_eq!(c.target(), 2_097);
+    }
+
+    #[test]
+    fn a_refit_does_not_undo_a_shrink_under_pressure() {
+        let rule = budgeted(1, Some(1));
+        let mut c = AdaptiveBatchController::new(&tuning(true, 0), 5_000);
+        c.refit(first(500_000, 1_000), &rule);
+        c.effective = 1_500;
+        assert_eq!(c.refit(first(400_000, 1_000), &rule), None);
+        assert_eq!((c.target(), c.base), (1_500, 2_621));
+        assert_eq!(c.refit(first(1_000_000, 1_000), &rule), Some(1_048));
+        assert_eq!(c.base, 1_048);
     }
 
     #[test]
@@ -458,32 +415,9 @@ mod tests {
             engine: SqlEngine::Mysql,
             floor_rows: 1,
             min_arrow_row_bytes: 0,
-            budget_mb: Some(1),
-            server: None,
+            budget_mb: 1,
         };
         assert_eq!(cap(&rule, 0, 10), None);
-    }
-
-    #[test]
-    fn a_rule_with_no_limit_caps_nothing() {
-        let rule = CapRule {
-            engine: SqlEngine::Mysql,
-            floor_rows: 1,
-            min_arrow_row_bytes: 1,
-            budget_mb: None,
-            server: None,
-        };
-        assert_eq!(cap(&rule, 1_000, 10), None);
-    }
-
-    #[test]
-    fn an_estimate_cap_never_goes_below_the_requested_batch() {
-        let mut c = AdaptiveBatchController::new(&tuning(false, 0), 50_000);
-        assert_eq!(c.cap_to_estimate(10), None, "the probe size stays");
-        assert_eq!(c.target(), PROBE_BATCH_SIZE);
-        let mut c = AdaptiveBatchController::new(&tuning(false, 0), 50_000);
-        assert_eq!(c.cap_to_estimate(9_000), Some(9_000));
-        assert_eq!(c.cap_to_estimate(100), None, "one shot");
     }
 
     #[test]

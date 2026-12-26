@@ -1,12 +1,14 @@
 //! Plan artifact — the serializable result of `rivet plan`.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::plan::ResolvedRunPlan;
 
-use super::prioritization::{CampaignRecommendation, ExportRecommendation};
+use crate::plan::prioritization::{CampaignRecommendation, ExportRecommendation};
 
 /// Fully self-contained plan artifact written by `rivet plan` and consumed by `rivet apply`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,12 +159,12 @@ impl PlanArtifact {
 
     /// Serialize to pretty-printed JSON.
     pub fn to_json_pretty(&self) -> Result<String> {
-        Ok(serde_json::to_string_pretty(self)?)
+        serde_json::to_string_pretty(self).or_code(&codes::INTERNAL_RUN_INVARIANT)
     }
 
     /// Deserialize from a JSON string.
     pub fn from_json(s: &str) -> Result<Self> {
-        Ok(serde_json::from_str(s)?)
+        serde_json::from_str(s).or_code(&codes::PLAN_ARTIFACT_INVALID)
     }
 
     /// Load from a JSON file on disk.
@@ -505,7 +507,7 @@ fn format_rows(n: i64) -> String {
 mod legacy_wire_compat {
     //! Every frozen plan artifact must still DESERIALIZE through the current `PlanArtifact`.
 
-    use super::PlanArtifact;
+    use crate::plan::artifact::PlanArtifact;
 
     #[test]
     fn every_frozen_plan_artifact_still_deserializes() {
@@ -576,6 +578,7 @@ mod tests {
     use super::*;
     use crate::config::{CompressionType, DestinationConfig, DestinationType, SourceConfig};
     use crate::plan::ExtractionStrategy;
+    use crate::plan::artifact;
     use crate::plan::contract::ChunkedPlan;
     use crate::plan::test_support::test_plan;
 
@@ -801,9 +804,9 @@ mod tests {
 
     #[test]
     fn format_rows_basic() {
-        assert_eq!(super::format_rows(1000), "1,000");
-        assert_eq!(super::format_rows(1_000_000), "1,000,000");
-        assert_eq!(super::format_rows(42), "42");
+        assert_eq!(artifact::format_rows(1000), "1,000");
+        assert_eq!(artifact::format_rows(1_000_000), "1,000,000");
+        assert_eq!(artifact::format_rows(42), "42");
     }
 
     #[test]

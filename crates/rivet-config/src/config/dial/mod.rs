@@ -9,6 +9,18 @@ use crate::error::Result;
 use crate::unreachable::{Surface, describe_unreachable};
 use crate::url_text::host_port_span;
 
+/// [`describe_connect_error`] for a driver that tells what its dial met apart from the error it returns.
+pub fn describe_connect_met(
+    url: &str,
+    err: anyhow::Error,
+    met: Option<crate::unreachable::DialFailure>,
+) -> anyhow::Error {
+    crate::error::coded_flat(
+        crate::error::codes::SOURCE_CONNECT_FAILED,
+        crate::unreachable::describe_met(url, Surface::Source, err, met),
+    )
+}
+
 /// Name the `url:` host and port when a connection failed before the server answered; other errors pass through unchanged.
 pub fn describe_connect_error(url: &str, err: anyhow::Error) -> anyhow::Error {
     crate::error::coded_flat(
@@ -38,6 +50,11 @@ impl std::fmt::Display for TlsRequiredError {
     }
 }
 impl std::error::Error for TlsRequiredError {}
+impl crate::error::Coded for TlsRequiredError {
+    fn code(&self) -> crate::error::Code {
+        crate::error::codes::CONFIG_SOURCE_TLS_REQUIRED
+    }
+}
 
 /// Refuse a plaintext or trust-any-cert dial of a non-loopback host that has no `tls:` block, before any network I/O (CWE-319 / CWE-295); an explicit `tls:` block, `mode: disable` included, is never refused.
 pub fn require_tls_or_loopback(url: &str, tls: Option<&TlsConfig>) -> Result<()> {
@@ -72,7 +89,8 @@ pub fn driver_runtime(
 
 #[cfg(test)]
 mod tls_gate_tests {
-    use super::require_tls_or_loopback;
+    use crate::config::dial;
+    use crate::config::dial::require_tls_or_loopback;
     use crate::config::{TlsConfig, TlsMode};
 
     /// The marker is found on the chain by downcast and its own text names the policy.
@@ -82,10 +100,10 @@ mod tls_gate_tests {
             .expect_err("remote + no tls refuses");
         assert!(
             err.chain()
-                .any(|c| c.downcast_ref::<super::TlsRequiredError>().is_some()),
+                .any(|c| c.downcast_ref::<dial::TlsRequiredError>().is_some()),
             "the refusal must carry the typed marker"
         );
-        let display = format!("{}", super::TlsRequiredError);
+        let display = format!("{}", dial::TlsRequiredError);
         assert!(
             display.contains("TLS required"),
             "the marker's own text must name the policy: {display:?}"

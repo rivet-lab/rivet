@@ -1,6 +1,6 @@
 //! The stand reader refuses a compose file or an `x-stand` entry it does not understand, each by its own typed error.
 
-use super::stand::{self, Lookup, Source, Stand, StandError as E, TemplateFault as F};
+use crate::stand::{self, Lookup, Source, Stand, StandError as E, TemplateFault as F};
 
 const GOOD: &str = "x-stand:\n  project: rivet\n  services:\n    pg:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{addr}/rivet\"\n      seed: {files: [seeds/postgres.sql], read_back: rows}\nservices:\n  pg:\n    image: x\n    restart: unless-stopped\n    healthcheck: {test: [CMD, \"true\"]}\n    ports: [\"127.0.0.1:${RIVET_PG_PORT:-5432}:5432\"]\n";
 

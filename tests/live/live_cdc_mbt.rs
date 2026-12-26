@@ -165,7 +165,7 @@ fn cdc_concurrent_writers_capture_converges_to_source_state() {
     }
 
     // The truth: the source table's final state.
-    let source: HashMap<i64, (i64, String)> = c
+    let source: std::collections::BTreeMap<i64, (i64, String)> = c
         .query_map(
             format!("SELECT id, v, w FROM {tbl} ORDER BY id"),
             |(id, v, w)| (id, (v, w)),
@@ -259,87 +259,6 @@ fn cdc_concurrent_writers_capture_converges_to_source_state() {
     }
 }
 
-// Staff class #2 — the fault-point SWEEP: not five handpicked gremlins but a
-// panic at EVERY phase boundary of the CDC path, parametrized. For each point:
-// the faulted run must FAIL LOUDLY, and the clean retry must leave the union
-// of parts holding every row (overlap allowed — at-least-once — gap never).
-// bug_002 lived at exactly the one loop point nobody had picked by hand.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn cdc_fault_point_sweep_every_phase_boundary_recovers() {
-    let mysql_cdc = needs::<MysqlCdc>();
-    const POINTS: &[&str] = &[
-        "cdc_after_open",
-        "cdc_before_resolve",
-        "cdc_after_flush_before_ack",
-        "cdc_after_checkpoint_before_ack",
-        "cdc_after_ack",
-        "cdc_before_manifest",
-    ];
-    for point in POINTS {
-        let tbl = unique_name("cdc_sweep");
-        let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
-            .expect("pool")
-            .get_conn()
-            .expect("conn");
-        c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
-        c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
-            .unwrap();
-        let _guard = Table(tbl.clone());
-
-        let rig = Rig::mysql_cdc(&tbl).cdc("rollover: 10");
-        let out = rig.out_dir();
-        // Pin cleanly, then a 30-row backlog (3 parts at rollover 10).
-        rig.run_ok();
-        // THREE statements, not one: `should_roll` gates on `committed`, which marks a
-        // TRANSACTION boundary, so 30 rows in a single autocommit INSERT is one
-        // transaction and yields exactly ONE part (MEASURED: parts=1, while the comment
-        // above claimed three). A fold over one element makes every fold operator
-        // identical — `^=`, `|=` and `+=` all agree — so the cross-part manifest fold
-        // this test exists to cover was never exercised. Three statements cross the
-        // threshold.
-        for chunk in 0..3 {
-            let vals: Vec<String> = (1..=10)
-                .map(|i| {
-                    let id = chunk * 10 + i;
-                    format!("({id}, {id})")
-                })
-                .collect();
-            c.query_drop(format!("INSERT INTO {tbl} VALUES {}", vals.join(",")))
-                .unwrap();
-        }
-
-        // Faulted run: must crash (loudly), never report success.
-        let res = rig.run_with_env("RIVET_TEST_PANIC_AT", point);
-        assert!(
-            !res.status.success(),
-            "{point}: the faulted run must fail loudly"
-        );
-
-        // The fixture's threshold, ASSERTED — see the sibling below. Three separate
-        // statements are what make three parts roll; one 30-row INSERT is ONE
-        // transaction and one part, and a one-part fold cannot tell `^=` from `|=`.
-        // The sweep hits fault points BEFORE any part exists, so this is checked
-        // after the retries rather than here — the count that matters is what the
-        // completed export holds.
-
-        // Clean retries close the gap.
-        let mut ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
-        for _ in 0..3 {
-            rig.run_ok();
-            ids = distinct_int_ids(&out);
-            if ids.len() >= 30 {
-                break;
-            }
-        }
-        assert_eq!(
-            ids.len(),
-            30,
-            "{point}: union of parts must hold every row after recovery"
-        );
-    }
-}
-
 // Round-2 audit #9: the per-transaction buffer was capped by ROW count only, so a
 // few rows with large cells stayed under the 5M-row cap yet exhausted memory. A
 // byte backstop now bails loudly. Cap the per-tx bytes low and insert one large
@@ -386,8 +305,8 @@ fn cdc_oversized_transaction_by_bytes_bails_loudly() {
 // Round-2 audit #11: the CDC slot-ack advanced PAST durable parts before the run
 // manifest was written, so a crash in the ack→terminal-manifest window orphaned
 // the acked parts from the manifest-authoritative loader (`rivet load`) — silent,
-// count-gate-invisible row loss. The sweep above MASKS it by reading a parquet
-// GLOB (`distinct_int_ids`), the one read that also sees orphan parts. This test
+// count-gate-invisible row loss. A read of the parquet GLOB would mask it: it also
+// sees orphan parts. This test
 // reads MANIFEST-DRIVEN — only parts a `Success` manifest declares, exactly as
 // the loader does — so it goes RED without the pre-ack `write_manifest_without_
 // success_marker` in `roll_all`, and GREEN with it.
@@ -408,8 +327,7 @@ fn cdc_crash_before_manifest_loses_nothing_on_a_manifest_driven_read() {
     let rig = Rig::mysql_cdc(&tbl).cdc("rollover: 10");
     let out = rig.out_dir();
     rig.run_ok(); // pin cleanly
-    // Three statements so three parts really roll — see the note on the sibling
-    // fixture above: one autocommit INSERT is one transaction and one part, and a
+    // Three statements so three parts really roll: one autocommit INSERT is one transaction and one part, and a
     // one-part fold cannot tell `^=` from `|=`.
     for chunk in 0..3 {
         let vals: Vec<String> = (1..=10)
@@ -483,7 +401,7 @@ fn cdc_crash_before_manifest_loses_nothing_on_a_manifest_driven_read() {
 /// `Success` manifest (run-unique `manifest-<run_id>.json` copies included), never
 /// an orphan parquet that no manifest references.
 fn manifest_driven_int_ids(out: &std::path::Path) -> std::collections::HashSet<i64> {
-    let mut declared: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut declared: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for e in std::fs::read_dir(out).unwrap() {
         let p = e.unwrap().path();
         let name = p

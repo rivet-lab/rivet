@@ -1,10 +1,20 @@
 //! **Layer: Observability**
 
-use super::format_bytes;
 use crate::config::Config;
 use crate::error::Result;
+use crate::error::codes;
 use crate::journal::RunEvent;
+use crate::pipeline::aggregate;
+use crate::pipeline::cdc_tables;
+use crate::pipeline::chunked;
+use crate::pipeline::format_bytes;
+use crate::pipeline::incarnation;
+use crate::pipeline::lost_state;
+use crate::pipeline::planning;
+use crate::pipeline::refilled;
+use crate::pipeline::renamed;
 use crate::state::StateStore;
+use anyhow::OrCode as _;
 
 /// Validate the `--config` path BEFORE opening the state store.
 fn require_config(config_path: &str) -> Result<Config> {
@@ -137,11 +147,11 @@ fn scoped_metrics(
     limit: usize,
 ) -> Result<Vec<crate::state::ExportMetric>> {
     match export_name {
-        Some(name) => state.get_metrics(Some(name), limit),
+        Some(name) => state.get_metrics(Some(crate::state::RunScope::new(name, "")), limit),
         None => scoped_union(
             config,
             limit,
-            |n| state.get_metrics(Some(n), limit),
+            |n| state.get_metrics(Some(crate::state::RunScope::new(n, "")), limit),
             |m| &m.run_at,
         ),
     }
@@ -157,13 +167,16 @@ pub fn show_state(config_path: &str, json: bool) -> Result<()> {
     let state = StateStore::open(config_path)?;
     let states = retain_declared(state.list_all()?, &config, |s| &s.export_name);
     if json {
-        println!("{}", serde_json::to_string_pretty(&states)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&states).or_code(&codes::INTERNAL_RUN_INVARIANT)?
+        );
         return Ok(());
     }
     if states.is_empty() {
         let any_run = config.exports.iter().any(|e| {
             state
-                .get_metrics(Some(&e.name), 1)
+                .get_metrics(Some(crate::state::RunScope::new(&e.name, "")), 1)
                 .map(|m| !m.is_empty())
                 .unwrap_or(false)
         });
@@ -345,7 +358,7 @@ fn reset_family(
     between: impl FnOnce(),
 ) -> Result<()> {
     let claim = |n: &String, done: Option<&str>| {
-        super::chunked::claim_export_progress_saying(state, n, source, "reset its state", done)
+        chunked::claim_export_progress_saying(state, n, source, "reset its state", done)
     };
     #[expect(clippy::expect_used)]
     let (export, children) = family.split_first().expect("the family names the export");
@@ -417,7 +430,7 @@ pub fn accept_state(
     engines: crate::source::engine_interface::Engines,
     config_path: &str,
     export_name: &str,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<()> {
     let config = Config::load_with_params(config_path, params)?;
     require_known_export(&config, config_path, export_name)?;
@@ -451,21 +464,17 @@ pub fn accept_state(
     })?;
     let config_dir = std::path::Path::new(config_path).parent();
     let config_dir = config_dir.unwrap_or_else(|| std::path::Path::new("."));
-    let plan = super::planning::build_plan_coded(engines, &config, export, config_dir, params)?;
+    let plan = planning::build_plan_coded(engines, &config, export, config_dir, params)?;
     let state = StateStore::open(config_path)?;
-    let _held = super::chunked::claim_export_progress(
-        &state,
-        export_name,
-        &source,
-        "accept its edited query",
-    )?;
-    let bound = super::incarnation::bound_to_source(engines, &plan)?;
+    let _held =
+        chunked::claim_export_progress(&state, export_name, &source, "accept its edited query")?;
+    let bound = incarnation::bound_to_source(engines, &plan)?;
     let key = bound.as_ref().unwrap_or(&plan).progress_key();
-    if let Some(message) = super::renamed::accept_renamed(&config, &state, &key)? {
+    if let Some(message) = renamed::accept_renamed(&config, &state, &key)? {
         return journal_acceptance(&state, export_name, message);
     }
     if let Some(message) =
-        super::lost_state::accept_from_the_manifest(&state, &plan, &key, config.load.is_some())?
+        lost_state::accept_from_the_manifest(&state, &plan, &key, config.load.is_some())?
     {
         return journal_acceptance(&state, export_name, message);
     }
@@ -477,7 +486,7 @@ pub fn accept_state(
             None
         }
         crate::state::Accepted::Unchanged => {
-            let moved = super::refilled::accept_the_newest_row(&state, &plan, &key, engines)?;
+            let moved = refilled::accept_the_newest_row(&state, &plan, &key, engines)?;
             if moved.is_none() {
                 println!(
                     "The stored progress of export '{export_name}' already belongs to what it reads now; nothing changed."
@@ -498,7 +507,7 @@ pub fn accept_state(
             if !recreated {
                 return Ok(());
             }
-            super::refilled::accept_the_newest_row(&state, &plan, &key, engines)?
+            refilled::accept_the_newest_row(&state, &plan, &key, engines)?
         }
         crate::state::Accepted::Rekeyed { held, from } => Some(format!(
             "stored progress ({held}) held on source `{}` is moved onto source `{source}` by `rivet state accept`",
@@ -520,15 +529,17 @@ fn accept_captured_tables(
 ) -> Result<()> {
     let state = StateStore::open(config_path)?;
     let source = config.source.state_key();
-    let what = "accept its replaced table";
-    let _held = super::chunked::claim_export_progress(&state, &export.name, &source, what)?;
-    let (was, tables) =
-        super::cdc_tables::CapturedNumbers::read(engines, config, export, &state, None)?;
-    match tables.accept(engines, &was, config, export, &state, config_path)? {
+    let what = "accept its replaced table or added column";
+    let _held = chunked::claim_export_progress(&state, &export.name, &source, what)?;
+    let (was, tables) = cdc_tables::CapturedNumbers::read(engines, config, export, &state, None)?;
+    let replaced = tables.accept(engines, &was, config, export, &state, config_path)?;
+    let added = crate::pipeline::cdc_added::accept(engines, config, export, &state)?;
+    let kept: Vec<String> = replaced.into_iter().chain(added).collect();
+    match (!kept.is_empty()).then(|| kept.join("; ")) {
         Some(message) => journal_acceptance(&state, &export.name, message),
         None => {
             println!(
-                "Export '{}' is a cdc export: it stores a log position, not a cursor, and its tables are the ones it read before, so `state accept` has nothing to keep for it; nothing changed.",
+                "Export '{}' is a cdc export: it stores a log position, not a cursor, and its tables and their columns are the ones it read before, so `state accept` has nothing to keep for it; nothing changed.",
                 export.name
             );
             Ok(())
@@ -575,7 +586,10 @@ pub fn show_files(
         )?,
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&files)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&files).or_code(&codes::INTERNAL_RUN_INVARIANT)?
+        );
         return Ok(());
     }
     if files.is_empty() {
@@ -612,7 +626,7 @@ pub fn show_metrics(
     let state = open_for_export(&config, config_path, export_name)?;
     let metrics = scoped_metrics(&state, &config, export_name, limit)?;
     if json {
-        println!("{}", super::aggregate::metrics_to_json(&metrics)?);
+        println!("{}", aggregate::metrics_to_json(&metrics)?);
         return Ok(());
     }
     if metrics.is_empty() {
@@ -702,7 +716,7 @@ pub fn reset_chunk_checkpoint(config_path: &str, export_name: &str) -> Result<()
     let source = reset_chunks_source(&config, &format!("export '{export_name}'"))?;
     let state = StateStore::open(config_path)?;
     let _held = if seeded!("reset-under-a-live-run", false, true) {
-        Some(super::chunked::claim_export_progress(
+        Some(chunked::claim_export_progress(
             &state,
             export_name,
             &source,
@@ -783,11 +797,11 @@ pub fn reset_chunk_checkpoints_stuck(config_path: &str) -> Result<()> {
         let _held = if seeded!("reset-under-a-live-run", true, false) {
             None
         } else {
-            let Some(held) = super::chunked::try_run_lease(&state, &name, &source)? else {
+            let Some(held) = chunked::try_run_lease(&state, &name, &source)? else {
                 println!(
                     "Skipping '{}': {} is in progress in a live rivet process, so its checkpoint is not stuck.",
                     name,
-                    super::chunked::live_run_label(&state, &name, &source)?
+                    chunked::live_run_label(&state, &name, &source)?
                 );
                 continue;
             };
@@ -834,7 +848,10 @@ pub fn show_chunk_checkpoint(config_path: &str, export_name: &str, json: bool) -
                 })
             }
         };
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).or_code(&codes::INTERNAL_RUN_INVARIANT)?
+        );
         return Ok(());
     }
     println!(
@@ -1321,6 +1338,8 @@ exports:
                 format: "parquet",
                 compression: Some("zstd"),
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         drop(state);
@@ -1462,6 +1481,8 @@ exports:
                     format: "parquet",
                     compression: None,
                     cursor_high: None,
+                    content_fingerprint: "",
+                    content_md5: "",
                 })
                 .unwrap();
         };
@@ -2145,7 +2166,7 @@ exports:
     fn state_accept_keeps_the_cursor_and_journals_the_acceptance() {
         let (dir, config_path) = setup_dir();
         let url = "url: mysql://localhost/testdb";
-        let by = |column: &str| -> std::collections::HashMap<String, String> {
+        let by = |column: &str| -> std::collections::BTreeMap<String, String> {
             [("cursor".to_string(), column.to_string())].into()
         };
         let key = |filter: &str, column: &str| {

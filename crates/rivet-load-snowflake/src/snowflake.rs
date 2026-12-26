@@ -1,11 +1,11 @@
 //! Snowflake loader.
 
-use super::snowflake_rest::SnowflakeApi;
 use crate::config::capability::EngineCapabilities as _;
 use crate::host_env::EnvVar;
 use crate::load::TargetLoader;
+use crate::snowflake_rest::SnowflakeApi;
 use crate::types::target::{SfType, TargetColumnSpec, TargetType};
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 /// Loads Rivet Parquet from GCS into Snowflake.
 #[derive(Debug, Default, Clone)]
@@ -135,7 +135,7 @@ impl SnowflakeLoader {
                 &self.account,
                 &self.user,
                 &self.private_key_path,
-                super::snowflake_rest::Context {
+                crate::snowflake_rest::Context {
                     database: self.database.clone(),
                     schema: self.schema.clone(),
                     role: self.role.clone(),
@@ -188,13 +188,21 @@ impl SnowflakeLoader {
         let rows = answer
             .get(0)
             .and_then(serde_json::Value::as_array)
-            .with_context(|| format!("Snowflake answered `{sql}` without a result set"))?;
+            .ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                    format!("Snowflake answered `{sql}` without a result set"),
+                )
+            })?;
         for row in rows {
             let listed = row
                 .get("name")
                 .and_then(serde_json::Value::as_str)
-                .with_context(|| {
-                    format!("Snowflake answered `{sql}` with a row that has no name")
+                .ok_or_else(|| {
+                    crate::error::coded(
+                        crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                        format!("Snowflake answered `{sql}` with a row that has no name"),
+                    )
                 })?;
             if listed == name {
                 return Ok(true);
@@ -236,8 +244,12 @@ impl TargetLoader for SnowflakeLoader {
         let sql =
             crate::load::before_write(self.build_materialize_sql(table, &staging, specs, uris))?;
         let landed = self.run_sql(&sql).and_then(|result| {
-            let rows = extract_count(&result)
-                .context("COPY ran but the row count could not be read from the answer")?;
+            let rows = extract_count(&result).ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                    "COPY ran but the row count could not be read from the answer",
+                )
+            })?;
             crate::load::check_staged_rows(&self.fqtn(table), rows, expected_rows, || ())?;
             if seeded!("snowflake-full-load-empties-before-copy", false, true) {
                 self.run_sql(&self.build_clone_in_sql(table, &staging))?;
@@ -269,11 +281,19 @@ impl TargetLoader for SnowflakeLoader {
             ))?;
         }
         let result = self.run_sql(&sql)?;
-        let before = extract_named(&result, "BEFORE_")
-            .context("CDC load ran but the pre-append count (BEFORE_) could not be read")?;
-        let after = extract_named(&result, "AFTER_")
-            .context("CDC load ran but the post-append count (AFTER_) could not be read")?;
-        Ok(after.saturating_sub(before))
+        let before = extract_named(&result, "BEFORE_").ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "CDC load ran but the pre-append count (BEFORE_) could not be read",
+            )
+        })?;
+        let after = extract_named(&result, "AFTER_").ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "CDC load ran but the post-append count (AFTER_) could not be read",
+            )
+        })?;
+        crate::load::rows_added(&format!("{table}__changes"), before, after)
     }
 
     fn changes_has_prior_changes(&self, table: &str) -> Result<bool> {
@@ -285,25 +305,38 @@ impl TargetLoader for SnowflakeLoader {
             return Ok(false);
         }
         let v = self.run_sql(&self.build_prior_changes_sql(table))?;
-        extract_named(&v, "PROBE_")
-            .map(|n| n > 0)
-            .context("re-baseline probe ran but PROBE_ was not in the answer")
+        extract_named(&v, "PROBE_").map(|n| n > 0).ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "re-baseline probe ran but PROBE_ was not in the answer",
+            )
+        })
     }
 
     fn object_kind(&self, table: &str) -> Result<crate::load::ObjectKind> {
         let v = self.run_sql(&self.build_object_kind_sql(table))?;
-        crate::load::ObjectKind::from_probe(
-            extract_named(&v, "KIND_")
-                .context("object-kind probe ran but KIND_ was not in the answer")?,
-        )
+        crate::load::ObjectKind::from_probe(extract_named(&v, "KIND_").ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "object-kind probe ran but KIND_ was not in the answer",
+            )
+        })?)
     }
 
     fn column_overlap(&self, table: &str, names: &[&str]) -> Result<(u64, u64)> {
         let v = self.run_sql(&self.build_column_overlap_sql(table, names))?;
-        let total = extract_named(&v, "TOTAL_")
-            .context("column probe ran but TOTAL_ was not in the answer")?;
-        let matched = extract_named(&v, "MATCHED_")
-            .context("column probe ran but MATCHED_ was not in the answer")?;
+        let total = extract_named(&v, "TOTAL_").ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "column probe ran but TOTAL_ was not in the answer",
+            )
+        })?;
+        let matched = extract_named(&v, "MATCHED_").ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "column probe ran but MATCHED_ was not in the answer",
+            )
+        })?;
         Ok((total, matched))
     }
 
@@ -316,8 +349,12 @@ impl TargetLoader for SnowflakeLoader {
             wh = self.warehouse,
             fqtn = self.fqtn(table),
         );
-        extract_named(&self.run_sql(&sql)?, "N_")
-            .context("row count ran but N_ was not in the answer")
+        extract_named(&self.run_sql(&sql)?, "N_").ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "row count ran but N_ was not in the answer",
+            )
+        })
     }
 
     fn flag_absent_from_buffer(
@@ -328,11 +365,19 @@ impl TargetLoader for SnowflakeLoader {
     ) -> Result<u64> {
         let sql = self.build_flag_absent_sql(table, specs, pk);
         let result = self.run_sql(&sql)?;
-        let before = extract_named(&result, "BEFORE_")
-            .context("tombstones ran but the pre-insert count (BEFORE_) could not be read")?;
-        let after = extract_named(&result, "AFTER_")
-            .context("tombstones ran but the post-insert count (AFTER_) could not be read")?;
-        Ok(after.saturating_sub(before))
+        let before = extract_named(&result, "BEFORE_").ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "tombstones ran but the pre-insert count (BEFORE_) could not be read",
+            )
+        })?;
+        let after = extract_named(&result, "AFTER_").ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "tombstones ran but the post-insert count (AFTER_) could not be read",
+            )
+        })?;
+        crate::load::rows_added(&format!("{table}__changes"), before, after)
     }
 
     fn compact(
@@ -387,8 +432,12 @@ impl TargetLoader for SnowflakeLoader {
             if !wanted {
                 return Ok(0);
             }
-            extract_named(&result, key)
-                .with_context(|| format!("compaction ran but {key} was not in snow's output"))
+            extract_named(&result, key).ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                    format!("compaction ran but {key} was not in snow's output"),
+                )
+            })
         };
         let rows = named("CHANGES_", buffer)?;
         let recovered = named("RECOVERED_", leftover)?;
@@ -1103,6 +1152,7 @@ mod tests {
             status: TargetStatus::Ok,
             note: None,
             cast_sql: None,
+            fill: None,
         }
     }
 
@@ -1403,6 +1453,7 @@ mod tests {
             status: TargetStatus::Ok,
             note: None,
             cast_sql: None,
+            fill: None,
         }
     }
 
@@ -1918,12 +1969,11 @@ mod tests {
         assert!(sent[0].contains(held), "{}", sent[0]);
         assert!(sent[1].contains("BEFORE_"), "{}", sent[1]);
         let lost = Stand::scripted(&[("BEFORE_", 0, &answer(r#"{"BEFORE_":14,"AFTER_":10}"#), "")]);
-        assert_eq!(
-            lost.loader()
-                .append_changelog("t", &specs, &uris, &[], None)
-                .unwrap(),
-            0
-        );
+        let err = lost
+            .loader()
+            .append_changelog("t", &specs, &uris, &[], None)
+            .unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_LOAD_COUNT_MISMATCH", 3);
         let unread = Stand::scripted(&[("BEFORE_", 0, &answer(r#"{"AFTER_":10}"#), "")]);
         let err = unread
             .loader()
@@ -2038,7 +2088,6 @@ mod tests {
                 uris: &[],
                 pk: &[],
                 expected_delta: None,
-                cleanup: None,
                 ownership: crate::load::Ownership::Own,
                 outranks_held: false,
             },

@@ -1,5 +1,8 @@
 //! Oracle result metadata → Rivet/Arrow types, and fetched rows → Arrow batches.
 
+use crate::error::codes;
+use crate::source::oracle;
+use anyhow::OrCode as _;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -12,9 +15,9 @@ use arrow::datatypes::{DataType, Schema, TimeUnit as ArrowTimeUnit};
 use arrow::record_batch::RecordBatch;
 use oracledb::{Metadata, OracleIntervalDS, OracleIntervalYM, OracleNumber, OracleTimestamp, Row};
 
-use super::Ora;
-use super::kind::{DRIVER_TYPES, OraKind, label_of, native_label};
 use crate::error::Result;
+use crate::source::oracle::Ora;
+use crate::source::oracle::kind::{DRIVER_TYPES, OraKind, label_of, native_label};
 use crate::types::decimal::decimal_str_to_scaled_i128;
 use crate::types::kind::CommonKind;
 use crate::types::{
@@ -37,15 +40,21 @@ pub(super) fn oracle_type_to_rivet(
     native: &str,
     overrides: &ColumnOverrides,
 ) -> crate::error::Result<RivetType> {
-    crate::types::resolve_column(&super::OracleEngine, overrides, meta.name(), native, || {
-        autodetect(
-            OraKind::of(meta),
-            native,
-            meta.precision(),
-            meta.scale(),
-            &native_label(meta),
-        )
-    })
+    crate::types::resolve_column(
+        &oracle::OracleEngine,
+        overrides,
+        meta.name(),
+        native,
+        || {
+            autodetect(
+                OraKind::of(meta),
+                native,
+                meta.precision(),
+                meta.scale(),
+                &native_label(meta),
+            )
+        },
+    )
 }
 
 /// The precision and scale of a `NUMBER` of each kind a declared one is read as.
@@ -459,7 +468,7 @@ fn append_raw_of_width(
     width: i32,
     name: &str,
 ) -> Result<()> {
-    b.append_value(v).map_err(|_| {
+    b.append_value(v).map_err(|_other_width| {
         crate::error::coded(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
             format!(
@@ -481,7 +490,7 @@ fn date_days(t: &Stamp, name: &str) -> Result<i32> {
          declare it `timestamp`, or select TRUNC({name}) in a `query:`"
         )
     }
-    i32::try_from(dt.and_utc().timestamp() / 86_400).map_err(Into::into)
+    i32::try_from(dt.and_utc().timestamp() / 86_400).or_code(&codes::INTERNAL_VALUE_CONVERTER)
 }
 
 /// Oracle's own `SYYYY-MM-DD"T"HH24:MI:SS.FF` text of a timestamp: 6 fractional digits, 9 when finer.
@@ -553,7 +562,7 @@ fn number_f64(column: &str, text: &str) -> Result<f64> {
 
 /// The integer an Oracle NUMBER's text holds, or a coded refusal naming the column when it holds a fraction or overflows `T`.
 fn integer<T: std::str::FromStr>(column: &str, text: &str) -> Result<T> {
-    text.parse::<T>().map_err(|_| {
+    text.parse::<T>().map_err(|_not_a_number| {
         crate::error::coded(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
             format!(
@@ -655,6 +664,11 @@ fn date_column(rows: &[Row], idx: usize, name: &str, ltz: bool) -> Result<ArrayR
     Ok(Arc::new(b.finish()))
 }
 
+/// What Arrow's builder made, or its refusal as a bug of rivet.
+fn built<T>(made: std::result::Result<T, arrow::error::ArrowError>) -> Result<T> {
+    made.or_code(&codes::INTERNAL_TYPE_BUILDER)
+}
+
 /// One Arrow column from the fetched rows, typed by `dt`.
 fn build_column(
     rows: &[Row],
@@ -694,8 +708,8 @@ fn build_column(
             Arc::new(b.finish())
         }
         DataType::Decimal128(p, s) => {
-            let mut b =
-                Decimal128Builder::with_capacity(rows.len()).with_precision_and_scale(*p, *s)?;
+            let b = Decimal128Builder::with_capacity(rows.len());
+            let mut b = built(b.with_precision_and_scale(*p, *s))?;
             for r in rows {
                 match number(r)? {
                     Some(text) => {
@@ -857,7 +871,7 @@ pub(super) fn rows_to_batch(
             )
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(RecordBatch::try_new(Arc::clone(schema), columns)?)
+    RecordBatch::try_new(Arc::clone(schema), columns).or_code(&codes::INTERNAL_TYPE_BUILDER)
 }
 
 #[cfg(test)]
@@ -1521,8 +1535,11 @@ mod tests {
 
 #[cfg(test)]
 mod renderer_twins {
-    use super::Stamp;
-    use super::{interval_ym_iso, timestamp_datetime, timestamp_text, upper_hex};
+    use crate::source::oracle::arrow_convert;
+    use crate::source::oracle::arrow_convert::Stamp;
+    use crate::source::oracle::arrow_convert::{
+        interval_ym_iso, timestamp_datetime, timestamp_text, upper_hex,
+    };
     use crate::types::{hex_bytes, iso_timestamp_nanos, iso8601_duration};
 
     /// Byte strings every hex twin is fed.
@@ -1539,7 +1556,10 @@ mod renderer_twins {
             (9999, true, "9999-06-07T08:09:10.123456789Z"),
         ] {
             let t = Stamp::new(y, 6, 7, 8, 9, 10, 123_456_789);
-            assert_eq!(super::timestamp_iso_nanos(&t, zoned).expect("text"), want);
+            assert_eq!(
+                arrow_convert::timestamp_iso_nanos(&t, zoned).expect("text"),
+                want
+            );
         }
     }
 
