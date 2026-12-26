@@ -366,7 +366,7 @@ fn text_of(v: ValueRef<'_>, cast: &str, table: &str, column: &str) -> Result<Opt
             "\\x{}",
             b.iter().map(|x| format!("{x:02x}")).collect::<String>()
         )),
-        ValueRef::Blob(b) => Some(String::from_utf8(b.to_vec()).map_err(|_| {
+        ValueRef::Blob(b) => Some(String::from_utf8(b.to_vec()).map_err(|_not_utf8| {
             crate::error::coded(
                 crate::error::codes::STATE_FILE_CORRUPT,
                 format!(

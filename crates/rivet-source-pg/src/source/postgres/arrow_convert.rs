@@ -168,7 +168,7 @@ fn side_a<T>(cell: Result<Option<T>>) -> Option<T> {
 
 /// Narrow a widened integer to the declared width, refusing a value that does not fit.
 fn narrow_int<T: TryFrom<i64>>(v: i64, col: &str, wire: &str, declared: &str) -> Result<T> {
-    T::try_from(v).map_err(|_| {
+    T::try_from(v).map_err(|_too_large| {
         anyhow::Error::new(crate::error::CodedError::new(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
             format!(

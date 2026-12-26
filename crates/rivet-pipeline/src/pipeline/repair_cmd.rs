@@ -1,6 +1,6 @@
 //! `rivet repair` — targeted re-export of reconcile mismatches (Epic H).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::Config;
@@ -36,7 +36,7 @@ pub fn run_repair_command(
     engines: crate::source::engine_interface::Engines,
     config_path: &str,
     export_name: &str,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
     report_source: RepairReportSource,
     execute: bool,
     format: RepairOutputFormat,
@@ -291,7 +291,7 @@ fn finish_repair_manifest(
     destination: &crate::config::DestinationConfig,
     repaired: &[(i64, Vec<ManifestPart>)],
     chunk_run_id: Option<&str>,
-    repair_checksums: &std::collections::BTreeMap<String, u64>,
+    repair_checksums: &BTreeMap<String, u64>,
     repair_key: Option<&str>,
 ) -> Result<()> {
     record_repair_parts_in_manifest(
@@ -334,7 +334,7 @@ fn record_repair_parts_in_manifest(
     destination: &crate::config::DestinationConfig,
     repaired: &[(i64, Vec<ManifestPart>)],
     chunk_run_id: Option<&str>,
-    repair_checksums: &std::collections::BTreeMap<String, u64>,
+    repair_checksums: &BTreeMap<String, u64>,
     repair_key: Option<&str>,
 ) -> Result<()> {
     let dest = crate::destination::create_destination(destination)?;
@@ -478,7 +478,7 @@ fn superseded_checksums(
     dest: &dyn crate::destination::Destination,
     manifest: &RunManifest,
     superseded: &[usize],
-) -> Option<std::collections::BTreeMap<String, u64>> {
+) -> Option<BTreeMap<String, u64>> {
     use std::io::Write;
 
     if superseded.is_empty() || manifest.column_checksums.is_none() {
@@ -524,9 +524,9 @@ fn superseded_checksums(
 /// Fold the repair parts' Form-B checksums into the manifest, or drop the record when it cannot cover them truthfully.
 fn fold_repair_checksums(
     manifest: &mut RunManifest,
-    repair: &std::collections::BTreeMap<String, u64>,
+    repair: &BTreeMap<String, u64>,
     repair_key: Option<&str>,
-    superseded: Option<&std::collections::BTreeMap<String, u64>>,
+    superseded: Option<&BTreeMap<String, u64>>,
 ) {
     let Some(recorded) = manifest.column_checksums.as_mut() else {
         return;
@@ -1359,7 +1359,7 @@ mod tests {
 
         let prefix = dir.path().join("prefix");
         std::fs::create_dir_all(&prefix).unwrap();
-        let empty = std::collections::BTreeMap::new();
+        let empty = BTreeMap::new();
         let err = record_repair_parts_in_manifest(&dest_cfg(&prefix), &[], None, &empty, None)
             .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_MISSING", 1);
@@ -1565,7 +1565,7 @@ mod tests {
         let prefix = dir.path().join("prefix");
         std::fs::create_dir_all(&prefix).unwrap();
         std::fs::write(prefix.join(MANIFEST_FILENAME), b"{not a manifest").unwrap();
-        let empty = std::collections::BTreeMap::new();
+        let empty = BTreeMap::new();
         let parts = vec![(1, vec![mpart(0, "orders_chunk1.parquet", 3)])];
         let err =
             finish_repair_manifest(&dest_cfg(&prefix), &parts, None, &empty, None).unwrap_err();

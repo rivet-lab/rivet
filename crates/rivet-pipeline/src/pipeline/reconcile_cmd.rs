@@ -1,6 +1,6 @@
 //! `rivet reconcile` — partition/window reconciliation (Epic F).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::{Config, ExportConfig};
@@ -25,7 +25,7 @@ pub fn run_reconcile_command(
     engines: crate::source::engine_interface::Engines,
     config_path: &str,
     export_name: &str,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
     format: ReconcileOutputFormat,
 ) -> Result<()> {
     let config = Config::load_with_params(config_path, params)?;

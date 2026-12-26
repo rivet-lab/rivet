@@ -1665,9 +1665,9 @@ fn shared_harness_items() -> &'static HashMap<String, Item> {
     ITEMS.get_or_init(|| {
         let mut items = HashMap::new();
         for p in super::source_tree::files("tests/common", "rs") {
-            for (k, v) in numbered_items(super::source_tree::text(p).unwrap_or_default()) {
-                items.entry(k).or_insert(v);
-            }
+            let mut of = numbered_items(crate::source_tree::text(p).unwrap_or_default());
+            of.extend(items);
+            items = of;
         }
         items
     })

@@ -81,7 +81,10 @@ pub fn split_host_port(hosts: &str, default_port: u16) -> Result<(&str, u16), &s
         },
     };
     match port {
-        Some(p) => p.parse::<u16>().map(|port| (host, port)).map_err(|_| p),
+        Some(p) => p
+            .parse::<u16>()
+            .map(|port| (host, port))
+            .map_err(|_not_a_port| p),
         None => Ok((host, default_port)),
     }
 }

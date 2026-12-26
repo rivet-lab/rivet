@@ -236,7 +236,7 @@ pub(crate) fn lower_bound_hedge(attempt_n: usize, placeholder_n: usize) -> Optio
 pub(crate) fn predict_items<'a>(
     state: &crate::state::StateStore,
     exports: impl IntoIterator<Item = (&'a str, bool)>,
-    split_seeds: &std::collections::HashMap<String, PredictedFrom>,
+    split_seeds: &std::collections::BTreeMap<String, PredictedFrom>,
 ) -> Vec<(PoolItem, PredictedFrom)> {
     let mut realized_of: std::collections::BTreeMap<&str, usize> =
         std::collections::BTreeMap::new();
@@ -718,7 +718,7 @@ mod prediction_tests {
     #[test]
     fn predict_items_seeds_split_units_and_includes_history_less_exports() {
         let s = store_with(&[("giant", "r1", 900_000, "success")]);
-        let seeds = std::collections::HashMap::from([(
+        let seeds = std::collections::BTreeMap::from([(
             "giant#0".to_string(),
             PredictedFrom::SeededSplit(450.0),
         )]);
@@ -756,7 +756,7 @@ mod prediction_tests {
             "fixture: the giant must be unmeasured, got {giant_from:?}"
         );
         let share = giant_from.secs() / 4.0;
-        let seeds: std::collections::HashMap<String, PredictedFrom> = (0..4)
+        let seeds: std::collections::BTreeMap<String, PredictedFrom> = (0..4)
             .map(|i| (format!("giant#{i}"), split_unit_from(&giant_from, share)))
             .collect();
         let names: Vec<String> = (0..4).map(|i| format!("giant#{i}")).collect();
@@ -809,7 +809,7 @@ mod prediction_tests {
         ]);
         let giant_from = predict_secs(&s, "giant");
         let share = giant_from.secs() / 3.0;
-        let seeds: std::collections::HashMap<String, PredictedFrom> = (0..3)
+        let seeds: std::collections::BTreeMap<String, PredictedFrom> = (0..3)
             .map(|i| (format!("giant#{i}"), split_unit_from(&giant_from, share)))
             .collect();
         let names: Vec<String> = (0..3).map(|i| format!("giant#{i}")).collect();
@@ -871,7 +871,7 @@ mod prediction_tests {
         fn exports_of(names: &[String]) -> Vec<(&str, bool)> {
             names.iter().map(|n| (n.as_str(), true)).collect()
         }
-        let seeds: std::collections::HashMap<String, PredictedFrom> = (0..3)
+        let seeds: std::collections::BTreeMap<String, PredictedFrom> = (0..3)
             .map(|i| {
                 (
                     format!("giant#{i}"),
@@ -921,7 +921,7 @@ mod prediction_tests {
         }
 
         let two: Vec<String> = (0..2).map(|i| format!("giant#{i}")).collect();
-        let seeds2: std::collections::HashMap<String, PredictedFrom> = two
+        let seeds2: std::collections::BTreeMap<String, PredictedFrom> = two
             .iter()
             .map(|n| (n.clone(), split_unit_from(&giant_from, 900.0)))
             .collect();

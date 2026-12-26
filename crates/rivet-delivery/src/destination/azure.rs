@@ -116,10 +116,13 @@ pub(crate) struct AzureBackend;
 
 /// Read a credential from an env var into a [`crate::secret::Secret`].
 fn read_credential_env(env_name: &str, label: &str) -> Result<crate::secret::Secret> {
-    let value = crate::host_env::operator_var(env_name).map_err(|_| {
+    let value = crate::host_env::operator_var(env_name).map_err(|e| {
         crate::error::coded(
             crate::error::codes::CONFIG_SECRET_UNSET,
-            format!("env var '{}' not set for Azure {}", env_name, label),
+            format!(
+                "env var '{env_name}' for Azure {label} {}",
+                crate::host_env::why_unreadable(&e)
+            ),
         )
     })?;
     let secret = crate::secret::Secret::new(value);

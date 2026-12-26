@@ -562,19 +562,24 @@ fn ask_within(
     target: &plan::LoadTarget,
     credential: &crate::config::DestinationCredential,
 ) -> Result<Option<Missing>> {
+    use std::sync::mpsc::RecvTimeoutError;
     let (tx, rx) = std::sync::mpsc::channel();
     let (ask, target, credential) = (Arc::clone(ask), target.clone(), credential.clone());
     std::thread::spawn(move || {
         let _ = tx.send(ask(&target, &credential));
     });
-    rx.recv_timeout(left).map_err(|_| {
-        crate::error::coded(
+    rx.recv_timeout(left).map_err(|e| match e {
+        RecvTimeoutError::Timeout => crate::error::coded(
             crate::error::codes::LOAD_WAREHOUSE_UNAVAILABLE,
             format!(
                 "no answer within the {} s budget of the check",
                 budget.as_secs()
             ),
-        )
+        ),
+        RecvTimeoutError::Disconnected => crate::error::coded(
+            crate::error::codes::INTERNAL_LOAD_INVARIANT,
+            "the check of the warehouse stopped before it had an answer",
+        ),
     })?
 }
 
@@ -1228,4 +1233,46 @@ pub fn scheme_of(uri: &str) -> &str {
 #[allow(private_interfaces)]
 pub fn open_store(dest: &crate::config::DestinationConfig) -> Result<GcsStore> {
     GcsStore::new(dest)
+}
+
+#[cfg(test)]
+mod ask_within_tests {
+    use super::*;
+
+    /// A check whose thread died says so; only a check that ran out of time names the budget.
+    #[test]
+    fn a_dead_check_is_not_reported_as_a_slow_warehouse() {
+        let budget = std::time::Duration::from_secs(20);
+        let target = plan::LoadTarget::Bigquery {
+            project: "p".into(),
+            dataset: "d".into(),
+        };
+        let ambient = crate::config::DestinationCredential::Ambient;
+        let dead: Arc<Ask> = Arc::new(|_, _| std::panic::resume_unwind(Box::new("gone")));
+        let e = ask_within(budget, budget, &dead, &target, &ambient)
+            .err()
+            .unwrap();
+        crate::error::assert_coded(&e, "RIVET_INTERNAL_LOAD_INVARIANT", 6);
+        assert!(
+            e.to_string().contains("stopped before it had an answer"),
+            "{e}"
+        );
+        let slow: Arc<Ask> = Arc::new(|_, _| {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            Ok(None)
+        });
+        let e = ask_within(
+            std::time::Duration::from_millis(50),
+            budget,
+            &slow,
+            &target,
+            &ambient,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            e.to_string().contains("no answer within the 20 s budget"),
+            "{e}"
+        );
+    }
 }

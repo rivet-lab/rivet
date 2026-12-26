@@ -208,7 +208,7 @@ pub fn row_hash_array(batch: &RecordBatch, cols: &[String]) -> Result<ArrayRef> 
     let idx: Vec<usize> = cols
         .iter()
         .map(|c| {
-            batch.schema().index_of(c).map_err(|_| {
+            batch.schema().index_of(c).map_err(|_absent| {
                 crate::error::coded(
                     crate::error::codes::INTERNAL_RUN_INVARIANT,
                     format!("row_hash: column '{c}' vanished from the batch schema"),

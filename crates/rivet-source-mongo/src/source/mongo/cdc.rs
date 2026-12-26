@@ -535,7 +535,7 @@ async fn server_identity(
             .database(db)
             .run_command(doc! { "isMaster": 1 })
             .await
-            .map_err(|_| hello_err),
+            .map_err(|_is_master_err| hello_err),
     }
 }
 

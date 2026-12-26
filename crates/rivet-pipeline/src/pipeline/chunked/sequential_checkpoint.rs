@@ -74,13 +74,13 @@ pub(crate) fn run_chunked_sequential_checkpoint(
             std::thread::sleep(Duration::from_secs(5));
         }
 
-        let start: i64 = sk.parse().map_err(|_| {
+        let start: i64 = sk.parse().map_err(|_not_a_number| {
             crate::error::coded(
                 crate::error::codes::STATE_CHUNK_WINDOWS_BROKEN,
                 format!("chunk {}: invalid start_key {:?}", chunk_index, sk),
             )
         })?;
-        let end: i64 = ek.parse().map_err(|_| {
+        let end: i64 = ek.parse().map_err(|_not_a_number| {
             crate::error::coded(
                 crate::error::codes::STATE_CHUNK_WINDOWS_BROKEN,
                 format!("chunk {}: invalid end_key {:?}", chunk_index, ek),

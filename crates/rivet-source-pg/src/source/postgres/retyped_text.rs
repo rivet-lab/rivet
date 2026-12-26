@@ -1,6 +1,6 @@
 //! The `test_decoding` half of [`retyped`](super::retyped): a printed cell cast by the server to the type its column has now.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use postgres::Client;
 use postgres::types::Type;
@@ -233,7 +233,7 @@ impl RetypedText {
         if mine.iter().all(|(key, _)| self.done.contains_key(key)) {
             return Ok(!mine.is_empty());
         }
-        let mut cells: HashMap<Key, TypeNow> = mine.into_iter().collect();
+        let mut cells: BTreeMap<Key, TypeNow> = mine.into_iter().collect();
         for row in ahead {
             let Some(next) = tokenize(row.get(1)) else {
                 continue;
@@ -249,7 +249,11 @@ impl RetypedText {
     }
 
     /// Look up the labels of `cells` not met before among the built-in types.
-    fn learn_built_in(&mut self, client: &mut Client, cells: &HashMap<Key, TypeNow>) -> Result<()> {
+    fn learn_built_in(
+        &mut self,
+        client: &mut Client,
+        cells: &BTreeMap<Key, TypeNow>,
+    ) -> Result<()> {
         let unmet: HashSet<&String> = cells
             .keys()
             .map(|(label, _, _)| label)
@@ -273,9 +277,9 @@ impl RetypedText {
     }
 
     /// Cast `cells` and hold each answer; a cell of a type that is not built in is left as it is.
-    fn cast(&mut self, client: &mut Client, cells: HashMap<Key, TypeNow>) -> Result<()> {
+    fn cast(&mut self, client: &mut Client, cells: BTreeMap<Key, TypeNow>) -> Result<()> {
         let mut casts: Vec<Cast> = Vec::new();
-        let mut keys: HashMap<Asked, Key> = HashMap::new();
+        let mut keys: BTreeMap<Asked, Key> = BTreeMap::new();
         for (key, to) in cells {
             let Some(Some(from)) = self.built_in.get(&key.0) else {
                 continue;
@@ -293,15 +297,14 @@ impl RetypedText {
             let asked = (place(&mut casts, cast), true, text.as_bytes().to_vec());
             keys.insert(asked, key);
         }
-        for (asked, cell) in print_casts(client, &casts, keys.keys().cloned().collect())? {
-            let answer = match cell {
-                Cell::Text(text) => Ok(String::from_utf8_lossy(&text).into_owned()),
-                Cell::Refused(why) => Err(why),
-                Cell::Null | Cell::ToastUnchanged | Cell::Binary(_) => continue,
+        let mut printed = print_casts(client, &casts, keys.keys().cloned().collect())?;
+        for (asked, key) in keys {
+            let answer = match printed.remove(&asked) {
+                Some(Cell::Text(text)) => Ok(String::from_utf8_lossy(&text).into_owned()),
+                Some(Cell::Refused(why)) => Err(why),
+                None | Some(Cell::Null | Cell::ToastUnchanged | Cell::Binary(_)) => continue,
             };
-            if let Some(key) = keys.remove(&asked) {
-                self.done.insert(key, answer);
-            }
+            self.done.insert(key, answer);
         }
         Ok(())
     }

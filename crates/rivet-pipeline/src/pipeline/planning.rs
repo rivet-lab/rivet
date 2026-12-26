@@ -1,7 +1,7 @@
 //! The decisions `run` takes before its first write, taken by `check`, `doctor` and `plan` through the same functions.
 
 use super::cdc_admission::{AdmittedStream, Asker, Stream};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::{Config, ExportConfig, ExportMode};
@@ -58,7 +58,7 @@ pub(crate) fn plan_batch_export(
     export: &ExportConfig,
     config_dir: &Path,
     flags: PlanFlags,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
 ) -> Result<PlannedExport> {
     if flags.validate || flags.reconcile {
         refuse_unvalidatable_export(export)?;
@@ -99,7 +99,7 @@ pub(crate) fn admit_columns(
     plan: &ResolvedRunPlan,
     export: &ExportConfig,
     config_dir: &Path,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
     strict: bool,
 ) -> Result<()> {
     crate::plan::type_probe::refuse_override_wire_mismatch_on(
@@ -201,7 +201,7 @@ pub(crate) fn select_exports(
     config: &Config,
     export_name: Option<&str>,
     config_dir: &Path,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
 ) -> Result<Vec<ExportConfig>> {
     RunSet::select(config, export_name)?.in_process(engines, &config.source, config_dir, params)
 }
@@ -226,7 +226,7 @@ pub fn plan_and_admit(
     export: &ExportConfig,
     config_dir: &Path,
     flags: PlanFlags,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
 ) -> Result<AdmittedExport> {
     #[expect(clippy::as_conversions)]
     plan_batch_export(
@@ -277,7 +277,7 @@ fn refuse_recorded_unit(
     config: &Config,
     export: &ExportConfig,
     config_dir: &Path,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
 ) -> Result<()> {
     let Some(state) = state else {
         return Ok(());
@@ -294,7 +294,7 @@ fn refuse_stream_columns(
     config: &Config,
     export: &ExportConfig,
     config_dir: &Path,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
 ) -> Result<()> {
     if seeded!("check-skips-the-stream-columns", true, false) {
         return Ok(());
@@ -336,7 +336,7 @@ pub fn plan_run(
     config: &Config,
     config_path: &str,
     export_name: Option<&str>,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
     flags: PlanFlags,
     whole_run: bool,
 ) -> Result<Vec<(String, Result<AdmittedExport>)>> {
@@ -450,7 +450,7 @@ pub(crate) fn build_plan_coded(
     config: &crate::config::Config,
     export: &crate::config::ExportConfig,
     config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
 ) -> crate::error::Result<crate::plan::ResolvedRunPlan> {
     crate::plan::build_plan(engines.of, config, export, config_dir, params)
         .map_err(missing_relation_of(export))

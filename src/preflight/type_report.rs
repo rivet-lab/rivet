@@ -20,7 +20,7 @@ pub(crate) fn refuse_override_wire_mismatch(
     export: &ExportConfig,
     column_overrides: &ColumnOverrides,
     config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<()> {
     if column_overrides.is_empty() {
         return Ok(());
@@ -49,7 +49,7 @@ pub(crate) fn refuse_override_wire_mismatch(
 pub struct ReportContext<'a> {
     pub target: Option<ExportTarget>,
     pub config_dir: &'a std::path::Path,
-    pub params: Option<&'a std::collections::HashMap<String, String>>,
+    pub params: Option<&'a std::collections::BTreeMap<String, String>>,
     pub on_unresolved: OnUnresolvedCapture,
 }
 
@@ -135,7 +135,7 @@ pub(crate) fn refuse_inexact_load_keys(
     export: &ExportConfig,
     column_overrides: &ColumnOverrides,
     config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<()> {
     if admits_load_keys(config, export) {
         refuse_captured_units(

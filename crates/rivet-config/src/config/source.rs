@@ -364,12 +364,13 @@ impl SourceConfig {
                     });
                     resolve_env_vars(p.expose())?
                 }
-                (None, Some(env), None) => crate::host_env::operator_var(env).map_err(|_| {
+                (None, Some(env), None) => crate::host_env::operator_var(env).map_err(|e| {
                     crate::error::coded(
                         crate::error::codes::CONFIG_SECRET_UNSET,
                         format!(
-                            "source: env var '{0}' is not set (referenced by password_env).\n  Hint: export the value before running, e.g.\n      export {0}='your-database-password'",
-                            env
+                            "source: env var '{0}' {1} (referenced by password_env).\n  Hint: export the value before running, e.g.\n      export {0}='your-database-password'",
+                            env,
+                            crate::host_env::why_unreadable(&e)
                         ),
                     )
                 })?,
@@ -504,12 +505,13 @@ impl SourceConfig {
         let (raw, source) = match (&self.url, &self.url_env, &self.url_file, &self.url_secret) {
             (Some(_), None, None, None) => (self.inline_url_text(), UrlSource::InlineYaml),
             (None, Some(env), None, None) => (
-                crate::host_env::operator_var(env).map_err(|_| {
+                crate::host_env::operator_var(env).map_err(|e| {
                     crate::error::coded(
                         crate::error::codes::CONFIG_SECRET_UNSET,
                         format!(
-                            "source: env var '{0}' is not set (referenced by url_env).\n  Hint: export the value before running, e.g.\n      export {0}='postgresql://user:pass@host:5432/dbname'\n  Or change `url_env: {0}` in your config to a different env var name.",
-                            env
+                            "source: env var '{0}' {1} (referenced by url_env).\n  Hint: export the value before running, e.g.\n      export {0}='postgresql://user:pass@host:5432/dbname'\n  Or change `url_env: {0}` in your config to a different env var name.",
+                            env,
+                            crate::host_env::why_unreadable(&e)
                         ),
                     )
                 })?,

@@ -606,7 +606,7 @@ type BatchPlan = (String, Result<crate::pipeline::planning::AdmittedExport>);
 fn batch_plans(
     config_path: &str,
     export_name: Option<&str>,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
     strict: bool,
 ) -> Result<Vec<BatchPlan>> {
     let config = Config::load_with_params(config_path, params)?;

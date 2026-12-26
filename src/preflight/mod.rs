@@ -166,7 +166,7 @@ fn refuse_source_decided_exports(
     config: &Config,
     exports: &[&ExportConfig],
     config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
     strategies: &PlannedStrategies,
 ) -> Result<()> {
     for export in exports {
@@ -196,7 +196,7 @@ fn refuse_source_decided_exports(
 pub fn check(
     config_path: &str,
     export_name: Option<&str>,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
     show_type_report: bool,
     strict: bool,
     json_output: bool,

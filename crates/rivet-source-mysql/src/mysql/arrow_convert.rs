@@ -730,7 +730,7 @@ fn narrow<T>(v: i128, column_type: &str) -> Result<T>
 where
     T: TryFrom<i128>,
 {
-    T::try_from(v).map_err(|_| {
+    T::try_from(v).map_err(|_too_large| {
         crate::error::coded(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
             format!("value {v} overflows {column_type} column"),

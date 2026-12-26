@@ -30,7 +30,7 @@ pub fn parse_scalar_i64(raw: &str) -> crate::error::Result<i64> {
     #[expect(clippy::as_conversions)]
     t.parse::<i64>()
         .or_else(|_| t.parse::<f64>().map(|x| x as i64))
-        .map_err(|_| {
+        .map_err(|_not_a_number| {
             crate::error::coded(
                 crate::error::codes::INTERNAL_RUN_INVARIANT,
                 format!("invalid numeric scalar: {:?}", t),

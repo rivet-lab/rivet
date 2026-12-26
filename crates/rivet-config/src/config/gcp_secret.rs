@@ -149,7 +149,7 @@ fn fetch(
             .decode(data)
             .with_context(|| format!("Secret Manager payload of '{name}' is not base64"))?,
     );
-    let text = std::str::from_utf8(&bytes).map_err(|_| {
+    let text = std::str::from_utf8(&bytes).map_err(|_not_utf8| {
         crate::error::coded(
             codes::CONFIG_GCP_SECRET_UNREADABLE,
             format!("source: Secret Manager secret '{name}' is not UTF-8 text"),

@@ -208,7 +208,7 @@ fn an_out_of_range_value_is_coded_value_out_of_range() {
     assert_refused(
         &yaml("", &format!("{QUERY}    max_file_size: lots\n")),
         code,
-        "invalid max_file_size 'lots'",
+        "invalid max_file_size 'lots': invalid file size: 'LOTS' — expected a number",
     );
     assert_refused(
         &yaml(

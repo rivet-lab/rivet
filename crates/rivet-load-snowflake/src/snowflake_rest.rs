@@ -82,7 +82,7 @@ impl KeyPairSigner {
             )
         };
         let key = jsonwebtoken::EncodingKey::from_rsa_pem(pem.expose().as_bytes())
-            .map_err(|_| unreadable())?;
+            .map_err(|_may_quote_the_key| unreadable())?;
         let fingerprint = public_key_fingerprint(pem.expose()).ok_or_else(unreadable)?;
         let qualified = format!("{}.{}", account.jwt_name, user.to_ascii_uppercase());
         Ok(Self {
@@ -115,7 +115,7 @@ impl KeyPairSigner {
             &self.claims(now),
             &self.key,
         )
-        .map_err(|_| {
+        .map_err(|_may_quote_the_key| {
             crate::error::coded(
                 codes::LOAD_WAREHOUSE_AUTH_FAILED,
                 "signing the Snowflake JWT with the private key failed",
@@ -459,7 +459,7 @@ fn unreadable_answer() -> anyhow::Error {
 }
 
 fn parse_json(body: &str) -> Result<Value> {
-    serde_json::from_str(body).map_err(|_| unreadable_answer())
+    serde_json::from_str(body).map_err(|_not_json| unreadable_answer())
 }
 
 /// One transient answer of a retried request; the last one is what the caller reports.
@@ -958,7 +958,7 @@ mod tests {
 
     #[test]
     fn a_request_id_is_a_fresh_version_four_uuid() {
-        let ids: std::collections::HashSet<String> = (0..64).map(|_| new_request_id()).collect();
+        let ids: std::collections::BTreeSet<String> = (0..64).map(|_| new_request_id()).collect();
         assert_eq!(ids.len(), 64);
         for id in &ids {
             let b = id.as_bytes();

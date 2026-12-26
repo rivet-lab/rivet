@@ -167,12 +167,14 @@ pub(crate) fn decode(kind: ColKind, text: &str) -> std::result::Result<RivetValu
                 Err(_) => RivetValue::Bytes(plain.into_bytes()),
             }
         }
-        ColKind::Float => RivetValue::Float(text.trim().parse::<f64>().map_err(|_| bad())?),
-        ColKind::Single => {
-            RivetValue::Float(f64::from(text.trim().parse::<f32>().map_err(|_| bad())?))
+        ColKind::Float => {
+            RivetValue::Float(text.trim().parse::<f64>().map_err(|_not_a_number| bad())?)
         }
+        ColKind::Single => RivetValue::Float(f64::from(
+            text.trim().parse::<f32>().map_err(|_not_a_number| bad())?,
+        )),
         ColKind::SingleText => {
-            let single = text.trim().parse::<f32>().map_err(|_| bad())?;
+            let single = text.trim().parse::<f32>().map_err(|_not_a_number| bad())?;
             RivetValue::Bytes(single.to_string().into_bytes())
         }
         ColKind::Date | ColKind::Timestamp => {

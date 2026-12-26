@@ -457,7 +457,9 @@ mod tests {
                 rx.lock()
                     .unwrap()
                     .recv_timeout(std::time::Duration::from_secs(10))
-                    .map_err(|_| test_anyhow!("item 1 never ran while item 0 was in flight"))
+                    .map_err(|_timed_out| {
+                        test_anyhow!("item 1 never ran while item 0 was in flight")
+                    })
             } else {
                 tx.lock().unwrap().send(()).map_err(Into::into)
             }
