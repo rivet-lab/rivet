@@ -145,6 +145,20 @@ impl StateStore {
             > 0)
     }
 
+    /// Whether a load into `target_table` is on record as started and never as finished.
+    pub fn has_unfinished_load(&self, target_table: &str) -> Result<bool> {
+        let sql = format!(
+            "SELECT COUNT(*) FROM load_run WHERE target_table = ?1 AND mode <> 'compact' \
+             AND status IN ('{}', '{}')",
+            LoadStatus::Writing.as_str(),
+            LoadStatus::Failed.as_str(),
+        );
+        Ok(self
+            .query_opt(&sql, &[target_table.into()], |r| r.i64(0))?
+            .unwrap_or(0)
+            > 0)
+    }
+
     /// The baseline legs loaded into `target_table`, by this state's own run records.
     pub fn loaded_baseline_legs(&self, target_table: &str) -> Result<(i64, i64)> {
         Ok(self
@@ -254,6 +268,13 @@ mod tests {
     fn a_table_is_rivets_own_only_after_its_first_successful_load() {
         let s = StateStore::open_in_memory().unwrap();
         assert!(!s.has_landed_load("p.d.t").unwrap());
+        let mut compact = rec("compact", "p.d.t", &[], 0, "failed");
+        compact.mode = "compact".into();
+        s.store_load(&compact).unwrap();
+        assert!(
+            !s.has_unfinished_load("p.d.t").unwrap(),
+            "a failed compact is no load"
+        );
         s.store_load(&rec("skip", "p.d.t", &[], 0, "success"))
             .unwrap();
         assert!(
@@ -263,6 +284,11 @@ mod tests {
         for status in ["refused", "failed", "writing"] {
             s.store_load(&rec(status, "p.d.t", &["r1"], 0, status))
                 .unwrap();
+            assert_eq!(
+                s.has_unfinished_load("p.d.t").unwrap(),
+                status != "refused",
+                "a refused load wrote nothing"
+            );
             assert!(
                 !s.has_landed_load("p.d.t").unwrap(),
                 "a {status} load before any success does not make the table rivet's own"

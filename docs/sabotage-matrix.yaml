@@ -655,6 +655,87 @@ scenarios:
     oracle: { test: a_stream_load_over_a_log_on_one_replica_oracle }
     mongo: { test: a_stream_load_over_a_log_on_one_replica_mongo }
 
+  - id: first_ledger_row_lost__full
+    what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of a full export landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS]
+    postgres: { test: a_full_load_whose_first_ledger_row_was_lost_postgres }
+    mysql: { test: a_full_load_whose_first_ledger_row_was_lost_mysql }
+    mssql: { test: a_full_load_whose_first_ledger_row_was_lost_mssql }
+    oracle: { test: a_full_load_whose_first_ledger_row_was_lost_oracle }
+    mongo: { test: a_full_load_whose_first_ledger_row_was_lost_mongo }
+
+  - id: first_ledger_row_lost__incremental
+    what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of an incremental export landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS]
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_whose_first_ledger_row_was_lost_postgres }
+    mysql: { test: an_incremental_load_whose_first_ledger_row_was_lost_mysql }
+    mssql: { test: an_incremental_load_whose_first_ledger_row_was_lost_mssql }
+    oracle: { test: an_incremental_load_whose_first_ledger_row_was_lost_oracle }
+
+  - id: first_ledger_row_lost__keyset_incremental
+    what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of a `keyset_incremental` export landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS]
+    needs: [mode_chunked]
+    postgres: { test: a_keyset_incremental_load_whose_first_ledger_row_was_lost_postgres }
+    mysql: { test: a_keyset_incremental_load_whose_first_ledger_row_was_lost_mysql }
+    mssql: { test: a_keyset_incremental_load_whose_first_ledger_row_was_lost_mssql }
+    oracle: { test: a_keyset_incremental_load_whose_first_ledger_row_was_lost_oracle }
+
+  - id: first_ledger_row_lost__resume
+    what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of a MongoDB `resume: true` export landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS]
+    varies: none
+    cell: { test: a_resume_load_whose_first_ledger_row_was_lost }
+
+  - id: first_ledger_row_lost__cdc
+    what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of a change stream landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS]
+    needs: [mode_cdc, cdc_load_clickhouse]
+    postgres: { test: a_stream_load_whose_first_ledger_row_was_lost_postgres }
+    mysql: { test: a_stream_load_whose_first_ledger_row_was_lost_mysql }
+    mssql: { test: a_stream_load_whose_first_ledger_row_was_lost_mssql }
+    oracle: { test: a_stream_load_whose_first_ledger_row_was_lost_oracle }
+    mongo: { test: a_stream_load_whose_first_ledger_row_was_lost_mongo }
+
+  - id: later_ledger_row_lost__full
+    what: "the third load of a full export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once"
+    postgres: { test: a_full_load_whose_later_ledger_row_was_lost_postgres }
+    mysql: { test: a_full_load_whose_later_ledger_row_was_lost_mysql }
+    mssql: { test: a_full_load_whose_later_ledger_row_was_lost_mssql }
+    oracle: { test: a_full_load_whose_later_ledger_row_was_lost_oracle }
+    mongo: { test: a_full_load_whose_later_ledger_row_was_lost_mongo }
+
+  - id: later_ledger_row_lost__incremental
+    what: "the third load of an incremental export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once"
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_whose_later_ledger_row_was_lost_postgres }
+    mysql: { test: an_incremental_load_whose_later_ledger_row_was_lost_mysql }
+    mssql: { test: an_incremental_load_whose_later_ledger_row_was_lost_mssql }
+    oracle: { test: an_incremental_load_whose_later_ledger_row_was_lost_oracle }
+
+  - id: later_ledger_row_lost__keyset_incremental
+    what: "the third load of a `keyset_incremental` export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once"
+    needs: [mode_chunked]
+    postgres: { test: a_keyset_incremental_load_whose_later_ledger_row_was_lost_postgres }
+    mysql: { test: a_keyset_incremental_load_whose_later_ledger_row_was_lost_mysql }
+    mssql: { test: a_keyset_incremental_load_whose_later_ledger_row_was_lost_mssql }
+    oracle: { test: a_keyset_incremental_load_whose_later_ledger_row_was_lost_oracle }
+
+  - id: later_ledger_row_lost__resume
+    what: "the third load of a MongoDB `resume: true` export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once"
+    varies: none
+    cell: { test: a_resume_load_whose_later_ledger_row_was_lost }
+
+  - id: later_ledger_row_lost__cdc
+    what: "the third load of a change stream into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once"
+    needs: [mode_cdc, cdc_load_clickhouse]
+    postgres: { test: a_stream_load_whose_later_ledger_row_was_lost_postgres }
+    mysql: { test: a_stream_load_whose_later_ledger_row_was_lost_mysql }
+    mssql: { test: a_stream_load_whose_later_ledger_row_was_lost_mssql }
+    oracle: { test: a_stream_load_whose_later_ledger_row_was_lost_oracle }
+    mongo: { test: a_stream_load_whose_later_ledger_row_was_lost_mongo }
+
   - id: refusal_load_target_not_rivets
     what: "RIVET_LOAD_TARGET_NOT_RIVETS: a warehouse object this state database has no record of loading"
     code: [RIVET_LOAD_TARGET_NOT_RIVETS]
