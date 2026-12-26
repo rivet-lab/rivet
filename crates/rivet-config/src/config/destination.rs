@@ -92,6 +92,26 @@ impl DestinationType {
 }
 
 impl DestinationConfig {
+    /// The bucket a cloud destination writes to, or the `RIVET_CONFIG_DESTINATION_SETTING_MISSING` refusal of one that names none.
+    pub fn required_bucket(&self, subject: &str) -> crate::error::Result<&str> {
+        self.bucket.as_deref().ok_or_else(|| {
+            let what = match self.destination_type {
+                DestinationType::Azure => "'bucket' (container name)",
+                DestinationType::Local
+                | DestinationType::S3
+                | DestinationType::Gcs
+                | DestinationType::Stdout => "'bucket'",
+            };
+            crate::error::coded(
+                crate::error::codes::CONFIG_DESTINATION_SETTING_MISSING,
+                format!(
+                    "{subject}: the {} destination requires {what}",
+                    self.destination_type.label()
+                ),
+            )
+        })
+    }
+
     /// The destination as an operator would type it to find the prefix again.
     pub fn uri(&self) -> String {
         let in_bucket = |scheme: &str| {

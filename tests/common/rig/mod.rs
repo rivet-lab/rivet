@@ -27,7 +27,7 @@ pub use invoke::Spawned;
 mod materialize;
 mod oracle;
 mod remedy;
-pub use remedy::{Refused, Remedy, Then, Walk, assert_refused};
+pub use remedy::{Refused, Remedy, Then, Walk, assert_names_the_columns_left_out, assert_refused};
 mod sabotage;
 pub use sabotage::{Damage, Stopped, Survived};
 mod stop;
@@ -1188,12 +1188,7 @@ impl CdcScenario {
         let sguard = super::pg::Slot::new(slot.clone());
         let mut client = postgres::Client::connect(super::env::postgres_cdc_url(), postgres::NoTls)
             .expect("connect postgres-cdc");
-        client
-            .batch_execute(&format!(
-                "DROP TABLE IF EXISTS {table}; CREATE TABLE {table} ({cols})"
-            ))
-            .unwrap();
-        let tguard = super::pg::PgTable::adopt_on(super::env::postgres_cdc_url(), table.clone());
+        let tguard = super::pg::pg_table_on(super::env::postgres_cdc_url(), &table, cols);
         let rows: Vec<String> = ids.map(|i| format!("({i}, {i})")).collect();
         if !rows.is_empty() {
             let values = rows.join(", ");

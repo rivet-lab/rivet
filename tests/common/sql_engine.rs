@@ -759,9 +759,12 @@ impl SqlEngine {
         let own_user = own && self.folds_upper();
         let (name, url, held): (_, _, Option<Box<dyn std::any::Any>>) = match self {
             SqlEngine::Pg => {
-                self.exec(&format!("CREATE ROLE {name} LOGIN PASSWORD 'rivet'"));
-                let url = POSTGRES_URL.replace("rivet:rivet@", &format!("{name}:rivet@"));
-                (name, url, None)
+                let role = super::pg::PgRole::on(POSTGRES_URL, "sab_reader", "");
+                (
+                    role.name.clone(),
+                    role.url(POSTGRES_URL),
+                    Some(Box::new(role)),
+                )
             }
             SqlEngine::Mysql => {
                 mysql_root_connect()
@@ -793,7 +796,7 @@ impl SqlEngine {
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => ("RIVET".to_string(), ORACLE_URL.to_string(), None),
         };
-        assert_eq!(own_user, held.is_some(), "a user of its own is held");
+        assert!(!own_user || held.is_some(), "a user of its own is held");
         let reader = Reader {
             engine: self,
             name,
@@ -1041,10 +1044,7 @@ impl Drop for Reader {
     fn drop(&mut self) {
         let n = &self.name;
         let run = || match self.engine {
-            SqlEngine::Pg => self.engine.exec(&format!(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '{n}'; \
-                 DROP OWNED BY {n}; DROP ROLE {n}"
-            )),
+            SqlEngine::Pg => {}
             SqlEngine::Mysql => mysql_root_connect()
                 .query_drop(format!("DROP USER IF EXISTS '{n}'@'%'"))
                 .expect("mysql drop user"),

@@ -64,7 +64,7 @@ fn read_columns(
             )
         })?;
     let mut relation: Option<(String, String)> = None;
-    let mut columns = Vec::new();
+    let (mut columns, mut unreadable) = (Vec::new(), Vec::new());
     for row in &rows {
         let (Some(schema), Some(table), Some(name)) = (
             row.get::<&str, _>(0),
@@ -80,6 +80,8 @@ fn read_columns(
             row.get::<i32, _>(3) == Some(1)
         ) {
             columns.push(name.to_string());
+        } else {
+            unreadable.push(name.to_string());
         }
     }
     Ok(relation
@@ -91,7 +93,12 @@ fn read_columns(
                 &table,
                 &columns,
             );
-            (schema, table, ReadableColumns { columns, select })
+            let readable = ReadableColumns {
+                columns,
+                select,
+                unreadable,
+            };
+            (schema, table, readable)
         }))
 }
 
