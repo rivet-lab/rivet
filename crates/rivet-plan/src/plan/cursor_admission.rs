@@ -7,6 +7,7 @@ use std::path::Path;
 use crate::config::capability::{Capability, EngineCapabilities as _};
 use crate::config::{Config, ExportConfig, ExportMode, IncrementalCursorMode, SourceType};
 use crate::error::Result;
+use crate::plan::build;
 use crate::source::Source;
 use crate::source::engine_interface::EngineInterface;
 use crate::types::{TypeMapping, parse_column_overrides};
@@ -143,7 +144,7 @@ pub(crate) fn admission(
     let mut owned: Box<dyn Source>;
     let src: &mut dyn Source = match probe {
         Some(src) => src,
-        None => match super::build::connect_source(engines, &config.source) {
+        None => match build::connect_source(engines, &config.source) {
             Ok(conn) => {
                 owned = conn;
                 owned.as_mut()
@@ -215,9 +216,7 @@ pub fn admit_exports(
         let verdict = match export.resolve_query_and_template(config_dir, None) {
             Err(e) => Ok(unverified(export, &column, &e)),
             Ok((query, _)) => {
-                match conn
-                    .get_or_insert_with(|| super::build::connect_source(engines, &config.source))
-                {
+                match conn.get_or_insert_with(|| build::connect_source(engines, &config.source)) {
                     Ok(src) => {
                         admission(Some(src.as_mut()), engines, config, export, &query, &column)
                     }

@@ -1,7 +1,7 @@
 //! The persisted source state key: the exact bytes the current code stores, for every engine and URL shape.
 
-use super::*;
 use crate::config::SourceType::{Mongo, Mssql, Mysql, Oracle, Postgres};
+use crate::config::tests::*;
 use crate::config::{canonical_source_key, source_state_key};
 
 const URL_KEYS: &[(SourceType, &str, &str)] = &[

@@ -3,7 +3,11 @@
 //! refused rather than read as a vacuously-empty local dir — bughunt find),
 //! and a missing dir is a harness bug, never "zero parts".
 
-use super::*;
+use crate::common::duckdb;
+use crate::common::env;
+use crate::common::parquet;
+
+use crate::common::rig::*;
 
 impl Rig {
     pub fn out_dir(&self) -> PathBuf {
@@ -69,9 +73,10 @@ impl Rig {
         // and is a harness bug. `duckdb_oracle` sets both halves for the same reason;
         // the first cut of this seam set only the host half and the oracle came back
         // empty, which is how this comment exists.
-        let (host, container) = super::super::env::live_shared_workdir(&super::super::unique_name(
-            &format!("rig_{}_resume", self.name),
-        ));
+        let (host, container) = env::live_shared_workdir(&crate::common::unique_name(&format!(
+            "rig_{}_resume",
+            self.name
+        )));
         self.dest_override = Some(host.clone());
         self.oracle_container_dir = Some(container);
         host
@@ -233,13 +238,13 @@ impl Rig {
     pub fn rewrite_part(&self, part: &Path, select: &str) {
         let container = self.oracle_container_out();
         let name = part.file_name().unwrap().to_string_lossy().into_owned();
-        super::super::duckdb::duckdb_run_sql_json(&format!(
+        duckdb::duckdb_run_sql_json(&format!(
             "CREATE TEMP TABLE src AS SELECT * FROM read_parquet('{container}/{name}'); \
              COPY ({select}) TO '{container}/{name}' (FORMAT parquet)"
         ));
     }
 
-    pub fn row_census(&self) -> super::super::duckdb::RowCensus {
+    pub fn row_census(&self) -> duckdb::RowCensus {
         let container = self.oracle_container_dir.as_ref().expect(
             "row_census needs `.census_oracle()` — the DuckDB container reads \
                      from inside itself and cannot see a bare tempdir, and a bucket or \
@@ -261,7 +266,7 @@ impl Rig {
         // (`declared_manifests`), translated to container paths — never
         // re-derived in SQL. The host dir is the rig's own out dir.
         let host_dir = self.out_dir();
-        let manifests: Vec<String> = super::super::parquet::declared_manifests(&host_dir)
+        let manifests: Vec<String> = parquet::declared_manifests(&host_dir)
             .iter()
             .filter_map(|m| m.file_name().and_then(|n| n.to_str()))
             .map(|n| format!("{container}/{n}"))
@@ -272,7 +277,7 @@ impl Rig {
         let state = self
             .state_url(&[])
             .unwrap_or_else(|| format!("{}/.rivet_state.db", container.trim_end_matches("/out")));
-        super::super::duckdb::duckdb_row_census(
+        duckdb::duckdb_row_census(
             engine,
             self.oracle_database(),
             table,
@@ -294,8 +299,8 @@ impl Rig {
     /// Which DuckDB reader reaches this rig's source. Derived, never passed in — a
     /// hand-named engine is one more thing a copied test body can get wrong, and the
     /// wrong one reads zero rows, which looks exactly like an empty source.
-    fn oracle_engine(&self) -> super::super::duckdb::OracleEngine {
-        use super::super::duckdb::OracleEngine as E;
+    fn oracle_engine(&self) -> duckdb::OracleEngine {
+        use crate::common::duckdb::OracleEngine as E;
         // Port-discriminated for EVERY family, not just postgres: the readers
         // attach to the CDC-stand containers (mysql-cdc/mssql-cdc/mongo-rs), so
         // mapping a MAIN-stand rig onto them censuses the WRONG SERVER — SQL
@@ -311,7 +316,7 @@ impl Rig {
             "mongo"
                 if self
                     .source_url
-                    .contains(&format!(":{}", super::super::env::mongo_rs_port())) =>
+                    .contains(&format!(":{}", env::mongo_rs_port())) =>
             {
                 E::MongoRs
             }

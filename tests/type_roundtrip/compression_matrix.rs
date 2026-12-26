@@ -17,7 +17,7 @@
 use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 
-use super::helpers::{PgCleanup, run_pg_matrix_export_with_compression, setup_pg_matrix_table};
+use crate::helpers::{PgCleanup, run_pg_matrix_export_with_compression, setup_pg_matrix_table};
 
 #[test]
 #[ignore = "live: requires docker compose stand"]

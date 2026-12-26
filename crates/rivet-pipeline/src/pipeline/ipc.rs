@@ -5,7 +5,7 @@ use std::sync::mpsc::Sender;
 
 use serde::{Deserialize, Serialize};
 
-use super::parent_ui::UiMessage;
+use crate::pipeline::parent_ui::UiMessage;
 
 /// In-process event channel.
 pub(crate) static IN_PROCESS_TX: Mutex<Option<Sender<UiMessage>>> = Mutex::new(None);

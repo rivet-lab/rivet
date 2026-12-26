@@ -4306,7 +4306,7 @@ fn pg_cdc_a_relation_named_with_a_dot_is_refused_by_a_remedy_that_can_be_followe
     .unwrap();
     text_slot(&mut c, &slot);
     for (cfg, code, needle) in [
-        ("d.a", "RIVET_SOURCE_CDC_PREREQUISITE", "does not exist"),
+        ("d.a", "RIVET_SOURCE_TABLE_NOT_FOUND", "does not exist"),
         (
             "public.\"d.a\"",
             "RIVET_SOURCE_CDC_TABLE_UNRESOLVED",
@@ -4505,7 +4505,7 @@ pub(crate) fn a_stream_waits_for_each_right() {
     ))
     .unwrap();
     let rig = Rig::pg_cdc("t", &slot).source_url(&role.url(db.url()));
-    refused_until("REPLICATION", &rig, || {
+    unreadable_until("REPLICATION", &rig, || {
         c.batch_execute(&format!("ALTER ROLE {} REPLICATION", role.name))
             .unwrap()
     });

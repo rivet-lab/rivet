@@ -5,7 +5,7 @@ use crate::types::kind::CommonKind;
 use crate::types::override_table::Kind;
 use crate::types::{EngineTypes, RivetType};
 
-use super::MongoEngine;
+use crate::source::mongo::MongoEngine;
 
 impl EngineTypes for MongoEngine {
     fn engine_name(&self) -> &dyn std::fmt::Debug {

@@ -1,7 +1,7 @@
 //! Shrink-only census of the statements the cells and dev tools spell inline outside the seed files, and a ledger of their writes into a seed table (ADR-0043 H14 step 1).
 
-use super::site_ledger::{hold, number, squash};
-use super::stand::tracked_paths;
+use crate::site_ledger::{hold, number, squash};
+use crate::stand::tracked_paths;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -63,7 +63,8 @@ const WRITE_VERBS: &str = r"\b((?:insert\s+(?:ignore\s+)?(?:all\s+)?into|update(
 // 1003 -> 1001 (2026-12-25): three PostgreSQL CDC cells of the ClickHouse load share one seeded table.
 // 1001 -> 1000 (2026-12-25): the bounded scalar read of MySQL takes its table from the engine helper.
 // 1000 -> 996 (2026-12-25): the `rivet cdc` flag cells are generated over one body per command.
-const CREATE_TABLE_PIN: usize = 996; // ratchet-pin: statement-create-table (review 2027-02-01)
+// 996 -> 992 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.
+const CREATE_TABLE_PIN: usize = 992; // ratchet-pin: statement-create-table (review 2027-02-01)
 
 // 0 -> 1500 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 folds the seed paths into one seed per engine and step 4 fills the probes from the seed.
 // 1499 -> 1482 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
@@ -75,7 +76,8 @@ const CREATE_TABLE_PIN: usize = 996; // ratchet-pin: statement-create-table (rev
 // 1460 -> 1459 (2026-12-25): the two declared-numeric CDC cells share one body.
 // 1459 -> 1458 (2026-12-25): the bounded scalar read of MySQL seeds through the engine helper.
 // 1458 -> 1455 (2026-12-25): the `rivet cdc` flag cells are generated over one body per command.
-const INSERT_PIN: usize = 1455; // ratchet-pin: statement-insert (review 2027-02-01)
+// 1455 -> 1448 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.
+const INSERT_PIN: usize = 1448; // ratchet-pin: statement-insert (review 2027-02-01)
 
 // 0 -> 822 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 drops only clones named by the S4 grammar, which the sweep owns.
 // 820 -> 812 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
@@ -88,7 +90,8 @@ const INSERT_PIN: usize = 1455; // ratchet-pin: statement-insert (review 2027-02
 // 799 -> 798 (2026-12-25): the dropped-table CDC cells of three engines share one seeded body.
 // 795 -> 793 (2026-12-25): the bounded scalar read of MySQL leaves the drop to the table's guard.
 // 793 -> 791 (2026-12-25): the `rivet cdc` flag cells are generated over one body per command.
-const DROP_PIN: usize = 791; // ratchet-pin: statement-drop (review 2027-02-01)
+// 791 -> 785 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.
+const DROP_PIN: usize = 785; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
 // 64 -> 63 (2026-12-26): the two Oracle accounts are made by one `OracleUser`.
@@ -99,7 +102,8 @@ const CREATE_USER_PIN: usize = 63; // ratchet-pin: statement-create-user (review
 const CREATE_DATABASE_PIN: usize = 64; // ratchet-pin: statement-create-database (review 2027-02-01)
 
 // 0 -> 95 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 loads seeds/mongo.js into every Mongo container and step 4 clones its collections.
-const MONGO_WRITE_PIN: usize = 95; // ratchet-pin: statement-mongo-create-insert (review 2027-02-01)
+// 95 -> 92 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.
+const MONGO_WRITE_PIN: usize = 92; // ratchet-pin: statement-mongo-create-insert (review 2027-02-01)
 
 /// The pins, in the order of `KINDS`.
 const PINS: [usize; 6] = [
@@ -223,7 +227,7 @@ fn measure(files: &[(String, String)], kinds: &Regex, writes: &Regex) -> Census 
                 .collect();
             let site = format!("{} {name}", squash(verb.as_str())).to_lowercase();
             let within = if path.ends_with(".rs") {
-                super::site_ledger::enclosing_fn(text, at.start())
+                crate::site_ledger::enclosing_fn(text, at.start())
             } else {
                 "-".to_string()
             };
@@ -262,20 +266,20 @@ fn read_scope(seed_files: &BTreeSet<String>) -> Vec<(String, String)> {
 #[test]
 fn the_statement_census_never_grows() {
     let seed = seed();
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         seed.tables.len(),
         20,
         "seed tables",
         "stand_seed --tables lost the seeded entries",
     );
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         seed.qualifiers.len(),
         20,
         "seed databases and schemas",
         "stand_seed --tables lost the qualifiers of the seeded entries",
     );
     let files = read_scope(&seed.files);
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         files.len(),
         400,
         "cell and dev files read by the statement census",

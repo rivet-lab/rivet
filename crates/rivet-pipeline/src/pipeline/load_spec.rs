@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::capability::EngineCapabilities as _;
@@ -37,7 +37,7 @@ pub(crate) fn refuse_recorded_microseconds(
     export: &ExportConfig,
     state: &StateStore,
     config_dir: &Path,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
     overrides: &ColumnOverrides,
 ) -> Result<()> {
     if export.snapshot_parent.is_some() || !warehouse_keeps_column_type(config, export) {
@@ -251,7 +251,7 @@ pub(super) fn record_after_run(
     export: &ExportConfig,
     state: &StateStore,
     config_dir: &Path,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
     summary: &RunSummary,
 ) {
     if export.snapshot_parent.is_some() {
@@ -321,7 +321,7 @@ fn capture_and_record(
     export: &ExportConfig,
     state: &StateStore,
     config_dir: &Path,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
     run_id: &str,
 ) -> Result<()> {
     let overrides = declared_overrides(config, export)?;

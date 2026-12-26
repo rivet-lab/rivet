@@ -42,7 +42,7 @@ fn resolve_database_for_listing(url: &str, schema_cli: Option<&str>) -> Result<S
 
 /// Open the one connection shared across the whole init run (`list_tables` plus every per-table `introspect`.
 fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<mysql::PooledConn> {
-    let pool = super::connect_pool(url, tls)?;
+    let pool = crate::mysql::connect_pool(url, tls)?;
     pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)
 }
 
@@ -107,7 +107,7 @@ fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<init::Introsp
     let unreadable = init::probe_keyset_refusals(
         SourceType::Mysql,
         &mut columns,
-        super::type_mappings_on(
+        crate::mysql::type_mappings_on(
             conn,
             &init::select_all(crate::sql::dialect::SqlEngine::Mysql, &[table]),
             &ColumnOverrides::default(),

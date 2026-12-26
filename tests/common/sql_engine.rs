@@ -2,13 +2,14 @@
 
 #![allow(dead_code)]
 
-use super::{
+use crate::common::pg;
+use crate::common::{
     MSSQL_URL, MYSQL_URL, MssqlTable, MysqlTable, POSTGRES_URL, PgTable, Rig, mssql_exec,
     mssql_query_strings, mysql_connect, mysql_root_connect, need, pg_connect, read_all_parts,
     unique_name,
 };
 #[cfg(feature = "oracle")]
-use super::{ORACLE_URL, OracleTable, ora_exec, ora_text_rows};
+use crate::common::{ORACLE_URL, OracleTable, ora_exec, ora_text_rows};
 use ::mysql::prelude::Queryable;
 use arrow::array::{Array, Int32Array, Int64Array};
 use rivet::config::SourceType;
@@ -36,7 +37,7 @@ pub enum LiveSource {
 impl LiveSource {
     /// The driver of `kind`; a build without the `oracle` feature has none for Oracle.
     pub fn of(kind: SourceType) -> LiveSource {
-        super::drove(kind);
+        crate::common::drove(kind);
         match kind {
             SourceType::Postgres => LiveSource::Sql(SqlEngine::Pg),
             SourceType::Mysql => LiveSource::Sql(SqlEngine::Mysql),
@@ -80,7 +81,7 @@ pub fn seeded_full_with<N: need::Needs>(kind: SourceType, n: i64) -> (SeededFull
         LiveSource::Mongo => {
             let db = unique_name("seeded_full");
             let url = mongo_url(kind, &db);
-            let source = super::MongoTest::connect_url(&url, &db);
+            let source = crate::common::MongoTest::connect_url(&url, &db);
             source.seed_int_id("t", n);
             let rig = Rig::mongo_batch("t")
                 .source_url(&url)
@@ -112,7 +113,7 @@ pub fn sql(kind: SourceType) -> SqlEngine {
 /// The URL of MongoDB database `db` for a body run for `kind`; stops when `kind` drives a SQL engine.
 pub fn mongo_url(kind: SourceType, db: &str) -> String {
     match LiveSource::of(kind) {
-        LiveSource::Mongo => super::MongoTest::url(27017, db),
+        LiveSource::Mongo => crate::common::MongoTest::url(27017, db),
         LiveSource::Sql(_) => stop(format!("{kind:?} is not a MongoDB source")),
     }
 }
@@ -159,7 +160,7 @@ impl SeedClone {
 
 /// A MongoDB collection of the stand's `rivet` database, dropped on scope exit.
 pub struct MongoCollection {
-    pub db: super::MongoTest,
+    pub db: crate::common::MongoTest,
     pub name: String,
 }
 
@@ -171,7 +172,7 @@ impl Drop for MongoCollection {
 
 /// Copy the seeded `template` of `kind`'s batch stand, rows, keys and defaults as the engine's copy form keeps them, under a fresh S4 name.
 pub fn clone_template(kind: SourceType, template: &str) -> SeedClone {
-    super::drove(kind);
+    crate::common::drove(kind);
     let minted = unique_name(&format!("{template}_clone"));
     let fill = add_rows_sql(&minted, &format!("SELECT * FROM {template}"));
     let (name, _drop): (String, Box<dyn std::any::Any>) = match kind {
@@ -198,7 +199,7 @@ pub fn clone_template(kind: SourceType, template: &str) -> SeedClone {
         #[cfg(not(feature = "oracle"))]
         SourceType::Oracle => stop(format!("{kind:?}: this build has no Oracle source")),
         SourceType::Mongo => {
-            let db = super::MongoTest::connect_url(&mongo_url(kind, "rivet"), "rivet");
+            let db = crate::common::MongoTest::connect_url(&mongo_url(kind, "rivet"), "rivet");
             db.run_command_on(
                 "rivet",
                 mongodb::bson::doc! {
@@ -251,7 +252,7 @@ impl SqlEngine {
 
     /// Record that the running generated cell opened this engine.
     fn drove(self) {
-        super::drove(self.source_type());
+        crate::common::drove(self.source_type());
     }
 
     /// Declare this engine's batch stand entry as the cell's need.
@@ -523,11 +524,20 @@ impl SqlEngine {
     pub fn numeric_table(self, rows: i64) -> (String, Box<dyn std::any::Any>) {
         self.drove();
         match self {
-            SqlEngine::Mysql => named(super::seed_mysql_numeric_table(rows), MysqlTable::name),
-            SqlEngine::Pg => named(super::seed_pg_numeric_table(rows), PgTable::name),
-            SqlEngine::Mssql => named(super::seed_mssql_numeric_table(rows), MssqlTable::name),
+            SqlEngine::Mysql => named(
+                crate::common::seed_mysql_numeric_table(rows),
+                MysqlTable::name,
+            ),
+            SqlEngine::Pg => named(crate::common::seed_pg_numeric_table(rows), PgTable::name),
+            SqlEngine::Mssql => named(
+                crate::common::seed_mssql_numeric_table(rows),
+                MssqlTable::name,
+            ),
             #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => named(super::seed_oracle_numeric_table(rows), OracleTable::name),
+            SqlEngine::Oracle => named(
+                crate::common::seed_oracle_numeric_table(rows),
+                OracleTable::name,
+            ),
         }
     }
 
@@ -587,7 +597,7 @@ impl SqlEngine {
             SqlEngine::Pg => None,
             SqlEngine::Mssql => None,
             #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => Some(("oracle-latin1", super::oracle_latin1_url)),
+            SqlEngine::Oracle => Some(("oracle-latin1", crate::common::oracle_latin1_url)),
         }
     }
 
@@ -595,7 +605,7 @@ impl SqlEngine {
     pub fn second_database(self, tag: &str) -> SecondDatabase {
         self.drove();
         if let Some((service, url)) = self.second_service() {
-            super::require_url_reachable(&url(), service);
+            crate::common::require_url_reachable(&url(), service);
             return SecondDatabase {
                 engine: self,
                 name: String::new(),
@@ -759,7 +769,7 @@ impl SqlEngine {
         let own_user = own && self.folds_upper();
         let (name, url, held): (_, _, Option<Box<dyn std::any::Any>>) = match self {
             SqlEngine::Pg => {
-                let role = super::pg::PgRole::on(POSTGRES_URL, "sab_reader", "");
+                let role = pg::PgRole::on(POSTGRES_URL, "sab_reader", "");
                 (
                     role.name.clone(),
                     role.url(POSTGRES_URL),
@@ -783,13 +793,13 @@ impl SqlEngine {
             }
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle if own_user => {
-                let user = super::OracleLogonUser::create(
+                let user = crate::common::OracleLogonUser::create(
                     "sab_login",
                     table,
                     "EXECUTE IMMEDIATE 'ALTER SESSION SET CURRENT_SCHEMA = RIVET';",
                 );
                 let name = user.name().to_string();
-                let password = super::OracleLogonUser::PASSWORD;
+                let password = crate::common::OracleLogonUser::PASSWORD;
                 let url = ORACLE_URL.replace("rivet:rivet@", &format!("{name}:{password}@"));
                 (name, url, Some(Box::new(user)))
             }
@@ -907,7 +917,7 @@ impl Reader {
                      AND q.sql_text NOT LIKE '%v$session%' AND q.rows_processed > 0 ORDER BY 1",
                     self.table
                 );
-                match super::ora_system_conn().query(&sql, &[]) {
+                match crate::common::ora_system_conn().query(&sql, &[]) {
                     Ok(rows) => rows
                         .filter_map(|r| r.ok()?.get::<Option<String>>(0).ok()?)
                         .collect(),
@@ -928,12 +938,12 @@ impl Reader {
                 let _ = mysql_root_connect().query_drop(format!("KILL {handle}"));
             }
             SqlEngine::Mssql => {
-                let _ = super::mssql_exec_once(&format!("KILL {handle}"));
+                let _ = crate::common::mssql_exec_once(&format!("KILL {handle}"));
             }
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => {
                 let kill = format!("ALTER SYSTEM KILL SESSION '{handle}' IMMEDIATE");
-                let _ = super::ora_system_conn().execute(&kill, &[]);
+                let _ = crate::common::ora_system_conn().execute(&kill, &[]);
             }
         }
     }
@@ -991,7 +1001,7 @@ impl Reader {
                     self.held.is_some(),
                     "the stand's own user keeps its password"
                 );
-                super::ora_system_exec(&format!("ALTER USER {n} IDENTIFIED BY \"{new}\""));
+                crate::common::ora_system_exec(&format!("ALTER USER {n} IDENTIFIED BY \"{new}\""));
             }
         }
         self.url = url;
@@ -1020,8 +1030,8 @@ impl Reader {
             )),
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => {
-                super::ora_system_exec(&format!("ALTER TRIGGER SYSTEM.{n}_LOGON DISABLE"));
-                super::ora_system_exec(&format!("ALTER USER {n} QUOTA UNLIMITED ON USERS"));
+                crate::common::ora_system_exec(&format!("ALTER TRIGGER SYSTEM.{n}_LOGON DISABLE"));
+                crate::common::ora_system_exec(&format!("ALTER USER {n} QUOTA UNLIMITED ON USERS"));
             }
         }
         own.create(&e.standard_columns(int));
@@ -1052,7 +1062,7 @@ impl Drop for Reader {
                 for spid in mssql_query_strings(&format!(
                     "SELECT CAST(session_id AS VARCHAR(12)) FROM sys.dm_exec_sessions WHERE login_name = '{n}'"
                 )) {
-                    let _ = super::mssql_exec_once(&format!("KILL {spid}"));
+                    let _ = crate::common::mssql_exec_once(&format!("KILL {spid}"));
                 }
                 self.engine.exec(&format!("DROP USER {n}; DROP LOGIN {n}"))
             }
@@ -1079,7 +1089,7 @@ impl OwnSchema {
     fn exec(&self, sql: &str) {
         match self.engine {
             #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => super::ora_system_exec(sql),
+            SqlEngine::Oracle => crate::common::ora_system_exec(sql),
             e => e.exec(sql),
         }
     }
@@ -1167,7 +1177,7 @@ impl SecondDatabase {
                 .batch_execute(sql)
                 .expect("pg exec"),
             #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => super::ora_exec_on(&self.url(), sql),
+            SqlEngine::Oracle => crate::common::ora_exec_on(&self.url(), sql),
             _ => self.engine.exec(sql),
         }
     }
@@ -1202,7 +1212,7 @@ impl Drop for SecondDatabase {
             for t in self.tables.borrow().iter() {
                 let url = self.url();
                 let drop = format!("DROP TABLE {t} PURGE");
-                if std::panic::catch_unwind(|| super::ora_exec_on(&url, &drop)).is_err() {
+                if std::panic::catch_unwind(|| crate::common::ora_exec_on(&url, &drop)).is_err() {
                     eprintln!("could not drop {t} in the second Oracle database");
                 }
             }

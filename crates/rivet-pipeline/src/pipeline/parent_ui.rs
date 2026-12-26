@@ -1,12 +1,12 @@
 //! **Layer: Observability** — parent-side renderer of `rivet run --parallel-export-processes`: one live stderr line per export.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use super::ipc::ChildEvent;
-use super::{clamp_line, format_bytes, strip_chunked_recovery_hint};
+use crate::pipeline::ipc::ChildEvent;
+use crate::pipeline::{clamp_line, format_bytes, strip_chunked_recovery_hint};
 
 pub(crate) use crate::redact::sanitize_terminal;
 
@@ -136,7 +136,7 @@ fn flush_finished_cards(renderer: &Renderer, printed: &mut HashSet<String>, widt
 }
 
 /// Pick stable column widths for the name and mode columns by combining the observed maxima with `MIN_NAME_COL` / `MIN_MODE_COL` floors so the layout stays aligned even when only short names / modes have been observed yet.
-fn column_widths(cards: &HashMap<String, CardState>, name_floor: usize) -> (usize, usize) {
+fn column_widths(cards: &BTreeMap<String, CardState>, name_floor: usize) -> (usize, usize) {
     let mut name = name_floor;
     let mut mode = 0usize;
     for c in cards.values() {
@@ -148,7 +148,7 @@ fn column_widths(cards: &HashMap<String, CardState>, name_floor: usize) -> (usiz
 
 /// Owns the on-screen state and knows how to repaint it.
 struct Renderer {
-    cards: HashMap<String, CardState>,
+    cards: BTreeMap<String, CardState>,
     order: Vec<String>,
     /// Number of lines printed to stderr by the last `redraw()`.
     last_drawn_lines: usize,
@@ -160,7 +160,7 @@ struct Renderer {
 impl Renderer {
     fn new(width: usize, name_floor: usize) -> Self {
         Self {
-            cards: HashMap::new(),
+            cards: BTreeMap::new(),
             order: Vec::new(),
             last_drawn_lines: 0,
             width,
@@ -544,6 +544,9 @@ pub fn retry_counter_test_lock() -> &'static std::sync::Mutex<()> {
 
 #[cfg(test)]
 mod tests {
+    use crate::pipeline::ipc;
+    use crate::pipeline::parent_ui;
+
     use super::*;
 
     /// A `log` line during an interactive run lands ABOVE the block (cursor up to the anchor, print, newline) and resets the anchor, so the next redraw repaints below it instead of walking up past a line it did not draw.
@@ -579,7 +582,7 @@ mod tests {
     /// The renderer must NOT fold a retry counter that arrived over the IN-PROCESS channel.
     #[test]
     fn in_process_finished_event_must_not_refold_this_processs_own_retry_counter() {
-        let _serial = super::retry_counter_test_lock()
+        let _serial = parent_ui::retry_counter_test_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
 
@@ -587,12 +590,12 @@ mod tests {
         crate::destination::add_transient_retries(SEED);
 
         let (tx, rx) = std::sync::mpsc::channel::<UiMessage>();
-        super::super::ipc::install_in_process_tx(tx);
+        ipc::install_in_process_tx(tx);
         for name in ["orders", "events"] {
             let s = crate::pipeline::summary::RunSummary::stub_for_testing("run-refold", name);
             s.print();
         }
-        super::super::ipc::clear_in_process_tx();
+        ipc::clear_in_process_tx();
 
         let before_drain = crate::destination::transient_retries_total();
         let mut renderer = Renderer::new(80, 8);

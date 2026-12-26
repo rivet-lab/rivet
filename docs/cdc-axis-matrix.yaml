@@ -1,350 +1,221 @@
-# The CDC surface, axis by axis, and what actually exercises each one.
+# CDC axis matrix: every field of a config's `cdc:` block, every crash point of a stream and every promise about its records, mapped to the live test that grades it.
+# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
+# (dev/pytools/scenario_matrix.py over `CdcField::ALL`, `CdcHook::ALL`, `CdcPromise::ALL` and `ELSEWHERE` of tests/scenarios/src/cdc_axis.rs).
 #
-# WHY THIS FILE EXISTS. "We swept every CDC axis" is true on the day it is said
-# and quietly false a release later, because the axes are not a list anybody
-# maintains — they are the fields of `CdcExportConfig`, the `cdc_*` crash hooks,
-# and the per-engine capability splits. Each of those grows by ordinary work: a
-# new knob, a new fault point. Nothing about adding one asks whether the sweep
-# covers it, so coverage decays silently while the claim stays in a commit
-# message.
-#
-# `tests/offline/cdc_axis_matrix_guard.rs` DERIVES both enumerations from the
-# product — the struct fields out of crates/rivet-config/src/config/cdc.rs, the hooks out of the
-# `maybe_panic_at("cdc_…")` call sites — and fails when one has no row here. So a
-# new CDC knob cannot land without a sentence saying how it is swept, or an
-# explicit `na:` saying why it needs no sweeping.
-#
-# VOCABULARY, and it is load-bearing:
-#   swept  a live case in dev/pytools/cdc_sweep.py drives this axis on real
-#          engines and judges it with the three oracles.
-#   test   an offline/live test in the Rust suite covers it; no sweep case needed.
-#   na     structurally inapplicable, with the reason. Never a shrug.
-#   gap    known uncovered. Allowed, but it is counted and ratcheted.
-#
-# The oracles a `swept` row is judged by, all three independent of rivet's own
-# verdict on itself:
-#   artifacts  the manifests' per-part arithmetic, with `content_md5` recomputed
-#              by hashlib, `size_bytes` by stat(), `rows` by the parquet footer
-#   meta-db    the Postgres state backend, joined to the manifest copies BY RUN ID
-#   duckdb     an independent count + op-profile over exactly the parts the
-#              manifests list
+# Columns = `SourceType::ALL`. The fields are those of the config's JSON schema and the crash points those the product calls (tests/offline/scenario_matrix_guard.rs compares both).
+# A cell drives one stream by its config (tests/live/live_cdc_axis.rs); the rig oracle also grades every run of it against the source. A row with `only:` is a field of one engine's stream.
 
-harness: dev/pytools/cdc_sweep.py
-state_backend: postgres
-engines: [postgres, mysql, mssql, mongo]
+axis: SourceType
+engines: [postgres, mysql, mssql, oracle, mongo]
 
-# ── the config surface: every field of CdcExportConfig ────────────────────────
-config_fields:
+scenarios:
   - id: backfill
-    coverage: test
-    detail: >-
-      The baseline by REFERENCE: each captured table names the ordinary batch
-      export that already describes how to read it, and the leg borrows that
-      strategy (mode, key, workers, page size, resume, tuning, column types)
-      while still writing where the snapshot leg always wrote — so every load
-      invariant is untouched and the referenced export is a recipe, not a second
-      load target. Absent — every config written before this field — keeps the
-      sweep's `initial_snapshot` path unchanged, and the two are mutually
-      exclusive by config refusal (one baseline per anchor).
-      Pinned offline: the pairing resolves by table name (`auto`) or by an
-      explicit list, and every case that would otherwise present as SUCCESS is a
-      refusal — no export for a captured table, an ambiguous pair, a `query:` or
-      `mode: cdc` export named as a baseline, a reference to a table the stream
-      does not capture, two exports for one table, and partial coverage. The leg
-      the job builds carries the recipe's read fields and the leg's own identity.
-      Proven live, which is where the recipe's OTHER half showed up: the run
-      loop skipped the recipe but the LOAD still demanded a recorded load spec
-      for it, so every config pairing `backfill:` with `load:` refused to load
-      at all until the reports were filtered the same way.
-      The bughunt over the branch then found the same rule missing from the
-      OTHER whole-config entry point (`rivet apply`), from `validate` (a
-      backfilled baseline went unverified and was reported as stray), and from
-      the reserved-`snapshot` name guard; each is pinned below.
-      Per engine: the anchor → baseline → load → delta → load cycle runs live on
-      all four (`full_cdc_cycle_*`, BigQuery as the second reader) and the
-      init-scaffolded three-table stream on MySQL and PostgreSQL
-      (`partner_shape_three_tables_one_stream_*`) — the two engines where init
-      consolidates into one stream; SQL Server and MongoDB keep one export per
-      table, so the multi-table shape has no live cell there. A Mongo recipe must
-      name the collection literally (a dot is not a qualifier there), and on SQL
-      Server the leg's `columns:` are narrowed by the configured LABEL before the
-      catalog spelling is read, or a label-cased key typed the stream and not the
-      leg. The baseline marker is keyed by the table's DESTINATION as well as its
-      name (`cdc_snapshot.prefix`, state v29): on a shared state DB two configs
-      exporting `users` kept one row and the second skipped its baseline —
-      measured with four same-named streams on one Postgres state, run at once.
-    also: resolve_backfill_pairs_tables_with_their_recipe_exports,
-      full_cdc_cycle_mysql, full_cdc_cycle_postgres, full_cdc_cycle_mssql,
-      full_cdc_cycle_mongo, partner_shape_three_tables_one_stream_mysql,
-      partner_shape_three_tables_one_stream_postgres,
-      a_mongo_backfill_recipe_must_name_the_collection_exactly,
-      backfill_leg_keeps_a_label_cased_column_type_when_the_catalog_read_differs,
-      two_captured_tables_with_one_leaf_cannot_carry_recipe_column_types,
-      a_same_named_export_on_another_prefix_has_its_own_baseline,
-      a_crashed_keyset_baseline_finishes_on_the_next_plain_run,
-      same_named_configs_share_a_postgres_state_cdc_cycle,
-      same_named_configs_share_a_postgres_state_batch_cycle,
-      resolve_backfill_refuses_every_pairing_that_would_look_like_success,
-      a_table_named_snapshot_is_refused_under_backfill_as_under_initial,
-      a_backfill_recipe_is_read_once_per_run_and_still_exports_when_named,
-      apply_skips_the_backfill_recipe_exactly_as_run_does,
-      a_backfill_cycle_anchors_then_captures_only_the_delta_on_the_next_run,
-      validate_certifies_the_backfilled_baseline_and_does_not_call_it_stray,
-      repeated_runs_of_one_config_append_only_the_delta_to_the_changelog
+    what: "the first run reads the baseline through the paired batch export, the next one delivers the later change alone, and an idle run adds nothing"
+    postgres: { test: cdc_axis_backfill_postgres }
+    mysql: { test: cdc_axis_backfill_mysql }
+    mssql: { test: cdc_axis_backfill_mssql }
+    oracle: { test: cdc_axis_backfill_oracle }
+    mongo: { test: cdc_axis_backfill_mongo }
+
   - id: initial
-    coverage: swept
-    case: initial_snapshot
-    detail: >-
-      Rows seeded BEFORE the anchor, so the snapshot leg has something no change
-      stream could ever produce; the leg's own manifest must carry them. The
-      third value, `adopt`, is Pro-only and the OSS binary must REJECT it.
-    also: oss_rejects_the_pro_only_initial_adopt
+    what: "`snapshot`: the first run holds the rows that were there before the anchor, the next one delivers the later change alone, and an idle run adds nothing"
+    postgres: { test: cdc_axis_initial_postgres }
+    mysql: { test: cdc_axis_initial_mysql }
+    mssql: { test: cdc_axis_initial_mssql }
+    oracle: { test: cdc_axis_initial_oracle }
+    mongo: { test: cdc_axis_initial_mongo }
 
   - id: checkpoint
-    coverage: swept
-    case: checkpoint_present, checkpoint_absent
-    detail: >-
-      Both directions on every engine, because the engines do not agree on what
-      the file is FOR: PostgreSQL pins WAL server-side at slot creation and the
-      file is optional, MySQL and Mongo have no server-side anchor at all so the
-      file IS the anchor, SQL Server floors at fn_cdc_get_min_lsn. The absent
-      case therefore asserts completeness only on the server-side-anchored
-      engines and RECORDS what the others did — asserting one anchor model on
-      all four is how a harness comes to grade the wrong engine's behaviour.
+    what: "the run starts where the file says: an earlier file put back delivers the change made since it again (PostgreSQL, where the slot holds the position: with the file present a dropped slot is refused)"
+    postgres: { test: cdc_axis_checkpoint_postgres }
+    mysql: { test: cdc_axis_checkpoint_mysql }
+    mssql: { test: cdc_axis_checkpoint_mssql }
+    oracle: { test: cdc_axis_checkpoint_oracle }
+    mongo: { test: cdc_axis_checkpoint_mongo }
 
   - id: until_current
-    coverage: swept
-    case: bounded, continuous
-    detail: >-
-      `true` is the default and every other case rides on it. `false` is the
-      daemon — no open-time bound, so `max_events` is its only stop condition,
-      with a 120s wall clock as a NET: a stream that does not terminate is
-      reported as a failure to stop, never absorbed as a slow run.
+    what: "`false`: the run also delivers what is committed after it opened, up to its cap (Oracle: refused, its drain is always bounded); `true`: it delivers what is pending and ends"
+    postgres: { test: cdc_axis_capped_postgres }
+    mysql: { test: cdc_axis_capped_mysql }
+    mssql: { test: cdc_axis_capped_mssql }
+    oracle: { test: cdc_axis_capped_oracle }
+    mongo: { test: cdc_axis_capped_mongo }
 
   - id: max_events
-    coverage: swept
-    case: max_events_2, continuous
-    detail: >-
-      A soft cap: it stops at the first COMMIT boundary past N, so the run may
-      overshoot by the rest of that transaction. What the case actually pins is
-      DEFER-NOT-DROP — a follow-up bounded run must pick up the remainder, and
-      the union across both runs must hold every change.
-
-      TWO DRIVERS, and for months only one of them had this. The flag is read by
-      the file sink (`sink::run_to_files`, config mode) AND by the NDJSON loop
-      (`cdc::run`, the `rivet cdc` CLI), and the second broke on the event count
-      alone. That lost nothing — the checkpoint save is gated on `committed`, so
-      a cut transaction re-emits — but a transaction LONGER than the cap held no
-      boundary to save, so `--checkpoint ck --max-events 100` against a bulk load
-      re-read the same position and re-printed the same prefix on every run,
-      forever. The row above described the sink's behaviour and read as if it
-      described the flag. Both drivers now defer to the boundary; the NDJSON half
-      is pinned by `max_events_cannot_wedge_a_checkpointed_run_on_a_long_
-      transaction` (RED before the fix: the checkpoint file was never written).
+    what: "a cap reached inside a transaction stops the run after its commit (MongoDB: at the change, each has a resume token), and the next runs deliver the rest once"
+    postgres: { test: cdc_axis_capped_postgres }
+    mysql: { test: cdc_axis_capped_mysql }
+    mssql: { test: cdc_axis_capped_mssql }
+    oracle: { test: cdc_axis_capped_oracle }
+    mongo: { test: cdc_axis_capped_mongo }
 
   - id: rollover
-    coverage: swept
-    case: rollover_1
-    detail: One part per change, so the per-part manifest arithmetic has more than one part to be wrong about.
+    what: "one row per part cuts a part at each commit"
+    postgres: { test: cdc_axis_capped_postgres }
+    mysql: { test: cdc_axis_capped_mysql }
+    mssql: { test: cdc_axis_capped_mssql }
+    oracle: { test: cdc_axis_capped_oracle }
+    mongo: { test: cdc_axis_capped_mongo }
 
   - id: rollover_memory_mb
-    coverage: swept
-    case: rollover_memory_mb
-    detail: The byte-capped sibling. Swept for the same arithmetic, not for the byte threshold itself.
+    what: "changes past the budget are cut into more than one part, far below the row count of `rollover`, and none is lost"
+    postgres: { test: cdc_axis_memory_roll_postgres }
+    mysql: { test: cdc_axis_memory_roll_mysql }
+    mssql: { test: cdc_axis_memory_roll_mssql }
+    oracle: { test: cdc_axis_memory_roll_oracle }
+    mongo: { test: cdc_axis_memory_roll_mongo }
 
   - id: server_id
-    coverage: swept
-    case: every mysql case
-    detail: Carried by the MySQL engine block; a wrong or colliding replica id fails the connection outright, so every green MySQL row exercises it.
+    what: "the binlog dump is registered at the server under the given id"
+    only: mysql
+    mysql: { test: cdc_axis_own_stream_mysql }
 
   - id: slot
-    coverage: swept
-    case: every postgres case
-    detail: >-
-      Every case names its own slot, derived from the run-unique work dir. That
-      is also what makes the PostgreSQL cases independent of each other — a
-      shared slot would carry one case's un-acked WAL into the next.
+    what: "the run reads the named slot: under another name the pending change is not delivered, under its own it is"
+    only: postgres
+    postgres: { test: cdc_axis_own_stream_postgres }
 
   - id: publication
-    coverage: test
-    detail: >-
-      The pgoutput stream's publication name, validated at load (non-PostgreSQL source, length,
-      a name two exports share) by the config::cdc unit tests; ensure_publication's create and
-      drift refusal by the lib live cell publication::tests::live_a_publication_is_created_verified_and_a_drift_is_repaired_by_the_message on PG16, and on PG18 where the pg18-cdc stand answers (a RIVET-SKIP otherwise).
+    what: "the run reads through the named publication: it delivers with the default one gone, and is refused by name with the named one gone"
+    only: postgres
+    postgres: { test: cdc_axis_own_stream_postgres }
 
   - id: capture_instance
-    coverage: swept
-    case: every mssql case
-    detail: >-
-      Named explicitly rather than inferred. The inference it replaces is the one
-      that split the capture-instance NAME on `_` and routed 100% of six tables'
-      events into the void; the catalog is the truth, the name is a label.
+    what: "the run reads the named capture instance: a name no instance has is refused, and the pending change is delivered under the right one"
+    only: mssql
+    mssql: { test: cdc_axis_own_stream_mssql }
 
-# ── the fault points: every `cdc_*` crash hook in the product ─────────────────
-crash_hooks:
   - id: cdc_after_open
-    coverage: swept
-    case: crash_after_open
-    detail: Died holding the stream, before reading anything — the recovery must carry the whole change set.
-  - id: cdc_before_resolve
-    coverage: swept
-    case: crash_before_resolve
-    detail: Died before resolving the resume position.
-  - id: cdc_after_flush_before_ack
-    coverage: swept
-    case: crash_flush_before_ack
-    detail: >-
-      The classic at-least-once point: parts durable, source not acked. The
-      recovery re-reads, so the union holds duplicates — permitted — and no loss.
-  - id: cdc_after_checkpoint_before_ack
-    coverage: swept
-    case: crash_checkpoint_before_ack
-    detail: Checkpoint advanced, ack not sent.
-  - id: cdc_after_ack
-    coverage: swept
-    case: crash_after_ack
-    detail: >-
-      Fully durable and acked. What this case pins is the property below
-      (the crashed-run ledger gap): the parts are manifest-covered and the ledger
-      has no row for them.
-  - id: cdc_after_ack_of_parts
-    coverage: test
-    detail: >-
-      The ack that followed a roll with parts: live_cdc::roast_pg_cdc_a_crash_mid_spilled_tail_loses_no_transaction_on_resume
-      and its MySQL sibling crash here, after the spilled transaction's whole replay. `cdc_after_ack`
-      fires on the first ack of the run, which on a shared source server is another test's row-less
-      commit on an uncaptured table. Its pause sibling `cdc_after_parts_before_ack` (the same roll,
-      before the ack) is where gremlin_cdc::gremlin_cdc_sigkill_mid_drain_recovers_without_gap parks
-      the stream for a real SIGKILL.
-  - id: cdc_before_manifest
-    coverage: swept
-    case: crash_before_manifest
-    detail: >-
-      Parts written, terminal manifest not. Recoverable WITHOUT re-capturing,
-      because roll_all already wrote a run-unique Success manifest before each
-      ack; only `_SUCCESS` is missing.
+    what: "a crash with the stream open and nothing read: the next run delivers every change once"
+    postgres: { test: cdc_axis_crash_after_open_postgres }
+    mysql: { test: cdc_axis_crash_after_open_mysql }
+    mssql: { test: cdc_axis_crash_after_open_mssql }
+    oracle: { test: cdc_axis_crash_after_open_oracle }
+    mongo: { test: cdc_axis_crash_after_open_mongo }
 
-# ── shape axes that are not a single config field ────────────────────────────
-shape_axes:
+  - id: cdc_before_resolve
+    what: "a crash before the columns are resolved: the next run delivers every change once"
+    postgres: { test: cdc_axis_crash_before_resolve_postgres }
+    mysql: { test: cdc_axis_crash_before_resolve_mysql }
+    mssql: { test: cdc_axis_crash_before_resolve_mssql }
+    oracle: { test: cdc_axis_crash_before_resolve_oracle }
+    mongo: { test: cdc_axis_crash_before_resolve_mongo }
+
+  - id: cdc_after_flush_before_ack
+    what: "a crash with a part written and the source not acknowledged: the next run reads the changes again, none lost"
+    postgres: { test: cdc_axis_crash_after_flush_before_ack_postgres }
+    mysql: { test: cdc_axis_crash_after_flush_before_ack_mysql }
+    mssql: { test: cdc_axis_crash_after_flush_before_ack_mssql }
+    oracle: { test: cdc_axis_crash_after_flush_before_ack_oracle }
+    mongo: { test: cdc_axis_crash_after_flush_before_ack_mongo }
+
+  - id: cdc_after_checkpoint_before_ack
+    what: "a crash with the checkpoint written and the source not acknowledged: the crashed and the next run together hold every change"
+    postgres: { test: cdc_axis_crash_after_checkpoint_before_ack_postgres }
+    mysql: { test: cdc_axis_crash_after_checkpoint_before_ack_mysql }
+    mssql: { test: cdc_axis_crash_after_checkpoint_before_ack_mssql }
+    oracle: { test: cdc_axis_crash_after_checkpoint_before_ack_oracle }
+    mongo: { test: cdc_axis_crash_after_checkpoint_before_ack_mongo }
+
+  - id: cdc_after_ack
+    what: "a crash after an acknowledgement: the crashed and the next run together hold every change"
+    postgres: { test: cdc_axis_crash_after_ack_postgres }
+    mysql: { test: cdc_axis_crash_after_ack_mysql }
+    mssql: { test: cdc_axis_crash_after_ack_mssql }
+    oracle: { test: cdc_axis_crash_after_ack_oracle }
+    mongo: { test: cdc_axis_crash_after_ack_mongo }
+
+  - id: cdc_after_ack_of_parts
+    what: "a crash after the acknowledgement of written parts: the crashed run's parts are declared, and the next run delivers the rest once"
+    postgres: { test: cdc_axis_crash_after_ack_of_parts_postgres }
+    mysql: { test: cdc_axis_crash_after_ack_of_parts_mysql }
+    mssql: { test: cdc_axis_crash_after_ack_of_parts_mssql }
+    oracle: { test: cdc_axis_crash_after_ack_of_parts_oracle }
+    mongo: { test: cdc_axis_crash_after_ack_of_parts_mongo }
+
+  - id: cdc_before_manifest
+    what: "a crash with every part written and the run not closed: the parts are declared, and the next run adds nothing"
+    postgres: { test: cdc_axis_crash_before_manifest_postgres }
+    mysql: { test: cdc_axis_crash_before_manifest_mysql }
+    mssql: { test: cdc_axis_crash_before_manifest_mssql }
+    oracle: { test: cdc_axis_crash_before_manifest_oracle }
+    mongo: { test: cdc_axis_crash_before_manifest_mongo }
+
   - id: tables
-    coverage: swept
-    case: multi_table
-    detail: >-
-      Several tables through ONE stream, each routed to its own prefix with its
-      own manifest — under ONE run id, which is why every artifact-to-ledger
-      comparison here groups by run id and sums. SQL Server is documented
-      unsupported (capture instances are per-table) and skips; Mongo is
-      undocumented, so the case MEASURES it and reports rather than asserting.
+    what: "two tables in one export: each lands under a prefix of its own with a manifest of its own, and the next run adds nothing (SQL Server: refused, a capture instance holds one table)"
+    postgres: { test: cdc_axis_tables_postgres }
+    mysql: { test: cdc_axis_tables_mysql }
+    mssql: { test: cdc_axis_tables_mssql }
+    oracle: { test: cdc_axis_tables_oracle }
+    mongo: { test: cdc_axis_tables_mongo }
 
   - id: format
-    coverage: swept
-    case: format_csv
-    detail: >-
-      The text writer, whose failure mode (silent value loss, escape corruption)
-      parquet's binary path cannot exercise. The parquet-footer oracle does not
-      apply to CSV; the digest and size oracles still do.
+    what: "`csv` writes the changes as CSV parts and no Parquet"
+    postgres: { test: cdc_axis_capped_postgres }
+    mysql: { test: cdc_axis_capped_mysql }
+    mssql: { test: cdc_axis_capped_mssql }
+    oracle: { test: cdc_axis_capped_oracle }
+    mongo: { test: cdc_axis_capped_mongo }
 
   - id: resume
-    coverage: swept
-    case: bounded_twice, checkpoint_present
-    detail: A second drain over an unchanged source must add nothing — the shape that catches a reader re-reading its whole retained window every poll.
+    what: "a run over an unchanged source adds nothing"
+    postgres: { test: cdc_axis_initial_postgres }
+    mysql: { test: cdc_axis_initial_mysql }
+    mssql: { test: cdc_axis_initial_mssql }
+    oracle: { test: cdc_axis_initial_oracle }
+    mongo: { test: cdc_axis_initial_mongo }
 
   - id: manifest_copies
-    coverage: swept
-    case: every case
-    detail: >-
-      Completeness is judged on the UNION of `manifest-<run_id>.json`, never on
-      the parquet on disk. A consumer that sums manifests (the Pro loader's
-      reconcile) sees exactly that set; the canonical `manifest.json` is
-      last-writer-wins and shows only the final run.
+    what: "the manifests of all runs together declare every change; each one's part count, row count, sizes and digests are those of its files"
+    postgres: { test: cdc_axis_memory_roll_postgres }
+    mysql: { test: cdc_axis_memory_roll_mysql }
+    mssql: { test: cdc_axis_memory_roll_mssql }
+    oracle: { test: cdc_axis_memory_roll_oracle }
+    mongo: { test: cdc_axis_memory_roll_mongo }
 
   - id: orphan_parts
-    coverage: swept
-    case: every case
-    detail: >-
-      Data files no manifest lists. Required to be ZERO without a crash — a part
-      outside every manifest is invisible to a manifest-authoritative consumer.
+    what: "without a crash every data file is declared by a manifest"
+    postgres: { test: cdc_axis_capped_postgres }
+    mysql: { test: cdc_axis_capped_mysql }
+    mssql: { test: cdc_axis_capped_mssql }
+    oracle: { test: cdc_axis_capped_oracle }
+    mongo: { test: cdc_axis_capped_mongo }
 
   - id: ledger_covers_every_durable_file
-    coverage: swept
-    case: every case
-    detail: >-
-      Checked from the FILES ON DISK toward the database, not the other way: every
-      data file must have a `file_log` row. The direction is the point — the
-      database is the record and the manifest is its projection at the
-      destination, so a file only the destination knows about inverts the
-      relationship. Strictly stronger than comparing the ledger to the manifests,
-      because a crash's orphan is precisely the file no manifest mentions, which
-      is the one case where the manifest cannot be the oracle. RED against the
-      pre-fix binary (2 unrecorded files on a crash case), green after.
+    what: "every data file on disk has its `file_log` row, a crashed run's too"
+    postgres: { test: cdc_axis_crash_after_ack_of_parts_postgres }
+    mysql: { test: cdc_axis_crash_after_ack_of_parts_mysql }
+    mssql: { test: cdc_axis_crash_after_ack_of_parts_mssql }
+    oracle: { test: cdc_axis_crash_after_ack_of_parts_oracle }
+    mongo: { test: cdc_axis_crash_after_ack_of_parts_mongo }
 
   - id: ledger_records_the_run_in_flight
-    coverage: swept
-    case: every crash case
-    detail: >-
-      A run that made rows durable has an `export_metrics` row saying so, whether
-      or not it lived to finalize — written at the same roll seam as the parts,
-      `running` until a terminal write replaces it. And EXACTLY one row per run:
-      an aggregate appended per roll would make every sum over `export_metrics`
-      count a five-roll run five times, which is worse than the gap it closes.
-      Both halves RED-proven (3 rows vs 1; 2 rows vs 1).
+    what: "a crashed run that wrote parts has one `export_metrics` row, `running`, with the rows of its parts; a finished run has one, not `running`"
+    postgres: { test: cdc_axis_crash_after_ack_of_parts_postgres }
+    mysql: { test: cdc_axis_crash_after_ack_of_parts_mysql }
+    mssql: { test: cdc_axis_crash_after_ack_of_parts_mssql }
+    oracle: { test: cdc_axis_crash_after_ack_of_parts_oracle }
+    mongo: { test: cdc_axis_crash_after_ack_of_parts_mongo }
 
   - id: run_status_lifecycle
-    coverage: swept
-    case: every case
-    detail: >-
-      Scoped to the invocation's own run ids. A crashed CDC run KEEPS its
-      `running` row after a successful recovery — unlike a batch `--resume`,
-      which adopts the crashed id, CDC recovery is a fresh run — and is resolved
-      by SUPERSESSION, which the sweep asserts rather than assuming a timer.
-
-  - id: schema_fingerprint
-    coverage: gap
-    detail: >-
-      A CDC manifest records `schema_fingerprint: ""`. Batch exports get a real
-      fingerprint and the release gate proves it moves with actual DDL
-      (dev/release_oracle/schema_drift.py); the CDC leg records nothing, so drift
-      detection has nothing to compare on a CDC prefix. Not swept because there
-      is no behaviour to sweep — the field is empty by construction. Recorded
-      here so it stays a known gap instead of an assumed capability.
+    what: "a crashed run stays `running` in `run_status` and the runs before and after it are finished"
+    postgres: { test: cdc_axis_crash_after_ack_of_parts_postgres }
+    mysql: { test: cdc_axis_crash_after_ack_of_parts_mysql }
+    mssql: { test: cdc_axis_crash_after_ack_of_parts_mssql }
+    oracle: { test: cdc_axis_crash_after_ack_of_parts_oracle }
+    mongo: { test: cdc_axis_crash_after_ack_of_parts_mongo }
 
   - id: cloud_destination
-    coverage: test
-    detail: >-
-      The sweep writes to local paths. The object-store leg (MinIO/S3, its own
-      commit seam) is the release gate's `cdc.py`, which reads back through the
-      store's own protocol. Duplicating it here would test DuckDB's httpfs.
+    what: "a stream staged on an object store commits there and loads from there"
+    varies: none
+    cell: { test: a_cdc_stream_staged_on_s3_loads_into_clickhouse }
+
+  - id: schema_fingerprint
+    what: "a CDC manifest records the fingerprint of the schema it was written under"
+    varies: none
+    cell: { gap: "a CDC manifest records an empty `schema_fingerprint`; a batch manifest records a real one" }
 
   - id: continuous_daemon_lifetime
-    coverage: gap
-    detail: >-
-      `until_current: false` is swept only in its bounded-by-max_events form. A
-      genuinely long-lived daemon — signal handling, checkpoint cadence under
-      sustained writes, memory over hours — is `dev/pytools/cdc_soak.py`'s
-      subject, not a sweep case. Named as a gap because "the continuous axis is
-      swept" would otherwise imply more than a capped run proves.
-
-# Rows with `coverage: gap`. LOWER when one gets covered; raising it is a
-# deliberate act that belongs in the same commit as the reason.
-gap_ratchet: 2  # ratchet-pin: cdc-axis-gaps (review 2027-02-01)
-
-# ── properties the sweep pins that are not axes ──────────────────────────────
-# Design decisions the sweep would otherwise silently tolerate a change to.
-properties:
-  - id: the_database_is_the_record
-    statement: >-
-      Everything a CDC run makes durable is in the DATABASE at the moment it
-      becomes durable: the part in `file_log`, the run's aggregate in
-      `export_metrics` as a `running` row. The manifest at the destination is a
-      PROJECTION of that record, not the record itself.
-    consequence: >-
-      This was inverted until 2026-08-03. `cdc_job` wrote `begin_run` and one
-      aggregate at finalize; the sink — the only thing that knows about parts —
-      never touched the state store, while writing a run-unique Success manifest
-      before EVERY ack so a crash kept the data visible. The manifest was both
-      finer-grained and earlier than the ledger, so a run that died mid-stream
-      left durable rows the database had never heard of and anything reconciling
-      from the state DB alone under-counted by exactly those rows. Now the sweep
-      checks the direction that matters: from every file ON DISK to the ledger
-      that must account for it — the check a crash's orphan is the whole point
-      of, since that file is in no manifest at all.
+    what: "a stream left running for hours keeps its memory and its checkpoint cadence"
+    varies: none
+    cell: { gap: "`until_current: false` is graded up to its cap; dev/pytools/cdc_soak.py is the long run and no job starts it" }

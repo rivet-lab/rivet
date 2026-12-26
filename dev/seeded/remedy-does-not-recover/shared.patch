@@ -1,8 +1,8 @@
 diff --git a/crates/rivet-source/src/source/cdc/checkpoint_identity.rs b/crates/rivet-source/src/source/cdc/checkpoint_identity.rs
-index 6291cfc..75b5c23 100644
+index d492efff8..1be86ef76 100644
 --- a/crates/rivet-source/src/source/cdc/checkpoint_identity.rs
 +++ b/crates/rivet-source/src/source/cdc/checkpoint_identity.rs
-@@ -5,15 +5,9 @@ use crate::error::codes;
+@@ -6,15 +6,9 @@ use crate::source::cdc;
  use anyhow::OrCode as _;
  
  /// The re-baseline remedy every CDC data-loss message ends with, in the order the product runs it.
