@@ -5,6 +5,7 @@
 
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_column_grants::GrantUser;
 use crate::live_clickhouse_load::{
     BUCKET, Db, MINIO_ENV, PASSWORD_ENV, S3_BUCKET, ch, into_clickhouse, load, load_line, on_s3,
 };
@@ -1778,8 +1779,11 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 format!("ALTER TABLE {t} ADD COLUMN {name} BIGINT AS (id * 2) STORED")
             };
             stops_until_accepted_or_re_baselined(scn, &exec, &per_row);
-            let mut scn =
-                CdcScenario::mysql_with("drop_dflt_my", COLS, |r, _| r.export_line(DRIFT_WARN));
+            let mut without_process = None;
+            let mut scn = CdcScenario::mysql_with("drop_dflt_my", COLS, |r, t| {
+                let user = without_process.insert(GrantUser::whole_table(t));
+                r.source_url(&user.url()).export_line(DRIFT_WARN)
+            });
             scn.rig.run_ok();
             scn.insert(1);
             scn.rig.run_ok();

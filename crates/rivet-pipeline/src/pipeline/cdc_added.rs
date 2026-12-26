@@ -242,8 +242,9 @@ fn look_ahead(
     for table in &tables {
         let leg = crate::manifest::snapshot_leg_name(&export.name, table);
         let key = cdc_drift_key(&export.name, table, multi);
-        read_before |= state.get_stored_schema(&key)?.is_some();
-        read_before |= state.get_stored_schema(&leg)?.is_some();
+        if state.get_stored_schema(&key)?.is_some() || state.get_stored_schema(&leg)?.is_some() {
+            read_before = true;
+        }
     }
     if !read_before {
         return Ok(());
