@@ -1145,7 +1145,7 @@ pub fn execute_load<R>(
         Err(e) => {
             seeded!(
                 "load-refusal-not-journaled",
-                (),
+                Vec::new(),
                 ctx.record(&[], 0, load::ledger::ledger_status(&e))
             );
             return Err(e);
