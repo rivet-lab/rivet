@@ -464,7 +464,7 @@ fn truncate(s: &str, max_chars: usize) -> String {
     match s.char_indices().nth(max_chars) {
         None => s.to_owned(),
         Some((byte_pos, _)) => {
-            let mut out = s[..byte_pos].to_owned();
+            let mut out = s.get(..byte_pos).unwrap_or(s).to_owned();
             out.push('…');
             out
         }

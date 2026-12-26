@@ -319,12 +319,12 @@ impl RunManifest {
     }
 
     /// Sum of `rows` across `Committed` parts.
-    pub fn committed_rows(&self) -> i64 {
+    pub fn committed_rows(&self) -> std::result::Result<i64, ManifestInconsistency> {
         self.parts
             .iter()
             .filter(|p| p.status == PartStatus::Committed)
-            .map(|p| p.rows)
-            .sum()
+            .try_fold(0i64, |sum, p| sum.checked_add(p.rows))
+            .ok_or(ManifestInconsistency::RowCountOverflow)
     }
 
     /// Number of `Committed` parts.
@@ -351,7 +351,7 @@ impl RunManifest {
                 actual: actual_parts,
             });
         }
-        let actual_rows = self.committed_rows();
+        let actual_rows = self.committed_rows()?;
         if actual_rows != self.row_count {
             return Err(ManifestInconsistency::RowCountMismatch {
                 declared: self.row_count,
@@ -361,12 +361,20 @@ impl RunManifest {
         let mut ids: Vec<u32> = self.parts.iter().map(|p| p.part_id).collect();
         ids.sort_unstable();
         for w in ids.windows(2) {
-            if w[0] == w[1] {
-                return Err(ManifestInconsistency::DuplicatePartId(w[0]));
+            if let [a, b] = w
+                && a == b
+            {
+                return Err(ManifestInconsistency::DuplicatePartId(*a));
             }
         }
         Ok(())
     }
+}
+
+/// The id of the part that follows a part with `id`.
+pub fn part_id_after(id: u32) -> std::result::Result<u32, ManifestInconsistency> {
+    id.checked_add(1)
+        .ok_or(ManifestInconsistency::PartIdsExhausted)
 }
 
 /// Best-effort textual URI for the manifest's `destination.uri` field.
@@ -559,6 +567,30 @@ mod tests {
         ));
     }
 
+    /// Part rows that overflow the count are refused even where the wrapped sum equals the declared one.
+    #[test]
+    fn rejects_part_rows_that_overflow_the_count() {
+        let mut m = manifest_with_parts(vec![part(1, 1, 1), part(2, 1, 1), part(3, 1, 1)]);
+        for (part, rows) in m.parts.iter_mut().zip([i64::MAX, i64::MAX, 7]) {
+            part.rows = rows;
+        }
+        m.row_count = i64::MAX.wrapping_add(i64::MAX).wrapping_add(7);
+        assert_eq!(
+            m.validate_self_consistency(),
+            Err(ManifestInconsistency::RowCountOverflow)
+        );
+    }
+
+    #[test]
+    fn the_next_part_id_stops_at_the_last_one() {
+        assert_eq!(part_id_after(0), Ok(1));
+        assert_eq!(part_id_after(u32::MAX - 1), Ok(u32::MAX));
+        assert_eq!(
+            part_id_after(u32::MAX),
+            Err(ManifestInconsistency::PartIdsExhausted)
+        );
+    }
+
     #[test]
     fn rejects_duplicate_part_id() {
         let m = manifest_with_parts(vec![part(1, 100, 4096), part(1, 200, 8192)]);
@@ -588,7 +620,7 @@ mod tests {
         let m = manifest_with_parts(vec![part(1, 100, 4096), p_q]);
 
         assert_eq!(m.validate_self_consistency(), Ok(()));
-        assert_eq!(m.committed_rows(), 100);
+        assert_eq!(m.committed_rows(), Ok(100));
         assert_eq!(m.committed_part_count(), 1);
     }
 

@@ -8,24 +8,40 @@ use super::unit_driver::ReachPhase as _;
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::journal::RunEvent;
+use crate::manifest::{ManifestInconsistency, part_id_after};
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 
-/// Adopt a part a PRIOR run committed (a resume) into the manifest and every run counter, once per path.
+/// Adopt a part a PRIOR run committed (a resume) into the manifest and every run counter, once per path; a part whose recorded id or counts leave no room for the next one is refused.
 pub(in crate::pipeline) fn adopt_part(
     summary: &mut RunSummary,
     part: crate::manifest::ManifestPart,
-) -> bool {
+) -> Result<bool> {
     if summary.manifest_parts.iter().any(|p| p.path == part.path) {
-        return false;
+        return Ok(false);
     }
-    summary.total_rows += part.rows;
-    summary.bytes_written += part.size_bytes;
+    let unusable = |why: ManifestInconsistency| {
+        crate::error::coded(
+            crate::error::codes::DEST_CONTROL_ARTIFACT_INVALID,
+            format!(
+                "part '{}' of the earlier run cannot be adopted: {why}",
+                part.path
+            ),
+        )
+    };
+    part_id_after(part.part_id).map_err(unusable)?;
+    let rows = summary.total_rows.checked_add(part.rows);
+    let bytes = summary.bytes_written.checked_add(part.size_bytes);
+    let (Some(rows), Some(bytes)) = (rows, bytes) else {
+        return Err(unusable(ManifestInconsistency::RowCountOverflow));
+    };
+    summary.total_rows = rows;
+    summary.bytes_written = bytes;
     summary.files_produced += 1;
     summary.files_committed += 1;
     summary.files_adopted += 1;
     summary.manifest_parts.push(part);
-    true
+    Ok(true)
 }
 
 /// A part the state logged, as a manifest declares it: its checksums are the ones rivet took when it wrote the part, empty on a row older than v41.
@@ -249,6 +265,7 @@ impl PartRecord {
 }
 
 /// How a committed part is journaled.
+#[derive(Debug)]
 pub(crate) enum PartKind {
     File {
         part_index: usize,
@@ -261,6 +278,20 @@ pub(crate) enum PartKind {
         /// The page's high-water key — written into the SAME file_log row as the part, so a crash-recovery resume reconciles the cursor from committed parts and never re-reads a committed page (v25 cursor-atomic keyset checkpoint).
         cursor_high: Option<String>,
     },
+}
+
+impl PartKind {
+    /// The kind a drained part is journaled under: its own chunk or page, or its place in a run of one unit.
+    pub(crate) fn of_unit(part_index: usize, unit: UnitId) -> Self {
+        match unit {
+            UnitId::Run => PartKind::File { part_index },
+            UnitId::Chunk(chunk_index) => PartKind::Chunk { chunk_index },
+            UnitId::Page(page_index) | UnitId::Range(page_index) => PartKind::Page {
+                page_index,
+                cursor_high: None,
+            },
+        }
+    }
 }
 
 /// Seam 1 — ADR-0001 I1 + the destination-write boundary.
@@ -532,6 +563,22 @@ pub(crate) mod tests {
                 (7, 3, 9, String::new(), String::new())
             ]
         );
+    }
+
+    /// A drained part is journaled under its own chunk or page, or its place in the run.
+    #[test]
+    fn a_drained_part_is_journaled_under_its_unit() {
+        for (unit, want) in [
+            (UnitId::Run, "File { part_index: 4 }"),
+            (UnitId::Chunk(3), "Chunk { chunk_index: 3 }"),
+            (UnitId::Page(5), "Page { page_index: 5, cursor_high: None }"),
+            (
+                UnitId::Range(6),
+                "Page { page_index: 6, cursor_high: None }",
+            ),
+        ] {
+            assert_eq!(format!("{:?}", PartKind::of_unit(4, unit)), want);
+        }
     }
 
     /// An export whose NAME contains `_chunk<digits>_` must not fool the index parser.
@@ -1131,9 +1178,26 @@ pub(crate) mod tests {
             content_md5: String::new(),
             status: crate::manifest::PartStatus::Committed,
         };
-        assert!(adopt_part(&mut summary, part.clone()));
+        for (part_id, rows, size_bytes) in [(u32::MAX, 1, 1), (2, i64::MAX, 1), (2, 1, u64::MAX)] {
+            let mut full = test_summary(&plan);
+            (full.total_rows, full.bytes_written) = (1, 1);
+            let bad = crate::manifest::ManifestPart {
+                part_id,
+                rows,
+                size_bytes,
+                ..part.clone()
+            };
+            let err = adopt_part(&mut full, bad).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_DEST_CONTROL_ARTIFACT_INVALID", 5);
+            assert_eq!(
+                (full.total_rows, full.files_adopted),
+                (1, 0),
+                "nothing adopted"
+            );
+        }
+        assert!(adopt_part(&mut summary, part.clone()).unwrap());
         assert!(
-            !adopt_part(&mut summary, part),
+            !adopt_part(&mut summary, part).unwrap(),
             "the same path is adopted once"
         );
         assert_eq!(

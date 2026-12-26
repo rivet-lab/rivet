@@ -12,12 +12,22 @@
 //! **Stable for integration tests**: `config`, `format`, `pipeline`, `resource`, `state`.
 //! All other modules are `pub(crate)` and not reachable from external consumers.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::panic,
+        clippy::unreachable,
+        clippy::indexing_slicing,
+        clippy::string_slice
+    )
+)]
 #![deny(
     clippy::disallowed_macros,
     clippy::disallowed_methods,
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::disallowed_types
+    clippy::disallowed_types,
+    unreachable_pub
 )]
 
 // Re-exported so a downstream crate implementing `source::BatchSink` uses the

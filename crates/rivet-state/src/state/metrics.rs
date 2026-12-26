@@ -230,12 +230,12 @@ impl StateStore {
                     .prepare(
                         "SELECT metric, delta FROM export_harm WHERE run_id = ?1 ORDER BY metric",
                     )
-                    .unwrap_or_else(|e| panic!("prepare export_harm read: {e:?}"));
+                    .unwrap_or_else(|e| test_panic!("prepare export_harm read: {e:?}"));
                 let rows = stmt
                     .query_map([run_id], |r| {
                         Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
                     })
-                    .unwrap_or_else(|e| panic!("query export_harm: {e:?}"));
+                    .unwrap_or_else(|e| test_panic!("query export_harm: {e:?}"));
                 rows.filter_map(|r| r.ok()).collect()
             }
             _ => Vec::new(),
@@ -361,7 +361,7 @@ const METRIC_COLUMNS: &str = "export_name, run_id, run_at, duration_ms, total_ro
     status, error_message, tuning_profile, format, mode, files_produced, bytes_written, retries, \
     validated, schema_changed, bytes_read, source_type, skip_reason";
 
-fn metric_from_row(r: &dyn super::row::StateRow) -> ExportMetric {
+fn metric_from_row(r: &crate::state::row::StateRow<'_>) -> ExportMetric {
     ExportMetric {
         export_name: r.text(0),
         run_id: r.opt_text(1),

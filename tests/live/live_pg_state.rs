@@ -507,7 +507,7 @@ fn pg_several_writers_migrating_one_database_at_once_all_succeed() {
                 s.spawn(move || {
                     // Line up AFTER the connect, so the overlap is the migration.
                     let conn = postgres::Client::connect(&url, postgres::NoTls)
-                        .map_err(|e| anyhow::anyhow!("connect: {e:#}"))?;
+                        .map_err(|e| rivet_core::test_anyhow!("connect: {e:#}"))?;
                     drop(conn);
                     start.wait();
                     // `open_at_ref` is the seam the pool's workers use, and it

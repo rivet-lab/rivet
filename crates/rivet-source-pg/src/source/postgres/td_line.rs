@@ -34,7 +34,8 @@ fn table_head(data: &str) -> Option<(&str, &str)> {
         rest.find(": ")?,
         find_outside_quotes(rest, ": ")?
     );
-    Some((&rest[..sep], &rest[sep + 2..]))
+    let (relation, tail) = rest.split_at_checked(sep)?;
+    Some((relation, tail.strip_prefix(": ")?))
 }
 
 /// The relation list of a TRUNCATE line; `None` for any other line.
@@ -87,38 +88,39 @@ pub(crate) fn columns(s: &str) -> (Vec<RawColumn>, &str) {
 fn column(s: &str) -> Option<(RawColumn, &str)> {
     let (name, after_name) = read_name(s)?;
     let after_open = after_name.strip_prefix('[')?;
-    let type_end = type_end(after_open)?;
-    let typ = after_open[..type_end].to_string();
-    let (value, quoted, consumed) = parse_value(&after_open[type_end + 2..]);
+    let (typ, tail) = after_open.split_at_checked(type_end(after_open)?)?;
+    let written = tail.strip_prefix("]:")?;
+    let (value, quoted, consumed) = parse_value(written);
     Some((
         RawColumn {
             name,
-            typ,
+            typ: typ.to_string(),
             value,
             quoted,
         },
-        &after_open[type_end + 2 + consumed..],
+        written.get(consumed..)?,
     ))
 }
 
 /// A column name at the start of `s`: a quoted identifier to its closing quote, or a bare `[A-Za-z0-9_]` run.
 fn read_name(s: &str) -> Option<(String, &str)> {
     if seeded!("pg-test-decoding-column-name-cut-at-bracket", true, false) {
-        let end = s.find('[')?;
-        return Some((s[..end].trim_matches('"').to_string(), &s[end..]));
+        let (name, after) = s.split_at_checked(s.find('[')?)?;
+        return Some((name.trim_matches('"').to_string(), after));
     }
     if let Some(quoted) = s.strip_prefix('"') {
-        let end = closing_quote(quoted)?;
-        let after = &quoted[end + 1..];
+        let (name, tail) = quoted.split_at_checked(closing_quote(quoted)?)?;
+        let after = tail.strip_prefix('"')?;
         return after
             .starts_with('[')
-            .then(|| (quoted[..end].replace("\"\"", "\""), after));
+            .then(|| (name.replace("\"\"", "\""), after));
     }
     let end = s
         .bytes()
         .position(|b| !(b.is_ascii_alphanumeric() || b == b'_'))
         .unwrap_or(s.len());
-    (end > 0 && s[end..].starts_with('[')).then(|| (s[..end].to_string(), &s[end..]))
+    let (name, after) = s.split_at_checked(end)?;
+    (end > 0 && after.starts_with('[')).then(|| (name.to_string(), after))
 }
 
 /// The index of the quote that closes an identifier whose opening quote was consumed, `""` being an escaped quote.
@@ -164,12 +166,12 @@ fn parse_value(s: &str) -> (String, bool, usize) {
     let b = s.as_bytes();
     if b.first() != Some(&b'\'') {
         let end = s.find(' ').unwrap_or(s.len());
-        return (s[..end].to_string(), false, end);
+        return (s.get(..end).unwrap_or(s).to_string(), false, end);
     }
     let mut v = String::new();
     let mut i = 1;
-    while i < b.len() {
-        if b[i] == b'\'' {
+    while let Some(&c) = b.get(i) {
+        if c == b'\'' {
             if b.get(i + 1) == Some(&b'\'') {
                 v.push('\'');
                 i += 2;
@@ -177,7 +179,7 @@ fn parse_value(s: &str) -> (String, bool, usize) {
                 return (v, true, i + 1);
             }
         } else {
-            let n = utf8_len(b[i]);
+            let n = utf8_len(c);
             v.push_str(s.get(i..i + n).unwrap_or_default());
             i += n;
         }
@@ -206,10 +208,10 @@ pub(crate) fn find_outside_quotes(haystack: &str, needle: &str) -> Option<usize>
     let (b, nb) = (haystack.as_bytes(), needle.as_bytes());
     let mut i = 0;
     let mut state = In::Nothing;
-    while i < b.len() {
+    while let Some(&c) = b.get(i) {
         match state {
             In::Literal => {
-                if b[i] == b'\'' {
+                if c == b'\'' {
                     if b.get(i + 1) == Some(&b'\'') {
                         i += 2;
                         continue;
@@ -219,7 +221,7 @@ pub(crate) fn find_outside_quotes(haystack: &str, needle: &str) -> Option<usize>
                 i += 1;
             }
             In::Ident => {
-                if b[i] == b'"' {
+                if c == b'"' {
                     if b.get(i + 1) == Some(&b'"') {
                         i += 2;
                         continue;
@@ -229,13 +231,13 @@ pub(crate) fn find_outside_quotes(haystack: &str, needle: &str) -> Option<usize>
                 i += 1;
             }
             In::Nothing => {
-                if b[i] == b'\'' {
+                if c == b'\'' {
                     state = In::Literal;
                     i += 1;
-                } else if b[i] == b'"' {
+                } else if c == b'"' {
                     state = In::Ident;
                     i += 1;
-                } else if b[i..].starts_with(nb) {
+                } else if b.get(i..).is_some_and(|tail| tail.starts_with(nb)) {
                     return Some(i);
                 } else {
                     i += 1;
@@ -277,8 +279,8 @@ pub(crate) fn split_qualified_ident(qual: &str) -> (String, String) {
             _ => {}
         }
     }
-    match split_at {
-        Some(i) => (unquote_ident(&qual[..i]), unquote_ident(&qual[i + 1..])),
+    match split_at.and_then(|dot| Some((qual.get(..dot)?, qual.get(dot + 1..)?))) {
+        Some((schema, table)) => (unquote_ident(schema), unquote_ident(table)),
         None => (String::new(), unquote_ident(qual)),
     }
 }
@@ -290,22 +292,22 @@ pub(crate) fn split_top_level_commas(list: &str) -> Vec<&str> {
     let mut escaped = false;
     let mut start = 0usize;
     let b = list.as_bytes();
-    for i in 0..b.len() {
+    for (i, &c) in b.iter().enumerate() {
         if escaped {
             escaped = false;
             continue;
         }
-        match b[i] {
+        match c {
             b'"' if in_quotes && b.get(i + 1) == Some(&b'"') => escaped = true,
             b'"' => in_quotes = !in_quotes,
             b',' if !in_quotes => {
-                out.push(&list[start..i]);
+                out.extend(list.get(start..i));
                 start = i + 1;
             }
             _ => {}
         }
     }
-    out.push(&list[start..]);
+    out.extend(list.get(start..));
     out
 }
 
