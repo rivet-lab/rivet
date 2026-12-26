@@ -1164,7 +1164,8 @@ mod tests {
                     .collect();
             reads.push(p.drain(side, &tables, 3));
             for (n, read) in reads.iter().enumerate() {
-                let mut of: HashMap<String, Vec<String>> = HashMap::new();
+                let mut of: std::collections::BTreeMap<String, Vec<String>> =
+                    std::collections::BTreeMap::new();
                 for ev in read {
                     assert_eq!((&ev.poison, &ev.before_poison), (&None, &None), "{ev:?}");
                     let id = &ev.after.as_ref().unwrap()[0];

@@ -5747,6 +5747,17 @@ mod tests {
             let line = format!("table {schema}.t: INSERT: id[integer]:1");
             let asked = stream.bring_up(&mut tokenized(&line), &[]).is_err();
             assert_eq!(asked, captured, "the recorder answers no lookup");
+            let (url, _queries) = recording_server();
+            let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+            let unanswered = crate::source::postgres::retyped_text::RetypedText::default().ask(
+                &mut client,
+                &tokenized(&line),
+                &[],
+                None,
+                &|_, _, _| None,
+                false,
+            );
+            assert!(unanswered.is_err(), "a lookup with no answer is not a cast");
         }
     }
 

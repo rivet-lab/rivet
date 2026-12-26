@@ -210,7 +210,7 @@ impl SpillFile {
 
     /// Append one record.
     pub(crate) fn push(&mut self, record: &[u8]) -> Result<()> {
-        let len = u32::try_from(record.len()).map_err(|_| {
+        let len = u32::try_from(record.len()).map_err(|_too_large| {
             crate::error::coded(
                 crate::error::codes::INTERNAL_SPILL,
                 format!(
@@ -1155,7 +1155,7 @@ impl<'a> Cur<'a> {
     fn len(&mut self) -> Result<usize> {
         #[expect(clippy::expect_used)]
         let raw = u64::from_be_bytes(self.take(8)?.try_into().expect("8 bytes"));
-        usize::try_from(raw).map_err(|_| {
+        usize::try_from(raw).map_err(|_too_large| {
             anyhow::Error::new(crate::error::CodedError::new(
                 crate::error::codes::INTERNAL_SPILL,
                 format!("cdc spill: a frame declares {raw} bytes, past this platform's usize"),

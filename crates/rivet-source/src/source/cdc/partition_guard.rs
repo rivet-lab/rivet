@@ -1,6 +1,6 @@
 //! An UPDATE that moves its row: to another primary key, or to another partition of a base-and-buffer table.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -204,7 +204,7 @@ fn same_row(
 #[derive(Default)]
 pub struct MovedIn {
     at: Option<super::Position>,
-    held: HashMap<String, Held>,
+    held: BTreeMap<String, Held>,
 }
 
 /// A moved-in row: its image's names, the image, its row identity, and its index in the open part.
@@ -929,7 +929,7 @@ mod tests {
         }
         let seqs: Vec<u64> = buf.iter().map(|e| e.seq).collect();
         assert!(seqs.is_sorted(), "the part stays in __seq order: {seqs:?}");
-        let mut last: HashMap<i64, (u64, Option<i64>)> = HashMap::new();
+        let mut last: BTreeMap<i64, (u64, Option<i64>)> = BTreeMap::new();
         for e in &buf {
             let img = e.after.as_ref().or(e.before.as_ref()).unwrap();
             let RivetValue::Int(id) = img[0] else {

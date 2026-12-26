@@ -1,6 +1,6 @@
 //! Data shape drift tracking (Epic 8).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::error::Result;
 
@@ -17,7 +17,7 @@ pub struct ShapeWarning {
 
 impl StateStore {
     /// Return the stored per-column max byte lengths for `export_name`.
-    pub(crate) fn get_shape_stats(&self, export_name: &str) -> Result<HashMap<String, u64>> {
+    pub(crate) fn get_shape_stats(&self, export_name: &str) -> Result<BTreeMap<String, u64>> {
         #[expect(clippy::as_conversions)]
         Ok(self
             .query(
@@ -33,7 +33,7 @@ impl StateStore {
     pub(crate) fn store_shape_stats(
         &self,
         export_name: &str,
-        stats: &HashMap<String, u64>,
+        stats: &BTreeMap<String, u64>,
     ) -> Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
         let sql = "INSERT INTO export_shape (export_name, column_name, max_byte_len, updated_at)
@@ -63,7 +63,7 @@ impl StateStore {
     pub fn detect_shape_drift(
         &self,
         export_name: &str,
-        current: &HashMap<String, u64>,
+        current: &BTreeMap<String, u64>,
         warn_factor: f64,
     ) -> Result<Vec<ShapeWarning>> {
         let stored = self.get_shape_stats(export_name)?;
@@ -101,7 +101,7 @@ mod tests {
     #[test]
     fn first_run_no_warnings() {
         let s = store();
-        let stats: HashMap<String, u64> =
+        let stats: BTreeMap<String, u64> =
             [("notes".into(), 512u64), ("description".into(), 1024u64)].into();
         let warnings = s.detect_shape_drift("orders", &stats, 2.0).unwrap();
         assert!(warnings.is_empty(), "first run must not warn");
@@ -110,10 +110,10 @@ mod tests {
     #[test]
     fn growth_below_threshold_no_warning() {
         let s = store();
-        let v1: HashMap<String, u64> = [("body".into(), 1000u64)].into();
+        let v1: BTreeMap<String, u64> = [("body".into(), 1000u64)].into();
         s.detect_shape_drift("t", &v1, 2.0).unwrap();
 
-        let v2: HashMap<String, u64> = [("body".into(), 1800u64)].into();
+        let v2: BTreeMap<String, u64> = [("body".into(), 1800u64)].into();
         let warnings = s.detect_shape_drift("t", &v2, 2.0).unwrap();
         assert!(warnings.is_empty());
     }
@@ -121,10 +121,10 @@ mod tests {
     #[test]
     fn growth_above_threshold_warns() {
         let s = store();
-        let v1: HashMap<String, u64> = [("body".into(), 1000u64)].into();
+        let v1: BTreeMap<String, u64> = [("body".into(), 1000u64)].into();
         s.detect_shape_drift("t", &v1, 2.0).unwrap();
 
-        let v2: HashMap<String, u64> = [("body".into(), 2500u64)].into();
+        let v2: BTreeMap<String, u64> = [("body".into(), 2500u64)].into();
         let warnings = s.detect_shape_drift("t", &v2, 2.0).unwrap();
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].column, "body");
@@ -136,13 +136,13 @@ mod tests {
     #[test]
     fn high_water_mark_advances_after_warning() {
         let s = store();
-        let v1: HashMap<String, u64> = [("text".into(), 100u64)].into();
+        let v1: BTreeMap<String, u64> = [("text".into(), 100u64)].into();
         s.detect_shape_drift("t", &v1, 2.0).unwrap();
 
-        let v2: HashMap<String, u64> = [("text".into(), 300u64)].into();
+        let v2: BTreeMap<String, u64> = [("text".into(), 300u64)].into();
         s.detect_shape_drift("t", &v2, 2.0).unwrap();
 
-        let v3: HashMap<String, u64> = [("text".into(), 450u64)].into();
+        let v3: BTreeMap<String, u64> = [("text".into(), 450u64)].into();
         let warnings = s.detect_shape_drift("t", &v3, 2.0).unwrap();
         assert!(
             warnings.is_empty(),
@@ -153,10 +153,10 @@ mod tests {
     #[test]
     fn new_column_in_later_run_no_warning() {
         let s = store();
-        let v1: HashMap<String, u64> = [("id_str".into(), 36u64)].into();
+        let v1: BTreeMap<String, u64> = [("id_str".into(), 36u64)].into();
         s.detect_shape_drift("t", &v1, 2.0).unwrap();
 
-        let v2: HashMap<String, u64> =
+        let v2: BTreeMap<String, u64> =
             [("id_str".into(), 36u64), ("new_col".into(), 9999u64)].into();
         let warnings = s.detect_shape_drift("t", &v2, 2.0).unwrap();
         assert!(

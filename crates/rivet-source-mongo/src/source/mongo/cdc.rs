@@ -569,7 +569,7 @@ async fn server_identity(
             .database(db)
             .run_command(doc! { "isMaster": 1 })
             .await
-            .map_err(|_| hello_err),
+            .map_err(|_is_master_err| hello_err),
     }
 }
 
@@ -1230,6 +1230,23 @@ impl ChangeStream for MongoChangeStream {
 
 #[cfg(test)]
 mod tests {
+    /// A server that answers neither identity command is an error, not an empty identity.
+    #[test]
+    fn a_server_that_does_not_answer_has_no_identity() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let answer = runtime.block_on(async {
+            let client =
+                mongodb::Client::with_uri_str("mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=50")
+                    .await
+                    .unwrap();
+            server_identity(&client, "shop").await
+        });
+        assert!(answer.is_err(), "{answer:?}");
+    }
+
     /// Three pure decisions a mutation run over this file found ungraded.
     #[test]
     fn only_a_ddl_on_a_captured_collection_is_refused() {

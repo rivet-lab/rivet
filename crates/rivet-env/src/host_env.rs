@@ -173,6 +173,14 @@ pub fn operator_var(name: &str) -> Result<String, VarError> {
     std::env::var(name)
 }
 
+/// Why a variable gave no value, never quoting it: the standard library's own text prints a value that is not UTF-8.
+pub fn why_unreadable(e: &VarError) -> &'static str {
+    match e {
+        VarError::NotPresent => "is not set",
+        VarError::NotUnicode(_) => "is set to a value that is not UTF-8 text",
+    }
+}
+
 /// Make `name` read as `value` for the rest of this test binary.
 #[cfg(any(test, feature = "testkit"))]
 pub fn set(name: impl AsRef<str>, value: impl AsRef<str>) {
@@ -202,5 +210,13 @@ mod tests {
         assert_eq!(EnvVar::TestSlotWalBar.var_os(), Some(OsString::from("7")));
         remove(EnvVar::TestSlotWalBar.name());
         assert_eq!(EnvVar::TestSlotWalBar.var_os(), None);
+    }
+
+    /// A set variable that is not text is not called unset, and its bytes are not quoted.
+    #[test]
+    fn why_unreadable_tells_unset_from_not_text() {
+        assert_eq!(why_unreadable(&VarError::NotPresent), "is not set");
+        let why = why_unreadable(&VarError::NotUnicode(OsString::from("hunter2")));
+        assert_eq!(why, "is set to a value that is not UTF-8 text");
     }
 }

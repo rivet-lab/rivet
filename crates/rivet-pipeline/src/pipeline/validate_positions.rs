@@ -51,7 +51,7 @@ fn read_pos_column(body: Vec<u8>) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for batch in reader {
         let batch = batch.or_code(&codes::INTERNAL_TYPE_BUILDER)?;
-        let idx = batch.schema().index_of("__pos").map_err(|_| {
+        let idx = batch.schema().index_of("__pos").map_err(|_absent| {
             crate::error::coded(
                 crate::error::codes::VALIDATE_UNVERIFIED,
                 "part has no __pos column — not a CDC output?".to_string(),

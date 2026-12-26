@@ -1329,7 +1329,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::state::StateStore::open_in_memory().unwrap();
 
-        let shape_of = |bytes: u64| -> std::collections::HashMap<String, u64> {
+        let shape_of = |bytes: u64| -> std::collections::BTreeMap<String, u64> {
             [("payload".to_string(), bytes)].into()
         };
         let warned = |summary: &crate::pipeline::summary::RunSummary| {

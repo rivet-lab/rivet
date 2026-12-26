@@ -1,6 +1,6 @@
 //! Aggregate summary for a `rivet run` invocation.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -549,13 +549,13 @@ impl ChildReport {
 }
 
 /// Every child's report, by the export it ran.
-pub(super) type ChildReports = HashMap<String, ChildReport>;
+pub(super) type ChildReports = BTreeMap<String, ChildReport>;
 
 /// Reconstruct per-export entries for `--parallel-export-processes`, where each child wrote its own `record_metric` row and the parent had no in-memory `RunSummary`.
 pub(super) fn collect_child_entries(
     state: &StateStore,
     exports: &[&crate::config::ExportConfig],
-    child_failures: &HashMap<String, String>,
+    child_failures: &BTreeMap<String, String>,
     reports: &ChildReports,
 ) -> Vec<RunAggregateEntry> {
     let mut out = Vec::with_capacity(exports.len());
@@ -717,9 +717,9 @@ mod tests {
             "name: orders\nquery: \"SELECT 1\"\nformat: parquet\ndestination:\n  type: local\n  path: /tmp\n",
         )
         .expect("parse test ExportConfig");
-        let mut failures = std::collections::HashMap::new();
+        let mut failures = BTreeMap::new();
         failures.insert("orders".to_string(), "child killed by signal 9".to_string());
-        let entries = collect_child_entries(&state, &[&export], &failures, &HashMap::new());
+        let entries = collect_child_entries(&state, &[&export], &failures, &BTreeMap::new());
 
         assert_eq!(entries.len(), 1);
         assert_eq!(
@@ -788,7 +788,7 @@ mod tests {
         for ev in events {
             report.take("pg_cdc", &legs, ev);
         }
-        HashMap::from([("pg_cdc".to_string(), report)])
+        BTreeMap::from([("pg_cdc".to_string(), report)])
     }
 
     /// A process child's CDC entry counts the snapshot legs that child reported, and only those.
@@ -803,7 +803,7 @@ mod tests {
             finished("pg_cdc", 3),
             finished("unrelated", 50),
         ]);
-        let entries = collect_child_entries(&state, &[&export], &HashMap::new(), &reports);
+        let entries = collect_child_entries(&state, &[&export], &BTreeMap::new(), &reports);
 
         assert_eq!(entries.len(), 1, "the legs are not units of their own");
         let e = &entries[0];
@@ -825,7 +825,7 @@ mod tests {
         let state = crate::state::StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
         finished_metric(&state, "pg_cdc__snapshot_items", 30, 1);
         let export = cdc_export("cdc: { initial: snapshot }\n");
-        let failures = HashMap::from([(
+        let failures = BTreeMap::from([(
             "pg_cdc".to_string(),
             "exited with status signal".to_string(),
         )]);
@@ -864,7 +864,7 @@ mod tests {
         finished_metric(&state, "pg_cdc__snapshot_items", 70, 1);
         let export = cdc_export("cdc: { initial: snapshot }\n");
         let reports = report_of(&[finished("pg_cdc", 3)]);
-        let entries = collect_child_entries(&state, &[&export], &HashMap::new(), &reports);
+        let entries = collect_child_entries(&state, &[&export], &BTreeMap::new(), &reports);
         assert_eq!(
             (entries[0].rows, entries[0].files),
             (3, 1),
@@ -896,8 +896,8 @@ mod tests {
         let state = crate::state::StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
         finished_metric(&state, "pg_cdc", 3, 1);
         let export = cdc_export("cdc: { initial: snapshot }\n");
-        let failures = HashMap::from([("pg_cdc".to_string(), "exited with status 1".to_string())]);
-        let entries = collect_child_entries(&state, &[&export], &failures, &HashMap::new());
+        let failures = BTreeMap::from([("pg_cdc".to_string(), "exited with status 1".to_string())]);
+        let entries = collect_child_entries(&state, &[&export], &failures, &BTreeMap::new());
         assert_eq!(
             (entries[0].status.as_str(), entries[0].run_id.as_str()),
             ("failed", ""),
@@ -924,7 +924,8 @@ mod tests {
         if let super::super::ipc::ChildEvent::Finished { run_id, .. } = &mut ev {
             *run_id = "mine".into();
         }
-        let entries = collect_child_entries(&state, &[&export], &HashMap::new(), &report_of(&[ev]));
+        let entries =
+            collect_child_entries(&state, &[&export], &BTreeMap::new(), &report_of(&[ev]));
         assert_eq!(
             (entries[0].status.as_str(), entries[0].run_id.as_str()),
             ("failed", "mine")
@@ -950,7 +951,7 @@ mod tests {
             *mode = "cdc".into();
             *status = "failed".into();
         }
-        let failures = HashMap::from([("pg_cdc".to_string(), "exited with status 1".to_string())]);
+        let failures = BTreeMap::from([("pg_cdc".to_string(), "exited with status 1".to_string())]);
         let entries = collect_child_entries(&state, &[&export], &failures, &report_of(&[ev]));
         let e = &entries[0];
         assert_eq!(

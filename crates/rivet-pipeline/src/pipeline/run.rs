@@ -19,7 +19,7 @@ pub struct RunOptions<'a> {
     pub resume: bool,
     /// Override safety gates that would otherwise refuse to start the run.
     pub force: bool,
-    pub params: Option<&'a std::collections::HashMap<String, String>>,
+    pub params: Option<&'a std::collections::BTreeMap<String, String>>,
     /// A CDC export's pending baseline snapshots run concurrently (up to the pool ceiling) — `--parallel-exports`.
     pub parallel_snapshots: bool,
     /// `--strict`: a lossy or unsupported column refuses the run instead of warning.
@@ -367,7 +367,7 @@ pub fn run(
     reconcile: bool,
     resume: bool,
     force: bool,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
     parallel_exports_cli: bool,
     parallel_export_processes_cli: bool,
     summary_output: Option<&Path>,
@@ -641,8 +641,8 @@ pub(crate) fn run_waves(
     let mut summaries: Vec<RunSummary> = Vec::with_capacity(total);
     let mut failures: Vec<anyhow::Error> = Vec::new();
     let mut all_exports: Vec<&ExportConfig> = Vec::with_capacity(total);
-    let mut child_failures: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
+    let mut child_failures: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
     let mut child_reports = aggregate::ChildReports::new();
     let mut combined_stderr = String::new();
     let mut peak_concurrency = 0usize;
@@ -1329,7 +1329,7 @@ fn predict_and_announce_pool(
     realized: Option<&super::split::Realized>,
     m: usize,
 ) -> (Vec<String>, f64) {
-    let no_seeds = std::collections::HashMap::new();
+    let no_seeds = std::collections::BTreeMap::new();
     let predicted = super::pool::predict_items(
         state,
         source,
@@ -1440,7 +1440,7 @@ pub(crate) fn run_pool(
             effective
                 .iter()
                 .map(|e| (e.name.as_str(), is_parallel_safe(e))),
-            &std::collections::HashMap::new(),
+            &std::collections::BTreeMap::new(),
         );
     let items: Vec<super::pool::PoolItem> = predicted_pre.iter().map(|(i, _)| i.clone()).collect();
 
@@ -2598,23 +2598,18 @@ pub(crate) mod run_tail_tests {
             !is_reexecd_child(false, false),
             "a plain run owns its check"
         );
-        let spawner = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("src/pipeline/parallel_children.rs"),
-        )
-        .expect("read the spawn site");
-        let code = pipeline_product_code(&spawner);
-        assert_eq!(
-            code.matches(".env(EnvVar::IpcEvents.name()").count(),
-            code.matches("EnvVar::ParentOwnsSelfCheck").count(),
-            "every child that gets the IPC flag must also get the parent's \
-             self-check claim, or the child reports a regression into a captured \
-             stderr file while the parent reports it too"
-        );
-        assert!(
-            code.contains("EnvVar::ParentOwnsSelfCheck"),
-            "the spawn site must claim the child's self-check"
-        );
+        use crate::host_env::EnvVar;
+        let child = crate::pipeline::parallel_children::child_command("rivet".as_ref());
+        for marker in [EnvVar::IpcEvents, EnvVar::ParentOwnsSelfCheck] {
+            assert!(
+                child
+                    .get_envs()
+                    .any(|(k, v)| k == marker.name() && v == Some("1".as_ref())),
+                "a spawned child carries {}, or it reports a regression into a captured \
+                 stderr file while the parent reports it too",
+                marker.name()
+            );
+        }
     }
 
     /// The same contract one layer up, at the EMISSION.

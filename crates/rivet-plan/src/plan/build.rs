@@ -2,7 +2,7 @@
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::sql::TableName;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::capability::{Capability, KeysetFanOut};
@@ -69,7 +69,7 @@ pub fn build_plan(
     config: &Config,
     export: &ExportConfig,
     config_dir: &Path,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
 ) -> Result<ResolvedRunPlan> {
     build_plan_on(
         None, engines, config, export, config_dir, false, false, false, params,
@@ -206,7 +206,7 @@ pub fn build_plan_on(
     validate: bool,
     reconcile: bool,
     resume: bool,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
 ) -> Result<ResolvedRunPlan> {
     if export.mode == ExportMode::Cdc {
         crate::rivet_bail!(
@@ -1218,7 +1218,7 @@ mod tests {
              \x20   format: parquet\n    destination: {{ type: local, path: ./out }}\n"
         );
         std::fs::write(&path, yaml).unwrap();
-        let params: HashMap<String, String> = params
+        let params: BTreeMap<String, String> = params
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
@@ -1285,7 +1285,7 @@ mod tests {
                     \x20   format: parquet\n    destination: { type: local, path: \"${out}/orders\" }\n";
         std::fs::write(&path, yaml).unwrap();
         let delivered_to = |out: &str| {
-            let params = HashMap::from([("out".to_string(), out.to_string())]);
+            let params = BTreeMap::from([("out".to_string(), out.to_string())]);
             let config = Config::load_with_params(path.to_str().unwrap(), Some(&params)).unwrap();
             let export = &config.exports[0];
             let plan = build_plan(engines, &config, export, dir.path(), None);
@@ -1393,7 +1393,7 @@ mod tests {
         let inline = "    query: \"SELECT id FROM orders WHERE region = '${region}'\"";
         let whole = planned(dir.path(), inline, &[("region", "eu")]);
         let path = dir.path().join("rivet.yaml");
-        let params: HashMap<String, String> = [("region".to_string(), "eu".to_string())].into();
+        let params: BTreeMap<String, String> = [("region".to_string(), "eu".to_string())].into();
         let config = Config::load_with_params(path.to_str().unwrap(), Some(&params)).unwrap();
         let mut unit = config.exports[0].clone();
         unit.split = Some(crate::config::SplitSynth {

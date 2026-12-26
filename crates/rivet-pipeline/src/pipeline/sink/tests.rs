@@ -260,7 +260,7 @@ fn sink_with_unique_cap(unique_cols: Vec<String>, cap: usize) -> ExportSink {
         quality: QualityTracker::new(Some(crate::config::QualityConfig {
             row_count_min: None,
             row_count_max: None,
-            null_ratio_max: std::collections::HashMap::new(),
+            null_ratio_max: std::collections::BTreeMap::new(),
             unique_columns: unique_cols,
             unique_max_entries: Some(cap),
         })),
@@ -735,7 +735,7 @@ fn minimal_sink() -> ExportSink {
         max_file_size: None,
         completed_parts: Vec::new(),
         strip_internal_column: None,
-        column_max_bytes: std::collections::HashMap::new(),
+        column_max_bytes: std::collections::BTreeMap::new(),
         max_batch_memory_bytes: None,
         max_value_bytes: None,
         batch_memory_policy: crate::tuning::BatchMemoryPolicy::Warn,
@@ -750,7 +750,7 @@ fn minimal_sink() -> ExportSink {
 }
 
 fn minimal_sink_with_quality(null_cols: Vec<String>, unique_cols: Vec<String>) -> ExportSink {
-    let mut null_ratio_max = std::collections::HashMap::new();
+    let mut null_ratio_max = std::collections::BTreeMap::new();
     for col in &null_cols {
         null_ratio_max.insert(col.clone(), 0.5);
     }
@@ -1091,7 +1091,7 @@ fn row_count_min_fires_when_total_rows_is_zero() {
     sink.quality.columns = Some(crate::config::QualityConfig {
         row_count_min: Some(100),
         row_count_max: None,
-        null_ratio_max: std::collections::HashMap::new(),
+        null_ratio_max: std::collections::BTreeMap::new(),
         unique_columns: vec![],
         unique_max_entries: None,
     });
@@ -1111,7 +1111,7 @@ fn row_count_min_passes_when_row_count_meets_threshold() {
     sink.quality.columns = Some(crate::config::QualityConfig {
         row_count_min: Some(5),
         row_count_max: None,
-        null_ratio_max: std::collections::HashMap::new(),
+        null_ratio_max: std::collections::BTreeMap::new(),
         unique_columns: vec![],
         unique_max_entries: None,
     });
