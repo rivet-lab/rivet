@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import live_needs, live_owners, module_minutes
 from .core import DEVBOX, HOSTED, REPLICAS, PLAN_PIN_BASE_ENV, RAN_LIVE_MODULES, RAN_LIVE_TESTS, ROOT, Ledger, SkipCause, release_bin_env, run
-from .halves import NEED_HALF, STAGE_HALF, live_place, live_slices, needs_problems, slice_modules, slice_stack
+from .halves import NEED_HALF, STAGE_HALF, live_place, live_slices, needs_problems, slice_modules, slice_runner, slice_stack
 from .scenarios import _run_live_modules, cfg
 
 __all__ = ["verify_live_modules", "live_suite_modules", "exclusive_tests", "EXCLUDED", "select_modules", "engines_arg"]
@@ -515,7 +515,7 @@ def slice_budget_problems(plans: list[dict[str, list[str]]], ceiling: float = SL
 
 
 def plan_matrix(slices: int) -> str:
-    """The gate-hosted matrix JSON for slices 0..`slices` with the stand stack each starts, or a SystemExit naming every live slice over the ceiling."""
+    """The gate-hosted matrix JSON for slices 0..`slices` with the runner image and the stand stack of each, or a SystemExit naming every live slice over the ceiling."""
     import json
 
     plans = hosted_slice_plans(live_slices(slices))
@@ -526,7 +526,7 @@ def plan_matrix(slices: int) -> str:
         print(f"live slice {i}/{len(plans)}: {tests} tests, {len(plan)} modules ({unmeasured} unmeasured), ~{module_minutes.slice_minutes(costs, plan_cost(plan, costs)):.0f} min", file=sys.stderr)
     if bad := slice_budget_problems(plans):
         raise SystemExit("\n".join(bad))
-    return json.dumps({"include": [{"slice": i, "stack": slice_stack(i, slices)} for i in range(slices + 1)]})
+    return json.dumps({"include": [{"slice": i, "stack": slice_stack(i, slices), "runner": slice_runner(i, slices)} for i in range(slices + 1)]})
 
 
 @dataclass(frozen=True)

@@ -83,7 +83,7 @@ jobs:
     name: Build the graded binary once (${{ github.ref_name }})
     needs: plan
     if: ${{ needs.plan.outputs.seen != 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     outputs:
       sha256: ${{ inputs.binary_sha256 || steps.build.outputs.sha256 }}
@@ -125,7 +125,7 @@ jobs:
     name: slice ${{ matrix.slice }} (${{ github.ref_name }})
     needs: [plan, build]
     if: ${{ needs.plan.outputs.seen != 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 330
     permissions:
       contents: read

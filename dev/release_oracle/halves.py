@@ -131,6 +131,11 @@ def slice_stack(i: int, n: int) -> str:
     return "lean" if i <= live_slices(n) else [stack for stack, _ in OWN_RUNNERS.values()][i - live_slices(n) - 1]
 
 
+def slice_runner(i: int, n: int) -> str:
+    """The runner image of slice `i` of `n`: MongoDB 8 refuses to start on Linux 6.19 to 7.0.13 (SERVER-121912), the kernel of every later image."""
+    return "ubuntu-22.04" if slice_stack(i, n) == "engines" else "ubuntu-latest"
+
+
 def stage_slices(names: Sequence[str], n: int) -> dict[str, int]:
     """The slice 1..`n` that runs each full-tier stage of `names` beside its live modules, dealt round in table order, and each own runner's stages; a hosted stage not in the answer runs in slice 0."""
     live = live_slices(n)
