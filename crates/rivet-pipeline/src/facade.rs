@@ -18,7 +18,7 @@ pub mod pipeline {
     pub mod cdc_admission {
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::pipeline::cdc_admission::pending_legs;
-        pub use crate::pipeline::cdc_admission::{AdmittedStream, Stream};
+        pub use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream};
     }
     pub mod cdc_job {
         pub use crate::pipeline::cdc_job::{

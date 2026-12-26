@@ -4295,6 +4295,173 @@ fn pg_cdc_a_relation_named_with_a_dot_is_refused_by_a_remedy_that_can_be_followe
     );
 }
 
+/// `check`, `doctor` and `run` refuse the stream of `rig` with one code, and pass it once `cure` has run.
+fn first_stream_is_one_verdict(case: &str, rig: &Rig, cure: impl FnOnce()) {
+    for command in ["check", "doctor", "run"] {
+        eprintln!("{case}: rivet {command}");
+        assert_refused(
+            &rig.cli(&[command]),
+            Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1),
+        );
+    }
+    cure();
+    for command in ["check", "doctor"] {
+        let out = rig.cli(&[command]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{case}, cured: rivet {command}:\n{said}"
+        );
+    }
+    rig.run_ok();
+}
+
+/// A PostgreSQL stream whose slot or publication the server would refuse (a table without a replica identity, a publication of the operator's own that is short, an account without the rights): `check`, `doctor` and `run` give one refusal, and all three pass once it is cured.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_first_stream_postgres_cannot_start_is_refused_by_every_command() {
+    let _postgres_cdc = needs::<PostgresCdc>();
+    let login = |attributes| PgRole::on(postgres_cdc_url(), "rivet_firststream", attributes);
+    let role = login("REPLICATION");
+    let no_slots = login("NOREPLICATION");
+    let read_only = login("REPLICATION");
+    let db = CdcDb::new("cdc_firststream");
+    let slot = || unique_name("rivet_firststream").to_lowercase();
+    let table = |name: &str, cols: &str| pg_table_on(db.url(), name, cols);
+    let c = std::cell::RefCell::new(db.connect());
+    let sql = |sql: String| c.borrow_mut().batch_execute(&sql).unwrap();
+
+    for (name, cols, then) in [
+        ("keyless", "id int, v int", ""),
+        (
+            "nothing",
+            "id int PRIMARY KEY, v int",
+            "ALTER TABLE nothing REPLICA IDENTITY NOTHING",
+        ),
+        ("deferred", "id int PRIMARY KEY DEFERRABLE, v int", ""),
+        (
+            "unindexed",
+            "id int NOT NULL CONSTRAINT gone UNIQUE, v int",
+            "ALTER TABLE unindexed REPLICA IDENTITY USING INDEX gone; ALTER TABLE unindexed DROP CONSTRAINT gone",
+        ),
+    ] {
+        let _table = table(name, cols);
+        sql(then.to_string());
+        let slot = slot();
+        let _slot = Slot::new(slot.clone());
+        let rig = Rig::pg_cdc(name, &slot).source_url(db.url());
+        first_stream_is_one_verdict(name, &rig, || {
+            sql(format!("ALTER TABLE {name} REPLICA IDENTITY FULL"))
+        });
+    }
+
+    let (_a, _b) = (
+        table("a", "id int PRIMARY KEY"),
+        table("b", "id int PRIMARY KEY"),
+    );
+    for (publication, over, cure) in [
+        ("lacks", "TABLE b", "ADD TABLE a"),
+        (
+            "inserts",
+            "TABLE a WITH (publish = 'insert')",
+            "SET (publish = 'insert, update, delete, truncate')",
+        ),
+    ] {
+        sql(format!("CREATE PUBLICATION {publication} FOR {over}"));
+        let slot = slot();
+        let _slot = Slot::new(slot.clone());
+        let rig = Rig::pg_cdc("a", &slot)
+            .source_url(db.url())
+            .cdc_line(&format!("publication: {publication}"));
+        first_stream_is_one_verdict(publication, &rig, || {
+            sql(format!("ALTER PUBLICATION {publication} {cure}"))
+        });
+    }
+
+    let grant = format!("GRANT CREATE ON DATABASE {} TO", db.name());
+    sql(format!("GRANT SELECT ON a, b TO {}", role.name));
+    let (first, later) = (slot(), slot());
+    let (_first, _later) = (Slot::new(first.clone()), Slot::new(later.clone()));
+    let rig = Rig::pg_cdc("a", &first).source_url(&role.url(db.url()));
+    first_stream_is_one_verdict("no CREATE on the database", &rig, || {
+        sql(format!(
+            "{grant} {0}; ALTER TABLE a OWNER TO {0}",
+            role.name
+        ))
+    });
+    let rig = Rig::pg_cdc("b", &later).source_url(&role.url(db.url()));
+    first_stream_is_one_verdict("not the owner of the table", &rig, || {
+        sql(format!("ALTER TABLE b OWNER TO {}", role.name))
+    });
+
+    for (case, who, cure) in [
+        ("no REPLICATION", &no_slots, "REPLICATION"),
+        (
+            "a read-only session",
+            &read_only,
+            "RESET default_transaction_read_only",
+        ),
+    ] {
+        let name = format!("t_{}", who.name);
+        let _table = table(&name, "id int PRIMARY KEY");
+        sql(format!(
+            "ALTER TABLE {name} OWNER TO {0}; {grant} {0}",
+            who.name
+        ));
+        if cure.starts_with("RESET") {
+            sql(format!(
+                "ALTER ROLE {} SET default_transaction_read_only = on",
+                who.name
+            ));
+        }
+        let slot = slot();
+        let _slot = Slot::new(slot.clone());
+        let rig = Rig::pg_cdc(&name, &slot).source_url(&who.url(db.url()));
+        first_stream_is_one_verdict(case, &rig, || {
+            sql(format!("ALTER ROLE {} {cure}", who.name))
+        });
+    }
+}
+
+/// A PostgreSQL stream that grows by a table its account does not own: `check`, `doctor` and `run` give one refusal, and all three pass once the account owns it.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_postgres_cannot_add_to_a_stream_is_refused_by_every_command() {
+    let _postgres_cdc = needs::<PostgresCdc>();
+    let role = PgRole::on(postgres_cdc_url(), "rivet_grownstream", "REPLICATION");
+    let db = CdcDb::new("cdc_grownstream");
+    let (_a, _b) = ["a", "b"]
+        .map(|t| pg_table_on(db.url(), t, "id int PRIMARY KEY"))
+        .into();
+    let slot = unique_name("rivet_grownstream").to_lowercase();
+    let _slot = Slot::new(slot.clone());
+    let mut c = db.connect();
+    c.batch_execute(&format!(
+        "GRANT CREATE ON DATABASE {1} TO {0}; ALTER TABLE a OWNER TO {0}; GRANT SELECT ON b TO {0}",
+        role.name,
+        db.name()
+    ))
+    .unwrap();
+    let rig = Rig::pg_cdc("a", &slot)
+        .source_url(&role.url(db.url()))
+        .tables(&["a"]);
+    rig.run_ok();
+    let rig = rig.tables(&["a", "b"]);
+    assert_refused(
+        &rig.run_args(&[]),
+        Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1),
+    );
+    first_stream_is_one_verdict("not the owner of the added table", &rig, || {
+        c.batch_execute(&format!("ALTER TABLE b OWNER TO {}", role.name))
+            .unwrap()
+    });
+    let published: i64 = c
+        .query_one("SELECT count(*) FROM pg_publication_tables", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(published, 2, "the publication carries both tables");
+}
+
 /// A TRUNCATE on a captured table must FAIL the run, not vanish.
 #[test]
 #[ignore = "live: requires docker compose stand"]
