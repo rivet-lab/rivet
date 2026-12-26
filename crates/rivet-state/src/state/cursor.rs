@@ -9,7 +9,7 @@ use super::{RunShape, StateStore};
 const RESET_BATCH: usize = 100;
 
 /// `?from, ?from+1, ...` for `count` bound values.
-fn placeholders(from: usize, count: usize) -> String {
+pub(super) fn placeholders(from: usize, count: usize) -> String {
     (from..from + count)
         .map(|i| format!("?{i}"))
         .collect::<Vec<_>>()
@@ -1405,16 +1405,16 @@ impl StateStore {
         Ok(())
     }
 
-    /// Whether this export name holds an in-progress run_id in any scope.
-    pub(crate) fn has_resume_run_id_in_any_scope(&self, export_name: &str) -> Result<bool> {
-        Ok(self
-            .query_opt(
-                "SELECT COUNT(*) FROM export_state WHERE export_name = ?1 AND resume_run_id IS NOT NULL",
-                &[export_name.into()],
-                |r| r.i64(0),
-            )?
-            .unwrap_or(0)
-            > 0)
+    /// The sources `export_name` holds an in-progress run_id under; `None` for a row that recorded none.
+    pub(super) fn sources_with_a_resume_run_id(
+        &self,
+        export_name: &str,
+    ) -> Result<Vec<Option<String>>> {
+        self.query(
+            "SELECT prefix FROM export_state WHERE export_name = ?1 AND resume_run_id IS NOT NULL",
+            &[export_name.into()],
+            |r| Some(r.text(0)).filter(|p| !p.is_empty()),
+        )
     }
 
     /// Null ONLY the persisted keyset high-water mark (`last_cursor_value`), leaving `resume_run_id` and the progression boundary intact.
@@ -3971,14 +3971,15 @@ mod tests {
     }
 
     #[test]
-    fn a_resume_run_id_in_any_scope_is_seen_until_every_scope_is_cleared() {
+    fn a_resume_run_id_is_listed_with_its_source_until_every_scope_is_cleared() {
         let s = store();
-        assert!(!s.has_resume_run_id_in_any_scope("orders").unwrap());
+        let held = |export: &str| s.sources_with_a_resume_run_id(export).unwrap();
+        assert!(held("orders").is_empty());
         anchor(&s, "orders", "pg/out", "r1", "").unwrap();
-        assert!(s.has_resume_run_id_in_any_scope("orders").unwrap());
-        assert!(!s.has_resume_run_id_in_any_scope("other").unwrap());
+        assert_eq!(held("orders"), [Some("pg/out".to_string())]);
+        assert!(held("other").is_empty());
         s.clear_resume_run_id_every_scope("orders").unwrap();
-        assert!(!s.has_resume_run_id_in_any_scope("orders").unwrap());
+        assert!(held("orders").is_empty());
     }
 
     #[test]

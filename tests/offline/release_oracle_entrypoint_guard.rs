@@ -371,7 +371,7 @@ fn the_prev_release_child_harnesses_are_launched_through_the_sigint_first_runner
         let at = src
             .find(&needle)
             .unwrap_or_else(|| panic!("regression.py no longer launches {module} as a child"));
-        let before = &src[at.saturating_sub(300)..at];
+        let before = &src[at.max(300) - 300..at];
         // Whichever launcher is NEAREST the argv wins. Written with an explicit
         // match rather than `.zip()`: `rfind("= run(")` is None for both modules
         // today, so the zipped comparison was dead and the whole check fell
@@ -402,7 +402,7 @@ fn the_prev_release_child_harnesses_are_launched_through_the_sigint_first_runner
     ] {
         let quoted = format!("\"{own}\"");
         let at_call_site = src.match_indices(&quoted).any(|(i, _)| {
-            let window = &src[i.saturating_sub(60)..i];
+            let window = &src[i.max(60) - 60..i];
             window.contains("_wrapper_budget(")
         });
         assert!(

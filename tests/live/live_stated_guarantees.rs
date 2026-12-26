@@ -540,7 +540,7 @@ fn wire_to(port: u16) -> (u16, Answers, Asked) {
 /// How many times the FETCH statements in `sent` were run: one prepared under a name (`s<digits>`) once per Bind of that name, any other once.
 fn fetch_executions(sent: &[u8]) -> usize {
     let mut runs = 0;
-    for at in 0..sent.len().saturating_sub(5) {
+    for at in 0..sent.len().max(5) - 5 {
         if &sent[at..at + 6] != b"FETCH " {
             continue;
         }

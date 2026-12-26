@@ -47,7 +47,7 @@ pub enum PartitionUnit {
 /// A stored value as epoch seconds.
 pub fn to_epoch_seconds(value: i64, unit: PartitionUnit) -> i64 {
     match unit {
-        PartitionUnit::Days => value.saturating_mul(86_400),
+        PartitionUnit::Days => value * 86_400,
         PartitionUnit::Seconds => value,
         PartitionUnit::Millis => value.div_euclid(1_000),
         PartitionUnit::Micros => value.div_euclid(1_000_000),
@@ -173,6 +173,14 @@ mod tests {
         let held = HashSet::from([7]);
         let buckets = vec![7; 10_000];
         assert_eq!(rows_that_fit(&held, &buckets, 1), buckets.len());
+    }
+
+    /// A stored day is its midnight, and a finer unit falls to the second it lies in.
+    #[test]
+    fn every_unit_reads_as_epoch_seconds() {
+        assert_eq!(to_epoch_seconds(3, PartitionUnit::Days), 259_200);
+        assert_eq!(to_epoch_seconds(3, PartitionUnit::Seconds), 3);
+        assert_eq!(to_epoch_seconds(-1, PartitionUnit::Millis), -1);
     }
 
     /// A part already at the cap takes nothing further.

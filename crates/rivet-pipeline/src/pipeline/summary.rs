@@ -61,8 +61,8 @@ pub struct RunSummary {
     pub nulled_cells: Vec<(String, u64)>,
     /// Incremented after each successful `dest.write()`.
     pub files_committed: usize,
-    /// Parts adopted from a prior run on resume (included in `files_committed`).
-    pub files_adopted: usize,
+    /// The paths of the parts adopted from a prior run on resume, each counted in `files_committed`.
+    pub adopted: std::collections::BTreeSet<String>,
     pub duration_ms: i64,
     pub peak_rss_mb: i64,
     pub retries: u32,
@@ -215,7 +215,7 @@ impl RunSummary {
 
     /// Parts this run committed itself — not the ones a resume adopted.
     pub(super) fn files_committed_here(&self) -> usize {
-        self.files_committed.saturating_sub(self.files_adopted)
+        self.files_committed - self.adopted.len()
     }
 
     pub(super) fn new(plan: &ResolvedRunPlan) -> Self {
@@ -241,7 +241,7 @@ impl RunSummary {
             bytes_read: 0,
             nulled_cells: Vec::new(),
             files_committed: 0,
-            files_adopted: 0,
+            adopted: Default::default(),
             duration_ms: 0,
             peak_rss_mb: 0,
             retries: 0,
@@ -312,7 +312,7 @@ impl RunSummary {
             bytes_read: 0,
             nulled_cells: Vec::new(),
             files_committed: 0,
-            files_adopted: 0,
+            adopted: Default::default(),
             duration_ms: 0,
             peak_rss_mb: 0,
             retries: 0,
@@ -858,7 +858,7 @@ fn clamp_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         return s.to_string();
     }
-    let keep = max_chars.saturating_sub(1);
+    let keep = max_chars - 1;
     let mut out: String = s.chars().take(keep).collect();
     out.push('…');
     out
@@ -871,7 +871,7 @@ fn format_block(name: &str, rows: &[(&str, String)]) -> String {
 
     let prefix = format!("── {} ", name);
     let prefix_chars = prefix.chars().count();
-    let dashes = HEADER_WIDTH.saturating_sub(prefix_chars);
+    let dashes = HEADER_WIDTH - prefix_chars.min(HEADER_WIDTH);
     let mut out = String::with_capacity(HEADER_WIDTH * (rows.len() + 3));
     out.push('\n');
     out.push_str(&prefix);

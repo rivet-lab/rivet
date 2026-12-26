@@ -49,17 +49,17 @@ impl StateStore {
         Ok(names)
     }
 
-    /// Whether this export has a resumable checkpoint.
-    pub fn has_resumable_checkpoint(&self, export_name: &str) -> Result<bool> {
-        let in_progress = self.query_opt(
-            "SELECT 1 FROM chunk_run WHERE export_name = ?1 AND status = 'in_progress' LIMIT 1",
-            &[export_name.into()],
-            |r| r.i64(0),
+    /// Whether `scope` has a resumable checkpoint: an in-progress chunk run or a held run id of its source, or of none.
+    pub fn has_resumable_checkpoint(&self, scope: RunScope<'_>) -> Result<bool> {
+        let mut held = self.query(
+            "SELECT DISTINCT source FROM chunk_run WHERE export_name = ?1 AND status = 'in_progress'",
+            &[scope.export.into()],
+            |r| r.opt_text(0),
         )?;
-        if in_progress.is_some() {
-            return Ok(true);
-        }
-        self.has_resume_run_id_in_any_scope(export_name)
+        held.extend(self.sources_with_a_resume_run_id(scope.export)?);
+        Ok(held
+            .iter()
+            .any(|stored| crate::state::run_status_store::is_of_scope(scope, stored.as_deref())))
     }
 
     /// Latest `in_progress` chunk run of `export_name` under `source`, or (`None`) the one that recorded no source.

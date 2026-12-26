@@ -206,7 +206,9 @@ fn f3_write_cycle_complete_without_metric_is_recoverable() {
     );
 
     // Verdict is missing:
-    let metrics = state.get_metrics(Some("users"), 10).unwrap();
+    let metrics = state
+        .get_metrics(Some(RunScope::new("users", "pg://a/db")), 10)
+        .unwrap();
     assert!(
         metrics.is_empty(),
         "no metric row — process crashed before record_metric was called"
@@ -288,7 +290,9 @@ fn f4_retry_count_captured_in_metric() {
         })
         .unwrap();
 
-    let metrics = state.get_metrics(Some("sales"), 1).unwrap();
+    let metrics = state
+        .get_metrics(Some(RunScope::new("sales", "pg://a/db")), 1)
+        .unwrap();
     assert_eq!(metrics.len(), 1);
     assert_eq!(
         metrics[0].retries, 2,

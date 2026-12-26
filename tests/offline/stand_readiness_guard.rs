@@ -52,7 +52,7 @@ fn read_after_length(
         u32::from_le_bytes(len)
     };
     let len = usize::try_from(len).map_err(io::Error::other)?;
-    let mut body = vec![0u8; len.saturating_sub(4)];
+    let mut body = vec![0u8; len.max(4) - 4];
     socket.read_exact(&mut body)?;
     Ok(body)
 }
