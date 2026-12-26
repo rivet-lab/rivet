@@ -1156,12 +1156,12 @@ mod tests {
     #[test]
     fn a_chunk_is_tried_once_more_than_it_is_retried() {
         let mut export = minimal_export();
-        assert_eq!(super::attempts_of(&export, 0).unwrap(), 1);
-        assert_eq!(super::attempts_of(&export, u32::MAX - 1).unwrap(), u32::MAX);
-        let err = super::attempts_of(&export, u32::MAX).unwrap_err();
+        assert_eq!(attempts_of(&export, 0).unwrap(), 1);
+        assert_eq!(attempts_of(&export, u32::MAX - 1).unwrap(), u32::MAX);
+        let err = attempts_of(&export, u32::MAX).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CONFIG_VALUE_OUT_OF_RANGE", 1);
         export.chunk_max_attempts = Some(2);
-        assert_eq!(super::attempts_of(&export, u32::MAX).unwrap(), 2);
+        assert_eq!(attempts_of(&export, u32::MAX).unwrap(), 2);
     }
 
     fn minimal_source_config() -> SourceConfig {

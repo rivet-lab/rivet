@@ -1247,7 +1247,7 @@ pub fn open_store(dest: &crate::config::DestinationConfig) -> Result<GcsStore> {
 
 #[cfg(test)]
 mod tests {
-    use super::rows_added;
+    use crate::load::rows_added;
 
     /// The rows a load added are the difference of the two counts, and a table that shrank is refused, not read as zero rows.
     #[test]

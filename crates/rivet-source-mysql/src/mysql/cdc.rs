@@ -3429,9 +3429,9 @@ mod tests {
     /// An event starts its own size before its end, and one that would start before the file is refused.
     #[test]
     fn an_event_that_would_start_before_its_file_is_refused() {
-        assert_eq!(super::start_of(154, 31).unwrap(), 123);
-        assert_eq!(super::start_of(31, 31).unwrap(), 0);
-        let err = super::start_of(30, 31).unwrap_err();
+        assert_eq!(crate::mysql::cdc::start_of(154, 31).unwrap(), 123);
+        assert_eq!(crate::mysql::cdc::start_of(31, 31).unwrap(), 0);
+        let err = crate::mysql::cdc::start_of(30, 31).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_UNDECODABLE", 5);
     }
 
