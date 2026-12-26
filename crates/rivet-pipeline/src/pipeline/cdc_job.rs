@@ -11,6 +11,9 @@ use crate::error::Result;
 use crate::source::cdc::{CdcConfig, CdcOpts, DrainMode};
 use crate::state::StateStore;
 
+/// The mode a change-stream run is recorded with.
+pub(super) const MODE_LABEL: &str = "cdc";
+
 /// The byte-rollover budget one export runs under.
 pub fn cdc_rollover_memory_bytes(mb: Option<usize>) -> Option<usize> {
     mb.map(|mb| mb * 1024 * 1024)
@@ -964,7 +967,7 @@ fn cdc_summary(
         error_message,
         tuning_profile: "cdc".into(),
         format: export.format.label().to_string(),
-        mode: "cdc".into(),
+        mode: MODE_LABEL.into(),
         destination_uri: export.destination.path.clone(),
         journal: crate::journal::RunJournal::new(run_id, &export.name),
         ..Default::default()
@@ -987,7 +990,7 @@ fn cdc_metric_row(
         error_message: summary.error_message.clone(),
         tuning_profile: Some("cdc".to_string()),
         format: Some(summary.format.clone()),
-        mode: Some("cdc".to_string()),
+        mode: Some(MODE_LABEL.to_string()),
         #[expect(clippy::as_conversions)]
         files_produced: summary.files_produced as i64,
         #[expect(clippy::as_conversions)]
@@ -1458,6 +1461,23 @@ mod tests {
         assert_eq!(
             ok_row.error_class, None,
             "a run with no error message must not invent a class"
+        );
+    }
+
+    /// The next batch run keeps or removes a dead run's parts by the mode a stream is recorded with.
+    #[test]
+    fn a_stream_is_recorded_with_its_mode_and_format() {
+        let export = crate::config::sample_export("orders");
+        let summary =
+            crate::pipeline::cdc_job::cdc_summary("r1", &export, "success", 1, 1, 1, 1, 1, None);
+        let row = crate::pipeline::cdc_job::cdc_metric_row(&summary, None, None);
+        assert_eq!(
+            [summary.mode.as_str(), summary.format.as_str()],
+            ["cdc", "parquet"]
+        );
+        assert_eq!(
+            [row.mode.as_deref(), row.format.as_deref()],
+            [Some("cdc"), Some("parquet")]
         );
     }
 
