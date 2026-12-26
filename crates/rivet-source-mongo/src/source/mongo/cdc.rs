@@ -633,20 +633,25 @@ fn encode_resume_token(
     ))
 }
 
+/// Refuse a checkpoint whose resume token does not decode, with what the decoder said.
+fn damaged_token(why: impl std::fmt::Display) -> anyhow::Error {
+    crate::source::cdc::checkpoint_identity::checkpoint_invalid(format!(
+        "mongodb cdc: the resume token in the checkpoint is damaged ({why}). {}",
+        crate::source::cdc::checkpoint_identity::RECOVER
+    ))
+}
+
 /// Inverse of [`encode_resume_token`], with a fallback to the pre-lossless `serde_json` form so an older checkpoint still resolves.
 pub fn decode_resume_token(
     v: &serde_json::Value,
 ) -> Result<mongodb::change_stream::event::ResumeToken> {
     if let Some(hex) = v.get("rt").and_then(|x| x.as_str()) {
-        let bytes = super::hex_to_bytes(hex)?;
-        let doc =
-            Document::from_reader(&bytes[..]).or_code(&codes::SOURCE_CDC_CHECKPOINT_INVALID)?;
-        return mongodb::bson::from_bson(mongodb::bson::Bson::Document(doc))
-            .or_code(&codes::SOURCE_CDC_CHECKPOINT_INVALID);
+        let bytes = crate::source::mongo::hex_to_bytes(hex).map_err(damaged_token)?;
+        let doc = Document::from_reader(&bytes[..]).map_err(damaged_token)?;
+        return mongodb::bson::from_bson(mongodb::bson::Bson::Document(doc)).map_err(damaged_token);
     }
     if let Some(data) = v.get("_data").and_then(|x| x.as_str()) {
-        return serde_json::from_value(serde_json::json!({ "_data": data }))
-            .or_code(&codes::SOURCE_CDC_CHECKPOINT_INVALID);
+        return serde_json::from_value(serde_json::json!({ "_data": data })).map_err(damaged_token);
     }
     Err(crate::source::cdc::checkpoint_identity::checkpoint_invalid(
         format!(
@@ -1838,6 +1843,25 @@ mod error_code_tests {
     fn an_unrecognised_resume_token_checkpoint_is_refused_by_code() {
         let err = super::decode_resume_token(&serde_json::json!({ "foo": 1 })).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
+    }
+
+    /// A token cut or changed in the file is the same refusal and names the token, not the cursor or the server's setup.
+    #[test]
+    fn a_damaged_resume_token_is_refused_as_the_checkpoint_it_is() {
+        for rt in ["00ff", "0", "zz", "\u{e9}"] {
+            let err =
+                crate::source::mongo::cdc::decode_resume_token(&serde_json::json!({ "rt": rt }))
+                    .unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
+            let shown = format!(
+                "{:#}",
+                crate::source::cdc::with_setup_hint(err, crate::source::cdc::MONGO_CDC_HINT)
+            );
+            assert!(
+                shown.starts_with("mongodb cdc: the resume token"),
+                "{shown}"
+            );
+        }
     }
 
     /// The first event fixes the bracket; a different one warns once and never again.

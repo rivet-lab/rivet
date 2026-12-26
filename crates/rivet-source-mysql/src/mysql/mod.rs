@@ -923,17 +923,9 @@ mod session_set_tests {
     }
 }
 
-/// Whether the server stopped the statement at its time limit.
+/// Whether the server stopped the statement at its time limit: ER_QUERY_TIMEOUT of MySQL, ER_STATEMENT_TIMEOUT of MariaDB.
 fn is_statement_timeout(e: &mysql::Error) -> bool {
-    if let mysql::Error::MySqlError(db) = e
-        && (db.code == 3024 || db.code == 1969)
-    {
-        return true;
-    }
-    let msg = e.to_string();
-    msg.contains("max_execution_time")
-        || msg.contains("max_statement_time")
-        || msg.contains("maximum statement execution time exceeded")
+    matches!(e, mysql::Error::MySqlError(db) if matches!(db.code, 3024 | 1969))
 }
 
 /// `e` as the typed statement timeout when the server stopped a read that ran under `statement_timeout_s`.
@@ -1441,34 +1433,17 @@ mod tests {
         assert_eq!((ms(0), ms(1), ms(300)), (0, 1_000, 300_000));
     }
 
-    /// The server's statement timeout is known by either error code or by any one of its three message spellings.
+    /// The server's statement timeout is known by either error code, and no message makes another error one.
     #[test]
-    fn a_statement_timeout_is_known_by_its_code_or_by_its_message() {
-        use super::is_statement_timeout;
-        let server = |code: u16, message: &str| {
-            mysql::Error::MySqlError(mysql::MySqlError {
+    fn a_statement_timeout_is_known_by_its_code_alone() {
+        for (code, timeout) in [(3024, true), (1969, true), (1205, false), (1064, false)] {
+            let said = mysql::Error::MySqlError(mysql::MySqlError {
                 state: "HY000".into(),
-                message: message.into(),
+                message: "Query execution was interrupted, max_execution_time exceeded".into(),
                 code,
-            })
-        };
-        assert!(is_statement_timeout(&server(3024, "interrupted")));
-        assert!(is_statement_timeout(&server(1969, "interrupted")));
-        for message in [
-            "Query execution was interrupted, max_execution_time exceeded",
-            "max_statement_time exceeded",
-            "Query execution was interrupted, maximum statement execution time exceeded",
-        ] {
-            assert!(is_statement_timeout(&server(1, message)), "{message}");
+            });
+            assert_eq!(crate::mysql::is_statement_timeout(&said), timeout, "{code}");
         }
-        assert!(!is_statement_timeout(&server(
-            1205,
-            "Lock wait timeout exceeded"
-        )));
-        assert!(!is_statement_timeout(&server(
-            1064,
-            "You have an error in your SQL syntax"
-        )));
     }
 
     #[test]
