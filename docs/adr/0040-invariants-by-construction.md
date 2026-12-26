@@ -87,9 +87,9 @@ I3 now reads: a pre-run command passes only what `run` will do from the config, 
 
 ### D6 - The code axis of I3
 
-1. The injector table of `refusal_names_true_cause` holds every registered code and does not compile without a new one. Its row for a code says when the code is decided: before the run (config, catalog, server settings, stored state, destination prefix) or later (a value, the run itself, another command).
+1. The phase table (`tests/scenarios/src/phase.rs`) holds every registered code and does not compile without a new one. Its row for a code says when the code is decided: before the run (config, catalog, server settings, stored state, destination prefix) or later (a value, the run itself, a service that stops answering it, a flag of `run`, another command).
 2. A code decided before the run names its cell: an offline probe, a `check_equals_run` case, or a live test that provokes it with a plain `run`. A row with no cell does not compile.
-3. In that cell `check`, `doctor` and `plan` refuse with the code and exit of `run`. The live rig asks them after every refused plain `run`, so each existing refusal test is a cell and no second matrix is written. A `run` with a flag the pre-run commands do not take (`--resume`, `--force`) is not compared.
+3. In that cell `check`, `doctor` and `plan` refuse with the code and exit of `run`. The live rig asks them after every refused plain `run`, so each existing refusal test is a cell and no second matrix is written. A `run` with a flag the pre-run commands do not take (`--resume`, `--force`) is not compared, a `run --strict` is compared with `check --strict`, and `plan` is asked for a batch export only: it plans no change stream.
 4. A code that is decided before the run in one case and by a value in another (`SOURCE_CDC_TRUNCATED`: a table created again, or a truncate in the log) is compared only in the cells its row names.
 5. A cell names the code it provokes. A cell in which `run` ends otherwise is RED, not NOT_GRADED.
 6. An accepted RED row names its mode and shape. The list only shrinks, and a new cell never enters it.
@@ -111,4 +111,4 @@ Each limit lands as a lint at zero hits, after the types over it are split; unti
 
 ### State of the amendment
 
-Built with it: the phase of every code and the cell of every code decided before the run (D6.1, D6.2; the injector table names a graded scenario row that holds the code, checked when it compiles), the shape-bound accepted list (D6.6), setting cases that must provoke their own code (D6.5), six more offline probes, and the CI job (D6.7). Not built yet: the comparison in the live rig (D6.3, D6.4). It lands after the product fixes, because it starts with no exception list.
+Built with it: the phase of every code and the cell of every code decided before the run (D6.1, D6.2; the phase table names a graded scenario row that holds the code, checked when it compiles), the shape-bound accepted list (D6.6), setting cases that must provoke their own code (D6.5), six more offline probes, the CI job (D6.7), and the comparison in the live rig (D6.3, D6.4; `Rig::held_to_the_pre_run_commands`, with no exception list).

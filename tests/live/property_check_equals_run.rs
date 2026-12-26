@@ -2551,6 +2551,7 @@ fn run_prior_batch_cell(
 enum Between {
     NoFirstRun,
     ColumnAdded,
+    ColumnListBroken,
     TableDropped,
 }
 
@@ -2564,7 +2565,7 @@ struct CatalogCase {
 }
 
 /// The [`CatalogCase`]s of the source `e`.
-fn catalog_cases(e: SourceType) -> [CatalogCase; 3] {
+fn catalog_cases(e: SourceType) -> [CatalogCase; 4] {
     let id = spell(e, "id");
     let other_case = if id == "id" { "ID" } else { "id" };
     [
@@ -2574,6 +2575,13 @@ fn catalog_cases(e: SourceType) -> [CatalogCase; 3] {
             lines: "on_schema_drift: fail".to_string(),
             between: Between::ColumnAdded,
             code: "RIVET_RUN_SCHEMA_DRIFT",
+        },
+        CatalogCase {
+            mode: "full",
+            key: "prior-column-list-broken",
+            lines: "on_schema_drift: fail".to_string(),
+            between: Between::ColumnListBroken,
+            code: "RIVET_STATE_RECORD_UNREADABLE",
         },
         CatalogCase {
             mode: "incremental",
@@ -2592,19 +2600,28 @@ fn catalog_cases(e: SourceType) -> [CatalogCase; 3] {
     ]
 }
 
+/// The column list the last run stored beside the config in `dir`, no longer readable.
+fn break_the_column_list(dir: &Path) {
+    let state = rusqlite::Connection::open(dir.join(".rivet_state.db")).expect("the state");
+    let broken = "UPDATE export_schema SET columns_json = '{broken'";
+    assert_eq!(state.execute(broken, []).expect("break it"), 1);
+}
+
 /// The cells of [`catalog_cases`], graded on every pre-run command.
 fn run_catalog_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceType) {
     for case in catalog_cases(e) {
         let key = format!("{}/{}/{}/-", engine_key(e), case.mode, case.key);
-        let Some(eng) = sql_of(e) else {
+        let sql = sql_of(e);
+        if sql.is_none() && !matches!(case.between, Between::ColumnListBroken) {
             let why = "a collection is read as the same two columns whatever its documents hold, and in full mode only";
             emit(rows, &key, Outcome::NotGraded, why);
             continue;
-        };
+        }
         between_steps();
         let dir = tempfile::tempdir().expect("dir").keep();
         let made = caught(|| {
             let fx = fixture(e, ExportMode::Full).expect("a table");
+            let url = fx.mongo_url.clone().unwrap_or_else(|| live_url(e));
             let yaml = format!(
                 "source:\n  type: {}\n  url_env: {URL_ENV}\nexports:\n  - name: pm_check_equals_run\n    table: {}\n    mode: {}\n    {}\n    format: parquet\n    destination: {{ type: local, path: \"{}\" }}\n",
                 engine_label(e),
@@ -2613,7 +2630,7 @@ fn run_catalog_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: Source
                 case.lines,
                 dir.join("out").display()
             );
-            let h = raw_harness(yaml, dir.clone(), Some(live_url(e)));
+            let h = raw_harness(yaml, dir.clone(), Some(url));
             if !matches!(case.between, Between::NoFirstRun) {
                 let v = guarded(|| (h.run)());
                 assert_eq!(v.exit, 0, "the prior run failed: {}", v.first);
@@ -2621,7 +2638,12 @@ fn run_catalog_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: Source
             let kept = match case.between {
                 Between::NoFirstRun => Some(fx),
                 Between::ColumnAdded => {
-                    eng.exec(&format!("ALTER TABLE {} ADD extra INT", fx.table));
+                    let sql = sql.expect("a SQL source");
+                    sql.exec(&format!("ALTER TABLE {} ADD extra INT", fx.table));
+                    Some(fx)
+                }
+                Between::ColumnListBroken => {
+                    break_the_column_list(&dir);
                     Some(fx)
                 }
                 Between::TableDropped => {

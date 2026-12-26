@@ -6435,7 +6435,7 @@ define_scenarios! {
         matrix: OperatorContract,
         id: "pre_run_verdict_matrix",
         what: "ADR-0040 I3: `check`, `check --strict`, `doctor` and `plan` stop with the code and exit of `run` in every cell of the matrix, and a setting cell provokes its own code",
-        codes: &[codes::CONFIG_KEYSET_KEY_UUID_OVERRIDE, codes::CONFIG_GCP_SECRET_UNREADABLE, codes::SOURCE_CDC_TRUNCATED, codes::SOURCE_PROBE_UNREADABLE, codes::PLAN_REJECTED, codes::CONFIG_SETTLE_COLUMN_NOT_TEMPORAL, codes::CONFIG_SOURCE_URL_INVALID, codes::CONFIG_SOURCE_OPTION_UNSUPPORTED, codes::SOURCE_COLUMNS_UNREADABLE, codes::SOURCE_QUERY_FAILED, codes::CONFIG_TLS_CA_INVALID, codes::CONFIG_COLUMN_OVERRIDE_TYPE_INVALID, codes::CONFIG_DESTINATION_SETTING_MISSING, codes::DEST_CREDENTIALS_INVALID, codes::PLAN_PARTITION_TOKEN_UNEXPANDED, codes::SOURCE_CDC_CHECKPOINT_NOT_STORED, codes::RUN_SCHEMA_DRIFT],
+        codes: &[codes::CONFIG_KEYSET_KEY_UUID_OVERRIDE, codes::CONFIG_GCP_SECRET_UNREADABLE, codes::SOURCE_CDC_TRUNCATED, codes::SOURCE_PROBE_UNREADABLE, codes::PLAN_REJECTED, codes::CONFIG_SETTLE_COLUMN_NOT_TEMPORAL, codes::CONFIG_SOURCE_URL_INVALID, codes::CONFIG_SOURCE_OPTION_UNSUPPORTED, codes::SOURCE_COLUMNS_UNREADABLE, codes::SOURCE_QUERY_FAILED, codes::CONFIG_TLS_CA_INVALID, codes::CONFIG_COLUMN_OVERRIDE_TYPE_INVALID, codes::CONFIG_DESTINATION_SETTING_MISSING, codes::DEST_CREDENTIALS_INVALID, codes::PLAN_PARTITION_TOKEN_UNEXPANDED, codes::SOURCE_CDC_CHECKPOINT_NOT_STORED, codes::RUN_SCHEMA_DRIFT, codes::STATE_RECORD_UNREADABLE],
         needs: &[],
         body: Body::External(External {
             file: "tests/live/property_check_equals_run.rs",

@@ -3,6 +3,7 @@
 use rivet::config::SourceType;
 use rivet_core::facade::error::{codes, findings};
 use rivet_scenarios::attr::{Matrix, Scenario};
+use rivet_scenarios::phase::{Cell, PHASES, Phase, phase_of, same};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
@@ -12,36 +13,12 @@ use std::time::Duration;
 const RIVET_BIN: &str = env!("CARGO_BIN_EXE_rivet");
 const MATRIX: &str = "refusal_names_true_cause";
 
-/// How a code's cause is injected, and for a cause that needs the stand, whether it is decided before the run and by which live row it is provoked.
+/// The engines an offline probe injects its cause on.
 #[derive(Clone, Copy)]
-enum Inj {
-    Offline(fn(SourceType) -> Probe),
-    OfflineSql(fn(SourceType) -> Probe),
-    OfflineOn(SourceType, fn(SourceType) -> Probe),
-    Before(Scenario),
-    Later(By),
-    Internal,
-}
-
-/// What decides a refusal no pre-run command can answer for a plain `run`.
-#[derive(Clone, Copy)]
-enum By {
-    Value,
-    Run,
-    Flag,
-    Command,
-}
-
-impl By {
-    /// The words a cell states its reason in.
-    const fn words(self) -> &'static str {
-        match self {
-            By::Value => "a value the read meets",
-            By::Run => "the run itself or a service that stops answering it",
-            By::Flag => "a flag of `run` the pre-run commands do not take",
-            By::Command => "another command",
-        }
-    }
+enum Probed {
+    Everywhere(fn(SourceType) -> Probe),
+    OnSql(fn(SourceType) -> Probe),
+    On(SourceType, fn(SourceType) -> Probe),
 }
 
 /// One injected cause: the config, the command, and the bytes the refusal must carry.
@@ -62,370 +39,167 @@ struct Out {
     stderr: String,
 }
 
-const INJECTORS: &[(&str, Inj)] = &[
-    ("RIVET_CONFIG_NO_EXPORTS", Inj::Offline(no_exports)),
+/// The offline probe of each code that has one.
+const PROBES: &[(&str, Probed)] = &[
+    ("RIVET_CONFIG_NO_EXPORTS", Probed::Everywhere(no_exports)),
     (
         "RIVET_CONFIG_CHUNK_COUNT_INVALID",
-        Inj::OfflineSql(chunk_count),
+        Probed::OnSql(chunk_count),
     ),
     (
         "RIVET_CONFIG_CHUNK_BY_DAYS_INVALID",
-        Inj::OfflineSql(chunk_by_days),
+        Probed::OnSql(chunk_by_days),
     ),
-    ("RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER", Inj::Before(Scenario::ContractDecimalChunkColumnVerdictFollowsTheEstimate)),
     (
         "RIVET_CONFIG_DUPLICATE_EXPORT",
-        Inj::Offline(duplicate_export),
+        Probed::Everywhere(duplicate_export),
     ),
     (
         "RIVET_CONFIG_CDC_RESOURCE_CONFLICT",
-        Inj::Offline(cdc_shared_checkpoint),
+        Probed::Everywhere(cdc_shared_checkpoint),
     ),
     (
         "RIVET_CONFIG_CDC_ROLLOVER_INVALID",
-        Inj::Offline(cdc_rollover),
+        Probed::Everywhere(cdc_rollover),
     ),
     (
         "RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED",
-        Inj::OfflineOn(SourceType::Oracle, cdc_continuous),
+        Probed::On(SourceType::Oracle, cdc_continuous),
     ),
-    ("RIVET_CONFIG_CSV_LOAD_UNSUPPORTED", Inj::Offline(csv_load)),
-    ("RIVET_CONFIG_LOAD_PARTITION_UNSUPPORTED", Inj::Later(By::Command)),
+    (
+        "RIVET_CONFIG_CSV_LOAD_UNSUPPORTED",
+        Probed::Everywhere(csv_load),
+    ),
     (
         "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED",
-        Inj::OfflineOn(SourceType::Mongo, mongo_chunked),
+        Probed::On(SourceType::Mongo, mongo_chunked),
     ),
     (
         "RIVET_CONFIG_SOURCE_URL_SCHEME_MISMATCH",
-        Inj::Offline(scheme_mismatch),
+        Probed::Everywhere(scheme_mismatch),
     ),
-    ("RIVET_CONFIG_KEYSET_KEY_UUID_OVERRIDE", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
-    ("RIVET_CONFIG_CURSOR_COLUMN_CASE", Inj::Before(Scenario::ContractCursorColumnCaseCode)),
-    ("RIVET_CONFIG_COLUMN_OVERRIDE_CASE", Inj::Before(Scenario::ContractColumnOverrideCaseCode)),
-    ("RIVET_CONFIG_FILE_UNREADABLE", Inj::Offline(file_missing)),
-    ("RIVET_CONFIG_YAML_INVALID", Inj::Offline(yaml_typo)),
+    (
+        "RIVET_CONFIG_FILE_UNREADABLE",
+        Probed::Everywhere(file_missing),
+    ),
+    ("RIVET_CONFIG_YAML_INVALID", Probed::Everywhere(yaml_typo)),
     (
         "RIVET_CONFIG_SOURCE_CONNECTION_INVALID",
-        Inj::Offline(half_source),
+        Probed::Everywhere(half_source),
     ),
-    ("RIVET_CONFIG_SECRET_UNSET", Inj::Offline(secret_unset)),
-    ("RIVET_CONFIG_GCP_SECRET_UNREADABLE", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
+    (
+        "RIVET_CONFIG_SECRET_UNSET",
+        Probed::Everywhere(secret_unset),
+    ),
     (
         "RIVET_CONFIG_EXPORT_SOURCE_INVALID",
-        Inj::Offline(no_selector),
+        Probed::Everywhere(no_selector),
     ),
     (
         "RIVET_CONFIG_MODE_SETTING_INVALID",
-        Inj::OfflineSql(mode_setting),
+        Probed::OnSql(mode_setting),
     ),
     (
         "RIVET_CONFIG_DESTINATION_AUTH_INVALID",
-        Inj::Offline(dest_auth),
+        Probed::Everywhere(dest_auth),
     ),
     (
         "RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE",
-        Inj::Offline(dest_endpoint),
+        Probed::Everywhere(dest_endpoint),
     ),
     (
         "RIVET_CONFIG_VALUE_OUT_OF_RANGE",
-        Inj::Offline(out_of_range),
+        Probed::Everywhere(out_of_range),
     ),
-    ("RIVET_CONFIG_CDC_SHAPE_INVALID", Inj::Offline(cdc_shape)),
+    (
+        "RIVET_CONFIG_CDC_SHAPE_INVALID",
+        Probed::Everywhere(cdc_shape),
+    ),
     (
         "RIVET_CONFIG_CSV_COMPRESSION_UNSUPPORTED",
-        Inj::Offline(csv_codec),
+        Probed::Everywhere(csv_codec),
     ),
     (
         "RIVET_CONFIG_TLS_VERIFICATION_DOWNGRADE",
-        Inj::Offline(tls_downgrade),
+        Probed::Everywhere(tls_downgrade),
     ),
-    ("RIVET_CONFIG_LOAD_BLOCK_INVALID", Inj::Offline(load_block)),
+    (
+        "RIVET_CONFIG_LOAD_BLOCK_INVALID",
+        Probed::Everywhere(load_block),
+    ),
     (
         "RIVET_CONFIG_REMOTE_PLAINTEXT",
-        Inj::Offline(remote_plaintext_clickhouse),
+        Probed::Everywhere(remote_plaintext_clickhouse),
     ),
-    ("RIVET_CONFIG_PATH_UNSAFE", Inj::Offline(path_unsafe)),
-    ("RIVET_CONFIG_ROW_HASH_INVALID", Inj::Offline(row_hash)),
+    ("RIVET_CONFIG_PATH_UNSAFE", Probed::Everywhere(path_unsafe)),
+    (
+        "RIVET_CONFIG_ROW_HASH_INVALID",
+        Probed::Everywhere(row_hash),
+    ),
     (
         "RIVET_CONFIG_COLUMN_OVERRIDE_TABLE_UNKNOWN",
-        Inj::Offline(override_table),
+        Probed::Everywhere(override_table),
     ),
-    ("RIVET_TYPE_UNSAFE_MAPPING", Inj::Before(Scenario::ContractUnsafeMappingCode)),
-    ("RIVET_SOURCE_STATEMENT_TIMEOUT", Inj::Later(By::Run)),
-    ("RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND", Inj::Before(Scenario::AnIncrementalCursorOnANanosecondTimestampIsRefused)),
-    ("RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT", Inj::Before(Scenario::SabotageRefusalSourceCdcForeignCheckpoint)),
-    ("RIVET_SOURCE_CDC_CHECKPOINT_SHARED", Inj::Before(Scenario::SabotageRefusalSourceCdcCheckpointShared)),
-    ("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", Inj::Before(Scenario::ContractCorruptCheckpointCode)),
-    ("RIVET_SOURCE_CDC_LOG_GAP", Inj::Before(Scenario::ContractLogGoneAfterAChangesRun)),
-    ("RIVET_SOURCE_CDC_TRUNCATED", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
-    ("RIVET_SOURCE_CDC_UNDECODABLE", Inj::Later(By::Value)),
-    ("RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED", Inj::Before(Scenario::CdcAddedColumnTheServerFills)),
-    ("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", Inj::Later(By::Value)),
-    ("RIVET_SOURCE_CDC_PREREQUISITE", Inj::Before(Scenario::ContractCheckDoctorRunRefuseAPartialCdcRowImage)),
-    ("RIVET_SOURCE_CDC_ANCHOR_NOT_RELEASED", Inj::Later(By::Run)),
-    ("RIVET_SOURCE_VALUE_UNREPRESENTABLE", Inj::Later(By::Value)),
-    ("RIVET_SOURCE_PROBE_UNREADABLE", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
-    ("RIVET_SOURCE_COLUMNS_CHANGED_UNDER_READ", Inj::Later(By::Run)),
-    ("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", Inj::Before(Scenario::OverrideUnreadValueNeverNulled)),
     (
         "RIVET_STATE_URL_SCHEME_UNSUPPORTED",
-        Inj::Offline(state_scheme),
+        Probed::Everywhere(state_scheme),
     ),
-    ("RIVET_STATE_URL_LEAVES_STATE_BEHIND", Inj::Before(Scenario::SabotageRefusalStateUrlLeavesStateBehind)),
-    ("RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED", Inj::Before(Scenario::SabotageRefusalSourceSessionTimeZoneNotApplied)),
-    ("RIVET_CLI_CHECK_REPORTED_ERRORS", Inj::Later(By::Command)),
-    ("RIVET_STATE_URL_TLS_REQUIRED", Inj::Before(Scenario::SabotageRefusalStateUrlTlsRequired)),
-    ("RIVET_STATE_NOT_WRITABLE", Inj::Offline(state_unwritable)),
-    ("RIVET_STATE_CURSOR_NOT_STORED", Inj::Later(By::Run)),
-    ("RIVET_STATE_SCHEMA_NEWER", Inj::Before(Scenario::SabotageRefusalStateSchemaNewer)),
-    ("RIVET_STATE_BACKUP_FAILED", Inj::Later(By::Run)),
-    ("RIVET_STATE_CURSOR_OWNER_MISMATCH", Inj::Before(Scenario::SabotageRefusalStateCursorOwnerMismatch)),
-    ("RIVET_STATE_CURSOR_INCOMPARABLE", Inj::Before(Scenario::SabotageRefusalStateCursorIncomparable)),
-    ("RIVET_STATE_CURSOR_PAST_MANIFEST", Inj::Before(Scenario::SabotageRefusalStateCursorPastManifest)),
-    ("RIVET_STATE_CURSOR_PAST_SOURCE", Inj::Before(Scenario::SabotageRefusalStateCursorPastSource)),
-    ("RIVET_STATE_CURSOR_STREAM_MISMATCH", Inj::Before(Scenario::SabotageRefusalStateCursorStreamMismatch)),
-    ("RIVET_STATE_CURSOR_DESTINATION_MISMATCH", Inj::Before(Scenario::SabotageRefusalStateCursorDestinationMismatch)),
-    ("RIVET_STATE_CURSOR_SOURCE_RESPELLED", Inj::Before(Scenario::SabotageRefusalStateCursorSourceRespelled)),
-    ("RIVET_STATE_EXPORT_RENAMED", Inj::Before(Scenario::SabotageRefusalStateExportRenamed)),
-    ("RIVET_STATE_PROGRESS_LOST", Inj::Before(Scenario::SabotageRefusalStateProgressLost)),
-    ("RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH", Inj::Before(Scenario::SabotageRefusalStateInterruptedRunOwnerMismatch)),
-    ("RIVET_STATE_CDC_TABLE_REJOINED", Inj::Before(Scenario::CdcTablePutBackIsRefusedUntilRebaselined)),
-    ("RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN", Inj::Before(Scenario::SabotageRefusalStateChunkRunOwnerUnknown)),
-    ("RIVET_STATE_CHUNK_RUN_SUPERSEDED", Inj::Before(Scenario::SabotageRefusalStateChunkRunSuperseded)),
     (
-        "RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED",
-        Inj::Before(Scenario::SabotageRefusalStateKeysetSequentialAnchorUnfinished),
+        "RIVET_STATE_NOT_WRITABLE",
+        Probed::Everywhere(state_unwritable),
     ),
-    ("RIVET_STATE_RUN_IN_PROGRESS", Inj::Later(By::Run)),
-    ("RIVET_STATE_UPGRADE_BESIDE_LIVE_RUN", Inj::Before(Scenario::SabotageRefusalStateUpgradeBesideLiveRun)),
-    ("RIVET_STATE_LOCK_TIMEOUT", Inj::Later(By::Run)),
-    ("RIVET_STATE_CHUNK_CHECKPOINT_GONE", Inj::Before(Scenario::SabotageRefusalStateChunkCheckpointGone)),
-    ("RIVET_STATE_CHUNK_PLAN_CHANGED", Inj::Before(Scenario::SabotageRefusalStateChunkPlanChanged)),
-    ("RIVET_STATE_RUN_SHAPE_CHANGED", Inj::Before(Scenario::SabotageRefusalStateRunShapeChanged)),
-    ("RIVET_STATE_CHUNK_WINDOWS_BROKEN", Inj::Before(Scenario::SabotageRefusalStateChunkWindowsBroken)),
-    ("RIVET_STATE_LEASE_KEEPER_UNAVAILABLE", Inj::Later(By::Command)),
-    ("RIVET_STATE_LEASE_LOST", Inj::Later(By::Command)),
-    ("RIVET_STATE_RUN_LEASE_LOST", Inj::Later(By::Run)),
-    ("RIVET_PLAN_SOURCE_UNREADABLE", Inj::Later(By::Run)),
-    ("RIVET_SOURCE_COLLECTION_NOT_FOUND", Inj::Before(Scenario::ContractDroppedSourceTableIsCoded)),
-    ("RIVET_SOURCE_TABLE_NOT_FOUND", Inj::Before(Scenario::ContractDroppedSourceTableIsCoded)),
-    ("RIVET_DEST_CONTAINER_NOT_FOUND", Inj::Before(Scenario::ContractRunMissingBucketS3)),
-    ("RIVET_DEST_RELATIVE_PATH_MOVED", Inj::Before(Scenario::SabotageRefusalDestRelativePathMoved)),
-    ("RIVET_DEST_ALREADY_COMPLETE", Inj::Later(By::Flag)),
-    ("RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE", Inj::Later(By::Command)),
-    ("RIVET_LOAD_COUNT_MISMATCH", Inj::Later(By::Command)),
-    ("RIVET_LOAD_LEASE_LOST_DURING_WRITE", Inj::Later(By::Command)),
-    ("RIVET_LOAD_ADOPTION_COLUMN_MISMATCH", Inj::Later(By::Command)),
-    ("RIVET_LOAD_TARGET_NOT_RIVETS", Inj::Later(By::Command)),
-    ("RIVET_LOAD_IDENTIFIER_UNSAFE", Inj::Later(By::Command)),
-    ("RIVET_LOAD_KEY_COLUMN_INVALID", Inj::Before(Scenario::ContractCdcUndeclaredLoadKeyCode)),
-    ("RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT", Inj::Later(By::Command)),
-    ("RIVET_LOAD_PRIMARY_KEY_MISSING", Inj::Later(By::Command)),
-    ("RIVET_LOAD_RESERVED_COLUMN", Inj::Before(Scenario::ContractStreamColumnsAreOneVerdict)),
-    ("RIVET_LOAD_LOOKALIKE_COLUMN", Inj::Later(By::Command)),
-    ("RIVET_LOAD_TARGET_COLLISION", Inj::Later(By::Command)),
-    ("RIVET_LOAD_STAGING_PREFIX_INVALID", Inj::Later(By::Command)),
-    ("RIVET_LOAD_DESTINATION_TYPE_UNSUPPORTED", Inj::Later(By::Command)),
-    ("RIVET_LOAD_PARTITION_BUDGET_EXCEEDED", Inj::Later(By::Command)),
-    ("RIVET_LOAD_FILE_LIMIT_EXCEEDED", Inj::Later(By::Command)),
-    ("RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED", Inj::Later(By::Command)),
-    ("RIVET_LOAD_TLS_CA_INVALID", Inj::Later(By::Command)),
-    ("RIVET_LOAD_EMPTY_RUN_UNSUPPORTED", Inj::Later(By::Command)),
-    ("RIVET_LOAD_RUN_NOT_LOADABLE", Inj::Later(By::Command)),
-    ("RIVET_LOAD_STAGING_OBJECT_UNSAFE", Inj::Later(By::Command)),
-    ("RIVET_LOAD_SOURCES_SHARED", Inj::Later(By::Command)),
-    ("RIVET_LOAD_COLUMN_RESPELLED", Inj::Later(By::Command)),
-    ("RIVET_LOAD_COLUMN_UNIT_CHANGED", Inj::Later(By::Command)),
-    ("RIVET_LOAD_TARGET_OBJECT_CONFLICT", Inj::Later(By::Command)),
-    ("RIVET_LOAD_COMPACT_BASE_MISSING", Inj::Later(By::Command)),
-    ("RIVET_LOAD_CHANGELOG_PARTITION_CHANGED", Inj::Later(By::Command)),
-    ("RIVET_LOAD_BUFFER_NOT_COMPACTED", Inj::Later(By::Command)),
-    ("RIVET_LOAD_REBASELINE_OVER_CHANGES", Inj::Later(By::Command)),
-    ("RIVET_LOAD_TARGET_MISSING", Inj::Later(By::Command)),
-    ("RIVET_LOAD_CDC_POSITION_UNORDERABLE", Inj::Later(By::Command)),
-    ("RIVET_LOAD_TABLE_BUSY", Inj::Later(By::Command)),
-    ("RIVET_LOAD_MANIFEST_INCONSISTENT", Inj::Later(By::Command)),
-    ("RIVET_LOAD_SOURCE_FILE_MISMATCH", Inj::Later(By::Command)),
-    ("RIVET_LOAD_COPY_COUNT_MISMATCH", Inj::Later(By::Command)),
-    ("RIVET_LOAD_LEDGER_UNREADABLE", Inj::Later(By::Command)),
-    ("RIVET_LOAD_RUN_LANDED_DURING_LOAD", Inj::Later(By::Command)),
-    ("RIVET_LOAD_WAREHOUSE_AUTH_FAILED", Inj::Later(By::Command)),
-    ("RIVET_LOAD_WAREHOUSE_ACCESS_DENIED", Inj::Later(By::Command)),
-    ("RIVET_LOAD_WAREHOUSE_OBJECT_NOT_FOUND", Inj::Later(By::Command)),
-    ("RIVET_LOAD_WAREHOUSE_REJECTED", Inj::Later(By::Command)),
-    ("RIVET_LOAD_WAREHOUSE_UNAVAILABLE", Inj::Later(By::Command)),
-    ("RIVET_LOAD_WAREHOUSE_ANSWER_UNREADABLE", Inj::Internal),
-    ("RIVET_INTERNAL_LOAD_INVARIANT", Inj::Internal),
-    ("RIVET_VALIDATE_FAILED", Inj::Later(By::Run)),
-    ("RIVET_VALIDATE_UNVERIFIED", Inj::Later(By::Run)),
-    ("RIVET_INTERNAL_VALUE_CONVERTER", Inj::Internal),
-    ("RIVET_INTERNAL_SPILL", Inj::Internal),
-    ("RIVET_INTERNAL_TYPE_BUILDER", Inj::Internal),
-    ("RIVET_LOAD_BLOCK_MISSING", Inj::Later(By::Command)),
-    ("RIVET_LOAD_SPEC_SOURCE_UNRESOLVED", Inj::Later(By::Command)),
-    ("RIVET_CLI_EXPORT_UNKNOWN", Inj::Offline(export_unknown)),
-    ("RIVET_CLI_TABLE_UNKNOWN", Inj::Later(By::Command)),
-    ("RIVET_CLI_RUN_ID_EXPORT_MISMATCH", Inj::Later(By::Command)),
-    ("RIVET_CLI_OPTION_UNSUPPORTED", Inj::Later(By::Flag)),
-    ("RIVET_CLI_REPORT_INVALID", Inj::Later(By::Command)),
-    ("RIVET_CLI_OUTPUT_UNWRITABLE", Inj::Later(By::Command)),
-    ("RIVET_CLI_INPUT_UNREADABLE", Inj::Later(By::Command)),
-    ("RIVET_CLI_EXECUTABLE_UNRESOLVED", Inj::Later(By::Run)),
-    ("RIVET_CLI_TEST_FAULT_INJECTED", Inj::Later(By::Run)),
-    ("RIVET_PLAN_NOTHING_TO_PLAN", Inj::Later(By::Command)),
-    ("RIVET_PLAN_ARTIFACT_STALE", Inj::Later(By::Command)),
-    ("RIVET_PLAN_ARTIFACT_NO_CREDENTIALS", Inj::Later(By::Command)),
-    ("RIVET_PLAN_PARTITION_TOKEN_UNEXPANDED", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
-    ("RIVET_PLAN_REJECTED", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
-    ("RIVET_PLAN_CHUNK_KEY_SPARSE", Inj::Before(Scenario::ContractReadTheTableCannotCarryIsOneVerdict)),
-    ("RIVET_PLAN_CHUNK_KEY_NULL", Inj::Before(Scenario::ContractReadTheTableCannotCarryIsOneVerdict)),
-    ("RIVET_PLAN_CURSOR_NULLABLE", Inj::Before(Scenario::SabotageRefusalPlanCursorNullable)),
-    ("RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED", Inj::Before(Scenario::SabotageRefusalPlanCursorTypeUnsupported)),
-    ("RIVET_CONFIG_SETTLE_COLUMN_NOT_TEMPORAL", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
-    ("RIVET_CONFIG_SPLIT_PREFIX_UNSTABLE", Inj::Later(By::Command)),
+    (
+        "RIVET_CLI_EXPORT_UNKNOWN",
+        Probed::Everywhere(export_unknown),
+    ),
     (
         "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE",
-        Inj::Offline(verify_content_unmeetable),
+        Probed::Everywhere(verify_content_unmeetable),
     ),
-    ("RIVET_CONFIG_EXPORT_NAME_RESERVED", Inj::Later(By::Command)),
-    ("RIVET_CONFIG_BATCH_MEMORY_EXCEEDED", Inj::Later(By::Value)),
-    ("RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH", Inj::Before(Scenario::ContractCdcTableReplacedCode)),
-    ("RIVET_SOURCE_VALUE_TOO_LARGE", Inj::Later(By::Value)),
-    ("RIVET_SOURCE_KEYSET_KEY_COARSE", Inj::Later(By::Value)),
-    ("RIVET_STATE_CHUNK_RUN_MISSING", Inj::Later(By::Command)),
-    ("RIVET_STATE_CHUNK_RUN_UNFINISHED", Inj::Later(By::Flag)),
-    ("RIVET_DEST_MANIFEST_MISSING", Inj::Later(By::Command)),
-    ("RIVET_DEST_MANIFEST_NOT_WRITTEN", Inj::Later(By::Run)),
-    ("RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN", Inj::Later(By::Run)),
-    ("RIVET_DEST_OBJECT_NOT_FOUND", Inj::Later(By::Run)),
-    ("RIVET_DEST_UPLOAD_CORRUPTED", Inj::Later(By::Run)),
-    ("RIVET_DEST_PREFIX_UNLISTABLE", Inj::Later(By::Run)),
-    ("RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE", Inj::Later(By::Run)),
-    ("RIVET_DEST_COMMITTED_PART_GONE", Inj::Later(By::Flag)),
-    ("RIVET_DEST_CONTROL_ARTIFACT_INVALID", Inj::Later(By::Command)),
-    ("RIVET_DEST_PART_ROWS_MISMATCH", Inj::Later(By::Run)),
-    ("RIVET_RUN_UNITS_FAILED", Inj::Later(By::Run)),
-    ("RIVET_RUN_RECONCILE_UNVERIFIED", Inj::Later(By::Run)),
-    ("RIVET_INTERNAL_RUN_INVARIANT", Inj::Internal),
-    ("RIVET_CONFIG_SOURCE_URL_INVALID", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
-    ("RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
-    ("RIVET_CONFIG_SOURCE_FEATURE_MISSING", Inj::Internal),
-    ("RIVET_SOURCE_CDC_TABLE_UNRESOLVED", Inj::Before(Scenario::CdcUnroutableConfiguredTableLoud)),
-    ("RIVET_SOURCE_CDC_TABLE_UNSUPPORTED", Inj::Before(Scenario::ContractCdcLobColumnCode)),
-    ("RIVET_SOURCE_COLUMNS_UNREADABLE", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
-    ("RIVET_SOURCE_CDC_GRANTS_CHANGED", Inj::Later(By::Run)),
-    ("RIVET_SOURCE_CDC_TRANSACTION_TOO_LARGE", Inj::Later(By::Value)),
-    ("RIVET_SOURCE_QUERY_COLUMN_UNREFERENCEABLE", Inj::Before(Scenario::ContractUnaliasedRowidCode)),
-    ("RIVET_SOURCE_RUNTIME_UNAVAILABLE", Inj::Later(By::Run)),
-    ("RIVET_SOURCE_CONNECT_FAILED", Inj::Offline(connect_refused)),
-    ("RIVET_SOURCE_QUERY_FAILED", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
-    ("RIVET_SOURCE_CDC_SPILL_UNLOCKABLE", Inj::Later(By::Run)),
-    ("RIVET_SOURCE_CDC_SPILL_UNWRITABLE", Inj::Later(By::Run)),
-    ("RIVET_INTERNAL_SOURCE_INVARIANT", Inj::Internal),
-    ("RIVET_SOURCE_KEYSET_KEY_UNORDERED", Inj::Later(By::Value)),
-    ("RIVET_SOURCE_ID_TYPES_MIXED", Inj::Later(By::Value)),
-    ("RIVET_CLI_VALUE_INVALID", Inj::Later(By::Command)),
-    ("RIVET_CLI_RUN_ID_UNKNOWN", Inj::Later(By::Command)),
-    ("RIVET_CLI_PREFLIGHT_FAILED", Inj::Later(By::Command)),
-    ("RIVET_CLI_PREFLIGHT_UNVERIFIED", Inj::Later(By::Command)),
-    ("RIVET_CONFIG_TARGET_UNKNOWN", Inj::Later(By::Command)),
-    ("RIVET_CONFIG_TLS_CA_INVALID", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
-    ("RIVET_CONFIG_FORMAT_COLUMN_UNSUPPORTED", Inj::Internal),
-    ("RIVET_CONFIG_META_COLUMN_COLLISION", Inj::Before(Scenario::ContractReadTheTableCannotCarryIsOneVerdict)),
-    ("RIVET_CONFIG_CANON_TYPE_UNSUPPORTED", Inj::Internal),
-    ("RIVET_CONFIG_QUALITY_COLUMN_UNKNOWN", Inj::Before(Scenario::ContractRuleOnAMissingColumnIsOneVerdict)),
-    ("RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
-    ("RIVET_CONFIG_DESTINATION_SETTING_MISSING", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
-    ("RIVET_DEST_CREDENTIALS_INVALID", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
-    ("RIVET_DEST_PREFIX_MODE_MISMATCH", Inj::Before(Scenario::CrossShapeManifestClobberRefusedABatchExportOverACdcPrefixIsRefusedBeforeAPlanAnchorOrCursorIsStoredOracle)),
-    ("RIVET_DEST_PREFIX_FOREIGN_EXPORT", Inj::Later(By::Flag)),
-    ("RIVET_DEST_IO_RUNTIME_UNAVAILABLE", Inj::Later(By::Run)),
-    ("RIVET_DEST_TOKEN_ENDPOINT_UNAVAILABLE", Inj::Later(By::Run)),
-    ("RIVET_INIT_CDC_NAME_TAKEN", Inj::Later(By::Command)),
-    ("RIVET_INIT_CONFIG_EXISTS", Inj::Later(By::Command)),
-    ("RIVET_INIT_TABLE_NOT_FOUND", Inj::Later(By::Command)),
-    ("RIVET_INIT_TABLE_UNREADABLE", Inj::Later(By::Command)),
-    ("RIVET_INIT_NO_TABLES", Inj::Later(By::Command)),
-    ("RIVET_INIT_NOTHING_EXPORTABLE", Inj::Later(By::Command)),
-    ("RIVET_LOAD_SPLIT_GENERATIONS_MIXED", Inj::Later(By::Command)),
-    ("RIVET_LOAD_SPEC_MISSING", Inj::Later(By::Command)),
-    ("RIVET_MCP_REQUEST_INVALID", Inj::Later(By::Command)),
-    ("RIVET_PLAN_ARTIFACT_INVALID", Inj::Offline(plan_garbage)),
-    ("RIVET_PLAN_CHUNK_KEY_UNUSABLE", Inj::Before(Scenario::ContractKeylessTableVerdictFollowsTheEstimate)),
-    ("RIVET_STATE_BACKEND_FAILED", Inj::Later(By::Run)),
-    ("RIVET_STATE_FILE_CORRUPT", Inj::Offline(state_corrupt)),
-    ("RIVET_STATE_COPY_SOURCE_EMPTY", Inj::Later(By::Command)),
-    ("RIVET_STATE_ACCEPT_PARTITIONED", Inj::Later(By::Command)),
-    ("RIVET_STATE_COPY_TARGET_MISSING", Inj::Later(By::Command)),
-    ("RIVET_STATE_COPY_TARGET_NOT_EMPTY", Inj::Later(By::Command)),
-    ("RIVET_STATE_COPY_COUNT_MISMATCH", Inj::Later(By::Command)),
-    ("RIVET_STATE_MIGRATION_LOCKED", Inj::Later(By::Run)),
-    ("RIVET_INTERNAL_DEST_INVARIANT", Inj::Internal),
-    ("RIVET_INTERNAL_STATE_INVARIANT", Inj::Internal),
+    (
+        "RIVET_SOURCE_CONNECT_FAILED",
+        Probed::Everywhere(connect_refused),
+    ),
+    (
+        "RIVET_PLAN_ARTIFACT_INVALID",
+        Probed::Everywhere(plan_garbage),
+    ),
+    (
+        "RIVET_STATE_FILE_CORRUPT",
+        Probed::Everywhere(state_corrupt),
+    ),
     (
         "RIVET_CONFIG_SOURCE_TLS_REQUIRED",
-        Inj::Offline(remote_without_tls),
+        Probed::Everywhere(remote_without_tls),
     ),
-    ("RIVET_SOURCE_CDC_CHECKPOINT_NOT_STORED", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
-    ("RIVET_SOURCE_CDC_LOG_SET_CHANGED", Inj::Later(By::Run)),
-    ("RIVET_STATE_RECORD_UNREADABLE", Inj::Later(By::Command)),
-    ("RIVET_LOAD_WAREHOUSE_WAIT_EXPIRED", Inj::Later(By::Command)),
-    ("RIVET_DEST_REQUEST_FAILED", Inj::Later(By::Run)),
-    ("RIVET_RUN_PART_NOT_WRITTEN", Inj::Later(By::Run)),
-    ("RIVET_RUN_RECONCILE_MISMATCH", Inj::Later(By::Flag)),
-    ("RIVET_RUN_QUALITY_FAILED", Inj::Later(By::Value)),
-    ("RIVET_RUN_RETRY_WOULD_DUPLICATE", Inj::Later(By::Run)),
-    ("RIVET_RUN_SCHEMA_DRIFT", Inj::Before(Scenario::ContractPreRunVerdictMatrix)),
 ];
 
-const fn same(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
+/// The probe of code `id`.
+const fn probe_of(id: &str) -> Option<Probed> {
     let mut i = 0;
-    while i < a.len() {
-        if a[i] != b[i] {
-            return false;
+    while i < PROBES.len() {
+        if same(PROBES[i].0, id) {
+            return Some(PROBES[i].1);
         }
         i += 1;
     }
-    true
+    None
 }
 
-const fn injected(id: &str) -> bool {
+/// Whether each phase that names an offline probe has one, and each probe is of a registered code.
+const fn probed_where_named() -> bool {
     let mut i = 0;
-    while i < INJECTORS.len() {
-        if same(INJECTORS[i].0, id) {
-            return true;
-        }
-        i += 1;
-    }
-    false
-}
-
-const fn registered(id: &str) -> bool {
-    let mut i = 0;
-    while i < codes::ALL.len() {
-        if same(codes::ALL[i].id, id) {
-            return true;
-        }
-        i += 1;
-    }
-    false
-}
-
-const fn complete() -> bool {
-    let mut i = 0;
-    while i < codes::ALL.len() {
-        if !injected(codes::ALL[i].id) {
+    while i < PHASES.len() {
+        if let Phase::Before(Cell::Probe) = PHASES[i].1
+            && probe_of(PHASES[i].0).is_none()
+        {
             return false;
         }
         i += 1;
     }
     let mut j = 0;
-    while j < INJECTORS.len() {
-        if !registered(INJECTORS[j].0) {
+    while j < PROBES.len() {
+        if phase_of(PROBES[j].0).is_none() {
             return false;
         }
         j += 1;
@@ -434,39 +208,8 @@ const fn complete() -> bool {
 }
 
 const _: () = assert!(
-    complete(),
-    "every registered code needs exactly one injector"
-);
-
-/// Whether a live test grades `row` and the row names code `id`.
-const fn provokes(row: Scenario, id: &str) -> bool {
-    let decl = row.decl();
-    let mut i = 0;
-    while i < decl.codes.len() {
-        if same(decl.codes[i].id, id) {
-            return decl.open().is_none();
-        }
-        i += 1;
-    }
-    false
-}
-
-const fn each_early_refusal_has_its_cell() -> bool {
-    let mut i = 0;
-    while i < INJECTORS.len() {
-        if let Inj::Before(row) = INJECTORS[i].1
-            && !provokes(row, INJECTORS[i].0)
-        {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
-const _: () = assert!(
-    each_early_refusal_has_its_cell(),
-    "a code decided before the run names a graded scenario row whose `codes:` hold it"
+    probed_where_named(),
+    "a code whose phase names an offline probe has one"
 );
 
 /// The engines, one arm each so a new `SourceType` variant fails to compile here.
@@ -2176,17 +1919,15 @@ fn run_jobs(jobs: Vec<Job<'_>>) -> Vec<Slice> {
 /// The jobs of one injected cause on one engine: its base run, then every axis of the probe.
 fn cause_job<'a>(
     id: &'static str,
-    inj: Inj,
+    probed: Probed,
     e: SourceType,
     doc: &'a Doc,
     commands: &'a [String],
 ) -> Job<'a> {
     Box::new(move || {
         let mut cells = vec![];
-        let (Inj::Offline(f) | Inj::OfflineSql(f) | Inj::OfflineOn(_, f)) = inj else {
-            unreachable!("a cause job holds an offline injector")
-        };
-        if matches!(inj, Inj::OfflineSql(_)) && !sql_engine(e) {
+        let (Probed::Everywhere(f) | Probed::OnSql(f) | Probed::On(_, f)) = probed;
+        if matches!(probed, Probed::OnSql(_)) && !sql_engine(e) {
             let ev = format!("{} has no SQL read path for this cause", engine_name(e));
             cells.push((
                 format!("cause/{id}/{}", engine_name(e)),
@@ -2194,7 +1935,7 @@ fn cause_job<'a>(
             ));
             return Slice { cells, cause: None };
         }
-        if matches!(inj, Inj::OfflineOn(only, _) if only != e) {
+        if matches!(probed, Probed::On(only, _) if only != e) {
             return Slice { cells, cause: None };
         }
         let p = f(e);
@@ -2212,27 +1953,24 @@ fn cause_job<'a>(
 }
 
 /// The cell of a cause that no offline run injects.
-fn standing_cell(id: &str, inj: Inj, doc: &Doc, rows: &BTreeSet<&str>) -> (String, Verdict) {
-    let ev = match inj {
-        Inj::Before(_) | Inj::Later(_) => {
-            let has = if rows.contains(id) { "a" } else { "no" };
-            let decided = match inj {
-                Inj::Before(s) => format!("before the run, live row `{}`", s.decl().id),
-                Inj::Later(by) => format!("by {}", by.words()),
-                Inj::Offline(_) | Inj::OfflineSql(_) | Inj::OfflineOn(..) | Inj::Internal => {
-                    unreachable!("matched above")
-                }
-            };
-            format!(
-                "needs the live stand; decided {decided}; {has} sabotage row names the code, kind {}",
+fn standing_cell(id: &str, phase: Phase, doc: &Doc, rows: &BTreeSet<&str>) -> (String, Verdict) {
+    let decided = match phase {
+        Phase::Before(Cell::Row(s)) => format!("before the run, live row `{}`", s.decl().id),
+        Phase::Sometimes(s) => format!("before the run in live row `{}`", s.decl().id),
+        Phase::Later(by) => format!("by {}", by.words()),
+        Phase::Before(Cell::Probe) | Phase::Internal => {
+            let ev = format!(
+                "kind {}: an invariant with no operator cause; no test hook raises it (RIVET_TEST_PANIC_AT simulates a crash, not this stop), grading needs a product hook",
                 doc.kind
-            )
+            );
+            return (format!("cause/{id}/-"), Verdict::NotGraded(ev));
         }
-        Inj::Offline(_) | Inj::OfflineSql(_) | Inj::OfflineOn(..) | Inj::Internal => format!(
-            "kind {}: an invariant with no operator cause; no test hook raises it (RIVET_TEST_PANIC_AT simulates a crash, not this stop), grading needs a product hook",
-            doc.kind
-        ),
     };
+    let has = if rows.contains(id) { "a" } else { "no" };
+    let ev = format!(
+        "needs the live stand; decided {decided}; {has} sabotage row names the code, kind {}",
+        doc.kind
+    );
     (format!("cause/{id}/-"), Verdict::NotGraded(ev))
 }
 
@@ -2267,16 +2005,16 @@ fn cells() -> Vec<(String, Verdict)> {
         out.push((format!("source/{}", f.id), v));
     }
     let mut jobs: Vec<Job> = vec![];
-    for (id, inj) in INJECTORS {
+    for (id, phase) in PHASES {
         let Some(doc) = docs.get(*id) else { continue };
-        match inj {
-            Inj::Offline(_) | Inj::OfflineSql(_) | Inj::OfflineOn(..) => {
+        match probe_of(id) {
+            Some(probed) => {
                 for e in ENGINES {
-                    jobs.push(cause_job(id, *inj, e, doc, &commands));
+                    jobs.push(cause_job(id, probed, e, doc, &commands));
                 }
             }
-            Inj::Before(_) | Inj::Later(_) | Inj::Internal => {
-                let cell = standing_cell(id, *inj, doc, &rows);
+            None => {
+                let cell = standing_cell(id, *phase, doc, &rows);
                 jobs.push(cells_job(move |c| c.push(cell)));
             }
         }
