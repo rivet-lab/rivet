@@ -927,7 +927,7 @@
           "default": true
         },
         "max_events": {
-          "description": "Stop at the first COMMIT BOUNDARY once N change events have been\ncaptured (default: until end of stream / interrupted). A soft cap, like\n`rollover`: a transaction is never split, so the run may overshoot N by\nthe remainder of the transaction the cap landed in — a hard per-event\nstop cut transactions mid-flight and left the stream unable to advance\npast them.",
+          "description": "Stop at the first COMMIT BOUNDARY once N change events have been\ncaptured (default: until end of stream / interrupted). A soft cap, like\n`rollover`: a transaction is never split, so the run may overshoot N by\nthe remainder of the transaction the cap landed in — a hard per-event\nstop cut transactions mid-flight and left the stream unable to advance\npast them. MongoDB numbers every change of a transaction, so there the run\nstops at exactly N, inside a transaction too, and the next run delivers\nthe rest.",
           "type": [
             "integer",
             "null"
@@ -936,7 +936,7 @@
           "minimum": 0
         },
         "rollover": {
-          "description": "Rows per output part file (default 100000). A part also rolls at a\ntransaction boundary, so it never splits a transaction. Larger ⇒ fewer,\nbigger files but more drain memory — the PostgreSQL peek reads a part's\nworth per batch, so drain RSS is O(rollover). Tune per workload: raise it\nto cut file count, lower it to cap memory on a small extractor.",
+          "description": "Rows per output part file (default 100000). A part also rolls at a\ntransaction boundary, so it never splits a transaction, except on MongoDB,\nwhere it can roll after any change of one. Larger ⇒ fewer, bigger files but\nmore drain memory — the PostgreSQL peek reads a part's worth per batch, so\ndrain RSS is O(rollover). Tune per workload: raise it to cut file count,\nlower it to cap memory on a small extractor.",
           "type": [
             "integer",
             "null"

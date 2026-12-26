@@ -91,13 +91,6 @@ const EXEMPT: &[(&str, &str)] = &[
         "docs/cdc-axis-matrix.yaml",
         "tests/offline/cdc_axis_matrix_guard.rs",
     ),
-    // Its dimension is the `rivet cdc` FLAG set, derived from the generated CLI
-    // reference rather than from a declared engine list, and its own guard carries
-    // the gap ratchet plus a citation-resolves check.
-    (
-        "docs/cdc-cli-surface-matrix.yaml",
-        "tests/offline/cdc_cli_surface_guard.rs",
-    ),
     (
         "docs/cdc-evidence-matrix.yaml",
         "tests/offline/cdc_evidence_matrix_guard.rs",
@@ -204,6 +197,8 @@ const MATRICES: &[(&str, usize)] = &[
     ("docs/config-validation-matrix.yaml", 0),
     // Generated from the scenario registry; columns are the clap leaves.
     ("docs/cli-surface-matrix.yaml", 0),
+    // Generated from `CdcFlag::ALL`.
+    ("docs/cdc-cli-surface-matrix.yaml", 0),
     // Generated from `CommonKind::ALL` and the scenario registry; columns are the CSV promises.
     ("docs/csv-fidelity-matrix.yaml", 0),
     // Generated from `SourceMethod::ALL`.
@@ -419,6 +414,9 @@ struct Scenario {
     /// The common kind a derived `type_*` row grades; an engine that reads no column as it, or a warehouse that refuses it, is absent.
     #[serde(default)]
     reads: Option<String>,
+    /// The one engine whose stream has the option a derived flag row grades; every other engine is absent.
+    #[serde(default)]
+    only: Option<String>,
     /// The runners a generated runner row is about; one outside it, or carried by the row's `seam:`, is absent.
     #[serde(default)]
     reach: Option<String>,
@@ -512,7 +510,7 @@ impl Scenario {
         })
     }
 
-    /// `(column, cell)` generated from the row's axis: its one cell under [`NO_AXIS`] when it varies over nothing, else one per declared column, each present unless the row `needs:` a capability, whose refused columns `capability_matrix_guard` derives, or `reads:` a kind the engine or warehouse does not hold.
+    /// `(column, cell)` generated from the row's axis: its one cell under [`NO_AXIS`] when it varies over nothing, else one per declared column, each present unless the row `needs:` a capability, whose refused columns `capability_matrix_guard` derives, `reads:` a kind the engine or warehouse does not hold, or is an option of `only:` one engine.
     fn resolved_cells<'a>(&'a self, engines: &'a [String], path: &str) -> Vec<(&'a str, &'a Cell)> {
         if self.varies == Some(RowAxis::None) {
             let columns: BTreeSet<&String> = self.cells.keys().collect();
@@ -540,7 +538,8 @@ impl Scenario {
                 Some(cell) => Some((eng.as_str(), cell)),
                 None if !self.needs.is_empty()
                     || self.reach.is_some()
-                    || self.unread_on(eng, path) =>
+                    || self.unread_on(eng, path)
+                    || self.only.as_ref().is_some_and(|only| only != eng) =>
                 {
                     None
                 }
@@ -1298,7 +1297,7 @@ const FAN_IN_DRAIN: &str = "fan_in::FanIn::default()";
 const INLINE_DRAIN: &str = "fan_in::commit_unit(";
 const CHUNK_DRIVE: &str = "drive_chunk(";
 const PAGE_DRIVE: &str = "drive_page(";
-const CDC_DRAIN: &str = "].record_part(";
+const CDC_DRAIN: &str = "sink.record_part(";
 const CDC_ROOT: &str = "crates/rivet-pipeline/src/pipeline/cdc";
 
 const RUNNER_MATRIX: &str = "docs/runner-coverage-matrix.yaml";

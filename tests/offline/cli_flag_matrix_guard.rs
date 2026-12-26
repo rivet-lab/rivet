@@ -13,7 +13,7 @@ const MATRIX: &str = "docs/cli-flag-matrix.yaml";
 const SUBCOMMAND_EXEMPT: &[(&str, &str)] = &[
     (
         "cdc",
-        "change data capture; its flags are derived and graded by cdc_cli_surface_guard",
+        "change data capture; its flags are the rows of docs/cdc-cli-surface-matrix.yaml",
     ),
     ("check", "reports column types and schema; exports nothing"),
     (
