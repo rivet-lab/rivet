@@ -3,7 +3,7 @@
 use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
-use super::helpers::{
+use crate::helpers::{
     PgCleanup, assert_pg_doc_parquet_schema, assert_pg_doc_parquet_values, read_parquet_batches,
     run_pg_matrix_export, setup_pg_matrix_table,
 };

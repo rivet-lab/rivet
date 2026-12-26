@@ -1,7 +1,7 @@
 /// Replaces `${VAR}` patterns with values from `params` (if provided) or environment variables.
 pub fn resolve_vars(
     input: &str,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> crate::error::Result<String> {
     substitute(input, |var_name| {
         let value = if let Some(v) = params.and_then(|p| p.get(var_name)) {
@@ -91,7 +91,7 @@ pub(crate) fn resolve_env_vars(input: &str) -> crate::error::Result<String> {
 /// Return the names of `--param key=value` entries whose `${key}` placeholder does not appear in `haystack`.
 pub(crate) fn find_unused_params(
     haystack: &str,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Vec<String> {
     let Some(p) = params else {
         return Vec::new();
@@ -108,7 +108,7 @@ pub(crate) fn find_unused_params(
 /// F10 (0.7.5 audit): warn loudly when `--param key=value` was passed but `${key}` never appears anywhere the resolver searched.
 pub(crate) fn warn_unused_params(
     haystack: &str,
-    params: Option<&std::collections::HashMap<String, String>>,
+    params: Option<&std::collections::BTreeMap<String, String>>,
 ) {
     for key in find_unused_params(haystack, params) {
         log::warn!(target: "rivet::config::resolve",
@@ -134,7 +134,7 @@ pub(crate) fn parse_file_size(s: &str) -> crate::error::Result<u64> {
     } else {
         (s.as_str(), 1u64)
     };
-    let value: f64 = num.parse().map_err(|_| {
+    let value: f64 = num.parse().map_err(|_not_a_number| {
         crate::error::coded(
             crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
             format!(
@@ -175,7 +175,7 @@ pub fn format_bytes(b: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
     #[test]
     fn no_placeholders_returned_verbatim() {
@@ -189,7 +189,7 @@ mod tests {
 
     #[test]
     fn param_substitutes_placeholder() {
-        let mut p = HashMap::new();
+        let mut p = BTreeMap::new();
         p.insert("TABLE".into(), "orders".into());
         let result = resolve_vars("SELECT * FROM ${TABLE}", Some(&p)).unwrap();
         assert_eq!(result, "SELECT * FROM orders");
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn param_takes_precedence_over_env() {
         crate::host_env::set("RIVET_TEST_OVERRIDE_VAR", "from_env");
-        let mut p = HashMap::new();
+        let mut p = BTreeMap::new();
         p.insert("RIVET_TEST_OVERRIDE_VAR".into(), "from_param".into());
         let result = resolve_vars("${RIVET_TEST_OVERRIDE_VAR}", Some(&p)).unwrap();
         crate::host_env::remove("RIVET_TEST_OVERRIDE_VAR");
@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn multiple_placeholders_all_substituted() {
-        let mut p = HashMap::new();
+        let mut p = BTreeMap::new();
         p.insert("A".into(), "hello".into());
         p.insert("B".into(), "world".into());
         let result = resolve_vars("${A} ${B}", Some(&p)).unwrap();
@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn sec_param_value_with_nul_rejected() {
-        let mut p = HashMap::new();
+        let mut p = BTreeMap::new();
         p.insert("x".into(), "1\0injected".into());
         let err = resolve_vars("${x}", Some(&p)).expect_err("a NUL value must be rejected");
         assert!(err.to_string().contains("x"), "must name the param: {err}");
@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn sec_param_value_newline_passes_through_guard() {
-        let mut p = HashMap::new();
+        let mut p = BTreeMap::new();
         p.insert("frag".into(), "a\nb".into());
         let result = resolve_vars("X=${frag}", Some(&p)).unwrap();
         assert_eq!(result, "X=a\nb");
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn sec_normal_param_value_substitutes_fine_guard() {
-        let mut p = HashMap::new();
+        let mut p = BTreeMap::new();
         p.insert("id_min".into(), "100".into());
         let result = resolve_vars("WHERE id >= ${id_min}", Some(&p)).unwrap();
         assert_eq!(result, "WHERE id >= 100");
@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn sec_normal_param_value_with_spaces_and_quotes_substitutes_fine_guard() {
-        let mut p = HashMap::new();
+        let mut p = BTreeMap::new();
         p.insert("filter".into(), "name = 'o''brien'".into());
         let result = resolve_vars("WHERE ${filter}", Some(&p)).unwrap();
         assert_eq!(result, "WHERE name = 'o''brien'");
@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn find_unused_params_used_key_not_flagged() {
-        let mut p = HashMap::new();
+        let mut p = BTreeMap::new();
         p.insert("max_id".into(), "20".into());
         let unused = find_unused_params("SELECT * FROM t WHERE id <= ${max_id}", Some(&p));
         assert!(unused.is_empty(), "got: {unused:?}");
@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn find_unused_params_unused_key_flagged_once() {
-        let mut p = HashMap::new();
+        let mut p = BTreeMap::new();
         p.insert("typo_id".into(), "20".into());
         let unused = find_unused_params("SELECT * FROM t WHERE id <= ${max_id}", Some(&p));
         assert_eq!(unused, vec!["typo_id".to_string()]);
@@ -331,7 +331,7 @@ mod tests {
 
     #[test]
     fn find_unused_params_mixed_used_and_unused() {
-        let mut p = HashMap::new();
+        let mut p = BTreeMap::new();
         p.insert("col".into(), "id".into());
         p.insert("typo".into(), "x".into());
         let unused = find_unused_params("SELECT ${col} FROM t", Some(&p));
@@ -340,7 +340,7 @@ mod tests {
 
     #[test]
     fn find_unused_params_partial_match_does_not_count() {
-        let mut p = HashMap::new();
+        let mut p = BTreeMap::new();
         p.insert("max".into(), "20".into());
         let unused = find_unused_params("SELECT * FROM t WHERE id <= ${max_id}", Some(&p));
         assert_eq!(unused, vec!["max".to_string()]);
@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn an_unused_param_is_warned_about_by_name_and_a_used_one_is_not() {
         rivet_core::facade::test_stub::warn_log::install_warn_capture();
-        let mut p = HashMap::new();
+        let mut p = BTreeMap::new();
         p.insert("warn_used_id".into(), "1".into());
         p.insert("warn_typo_id".into(), "2".into());
         warn_unused_params("SELECT * FROM t WHERE id <= ${warn_used_id}", Some(&p));
@@ -450,7 +450,7 @@ mod tests {
 
 #[cfg(test)]
 mod format_bytes_tests {
-    use super::format_bytes;
+    use crate::config::resolve::format_bytes;
 
     #[test]
     fn test_format_bytes() {

@@ -8,7 +8,6 @@ use crate::pipeline::planning::{
 };
 use crate::source::Source;
 use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
-use std::path::Path;
 
 /// The coder every `build_plan` caller maps through names a relation the server says is missing, and passes any other error as it is.
 #[test]
@@ -97,7 +96,7 @@ fn an_unreachable_postgres_baseline_leg_with_an_override_is_refused_as_not_admit
         None,
         &config,
         &leg,
-        Path::new("."),
+        "rivet.yaml",
         PlanFlags::default(),
         None,
     )
@@ -234,6 +233,11 @@ fn cursor_verdict(
     let catalog = ScriptedCatalog::default()
         .mapping(vec![mapping])
         .nullable(false);
+    admitted(&config, catalog)
+}
+
+/// The verdict of admitting the first export of `config` over a source whose catalog is `catalog`.
+fn admitted(config: &Config, catalog: ScriptedCatalog) -> Result<()> {
     let probe = ScriptedSource::over(catalog)
         .exports_nothing()
         .typed(crate::engines::of(config.source.source_type).types());
@@ -245,13 +249,58 @@ fn cursor_verdict(
             cut_chunks: true,
         },
         None,
-        &config,
+        config,
         &config.exports[0],
-        Path::new("."),
+        "rivet.yaml",
         PlanFlags::default(),
         None,
     )
     .map(drop)
+}
+
+/// The verdict of admitting a full export of one integer column, shaped by `shape`.
+fn full_verdict(shape: impl FnOnce(&mut crate::config::ExportConfig)) -> Result<()> {
+    let mut config = one_export_config("postgres", "").unwrap();
+    shape(&mut config.exports[0]);
+    let mapping = crate::types::TypeMapping::from_source(
+        &crate::types::SourceColumn::simple("k", "native", true),
+        crate::types::RivetType::Int64,
+    );
+    admitted(&config, ScriptedCatalog::default().mapping(vec![mapping]))
+}
+
+/// A `{partition}` path is refused by code without `partition_by:` and admitted with it.
+#[test]
+fn a_partition_token_is_admitted_only_with_partition_by() {
+    let to = |partition_by: Option<&str>| {
+        full_verdict(|e| {
+            e.destination.path = Some("./out/{partition}".into());
+            e.partition_by = partition_by.map(str::to_string);
+        })
+    };
+    crate::error::assert_coded(
+        &to(None).unwrap_err(),
+        "RIVET_PLAN_PARTITION_TOKEN_UNEXPANDED",
+        1,
+    );
+    to(Some("k")).expect("a partitioned export expands the token");
+}
+
+/// A batch export over a prefix that holds a change stream's manifest is not admitted; one over a batch manifest is.
+#[test]
+fn a_prefix_of_a_change_stream_is_not_admitted_for_a_batch_export() {
+    let over = |mode: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = format!("{{\"mode\": \"{mode}\", \"run_id\": \"r\"}}");
+        std::fs::write(dir.path().join("manifest.json"), manifest).unwrap();
+        full_verdict(|e| e.destination.path = Some(dir.path().display().to_string()))
+    };
+    crate::error::assert_coded(
+        &over("cdc").unwrap_err(),
+        "RIVET_DEST_PREFIX_MODE_MISMATCH",
+        5,
+    );
+    over("batch").expect("a prefix of batch runs");
 }
 
 /// A cursor column declared text over a PostgreSQL date is refused by code with the export, the column, the native type and the remedy.

@@ -57,10 +57,14 @@ impl Script {
         [message(b't', &params), message(b'T', &columns)].concat()
     }
 
-    /// The DataRows and the CommandComplete of one execution.
-    fn executed(&self) -> Vec<u8> {
+    /// The DataRows of one execution from row `from`, at most `limit` of them when it is not 0, and how it ends: suspended at the limit, complete otherwise.
+    fn executed(&self, from: usize, limit: usize) -> Vec<u8> {
         let mut out = Vec::new();
-        for row in &self.rows {
+        let left = self.rows.iter().skip(from);
+        let suspended = limit > 0 && left.len() >= limit;
+        let rows = left.take(if suspended { limit } else { self.rows.len() });
+        let sent = rows.len();
+        for row in rows {
             let mut body = count(row.len()).to_vec();
             for cell in row {
                 let len = cell.as_ref().map_or(-1, |c| {
@@ -71,10 +75,11 @@ impl Script {
             }
             out.extend(message(b'D', &body));
         }
-        out.extend(message(
-            b'C',
-            format!("SELECT {}\0", self.rows.len()).as_bytes(),
-        ));
+        if suspended {
+            out.extend(message(b's', b""));
+        } else {
+            out.extend(message(b'C', format!("SELECT {sent}\0").as_bytes()));
+        }
         out
     }
 }
@@ -87,6 +92,12 @@ pub fn recording_server() -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
 /// [`recording_server`], but every prepared statement is recorded and answered with `answer`.
 pub fn answering_server(answer: Answer) -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
     serve(Some(answer))
+}
+
+/// The row limit of an Execute message: its last four bytes, 0 for none.
+fn row_limit(execute: &[u8]) -> usize {
+    let limit = execute.last_chunk().map_or(0, |n| u32::from_be_bytes(*n));
+    usize::try_from(limit).unwrap_or_else(|e| test_panic!("{e:?}"))
 }
 
 /// One backend message: its tag, its length and `body`.
@@ -221,6 +232,7 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
         let mut skipping = false;
         let mut executed = 0usize;
         let mut script = 0usize;
+        let mut portal_at = 0usize;
         while conn.read_exact(&mut tag).is_ok() {
             let Some(body) = read_body(&mut conn) else {
                 break;
@@ -301,8 +313,19 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                     reply
                 }
                 (b'D', Some(Answer::Scripted(scripts))) => picked(scripts, script).described(),
-                (b'E', Some(Answer::Scripted(scripts))) => picked(scripts, script).executed(),
-                (b'B', Some(_)) => message(b'2', b""),
+                (b'E', Some(Answer::Scripted(scripts))) => {
+                    let limit = row_limit(&body);
+                    if limit > 0 {
+                        seen.push(format!("EXECUTE {limit}"));
+                    }
+                    let reply = picked(scripts, script).executed(portal_at, limit);
+                    portal_at += limit;
+                    reply
+                }
+                (b'B', Some(_)) => {
+                    portal_at = 0;
+                    message(b'2', b"")
+                }
                 (b'E', Some(Answer::Rows(_, rows))) => {
                     let mut reply: Vec<u8> = rows.iter().flat_map(|r| data_row(r)).collect();
                     reply.extend(message(b'C', format!("SELECT {}\0", rows.len()).as_bytes()));

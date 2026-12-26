@@ -1,6 +1,6 @@
 //! The BigQuery `TargetLoader`: a free `LOAD DATA` with the native types declared inline, over the REST API, each job labelled for cost.
 
-use super::bq_rest::BigQueryApi;
+use crate::bq_rest::BigQueryApi;
 use crate::config::capability::EngineCapabilities as _;
 use crate::load::TargetLoader;
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
@@ -1147,13 +1147,13 @@ pub fn build_bigquery_loader(
 
 /// The refusal of a `dataset` the project does not hold, or holds and refuses the credential.
 pub fn refused_bigquery_dataset(
-    found: super::bq_rest::Dataset,
+    found: crate::bq_rest::Dataset,
     project: &str,
     dataset: &str,
 ) -> Option<crate::load::Missing> {
     match found {
-        super::bq_rest::Dataset::Found(_) => None,
-        super::bq_rest::Dataset::Missing => Some(crate::load::Missing {
+        crate::bq_rest::Dataset::Found(_) => None,
+        crate::bq_rest::Dataset::Missing => Some(crate::load::Missing {
             code: crate::error::codes::LOAD_WAREHOUSE_REJECTED,
             text: format!(
                 "BigQuery dataset `{project}:{dataset}` does not exist, so `rivet load` would \
@@ -1162,7 +1162,7 @@ pub fn refused_bigquery_dataset(
                  then re-run `rivet check`"
             ),
         }),
-        super::bq_rest::Dataset::Denied(_) => Some(crate::load::Missing {
+        crate::bq_rest::Dataset::Denied(_) => Some(crate::load::Missing {
             code: crate::load::warehouse_http_code(403),
             text: format!(
                 "BigQuery dataset `{project}:{dataset}` refuses this credential (`datasets.get` \

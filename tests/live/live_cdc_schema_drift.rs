@@ -5,6 +5,10 @@
 
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_column_grants::GrantUser;
+use crate::live_clickhouse_load::{
+    BUCKET, Db, MINIO_ENV, PASSWORD_ENV, S3_BUCKET, ch, into_clickhouse, load, load_line, on_s3,
+};
 use mysql::prelude::Queryable as _;
 use rivet::config::SourceType;
 
@@ -418,10 +422,10 @@ fn mysql_cdc_run_persists_source_harm_and_server_context_even_when_it_fails() {
         "the captured change lands"
     );
     let db = StateDb::next_to_config(&rig.config_path());
-    super::live_metrics_persist::assert_harm_contract(
+    crate::live_metrics_persist::assert_harm_contract(
         &db,
         &db.latest_run_id(rig.export_name()),
-        super::live_metrics_persist::MYSQL_HARM_COUNTERS,
+        crate::live_metrics_persist::MYSQL_HARM_COUNTERS,
     );
 
     c.query_drop(format!("ALTER TABLE {tbl} MODIFY v BIGINT"))
@@ -449,10 +453,10 @@ fn mysql_cdc_run_persists_source_harm_and_server_context_even_when_it_fails() {
         sc.contains("\"engine\":\"mysql\"") && sc.contains("max_execution_time_ms"),
         "{sc}"
     );
-    super::live_metrics_persist::assert_harm_contract(
+    crate::live_metrics_persist::assert_harm_contract(
         &db,
         &failed,
-        super::live_metrics_persist::MYSQL_HARM_COUNTERS,
+        crate::live_metrics_persist::MYSQL_HARM_COUNTERS,
     );
 }
 
@@ -1526,7 +1530,371 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
     }
 }
 
+/// What a run says over a column whose earlier values the log never carried.
+const NOT_LOGGED: Refused = Refused::by_code("RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED", 5);
+
+/// Keep NULL in the rows not changed since the column was added.
+fn accept_null_in_the_earlier_rows(rig: &mut Rig) {
+    let kept = rig.cli(&["state", "accept", "--export", rig.export_name()]);
+    let said = String::from_utf8_lossy(&kept.stdout).into_owned();
+    assert!(
+        kept.status.success() && said.contains("NULL in every row not changed since they were"),
+        "{said}{}",
+        String::from_utf8_lossy(&kept.stderr)
+    );
+}
+
+/// A column added with a default reaches the rows not changed since, those changed before it was added included (Oracle cannot mine a change made before the ALTER): `check` and `doctor` pass, a column dropped before the load takes no value with it, and ClickHouse, reading the parts from the store itself, holds the rows `source` reads.
+fn a_default_reaches_the_earlier_rows(
+    mut scn: CdcScenario,
+    db: &Db,
+    exec: &dyn Fn(&str),
+    add: &dyn Fn(&str, bool) -> String,
+    source: &dyn Fn(&str) -> Vec<String>,
+) {
+    let t = scn.table.clone();
+    let (view, [id, c, d]) = match t == t.to_uppercase() {
+        true => (format!("RIVET_{t}"), ["ID", "C", "D"]),
+        false => (t.clone(), ["id", "c", "d"]),
+    };
+    let mut loading = MINIO_ENV.to_vec();
+    loading.push((PASSWORD_ENV, CLICKHOUSE_PASSWORD.get()));
+    let run = |scn: &CdcScenario| {
+        let out = scn.rig.run_args_env(&[], &MINIO_ENV);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+    };
+    let same = |scn: &CdcScenario| {
+        scn.rig.load_ok(&[], &loading);
+        let held = ch(&format!(
+            "SELECT concat_ws(' ', toString({id}), ifNull(toString({c}), 'NULL'), ifNull(toString({d}), 'NULL')) \
+             FROM {}.{view} ORDER BY {id} FORMAT TSVRaw",
+            db.0
+        ));
+        assert_eq!(held.lines().collect::<Vec<_>>(), source(&t));
+    };
+    for id in 1..=3 {
+        scn.insert(id);
+    }
+    run(&scn);
+    scn.rig.load_ok(&[], &loading);
+    exec(&format!("ALTER TABLE {t} {}", add("c", false)));
+    scn.insert(4);
+    run(&scn);
+    if view == t {
+        scn.update(1);
+    }
+    exec(&format!("ALTER TABLE {t} {}", add("d", true)));
+    scn.insert(5);
+    exec(&format!("UPDATE {t} SET d = NULL WHERE id = 2"));
+    let check = scn.rig.cli_env(&["check"], &MINIO_ENV);
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let doctor = scn.rig.cli_env(&["doctor"], &MINIO_ENV);
+    let said = [doctor.stdout, doctor.stderr].concat();
+    assert!(!String::from_utf8_lossy(&said).contains("RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED"));
+    run(&scn);
+    same(&scn);
+    scn.update(3);
+    exec(&format!("UPDATE {t} SET d = 9 WHERE id = 4"));
+    run(&scn);
+    same(&scn);
+    scn.insert(6);
+    run(&scn);
+    exec(&format!("ALTER TABLE {t} {}", add("e", true)));
+    scn.insert(7);
+    run(&scn);
+    exec(&format!("ALTER TABLE {t} DROP COLUMN d"));
+    scn.insert(8);
+    run(&scn);
+    scn.rig.load_ok(&[], &loading);
+    let e = if view == t { "e" } else { "E" };
+    let held = ch(&format!(
+        "SELECT concat_ws(' ', toString({id}), ifNull(toString({e}), 'NULL')) FROM {}.{view} \
+          ORDER BY {id} FORMAT TSVRaw",
+        db.0
+    ));
+    assert_eq!(held, "1 7\n2 7\n3 7\n4 7\n5 7\n6 7\n7 7\n8 7");
+    let gone = format!(
+        "SELECT ifNull(toString({d}), 'NULL') FROM {}.{view} WHERE {id} = 8 FORMAT TSVRaw",
+        db.0
+    );
+    assert_eq!(ch(&gone), "NULL", "row 8 never had the dropped column");
+    exec(&format!(
+        "ALTER TABLE {t} {}",
+        add("d", true).replace("DEFAULT 7", "DEFAULT 8")
+    ));
+    scn.insert(9);
+    exec(&format!("UPDATE {t} SET d = 9"));
+    run(&scn);
+    let conflict = Refused::by_code("RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5);
+    let said = scn
+        .rig
+        .refuses_twice_then(&["load"], &loading, conflict, vec![]);
+    assert!(
+        said.contains("was there before the source added the column of that name"),
+        "{said}"
+    );
+    assert_eq!(ch(&gone), "NULL");
+}
+
+/// A column with a value of its own in every earlier row stops every command, twice: first until the operator keeps NULL there, then until the stream is re-baselined; `add` writes what adds it to a table.
+fn stops_until_accepted_or_re_baselined(
+    mut scn: CdcScenario,
+    exec: &dyn Fn(&str),
+    add: &dyn Fn(&str, &str) -> String,
+) {
+    let t = scn.table.clone();
+    for id in 1..=3 {
+        scn.insert(id);
+    }
+    scn.rig.run_ok();
+    exec(&add(&t, "d"));
+    scn.insert(5);
+    for command in ["check", "doctor"] {
+        scn.rig
+            .refuses_twice_then(&[command], &[], NOT_LOGGED, vec![]);
+    }
+    let goes_on = Remedy::wrong(
+        "tells the drift check to go on",
+        Then::Refuses(NOT_LOGGED),
+        |r| {
+            r.replace_export_line("on_schema_drift", "on_schema_drift: continue");
+        },
+    );
+    let accepts = Remedy::new(
+        "If NULL in those rows is right",
+        Then::DeliversTheSource,
+        |r| {
+            accept_null_in_the_earlier_rows(r);
+            exec(&format!("UPDATE {t} SET v = v + 1"));
+        },
+    );
+    let said =
+        scn.rig
+            .refuses_twice_and_walks_out(&["run"], &[], NOT_LOGGED, vec![goes_on, accepts]);
+    assert!(
+        said.to_lowercase().contains("has column(s) d this stream"),
+        "{said}"
+    );
+    exec(&add(&t, "e"));
+    scn.insert(6);
+    let said = scn
+        .rig
+        .refuses_twice_then(&["run"], &[], NOT_LOGGED, vec![]);
+    assert!(
+        said.contains(REBASELINE_REMEDY)
+            && said.to_lowercase().contains("has column(s) e this stream"),
+        "{said}"
+    );
+    follow_rebaseline_remedy(&mut scn.rig, true);
+    scn.insert(7);
+    scn.rig.run_ok();
+}
+
+/// A default added while a run is open: that run goes on past it, and ClickHouse holds the value, its last space too, in the rows the run read before.
+fn an_open_run_takes_the_added_default(mut scn: CdcScenario, db: &Db, exec: &dyn Fn(&str)) {
+    let add = format!(
+        "ALTER TABLE {} ADD COLUMN c VARCHAR(16) DEFAULT 'none '",
+        scn.table
+    );
+    let (out, said) = run_while_a_column_is_added(&mut scn, exec, &add);
+    assert!(out.status.success(), "{said}");
+    scn.rig
+        .replace_cdc_line("until_current", "until_current: true");
+    scn.rig.run_ok();
+    load(&scn.rig);
+    let held = ch(&format!(
+        "SELECT concat_ws(' ', toString(id), ifNull(c, 'NULL')) FROM {}.{} ORDER BY id FORMAT TSVRaw",
+        db.0, scn.table
+    ));
+    assert_eq!(held, "1 none \n2 none \n3 none \n4 four\n5 five");
+}
+
+/// The CDC row `cdc_added_column_the_server_fills` on the source `kind`.
+fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
+    const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
+    let add = |name: &str, filled: bool| {
+        let default = if filled { " DEFAULT 7" } else { "" };
+        format!("ADD COLUMN {name} INT{default}")
+    };
+    needs_stream::<(ClickHouse, FakeGcs, Minio)>(kind);
+    ensure_gcs_bucket(BUCKET);
+    ensure_minio_bucket(S3_BUCKET);
+    let db = Db::new("rivet_added");
+    let line = load_line(
+        CLICKHOUSE_HTTP_URL.get(),
+        &db,
+        ", named_collection: rivet_stand_minio",
+    );
+    let baselined = |r: Rig, _: &str| r.cdc("initial: snapshot").export_line(DRIFT_WARN);
+    let loaded = |r: Rig, _: &str| on_s3(r.cdc("initial: snapshot")).top_line(&line);
+    let open = |r: Rig, _: &str| into_clickhouse(equal_arity_shape(r), &db);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => {
+            let connect = || postgres::Client::connect(postgres_cdc_url(), postgres::NoTls);
+            let exec = |q: &str| connect().and_then(|mut c| c.batch_execute(q)).expect(q);
+            let source = |t: &str| {
+                let q = format!(
+                    "SELECT concat_ws(' ', id, coalesce(c::text, 'NULL'), coalesce(d::text, 'NULL')) \
+                     FROM {t} ORDER BY id"
+                );
+                let rows = connect().and_then(|mut c| c.query(&q, &[])).expect(&q);
+                rows.iter().map(|r| r.get(0)).collect()
+            };
+            let per_row = |t: &str, name: &str| {
+                format!("ALTER TABLE {t} ADD COLUMN {name} DOUBLE PRECISION DEFAULT random()")
+            };
+            let over: [fn(CdcScenario) -> CdcScenario; 2] = [|s| s, CdcScenario::on_text_slot];
+            let on = |slot: fn(CdcScenario) -> CdcScenario| {
+                let scn = slot(CdcScenario::pg_with("add_dflt_pg", COLS, loaded));
+                a_default_reaches_the_earlier_rows(scn, &db, &exec, &add, &source);
+                let scn = slot(CdcScenario::pg_with("add_rows_pg", COLS, baselined));
+                stops_until_accepted_or_re_baselined(scn, &exec, &per_row);
+                let scn = slot(CdcScenario::pg_with("hot_dflt_pg", COLS, open));
+                an_open_run_takes_the_added_default(scn, &db, &exec);
+            };
+            std::thread::scope(|threads| {
+                for slot in over {
+                    let on = &on;
+                    threads.spawn(move || on(slot));
+                }
+            });
+        }
+        LiveSource::Sql(SqlEngine::Mysql) => {
+            let exec = |q: &str| cdc_conn().query_drop(q).expect(q);
+            let source = |t: &str| {
+                let q = format!(
+                    "SELECT concat_ws(' ', id, ifnull(c, 'NULL'), ifnull(d, 'NULL')) FROM {t} ORDER BY id"
+                );
+                cdc_conn().query(&q).expect(&q)
+            };
+            let scn = CdcScenario::mysql_with("add_dflt_my", COLS, loaded);
+            a_default_reaches_the_earlier_rows(scn, &db, &exec, &add, &source);
+            let scn = CdcScenario::mysql_with("add_rows_my", COLS, baselined);
+            let per_row = |t: &str, name: &str| {
+                format!("ALTER TABLE {t} ADD COLUMN {name} BIGINT AS (id * 2) STORED")
+            };
+            stops_until_accepted_or_re_baselined(scn, &exec, &per_row);
+            let mut without_process = None;
+            let mut scn = CdcScenario::mysql_with("drop_dflt_my", COLS, |r, t| {
+                let user = without_process.insert(GrantUser::whole_table(t));
+                r.source_url(&user.url()).export_line(DRIFT_WARN)
+            });
+            scn.rig.run_ok();
+            scn.insert(1);
+            scn.rig.run_ok();
+            let t = scn.table.clone();
+            exec(&format!(
+                "ALTER TABLE {t} ADD COLUMN c BIGINT, ALGORITHM=COPY"
+            ));
+            let check = scn.rig.cli(&["check"]);
+            assert!(check.status.success(), "a rebuilt table holds NULL in c");
+            exec(&format!(
+                "ALTER TABLE {t} ADD COLUMN d BIGINT DEFAULT 7, ALGORITHM=COPY"
+            ));
+            exec(&format!("ALTER TABLE {t} ALTER COLUMN d DROP DEFAULT"));
+            scn.rig
+                .refuses_twice_then(&["check"], &[], NOT_LOGGED, vec![]);
+            let scn = CdcScenario::mysql_with("hot_dflt_my", COLS, open);
+            an_open_run_takes_the_added_default(scn, &db, &exec);
+        }
+        LiveSource::Sql(SqlEngine::Mssql) => {
+            let mut scn = CdcScenario::mssql_with("add_dflt_ms", COLS, baselined);
+            scn.insert(1);
+            scn.settle();
+            scn.rig.run_ok();
+            mssql_cdc_exec(&format!(
+                "ALTER TABLE dbo.{} ADD d INT NOT NULL DEFAULT 7",
+                scn.table
+            ));
+            let prerequisite = Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1);
+            scn.rig
+                .refuses_twice_then(&["run"], &[], prerequisite, vec![]);
+        }
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            let add = |name: &str, filled: bool| {
+                let default = if filled { "7" } else { "NULL" };
+                format!("ADD ({name} NUMBER(9) DEFAULT {default})")
+            };
+            let source = |t: &str| {
+                let rows = ora_text_rows(&format!(
+                    "SELECT id || ' ' || NVL(TO_CHAR(c), 'NULL') || ' ' || NVL(TO_CHAR(d), 'NULL') \
+                       FROM {t} ORDER BY id"
+                ));
+                rows.into_iter().flatten().flatten().collect()
+            };
+            let loaded = |r: Rig, t: &str| {
+                let mut rig = loaded(r, t);
+                rig.set_top_line(&line.replace("pk: [id]", "pk: auto"));
+                rig
+            };
+            let scn = CdcScenario::oracle_with("add_dflt_or", loaded);
+            a_default_reaches_the_earlier_rows(scn, &db, &ora_exec, &add, &source);
+            let scn = CdcScenario::oracle_with("add_rows_or", baselined);
+            stops_until_accepted_or_re_baselined(scn, &ora_exec, &|t, name| {
+                format!("ALTER TABLE {t} ADD ({name} RAW(16) DEFAULT SYS_GUID())")
+            });
+        }
+        LiveSource::Mongo => {
+            let mut scn = CdcScenario::mongo_with("add_dflt_mo", |r, _| r);
+            scn.rig.run_ok();
+            scn.insert(1);
+            scn.insert(2);
+            scn.update(1);
+            scn.update(2);
+            scn.rig.run_ok();
+            let docs = delivered_documents(&read_all_parts(&scn.rig.out_dir()));
+            assert_eq!(
+                docs.len(),
+                4,
+                "every document filled later is a change: {docs:?}"
+            );
+        }
+    }
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_added_column_the_server_fills_reaches_the_earlier_rows_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_added_column_the_server_fills_reaches_the_earlier_rows(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_added_column_the_server_fills_reaches_the_earlier_rows_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_added_column_the_server_fills_reaches_the_earlier_rows(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_added_column_the_server_fills_reaches_the_earlier_rows_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_added_column_the_server_fills_reaches_the_earlier_rows(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_added_column_the_server_fills_reaches_the_earlier_rows_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_added_column_the_server_fills_reaches_the_earlier_rows(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_added_column_the_server_fills_reaches_the_earlier_rows_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_added_column_the_server_fills_reaches_the_earlier_rows(SourceType::Mongo)
+}
 
 #[test]
 #[ignore = "live: requires docker compose stand"]

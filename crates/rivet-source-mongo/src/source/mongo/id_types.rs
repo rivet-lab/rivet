@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mongodb::bson::{Bson, Document, doc};
 
-use super::{MongoSession, id_bracket};
 use crate::error::Result;
 use crate::source::cdc::Position;
+use crate::source::mongo::{MongoSession, id_bracket};
 use crate::types::TypeFidelity;
 
 /// The checkpoint key holding the seen `_id` brackets per collection.

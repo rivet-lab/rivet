@@ -1,5 +1,6 @@
 //! MySQL `Source` implementation.
 
+mod added_columns;
 mod arrow_convert;
 pub(crate) mod cdc;
 mod column_charset;
@@ -30,7 +31,7 @@ use mysql::{Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -463,7 +464,7 @@ fn introspect_mysql_on(
             (&schema, &table),
         )
         .or_code(&codes::SOURCE_QUERY_FAILED)?;
-    let keyset_keys = super::keyset_keys_primary_first(&mysql_keyset_columns(keyset_rows));
+    let keyset_keys = crate::keyset_keys_primary_first(&mysql_keyset_columns(keyset_rows));
 
     let int_columns: Vec<String> = conn
         .exec::<(String,), _, _>(
@@ -566,14 +567,14 @@ fn refuse_a_session_off_utc(zone: &str, offset_s: i64) -> Result<()> {
 mod session_time_zone_tests {
     #[test]
     fn a_session_off_utc_is_refused_by_code_and_a_utc_one_reads() {
-        super::refuse_a_session_off_utc("+00:00", 0).unwrap();
-        super::refuse_a_session_off_utc("SYSTEM", 0).unwrap();
+        crate::mysql::refuse_a_session_off_utc("+00:00", 0).unwrap();
+        crate::mysql::refuse_a_session_off_utc("SYSTEM", 0).unwrap();
         for (zone, offset, hours) in [
             ("SYSTEM", 10_800, "+3 h"),
             ("+03:00", 10_800, "+3 h"),
             ("-05:30", -19_800, "-5.5 h"),
         ] {
-            let err = super::refuse_a_session_off_utc(zone, offset).unwrap_err();
+            let err = crate::mysql::refuse_a_session_off_utc(zone, offset).unwrap_err();
             assert_eq!(
                 crate::error::error_code(&err),
                 Some("RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED")
@@ -770,12 +771,13 @@ impl<'a> MysqlSessionGuard<'a> {
 
 #[cfg(test)]
 mod current_database_tests {
+    use crate::mysql::fake_server;
     use crate::source::Source as _;
 
     /// A source whose `SELECT DATABASE()` answers `database`.
-    fn opened(database: Option<&'static str>) -> super::MysqlSource {
-        let url = super::fake_server::answering("DATABASE()", database);
-        super::MysqlSource::connect(&url).expect("connect to the fake server")
+    fn opened(database: Option<&'static str>) -> crate::mysql::MysqlSource {
+        let url = fake_server::answering("DATABASE()", database);
+        crate::mysql::MysqlSource::connect(&url).expect("connect to the fake server")
     }
 
     /// The database the URL opened is read as text, and none as none.
@@ -783,7 +785,7 @@ mod current_database_tests {
     fn the_current_database_is_read_whether_or_not_the_url_names_one() {
         for database in [Some("shop"), None] {
             let mut conn = opened(database).pool.get_conn().expect("a connection");
-            let read = super::current_database(&mut conn).expect("the answer is read");
+            let read = crate::mysql::current_database(&mut conn).expect("the answer is read");
             assert_eq!(read.as_deref(), database);
         }
     }
@@ -808,13 +810,15 @@ mod current_database_tests {
 
 #[cfg(test)]
 mod slot_tests {
+    use crate::mysql::fake_server;
     use crate::source::Source as _;
 
     /// A MySQL source has no replication slot to ask after: the question is refused by code.
     #[test]
     fn a_mysql_source_refuses_a_replication_slot_question() {
-        let url = super::fake_server::answering_counts("1");
-        let mut mysql = super::MysqlSource::connect(&url).expect("connect to the fake server");
+        let url = fake_server::answering_counts("1");
+        let mut mysql =
+            crate::mysql::MysqlSource::connect(&url).expect("connect to the fake server");
         let err = mysql.replication_slot_exists("s").unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
@@ -934,7 +938,7 @@ fn timed_out(e: anyhow::Error, statement_timeout_s: u64) -> anyhow::Error {
         .downcast_ref::<mysql::Error>()
         .is_some_and(is_statement_timeout);
     if stopped && statement_timeout_s > 0 {
-        return super::StatementDurationTimeout::mysql(statement_timeout_s).into();
+        return crate::StatementDurationTimeout::mysql(statement_timeout_s).into();
     }
     e
 }
@@ -947,7 +951,7 @@ fn mysql_run_export(
     cursor_param: Option<&str>,
     tuning: &SourceTuning,
     column_overrides: &ColumnOverrides,
-    sink: &mut dyn super::BatchSink,
+    sink: &mut dyn crate::BatchSink,
 ) -> Result<usize> {
     let wrap_timeout = |e: mysql::Error| {
         timed_out(
@@ -1001,11 +1005,7 @@ fn mysql_run_export(
 
             if let Some(new) = ctl.cap_from_first_batch(
                 FirstBatch::of(&batch),
-                &CapRule::for_engine(
-                    SqlEngine::Mysql,
-                    tuning.batch_size_memory_mb,
-                    None::<ServerLimit>,
-                ),
+                &CapRule::for_engine(SqlEngine::Mysql, tuning.batch_size_memory_mb),
             ) {
                 row_buf.reserve(new);
             }
@@ -1140,6 +1140,22 @@ impl Catalog for MysqlSource {
         .or_code(&codes::SOURCE_QUERY_FAILED)
     }
 
+    fn filled_without_a_change(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+        under_grants: bool,
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        if under_grants {
+            return Ok(Vec::new());
+        }
+        let mut conn = self
+            .pool
+            .get_conn()
+            .or_code(&codes::SOURCE_CONNECT_FAILED)?;
+        added_columns::filled_without_a_change(conn.as_mut(), table, added)
+    }
+
     fn captured_relations(
         &mut self,
         _captured: &[String],
@@ -1155,7 +1171,7 @@ impl Catalog for MysqlSource {
     }
 }
 
-impl super::Source for MysqlSource {
+impl crate::Source for MysqlSource {
     fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
         *self
             .session
@@ -1201,8 +1217,8 @@ impl super::Source for MysqlSource {
 
     fn export(
         &mut self,
-        request: &super::ExportRequest<'_>,
-        sink: &mut dyn super::BatchSink,
+        request: &crate::ExportRequest<'_>,
+        sink: &mut dyn crate::BatchSink,
     ) -> Result<()> {
         let built: BuiltQuery = build_export_query(request, crate::sql::dialect::SqlEngine::Mysql)?;
         log::debug!(target: "rivet::source::mysql",
@@ -1329,7 +1345,7 @@ mod tests {
             statement_timeout_s: 7,
             lock_timeout_s: 3,
         };
-        let plan = super::SessionPlan {
+        let plan = crate::mysql::SessionPlan {
             limits: std::sync::Mutex::new(told),
             ..Default::default()
         };
@@ -1345,16 +1361,16 @@ mod tests {
 
     #[test]
     fn a_read_of_no_rows_gets_an_empty_schema_and_a_read_of_one_does_not() {
-        assert!(super::read_no_rows(0));
-        assert!(!super::read_no_rows(1));
+        assert!(crate::mysql::read_no_rows(0));
+        assert!(!crate::mysql::read_no_rows(1));
     }
 
-    use super::{bit_bytes_to_u64, correct_innodb_avg_row_length};
+    use crate::mysql::{bit_bytes_to_u64, correct_innodb_avg_row_length};
 
     /// The row size is the reported average, else the data length over the rows, and nothing when neither is positive.
     #[test]
     fn row_stats_prefer_the_reported_average_and_fall_back_to_data_over_rows() {
-        use super::mysql_row_stats;
+        use crate::mysql::mysql_row_stats;
         assert_eq!(mysql_row_stats(100, 50, 9_000), (100, Some(50)));
         assert_eq!(mysql_row_stats(100, 0, 9_000), (100, Some(90)));
         assert_eq!(mysql_row_stats(1, 0, 7), (1, Some(7)));
@@ -1380,7 +1396,7 @@ mod tests {
 
     #[test]
     fn only_the_integer_family_is_an_integer_type() {
-        use super::is_mysql_integer_type;
+        use crate::mysql::is_mysql_integer_type;
         for t in ["tinyint", "smallint", "mediumint", "int", "bigint"] {
             assert!(is_mysql_integer_type(t), "{t}");
         }
@@ -1392,7 +1408,7 @@ mod tests {
     /// A nullable column is no keyset key, and only the index named PRIMARY is the primary key.
     #[test]
     fn keyset_columns_are_the_not_null_ones_marked_by_the_primary_index() {
-        use super::mysql_keyset_columns;
+        use crate::mysql::mysql_keyset_columns;
         let row = |c: &str, i: &str, n: &str| (c.to_string(), i.to_string(), n.to_string());
         assert_eq!(
             mysql_keyset_columns(vec![
@@ -1412,11 +1428,11 @@ mod tests {
     #[test]
     fn a_type_probe_carries_its_limit_as_a_hint_and_none_without_one() {
         assert_eq!(
-            super::type_probe_sql("SELECT 1", 2),
+            crate::mysql::type_probe_sql("SELECT 1", 2),
             "SELECT /*+ MAX_EXECUTION_TIME(2000) */ * FROM (SELECT 1) AS _rivet_type_probe LIMIT 0"
         );
         assert_eq!(
-            super::type_probe_sql("SELECT 1", 0),
+            crate::mysql::type_probe_sql("SELECT 1", 0),
             "SELECT * FROM (SELECT 1) AS _rivet_type_probe LIMIT 0"
         );
     }
@@ -1428,7 +1444,8 @@ mod tests {
                 statement_timeout_s,
                 lock_timeout_s: 0,
             };
-            super::SessionLimits::of(asked, super::SessionLimits::default()).max_exec_ms
+            crate::mysql::SessionLimits::of(asked, crate::mysql::SessionLimits::default())
+                .max_exec_ms
         };
         assert_eq!((ms(0), ms(1), ms(300)), (0, 1_000, 300_000));
     }
@@ -1448,7 +1465,7 @@ mod tests {
 
     #[test]
     fn the_pool_opens_one_connection_until_more_are_asked_for() {
-        let constraints = super::lean_pool_opts().constraints();
+        let constraints = crate::mysql::lean_pool_opts().constraints();
         assert_eq!((constraints.min(), constraints.max()), (1, 100));
     }
 
@@ -1457,7 +1474,7 @@ mod tests {
     fn tls_options_follow_the_mode_the_ca_file_and_each_override() {
         use crate::config::{TlsConfig, TlsMode};
         let opts = |cfg: TlsConfig| {
-            let ssl = super::build_mysql_ssl_opts(&cfg);
+            let ssl = crate::mysql::build_mysql_ssl_opts(&cfg);
             (
                 ssl.accept_invalid_certs(),
                 ssl.skip_domain_validation(),
@@ -1505,7 +1522,7 @@ mod tests {
             });
             let builder =
                 mysql::OptsBuilder::from_opts(mysql::Opts::from_url("mysql://h/db").unwrap());
-            super::with_tls(builder, cfg.as_ref())
+            crate::mysql::with_tls(builder, cfg.as_ref())
                 .get_ssl_opts()
                 .is_some()
         };

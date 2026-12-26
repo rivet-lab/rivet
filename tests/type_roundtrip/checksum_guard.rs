@@ -8,13 +8,13 @@
 //! enum gap this test caught) surfaces here as a loud mismatch — instead of
 //! silently shipping until a user enables the checksum on such a table.
 
-use super::helpers::{
+use crate::common::need::*;
+use crate::common::{run_rivet_export, unique_name, write_config};
+use crate::helpers::{
     MATRIX_COLUMN_OVERRIDES_YAML, MSSQL_MATRIX_COLUMNS, MYSQL_MATRIX_COLUMNS, MssqlCleanup,
     MysqlCleanup, PG_MATRIX_COLUMNS, PgCleanup, setup_mssql_matrix_table, setup_mysql_matrix_table,
     setup_pg_matrix_table,
 };
-use crate::common::need::*;
-use crate::common::{run_rivet_export, unique_name, write_config};
 
 fn assert_mismatch_free(out: std::process::Output, engine: &str) {
     let err = String::from_utf8_lossy(&out.stderr);

@@ -120,6 +120,57 @@ seeds:
       oracle:
         na: "Oracle CDC only drains to the SCN current at open (`until_current: false` is refused) and resolves its schema after it, so a run never reads a change written after its schema; an ADD COLUMN inside the window is refused before any write as RIVET_SOURCE_CDC_UNDECODABLE (oracle_cdc_a_change_older_than_an_alter_is_refused_by_code), and one between runs is delivered with its values (oracle_cdc_delivers_a_column_added_to_the_source)"
 
+  - name: cdc-added-column-filled-unseen
+    class: "a column added to a captured table with a default (or NOT NULL, an identity, a generated value) is taken into the stream though the log carries no change for the rows that were there: they stay NULL in the destination while the source holds the value, exit 0"
+    history: "found 2026-12-25 by the check of MySQL ALTERs under column grants (#1853); RED on main 2026-12-25 (PostgreSQL over both slot kinds, MySQL and Oracle, loaded into ClickHouse)"
+    scope: source
+    switch: cdc-added-column-filled-unseen
+    engines:
+      postgres:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_postgres, "lib:a_new_column_is_filled_by_the_value_the_source_tells_and_refused_without_one"]
+      mysql:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_mysql]
+      oracle:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_oracle]
+      mssql:
+        na: "a capture instance never carries a column added after it was created, so the run is refused as RIVET_SOURCE_CDC_PREREQUISITE before a change is read (an_added_column_the_server_fills_reaches_the_earlier_rows_mssql)"
+      mongo:
+        na: "MongoDB has no column default, and an update that fills a field is logged for each document (an_added_column_the_server_fills_reaches_the_earlier_rows_mongo)"
+
+  - name: cdc-image-before-an-added-column-left-null
+    class: "a row image logged before a column was added with a default, and read after it, is written with NULL in the column while the source shows the default in that row"
+    history: "found 2026-12-25 on the stand while the value of an added default was brought to the earlier rows"
+    scope: source
+    switch: cdc-image-before-an-added-column-left-null
+    engines:
+      postgres:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_postgres, "lib:an_image_older_than_a_filled_column_holds_the_value"]
+      mysql:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_mysql]
+      oracle:
+        na: "LogMiner decodes only the table's current shape, so a change made before the ALTER and read after it is refused as RIVET_SOURCE_CDC_UNDECODABLE"
+      mssql:
+        na: "a capture instance never carries a column added after it was created, so the run is refused as RIVET_SOURCE_CDC_PREREQUISITE before a change is read (an_added_column_the_server_fills_reaches_the_earlier_rows_mssql)"
+      mongo:
+        na: "MongoDB has no column default, and an update that fills a field is logged for each document (an_added_column_the_server_fills_reaches_the_earlier_rows_mongo)"
+
+  - name: clickhouse-part-without-a-filled-column-left-null
+    class: "a part written before a column was added with a default lands in a ClickHouse table that has the column with NULL there instead of the default"
+    history: "found 2026-12-25 on the stand while the value of an added default was brought to the earlier rows"
+    scope: source
+    switch: clickhouse-part-without-a-filled-column-left-null
+    engines:
+      postgres:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_postgres, "lib:a_known_fill_is_the_columns_default_and_lands_only_where_it_belongs"]
+      mysql:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_mysql]
+      oracle:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_oracle]
+      mssql:
+        na: "a capture instance never carries a column added after it was created, so the run is refused as RIVET_SOURCE_CDC_PREREQUISITE before a change is read (an_added_column_the_server_fills_reaches_the_earlier_rows_mssql)"
+      mongo:
+        na: "MongoDB has no column default, and an update that fills a field is logged for each document (an_added_column_the_server_fills_reaches_the_earlier_rows_mongo)"
+
   - name: cdc-retype-under-an-open-run-unseen
     class: "a column retyped while a CDC run is open keeps the type the run opened with: text written after the change is read as the old integer ('007' lands as 7), exit 0"
     history: "found 2026-12-24 while the class of #1406 was run on every engine; RED on main 2026-12-24 (PostgreSQL, MySQL and SQL Server deliver 7 for '007')"
@@ -1963,6 +2014,23 @@ seeds:
       oracle:
         cells: [validate_does_not_pass_over_a_run_copy_the_store_withholds_oracle, "lib:an_unread_run_copy_is_could_not_verify"]
 
+  - name: resumed-part-declared-without-its-checksum
+    class: "a run continued after a crash declares the parts written before it with an empty content_md5 and content_fingerprint, so a changed part of the right size passes `rivet validate`"
+    history: "see #1349 and #1471 - the state's file_log kept only name, rows and size; range chunks and keyset with `chunk_checkpoint: true` and MongoDB with `resume: true`, every destination"
+    scope: source
+    switch: resumed-part-declared-without-its-checksum
+    engines:
+      postgres:
+        cells: [a_range_checkpoint_run_killed_at_each_point_recovers_postgres, a_keyset_checkpoint_run_killed_at_each_point_recovers_postgres, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_postgres, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+      mysql:
+        cells: [a_range_checkpoint_run_killed_at_each_point_recovers_mysql, a_keyset_checkpoint_run_killed_at_each_point_recovers_mysql, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_mysql, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+      mssql:
+        cells: [a_range_checkpoint_run_killed_at_each_point_recovers_mssql, a_keyset_checkpoint_run_killed_at_each_point_recovers_mssql, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_mssql, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+      mongo:
+        cells: [mongo_resume_crash_after_keyset_page_recovers_manifest_driven, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+      oracle:
+        cells: [a_range_checkpoint_run_killed_at_each_point_recovers_oracle, a_keyset_checkpoint_run_killed_at_each_point_recovers_oracle, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_oracle, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+
   - name: vanished-entry-fails-the-local-listing
     class: "a listing of a local destination fails when one of its files is removed or renamed between the read of the directory and the look at the file, so a run beside another writer stops with RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE, exit 1, though the file is gone as intended"
     history: "2026-12-25 - Nightly Recall run 51787727541, stand_pool_split_keyset_recovers_a_crash_postgres: two units of one `apply --pool --split` share a directory, one removes its dead run's part while the other lists; S3, GCS and Azure list with the metadata in one answer and have no such window"
@@ -3101,6 +3169,44 @@ seeds:
       lib:
         cells: ["lib:only_a_committed_open_ended_last_range_leaves_a_tail_to_read"]
 
+  - name: resumed-keyset-trusts-its-stored-ranges
+    class: a resumed parallel keyset run reads the ranges its state holds even when they leave a hole in the key span or count a committed range twice
+    history: "2026-12-26, sabotage row corrupt_keyset_range_rows - a deleted pending range left 193 of 200 rows and a raised lower bound 195, exit 0 on main on every SQL engine"
+    scope: source
+    switch: resumed-keyset-trusts-its-stored-ranges
+    engines:
+      postgres:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_postgres]
+      mysql:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_mysql]
+      mssql:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_mssql]
+      mongo:
+        na: "a MongoDB parallel read keeps no per-range checkpoint (`keyset_range` is written by the SQL keyset runner only)"
+      oracle:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_oracle]
+      lib:
+        cells: ["lib:a_damaged_range_set_starts_a_fresh_pass_and_a_moved_cursor_does_not"]
+
+  - name: resumed-keyset-trusts-its-done-marks
+    class: a resumed parallel keyset run skips a range marked done that logged no part
+    history: "2026-12-26, sabotage row corrupt_keyset_range_rows - a pending range marked done left 194 of 200 rows, exit 0 on main"
+    scope: source
+    switch: resumed-keyset-trusts-its-done-marks
+    engines:
+      postgres:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_postgres]
+      mysql:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_mysql]
+      mssql:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_mssql]
+      mongo:
+        na: "a MongoDB parallel read keeps no per-range checkpoint (`keyset_range` is written by the SQL keyset runner only)"
+      oracle:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_oracle]
+      lib:
+        cells: ["lib:a_range_marked_done_without_a_part_is_read_again"]
+
   - name: cursor-continued-into-another-destination
     class: an export that continues from a stored cursor keeps it when its destination or its format was edited, so the new location holds only the rows past the cursor
     history: "2026-10-08, sabotage rows edit_destination_path_incremental and edit_format_incremental - a moved `destination.path` held 3 of 43 rows under a success manifest, and a changed `format` left parquet and csv parts in one prefix, exit 0 on main 95bef44a and on v0.31.0"
@@ -3375,6 +3481,40 @@ seeds:
         na: "the drained frontier already moves the checkpoint to the open-time bound; mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap grades it"
       oracle:
         na: "save_frontier already moves the checkpoint to the position pinned at the open on every drained run"
+
+  - name: continuous-cdc-never-ends-over-a-silent-table
+    class: "a run in continuous mode that stays up never ends over a silent table: a change below the rollover stays in memory and is never delivered, and the checkpoint stays behind, so a restart is refused as a log gap once the server drops the older log"
+    history: "2026-12-25, the part #1777 and #1843 left out: `--stream` and `until_current: false` on MySQL and MongoDB on main; the owner's choice is to end the run"
+    scope: source
+    switch: continuous-cdc-never-ends-over-a-silent-table
+    engines:
+      postgres:
+        na: "an unbounded run exits on catch-up"
+      mysql:
+        cells: [retained_changes_removed_after_a_changes_run_are_refused_by_code_mysql]
+      mongo:
+        cells: [retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo]
+      mssql:
+        na: "an unbounded run exits on catch-up"
+      oracle:
+        na: "continuous mode is refused: RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED"
+
+  - name: continuous-cdc-quiet-table-leaves-the-checkpoint-behind
+    class: "an unbounded run that exits on catch-up leaves the checkpoint at the last change of a table that fell silent, so the next run is refused as a log gap once the server drops the older log"
+    history: "2026-12-25, the part #1777 and #1843 left out: `--stream` and `until_current: false` on SQL Server on main"
+    scope: source
+    switch: continuous-cdc-quiet-table-leaves-the-checkpoint-behind
+    engines:
+      postgres:
+        na: "the slot itself keeps the log, and an unbounded run releases it through release_empty_frontier"
+      mysql:
+        na: "an unbounded run ends through the seed continuous-cdc-never-ends-over-a-silent-table"
+      mongo:
+        na: "an unbounded run ends through the seed continuous-cdc-never-ends-over-a-silent-table"
+      mssql:
+        cells: [mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap]
+      oracle:
+        na: "continuous mode is refused: RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED"
 
   - name: stdout-drain-leaves-the-checkpoint-behind
     class: "one of two outputs of the same stream misses a fix of the other: `rivet cdc` to stdout read the log to its end and left the checkpoint at the last change it printed, so a quiet source was refused as a log gap once the server dropped the older log"
@@ -4424,6 +4564,22 @@ seeds:
         cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_mongo", "lib:a_staging_file_nobody_holds_is_swept_before_the_first_write"]
       oracle:
         cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_oracle", "lib:a_staging_file_nobody_holds_is_swept_before_the_first_write"]
+  - name: published-file-not-synced
+    class: "a local part, manifest or CDC checkpoint is renamed into place without a sync, while the cursor or position stored after it is durable: a power loss leaves an empty part and the next run continues past its rows at exit 0"
+    history: "2026-12-26 - found by reading the code, then run on main 8b8f2dd: ext4 and xfs stopped without writing their caches after a run, 100 of 300 rows lost on all five engines, mode cdc and mode incremental"
+    scope: source
+    switch: published-file-not-synced
+    engines:
+      postgres:
+        cells: ["lib:a_published_file_is_synced_before_its_name_and_its_name_after", "lib:a_write_returns_after_the_disk_holds_the_file_and_its_name", "lib:a_saved_checkpoint_is_on_the_disk_when_save_returns"]
+      mysql:
+        cells: ["lib:a_published_file_is_synced_before_its_name_and_its_name_after", "lib:a_write_returns_after_the_disk_holds_the_file_and_its_name", "lib:a_saved_checkpoint_is_on_the_disk_when_save_returns"]
+      mssql:
+        cells: ["lib:a_published_file_is_synced_before_its_name_and_its_name_after", "lib:a_write_returns_after_the_disk_holds_the_file_and_its_name", "lib:a_saved_checkpoint_is_on_the_disk_when_save_returns"]
+      mongo:
+        cells: ["lib:a_published_file_is_synced_before_its_name_and_its_name_after", "lib:a_write_returns_after_the_disk_holds_the_file_and_its_name", "lib:a_saved_checkpoint_is_on_the_disk_when_save_returns"]
+      oracle:
+        cells: ["lib:a_published_file_is_synced_before_its_name_and_its_name_after", "lib:a_write_returns_after_the_disk_holds_the_file_and_its_name", "lib:a_saved_checkpoint_is_on_the_disk_when_save_returns"]
   - name: dead-snapshot-parts-kept
     class: "a `mode: full` run that died after publishing a part leaves the part in the destination, and the next run delivers every row again beside it"
     history: "2026-12-08 - open defect (matrix cell no_debris_after_stop, rows:duplicate: the re-run holds 80 rows for 40 source ids, a known red since 2026-11-10); fixed by the run that proves the dead one dead removing its parts before it writes"
@@ -6042,6 +6198,26 @@ seeds:
       mongo:
         na: "the capture-instance catalog (cdc.captured_columns) and the server's refusal of a reader of an over-wide instance are SQL Server only; MongoDB has no capture instance"
 
+  - name: mssql-computed-column-read-as-stored
+    class: "a computed column of a captured SQL Server table is read from the change table, which holds NULL for it: every inserted, updated and deleted row carries NULL there at exit 0, and a table keyed by such a column cannot be loaded"
+    history: "2026-12-26 - rows wrong in ClickHouse with the built binary of main 8b8f2dd4, persisted or not, also through a config `rivet init` wrote; v0.34.0 the same"
+    scope: source
+    switch: mssql-computed-column-read-as-stored
+    engines:
+      mssql:
+        cells:
+          - a_sql_server_computed_column_loads_as_the_source_has_it
+          - a_stream_its_login_may_not_read_is_refused_by_every_command_mssql
+          - "lib:only_a_table_with_a_computed_column_is_polled_by_name"
+      postgres:
+        na: "no change table: a stored generated column is sent in the row image or read through test_decoding, a separate defect"
+      mysql:
+        na: "the binlog row image holds generated columns, STORED and VIRTUAL"
+      oracle:
+        na: "a stream over a virtual column is refused by name"
+      mongo:
+        na: "a document store: the engine has no computed columns"
+
   - name: column-grants-mssql-every-column-read-as-readable
     class: "the readable set of a SQL Server table under `columns_from: grants` is every column of `sys.columns` instead of the columns HAS_PERMS_BY_NAME allows: the explicit column list names a hidden column and the server denies the read (or the change stream compares against the wrong set)"
     history: "issue #713 (2026-11-15); RED from this patch: SELECT denied on the hidden column on every read of a column-grant login"
@@ -6075,7 +6251,6 @@ seeds:
         na: "the SQL Server change-table batch read is read here only; Oracle reads LogMiner rows by column name"
       mongo:
         na: "the SQL Server change-table batch read is read here only; MongoDB removes fields inside the change-stream pipeline"
-
 
   - name: column-grants-failed-schema-read-not-reread
     class: "a CDC schema read that fails under columns_from: grants is reported as the server's query failure without asking the server again for the readable columns: a REVOKE made after the run opened ends in RIVET_SOURCE_QUERY_FAILED"
@@ -7815,7 +7990,6 @@ seeds:
       mongo:
         na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint for a reset to remove"
 
-
   - name: reset-chunks-respelled-source-kept
     class: "`state reset-chunks` does not re-key a run recorded under another spelling of the config's source onto the canonical one before removing, so the chunk run goes while its chunked resume anchor stays and a later full claim is refused RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH"
     history: "verifier finding F1 of #862, 2026-11-07: reset-chunks deleted a respelled run but left its export_state anchor"
@@ -7973,6 +8147,23 @@ seeds:
       oracle:
         cells:
           - a_connection_cut_mid_read_is_retried_oracle
+
+  - name: interrupted-source-read-not-retried
+    class: "a signal that breaks off a socket read (a process stopped and continued) ends an Oracle export with exit 1 and its rows missing: the driver does not repeat the read, and rivet took the failure for a permanent one"
+    history: "2026-12-26 - Nightly Recall 51920178213, shard 5: a chunk lost with `oracle: stream operation failed: Interrupted system call (os error 4)`; reproduced on main 7f3077b18 with SIGSTOP and SIGCONT in full, chunked and incremental mode"
+    scope: source
+    switch: interrupted-source-read-not-retried
+    engines:
+      postgres:
+        na: "the driver reads through tokio, which waits on epoll and repeats an interrupted call; a_run_paused_while_it_waits_for_rows_delivers_each_once_postgres holds it"
+      mysql:
+        na: "mysql_common repeats a read that ends with Interrupted; a_run_paused_while_it_waits_for_rows_delivers_each_once_mysql holds it"
+      mssql:
+        na: "the driver reads through tokio, which waits on epoll and repeats an interrupted call; a_run_paused_while_it_waits_for_rows_delivers_each_once_mssql holds it"
+      oracle:
+        cells: ["lib:a_read_broken_off_by_a_signal_is_retried_and_an_undecodable_stream_is_not"]
+      mongo:
+        na: "the driver reads through tokio, which waits on epoll and repeats an interrupted call; a_run_paused_while_it_waits_for_rows_delivers_each_once_mongo holds it"
 
   - name: mongo-sharded-cdc-requests-pre-images-below-6-0
     class: a MongoDB CDC stream asks the server for pre-images whatever its version, and a sharded cluster before 6.0 refuses that option (error 51771), so every run on a sharded 4.4 or 5.0 cluster stops before reading a change
@@ -9562,6 +9753,147 @@ seeds:
         na: "stdout is a stream of bytes; it has no bucket setting to leave out"
       lib:
         cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
+
+  - name: check-skips-the-state-write
+    class: "`check`, `doctor` and `plan` say good over a state database the run cannot write, and `run` refuses"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-state-write
+    engines:
+      postgres:
+        cells:
+          - a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_postgres
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_mysql
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_mssql
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_oracle
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_mongo
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_mongo
+
+  - name: check-skips-the-manifest-cursor
+    class: "`check`, `doctor` and `plan` say good over a stored cursor past the last value the destination's manifest names, and `run` refuses"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-manifest-cursor
+    engines:
+      postgres:
+        cells:
+          - a_cursor_past_the_manifest_is_refused_and_walked_out_postgres
+      mysql:
+        cells:
+          - a_cursor_past_the_manifest_is_refused_and_walked_out_mysql
+      mssql:
+        cells:
+          - a_cursor_past_the_manifest_is_refused_and_walked_out_mssql
+      oracle:
+        cells:
+          - a_cursor_past_the_manifest_is_refused_and_walked_out_oracle
+      mongo:
+        na: "MongoDB has no `mode: incremental`; its continued `_id` read stores a typed key the manifest comparison does not order"
+
+  - name: check-skips-the-interrupted-run
+    class: "`check`, `doctor` and `plan` say good over an interrupted run whose plan, shape or windows the config no longer fits, and `run` refuses to resume it"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-interrupted-run
+    engines:
+      postgres:
+        cells:
+          - a_changed_chunk_plan_is_refused_on_resume_and_walked_out_postgres
+          - broken_chunk_windows_are_refused_on_resume_and_walked_out_postgres
+          - an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_postgres
+      mysql:
+        cells:
+          - a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mysql
+          - broken_chunk_windows_are_refused_on_resume_and_walked_out_mysql
+          - an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mysql
+      mssql:
+        cells:
+          - a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mssql
+          - broken_chunk_windows_are_refused_on_resume_and_walked_out_mssql
+          - an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mssql
+      oracle:
+        cells:
+          - a_changed_chunk_plan_is_refused_on_resume_and_walked_out_oracle
+          - broken_chunk_windows_are_refused_on_resume_and_walked_out_oracle
+          - an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_oracle
+      mongo:
+        na: "MongoDB has no range chunks and no parallel keyset run over a sequential anchor: its workers split the `_id` range"
+
+  - name: check-skips-the-prefix-mode
+    class: "`check`, `doctor` and `plan` say good over a prefix that holds the manifest of the other kind of export, batch or change stream, and `run` refuses"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-prefix-mode
+    engines:
+      postgres:
+        cells:
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_stream_with_no_place_to_store_is_refused_by_every_command_mongo
+
+  - name: check-skips-the-partition-token
+    class: "`check`, `doctor` and `plan` say good over a destination that names `{partition}` without `partition_by:`, and `run` refuses"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-partition-token
+    engines:
+      postgres:
+        cells:
+          - a_partition_token_without_partition_by_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_partition_token_without_partition_by_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_partition_token_without_partition_by_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_partition_token_without_partition_by_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_partition_token_without_partition_by_is_refused_by_every_command_mongo
+
+  - name: check-uncodes-an-incomparable-cursor
+    class: "`check`, `doctor` and `plan` name a failed source query over a stored cursor of another type, where `run` names the cursor"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-uncodes-an-incomparable-cursor
+    engines:
+      postgres:
+        cells:
+          - a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_postgres
+      mysql:
+        na: "the server turns the text into 0 and compares it, so no command refuses; the run reads the table again"
+      mssql:
+        cells:
+          - a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_mssql
+      oracle:
+        cells:
+          - a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_oracle
+      mongo:
+        na: "MongoDB has no `mode: incremental`; its typed cursor is refused by its own reader, which every command asks"
 
   - name: mysql-check-describes-a-derived-table
     class: "`check` describes a query as a derived table where the run sends the query itself, so a literal column is typed otherwise than the run delivers it"
@@ -11434,6 +11766,25 @@ seeds:
       mongo:
         na: "no replication slot: the command answers that nothing changed"
 
+  - name: pgoutput-leaves-generated-columns-out
+    class: "a PostgreSQL stream over a table with a STORED generated column takes a `pgoutput` slot, which leaves such a column out before PostgreSQL 18: every inserted and updated row carries NULL there at exit 0, and a delete by such a key carries no key"
+    history: "2026-12-25 - seen with the built binary of main 55cb9f5 on PostgreSQL 14, 17 and 18; v0.34.0 read through `test_decoding` and was right"
+    scope: source
+    switch: pgoutput-leaves-generated-columns-out
+    engines:
+      postgres:
+        cells:
+          - a_postgres_stored_generated_column_loads_as_the_source_has_it
+          - "lib:live_a_stored_generated_column_arrives_with_its_value"
+      mysql:
+        na: "the binlog row image holds generated columns, STORED and VIRTUAL"
+      mssql:
+        na: "no publication: a computed column is NULL in the change table itself, a separate defect"
+      oracle:
+        na: "no publication: a stream over a virtual column is refused by name"
+      mongo:
+        na: "a document store: the engine has no generated columns"
+
   - name: source-key-password-cut-by-its-text
     class: "the state key is cut from a URL after its passwords are masked, and the mask of a password that holds `;pwd=` swallows the `@` and the server behind it: two servers or databases share one key, cursor and interrupted run, and the second loses the rows below the first one's cursor at exit 0"
     history: "2026-12-25 - issue #1321; rows lost with the built binary of main c72aaf02 on PostgreSQL, MySQL and SQL Server, a false stop on Oracle; also in v0.34.0"
@@ -11509,7 +11860,6 @@ seeds:
           - a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo
           - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
 
-
   - name: run-history-read-by-export-name
     class: "a reader of an export's run history asks by the export's name alone, so the runs of another source under the same name are estimated from and graded as this source's: `validate` reports a lost delivery (exit 3) for a source that never delivered there"
     history: "2026-12-26 - pull request 1467, reproduced on main 5ad186a9: validate exit 3 with RIVET_VERIFY_DELIVERY_ABSENT, and check estimated about 60 rows for a table of 10"
@@ -11537,24 +11887,59 @@ seeds:
           - validate_calls_a_delivery_lost_only_for_its_own_source_mongo
           - "lib:every_history_reader_leaves_out_the_runs_of_another_source"
 
-  - name: pg-fetch-sized-without-rounding
-    class: "a FETCH is sized by the plain row width while the server rounds each held row up to a power of two, so every FETCH outgrows `work_mem` and the source writes the table to temp files"
-    history: "2026-12-25 - #1861: a 60 MB table cost PostgreSQL 55 MB of temp files at the default work_mem, v0.34.0 and main alike"
+  - name: pg-portal-read-without-a-row-limit
+    class: "a PostgreSQL export asks its portal for every row at once, so the whole table is answered to one message and held in rivet's memory"
+    history: "2026-12-25 - planted with the move from `FETCH` to a portal (#1861): a row limit of 0 means no limit in the protocol, so a lost portion size reads as `everything`"
     scope: source
-    switch: pg-fetch-sized-without-rounding
+    switch: pg-portal-read-without-a-row-limit
     engines:
       postgres:
         cells:
-          - a_chunked_run_writes_no_temp_files_on_the_source
-          - "lib:the_fetch_cap_keeps_the_cursor_under_work_mem"
+          - mode_full_documents_the_longest_statement_it_holds_postgres
+          - "lib:an_export_reads_one_portal_in_portions"
       mysql:
-        na: "the reader streams one SELECT - no FETCH is held by the server"
+        na: "the reader streams one SELECT and binds no portal, so no portion is asked of the server"
       mssql:
-        na: "the reader streams one SELECT - no FETCH is held by the server"
+        na: "the reader streams one SELECT and binds no portal, so no portion is asked of the server"
       oracle:
-        na: "the reader fetches from an open query - the server holds no fetched rows"
+        na: "the reader fetches an array at a time from an open query, whose size the driver holds"
       mongo:
-        na: "a cursor's getMore returns documents as they are read - the server holds no batch in a sort area"
+        na: "a cursor's getMore bounds every answer by the server's own batch, whatever rivet asks"
+  - name: pg-wide-rows-after-narrow-ones-held-whole
+    class: "a portion sized by narrow rows is held whole when wide rows follow, so rivet's peak memory grows with the widest rows and not with its budget"
+    history: "2026-12-25 - measured on the prototype of the portal read: 20,000 rows of 32 bytes and then 40,000 of 1.8 KB peaked at 209 MB where `FETCH` of 10,000 rows took 91"
+    scope: source
+    switch: pg-wide-rows-after-narrow-ones-held-whole
+    engines:
+      postgres:
+        cells:
+          - "lib:wide_rows_after_narrow_ones_are_handed_on_as_they_fill_the_budget"
+      mysql:
+        na: "the reader streams one SELECT and binds no portal, so no portion is held whole"
+      mssql:
+        na: "the reader streams one SELECT and binds no portal, so no portion is held whole"
+      oracle:
+        na: "the reader fetches an array at a time from an open query, whose size the driver holds"
+      mongo:
+        na: "a cursor's getMore bounds every answer by the server's own batch, whatever rivet asks"
+  - name: pg-portal-planned-for-every-row
+    class: "a PostgreSQL export's portal is planned for the whole result where a cursor is planned for its first rows, so an ordered read sorts the table through temp files instead of walking the index of its cursor column"
+    history: "2026-12-25 - measured on the prototype of the portal read: `ORDER BY` an indexed column of 1.5M rows changed from an index scan to a sort"
+    scope: source
+    switch: pg-portal-planned-for-every-row
+    engines:
+      postgres:
+        cells:
+          - an_incremental_read_walks_the_index_of_its_cursor_column
+          - "lib:an_export_reads_one_portal_in_portions"
+      mysql:
+        na: "the reader streams one SELECT and binds no portal, so its plan is that of a plain query"
+      mssql:
+        na: "the reader streams one SELECT and binds no portal, so its plan is that of a plain query"
+      oracle:
+        na: "the reader fetches an array at a time from an open query, whose plan is that of a plain query"
+      mongo:
+        na: "a cursor's getMore reads the plan the server chose for the whole filter and sort"
   - name: continued-key-read-says-nothing-of-late-rows
     class: "a read continued past the last key of the run before skips a row that appears later under a lower key, and neither `check` nor `run` says so"
     history: "2026-12-25 - MongoDB `resume: true` delivered 42 of 43 documents at exit 0 with no warning, on main and on every release since the option was added; `keyset_incremental` and `mode: incremental` on an id column 42 of 43 rows on PostgreSQL, MySQL, SQL Server and Oracle"

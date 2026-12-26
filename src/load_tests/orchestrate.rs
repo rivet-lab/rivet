@@ -14,6 +14,8 @@ use crate::state::{LoadRecord, StateStore};
 use rivet_load::facade::load::orchestrate::*;
 
 mod load_ledger_tests {
+    use crate::load_tests::orchestrate::live_only_decisions;
+
     use super::*;
 
     #[test]
@@ -410,7 +412,7 @@ mod load_ledger_tests {
             ("r3", "orders#2", None, Some("300")),
         ] {
             let part = format!("{run}.parquet");
-            let mut m = super::live_only_decisions::success_manifest(run, &part);
+            let mut m = live_only_decisions::success_manifest(run, &part);
             m.export_name = unit.into();
             m.mode = "batch".into();
             m.split_window = Some(crate::manifest::SplitWindow {
@@ -418,8 +420,8 @@ mod load_ledger_tests {
                 lo: lo.map(str::to_string),
                 hi: hi.map(str::to_string),
             });
-            super::live_only_decisions::write_at(&dir, &format!("p/{part}"), b"x");
-            super::live_only_decisions::write_at(
+            live_only_decisions::write_at(&dir, &format!("p/{part}"), b"x");
+            live_only_decisions::write_at(
                 &dir,
                 &format!("p/manifest-{run}.json"),
                 &serde_json::to_vec(&m).unwrap(),
@@ -465,11 +467,11 @@ mod load_ledger_tests {
         let plan = cdc_plan(&dir, "orders_idle");
         for run in ["r-idle-1", "r-idle-2"] {
             finished_row(&state, run);
-            let mut m = super::live_only_decisions::success_manifest(run, "unused.parquet");
+            let mut m = live_only_decisions::success_manifest(run, "unused.parquet");
             m.parts.clear();
             m.part_count = 0;
             m.row_count = 0;
-            super::live_only_decisions::write_at(
+            live_only_decisions::write_at(
                 &dir,
                 &format!("p/manifest-{run}.json"),
                 &serde_json::to_vec(&m).unwrap(),
@@ -497,11 +499,11 @@ mod load_ledger_tests {
         let state = StateStore::open_in_memory().unwrap();
         let mut plan = cdc_plan(&dir, "orders_emptied");
         plan.mode = load::plan::LoadMode::Full;
-        let mut m = super::live_only_decisions::success_manifest("r-empty", "unused.parquet");
+        let mut m = live_only_decisions::success_manifest("r-empty", "unused.parquet");
         m.parts.clear();
         m.part_count = 0;
         m.row_count = 0;
-        super::live_only_decisions::write_at(
+        live_only_decisions::write_at(
             &dir,
             "p/manifest-r-empty.json",
             &serde_json::to_vec(&m).unwrap(),
@@ -565,14 +567,15 @@ mod load_ledger_tests {
                     status: TargetStatus::Ok,
                     note: None,
                     cast_sql: None,
+                    fill: None,
                 }];
-                let m = super::live_only_decisions::success_manifest("r-d", "part-0.parquet");
-                super::live_only_decisions::write_at(
+                let m = live_only_decisions::success_manifest("r-d", "part-0.parquet");
+                live_only_decisions::write_at(
                     &dir,
                     "p/manifest-r-d.json",
                     &serde_json::to_vec(&m).unwrap(),
                 );
-                super::live_only_decisions::write_at(&dir, "p/part-0.parquet", &part(days));
+                live_only_decisions::write_at(&dir, "p/part-0.parquet", &part(days));
                 let reached = std::cell::Cell::new(false);
                 let mut job = cdc_job(&dir, &state, &plan);
                 job.mode = mode;
@@ -634,6 +637,7 @@ mod load_ledger_tests {
             status: TargetStatus::Ok,
             note: None,
             cast_sql: None,
+            fill: None,
         };
         let one = || Some(vec![Some(1)]);
         let cases: [(&str, bool, Vec<u8>, bool); 6] = [
@@ -673,13 +677,13 @@ mod load_ledger_tests {
                 } else {
                     vec![]
                 };
-                let m = super::live_only_decisions::success_manifest("r-l", "part-0.parquet");
-                super::live_only_decisions::write_at(
+                let m = live_only_decisions::success_manifest("r-l", "part-0.parquet");
+                live_only_decisions::write_at(
                     &dir,
                     "p/manifest-r-l.json",
                     &serde_json::to_vec(&m).unwrap(),
                 );
-                super::live_only_decisions::write_at(&dir, "p/part-0.parquet", bytes);
+                live_only_decisions::write_at(&dir, "p/part-0.parquet", bytes);
                 let reached = std::cell::Cell::new(false);
                 let mut job = cdc_job(&dir, &state, &plan);
                 job.mode = mode;
@@ -718,13 +722,13 @@ mod load_ledger_tests {
         let dir = tempfile::tempdir().expect("a temp prefix");
         let state = StateStore::open_in_memory().unwrap();
         let plan = cdc_plan(&dir, "orders_busy");
-        let m = super::live_only_decisions::success_manifest("r-busy", "part-0.parquet");
-        super::live_only_decisions::write_at(
+        let m = live_only_decisions::success_manifest("r-busy", "part-0.parquet");
+        live_only_decisions::write_at(
             &dir,
             "p/manifest-r-busy.json",
             &serde_json::to_vec(&m).unwrap(),
         );
-        super::live_only_decisions::write_at(&dir, "p/part-0.parquet", b"PAR1");
+        live_only_decisions::write_at(&dir, "p/part-0.parquet", b"PAR1");
         let reached = std::cell::Cell::new(false);
         let out = execute_load(
             cdc_job(&dir, &state, &plan),
@@ -748,13 +752,13 @@ mod load_ledger_tests {
         let state = StateStore::open_in_memory().unwrap();
         let mut plan = cdc_plan(&dir, "orders_retry");
         plan.mode = load::plan::LoadMode::Full;
-        let m = super::live_only_decisions::success_manifest("r-1", "part-0.parquet");
-        super::live_only_decisions::write_at(
+        let m = live_only_decisions::success_manifest("r-1", "part-0.parquet");
+        live_only_decisions::write_at(
             &dir,
             "p/manifest-r-1.json",
             &serde_json::to_vec(&m).unwrap(),
         );
-        super::live_only_decisions::write_at(&dir, "p/part-0.parquet", b"PAR1");
+        live_only_decisions::write_at(&dir, "p/part-0.parquet", b"PAR1");
 
         let mut first = cdc_job(&dir, &state, &plan);
         first.mode = load::plan::LoadMode::Full;
@@ -797,19 +801,19 @@ mod load_ledger_tests {
     /// Stage one successful run with one part under the plan's `p/` prefix.
     fn stage_run(dir: &tempfile::TempDir, run: &str, mode: &str) {
         let part = format!("part-{run}.parquet");
-        let mut m = super::live_only_decisions::success_manifest(run, &part);
+        let mut m = live_only_decisions::success_manifest(run, &part);
         m.mode = mode.into();
-        super::live_only_decisions::write_at(
+        live_only_decisions::write_at(
             dir,
             &format!("p/manifest-{run}.json"),
             &serde_json::to_vec(&m).unwrap(),
         );
-        super::live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
+        live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
     }
 
     /// Stage CDC run `run` as a `Success` manifest holding exactly `parts`, the way each roll rewrites it.
     fn stage_cdc_parts(dir: &tempfile::TempDir, run: &str, started_at: &str, parts: &[&str]) {
-        let mut m = super::live_only_decisions::success_manifest(run, parts[0]);
+        let mut m = live_only_decisions::success_manifest(run, parts[0]);
         m.mode = "cdc".into();
         m.started_at = started_at.into();
         m.finished_at = started_at.into();
@@ -829,9 +833,9 @@ mod load_ledger_tests {
         m.part_count = u32::try_from(parts.len()).unwrap();
         m.row_count = i64::try_from(parts.len()).unwrap();
         for part in parts {
-            super::live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
+            live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
         }
-        super::live_only_decisions::write_at(
+        live_only_decisions::write_at(
             dir,
             &format!("p/manifest-{run}.json"),
             &serde_json::to_vec(&m).unwrap(),
@@ -976,7 +980,7 @@ mod load_ledger_tests {
         started_at: &str,
         status: crate::manifest::ManifestStatus,
     ) -> (String, crate::manifest::RunManifest) {
-        let mut m = super::live_only_decisions::success_manifest(run, "part.parquet");
+        let mut m = live_only_decisions::success_manifest(run, "part.parquet");
         m.mode = mode.into();
         m.export_family = family.into();
         m.started_at = started_at.into();
@@ -1225,12 +1229,12 @@ mod load_ledger_tests {
 
     /// Stage a successful baseline leg that exported no rows and wrote no part.
     fn stage_empty_baseline(dir: &tempfile::TempDir, run: &str) {
-        let mut m = super::live_only_decisions::success_manifest(run, "unused.parquet");
+        let mut m = live_only_decisions::success_manifest(run, "unused.parquet");
         m.mode = "full".into();
         m.parts.clear();
         m.part_count = 0;
         m.row_count = 0;
-        super::live_only_decisions::write_at(
+        live_only_decisions::write_at(
             dir,
             &format!("p/manifest-{run}.json"),
             &serde_json::to_vec(&m).unwrap(),
@@ -1494,7 +1498,7 @@ mod load_ledger_tests {
         use load::plan::{CdcLayout, LoadMode};
         let dir = tempfile::tempdir().unwrap();
         let run = |mode: &str| {
-            let mut m = super::live_only_decisions::success_manifest("r", "p.parquet");
+            let mut m = live_only_decisions::success_manifest("r", "p.parquet");
             m.mode = mode.into();
             vec![("k".to_string(), m)]
         };
@@ -1581,7 +1585,7 @@ mod load_ledger_tests {
     fn only_an_emptied_table_gets_the_note() {
         use load::ObjectKind::{Absent, Table, View};
         use load::plan::{CdcLayout, LoadMode};
-        let mut delta = super::live_only_decisions::success_manifest("r-1", "p.parquet");
+        let mut delta = live_only_decisions::success_manifest("r-1", "p.parquet");
         delta.mode = "cdc".into();
         let delta = [("k".to_string(), delta)];
         let noted = |layout, table, rows, changes, changed, runs: &[_]| {
@@ -1825,16 +1829,16 @@ mod load_ledger_tests {
     /// Stage a run of one part whose manifest holds `extraction`.
     fn stage_run_over(dir: &tempfile::TempDir, run: &str, at: &str, extraction: serde_json::Value) {
         let part = format!("part-{run}.parquet");
-        let mut m = super::live_only_decisions::success_manifest(run, &part);
+        let mut m = live_only_decisions::success_manifest(run, &part);
         m.mode = "incremental".into();
         m.started_at = at.into();
         m.source.extraction = Some(serde_json::from_value(extraction).unwrap());
-        super::live_only_decisions::write_at(
+        live_only_decisions::write_at(
             dir,
             &format!("p/manifest-{run}.json"),
             &serde_json::to_vec(&m).unwrap(),
         );
-        super::live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
+        live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
     }
 
     /// A plan of `mode` and `layout` for `table`, with one column and nothing staged.
@@ -2722,7 +2726,7 @@ mod load_ledger_tests {
     fn commit_run(prefix: &std::path::Path, run: &str, part: &str) {
         std::fs::create_dir_all(prefix).unwrap();
         std::fs::write(prefix.join(part), b"rows").unwrap();
-        let manifest = super::live_only_decisions::success_manifest(run, part);
+        let manifest = live_only_decisions::success_manifest(run, part);
         let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
         std::fs::write(prefix.join(crate::manifest::MANIFEST_FILENAME), &bytes).unwrap();
         std::fs::write(
@@ -3317,6 +3321,7 @@ mod live_only_decisions {
         CleanupVerdict, cleanup_target, cleanup_verdict, ledger_says_active, prefix_has_active_run,
         prefix_is_active,
     };
+    use crate::load_tests::orchestrate;
     use load::plan::{CdcLayout, LoadMode, LoadPlan};
 
     /// `ledger_status`: a `Refused` stop, however deep under context, is `refused`; anything else is `failed`.
@@ -3547,9 +3552,9 @@ mod live_only_decisions {
     /// The identity guard reads the SAME population the recorder writes.
     #[test]
     fn an_idle_drain_leaves_nothing_to_buffer() {
-        assert_eq!(super::buffer_uris(Vec::new()), None);
+        assert_eq!(orchestrate::buffer_uris(Vec::new()), None);
         assert_eq!(
-            super::buffer_uris(vec!["gs://b/p/a.parquet".to_string()]),
+            orchestrate::buffer_uris(vec!["gs://b/p/a.parquet".to_string()]),
             Some(vec!["gs://b/p/a.parquet".to_string()])
         );
     }
@@ -3560,11 +3565,14 @@ mod live_only_decisions {
         let mut drain = success_manifest("r1", "cdc-000.parquet");
         drain.export_name = "t".into();
         drain.export_family = "users".into();
-        assert!(!super::is_baseline_leg(&drain), "mode: cdc is the stream");
+        assert!(
+            !orchestrate::is_baseline_leg(&drain),
+            "mode: cdc is the stream"
+        );
         let mut leg = drain.clone();
         leg.mode = "batch".into();
         assert!(
-            super::is_baseline_leg(&leg),
+            orchestrate::is_baseline_leg(&leg),
             "a batch run under the prefix is a leg"
         );
     }
@@ -3587,16 +3595,16 @@ mod live_only_decisions {
         let none = std::collections::HashSet::new();
         let loaded: std::collections::HashSet<String> = ["r1".to_string()].into();
         assert!(
-            super::empty_prefix_note("t", "gs://b/p/", true, &none)
+            orchestrate::empty_prefix_note("t", "gs://b/p/", true, &none)
                 .is_some_and(|n| n.contains("check the prefix for typos"))
         );
         assert_eq!(
-            super::empty_prefix_note("t", "gs://b/p/", true, &loaded),
+            orchestrate::empty_prefix_note("t", "gs://b/p/", true, &loaded),
             None,
             "loaded then cleaned by cleanup_source is not a typo"
         );
         assert_eq!(
-            super::empty_prefix_note("t", "gs://b/p/", false, &none),
+            orchestrate::empty_prefix_note("t", "gs://b/p/", false, &none),
             None
         );
     }
@@ -3604,12 +3612,12 @@ mod live_only_decisions {
     #[test]
     fn an_empty_newest_run_empties_a_full_load_and_is_a_no_op_for_an_append() {
         assert!(
-            !super::nothing_to_load(true, true),
+            !orchestrate::nothing_to_load(true, true),
             "the table is now empty"
         );
-        assert!(super::nothing_to_load(false, true));
-        assert!(!super::nothing_to_load(false, false));
-        assert!(!super::nothing_to_load(true, false));
+        assert!(orchestrate::nothing_to_load(false, true));
+        assert!(!orchestrate::nothing_to_load(false, false));
+        assert!(!orchestrate::nothing_to_load(true, false));
     }
 
     #[test]
@@ -5050,6 +5058,7 @@ mod live_only_decisions {
             active_at_fetch: Some(Default::default()),
             marker_active: Default::default(),
             runs: Vec::new(),
+            specs: Vec::new(),
             cleanable: Vec::new(),
             ownership: load::Ownership::Own,
         };
@@ -5297,5 +5306,45 @@ mod checkpoint_keys_tests {
             cfg_with_ckpt(dir.path(), "mysql", serde_json::json!({"orders": [0, 2]}));
         refuse_unloadable_checkpoint_keys(crate::engines::of, &mysql, &plan("orders", None), &path)
             .unwrap();
+    }
+}
+
+mod filled_columns_tests {
+    use super::*;
+    use crate::load::plan::{LoadMode, LoadTarget};
+    use crate::manifest::{ColumnFill, RunManifest};
+    use crate::types::FillValue;
+
+    /// A run that says `column`'s earlier rows hold `value`.
+    fn said(column: &str, value: &str) -> (String, RunManifest) {
+        let mut run = crate::load_tests::driver::run_manifest("r", "x.parquet");
+        run.filled_columns = Some(vec![ColumnFill {
+            column: column.into(),
+            value: FillValue::Text(value.into()),
+        }]);
+        (String::new(), run)
+    }
+
+    /// A told value reaches the column of a ClickHouse load; a warehouse that cannot show it refuses by code, unless the load has no such column.
+    #[test]
+    fn a_told_value_reaches_clickhouse_and_is_refused_where_it_cannot_land() {
+        let mut plan = crate::load_tests::test_plan(LoadMode::Cdc, "gs://b/p/");
+        plan.specs = crate::load_tests::driver::spec_ok();
+        let runs = [said("id", "7"), said("gone", "1")];
+        let err = filled_specs(&plan, &runs).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED", 5);
+        assert!(format!("{err:#}").contains("column(s) id were"), "{err:#}");
+        assert!(filled_specs(&plan, &runs[1..]).unwrap()[0].fill.is_none());
+        plan.load.target = LoadTarget::Clickhouse {
+            url: "http://127.0.0.1:1".into(),
+            database: "d".into(),
+            user: "u".into(),
+            password_env: "RIVET_CH_WIRE_TEST_PASSWORD".into(),
+            named_collection: None,
+            ca_file: None,
+            allow_plaintext: false,
+        };
+        let specs = filled_specs(&plan, &runs).unwrap();
+        assert_eq!(specs[0].fill, Some(FillValue::Text("7".into())));
     }
 }

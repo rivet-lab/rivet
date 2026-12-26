@@ -2,19 +2,19 @@
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::sql::TableName;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::capability::{Capability, KeysetFanOut};
 use crate::config::{Config, ExportConfig, ExportMode, SourceType};
 use crate::error::Result;
-use crate::sql::dialect::SqlEngine;
+use crate::sql::dialect::{SqlEngine, default_batch_rows};
 use crate::tuning::{SourceTuning, TuningProfile, merge_tuning_config};
 
-use super::contract::{
+use crate::plan::contract::{
     ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, PagedMode, ResolvedRunPlan,
 };
-use super::cursor_admission::admit_incremental_cursor;
+use crate::plan::cursor_admission::admit_incremental_cursor;
 
 use crate::source::engine_interface::EngineInterface;
 use crate::source::{missing_relation_refusal, names_a_missing_relation};
@@ -69,7 +69,7 @@ pub fn build_plan(
     config: &Config,
     export: &ExportConfig,
     config_dir: &Path,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
 ) -> Result<ResolvedRunPlan> {
     build_plan_on(
         None, engines, config, export, config_dir, false, false, false, params,
@@ -195,6 +195,19 @@ fn profile_label_of(
     }
 }
 
+/// The settings of a batch read, whose batch is the engine's own default where the config names none.
+fn batch_tuning(
+    config: &Config,
+    merged: Option<&crate::tuning::TuningConfig>,
+    fallback_profile: TuningProfile,
+) -> SourceTuning {
+    let tuning = SourceTuning::from_config_with_default_profile(merged, fallback_profile);
+    match SqlEngine::try_from(config.source.source_type) {
+        Ok(engine) => tuning.with_default_rows(merged, default_batch_rows(engine)),
+        Err(_) => tuning,
+    }
+}
+
 /// [`build_plan`], with the chunk planner's catalog probe asked on `probe` when the caller holds one.
 #[allow(clippy::too_many_arguments)]
 pub fn build_plan_on(
@@ -206,7 +219,7 @@ pub fn build_plan_on(
     validate: bool,
     reconcile: bool,
     resume: bool,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
 ) -> Result<ResolvedRunPlan> {
     if export.mode == ExportMode::Cdc {
         crate::rivet_bail!(
@@ -235,7 +248,7 @@ pub fn build_plan_on(
         .environment
         .map(|e| e.default_profile())
         .unwrap_or(TuningProfile::Balanced);
-    let tuning = SourceTuning::from_config_with_default_profile(merged.as_ref(), fallback_profile);
+    let tuning = batch_tuning(config, merged.as_ref(), fallback_profile);
     if let Some(src) = probe.as_deref_mut() {
         src.limit_statements(tuning.probe_limits())?;
     }
@@ -1218,7 +1231,7 @@ mod tests {
              \x20   format: parquet\n    destination: {{ type: local, path: ./out }}\n"
         );
         std::fs::write(&path, yaml).unwrap();
-        let params: HashMap<String, String> = params
+        let params: BTreeMap<String, String> = params
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
@@ -1285,7 +1298,7 @@ mod tests {
                     \x20   format: parquet\n    destination: { type: local, path: \"${out}/orders\" }\n";
         std::fs::write(&path, yaml).unwrap();
         let delivered_to = |out: &str| {
-            let params = HashMap::from([("out".to_string(), out.to_string())]);
+            let params = BTreeMap::from([("out".to_string(), out.to_string())]);
             let config = Config::load_with_params(path.to_str().unwrap(), Some(&params)).unwrap();
             let export = &config.exports[0];
             let plan = build_plan(engines, &config, export, dir.path(), None);
@@ -1393,7 +1406,7 @@ mod tests {
         let inline = "    query: \"SELECT id FROM orders WHERE region = '${region}'\"";
         let whole = planned(dir.path(), inline, &[("region", "eu")]);
         let path = dir.path().join("rivet.yaml");
-        let params: HashMap<String, String> = [("region".to_string(), "eu".to_string())].into();
+        let params: BTreeMap<String, String> = [("region".to_string(), "eu".to_string())].into();
         let config = Config::load_with_params(path.to_str().unwrap(), Some(&params)).unwrap();
         let mut unit = config.exports[0].clone();
         unit.split = Some(crate::config::SplitSynth {

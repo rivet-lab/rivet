@@ -5,6 +5,10 @@ use std::path::Path;
 
 use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
+use crate::mssql::cdc;
+use crate::mssql::column_grants;
+use crate::mssql::init;
+use crate::mssql::preflight;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
@@ -31,7 +35,7 @@ impl EngineInterface for MssqlEngine {
     }
 
     fn init(&self) -> crate::source::init::InitEngine {
-        super::init::answers()
+        init::answers()
     }
 
     fn connect(
@@ -40,11 +44,13 @@ impl EngineInterface for MssqlEngine {
         tls: Option<&TlsConfig>,
         _mongo: Option<&MongoConfig>,
     ) -> Result<Box<dyn Source>> {
-        Ok(Box::new(super::MssqlSource::connect_with_tls(url, tls)?))
+        Ok(Box::new(crate::mssql::MssqlSource::connect_with_tls(
+            url, tls,
+        )?))
     }
 
     fn columns_from_grants_boundary(&self) -> &'static str {
-        super::column_grants::BOUNDARY
+        column_grants::BOUNDARY
     }
 
     fn resolve_column_grants(
@@ -55,7 +61,7 @@ impl EngineInterface for MssqlEngine {
         declared: &HashMap<String, Vec<String>>,
         capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
-        super::column_grants::resolve_grants(url, tls, tables, capture_instance, declared)
+        column_grants::resolve_grants(url, tls, tables, capture_instance, declared)
     }
 
     fn column_denied_by_server(&self, _err: &anyhow::Error) -> Option<String> {
@@ -72,16 +78,14 @@ impl EngineInterface for MssqlEngine {
         columns_from_grants: bool,
     ) -> Result<()> {
         match capture_instance {
-            Some(ci) => {
-                super::cdc::refuse_unmet_prerequisites(url, ci, tables, tls, columns_from_grants)
-            }
+            Some(ci) => cdc::refuse_unmet_prerequisites(url, ci, tables, tls, columns_from_grants),
             None => Ok(()),
         }
     }
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         ensure_checkpoint_anchor(SourceType::Mssql, anchor.checkpoint, anchor.prior, |ckpt| {
-            super::cdc::pin_checkpoint_at_max_lsn(
+            cdc::pin_checkpoint_at_max_lsn(
                 anchor.url,
                 anchor.capture_instance.unwrap_or_default(),
                 ckpt,
@@ -95,9 +99,8 @@ impl EngineInterface for MssqlEngine {
             return Ok(());
         };
         let position = resumes_from(SourceType::Mssql, ckpt, at.prior)?;
-        let resume =
-            super::cdc::resume_from_checkpoint(position.as_ref(), &ckpt.display().to_string())?;
-        super::cdc::refuse_a_lost_position(at.url, ci, resume, at.tls)
+        let resume = cdc::resume_from_checkpoint(position.as_ref(), &ckpt.display().to_string())?;
+        cdc::refuse_a_lost_position(at.url, ci, resume, at.tls)
     }
 
     fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
@@ -123,14 +126,13 @@ impl EngineInterface for MssqlEngine {
             )
         })?;
         let resume = match cfg.checkpoint.as_deref() {
-            Some(p) => super::cdc::resume_from_checkpoint(
-                Position::load(p)?.as_ref(),
-                &p.display().to_string(),
-            )?,
-            None => super::cdc::resume_from_checkpoint(None, "")?,
+            Some(p) => {
+                cdc::resume_from_checkpoint(Position::load(p)?.as_ref(), &p.display().to_string())?
+            }
+            None => cdc::resume_from_checkpoint(None, "")?,
         };
         Ok(Box::new(
-            super::cdc::MssqlChangeStream::from_url(
+            cdc::MssqlChangeStream::from_url(
                 url,
                 ci,
                 resume,
@@ -163,7 +165,7 @@ impl EngineInterface for MssqlEngine {
         capture_instance: Option<&str>,
     ) -> Result<HashMap<String, String>> {
         match capture_instance {
-            Some(ci) => super::cdc::capture_instance_reads(url, tls, export, tables, ci),
+            Some(ci) => cdc::capture_instance_reads(url, tls, export, tables, ci),
             None => Ok(HashMap::new()),
         }
     }
@@ -204,7 +206,7 @@ impl EngineInterface for MssqlEngine {
     }
 
     fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
-        super::preflight::open(source)
+        preflight::open(source)
     }
 
     fn refuse_uncapturable_cdc_tables(
@@ -222,7 +224,7 @@ impl EngineInterface for MssqlEngine {
         tls: Option<&TlsConfig>,
         tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
-        let mut src = super::MssqlSource::connect_with_tls(url, tls)?;
+        let mut src = crate::mssql::MssqlSource::connect_with_tls(url, tls)?;
         crate::source::column_grants::readable_through_source(&mut src, tables)
     }
 
@@ -233,7 +235,7 @@ impl EngineInterface for MssqlEngine {
         capture_instance: &str,
     ) -> Option<Result<Option<String>>> {
         Some(
-            super::cdc::source_object_of_capture_instance(url, capture_instance, tls)
+            cdc::source_object_of_capture_instance(url, capture_instance, tls)
                 .map(|object| object.map(|(schema, table)| format!("{schema}.{table}"))),
         )
     }

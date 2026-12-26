@@ -58,7 +58,7 @@ fn scenarios(v: &Value) -> Vec<&Value> {
         .map(|s| s.iter().collect())
         .unwrap_or_default();
     // 7 rows today; the floor catches a lost SECTION, not an edited row.
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         out.len(),
         4,
         &format!("`scenarios:` rows in {PERF_MATRIX}"),

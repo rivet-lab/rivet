@@ -11,6 +11,7 @@ fn spec(name: &str, cast: Option<&str>, status: TargetStatus) -> TargetColumnSpe
         status,
         note: None,
         cast_sql: cast.map(String::from),
+        fill: None,
     }
 }
 
@@ -520,6 +521,7 @@ fn typed(name: &str, target_type: BqType) -> TargetColumnSpec {
         status: TargetStatus::Ok,
         note: None,
         cast_sql: None,
+        fill: None,
     }
 }
 
@@ -990,7 +992,7 @@ fn bigquery_live_a_miscounted_load_leaves_the_table_and_its_policy() {
         crate::load::Ownership::Own,
     );
     let after_miscount = (loader.row_count(&table), policies());
-    let staging = loader.object_kind(&super::full_load_staging(&table));
+    let staging = loader.object_kind(&crate::bigquery::full_load_staging(&table));
     let _ = loader.run_sql(
         &format!("DROP TABLE IF EXISTS `{}`", loader.fqtn(&table)),
         "cleanup",
@@ -1122,7 +1124,7 @@ fn bigquery_live_a_full_load_keeps_the_row_access_policies() {
     let (shown, refused, kept) = (seen(), load(), seen());
     let staging = loader
         .api()
-        .and_then(|api| api.table_metadata(&dataset, &super::full_load_staging(&table)));
+        .and_then(|api| api.table_metadata(&dataset, &crate::bigquery::full_load_staging(&table)));
     let _ = run(format!("DROP TABLE IF EXISTS `{fqtn}`"));
     made.expect("the table and its policies");
     narrowed.expect("one policy left");

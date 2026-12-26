@@ -4,8 +4,8 @@ pub mod config {
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::config::sample_export;
     pub use crate::config::{
-        CdcExportConfig, CdcInitialMode, ChunkKey, ColumnsFrom, CompressionType, Config,
-        ConfigRule, DEFAULT_MYSQL_SERVER_ID, DEFAULT_PG_SLOT, DestinationConfig,
+        CDC_SILENT_STOP, CdcExportConfig, CdcInitialMode, ChunkKey, ColumnsFrom, CompressionType,
+        Config, ConfigRule, DEFAULT_MYSQL_SERVER_ID, DEFAULT_PG_SLOT, DestinationConfig,
         DestinationCredential, DestinationType, ExportConfig, ExportMode, FormatType,
         IncrementalCursorMode, MetaColumns, MongoConfig, MongoJsonMode, MongoReadConcern,
         NotificationsConfig, NotifyEvent, ParquetConfig, PartitionGranularity, PartitionSynth,

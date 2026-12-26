@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 use crate::types::{RivetType, TypeFidelity, TypeMapping, rivet_type_to_arrow};
 
-use super::StateStore;
+use crate::state::StateStore;
 
 /// One column of a recorded load spec: the type the extractor resolved and wrote.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

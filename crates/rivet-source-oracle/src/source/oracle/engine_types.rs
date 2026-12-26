@@ -1,11 +1,13 @@
 //! What Oracle knows about its own column types, as the override table asks it.
 
 use crate::config::SourceType;
+use crate::source::oracle::arrow_convert;
+use crate::source::oracle::cdc;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::{Kind, TEXTS, is_xml_native};
 use crate::types::{EngineTypes, RivetType};
 
-use super::OracleEngine;
+use crate::source::oracle::OracleEngine;
 
 impl EngineTypes for OracleEngine {
     fn engine_name(&self) -> &dyn std::fmt::Debug {
@@ -13,15 +15,15 @@ impl EngineTypes for OracleEngine {
     }
 
     fn common_kinds(&self) -> Vec<CommonKind> {
-        super::arrow_convert::common_kinds()
+        arrow_convert::common_kinds()
     }
 
     fn native_types(&self) -> Vec<String> {
-        super::arrow_convert::native_types()
+        arrow_convert::native_types()
     }
 
     fn cdc_common_kinds(&self) -> Vec<CommonKind> {
-        super::cdc::common_kinds()
+        cdc::common_kinds()
     }
 
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool {

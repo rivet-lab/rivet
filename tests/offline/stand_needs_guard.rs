@@ -1,15 +1,15 @@
 //! The need declaration (ADR-0043 S2): one marker per stand entry, a listed line per cell, and a down text the gate grades STAND-DOWN.
 
-use super::need::{
+use crate::need::{
     Alone, Asked, DOWN_MARK, ENTRIES, InTurn, LIST_MARK, LIST_VAR, Mysql, MysqlCdc, NEXTEST_VAR,
     Needs, Postgres, QUEUE_MARK, Toxiproxy, UP_MARK, answer_line, asked, down_text, list_line,
     list_refusal, needs, queue_line, source_entry, stream_entry, stream_scope, under_nextest,
 };
-use super::nonvacuity::require_enumerated;
-use super::stand::readiness::Down;
-use super::stand::{Role, Subject, stand};
-use super::stand_lock::Scope;
-use super::stand_readiness_guard::{closed_port, fake_server, mysql_greeting};
+use crate::nonvacuity::require_enumerated;
+use crate::stand::readiness::Down;
+use crate::stand::{Role, Subject, stand};
+use crate::stand_lock::Scope;
+use crate::stand_readiness_guard::{closed_port, fake_server, mysql_greeting};
 use rivet::config::SourceType;
 use std::collections::BTreeSet;
 use std::io::Write;

@@ -13,6 +13,8 @@ use arrow::datatypes::{DataType, TimeUnit};
 use chrono::{NaiveDate, NaiveDateTime};
 use serde_json::Value as Json;
 
+use crate::source::cdc;
+use crate::source::cdc::mysql_retype;
 use crate::source::value_checksum::ListElem;
 
 /// Days from the Unix epoch (1970-01-01) for `Date32`.
@@ -23,7 +25,7 @@ fn epoch_days(d: NaiveDate) -> i32 {
 }
 
 /// A typed, owned CDC cell value.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RivetValue {
     Null,
     Bool(bool),
@@ -371,7 +373,7 @@ fn int_value<T: TryFrom<i128>>(v: &RivetValue) -> Result<T, FixRefusal> {
             .ok_or_else(|| FixRefusal::by_value("is not an exact integer"))?,
         _ => return Err(NO_READING.into()),
     };
-    T::try_from(wide).map_err(|_| {
+    T::try_from(wide).map_err(|_too_large| {
         FixRefusal::by_value(
             "overflows the column's integer width (a BIT(64) with bit 63 set, or a BIGINT \
              UNSIGNED past i64::MAX); map the column to decimal(20,0) or a wider type",
@@ -1023,7 +1025,7 @@ pub enum MysqlCellFix {
     /// A spatial column arrives as MySQL's internal bytes (SRID prefix, then WKB); delivered as the batch's `hex_wkb` text.
     HexWkb,
     /// The cell was written before its column's type was altered: what MySQL made of it, then the fix the value takes.
-    Retyped(Box<super::mysql_retype::Retyped>),
+    Retyped(Box<mysql_retype::Retyped>),
 }
 
 /// The remedy of an SRID refusal in a stream, which has no query to select the WKB and the SRID in.
@@ -1365,7 +1367,10 @@ impl MysqlCellFix {
             }
             (MysqlCellFix::ZeroDate, V::Bytes(b)) if is_no_calendar_day(b) => V::Null,
             (MysqlCellFix::SingleText, V::Float(f)) => {
-                let single: f32 = f.to_string().parse().map_err(|_| "is not a FLOAT")?;
+                let single: f32 = f
+                    .to_string()
+                    .parse()
+                    .map_err(|_not_a_number| "is not a FLOAT")?;
                 V::Bytes(single.to_string().into_bytes())
             }
             (MysqlCellFix::BitBool, V::Bytes(b)) => V::Bool(b.iter().any(|x| *x != 0)),
@@ -1523,14 +1528,14 @@ pub struct CellRules {
     /// Whether a column declared text refuses bytes that are not UTF-8, as the engine's batch export does.
     pub text_is_utf8: bool,
     /// What the engine made of a cell written under the first type when its column was altered to the second, the third being the fix it takes after; `None` when its value is the same under both.
-    pub retyped: fn(&str, &str, Option<MysqlCellFix>) -> Option<super::mysql_retype::Retyped>,
+    pub retyped: fn(&str, &str, Option<MysqlCellFix>) -> Option<mysql_retype::Retyped>,
 }
 
 impl CellRules {
     /// The fix of `ev`'s cell of `column`: by the type the cell was written under where the event names it, else by the column's type now (`native`).
     pub fn fix_at(
         &self,
-        ev: &super::ChangeEvent,
+        ev: &cdc::ChangeEvent,
         column: &str,
         native: &str,
     ) -> Option<MysqlCellFix> {
@@ -1557,7 +1562,7 @@ impl CellRules {
     /// [`Self::fix_at`] for the column `m` built as `dt`: what a batch export of it takes, and for a BIT or an ENUM the column no longer is, what the server's own conversion gives: the number, and the index in an integer column.
     pub fn column_fix(
         &self,
-        ev: &super::ChangeEvent,
+        ev: &cdc::ChangeEvent,
         m: &crate::types::TypeMapping,
         dt: &DataType,
     ) -> Option<MysqlCellFix> {
@@ -1674,6 +1679,8 @@ fn render_str(v: &RivetValue) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::source::cdc;
+
     use super::*;
 
     /// A cell of a column declared text is refused by value when it is not UTF-8, and only on an engine whose batch export refuses it.
@@ -2048,14 +2055,14 @@ mod tests {
     }
 
     /// An insert that names no column and no type.
-    fn change_event() -> super::super::ChangeEvent {
-        super::super::ChangeEvent {
-            op: super::super::ChangeOp::Insert,
+    fn change_event() -> cdc::ChangeEvent {
+        cdc::ChangeEvent {
+            op: cdc::ChangeOp::Insert,
             schema: "s".into(),
             table: "t".into(),
             before: None,
             after: None,
-            position: super::super::Position::new(serde_json::json!({})),
+            position: cdc::Position::new(serde_json::json!({})),
             committed: true,
             image_names: None,
             seq: 0,
@@ -2078,12 +2085,12 @@ mod tests {
             text_is_utf8: false,
             retyped: |_, _, _| None,
         };
-        let ev = |types: Option<&[&str]>| super::super::ChangeEvent {
+        let ev = |types: Option<&[&str]>| cdc::ChangeEvent {
             image_names: Some(vec!["a".to_string(), "b".to_string()].into()),
             image_types: types.map(|t| t.iter().map(|t| t.to_string()).collect()),
             ..change_event()
         };
-        let signs = |ev: &super::super::ChangeEvent, column: &str, native: &str| {
+        let signs = |ev: &cdc::ChangeEvent, column: &str, native: &str| {
             rules
                 .fix_at(ev, column, native)
                 .map(|f| f.apply(&RivetValue::Int(16_777_215)).ok())
@@ -2105,7 +2112,7 @@ mod tests {
             ..CellRules::AS_READ
         };
         let fixes = |written: &str, now: &str, dt: DataType| {
-            let ev = super::super::ChangeEvent {
+            let ev = cdc::ChangeEvent {
                 image_names: Some(vec!["c".to_string()].into()),
                 image_types: Some([written.to_string()].into_iter().collect()),
                 ..change_event()
@@ -3803,7 +3810,7 @@ mod tests {
 
 #[cfg(test)]
 mod renderer_twins {
-    use super::{RivetValue, bytes_to_recoverable_string, render_str};
+    use crate::source::cdc::value::{RivetValue, bytes_to_recoverable_string, render_str};
     use crate::types::{hex_bytes, iso_timestamp_nanos};
     use chrono::NaiveDate;
 

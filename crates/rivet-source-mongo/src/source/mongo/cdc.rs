@@ -1,21 +1,23 @@
 //! **Layer: Execution** — MongoDB CDC via change streams.
 
 use crate::error::codes;
+use crate::source::mongo;
+use crate::source::mongo::column_grants;
+use crate::source::mongo::id_types;
 use anyhow::OrCode as _;
-use futures_util::StreamExt;
 use mongodb::action::Action;
 use mongodb::bson::{Document, doc};
 use mongodb::change_stream::ChangeStream as DriverStream;
 use mongodb::change_stream::event::{ChangeStreamEvent, OperationType};
 use mongodb::options::{FullDocumentBeforeChangeType, FullDocumentType};
 
-use super::{MongoSession, document_to_json, id_to_string};
 use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
-    ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, ReadableColumns,
+    ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, ReadableColumns, Waiting,
 };
+use crate::source::mongo::{MongoSession, document_to_json, id_to_string};
 use std::collections::HashMap;
 
 /// The two fixed image columns, matching the batch JSON-blob schema.
@@ -28,13 +30,38 @@ pub(crate) struct MongoChangeStream {
     session: MongoSession,
     stream: DriverStream<ChangeStreamEvent<Document>>,
     capture: Capture,
-    /// Where a bounded run stops (the scheduler model); `None` streams on.
-    bound: Option<OpenBound>,
+    /// The end of the oplog when the run opened.
+    end: OpenBound,
+    reading: Reading,
     ids: IdWatch,
     /// Orders events that share a clusterTime.
     clock: OrdinalClock,
     /// The token a bounded drain ended on: every change up to it was handed out.
     drained: Option<Position>,
+}
+
+/// How far a stream reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// Up to the end of the oplog at open (the scheduler model).
+    ToTheEnd,
+    /// On, waiting for more: whether it read the oplog to its end at open, and an event since it last paused.
+    On { caught_up: bool, woke: bool },
+    /// No further.
+    Over,
+}
+
+impl Reading {
+    /// How a stream that had caught up before, or did with this read, reads on after an event, `woke`, or none; it is over at a cursor the server closed.
+    fn after([before, now]: [bool; 2], woke: bool, alive: bool) -> Self {
+        match woke || alive {
+            true => Self::On {
+                caught_up: before || now,
+                woke,
+            },
+            false => Self::Over,
+        }
+    }
 }
 
 /// What a stream captures and how it renders it.
@@ -55,7 +82,7 @@ impl Capture {
         let hidden_only = seeded!(
             "mongo-cdc-hidden-only-update-delivered",
             false,
-            super::column_grants::is_hidden_only_update(
+            column_grants::is_hidden_only_update(
                 &self.projected,
                 cse.ns.as_ref().and_then(|n| n.coll.as_deref()),
                 &cse.operation_type,
@@ -70,17 +97,33 @@ impl Capture {
     }
 }
 
-/// The end of the oplog when a bounded run opened: what it drains up to.
+/// The end of the oplog when a run opened: what a bounded one drains up to.
 struct OpenBound {
     /// The stream's resume-token `_data` at open.
     target: Option<String>,
-    /// Cluster time at open: an event past it arrived after the run opened.
+    /// Cluster time at open, kept by a bounded run: an event past it arrived after the run opened.
     at: Option<mongodb::bson::Timestamp>,
     /// The resume-token clusterTime the drain must reach before it stops; see `token_floor`.
     floor: Option<mongodb::bson::Timestamp>,
 }
 
 impl OpenBound {
+    /// Whether an event of `cluster_time` says that the oplog was read to this end.
+    fn passed_by(&self, cluster_time: Option<mongodb::bson::Timestamp>) -> bool {
+        self.floor
+            .is_some_and(|floor| cluster_time.is_some_and(|at| at >= floor))
+    }
+
+    /// Whether an empty batch at token `read_to` says that the oplog was read to this end.
+    fn reached(&self, read_to: Option<&str>) -> bool {
+        idle_poll_stops(
+            read_to,
+            self.target.as_deref(),
+            self.floor,
+            std::time::Duration::ZERO,
+        )
+    }
+
     /// Whether an empty batch at token `read_to` ends the drain; `waiting` is since when it is short of the bound.
     fn ends_at(&self, read_to: Option<&str>, waiting: &mut Option<std::time::Instant>) -> bool {
         let unmet = bound_unmet(read_to, self.target.as_deref(), self.floor);
@@ -107,7 +150,7 @@ struct IdWatch {
     /// The collections a keyed `load:` merges by `_id`; a second `_id` type in one is refused.
     keyed_tables: Vec<String>,
     /// The `_id` types delivered per collection, persisted in the checkpoint.
-    delivered: super::id_types::IdTypes,
+    delivered: id_types::IdTypes,
     /// Heterogeneous-`_id` warn state, mirroring the batch full-scan warning ([`super::MongoSource::warn_if_heterogeneous_id`]).
     first: Option<Option<u8>>,
     warned: bool,
@@ -116,7 +159,7 @@ struct IdWatch {
 impl IdWatch {
     /// Record the `_id` of `cse`, refused when a keyed collection already delivered another type; the first mix is warned of.
     fn admit(&mut self, cse: &ChangeStreamEvent<Document>) -> Result<()> {
-        super::id_types::admit_change(
+        id_types::admit_change(
             &mut self.delivered,
             &self.keyed_tables,
             cse.ns.as_ref().and_then(|n| n.coll.as_deref()),
@@ -126,12 +169,12 @@ impl IdWatch {
             .document_key
             .as_ref()
             .and_then(|dk| dk.get("_id"))
-            .and_then(super::id_bracket);
+            .and_then(mongo::id_bracket);
         if hetero_should_warn(&mut self.first, self.warned, bracket) {
             log::warn!(target: "rivet::source::mongo::cdc",
                 "mongodb cdc: heterogeneous `_id` types across the \
                  change stream: {}",
-                super::hetero_id_guidance()
+                mongo::hetero_id_guidance()
             );
             self.warned = true;
         }
@@ -569,7 +612,7 @@ async fn server_identity(
             .database(db)
             .run_command(doc! { "isMaster": 1 })
             .await
-            .map_err(|_| hello_err),
+            .map_err(|_is_master_err| hello_err),
     }
 }
 
@@ -617,7 +660,7 @@ fn encode_resume_token(
     let mut buf = Vec::new();
     doc.to_writer(&mut buf)
         .or_code(&codes::INTERNAL_SOURCE_INVARIANT)?;
-    let hex = super::bytes_to_hex(&buf);
+    let hex = mongo::bytes_to_hex(&buf);
     let data = doc.get_str("_data").ok();
     if data.is_none() && doc.get("_data").is_some() {
         crate::rivet_bail!(
@@ -693,11 +736,10 @@ impl MongoChangeStream {
             .unwrap_or_default();
         let known = loaded
             .as_ref()
-            .map(|pos| super::id_types::IdTypes::from_checkpoint(&pos.0))
+            .map(|pos| id_types::IdTypes::from_checkpoint(&pos.0))
             .unwrap_or_default();
-        let id_types = super::id_types::guard_keyed(known, keyed_tables, |c| {
-            super::id_types::id_span_on(&session, c)
-        })?;
+        let id_types =
+            id_types::guard_keyed(known, keyed_tables, |c| id_types::id_span_on(&session, c))?;
         let resume = loaded.map(|pos| decode_resume_token(&pos.0)).transpose()?;
         let is_fresh = resume.is_none();
         if !configured_tables.is_empty() {
@@ -724,17 +766,13 @@ impl MongoChangeStream {
                     .optional(cap.before_image_request(), |w, v| {
                         w.full_document_before_change(v)
                     })
-                    .optional(super::column_grants::stream_pipeline(grants), |w, p| {
-                        w.pipeline(p)
-                    })
+                    .optional(column_grants::stream_pipeline(grants), |w, p| w.pipeline(p))
                     .max_await_time(std::time::Duration::from_millis(500))
                     .resume_after(resume)
                     .await
             })
             .map_err(diagnose_stream_error)?;
-        let bound = until_current
-            .then(|| open_bound(&session, &db_name, read_to(&stream)))
-            .transpose()?;
+        let end = open_bound(&session, &db_name, read_to(&stream), until_current)?;
         let this = Self {
             session,
             stream,
@@ -742,9 +780,16 @@ impl MongoChangeStream {
                 canonical,
                 db_name,
                 tables: configured_tables.to_vec(),
-                projected: super::column_grants::projected_collections(grants),
+                projected: column_grants::projected_collections(grants),
             },
-            bound,
+            end,
+            reading: match until_current {
+                true => Reading::ToTheEnd,
+                false => Reading::On {
+                    caught_up: false,
+                    woke: false,
+                },
+            },
             ids: IdWatch {
                 keyed_tables: keyed_tables.to_vec(),
                 delivered: id_types,
@@ -786,16 +831,49 @@ impl MongoChangeStream {
             .and_then(|t| encode_resume_token(&t, at).ok())
     }
 
-    /// The next event of the oplog, or `None` once the drain is over; `waiting` is since when it is short of its bound.
+    /// The next event of the oplog, or `None` once the drain is over or a stream that reads on pauses; `waiting` is since when a drain is short of its bound.
     fn next_event(
         &mut self,
         waiting: &mut Option<std::time::Instant>,
     ) -> Option<Result<ChangeStreamEvent<Document>>> {
+        match self.reading {
+            Reading::ToTheEnd => self.next_to_the_end(waiting),
+            Reading::On { caught_up, woke } => self.next_on(caught_up, woke),
+            Reading::Over => None,
+        }
+    }
+
+    /// The next event of a stream that reads on, `None` when it pauses: before each event but the first, and at an empty batch.
+    fn next_on(
+        &mut self,
+        caught_up: bool,
+        woke: bool,
+    ) -> Option<Result<ChangeStreamEvent<Document>>> {
+        if woke {
+            self.reading = Reading::On {
+                caught_up,
+                woke: false,
+            };
+            return None;
+        }
         let stream = &mut self.stream;
-        let Some(bound) = &self.bound else {
-            let read = self.session.block_on(async { stream.next().await });
-            return read.map(|e| e.map_err(diagnose_stream_error));
+        let read = self.session.block_on(async { stream.next_if_any().await });
+        let at_end = match &read {
+            Ok(Some(cse)) => self.end.passed_by(cse.cluster_time),
+            Ok(None) => self.end.reached(read_to(stream).as_deref()),
+            Err(_) => false,
         };
+        let woke = matches!(read, Ok(Some(_)));
+        self.reading = Reading::after([caught_up, at_end], woke, stream.is_alive());
+        read.map_err(diagnose_stream_error).transpose()
+    }
+
+    /// The next event of a bounded drain, `None` at the end of the oplog at open.
+    fn next_to_the_end(
+        &mut self,
+        waiting: &mut Option<std::time::Instant>,
+    ) -> Option<Result<ChangeStreamEvent<Document>>> {
+        let (stream, bound) = (&mut self.stream, &self.end);
         loop {
             match self.session.block_on(async { stream.next_if_any().await }) {
                 Ok(Some(cse)) if past_time_bound(true, cse.cluster_time, bound.at) => return None,
@@ -819,19 +897,23 @@ fn read_to(stream: &DriverStream<ChangeStreamEvent<Document>>) -> Option<String>
         .and_then(token_data)
 }
 
-/// The bound of a run opened now over `target`, refused when the server names no cluster time.
-fn open_bound(session: &MongoSession, db_name: &str, target: Option<String>) -> Result<OpenBound> {
+/// The end of the oplog of a run opened now over `target`; a bounded one is refused when the server names no cluster time.
+fn open_bound(
+    session: &MongoSession,
+    db_name: &str,
+    target: Option<String>,
+    until_current: bool,
+) -> Result<OpenBound> {
     let (operation_time, sharded, probe_err) = session.block_on(async {
         match server_identity(session.client(), db_name).await {
             Ok(d) => (d.get_timestamp("operationTime").ok(), is_mongos(&d), None),
             Err(e) => (None, false, Some(e.to_string())),
         }
     });
-    let at = until_current_bound(true, operation_time, probe_err)?;
     Ok(OpenBound {
         target,
-        at,
-        floor: token_floor(at, sharded),
+        at: until_current_bound(until_current, operation_time, probe_err)?,
+        floor: token_floor(operation_time, sharded),
     })
 }
 
@@ -1164,7 +1246,30 @@ fn boundary_marker(cse: &ChangeStreamEvent<Document>, stamp: (u64, u64)) -> Resu
     Ok(ev)
 }
 
+impl Waiting for MongoChangeStream {
+    fn caught_up(&self) -> bool {
+        matches!(
+            self.reading,
+            Reading::On {
+                caught_up: true,
+                ..
+            }
+        )
+    }
+
+    /// End at the resume token the stream read up to.
+    fn stop(&mut self) -> Result<()> {
+        self.reading = Reading::Over;
+        self.drained = self.position_at((self.clock.ct, self.clock.ord));
+        Ok(())
+    }
+}
+
 impl ChangeStream for MongoChangeStream {
+    fn waiting(&mut self) -> Option<&mut dyn Waiting> {
+        matches!(self.reading, Reading::On { .. }).then_some(self)
+    }
+
     fn engine(&self) -> crate::config::SourceType {
         crate::config::SourceType::Mongo
     }
@@ -1230,6 +1335,23 @@ impl ChangeStream for MongoChangeStream {
 
 #[cfg(test)]
 mod tests {
+    /// A server that answers neither identity command is an error, not an empty identity.
+    #[test]
+    fn a_server_that_does_not_answer_has_no_identity() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let answer = runtime.block_on(async {
+            let client =
+                mongodb::Client::with_uri_str("mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=50")
+                    .await
+                    .unwrap();
+            server_identity(&client, "shop").await
+        });
+        assert!(answer.is_err(), "{answer:?}");
+    }
+
     /// Three pure decisions a mutation run over this file found ungraded.
     #[test]
     fn only_a_ddl_on_a_captured_collection_is_refused() {
@@ -1317,18 +1439,18 @@ mod tests {
     /// The oversize predicate recognises EITHER spelling, and the capability string tells the truth about the version it describes.
     #[test]
     fn a_standalone_server_is_named_by_either_spelling_of_40573() {
-        assert!(super::names_standalone(
+        assert!(cdc::names_standalone(
             "Kind: Command failed: Error code 40573 (Location40573): The $changeStream stage \
              is only supported on replica sets, labels: {}"
         ));
-        assert!(super::names_standalone("Error code 40573 (Location40573)"));
-        assert!(super::names_standalone(
+        assert!(cdc::names_standalone("Error code 40573 (Location40573)"));
+        assert!(cdc::names_standalone(
             "The $changeStream stage is only supported on replica sets"
         ));
-        assert!(!super::names_standalone(
+        assert!(!cdc::names_standalone(
             "Kind: Command failed: Error code 286 (ChangeStreamHistoryLost)"
         ));
-        assert!(super::STANDALONE_MESSAGE.contains("`mode: full`"));
+        assert!(cdc::STANDALONE_MESSAGE.contains("`mode: full`"));
     }
 
     /// Error 286 by its code name is a log gap, worded as one and ending in the re-baseline remedy.
@@ -1337,13 +1459,13 @@ mod tests {
         const LOST: &str = "Kind: Command failed: Error code 286 (ChangeStreamHistoryLost): \
                             Resume of change stream was not possible, as the resume point may \
                             no longer be in the oplog., labels: {}";
-        assert!(super::names_history_lost(LOST));
-        assert!(!super::names_history_lost(
+        assert!(cdc::names_history_lost(LOST));
+        assert!(!cdc::names_history_lost(
             "Kind: Command failed: Error code 40573 (Location40573): The $changeStream stage \
              is only supported on replica sets"
         ));
         assert_eq!(
-            super::history_lost_message(LOST),
+            cdc::history_lost_message(LOST),
             format!(
                 "mongodb cdc: the oplog no longer holds the checkpoint's resume token — it \
                  rolled past the checkpoint, and the changes between the token and the oldest \
@@ -1355,19 +1477,19 @@ mod tests {
 
     #[test]
     fn the_oversize_predicate_and_the_capability_string_say_what_they_mean() {
-        assert!(super::names_oversize_event(
+        assert!(cdc::names_oversize_event(
             "Executor error during getMore :: caused by :: BSONObj size: 18874897 is invalid"
         ));
-        assert!(super::names_oversize_event(
+        assert!(cdc::names_oversize_event(
             "PlanExecutor error during aggregation :: BSONObjectTooLarge"
         ));
         assert!(
-            !super::names_oversize_event("not authorized on db to execute command"),
+            !cdc::names_oversize_event("not authorized on db to execute command"),
             "an unrelated error must NOT be diagnosed as oversize — that would send \
              an operator to shrink documents over a permissions problem"
         );
 
-        let cap = |major: u32| super::MongoCdcCapability {
+        let cap = |major: u32| cdc::MongoCdcCapability {
             server_version: format!("{major}.0.0"),
             major,
             is_replica_set: true,
@@ -1397,7 +1519,7 @@ mod tests {
     #[test]
     fn the_pre_image_request_follows_the_server_version() {
         let req = |version: &str, major: u32| {
-            super::MongoCdcCapability {
+            cdc::MongoCdcCapability {
                 server_version: version.to_string(),
                 major,
                 is_replica_set: true,
@@ -1422,6 +1544,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::source::mongo::cdc;
     use serde_json::json;
 
     /// The exact input libFuzzer crashed on (nightly Fuzz, run 31998520492, 2026-08-17).
@@ -1838,10 +1961,12 @@ mod ordinal_tests {
 
 #[cfg(test)]
 mod error_code_tests {
+    use crate::source::mongo::cdc;
+
     /// A checkpoint of a shape no rivet wrote is the checkpoint refusal (exit 5).
     #[test]
     fn an_unrecognised_resume_token_checkpoint_is_refused_by_code() {
-        let err = super::decode_resume_token(&serde_json::json!({ "foo": 1 })).unwrap_err();
+        let err = cdc::decode_resume_token(&serde_json::json!({ "foo": 1 })).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
     }
 
@@ -1868,13 +1993,13 @@ mod error_code_tests {
     #[test]
     fn a_second_id_bracket_warns_once() {
         let mut first = None;
-        assert!(!super::hetero_should_warn(&mut first, false, Some(0)));
+        assert!(!cdc::hetero_should_warn(&mut first, false, Some(0)));
         assert_eq!(first, Some(Some(0)));
-        assert!(!super::hetero_should_warn(&mut first, false, Some(0)));
-        assert!(super::hetero_should_warn(&mut first, false, Some(2)));
-        assert!(!super::hetero_should_warn(&mut first, true, Some(2)));
+        assert!(!cdc::hetero_should_warn(&mut first, false, Some(0)));
+        assert!(cdc::hetero_should_warn(&mut first, false, Some(2)));
+        assert!(!cdc::hetero_should_warn(&mut first, true, Some(2)));
         let mut unrecorded = None;
-        assert!(!super::hetero_should_warn(&mut unrecorded, true, Some(0)));
+        assert!(!cdc::hetero_should_warn(&mut unrecorded, true, Some(0)));
         assert_eq!(unrecorded, None);
     }
 
@@ -1884,7 +2009,7 @@ mod error_code_tests {
         let dir = tempfile::tempdir().unwrap();
         let ckpt = dir.path().join("o.ckpt");
         let url = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300";
-        super::pin_checkpoint_at_current(url, None, &ckpt).unwrap_err();
+        cdc::pin_checkpoint_at_current(url, None, &ckpt).unwrap_err();
         assert!(!ckpt.exists());
     }
 }
@@ -1974,7 +2099,7 @@ mod vanished_document_tests {
 
 #[cfg(test)]
 mod unfound_and_tier_log_tests {
-    use super::{MongoCdcCapability, warn_unfound_collections};
+    use crate::source::mongo::cdc::{MongoCdcCapability, warn_unfound_collections};
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
 
     fn names(of: &[&str]) -> Vec<String> {
@@ -2093,8 +2218,8 @@ mod engine_interface_tests {
 
 #[cfg(test)]
 mod stream_answer_tests {
-    use super::MongoChangeStream;
     use crate::source::cdc::{ChangeStream, DrainMode, RowImage};
+    use crate::source::mongo::cdc::{MongoChangeStream, OpenBound, Reading};
     use crate::source::mongo::fake_server::FakeMongo;
 
     /// A Mongo stream reads whole rows, answers no retention warning, resolved identity or readable columns, and hands out a frontier only once it drained.
@@ -2123,5 +2248,59 @@ mod stream_answer_tests {
         let end = crate::source::cdc::Position::new(serde_json::json!({"_data": "82"}));
         stream.drained = Some(end.clone());
         assert_eq!(stream.drained_frontier(), Some(end));
+    }
+
+    /// A stream that reads on pauses before each event but the first, ends where it is told to, and ends with its cursor.
+    #[test]
+    fn a_stream_that_reads_on_pauses_and_stops_at_its_token() {
+        let fake = FakeMongo::serving(&[1; 16], Vec::new());
+        let open = |mode| {
+            MongoChangeStream::open(&fake.url("shop"), None, None, false, mode, &[], &[], None)
+                .expect("a stream opens on the fake server")
+        };
+        let mut stream = open(DrainMode::Continuous);
+        assert!(!stream.waiting().expect("it stays up").caught_up());
+        let on = |caught_up, woke| Reading::On { caught_up, woke };
+        stream.reading = on(true, true);
+        assert!(stream.next_change().is_none());
+        assert_eq!(stream.reading, on(true, false), "a pause reads nothing");
+        let wait = stream.waiting().unwrap();
+        assert!(wait.caught_up());
+        wait.stop().unwrap();
+        assert!(stream.next_change().is_none() && stream.waiting().is_none());
+        let at = stream.drained_frontier().unwrap();
+        assert_eq!(at.json()["_data"], "00");
+        for (caught_up, woke, alive, then) in [
+            ([true, false], false, true, on(true, false)),
+            ([false, true], false, true, on(true, false)),
+            ([false, false], true, false, on(false, true)),
+            ([true, true], false, false, Reading::Over),
+        ] {
+            assert_eq!(Reading::after(caught_up, woke, alive), then);
+        }
+        let mut closed = open(DrainMode::Continuous);
+        assert!(closed.next_change().is_none());
+        assert!(closed.waiting().is_none(), "the server closed the cursor");
+        assert!(closed.drained_frontier().is_none());
+    }
+
+    /// The oplog is read to its end at open by an event of that time or later, or by an empty batch whose token is past it.
+    #[test]
+    fn the_end_at_open_is_passed_by_a_later_event_or_an_empty_batch() {
+        use mongodb::bson::Timestamp;
+        let t = |time: u32| Some(Timestamp { time, increment: 0 });
+        let token = |time: u32| format!("82{time:08X}00000000");
+        let mut end = OpenBound {
+            target: Some(token(90)),
+            at: None,
+            floor: t(100),
+        };
+        for (time, past) in [(95, false), (100, true), (101, true)] {
+            assert_eq!(end.passed_by(t(time)), past, "an event at {time}");
+            assert_eq!(end.reached(Some(&token(time))), past, "a token at {time}");
+        }
+        assert!(!end.passed_by(None) && !end.reached(None));
+        end.floor = None;
+        assert!(!end.passed_by(t(101)), "no end is known");
     }
 }

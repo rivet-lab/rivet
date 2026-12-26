@@ -15,16 +15,14 @@ pub mod source {
         code_a_missing_relation, code_read_failure, keyset_keys_primary_first,
         missing_relation_refusal, names_a_missing_relation, non_empty_keys, oracle_feature_missing,
         read_export, refuse_decimal_overflow, refuse_non_json, refuse_override_wire_mismatch,
-        refuse_unbuildable_override, split_key_list, unsafe_mapping_refusal, value_within_ceiling,
-        verify_wire_columns, warn_if_tls_disabled,
+        refuse_unbuildable_override, split_key_list, unheld_decimal, unsafe_mapping_refusal,
+        value_within_ceiling, verify_wire_columns, warn_if_tls_disabled,
     };
     pub mod batch_controller {
-        pub use crate::source::batch_controller::{
-            AdaptiveBatchController, CapRule, FirstBatch, ServerLimit,
-        };
+        pub use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
     }
     pub mod catalog {
-        pub use crate::source::catalog::{Catalog, primary_key_of, primary_key_or_empty};
+        pub use crate::source::catalog::{Catalog, Filled, primary_key_of, primary_key_or_empty};
         #[cfg(any(test, feature = "testkit"))]
         pub mod scripted {
             pub use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
@@ -38,7 +36,7 @@ pub mod source {
             CdcConfig, CdcOpts, CdcSchemaResolver, ChangeEvent, ChangeOp, ChangeStream,
             DeclaredText, DrainMode, MONGO_CDC_HINT, MSSQL_CDC_HINT, MYSQL_CDC_HINT,
             ORACLE_CDC_HINT, PG_CDC_HINT, PORTION, PeekBound, Position, PriorRun, ReadableColumns,
-            ResidentBytes, RowImage, TxnFramer, TxnSeq, create_change_stream,
+            ResidentBytes, RowImage, TxnFramer, TxnSeq, Waiting, create_change_stream,
             enrich_schema_and_table, ensure_checkpoint_anchor, grants_moved_mid_resolve,
             lob_delete_refusal, log_unreadable, max_tx_bytes, max_tx_rows,
             named_image_arity_mismatch, open_partial_image_refusal, partial_image_refusal,

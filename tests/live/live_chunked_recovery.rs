@@ -1147,8 +1147,9 @@ fn assert_a_cdc_prefix_is_refused_before_a_plan_anchor_or_cursor(
     }
     std::fs::create_dir_all(rig.out_dir()).unwrap();
     std::fs::write(rig.out_dir().join("manifest.json"), CDC_MANIFEST).unwrap();
-    let run = rig.run();
-    assert_refused(&run, Refused::by_code("RIVET_DEST_PREFIX_MODE_MISMATCH", 5));
+    let refused = Refused::by_code("RIVET_DEST_PREFIX_MODE_MISMATCH", 5);
+    rig.refused_before_the_run(true, &[], refused);
+    assert_refused(&rig.run(), refused);
 }
 
 #[test]

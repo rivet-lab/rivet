@@ -2,7 +2,11 @@
 
 use crate::config::Config;
 use crate::error::Result;
-use crate::plan::ResolvedRunPlan;
+use crate::pipeline::incarnation;
+use crate::pipeline::lost_state;
+use crate::pipeline::refilled;
+use crate::pipeline::renamed;
+use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 use crate::source::Source;
 use crate::state::{ProgressClaim, ProgressKey, StateStore};
 
@@ -40,10 +44,10 @@ fn admit(
     key: &ProgressKey,
 ) -> Result<()> {
     if let Some(config) = config {
-        super::renamed::refuse_renamed_export(config, state, key)?;
+        renamed::refuse_renamed_export(config, state, key)?;
     }
     let loaded = config.is_some_and(|c| c.load.is_some());
-    super::lost_state::refuse_lost_state(Some(state), plan, loaded)
+    lost_state::refuse_lost_state(Some(state), plan, loaded)
 }
 
 /// A planned export that met every refusal of its run over stored progress; only [`Rehearsed::of`] makes one.
@@ -56,8 +60,9 @@ impl Rehearsed {
         config: &Config,
         plan: &ResolvedRunPlan,
         src: Option<&mut dyn Source>,
+        config_path: &str,
     ) -> Result<Self> {
-        refuse_what_run_refuses(state, config, plan, src).map(|()| Self(()))
+        refuse_what_run_refuses(state, config, plan, src, config_path).map(|()| Self(()))
     }
 
     /// One for a test that reads no progress.
@@ -73,29 +78,114 @@ fn refuse_what_run_refuses(
     config: &Config,
     plan: &ResolvedRunPlan,
     src: Option<&mut dyn Source>,
+    config_path: &str,
 ) -> Result<()> {
     if !seeded!("check-skips-stored-progress", false, true) {
         return Ok(());
     }
     let Some(state) = state else {
-        return super::lost_state::refuse_lost_state(None, plan, config.load.is_some());
+        return lost_state::refuse_lost_state(None, plan, config.load.is_some());
     };
     let Some(src) = src else {
-        return rehearse(state, config, plan);
+        return rehearse(state, config, plan, config_path);
     };
-    let bound = super::incarnation::bound_to_schemas(plan, src)?;
+    let bound = incarnation::bound_to_schemas(plan, src)?;
     let plan = bound.as_ref().unwrap_or(plan);
-    rehearse(state, config, plan)?;
-    super::refilled::refuse_progress_past_the_source(state, plan, src)
+    rehearse(state, config, plan, config_path)?;
+    refilled::refuse_progress_past_the_source(state, plan, src)
 }
 
-/// The claim, the admission and the cursor read of a run of `plan`, in that order, with nothing kept.
-fn rehearse(state: &StateStore, config: &Config, plan: &ResolvedRunPlan) -> Result<()> {
+/// The first write, the claim, the admission, the cursor read and the interrupted run of a run of `plan`, in that order, with nothing kept.
+fn rehearse(
+    state: &StateStore,
+    config: &Config,
+    plan: &ResolvedRunPlan,
+    config_path: &str,
+) -> Result<()> {
+    if seeded!("check-skips-the-state-write", false, true) {
+        crate::pipeline::job::refuse_an_unwritable_state(state, &plan.export_name)?;
+    }
     let key = plan.progress_key();
-    state.refuse_what_a_run_refuses(key.clone(), false)?;
+    state.rehearse_a_claim(key.clone(), |_| Ok(()))?;
     admit(state, Some(config), plan, &key)?;
-    match plan.strategy.needs_cursor_state() {
-        true => state.refuse_what_a_run_refuses(key, true),
-        false => Ok(()),
+    let stored = state.rehearse_a_claim(key.clone(), |progress| {
+        if plan.strategy.needs_cursor_state() {
+            progress.cursor()?;
+        }
+        crate::pipeline::single::continued_cursor(progress)
+    })?;
+    if seeded!("check-skips-the-manifest-cursor", false, true) {
+        crate::pipeline::single::refuse_past_the_manifest(plan, stored)?;
+    }
+    if seeded!("check-skips-the-interrupted-run", true, false) {
+        return Ok(());
+    }
+    state.rehearse_a_claim(key, |progress| {
+        refuse_unresumable(state, plan, progress, config_path)
+    })
+}
+
+/// The refusal a run of `plan` meets when it resumes the interrupted run its progress names.
+fn refuse_unresumable(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    progress: &ProgressClaim<'_>,
+    config_path: &str,
+) -> Result<()> {
+    match &plan.strategy {
+        ExtractionStrategy::Chunked(cp) => match progress.chunk_run()? {
+            Some((rid, hash)) => crate::pipeline::chunked::refuse_unresumable_run(
+                state,
+                plan,
+                cp,
+                (&rid, &hash),
+                config_path,
+            ),
+            None => Ok(()),
+        },
+        ExtractionStrategy::Keyset(_) => {
+            crate::pipeline::keyset::refuse_unresumable_anchor(state, plan, progress)
+        }
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::TimeWindow { .. } => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::ChunkedPlan;
+    use crate::plan::test_support::test_plan;
+
+    /// A chunked run is refused over the interrupted run of another plan and admitted where none is stored.
+    #[test]
+    fn a_chunked_run_meets_the_interrupted_run_of_another_plan() {
+        let verdict = |interrupted: bool| {
+            let plan = ResolvedRunPlan {
+                strategy: ExtractionStrategy::Chunked(ChunkedPlan {
+                    column: "id".into(),
+                    chunk_size: 100,
+                    chunk_count: None,
+                    parallel: 1,
+                    by_days: None,
+                    checkpoint: true,
+                    max_attempts: 3,
+                }),
+                ..test_plan()
+            };
+            let state = StateStore::open_in_memory().unwrap();
+            if interrupted {
+                state
+                    .create_chunk_run("run_1", &plan.export_name, "another plan", 3)
+                    .unwrap();
+            }
+            state.rehearse_a_claim(plan.progress_key(), |progress| {
+                refuse_unresumable(&state, &plan, progress, "rivet.yaml")
+            })
+        };
+        let err = verdict(true).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_STATE_CHUNK_PLAN_CHANGED", 5);
+        verdict(false).expect("no interrupted run is stored");
     }
 }

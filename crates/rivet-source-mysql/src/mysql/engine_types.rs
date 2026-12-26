@@ -1,11 +1,12 @@
 //! What MySQL knows about its own column types, as the override table asks it.
 
 use crate::config::SourceType;
+use crate::mysql::arrow_convert;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::{Kind, is_bit_native};
 use crate::types::{EngineTypes, RivetType};
 
-use super::MysqlEngine;
+use crate::mysql::MysqlEngine;
 
 impl EngineTypes for MysqlEngine {
     fn engine_name(&self) -> &dyn std::fmt::Debug {
@@ -13,11 +14,11 @@ impl EngineTypes for MysqlEngine {
     }
 
     fn common_kinds(&self) -> Vec<CommonKind> {
-        super::arrow_convert::common_kinds()
+        arrow_convert::common_kinds()
     }
 
     fn native_types(&self) -> Vec<String> {
-        super::arrow_convert::native_types()
+        arrow_convert::native_types()
     }
 
     fn cdc_common_kinds(&self) -> Vec<CommonKind> {

@@ -2,7 +2,7 @@
 //! execution, server-side renderings as text (the independent oracle — the
 //! database formats its own values), and a self-dropping table guard.
 
-use super::env::ORACLE_URL;
+use crate::common::env::ORACLE_URL;
 use rivet::config::SourceType;
 
 fn ora<T>(r: Result<T, oracledb::Error>, what: &str) -> T {
@@ -16,7 +16,7 @@ pub fn ora_conn() -> oracledb::Connection {
 
 /// A connection for `url` (`oracle://user:pass@host:port/service`), session pinned to UTC.
 pub fn ora_conn_to(url: &str) -> oracledb::Connection {
-    super::drove(SourceType::Oracle);
+    crate::common::drove(SourceType::Oracle);
     let rest = url.strip_prefix("oracle://").unwrap();
     let (cred, target) = rest.split_once('@').unwrap();
     let (user, pass) = cred.split_once(':').unwrap();
@@ -41,7 +41,7 @@ pub fn ora_conn_to(url: &str) -> oracledb::Connection {
 
 /// A connection as the stand's `SYSTEM` user (password `rivet`), for grants and session kills.
 pub fn ora_system_conn() -> oracledb::Connection {
-    super::drove(SourceType::Oracle);
+    crate::common::drove(SourceType::Oracle);
     let target = ORACLE_URL.split_once('@').unwrap().1;
     let cfg = ora(
         oracledb::Config::default()
@@ -116,7 +116,7 @@ impl OracleTable {
 
     /// [`OracleTable::create`] in the database `url` names.
     pub fn create_on(url: &str, prefix: &str, columns: &str) -> Self {
-        let name = super::unique_name(prefix).to_uppercase();
+        let name = crate::common::unique_name(prefix).to_uppercase();
         ora_exec_on(url, &format!("CREATE TABLE {name} ({columns})"));
         Self(name, url.to_string())
     }

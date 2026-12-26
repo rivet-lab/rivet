@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
+use crate::pipeline::cdc_release;
 use crate::source::Source;
 use crate::source::engine_interface::{Engines, ReplacedTable};
 use crate::state::{ProgressKey, StateStore};
@@ -191,7 +192,7 @@ enum WayOut {
 impl WayOut {
     /// The way out of `export`, its slot asked on the server where it has one.
     fn of(engines: Engines, config: &Config, export: &ExportConfig) -> Result<Self> {
-        let Some(slots) = super::cdc_release::EngineSlots::of(engines, config)? else {
+        let Some(slots) = cdc_release::EngineSlots::of(engines, config)? else {
             return Ok(Self::Rebaseline);
         };
         let slot = crate::config::cdc_slot(export);

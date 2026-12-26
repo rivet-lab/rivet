@@ -6,7 +6,7 @@
 //! A sabotage cell (docs/sabotage-matrix.yaml) enters through [`Rig::refuses_twice_and_walks_out`]:
 //! one named remedy must deliver the source, and one WRONG remedy ([`Remedy::wrong`]) must be walked.
 
-use super::*;
+use crate::common::rig::*;
 use rivet_scenarios::side::refusal;
 
 /// A refusal expected by its registry code and the exit class that code's kind decides.
@@ -65,6 +65,17 @@ pub fn refused_until(case: &str, rig: &Rig, cure: impl FnOnce()) {
         );
     }
     rig.run_ok();
+}
+
+/// [`refused_until`] for a login that lacks a right to read the change log: `rivet cdc` refuses it too, and writes no anchor.
+pub fn unreadable_until(case: &str, rig: &Rig, cure: impl FnOnce()) {
+    eprintln!("{case}: rivet cdc");
+    let own = tempfile::tempdir().unwrap();
+    let anchor = own.path().join("cli.ckpt");
+    let out = rig.cli_cdc_raw(false, &["--checkpoint", anchor.to_str().unwrap()]);
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    assert!(!anchor.exists(), "{case}: `rivet cdc` wrote an anchor");
+    refused_until(case, rig, cure);
 }
 
 /// What the invocation must do once a remedy has been applied.
@@ -414,6 +425,16 @@ impl Rig {
         let old = std::mem::replace(self, state.builder.builder_copy());
         self.oracle_xfailed.set(old.oracle_xfailed.replace(true));
         *self.past_renders.borrow_mut() = old.past_renders.take();
+    }
+
+    /// `check`, `doctor` and, for a batch export, `plan` refuse as `want` what the run would refuse.
+    pub fn refused_before_the_run(&self, batch: bool, envs: &[(&str, &str)], want: Refused) {
+        for command in ["check", "doctor", "plan"] {
+            if command != "plan" || batch {
+                eprintln!("rivet {command}");
+                assert_refused(&self.cli_env(&[command], envs), want);
+            }
+        }
     }
 
     /// Refuse `argv` (`run`, `load`, ...) twice with the same exit, code and error line; then, for each remedy, put the refused state back, apply it and require the outcome it declares. Returns the refusal text and whether every remedy was applied.

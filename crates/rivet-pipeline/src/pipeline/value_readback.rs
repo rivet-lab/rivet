@@ -18,7 +18,7 @@ pub(crate) fn validate_recorded_checksums(
     };
 
     for rec in recorded {
-        let want: u64 = rec.checksum.parse().map_err(|_| {
+        let want: u64 = rec.checksum.parse().map_err(|_not_a_number| {
             crate::error::coded(
                 crate::error::codes::DEST_CONTROL_ARTIFACT_INVALID,
                 format!(
@@ -342,6 +342,7 @@ mod tests {
             column_checksums: None,
             checksum_key_column: None,
             nulled_cells: None,
+            filled_columns: None,
         }
     }
 
@@ -564,6 +565,7 @@ mod tests {
             checksum_render: None,
             checksum_key_column: None,
             nulled_cells: None,
+            filled_columns: None,
             row_hash: None,
             split_window: Some(SplitWindow {
                 key_column: "id".into(),

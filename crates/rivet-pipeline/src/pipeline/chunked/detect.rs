@@ -1,8 +1,10 @@
 //! Chunk boundary detection.
 
-use super::math::{generate_chunks, generate_chunks_checked, strip_simple_projection_from};
 use crate::config::quantity::Knob;
 use crate::error::Result;
+use crate::pipeline::chunked::math::{
+    generate_chunks, generate_chunks_checked, strip_simple_projection_from,
+};
 use crate::scalar::{parse_date_flexible, parse_scalar_i64};
 use crate::source::Source;
 

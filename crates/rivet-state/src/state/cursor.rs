@@ -1,9 +1,10 @@
 use crate::error::Result;
+use crate::state::checkpoint;
 use crate::types::CursorState;
 
-use super::row::StateParam;
-use super::run_shape::table_of_field;
-use super::{RunShape, StateStore};
+use crate::state::row::StateParam;
+use crate::state::run_shape::table_of_field;
+use crate::state::{RunShape, StateStore};
 
 /// How many exports one `reset_all` statement names.
 const RESET_BATCH: usize = 100;
@@ -1107,15 +1108,21 @@ impl StateStore {
         Ok(ProgressClaim { state: self, key })
     }
 
-    /// The refusal a run of `key` meets in its claim and, when it reads a cursor, in that read; nothing is written.
-    pub fn refuse_what_a_run_refuses(&self, key: ProgressKey, reads_cursor: bool) -> Result<()> {
+    /// The error the state gives the first write of a run, asked and rolled back.
+    pub fn refuses_a_write(&self) -> Result<()> {
         self.rehearsal(|| {
-            let claim = self.claim(key)?;
-            if reads_cursor {
-                claim.cursor()?;
-            }
-            Ok(())
+            self.execute("UPDATE run_status SET status = status WHERE 1 = 0", &[])
+                .map(|_| ())
         })
+    }
+
+    /// What `asks` answers of the progress a run would claim under `key`; nothing it writes stays.
+    pub fn rehearse_a_claim<T>(
+        &self,
+        key: ProgressKey,
+        asks: impl FnOnce(&ProgressClaim<'_>) -> Result<T>,
+    ) -> Result<T> {
+        self.rehearsal(|| asks(&self.claim(key)?))
     }
 
     /// Refuse `key` while its stream holds an unfinished run this plan does not continue.
@@ -1462,7 +1469,7 @@ impl StateStore {
         let mut chunked_here: std::collections::BTreeMap<String, bool> = Default::default();
         for (name, stored) in chunk_runs {
             *chunked_here.entry(name).or_default() |=
-                super::checkpoint::chunk_run_is_of(source, stored.as_deref());
+                checkpoint::chunk_run_is_of(source, stored.as_deref());
         }
         let mut names: std::collections::BTreeSet<String> = cursor_of
             .iter()
@@ -1645,6 +1652,15 @@ mod tests {
             resumable: true,
             shape: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_state_that_takes_no_write_says_so() {
+        let s = store();
+        s.refuses_a_write().expect("a writable state");
+        s.execute("ALTER TABLE run_status RENAME TO gone", &[])
+            .unwrap();
+        s.refuses_a_write().unwrap_err();
     }
 
     fn put(
@@ -4468,6 +4484,8 @@ mod tests {
             format,
             compression: None,
             cursor_high: None,
+            content_fingerprint: "",
+            content_md5: "",
         })
         .unwrap();
     }

@@ -1,6 +1,6 @@
 //! Full-config parse goldens (migrated from former tests/v2_golden.rs).
 
-use super::*;
+use crate::config::tests::*;
 
 #[test]
 fn chunked_config_full_parse_goldens() {

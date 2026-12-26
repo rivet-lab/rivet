@@ -39,6 +39,7 @@ const LAYERS: &[(&str, &str)] = &[
         "loopback stub listeners that end with the test thread that bound them",
     ),
     ("scalar", "source scalar text parsed into typed bounds"),
+    ("durable", "files that outlive a power loss"),
     ("resource", "process memory sampling and limits"),
     ("workers", "the bounded executor every pool runs on"),
     (
@@ -1926,7 +1927,7 @@ fn extracted_crates() -> Vec<String> {
 /// The placement rows of ADR-0044 in the tree.
 fn tree_placements() -> Vec<(String, String)> {
     let adr = std::fs::read_to_string(
-        super::nonvacuity::repo_root().join("docs/adr/0044-layered-crates-in-one-workspace.md"),
+        crate::nonvacuity::repo_root().join("docs/adr/0044-layered-crates-in-one-workspace.md"),
     )
     .expect("read ADR-0044");
     adr_placements(&adr)
@@ -1955,7 +1956,7 @@ pub(crate) fn read_rust_files(root: &Path, dir: &Path, out: &mut Vec<(String, St
 
 /// The `src/` directories of the workspace's product crates, repo-relative: the `rivet` package and every crate under `crates/`.
 pub(crate) fn src_roots() -> Vec<String> {
-    let repo = super::nonvacuity::repo_root();
+    let repo = crate::nonvacuity::repo_root();
     let mut roots = vec!["src".to_string()];
     let mut crates: Vec<String> = std::fs::read_dir(repo.join("crates"))
         .expect("read crates/")
@@ -1970,7 +1971,7 @@ pub(crate) fn src_roots() -> Vec<String> {
 
 /// The files of every product crate's `src/`, as (repo-relative path, text), sorted.
 pub(crate) fn src_files() -> Vec<(String, String)> {
-    let repo = super::nonvacuity::repo_root();
+    let repo = crate::nonvacuity::repo_root();
     let mut files = Vec::new();
     read_rust_files(&repo, &repo.join("src"), &mut files);
     for root in src_roots().iter().skip(1) {
@@ -2034,7 +2035,7 @@ fn src_references_only_point_down_except_the_listed_ones() {
         "every layer says what it is for"
     );
     let (refs, _) = references(&files);
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         refs.len(),
         1000,
         "product references between top-level modules of src/",
@@ -2136,8 +2137,8 @@ fn engine_edge_verdict(edges: &[PathEdge], engines: &[String]) -> Vec<String> {
 #[test]
 fn no_shared_source_code_or_other_engine_names_an_engine_module() {
     let files = module_files();
-    let engines = super::engine_interface_ratchets::engine_module_names(&files);
-    super::nonvacuity::require_enumerated(
+    let engines = crate::engine_interface_ratchets::engine_module_names(&files);
+    crate::nonvacuity::require_enumerated(
         engines.len(),
         5,
         "engine modules under source",
@@ -2145,7 +2146,7 @@ fn no_shared_source_code_or_other_engine_names_an_engine_module() {
     );
     let (_, edges, unread) = scan_tree(&files, lex_for_modules);
     assert_eq!(unread, Vec::<String>::new());
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         edges
             .iter()
             .filter(|e| engine_of(&e.from, &engines).is_some())
@@ -2224,7 +2225,7 @@ fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
     let placements = tree_placements();
     let files = module_files();
     let crates = extracted_crates();
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         crates.len(),
         3,
         "extracted crates under crates/",
@@ -2249,7 +2250,7 @@ fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
             "a {krate} module is still under src/"
         );
     }
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         every,
         15,
         "top-level modules of the extracted crates",
@@ -2260,7 +2261,7 @@ fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
 #[test]
 fn every_module_has_exactly_one_row_in_the_adr_placement_table() {
     let placements = tree_placements();
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         placements.len(),
         30,
         "rows of the ADR-0044 placement table",
@@ -2616,7 +2617,7 @@ fn a_cycle_row_with_no_date_or_out_of_order_fails() {
 fn the_testing_reference_names_the_same_order() {
     let order: Vec<&str> = LAYERS.iter().map(|(m, _)| *m).collect();
     let line = format!("`{}`", order.join(" < "));
-    let doc = super::nonvacuity::subject_text("docs/reference/testing.md");
+    let doc = crate::nonvacuity::subject_text("docs/reference/testing.md");
     assert!(
         doc.contains(&line),
         "docs/reference/testing.md, \"Module layers\", must name the order of LAYERS:\n{line}"
@@ -3033,7 +3034,7 @@ fn spelling_every_name_raw_changes_no_verdict_on_the_tree() {
     let files = module_files();
     let plain = verdict_lines(all_references_with(&files, lex_for_modules));
     let raw = verdict_lines(all_references_with(&files, spelled_raw));
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         plain.len(),
         1000,
         "references the guard reads from src/",

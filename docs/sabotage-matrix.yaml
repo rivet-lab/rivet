@@ -28,6 +28,16 @@ axis: SourceType
 engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
+  - id: cdc_added_column_the_server_fills
+    what: "a column added with a default: the rows not changed since hold a value the log never carried. On PostgreSQL (both slot kinds), MySQL and Oracle the run takes that value from the source's catalog, a run open at the time too (Oracle has none), and the ClickHouse table holds it in every earlier row, while a NULL written later stays NULL. Where each row has a value of its own (`random()`, a generated column) `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, until the stream is re-baselined or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, and MongoDB logs each document it fills."
+    code: [RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED]
+    needs: [mode_cdc]
+    postgres: { test: an_added_column_the_server_fills_reaches_the_earlier_rows_postgres }
+    mysql: { test: an_added_column_the_server_fills_reaches_the_earlier_rows_mysql }
+    mssql: { test: an_added_column_the_server_fills_reaches_the_earlier_rows_mssql }
+    oracle: { test: an_added_column_the_server_fills_reaches_the_earlier_rows_oracle }
+    mongo: { test: an_added_column_the_server_fills_reaches_the_earlier_rows_mongo }
+
   - id: cdc_table_put_back_is_refused_until_rebaselined
     what: "a table taken out of `tables:` and put back is not continued over its old baseline: it is refused (RIVET_STATE_CDC_TABLE_REJOINED, exit 5) on every run until its files are moved out and its `cdc_snapshot` row deleted, and moving only the files is refused again; the next run re-reads the table and captures it again, and the destination then holds the source."
     code: [RIVET_STATE_CDC_TABLE_REJOINED]
@@ -832,11 +842,11 @@ scenarios:
 
   - id: corrupt_keyset_range_rows
     what: "the `keyset_range` rows of an unfinished parallel keyset run edited: the resume delivers the source or refuses"
-    postgres: { gap: "not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` / `mongo_parallel_worker` crash points) and edits of its range rows" }
-    mysql: { gap: "not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` / `mongo_parallel_worker` crash points) and edits of its range rows" }
-    mssql: { gap: "not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` / `mongo_parallel_worker` crash points) and edits of its range rows" }
-    oracle: { gap: "not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` / `mongo_parallel_worker` crash points) and edits of its range rows" }
-    mongo: { gap: "not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` / `mongo_parallel_worker` crash points) and edits of its range rows" }
+    needs: [mode_chunked]
+    postgres: { test: a_resume_over_edited_keyset_ranges_delivers_or_refuses_postgres }
+    mysql: { test: a_resume_over_edited_keyset_ranges_delivers_or_refuses_mysql }
+    mssql: { test: a_resume_over_edited_keyset_ranges_delivers_or_refuses_mssql }
+    oracle: { test: a_resume_over_edited_keyset_ranges_delivers_or_refuses_oracle }
 
   - id: takeaway_source_session_full
     what: "every session of the login a live run (`mode: full`) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes"

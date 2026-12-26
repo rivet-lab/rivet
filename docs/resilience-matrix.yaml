@@ -169,6 +169,22 @@ scenarios:
     oracle: { test: a_connection_cut_mid_read_is_retried_oracle }
     mongo: { test: a_connection_cut_mid_read_is_retried_mongo }
 
+  - id: paused_run_reads_on
+    what: "a run stopped by SIGSTOP and continued by SIGCONT while it waits for the source's next rows ends with exit 0 and delivers every source row exactly once"
+    postgres: { test: a_run_paused_while_it_waits_for_rows_delivers_each_once_postgres }
+    mysql: { test: a_run_paused_while_it_waits_for_rows_delivers_each_once_mysql }
+    mssql: { test: a_run_paused_while_it_waits_for_rows_delivers_each_once_mssql }
+    oracle: { test: a_run_paused_while_it_waits_for_rows_delivers_each_once_oracle }
+    mongo: { test: a_run_paused_while_it_waits_for_rows_delivers_each_once_mongo }
+
+  - id: paused_run_by_key_reads_on
+    what: "a run by key that has written a file is stopped by SIGSTOP and continued by SIGCONT while it waits for the source's next rows: it ends with exit 0 and delivers every source row exactly once, with no retry, which would repeat rows"
+    needs: [mode_chunked]
+    postgres: { test: a_run_by_key_paused_after_its_first_file_delivers_each_once_postgres }
+    mysql: { test: a_run_by_key_paused_after_its_first_file_delivers_each_once_mysql }
+    mssql: { test: a_run_by_key_paused_after_its_first_file_delivers_each_once_mssql }
+    oracle: { test: a_run_by_key_paused_after_its_first_file_delivers_each_once_oracle }
+
   - id: state_store_write_fail_loud
     what: "a state store that cannot be written (SQLite rivet_state.db) fails the run loudly, never a success that skips the cursor. One cell on PostgreSQL: the state store (crates/rivet-state/src/state) reads no engine."
     varies: none

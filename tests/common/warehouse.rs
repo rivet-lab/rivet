@@ -6,8 +6,9 @@
 
 #![allow(dead_code)]
 
-use super::need::{ClickHouse, FakeGcs, Needs, needs_source, needs_stream};
-use super::*;
+use crate::common::need::{ClickHouse, FakeGcs, Needs, needs_source, needs_stream};
+use crate::common::verify;
+use crate::common::*;
 use rivet::config::SourceType;
 
 /// The stand entries a ClickHouse warehouse runs on: the server and the store its parts are staged in.
@@ -74,7 +75,7 @@ fn to_i64(v: &serde_json::Value) -> i64 {
         serde_json::Value::String(s) => s
             .trim()
             .parse::<f64>()
-            .map(super::i64_trunc)
+            .map(crate::common::i64_trunc)
             .unwrap_or_else(|_| panic!("not an integer: {s:?}")),
         other @ (serde_json::Value::Null
         | serde_json::Value::Bool(_)
@@ -153,7 +154,7 @@ impl Warehouse {
         value: &str,
         latest: bool,
     ) -> Vec<(i64, i64)> {
-        super::verify::declared_pairs(dir, key, value, latest)
+        verify::declared_pairs(dir, key, value, latest)
     }
 
     /// Whether this warehouse has a load leg at all (the local destination is what the run wrote).
@@ -418,9 +419,7 @@ impl Warehouse {
         whole: bool,
     ) -> Vec<(i64, i64)> {
         match self.kind {
-            WarehouseKind::DuckDb => {
-                super::verify::declared_pairs(&rig.out_dir(), key, value, whole)
-            }
+            WarehouseKind::DuckDb => verify::declared_pairs(&rig.out_dir(), key, value, whole),
             WarehouseKind::ClickHouse | WarehouseKind::BigQuery | WarehouseKind::Snowflake => {
                 self.loaded_pairs(table, key, value, live)
             }
@@ -513,7 +512,7 @@ impl Warehouse {
         let changes = format!("{table}__changes");
         let log = match self.kind {
             WarehouseKind::DuckDb => {
-                let pairs = super::verify::declared_pairs(&rig.out_dir(), key, key, whole);
+                let pairs = verify::declared_pairs(&rig.out_dir(), key, key, whole);
                 let distinct: std::collections::BTreeSet<i64> =
                     pairs.iter().map(|(k, _)| *k).collect();
                 return (

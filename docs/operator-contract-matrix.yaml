@@ -514,7 +514,7 @@ scenarios:
     mongo: { test: retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo }
 
   - id: refused_cdc_run_leaves_a_slot
-    what: "RESULTS 15: a PostgreSQL CDC run refused for a missing table (RIVET_SOURCE_CDC_PREREQUISITE) leaves no replication slot, and creating the table then runs"
+    what: "RESULTS 15: a PostgreSQL CDC run refused for a missing table (RIVET_SOURCE_TABLE_NOT_FOUND) leaves no replication slot, and creating the table then runs"
     varies: none
     cell: { test: a_refused_cdc_run_on_a_missing_table_leaves_no_slot_postgres }
 
@@ -717,6 +717,25 @@ scenarios:
     mssql: { test: a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mssql }
     oracle: { test: a_stream_keyed_by_a_missing_column_is_refused_by_every_command_oracle }
     mongo: { test: a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mongo }
+
+  - id: stream_place_is_one_verdict
+    what: "2026-12-25 finding: a change stream over a state database it cannot write, or over a prefix that holds a batch manifest: `check` and `doctor` said good and `run` refused; all three now give one refusal"
+    code: [RIVET_STATE_NOT_WRITABLE, RIVET_DEST_PREFIX_MODE_MISMATCH]
+    needs: [mode_cdc]
+    postgres: { test: a_stream_with_no_place_to_store_is_refused_by_every_command_postgres }
+    mysql: { test: a_stream_with_no_place_to_store_is_refused_by_every_command_mysql }
+    mssql: { test: a_stream_with_no_place_to_store_is_refused_by_every_command_mssql }
+    oracle: { test: a_stream_with_no_place_to_store_is_refused_by_every_command_oracle }
+    mongo: { test: a_stream_with_no_place_to_store_is_refused_by_every_command_mongo }
+
+  - id: partition_token_is_one_verdict
+    what: "2026-12-25 finding: a destination that names `{partition}` without `partition_by:`: `check`, `doctor` and `plan` said good and `run` refused; all four now give one refusal"
+    code: [RIVET_PLAN_PARTITION_TOKEN_UNEXPANDED]
+    postgres: { test: a_partition_token_without_partition_by_is_refused_by_every_command_postgres }
+    mysql: { test: a_partition_token_without_partition_by_is_refused_by_every_command_mysql }
+    mssql: { test: a_partition_token_without_partition_by_is_refused_by_every_command_mssql }
+    oracle: { test: a_partition_token_without_partition_by_is_refused_by_every_command_oracle }
+    mongo: { test: a_partition_token_without_partition_by_is_refused_by_every_command_mongo }
 
   - id: log_rights_are_one_verdict
     what: "2026-12-25 finding: a login without a right to read the change log (`REPLICATION`; `REPLICATION SLAVE` or `REPLICATION CLIENT`; SELECT on the `cdc` schema or the gating role; LOGMINING, `DBMS_LOGMNR` or the `V_$` views, which an earlier `run` with nothing to mine passed too; `changeStream`): `check` said good and `run` refused; `check`, `doctor` and `run` now give one refusal and pass once the right is granted"

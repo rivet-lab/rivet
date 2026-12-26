@@ -1,5 +1,5 @@
-use super::*;
 use crate::config::SourceType;
+use crate::source::catalog::*;
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
 use crate::sql::TableName;
 use crate::types::{EngineTypes, UnreadTypes};
@@ -8,7 +8,7 @@ use std::collections::HashMap;
 type KeyFn = Box<dyn FnMut(&str) -> Result<Option<Vec<String>>> + Send>;
 type Mappings = Box<dyn FnMut(&str, &ColumnOverrides) -> Result<Vec<TypeMapping>> + Send>;
 
-/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types` and `captured_relations` give an empty list.
+/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types`, `filled_without_a_change` and `captured_relations` give an empty list.
 pub struct ScriptedCatalog {
     mappings: Mappings,
     key_with: Option<KeyFn>,
@@ -17,6 +17,9 @@ pub struct ScriptedCatalog {
     nullable: Option<bool>,
     nullable_error: Option<String>,
     finer_columns: Vec<String>,
+    filled: Vec<Filled>,
+    /// How many times `filled_without_a_change` was asked.
+    pub filled_reads: usize,
     finer_in_query: Vec<String>,
     finer_in_query_error: Option<String>,
     schemas: Vec<Option<crate::sql::FoundRelation>>,
@@ -38,6 +41,8 @@ impl Default for ScriptedCatalog {
             nullable: None,
             nullable_error: None,
             finer_columns: Vec::new(),
+            filled: Vec::new(),
+            filled_reads: 0,
             finer_in_query: Vec::new(),
             finer_in_query_error: None,
             schemas: Vec::new(),
@@ -118,6 +123,19 @@ impl ScriptedCatalog {
     /// The columns the catalog declares finer than a microsecond.
     pub fn finer_columns(mut self, columns: &[&str]) -> Self {
         self.finer_columns = columns.iter().map(ToString::to_string).collect();
+        self
+    }
+
+    /// The columns that may hold a value in a row the log has no change for, each with that value when it is known.
+    pub fn filled(
+        mut self,
+        columns: &[(&str, Option<crate::source::cdc::value::RivetValue>)],
+    ) -> Self {
+        let filled = |(column, value): &(&str, Option<_>)| Filled {
+            column: column.to_string(),
+            value: value.clone(),
+        };
+        self.filled = columns.iter().map(filled).collect();
         self
     }
 
@@ -210,6 +228,17 @@ impl Catalog for ScriptedCatalog {
 
     fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
+    }
+
+    fn filled_without_a_change(
+        &mut self,
+        _table: TableName<'_>,
+        added: &[String],
+        _under_grants: bool,
+    ) -> Result<Vec<Filled>> {
+        self.filled_reads += 1;
+        let asked = |f: &&Filled| added.contains(&f.column);
+        Ok(self.filled.iter().filter(asked).cloned().collect())
     }
 
     fn captured_relations(

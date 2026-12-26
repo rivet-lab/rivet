@@ -3,5 +3,6 @@
 -- stays minimal. The `rivet` user itself is created by MYSQL_USER/MYSQL_DATABASE.
 -- SYSTEM_VARIABLES_ADMIN (8.0+ only, hence the versioned comment the 5.7 scout
 -- lane skips) lets a live test flip `binlog_row_metadata` to MINIMAL.
-GRANT REPLICATION SLAVE, REPLICATION CLIENT /*!80000 , SYSTEM_VARIABLES_ADMIN */ ON *.* TO 'rivet'@'%';
+-- PROCESS lets rivet read the value of an added column in the rows older than it.
+GRANT PROCESS, REPLICATION SLAVE, REPLICATION CLIENT /*!80000 , SYSTEM_VARIABLES_ADMIN */ ON *.* TO 'rivet'@'%';
 FLUSH PRIVILEGES;

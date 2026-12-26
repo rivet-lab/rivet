@@ -8,7 +8,7 @@ use crate::state::{
     PendingBaselines, SchemaChange, SchemaColumn, StateStore, schema_change_between,
 };
 
-use super::summary::RunSummary;
+use crate::pipeline::summary::RunSummary;
 
 /// Adapter — single mode: columns from the sink's resolved (data-derived) schema.
 pub(super) fn check_from_sink_schema(
@@ -70,31 +70,43 @@ pub(super) fn check_from_type_mappings(
     )
 }
 
-/// Adapter — CDC: one captured table's probed columns, judged before any change is read.
+/// Adapter — CDC: one captured table's probed `mappings`, recorded as `columns`, judged before any change is read.
 pub(super) fn check_from_cdc_mappings(
     state: &StateStore,
     key: &str,
     mappings: &[crate::types::TypeMapping],
+    columns: &[SchemaColumn],
     policy: SchemaDriftPolicy,
     pending: &mut PendingBaselines,
 ) -> Result<()> {
-    let fields: Vec<arrow::datatypes::Field> = mappings
-        .iter()
-        .filter_map(crate::types::build_arrow_field)
-        .collect();
-    if fields.is_empty() {
+    if columns.is_empty() {
         return Ok(());
     }
     migrate_baseline(state, pending, key, mappings, AbsentColumns::Adopt);
-    let columns = crate::state::arrow_schema_to_columns(&arrow::datatypes::Schema::new(fields));
     judge(
         state,
         pending,
         key,
-        &columns,
+        columns,
         policy,
         &mut RunSummary::default(),
-    )
+    )?;
+    let fills = |held: &[SchemaColumn]| -> Vec<_> { held.iter().map(|c| c.fill.clone()).collect() };
+    if let Some(held) = pending.effective(state, key)?
+        && fills(&held) != fills(columns)
+    {
+        pending.set(key, columns.to_vec());
+    }
+    Ok(())
+}
+
+/// The columns of `mappings` that reach a part, as a baseline records them.
+pub(super) fn delivered_columns(mappings: &[crate::types::TypeMapping]) -> Vec<SchemaColumn> {
+    let fields: Vec<arrow::datatypes::Field> = mappings
+        .iter()
+        .filter_map(crate::types::build_arrow_field)
+        .collect();
+    crate::state::arrow_schema_to_columns(&arrow::datatypes::Schema::new(fields))
 }
 
 /// Whether a column the baseline never recorded may be adopted into it: only a CDC baseline omitted an unbuildable column, a batch baseline did not.
@@ -180,6 +192,7 @@ fn migrate_upgrade_labels(
         let col = SchemaColumn {
             name: m.column_name.clone(),
             data_type: format!("{:?}", field.data_type()),
+            fill: held.as_ref().and_then(|held| held.fill.clone()),
         };
         log::info!(
             "schema drift: column '{}' ({}) is now delivered as {}; the baseline \
@@ -317,6 +330,7 @@ mod tests {
         SchemaColumn {
             name: name.into(),
             data_type: ty.into(),
+            fill: None,
         }
     }
     fn summary() -> RunSummary {
@@ -549,12 +563,13 @@ mod tests {
         let st = StateStore::open_in_memory().unwrap();
         st.store_schema("k", &[col("id", "Int32"), col("g", "unknown")])
             .unwrap();
-        let id = mapping("id", "int", crate::types::RivetType::Int32);
+        let both = [mapping("id", "int", crate::types::RivetType::Int32), g];
         let mut pending = PendingBaselines::default();
         check_from_cdc_mappings(
             &st,
             "k",
-            &[id.clone(), g.clone()],
+            &both,
+            &delivered_columns(&both),
             SchemaDriftPolicy::Fail,
             &mut pending,
         )
@@ -566,7 +581,8 @@ mod tests {
         check_from_cdc_mappings(
             &st,
             "k",
-            &[id.clone(), g.clone()],
+            &both,
+            &delivered_columns(&both),
             SchemaDriftPolicy::Fail,
             &mut pending,
         )
@@ -578,12 +594,38 @@ mod tests {
         let err = check_from_cdc_mappings(
             &fresh,
             "k",
-            &[id, g],
+            &both,
+            &delivered_columns(&both),
             SchemaDriftPolicy::Fail,
             &mut PendingBaselines::default(),
         )
         .expect_err("a new spatial column on a CDC stream is drift under fail");
         assert!(format!("{err:#}").contains("1 column(s) added"), "{err:#}");
+    }
+
+    /// The value a column's earlier rows hold is stored with it, though the columns are the ones held; nothing is stored again once it is there.
+    #[test]
+    fn a_value_found_for_a_known_column_is_stored_with_it() {
+        let st = StateStore::open_in_memory().unwrap();
+        let id = [mapping("id", "int", crate::types::RivetType::Int32)];
+        st.store_schema("k", &delivered_columns(&id)).unwrap();
+        let mut filled = delivered_columns(&id);
+        filled[0].fill = Some(serde_json::json!({"Int": 7}));
+        for stores in [true, false] {
+            let mut pending = PendingBaselines::default();
+            check_from_cdc_mappings(
+                &st,
+                "k",
+                &id,
+                &filled,
+                SchemaDriftPolicy::Fail,
+                &mut pending,
+            )
+            .unwrap();
+            assert_eq!(!pending.is_empty(), stores);
+            pending.commit(&st);
+            assert_eq!(st.get_stored_schema("k").unwrap().unwrap(), filled);
+        }
     }
 
     /// Under `fail`, a 0.30.0 baseline takes the server-text column silently; a genuinely new column still fails.
@@ -602,15 +644,30 @@ mod tests {
             server_text("d", "date[]", date_list()),
         ];
         let mut pending = PendingBaselines::default();
-        check_from_cdc_mappings(&st, "k", &cols, SchemaDriftPolicy::Fail, &mut pending).unwrap();
+        check_from_cdc_mappings(
+            &st,
+            "k",
+            &cols,
+            &delivered_columns(&cols),
+            SchemaDriftPolicy::Fail,
+            &mut pending,
+        )
+        .unwrap();
         pending.commit(&st);
         let stored = st.get_stored_schema("k").unwrap().unwrap();
         assert!(stored.contains(&col("n", "Utf8")), "{stored:?}");
         assert!(stored.contains(&col("d", "Utf8")), "{stored:?}");
 
         cols.push(mapping("extra", "bigint", crate::types::RivetType::Int64));
-        let err = check_from_cdc_mappings(&st, "k", &cols, SchemaDriftPolicy::Fail, &mut pending)
-            .expect_err("a genuinely new column still drifts");
+        let err = check_from_cdc_mappings(
+            &st,
+            "k",
+            &cols,
+            &delivered_columns(&cols),
+            SchemaDriftPolicy::Fail,
+            &mut pending,
+        )
+        .expect_err("a genuinely new column still drifts");
         assert!(
             format!("{err:#}").contains("schema drift detected"),
             "{err:#}"

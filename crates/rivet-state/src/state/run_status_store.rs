@@ -2,7 +2,7 @@ use crate::error::Result;
 
 use std::collections::HashSet;
 
-use super::StateStore;
+use crate::state::StateStore;
 use crate::state::cursor::placeholders;
 use crate::state::row::StateParam;
 
@@ -132,13 +132,13 @@ impl StateStore {
         started_at: &str,
     ) -> Result<()> {
         let (stamp, status_slot, mut params) = match &self.state_ref {
-            super::StateRef::Postgres(_) => (
+            crate::state::StateRef::Postgres(_) => (
                 "to_char(clock_timestamp() AT TIME ZONE 'UTC', \
                  'YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"')",
                 "?4",
                 vec![run_id.into(), export_name.into(), prefix.into()],
             ),
-            super::StateRef::Sqlite(_) => (
+            crate::state::StateRef::Sqlite(_) => (
                 "?4",
                 "?5",
                 vec![
@@ -1066,6 +1066,8 @@ mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         };

@@ -5,8 +5,9 @@
 //! the same coded refusal twice. `rivet validate` reports instead of refusing: [`Rig::validate_fails`]
 //! holds it to exit 3 and the `RIVET_VERIFY_*` finding in its report, twice.
 
-use super::remedy::{Said, said};
-use super::*;
+use crate::common::rig::remedy;
+use crate::common::rig::remedy::{Said, said};
+use crate::common::rig::*;
 
 /// One way to damage a file of a destination.
 pub enum Damage<'a> {
@@ -146,7 +147,7 @@ pub(crate) fn survived(first: &Said, second: Option<&Said>) -> Result<Survived, 
         )),
         (Some(1..=5), Some(again)) => {
             if (again.exit, &again.code) == (first.exit, &first.code)
-                && super::remedy::same_words(&again.line, &first.line)
+                && remedy::same_words(&again.line, &first.line)
             {
                 Ok(Survived::Refused(first.text.clone()))
             } else {
@@ -238,6 +239,32 @@ impl Rig {
             .collect();
         assert!(!parts.is_empty(), "fixture: the manifest names a part");
         parts
+    }
+
+    /// Panic unless `manifest.json` records, for every part it names, an MD5 and the xxh3 of the bytes the part holds.
+    pub fn assert_every_part_records_its_checksums(&self, context: &str) {
+        let out = self.out_dir();
+        let doc: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(out.join("manifest.json")).expect("fixture: manifest.json"),
+        )
+        .expect("fixture: a JSON manifest");
+        let wrong: Vec<String> = doc["parts"]
+            .as_array()
+            .expect("fixture: manifest parts")
+            .iter()
+            .filter(|p| {
+                let body = std::fs::read(out.join(p["path"].as_str().unwrap_or_default()));
+                let held = body.map(|b| format!("xxh3:{:016x}", xxhash_rust::xxh3::xxh3_64(&b)));
+                held.ok().as_deref() != p["content_fingerprint"].as_str()
+                    || p["content_md5"].as_str().unwrap_or_default().is_empty()
+            })
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "{context}: part(s) the manifest declares without the checksums of their bytes:\n{}",
+            wrong.join("\n")
+        );
     }
 
     /// Damage `file`; panics unless it was there and is different afterwards.
