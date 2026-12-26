@@ -61,6 +61,7 @@ from unittest import mock
 from ..pytools import registry
 from . import readiness, stand_health
 from .core import ROOT, Ledger, SkipCause, Proc, checked_exports, isolate_state_db, rivet_bin, run, run_lanes, server_of, strategy_lines
+from .red_axes import SourceEngine
 from .upgrade_matrix import UNIT_ENGINES, UNIT_REMEDY, settle_unit
 
 __all__ = ["verify_upgrade_from_field_state", "COMPATIBILITY_FLOOR", "ACCEPTED_DIFFERENCES"]
@@ -1671,7 +1672,7 @@ def _self_test() -> None:
     for a in ABSENT.values():
         assert _key(a.since) > _key(COMPATIBILITY_FLOOR), f"an ABSENT entry no field release predates: {a}"
     assert binary_in(Path("c"), "1.2.3").parts[-2].startswith("rivet-v1.2.3-") and field_cache(Path("c/rivet-v9/rivet")) == Path("c/field")
-    urls = {f"RIVET_{kind}_{e}_URL": "x://h:1/d" for kind in ("ORACLE", "CDC", "UPG") for e in ("POSTGRES", "MYSQL", "MSSQL", "ORACLE", "MONGO", "ORACLE_CDC")}
+    urls = {f"RIVET_{kind}_{e}_URL": "x://h:1/d" for kind in ("ORACLE", "CDC", "UPG") for e in (*(s.value.upper() for s in SourceEngine), "ORACLE_CDC")}
     with mock.patch.dict(os.environ, urls):
         here, there = ([n for _, n, _ in cells([("0.1.0", Path("a")), ("0.2.0", Path("b"))], Path(tempfile.gettempdir()), [""], cloud)] for cloud in (False, True))
     assert all(n.startswith("field[") for n in here + there)

@@ -32,8 +32,9 @@ Per SQL engine, on the downloaded previous binary and this one:
              checkpoint is the artifact; a restart from scratch rewrites the same part names).
   future     a state DB one schema version ahead of this binary is refused before any
              part is written (this binary is next release's "previous").
-  fresh      the old config over the used prefix with an EMPTY state: no row is lost;
-             the rows written again are reported (a re-baseline, measured not judged).
+  fresh      the old config over the used prefix with an EMPTY state: refused with
+             RIVET_STATE_PROGRESS_LOST before any part is written, the refusal repeats, and
+             `state accept` goes on from the previous release's manifests: no row is lost.
   load       the previous release runs and `rivet load`s an incremental export into
              BigQuery; after a delta this binary runs and loads the same config: the base
              keeps the first load, the buffer holds exactly the delta, the union every
@@ -280,7 +281,7 @@ def _cursor_leg(led: Ledger, prev: Path, root: Path, engine: str, url: str, stat
             return
         if state_url == "":
             _future_leg(led, e, engine)
-            _fresh_leg(led, e, engine, want)
+            _fresh_leg(led, e, engine, want, table)
     finally:
         _sql(engine, url, f"DROP TABLE IF EXISTS {table};")
 
@@ -305,19 +306,21 @@ def _future_leg(led: Ledger, e: _Env, engine: str) -> None:
                    f"{before}->{e.parquet_count()}: {first_error(said)[:300]}", "future")
 
 
-def _fresh_leg(led: Ledger, e: _Env, engine: str, want: int) -> None:
-    """The old config over the used prefix with an EMPTY state: nothing lost; re-written rows measured."""
+def _fresh_leg(led: Ledger, e: _Env, engine: str, want: int, table: str) -> None:
+    """The old config over the used prefix with an EMPTY state: a refusal that repeats and writes nothing, then `state accept` continues and nothing is lost or read again."""
     shutil.move(str(e.dir / ".rivet_state.db"), str(e.dir / "state.old"))
-    before = _declared(e.dir / "output", "SELECT count(*) FROM {parts}")
+    before, files = _declared(e.dir / "output", "SELECT count(*) FROM {parts}"), e.parquet_count()
+    refused = [e.rivet(rivet_bin(), "run", "-c", "c.yaml") for _ in range(2)]
+    stopped = all(p.returncode == 5 and "RIVET_STATE_PROGRESS_LOST" in p.out for p in refused) and e.parquet_count() == files
+    accepted = e.rivet(rivet_bin(), "state", "accept", "-c", "c.yaml", "--export", table)
     p = e.rivet(rivet_bin(), "run", "-c", "c.yaml")
     got = _declared(e.dir / "output", "SELECT count(DISTINCT id), count(*) FROM {parts}")
-    if p.ok and got and got[0][0] == want:
-        again = got[0][1] - (before[0][0] if before else 0)
-        led.passed(engine, "-", SCEN, "fresh", f"upgrade[{engine}/fresh]: an empty state over the used "
-                   f"prefix loses nothing — {want} ids; it re-baselined {again} rows (written again)")
+    if stopped and accepted.ok and p.ok and before and got and got[0] == (want, before[0][0]):
+        led.passed(engine, "-", SCEN, "fresh", f"upgrade[{engine}/fresh]: an empty state over the used prefix is refused twice and "
+                   f"writes nothing; after `state accept` the run goes on — {want} ids, no row read again")
     else:
-        led.failed(engine, "-", SCEN, "fresh", f"upgrade[{engine}/fresh]: ok={p.ok} {got}: "
-                   f"{first_error(p.stderr)[:300]}", "fresh")
+        led.failed(engine, "-", SCEN, "fresh", f"upgrade[{engine}/fresh]: refused={stopped} (exits {[p.returncode for p in refused]}), accept ok={accepted.ok}, "
+                   f"run ok={p.ok}, (ids, rows)={got} want ({want}, {before[0][0] if before else '?'}): {first_error(p.stderr if stopped and accepted.ok else accepted.stderr)[:300]}", "fresh")
 
 
 RESTORE_DOC = ROOT / "docs/reference/state.md"

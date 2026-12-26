@@ -92,6 +92,7 @@ from . import (
     upgrade,
     upgrade_matrix,
     warehouse_layout,
+    operator_walk,
 )
 
 
@@ -2592,6 +2593,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         measured("scale memory", regression.verify_scale_memory, r"^scale\["),
         measured("flat rss", guarantees.verify_flat_rss, r"^flat-rss\["),
         measured("memory within budget", memory_within_budget.verify_memory_within_budget, memory_within_budget.KEYS),
+        serial("operator walk", lambda led: operator_walk.verify_operator_walk(led), *operator_walk.SERVERS),
         serial("same-content parts", lambda led: guarantees.verify_same_content_parts(led)),
         serial("state backend parity", lambda led: state_parity.verify_state_backend_parity(led, **state), *state_and_source),
         warehouse("shared state", lambda led: shared_state.verify_shared_state_same_name(led)),
