@@ -724,7 +724,7 @@ pub(super) fn refuse_a_cursor_case_miss(
 }
 
 /// `err` as `RIVET_STATE_CURSOR_INCOMPARABLE` when the source refused to convert a value while a stored cursor was compared.
-fn refuse_an_incomparable_cursor(
+pub(super) fn refuse_an_incomparable_cursor(
     err: anyhow::Error,
     cursor: Option<&crate::types::CursorState>,
     plan: &ResolvedRunPlan,
