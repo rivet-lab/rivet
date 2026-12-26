@@ -532,9 +532,26 @@ fn capture_instance_absent(ci: &str, tables: &[String]) -> anyhow::Error {
     )
 }
 
-/// Whether the server refused a statement because an object it reads does not exist (Msg 208).
-fn names_no_object(code: Option<u32>) -> bool {
-    code == Some(208)
+/// Why the server refused a read.
+#[derive(Debug, PartialEq, Eq)]
+enum ReadRefusal {
+    /// An object the statement names does not exist (Msg 208).
+    NoObject,
+    /// The login may not read it.
+    Denied,
+    /// Anything else, a lost connection among it.
+    Other,
+}
+
+impl ReadRefusal {
+    /// The refusal behind the server's error number `code`.
+    fn of(code: Option<u32>) -> Self {
+        match code {
+            Some(208) => Self::NoObject,
+            code if is_denied(code) => Self::Denied,
+            _ => Self::Other,
+        }
+    }
 }
 
 /// The refusal of a database that change data capture is not enabled on.
@@ -891,18 +908,19 @@ fn refuse_an_absent_table(session: &mut Session, tables: &[String]) -> Result<()
         if hidden.is_empty() {
             continue;
         }
-        match session.sets(&format!("SELECT TOP 0 * FROM {table}")) {
-            Err(e) if names_no_object(e.code()) => {
+        let Err(e) = session.sets(&format!("SELECT TOP 0 * FROM {table}")) else {
+            continue;
+        };
+        match ReadRefusal::of(e.code()) {
+            ReadRefusal::NoObject => {
                 return Err(crate::source::cdc::table_absent(
                     "sqlserver",
                     table,
                     "a bare name is read in the login's default schema",
                 ));
             }
-            Err(e) if !is_denied(e.code()) => {
-                return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT));
-            }
-            Ok(_) | Err(_) => {}
+            ReadRefusal::Denied => {}
+            ReadRefusal::Other => return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT)),
         }
     }
     Ok(())
@@ -932,12 +950,14 @@ fn captured_relation(session: &mut Session, ci: &str, tables: &[String]) -> Resu
             .get::<&str, _>(0)
             .zip(row.get::<&str, _>(1))
             .map(|(s, t)| (s.to_string(), t.to_string())),
-        Err(e) if names_no_object(e.code()) => {
-            refuse_an_absent_table(session, tables)?;
-            return Err(cdc_not_enabled(ci));
-        }
-        Err(e) if is_denied(e.code()) => None,
-        Err(e) => return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT)),
+        Err(e) => match ReadRefusal::of(e.code()) {
+            ReadRefusal::NoObject => {
+                refuse_an_absent_table(session, tables)?;
+                return Err(cdc_not_enabled(ci));
+            }
+            ReadRefusal::Denied => None,
+            ReadRefusal::Other => return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT)),
+        },
     };
     let (schema, table) = meta.unwrap_or_else(|| {
         ci.split_once('_')
@@ -1642,8 +1662,9 @@ mod tests {
     /// Only Msg 208, a missing object, reads as a database without CDC: a denied read and a lost connection do not.
     #[test]
     fn a_database_without_cdc_is_refused_by_code_with_what_to_do() {
-        let of = [Some(208), Some(229), None].map(crate::mssql::cdc::names_no_object);
-        assert_eq!(of, [true, false, false]);
+        use crate::mssql::cdc::ReadRefusal::{self, Denied, NoObject, Other};
+        let of = [Some(208), Some(229), Some(18456), None].map(ReadRefusal::of);
+        assert_eq!(of, [NoObject, Denied, Other, Other]);
         let err = crate::mssql::cdc::cdc_not_enabled("dbo_orders");
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
         let shown = err.to_string();
