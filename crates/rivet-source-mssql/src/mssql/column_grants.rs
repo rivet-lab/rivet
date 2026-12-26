@@ -385,6 +385,7 @@ mod tests {
         let own = ReadableColumns {
             columns: s(&["id", "name"]),
             select: String::new(),
+            unreadable: Vec::new(),
         };
         let read = HashMap::from([("dbo.t".to_string(), own)]);
         assert_eq!(readable_columns_of(&read, "dbo.t").unwrap(), ["id", "name"]);
