@@ -5568,6 +5568,162 @@ mod tests {
         (stream_on(client), queries)
     }
 
+    /// A stream reading at most `limit` rows a batch from a slot that holds one inserted row, committed at 0/10.
+    fn one_row_stream(limit: i32) -> (PgChangeStream, std::sync::mpsc::Receiver<Vec<String>>) {
+        use crate::connect::postgres::wire_recorder::Script;
+        use postgres::types::Type;
+        let cells = |r: &[&str]| r.iter().map(|c| Some(c.as_bytes().to_vec())).collect();
+        let insert = "table public.t: INSERT: id[integer]:1";
+        let mut id: Vec<_> = cells(&["id", "integer", "", "", "integer"]);
+        id[2] = Some(Type::INT4.oid().to_be_bytes().to_vec());
+        id[3] = Some((-1i32).to_be_bytes().to_vec());
+        let (mut stream, queries) = scripted_stream(vec![
+            Script {
+                statement: "pg_logical_slot_peek_changes",
+                params: vec![Type::NAME.oid(), Type::INT4.oid()],
+                columns: vec![Type::TEXT.oid(), Type::TEXT.oid()],
+                rows: ["BEGIN 7", insert, "COMMIT 7"]
+                    .map(|l| cells(&["0/10", l]))
+                    .to_vec(),
+            },
+            Script {
+                statement: "pg_catalog.format_type(a.atttypid, a.atttypmod)",
+                params: vec![Type::TEXT.oid(), Type::TEXT.oid()],
+                columns: [Type::TEXT, Type::TEXT, Type::OID, Type::INT4, Type::TEXT]
+                    .map(|t| t.oid())
+                    .to_vec(),
+                rows: vec![id],
+            },
+        ]);
+        stream.slot.batch_limit = limit;
+        stream.cells.types.known.insert("integer".into());
+        (stream, queries)
+    }
+
+    /// The committed change that inserts `id`, as a peek of its line gives it.
+    fn inserted(id: i64) -> ChangeEvent {
+        let line = format!("table public.t: INSERT: id[integer]:{id}");
+        parse_test_decoding("0/10", &line, &Domains::new())
+            .unwrap()
+            .unwrap()
+    }
+
+    /// A batch shorter than asked for ends the drain, and so does one that hands nothing out; a full batch does not.
+    #[test]
+    fn a_drain_ends_at_a_short_batch_or_at_one_with_nothing_new() {
+        for (limit, frontier, ended) in [(10, 0, true), (3, 0, false), (3, 0x10, true)] {
+            let (mut stream, _queries) = one_row_stream(limit);
+            stream.window.frontier = frontier;
+            stream.fill().unwrap();
+            let window = &stream.window;
+            assert_eq!(
+                (window.exhausted, window.frontier, stream.held.is_empty()),
+                (ended, 0x10, frontier == 0x10),
+                "limit {limit}, frontier {frontier}"
+            );
+        }
+    }
+
+    /// The changes in hand are handed out before the stream ends, and a drain that ended reads no further batch.
+    #[test]
+    fn a_stream_hands_out_what_it_holds_and_ends_without_another_read() {
+        let (mut stream, _queries) = one_row_stream(10);
+        stream.fill().unwrap();
+        let change = stream.next_change().expect("a held change").unwrap();
+        assert_eq!(
+            (change.table.as_str(), change.after, change.committed),
+            ("t", Some(vec![RivetValue::Int(1)]), true)
+        );
+        let (mut ended, queries) = one_row_stream(10);
+        ended.window.exhausted = true;
+        assert!(ended.next_change().is_none());
+        drop(ended);
+        let sent = crate::connect::postgres::wire_recorder::sent(queries);
+        assert!(!sent.iter().any(|q| q.contains("peek")), "{sent:?}");
+    }
+
+    /// A transaction with a tail on disk ends its batch, and under column grants the tail is read back as the events it was written as.
+    #[test]
+    fn a_spilled_tail_ends_the_batch_and_is_read_as_it_was_written() {
+        use crate::source::cdc::spill::encode_event;
+        let dir = tempfile::tempdir().unwrap();
+        let at = Position::new(json!({ "lsn": "0/10" }));
+        for (rows, spilled) in [(1, false), (3, true)] {
+            let (mut stream, _queries) = one_row_stream(10);
+            stream.scope.readable = Some(Default::default());
+            let mut tx =
+                TxBuffer::with_caps(&TX_TERMS, Some(dir.path().to_path_buf()), (1, usize::MAX));
+            for id in 1..=rows {
+                tx.push(inserted(id), encode_event, &"0/10").unwrap();
+            }
+            let (head, tail) = tx.close_transaction(&at, &"0/10").unwrap();
+            assert_eq!(stream.hand_out(0x10, "0/10".into(), head, tail), spilled);
+            let ids: Vec<_> = std::iter::from_fn(|| stream.next_held())
+                .map(|c| c.unwrap().after)
+                .collect();
+            let want: Vec<_> = (1..=rows).map(|id| inserted(id).after).collect();
+            assert_eq!(ids, want);
+        }
+    }
+
+    /// A TRUNCATE is refused at once when nothing was handed out before it, and at the next batch otherwise.
+    #[test]
+    fn a_truncate_is_refused_once_the_changes_before_it_are_out() {
+        let (mut stream, _queries) = one_row_stream(10);
+        let refused = stream.stop_at_a_truncate("t".into(), false).unwrap_err();
+        let code = |e: &anyhow::Error| e.downcast_ref::<crate::error::CodedError>().unwrap().code();
+        assert!(!stream.window.exhausted);
+        stream.stop_at_a_truncate("t".into(), true).unwrap();
+        assert!(stream.window.exhausted);
+        assert_eq!(code(&stream.fill().unwrap_err()), code(&refused));
+    }
+
+    /// Only the columns of a captured table are compared with what they are now, and only its granted columns are read.
+    #[test]
+    fn the_scope_decides_whose_columns_are_looked_up() {
+        use crate::connect::postgres::wire_recorder::recording_server;
+        let scope = || Scope {
+            tables: vec!["t".into()],
+            bare_schema: HashMap::from([("t".into(), "public".into())]),
+            readable: Some(std::sync::Arc::new(HashMap::from([(
+                "t".into(),
+                ReadableColumns {
+                    columns: vec!["id".into()],
+                    select: String::new(),
+                    unreadable: vec![],
+                },
+            )]))),
+        };
+        for (schema, captured) in [("public", true), ("other", false)] {
+            assert_eq!(scope().routes(schema, "t"), captured);
+            let granted = ["id".to_string()];
+            assert_eq!(
+                scope().readable_of(schema, "t"),
+                captured.then_some(&granted[..])
+            );
+            let (url, _queries) = recording_server();
+            let mut stream =
+                stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
+            stream.scope = scope();
+            let line = format!("table {schema}.t: INSERT: id[integer]:1");
+            let asked = stream.bring_up(&mut tokenized(&line), &[]).is_err();
+            assert_eq!(asked, captured, "the recorder answers no lookup");
+        }
+    }
+
+    /// The position rivet confirmed is on disk before the slot moves; an export with no checkpoint keeps none.
+    #[test]
+    fn a_confirmed_position_is_saved_to_the_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ckpt");
+        let (mut stream, _queries) = one_row_stream(10);
+        stream.record_confirmed("0/10").unwrap();
+        assert!(!file.exists());
+        stream.slot.checkpoint = Some(file.clone());
+        stream.record_confirmed("0/10").unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("0/10"));
+    }
+
     /// A name in doubt is proven by the batch's own spelling of it, with one read of the batch and one of the catalog however many changes bear it.
     #[test]
     fn a_name_in_doubt_is_asked_of_the_batch_and_the_catalog_once() {
