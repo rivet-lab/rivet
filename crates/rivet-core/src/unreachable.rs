@@ -321,7 +321,6 @@ mod tests {
     use super::*;
     use std::io::{Read as _, Write as _};
 
-<<<<<<< HEAD
     /// A failed dial is told by the kind of its socket error, or by the class of its type; words name the handshake only among the failures no retry mends.
     #[test]
     fn a_failed_dial_is_told_by_its_type() {
@@ -379,10 +378,7 @@ mod tests {
         assert_eq!(format!("{kept:#}"), "failed to lookup address information");
     }
 
-    /// A server that answers a TLS hello in plaintext is a failed handshake: the warehouse refuses, and no retry is offered.
-=======
     /// A server that answers a TLS hello in plaintext, or only hangs up on it, is a failed handshake: the warehouse refuses, and no retry is offered.
->>>>>>> claude/retry-by-type
     #[test]
     fn a_plaintext_server_behind_an_https_url_is_a_failed_handshake() {
         for answer in ["HTTP/1.1 400 Bad Request\r\n\r\n", ""] {
