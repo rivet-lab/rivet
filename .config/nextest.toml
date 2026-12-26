@@ -31,7 +31,7 @@ warehouse_cells = { max-threads = 1 }
 pool_split = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'test(/^live_oracle::every_seeded_oracle_table_exports_every_row$/) or test(/^live_oracle::wide_clob_rows_stay_within_the_memory_budget$/)'
+filter = 'test(/^live_oracle::every_(wide_)?seeded_oracle_table_exports_every_row$/) or test(/^live_oracle::wide_clob_rows_stay_within_the_memory_budget$/)'
 test-group = 'oracle'
 priority = 100
 slow-timeout = { period = "300s", terminate-after = 4 }
