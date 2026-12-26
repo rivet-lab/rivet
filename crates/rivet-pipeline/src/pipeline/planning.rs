@@ -5,7 +5,9 @@ use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream};
 use crate::pipeline::cdc_job;
 use crate::pipeline::chunked;
 use crate::pipeline::load_spec;
+use crate::pipeline::schema_drift;
 use crate::pipeline::stored_progress;
+use crate::pipeline::summary::RunSummary;
 use crate::pipeline::unit_driver;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -100,7 +102,7 @@ pub(crate) fn refuse_unvalidatable_export(export: &ExportConfig) -> Result<()> {
 
 /// The refusals the source's own catalog decides before a write: an override the wire type cannot take, a missing relation, a strict or settle column.
 pub(crate) fn admit_columns(
-    src: &mut dyn Source,
+    (src, state): (&mut dyn Source, Option<&StateStore>),
     config: &Config,
     plan: &ResolvedRunPlan,
     export: &ExportConfig,
@@ -141,7 +143,11 @@ pub(crate) fn admit_columns(
         log::warn!("{w}");
     }
     let names: Vec<String> = mappings.iter().map(|m| m.column_name.clone()).collect();
-    plan_open_columns(plan, &mut Some(mappings), strict, None)?;
+    let mut open = Some(mappings);
+    plan_open_columns(plan, &mut open, strict, None)?;
+    if let (Some(state), Some(open)) = (state, &open) {
+        schema_drift::refuse_open_drift(state, plan, open, &mut RunSummary::default())?;
+    }
     refuse_unreadable_statement(src, plan, &names)
 }
 
@@ -258,7 +264,7 @@ pub fn plan_and_admit(
     .and_then(|p| refuse_recorded_unit(engines, state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
-            admit_columns(s, config, &p.planned.plan, export, config_dir, params, flags.strict)?;
+            admit_columns((s, state), config, &p.planned.plan, export, config_dir, params, flags.strict)?;
             if cut_chunks {
                 refuse_uncuttable_chunks(s, &p.planned.plan)?;
             }
@@ -279,6 +285,12 @@ pub fn plan_and_admit(
             ),
             cause,
         )),
+    })
+    .map_err(|e| {
+        if seeded!("dropped-table-under-a-cursor-miscoded", true, false) {
+            return e;
+        }
+        missing_relation_of(export)(e)
     })
 }
 
@@ -346,6 +358,15 @@ fn refuse_stream_columns(
             cdc::refuse_undeclared_key(&export.name, table, &key, &columns)?;
         }
         crate::enrich::stream_hash_columns(&names, hash)?;
+        let types = src.types();
+        if let Some(w) = crate::source::cdc::stopped_delete_warning(
+            &export.name,
+            table,
+            |native| types.stops_a_delete(native),
+            &columns,
+        ) {
+            log::warn!("{w}");
+        }
     }
     Ok(())
 }
@@ -641,7 +662,7 @@ mod tests {
         let plan = crate::plan::test_support::test_plan();
         let admit = |strict: bool| {
             admit_columns(
-                &mut lossy_source(),
+                (&mut lossy_source(), None),
                 &config,
                 &plan,
                 &config.exports[0],
@@ -687,7 +708,7 @@ mod tests {
             let mut plan = crate::plan::test_support::test_plan();
             plan.format = format;
             admit_columns(
-                &mut probing(vec![m]),
+                (&mut probing(vec![m]), None),
                 &config,
                 &plan,
                 &config.exports[0],
@@ -743,7 +764,7 @@ mod tests {
             plan.quality =
                 Some(serde_yaml_ng::from_str(&format!("unique_columns: [{unique}]")).unwrap());
             code_of(admit_columns(
-                &mut probing(int_columns(columns)),
+                (&mut probing(int_columns(columns)), None),
                 &config,
                 &plan,
                 &config.exports[0],

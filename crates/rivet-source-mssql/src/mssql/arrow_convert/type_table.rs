@@ -21,26 +21,23 @@ fn of(ty: ColumnType, hints: Option<&CatalogHints>) -> TypeMapping {
 fn decimal(precision: u8, scale: i8) -> CatalogHints {
     CatalogHints {
         decimals: HashMap::from([("c".to_string(), (precision, scale))]),
-        fine_timestamps: HashSet::new(),
-        fine_times: HashSet::new(),
+        ..CatalogHints::default()
     }
 }
 
 /// The catalog hints of a `datetime2` / `datetimeoffset` column finer than a microsecond.
 fn fine() -> CatalogHints {
     CatalogHints {
-        decimals: HashMap::new(),
         fine_timestamps: HashSet::from(["c".to_string()]),
-        fine_times: HashSet::new(),
+        ..CatalogHints::default()
     }
 }
 
 /// The catalog hints of a `time` column finer than a microsecond.
 fn fine_time() -> CatalogHints {
     CatalogHints {
-        decimals: HashMap::new(),
-        fine_timestamps: HashSet::new(),
         fine_times: HashSet::from(["c".to_string()]),
+        ..CatalogHints::default()
     }
 }
 

@@ -2228,6 +2228,176 @@ fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command(kind: SourceTy
     s.rig.run_ok();
 }
 
+/// What `on_schema_drift: fail` says of a table changed since the last run.
+const DRIFTED: Refused = Refused::by_code("RIVET_RUN_SCHEMA_DRIFT", 4);
+
+/// The export of `rig`, whose last run left an unreadable column list: check, doctor, plan (a batch export) and run give one refusal under `fail`; under `warn` a batch `run` passes, and a stream, which could not tell a column added since, is refused again.
+fn an_unreadable_column_list_is_refused(rig: &mut Rig, batch: bool) {
+    rig.edit_state(
+        "UPDATE export_schema SET columns_json = '{broken' WHERE export_name = '{export}'",
+        1,
+    );
+    let unreadable = || Refused::by_code("RIVET_STATE_RECORD_UNREADABLE", 1);
+    every_command_refuses(rig, batch, unreadable());
+    rig.replace_export_line("on_schema_drift", "on_schema_drift: warn");
+    if batch {
+        rig.run_ok();
+    } else {
+        every_command_refuses(rig, batch, unreadable());
+    }
+}
+
+/// `on_schema_drift: fail` over a table with a column added, dropped or retyped since the last run, with or without new rows, and over a column list that cannot be read: check, doctor, plan and run give one refusal, `run` writes no file, and the table put back passes.
+fn a_table_changed_since_the_last_run_is_refused_by_every_command(kind: SourceType) {
+    needs_source::<()>(kind);
+    let LiveSource::Sql(engine) = LiveSource::of(kind) else {
+        let (rig, _, _guard) = full_rig(kind, "oc_drift", 3);
+        let mut rig = rig.export_line("on_schema_drift: fail");
+        rig.run_ok();
+        return an_unreadable_column_list_is_refused(&mut rig, true);
+    };
+    let narrow = engine.int32();
+    let modes: [(&str, &[&str]); 4] = [
+        ("full", &[]),
+        ("incremental", &["cursor_column: id"]),
+        ("chunked", &["chunk_column: id", "chunk_size: 2"]),
+        ("chunked", &["chunk_by_key: id", "chunk_size: 2"]),
+    ];
+    for (mode, lines) in modes {
+        let key = if engine.folds_upper() {
+            "NUMBER(18)"
+        } else {
+            engine.int64()
+        };
+        let cols = format!("id {key} PRIMARY KEY, v {narrow}, w {narrow}");
+        let (table, _guard) = engine.create("oc_drift", &cols);
+        let row = |i: i64| engine.insert_rows(&table, "id, v", i..=i, |i| format!("({i}, {i})"));
+        (1..=3).for_each(row);
+        let lines = [lines, &["on_schema_drift: fail"]].concat();
+        let mut rig = engine.staged(engine.rig(&table), mode, &lines);
+        rig.run_ok();
+        let written = parquet_rows(&rig.out_dir());
+        let refused = |rig: &Rig| {
+            every_command_refuses(rig, true, DRIFTED);
+            assert_eq!(parquet_rows(&rig.out_dir()), written, "{mode} {lines:?}");
+        };
+        engine.exec(&format!("ALTER TABLE {table} ADD extra {narrow}"));
+        refused(&rig);
+        engine.exec(&format!("ALTER TABLE {table} DROP COLUMN extra"));
+        check_passes(&rig);
+        row(4);
+        engine.exec(&format!("ALTER TABLE {table} DROP COLUMN w"));
+        refused(&rig);
+        engine.exec(&format!("ALTER TABLE {table} ADD w {narrow}"));
+        check_passes(&rig);
+        engine.widen_to_int64(&table, "v");
+        refused(&rig);
+        an_unreadable_column_list_is_refused(&mut rig, true);
+    }
+}
+
+/// The same over a change stream: a column added since the last run (SQL Server: retyped, since its capture instance refuses an added one first), or a column list that cannot be read, is one refusal of check, doctor and run.
+fn a_stream_changed_since_the_last_run_is_refused_by_every_command(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let fail = |r: Rig| r.export_line("on_schema_drift: fail");
+    let mut s = stream_with_column(kind, "oc_streamdrift", None, fail);
+    s.rig.run_ok();
+    every_command_passes_the_stream(&s.rig);
+    if let LiveSource::Sql(engine) = LiveSource::of(kind) {
+        let (table, narrow) = (s.table.clone(), engine.int32());
+        let change = if matches!(engine, SqlEngine::Mssql) {
+            format!("ALTER COLUMN v {narrow}")
+        } else {
+            format!("ADD extra {narrow}")
+        };
+        s.sql(&format!("ALTER TABLE {table} {change}"));
+        every_command_refuses(&s.rig, false, DRIFTED);
+    }
+    an_unreadable_column_list_is_refused(&mut s.rig, false);
+}
+
+/// `rivet check`, `doctor` and `run` pass the stream of `rig`.
+fn every_command_passes_the_stream(rig: &Rig) {
+    check_passes(rig);
+    rig.run_ok();
+}
+
+/// An `(id, v)` table of three rows whose column names are written without quotes, and its drop guard.
+fn plain_table(engine: SqlEngine, tag: &str) -> (String, Box<dyn std::any::Any>) {
+    let int = engine.int64();
+    let key = if engine.folds_upper() {
+        "NUMBER(18)"
+    } else {
+        int
+    };
+    let (table, guard) = engine.create(tag, &format!("id {key} PRIMARY KEY, v {int}"));
+    engine.insert_rows(&table, "id, v", 1..=3, |i| format!("({i}, {i})"));
+    (table, guard)
+}
+
+/// The table or collection of an export dropped after a run, with or without a stored cursor: check, doctor, plan and run give one refusal.
+fn a_source_dropped_since_the_last_run_is_refused_by_every_command(kind: SourceType) {
+    needs_source::<()>(kind);
+    let LiveSource::Sql(engine) = LiveSource::of(kind) else {
+        let (rig, _, guard) = full_rig(kind, "oc_gone", 3);
+        rig.run_ok();
+        drop(guard);
+        let missing = Refused::by_code("RIVET_SOURCE_COLLECTION_NOT_FOUND", 1);
+        return every_command_refuses(&rig, true, missing);
+    };
+    for (mode, lines) in [("full", &[][..]), ("incremental", &["cursor_column: id"])] {
+        let (table, _guard) = plain_table(engine, "oc_gone");
+        let rig = engine.staged(engine.rig(&table), mode, lines);
+        rig.run_ok();
+        engine.drop_table(&table);
+        let missing = Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1);
+        every_command_refuses(&rig, true, missing);
+    }
+}
+
+/// A `columns:` key spelled in another case than its column: check, doctor, plan and run give one refusal, and no part is written.
+fn an_override_key_in_another_case_is_refused_by_every_command(kind: SourceType) {
+    needs_source::<()>(kind);
+    let other_case = |name: &str| {
+        let upper = name.to_uppercase();
+        if upper == name {
+            name.to_lowercase()
+        } else {
+            upper
+        }
+    };
+    let refused = |rig: &Rig| {
+        let miss = Refused::by_code("RIVET_CONFIG_COLUMN_OVERRIDE_CASE", 1);
+        every_command_refuses(rig, true, miss);
+        assert!(files_with_extension(&rig.out_dir(), "parquet").is_empty());
+    };
+    let LiveSource::Sql(engine) = LiveSource::of(kind) else {
+        let (rig, key, _guard) = full_rig(kind, "oc_case", 3);
+        let line = format!("columns: {{ {}: string }}", other_case(&key));
+        return refused(&rig.export_line(&line));
+    };
+    let modes: [(&str, &[&str]); 3] = [
+        ("full", &[]),
+        ("incremental", &["cursor_column: id"]),
+        ("chunked", &["chunk_column: id", "chunk_size: 2"]),
+    ];
+    let (table, _guard) = plain_table(engine, "oc_case");
+    let delivered = if engine.folds_upper() { "V" } else { "v" };
+    let line = format!("columns: {{ {}: int64 }}", other_case(delivered));
+    for (mode, lines) in modes {
+        let rig = engine.staged(engine.rig(&table), mode, lines);
+        refused(&rig.export_line(&line));
+    }
+}
+
+/// `rivet check` and `doctor` pass the config of `rig`.
+fn check_passes(rig: &Rig) {
+    for command in ["check", "doctor"] {
+        let out = rig.cli(&[command]);
+        assert!(out.status.success(), "{command}:\n{}", text(&out));
+    }
+}
+
 /// A change stream over a state it cannot write, and one over a prefix that holds a batch export's manifest: check, doctor and run give one refusal.
 fn a_stream_with_no_place_to_store_is_refused_by_every_command(kind: SourceType) {
     needs_stream::<()>(kind);
@@ -10399,6 +10569,150 @@ fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_oracle() {
 fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_stream_keyed_by_a_missing_column_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_changed_since_the_last_run_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_table_changed_since_the_last_run_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_changed_since_the_last_run_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_table_changed_since_the_last_run_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_changed_since_the_last_run_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_table_changed_since_the_last_run_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_changed_since_the_last_run_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_table_changed_since_the_last_run_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_changed_since_the_last_run_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_table_changed_since_the_last_run_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_changed_since_the_last_run_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_changed_since_the_last_run_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_changed_since_the_last_run_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_changed_since_the_last_run_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_changed_since_the_last_run_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_changed_since_the_last_run_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_changed_since_the_last_run_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_changed_since_the_last_run_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_changed_since_the_last_run_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_changed_since_the_last_run_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_dropped_since_the_last_run_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_dropped_since_the_last_run_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_dropped_since_the_last_run_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_dropped_since_the_last_run_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_dropped_since_the_last_run_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_dropped_since_the_last_run_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_dropped_since_the_last_run_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_dropped_since_the_last_run_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_dropped_since_the_last_run_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_dropped_since_the_last_run_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_override_key_in_another_case_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_override_key_in_another_case_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_override_key_in_another_case_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_override_key_in_another_case_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_override_key_in_another_case_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_override_key_in_another_case_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_override_key_in_another_case_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_override_key_in_another_case_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_override_key_in_another_case_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_override_key_in_another_case_is_refused_by_every_command(SourceType::Mongo)
 }
 
 #[test]

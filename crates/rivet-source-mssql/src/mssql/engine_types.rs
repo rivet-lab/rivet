@@ -83,6 +83,10 @@ impl EngineTypes for MssqlEngine {
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
         None
     }
+
+    fn stops_a_delete(&self, native: &str) -> bool {
+        arrow_convert::is_native_without_delete_image(native)
+    }
 }
 
 /// Whether a native type is one of the money types.
@@ -258,6 +262,12 @@ mod tests {
             assert!(!MssqlEngine.stream_refuses_unread_text(&src), "{src:?}");
         }
         assert!(MssqlEngine.unordered_text_cursor().is_none());
+        let stopping: Vec<String> = MssqlEngine.native_types();
+        let stopping: Vec<&String> = stopping
+            .iter()
+            .filter(|native| MssqlEngine.stops_a_delete(native))
+            .collect();
+        assert_eq!(stopping, ["text", "ntext", "image"]);
     }
 
     /// The native types SQL Server delivers, named as a mapping reports them.

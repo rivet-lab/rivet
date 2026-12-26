@@ -285,7 +285,7 @@ exports:
     on_schema_drift: fail
 ```
 
-When `fail` triggers, behavior depends on the runner: in single, keyset, and parallel-Mongo modes the schema check runs post-extraction, so the output file has already been written to the destination (but no cursor advance or manifest commit occurs). In chunked mode the check runs pre-chunk from a scan-free type probe, so the run aborts before any chunk is written. Re-run after confirming the schema change is intentional, or switch to `warn` to accept it.
+Under `fail` the columns are compared when the run opens, before a row is read, so a refused run writes no file and moves no cursor; `rivet check`, `rivet doctor` and `rivet plan` give the same refusal. A table altered while it is being read is caught after the read, when its files are already written (no cursor advance or manifest commit occurs). When the stored columns cannot be read, `fail` refuses with `RIVET_STATE_RECORD_UNREADABLE`, because there is nothing to compare with; `warn` and `continue` log it and go on. Re-run after confirming the schema change is intentional, or switch to `warn` to accept it.
 
 ---
 

@@ -70,6 +70,10 @@ impl EngineTypes for OracleEngine {
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
         None
     }
+
+    fn stops_a_delete(&self, _native: &str) -> bool {
+        false
+    }
 }
 
 /// Whether a native type is a `NUMBER`, of any precision.
@@ -128,6 +132,7 @@ mod tests {
             assert!(!OracleEngine.stream_refuses_unread_text(&src), "{src:?}");
         }
         assert!(OracleEngine.unordered_text_cursor().is_none());
+        assert!(!OracleEngine.stops_a_delete("text"));
     }
 
     /// The native types Oracle delivers, named as a mapping reports them.

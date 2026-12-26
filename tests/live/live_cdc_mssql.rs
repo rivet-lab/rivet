@@ -3174,6 +3174,14 @@ fn legacy_lob_delete_refusal_remedy_delivers_the_deleted_values() {
     s.sql(&format!(
         "INSERT INTO dbo.{table} VALUES (1, 'gone-t', N'gone-nt', 0xAB01), (2, 'kept-t', N'kept-nt', 0xAB02)"
     ));
+    let warned = |rig: &Rig| {
+        let out = rig.cli(&["check"]);
+        assert!(out.status.success(), "a stream that can start passes check");
+        String::from_utf8_lossy(&out.stderr).contains(
+            "stops the stream with RIVET_SOURCE_CDC_PREREQUISITE: the change table holds no value for the legacy column(s) t, nt, im",
+        )
+    };
+    assert!(warned(&s.rig), "check warns before the first delete");
     s.sql(&format!("DELETE FROM dbo.{table} WHERE id=1"));
     s.settle();
     let out = s.rig.run();
@@ -3218,6 +3226,10 @@ fn legacy_lob_delete_refusal_remedy_delivers_the_deleted_values() {
     s.rig
         .replace_cdc_line("capture_instance:", &format!("capture_instance: {ci2}"));
     follow_rebaseline_remedy(&mut s.rig, false);
+    assert!(
+        !warned(&s.rig),
+        "the converted table has nothing to warn of"
+    );
     let dest = s.rig.out_dir();
     let snap = read_all_parts(&dest.join("snapshot"));
     assert_eq!(

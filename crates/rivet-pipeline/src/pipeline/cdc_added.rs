@@ -1,11 +1,11 @@
 //! A column added to a captured table whose earlier rows hold values the log never carried.
 
-use crate::config::{Config, ExportConfig};
+use crate::config::{Config, ExportConfig, SchemaDriftPolicy};
 use crate::error::{Result, codes};
 use crate::pipeline::cdc::CaptureMeta;
 use crate::pipeline::cdc_job::{cdc_drift_key, cdc_tables, resolve_grants, snapshot_targets};
 use crate::pipeline::schema_drift::{
-    AbsentColumns, check_from_cdc_mappings, delivered_columns, migrate_baseline,
+    BaselineOf, check_from_cdc_mappings, delivered_columns, migrate_baseline,
 };
 use crate::source::catalog::Catalog;
 use crate::source::cdc::value::RivetValue;
@@ -164,7 +164,7 @@ impl Known {
         table: &str,
         mappings: &[TypeMapping],
     ) -> Result<Self> {
-        migrate_baseline(state, pending, key, mappings, AbsentColumns::Drift);
+        migrate_baseline(state, pending, key, mappings, BaselineOf::Written);
         if let Some(columns) = pending.effective(state, key)? {
             return Ok(Self {
                 columns: Some(columns),
@@ -224,6 +224,7 @@ impl Known {
 struct Ahead {
     label: String,
     key: String,
+    mappings: Vec<TypeMapping>,
     known: Known,
     settled: Settled,
 }
@@ -281,6 +282,7 @@ fn look_ahead(
         each(Ahead {
             label: target.label,
             key,
+            mappings,
             known,
             settled,
         })?;
@@ -297,7 +299,15 @@ pub(super) fn refuse_ahead(
     pending: &[usize],
 ) -> Result<()> {
     look_ahead(engines, config, export, state, pending, |t| {
-        t.settled.refuse_unlogged(&export.name, &t.label)
+        t.settled.refuse_unlogged(&export.name, &t.label)?;
+        let policy = export.on_schema_drift;
+        if policy != SchemaDriftPolicy::Fail || seeded!("check-skips-the-stream-drift", true, false)
+        {
+            return Ok(());
+        }
+        let mut held = PendingBaselines::default();
+        let columns = &t.settled.columns;
+        check_from_cdc_mappings(state, &t.key, &t.mappings, columns, policy, &mut held)
     })
 }
 
@@ -381,6 +391,26 @@ mod tests {
         state.store_schema("e/t", &[col("id")]).unwrap();
         let later = known(&state, &now).with(&taken, delivered_columns(&now));
         assert_eq!(later, ["id", "b"].map(col));
+    }
+
+    /// A stream no run read before is asked nothing; a record that cannot be read is refused before a source is opened.
+    #[test]
+    fn an_unreadable_record_is_refused_ahead_of_the_run() {
+        let config = Config::from_yaml(
+            "source: {type: postgres, url: 'postgresql://h/d'}\nexports: [{name: e, table: t, mode: cdc, \
+             format: parquet, cdc: {slot: s, checkpoint: ./ck}, destination: {type: local, path: /tmp/x}}]\n",
+        )
+        .unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let ahead = || {
+            let engines = crate::pipeline::TEST_ENGINES;
+            refuse_ahead(engines, &config, &config.exports[0], &state, &[])
+        };
+        ahead().unwrap();
+        let key = cdc_drift_key("e", "t", false);
+        state.store_schema(&key, &[col("id")]).unwrap();
+        state.exec_for_test("UPDATE export_schema SET columns_json = '{broken'");
+        crate::error::assert_coded(&ahead().unwrap_err(), "RIVET_STATE_RECORD_UNREADABLE", 1);
     }
 
     /// `known` settled against a catalog that tells `filled`, for a stream that loads into `target` if any.
