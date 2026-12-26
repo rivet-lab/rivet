@@ -91,7 +91,8 @@ const INSERT_PIN: usize = 1455; // ratchet-pin: statement-insert (review 2027-02
 const DROP_PIN: usize = 791; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
-const CREATE_USER_PIN: usize = 64; // ratchet-pin: statement-create-user (review 2027-02-01)
+// 64 -> 63 (2026-12-26): the two Oracle accounts are made by one `OracleUser`.
+const CREATE_USER_PIN: usize = 63; // ratchet-pin: statement-create-user (review 2027-02-01)
 
 // 69 -> 67 (2026-12-17): the rivet database is created in one place for mssql-cdc and mssql-governor; H14 step 2 seeds the rest, step 4 removes ensure_fixture_schemas.
 // 67 -> 64 (2026-12-17): ADR-0043 H14 step 2, the SQL Server seed, the AG setup and the batch stand no longer spell CREATE DATABASE.
