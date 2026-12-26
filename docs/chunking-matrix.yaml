@@ -415,9 +415,14 @@ scenarios:
     mongo: { test: snapshot_full_mongo }
 
   - id: snapshot_full__oracle_every_seeded_table
-    what: "Oracle: every seeded table exports with the Parquet row count equal to its COUNT(*); a repeated run is not graded."
+    what: "Oracle: every seeded table but the two widest exports with the Parquet row count equal to its COUNT(*); a repeated run is not graded."
     varies: none
     cell: { test: every_seeded_oracle_table_exports_every_row }
+
+  - id: snapshot_full__oracle_wide_seeded_tables
+    what: "Oracle: the two widest seeded tables export with the Parquet row count equal to its COUNT(*); a repeated run is not graded."
+    varies: none
+    cell: { test: every_wide_seeded_oracle_table_exports_every_row }
 
   - id: incremental_cursor
     what: "`mode: incremental` on a timestamp cursor: an unchanged second run adds nothing and the run after an insert delivers exactly the new rows in one more file."

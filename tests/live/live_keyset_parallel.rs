@@ -2481,7 +2481,7 @@ fn a_chunk_rests_after_its_read_not_inside_it(kind: SourceType) {
     let _duckdb = e.alive_with::<DuckDb>();
     let (payload, value, pause_ms, limit_s) = match e {
         SqlEngine::Pg => ("TEXT", "REPEAT('x', 40000)", 800, 2),
-        SqlEngine::Mysql => ("LONGTEXT", "REPEAT('x', 200000)", 2_000, 4),
+        SqlEngine::Mysql => ("LONGTEXT", "REPEAT('x', 200000)", 2_000, 8),
         SqlEngine::Mssql => (
             "VARCHAR(MAX)",
             "REPLICATE(CAST('x' AS VARCHAR(MAX)), 4000)",

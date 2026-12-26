@@ -344,12 +344,20 @@ fn a_run_on_a_hundred_thousand_run_ledger_is_not_slowed_by_the_history() {
     let url = db.url();
     let (rig, _t) = checkpointed("st_big", 5000);
     let env = [("RIVET_STATE_URL", url.as_str())];
-    let t0 = std::time::Instant::now();
-    assert!(
-        rig.run_args_env(&[], &env).status.success(),
-        "fixture: the empty-ledger run"
-    );
-    let empty = t0.elapsed();
+    let timed_run = || {
+        let mut run = rig.spawn_args_env(&[], &env);
+        let t0 = std::time::Instant::now();
+        run.exited();
+        let took = t0.elapsed();
+        let out = run.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        took
+    };
+    let empty = timed_run();
     let mut c = db.client();
     let export: String = c
         .query_one("SELECT export_name FROM run_status LIMIT 1", &[])
@@ -364,14 +372,7 @@ fn a_run_on_a_hundred_thousand_run_ledger_is_not_slowed_by_the_history() {
            FROM generate_series(1, 100000) g;"
     ))
     .unwrap();
-    let t1 = std::time::Instant::now();
-    let out = rig.run_args_env(&[], &env);
-    let loaded = t1.elapsed();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let loaded = timed_run();
     assert_wall_clock(
         loaded,
         empty * 3 + std::time::Duration::from_secs(2),

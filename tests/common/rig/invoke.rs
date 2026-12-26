@@ -635,6 +635,11 @@ impl Spawned<'_> {
         Ok(status)
     }
 
+    /// Waits for the exit and leaves the grade to a later [`Spawned::wait`], so a clock around it times the run alone.
+    pub fn exited(&mut self) {
+        self.child.wait().expect("wait for rivet");
+    }
+
     /// [`std::process::Child::try_wait`], then grade the run once it has exited.
     pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
         let status = self.child.try_wait()?;

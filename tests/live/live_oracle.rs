@@ -450,15 +450,33 @@ fn the_oracle_seed_lists_every_table_it_creates() {
     );
 }
 
-/// Every table the Oracle seeds create exports in full: Parquet row count == the database's own `COUNT(*)`.
+/// The seeded tables whose rows take as long to grade as all the others together.
+const WIDE_SEEDED: [&str; 2] = ["page_views", "content_items"];
+
+/// Every table the Oracle seeds create, but for the two of [`WIDE_SEEDED`], exports in full.
 #[test]
 #[ignore = "live: requires docker compose oracle + make seed-oracle"]
 fn every_seeded_oracle_table_exports_every_row() {
+    let (wide, others): (Vec<_>, Vec<_>) = seeded_oracle_tables()
+        .into_iter()
+        .partition(|t| WIDE_SEEDED.contains(&t.as_str()));
+    assert_eq!(wide, WIDE_SEEDED, "the other half grades these");
+    assert!(others.len() >= 13, "seed missing? tables: {others:?}");
+    assert_tables_export_every_row(&others);
+}
+
+/// The two tables of [`WIDE_SEEDED`] export in full.
+#[test]
+#[ignore = "live: requires docker compose oracle + make seed-oracle"]
+fn every_wide_seeded_oracle_table_exports_every_row() {
+    assert_tables_export_every_row(&WIDE_SEEDED);
+}
+
+/// Each of `tables` exports in full: Parquet row count == the database's own `COUNT(*)`.
+fn assert_tables_export_every_row(tables: &[impl AsRef<str>]) {
     let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
-    let tables = seeded_oracle_tables();
-    assert!(tables.len() >= 15, "seed missing? tables: {tables:?}");
     let mut failures = Vec::new();
-    for table in &tables {
+    for table in tables.iter().map(AsRef::as_ref) {
         let want: usize = ora_text_rows(&format!("SELECT TO_CHAR(COUNT(*)) FROM {table}"))[0][0]
             .as_deref()
             .unwrap()
