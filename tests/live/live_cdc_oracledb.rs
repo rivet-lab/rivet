@@ -287,6 +287,35 @@ fn oracle_cdc_steady_state_run_opens_no_extra_source_connection() {
     );
 }
 
+/// A run of a login that holds every right to mine never lists its rights, a read that costs the server more than the mining itself.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_login_that_may_mine_does_not_list_its_rights() {
+    let oracle = needs::<InTurn<Oracle>>();
+    let d = tempfile::tempdir().unwrap();
+    let t = cdc_table("ora_rights", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let root = oracle
+        .url()
+        .replace("rivet:rivet@", "system:rivet@")
+        .replace("/FREEPDB1", "/FREE");
+    let ran = |text: &str| -> i64 {
+        let sql = format!(
+            "SELECT TO_CHAR(NVL(SUM(executions), 0)) FROM v$sql \
+              WHERE parsing_schema_name = 'C##RIVETCDC' AND sql_text LIKE '{text}'"
+        );
+        let rows = ora_text_rows_on(&root, &sql);
+        rows[0][0].as_deref().unwrap().parse().unwrap()
+    };
+    let (listing, probe) = (
+        "SELECT object_name FROM all_objects%V_$LOGMNR_CONTENTS%",
+        "DECLARE n NUMBER; BEGIN %DBMS_LOGMNR%",
+    );
+    let listed = ran(listing);
+    rig(&t, &d.path().join("cdc.ckpt"), &d.path().join("out")).run_ok();
+    assert!(ran(probe) > 0, "the run asked for its rights by the probe");
+    assert_eq!(ran(listing), listed, "the rights were listed");
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_orders_the_changes_of_one_transaction() {
