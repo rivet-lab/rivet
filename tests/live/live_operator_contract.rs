@@ -2164,24 +2164,47 @@ fn a_stream_its_login_may_not_read_is_refused_by_every_command(kind: SourceType)
     });
 }
 
-/// Hands `judge` a change stream of the source `kind` per right to read the log that its login lacks.
-pub(crate) fn each_missing_log_right(kind: SourceType, judge: RightJudge<'_>) {
+/// The stand entry of the logins of [`each_missing_log_right`], the scope they take it in, and what hands their streams to a judge.
+type LogRights = (((&'static str, &'static str), Scope), fn(RightJudge<'_>));
+
+/// The [`LogRights`] of the source `kind`.
+fn log_rights(kind: SourceType) -> LogRights {
+    let shared = (stream_entry(kind), Scope::ObjectsOnly);
     match kind {
-        SourceType::Postgres => crate::live_cdc::a_stream_waits_for_each_right(judge),
-        SourceType::Mysql => crate::live_cdc_column_grants::a_stream_waits_for_each_right(judge),
-        SourceType::Mssql => {
-            crate::live_cdc_column_grants_mssql::a_stream_waits_for_each_right(judge)
-        }
+        SourceType::Postgres => (shared, crate::live_cdc::a_stream_waits_for_each_right),
+        SourceType::Mysql => (
+            shared,
+            crate::live_cdc_column_grants::a_stream_waits_for_each_right,
+        ),
+        SourceType::Mssql => (
+            (stream_entry(kind), Scope::InTurn),
+            crate::live_cdc_column_grants_mssql::a_stream_waits_for_each_right,
+        ),
         #[cfg(not(feature = "oracle"))]
         SourceType::Oracle => unreachable!("the Oracle cell needs the `oracle` feature"),
         #[cfg(feature = "oracle")]
-        SourceType::Oracle => {
-            crate::live_cdc_column_grants_oracle::a_stream_waits_for_each_right(judge)
-        }
-        SourceType::Mongo => {
-            crate::live_cdc_column_grants_mongo::a_stream_waits_for_each_right(judge)
-        }
+        SourceType::Oracle => (
+            shared,
+            crate::live_cdc_column_grants_oracle::a_stream_waits_for_each_right,
+        ),
+        SourceType::Mongo => (
+            (
+                (MongoAuthRs::NAME, MongoAuthRs::SERVICE),
+                Scope::ObjectsOnly,
+            ),
+            crate::live_cdc_column_grants_mongo::a_stream_waits_for_each_right,
+        ),
     }
+}
+
+/// The stand entry the logins of [`each_missing_log_right`] live on, and the scope they take it in.
+pub(crate) fn log_right_entry(kind: SourceType) -> ((&'static str, &'static str), Scope) {
+    log_rights(kind).0
+}
+
+/// Hands `judge` a change stream of the source `kind` per right to read the log that its login lacks.
+pub(crate) fn each_missing_log_right(kind: SourceType, judge: RightJudge<'_>) {
+    log_rights(kind).1(judge)
 }
 
 /// A stream over a column whose name is lower case and starts with an underscore delivers its changes.

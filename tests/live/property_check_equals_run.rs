@@ -1,12 +1,13 @@
 //! Property check_equals_run: every pre-run command passes only what `run` (or `apply`) will do; one generated matrix, graded by exit class and registry code.
 
 use crate::common::need::{
-    Azurite, FakeGcs, Minio, Mongo, between_steps, needs, needs_beside, source_entry, stream_entry,
+    Azurite, FakeGcs, Minio, Mongo, Scope, between_steps, needs, needs_scoped, source_entry,
+    stream_entry,
 };
 use crate::common::*;
 use crate::live_cdc::cdc_trio;
 use crate::live_operator_contract::{
-    another_config_reads_the_checkpoint, checkpoint_stream, each_missing_log_right,
+    another_config_reads_the_checkpoint, checkpoint_stream, each_missing_log_right, log_right_entry,
 };
 use rivet::config::{ExportMode, SourceType};
 use rivet_core::facade::types::target::ExportTarget;
@@ -1985,6 +1986,7 @@ fn native(e: SourceType, ty: &str) -> Result<(&'static str, &'static str), Strin
 /// One cell per source type: a one-row table with a native column of that type, plus `rivet init` over it.
 fn run_type_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceType) {
     for ty in source_types() {
+        between_steps();
         let key = format!("{}/full/type-{}/-", engine_key(e), snake(&ty));
         let (ddl, lit) = match native(e, &ty) {
             Ok(x) => x,
@@ -2342,6 +2344,7 @@ fn provoked(o: Outcome, ev: String, code: &str) -> (Outcome, String) {
 /// One cell per setting case: a table that makes `run` refuse, graded on every pre-run command.
 fn run_setting_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceType) {
     for case in SETTING_CASES {
+        between_steps();
         let key = format!("{}/{}/{}/-", engine_key(e), mode_key(case.mode), case.key);
         if let Some(why) = setting_case_absent(e, case) {
             emit(rows, &key, Outcome::NotGraded, why);
@@ -3067,9 +3070,12 @@ fn run_one_engine_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: Sou
 fn the_live_matrix_agrees() {
     let sources: BTreeSet<_> = selected_engines()
         .into_iter()
-        .flat_map(|e| [source_entry(e), stream_entry(e)])
+        .flat_map(|e| {
+            let read = [source_entry(e), stream_entry(e)].map(|s| (s, Scope::ObjectsOnly));
+            read.into_iter().chain([log_right_entry(e)])
+        })
         .collect();
-    needs_beside::<(Minio, FakeGcs, Azurite)>(&Vec::from_iter(sources));
+    needs_scoped::<(Minio, FakeGcs, Azurite)>(&Vec::from_iter(sources));
     let codes = registry();
     let mut rows = Vec::new();
     for e in selected_engines() {
@@ -3105,12 +3111,16 @@ fn the_live_matrix_agrees() {
         run_setting_cells(&mut rows, &codes, e);
         run_bare_name_cell(&mut rows, &codes, e);
         run_type_cells(&mut rows, &codes, e);
+        between_steps();
         run_override_cells(&mut rows, &codes, e);
     }
     for e in selected_engines() {
+        between_steps();
         run_log_right_cells(&mut rows, &codes, e);
+        between_steps();
         run_one_engine_cells(&mut rows, &codes, e);
     }
+    between_steps();
     run_raw_cells(false, &live_url, &mut rows, &codes);
     run_missing_config_cells(&mut rows, &codes);
     emit_unprovoked_prior(&mut rows);
