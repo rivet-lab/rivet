@@ -1703,6 +1703,7 @@ impl OracleChangeStream {
         };
         let low_water = low_water_here(&conn)?;
         let identity = root_identity(&conn, con_name, con_dbid)?;
+        refuse_an_unreadable_log(&conn)?;
         let frontier = pin_frontier(&conn, low_water)?;
         let from = match Position::load(checkpoint)? {
             Some(pos) => resumed_from(&pos, checkpoint, &identity)?,
@@ -2335,7 +2336,7 @@ pub(crate) fn refuse_unmet_prerequisites(
     seeded!(
         "check-skips-the-right-to-read-the-log",
         Ok(()),
-        refuse_an_unreadable_log(&conn, &con_name)
+        enter_the_root(&conn, &con_name).and_then(|()| refuse_an_unreadable_log(&conn))
     )
 }
 
@@ -2357,9 +2358,8 @@ fn rights_missing(held: &[String]) -> Vec<&'static str> {
     needed.filter(|n| !held.iter().any(|h| h == n)).collect()
 }
 
-/// Refuse a login that may not switch to the root or mine there; leaves the session in the root.
-fn refuse_an_unreadable_log(conn: &Connection, con_name: &str) -> Result<()> {
-    enter_the_root(conn, con_name)?;
+/// Refuse a login that may not mine in the root, where the session is.
+fn refuse_an_unreadable_log(conn: &Connection) -> Result<()> {
     let named = MINED_WITH.map(|n| format!("'{n}'")).join(", ");
     let held = rows(
         conn,

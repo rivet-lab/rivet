@@ -846,6 +846,7 @@ impl MssqlChangeStream {
 
         let ci = &cfg.capture_instance;
         let (schema, table) = captured_relation(&rt, &mut client, ci, configured_tables)?;
+        refuse_an_unreadable_log(&rt, &mut client, ci)?;
 
         let bound = if mode.is_bounded() {
             let max: Option<String> = rt.block_on(async {
