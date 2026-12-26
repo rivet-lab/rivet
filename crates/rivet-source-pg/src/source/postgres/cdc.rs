@@ -916,11 +916,16 @@ impl PgChangeStream {
             window: Window {
                 bound,
                 barrier: barrier_nonce,
-                ..Window::default()
+                frontier: 0,
+                frontier_text: None,
+                owed_through: None,
+                exhausted: false,
             },
             cells: TextCells {
                 types,
-                ..TextCells::default()
+                written: None,
+                asked: std::collections::HashSet::new(),
+                retyped: Default::default(),
             },
             spill_dir: spill_dir.map(std::path::Path::to_path_buf),
             held: Committed::default(),
@@ -5627,9 +5632,13 @@ mod tests {
     /// The changes in hand are handed out before the stream ends, and a drain that ended reads no further batch.
     #[test]
     fn a_stream_hands_out_what_it_holds_and_ends_without_another_read() {
-        let (mut stream, _queries) = one_row_stream(10);
-        stream.fill().unwrap();
-        let change = stream.next_change().expect("a held change").unwrap();
+        let filled = || {
+            let (mut stream, _queries) = one_row_stream(10);
+            stream.fill().unwrap();
+            stream
+        };
+        assert!(filled().next_held().is_some());
+        let change = filled().next_change().expect("a held change").unwrap();
         assert_eq!(
             (change.table.as_str(), change.after, change.committed),
             ("t", Some(vec![RivetValue::Int(1)]), true)
