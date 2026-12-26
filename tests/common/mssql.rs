@@ -192,6 +192,56 @@ pub fn mssql_exec_once(sql: &str) -> Result<(), String> {
         .block_on(run_batch(1433, sql))
 }
 
+/// An open transaction on `mssql` (`:1433`) whose locks hold until it is dropped.
+pub struct MssqlOpenTransaction {
+    rt: tokio::runtime::Runtime,
+    client: Client<Compat<TcpStream>>,
+}
+
+impl MssqlOpenTransaction {
+    /// Run `sql` in a transaction and leave it open.
+    pub fn holding(sql: &str) -> Self {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("mssql: tokio runtime");
+        let client = rt.block_on(connect_at(1433));
+        let mut held = Self { rt, client };
+        let open = held.count_after(&format!("BEGIN TRAN; {sql};"));
+        assert_eq!(open, Ok(1), "the transaction is open");
+        held
+    }
+
+    /// How many transactions the session has open once `sql` has run; the server's reason when it no longer answers.
+    fn count_after(&mut self, sql: &str) -> Result<i32, String> {
+        let Self { rt, client } = self;
+        rt.block_on(async {
+            let asked = client
+                .simple_query(format!("{sql} SELECT @@TRANCOUNT"))
+                .await?;
+            asked.into_row().await
+        })
+        .map_err(|e: tiberius::error::Error| e.to_string())
+        .map(|row| row.and_then(|r| r.get(0)).unwrap_or_default())
+    }
+}
+
+impl Drop for MssqlOpenTransaction {
+    /// A cell whose transaction did not last to its end graded nothing: say what ended it.
+    fn drop(&mut self) {
+        let open = self.count_after("");
+        if open == Ok(1) {
+            return;
+        }
+        let lost = format!("the open transaction ended before the cell let it go: {open:?}");
+        if std::thread::panicking() {
+            eprintln!("{lost}");
+        } else {
+            panic!("{lost}");
+        }
+    }
+}
+
 /// As [`mssql_exec`], but against the CDC `mssql-cdc` instance (`:1434`); a batch that enables a capture instance enables CDC on the database first.
 pub fn mssql_cdc_exec(sql: &str) {
     if sql.contains("sp_cdc_enable_table") {
