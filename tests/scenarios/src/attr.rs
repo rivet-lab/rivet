@@ -8501,6 +8501,82 @@ define_scenarios! {
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_replicated_database.rs", body: "a_stream_load_over_a_log_on_one_replica", stem: "a_stream_load_over_a_log_on_one_replica" }),
     };
+    SabotageFirstLedgerRowLostFull => {
+        matrix: Sabotage,
+        id: "first_ledger_row_lost__full",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of a full export landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_full_load_whose_first_ledger_row_was_lost", stem: "a_full_load_whose_first_ledger_row_was_lost" }),
+    };
+    SabotageFirstLedgerRowLostIncremental => {
+        matrix: Sabotage,
+        id: "first_ledger_row_lost__incremental",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of an incremental export landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "an_incremental_load_whose_first_ledger_row_was_lost", stem: "an_incremental_load_whose_first_ledger_row_was_lost" }),
+    };
+    SabotageFirstLedgerRowLostKeysetIncremental => {
+        matrix: Sabotage,
+        id: "first_ledger_row_lost__keyset_incremental",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of a `keyset_incremental` export landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_keyset_incremental_load_whose_first_ledger_row_was_lost", stem: "a_keyset_incremental_load_whose_first_ledger_row_was_lost" }),
+    };
+    SabotageFirstLedgerRowLostResume => {
+        matrix: Sabotage,
+        id: "first_ledger_row_lost__resume",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of a MongoDB `resume: true` export landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        body: Body::External(External { file: "tests/live/live_load_lost_ledger_row.rs", test: "a_resume_load_whose_first_ledger_row_was_lost" }),
+    };
+    SabotageFirstLedgerRowLostCdc => {
+        matrix: Sabotage,
+        id: "first_ledger_row_lost__cdc",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: the first load of a change stream landed, its ledger row was lost and `cleanup_source` is on; the staged files stay, two loads of the next run are refused, exit 5, naming the load that is not recorded as finished, another run leaves the refusal, and the leftovers dropped, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_stream_load_whose_first_ledger_row_was_lost", stem: "a_stream_load_whose_first_ledger_row_was_lost" }),
+    };
+    SabotageLaterLedgerRowLostFull => {
+        matrix: Sabotage,
+        id: "later_ledger_row_lost__full",
+        what: "the third load of a full export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_full_load_whose_later_ledger_row_was_lost", stem: "a_full_load_whose_later_ledger_row_was_lost" }),
+    };
+    SabotageLaterLedgerRowLostIncremental => {
+        matrix: Sabotage,
+        id: "later_ledger_row_lost__incremental",
+        what: "the third load of an incremental export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "an_incremental_load_whose_later_ledger_row_was_lost", stem: "an_incremental_load_whose_later_ledger_row_was_lost" }),
+    };
+    SabotageLaterLedgerRowLostKeysetIncremental => {
+        matrix: Sabotage,
+        id: "later_ledger_row_lost__keyset_incremental",
+        what: "the third load of a `keyset_incremental` export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_keyset_incremental_load_whose_later_ledger_row_was_lost", stem: "a_keyset_incremental_load_whose_later_ledger_row_was_lost" }),
+    };
+    SabotageLaterLedgerRowLostResume => {
+        matrix: Sabotage,
+        id: "later_ledger_row_lost__resume",
+        what: "the third load of a MongoDB `resume: true` export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_load_lost_ledger_row.rs", test: "a_resume_load_whose_later_ledger_row_was_lost" }),
+    };
+    SabotageLaterLedgerRowLostCdc => {
+        matrix: Sabotage,
+        id: "later_ledger_row_lost__cdc",
+        what: "the third load of a change stream into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once",
+        codes: &[],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_stream_load_whose_later_ledger_row_was_lost", stem: "a_stream_load_whose_later_ledger_row_was_lost" }),
+    };
     SabotageRefusalLoadTargetNotRivets => {
         matrix: Sabotage,
         id: "refusal_load_target_not_rivets",

@@ -6750,6 +6750,82 @@ seeds:
       snowflake:
         na: "the seed edits the orchestrated pre-write check (refuse_unholdable_parts), which checks only a BigQuery plan: Snowflake holds a NULL list as a NULL"
 
+  - name: cleanup-deletes-what-the-ledger-lost
+    class: "`cleanup_source` deletes the staged files of a load whose ledger row was not written: the ledger counts its runs as not loaded, and nothing is left to load them from, exit 0"
+    history: "found 2026-12-26 on main 5ad186a9: a first load whose ledger write failed left 0 staged files, and the printed remedy (drop the table, load again) served 20 of 40 rows into ClickHouse, exit 0"
+    scope: source
+    switch: cleanup-deletes-what-the-ledger-lost
+    engines:
+      postgres:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_postgres
+          - an_incremental_load_whose_first_ledger_row_was_lost_postgres
+          - a_keyset_incremental_load_whose_first_ledger_row_was_lost_postgres
+          - a_stream_load_whose_first_ledger_row_was_lost_postgres
+      mysql:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_mysql
+          - an_incremental_load_whose_first_ledger_row_was_lost_mysql
+          - a_keyset_incremental_load_whose_first_ledger_row_was_lost_mysql
+          - a_stream_load_whose_first_ledger_row_was_lost_mysql
+      mssql:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_mssql
+          - an_incremental_load_whose_first_ledger_row_was_lost_mssql
+          - a_keyset_incremental_load_whose_first_ledger_row_was_lost_mssql
+          - a_stream_load_whose_first_ledger_row_was_lost_mssql
+      mongo:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_mongo
+          - a_stream_load_whose_first_ledger_row_was_lost_mongo
+          - a_resume_load_whose_first_ledger_row_was_lost
+      oracle:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_oracle
+          - an_incremental_load_whose_first_ledger_row_was_lost_oracle
+          - a_keyset_incremental_load_whose_first_ledger_row_was_lost_oracle
+          - a_stream_load_whose_first_ledger_row_was_lost_oracle
+      lib:
+        cells: ["lib:a_lost_ledger_row_keeps_the_staged_files_for_the_load_that_follows"]
+
+  - name: unfinished-first-load-reads-as-foreign
+    class: "a table left by a rivet load whose ledger row was lost or never finished is refused as one the ledger knows nothing about, so the refusal does not name its cause"
+    history: "found 2026-12-26 on main 5ad186a9: the ledger held the `writing` row of the load, and the refusal said it had no record of it"
+    scope: source
+    switch: unfinished-first-load-reads-as-foreign
+    engines:
+      postgres:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_postgres
+          - an_incremental_load_whose_first_ledger_row_was_lost_postgres
+          - a_keyset_incremental_load_whose_first_ledger_row_was_lost_postgres
+          - a_stream_load_whose_first_ledger_row_was_lost_postgres
+      mysql:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_mysql
+          - an_incremental_load_whose_first_ledger_row_was_lost_mysql
+          - a_keyset_incremental_load_whose_first_ledger_row_was_lost_mysql
+          - a_stream_load_whose_first_ledger_row_was_lost_mysql
+      mssql:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_mssql
+          - an_incremental_load_whose_first_ledger_row_was_lost_mssql
+          - a_keyset_incremental_load_whose_first_ledger_row_was_lost_mssql
+          - a_stream_load_whose_first_ledger_row_was_lost_mssql
+      mongo:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_mongo
+          - a_stream_load_whose_first_ledger_row_was_lost_mongo
+          - a_resume_load_whose_first_ledger_row_was_lost
+      oracle:
+        cells:
+          - a_full_load_whose_first_ledger_row_was_lost_oracle
+          - an_incremental_load_whose_first_ledger_row_was_lost_oracle
+          - a_keyset_incremental_load_whose_first_ledger_row_was_lost_oracle
+          - a_stream_load_whose_first_ledger_row_was_lost_oracle
+      lib:
+        cells: ["lib:a_load_that_never_finished_is_refused_by_that_cause_on_every_cycle"]
+
   - name: cleanup-removes-a-pointer-that-changed-hands
     class: "`cleanup_source` removes a directory's canonical manifest.json and _SUCCESS on the strength of a read taken before the warehouse jobs ran, so an extract that commits during the jobs loses its markers and the dataset reads as not whole, exit 0"
     history: "found 2026-11-01 by a rivet-verifier probe of cleanup_target_leased (canonical_run_id read once, maybe_cleanup removes unconditionally); RED on main 2026-11-01 (lib cell: r2's canonical manifest.json absent after the load cleaned r1)"
@@ -6757,7 +6833,7 @@ seeds:
     switch: cleanup-removes-a-pointer-that-changed-hands
     engines:
       postgres:
-        na: "the load driver never reads the source engine: one code path (maybe_cleanup), graded by the lib cells"
+        na: "the load driver never reads the source engine: one code path (StagedCleanup::run), graded by the lib cells"
       mysql:
         na: "the load driver never reads the source engine: one code path (maybe_cleanup), graded by the lib cells"
       mssql:
@@ -6769,7 +6845,7 @@ seeds:
       lib:
         cells:
           - "lib:a_run_committed_during_the_jobs_keeps_its_canonical_markers_through_cleanup"
-          - "lib:every_driver_leaves_a_canonical_pointer_that_changed_hands_during_the_jobs"
+          - "lib:every_path_cleans_its_own_runs_and_spares_one_committed_during_the_jobs"
           - "lib:a_stateless_cleanup_keeps_a_pair_committed_after_the_plan"
           - "lib:a_canonical_unreadable_at_delete_time_stays_with_its_marker"
 

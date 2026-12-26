@@ -70,7 +70,7 @@ pub fn compact_gate(
              table nor a view"
             ),
         ),
-        (ObjectKind::Table, Ownership::Foreign) => CompactGate::Refuse(
+        (ObjectKind::Table, Ownership::Foreign | Ownership::Unfinished) => CompactGate::Refuse(
             crate::error::codes::LOAD_TARGET_NOT_RIVETS,
             format!(
                 "refusing to compact `{buffer_fqtn}` into `{base_fqtn}`: it exists, and this state \
