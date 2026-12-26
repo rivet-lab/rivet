@@ -617,7 +617,7 @@ pub fn decode_resume_token(
     v: &serde_json::Value,
 ) -> Result<mongodb::change_stream::event::ResumeToken> {
     if let Some(hex) = v.get("rt").and_then(|x| x.as_str()) {
-        let bytes = super::hex_to_bytes(hex).map_err(damaged_token)?;
+        let bytes = crate::source::mongo::hex_to_bytes(hex).map_err(damaged_token)?;
         let doc = Document::from_reader(&bytes[..]).map_err(damaged_token)?;
         return mongodb::bson::from_bson(mongodb::bson::Bson::Document(doc)).map_err(damaged_token);
     }
@@ -1804,7 +1804,9 @@ mod error_code_tests {
     #[test]
     fn a_damaged_resume_token_is_refused_as_the_checkpoint_it_is() {
         for rt in ["00ff", "0", "zz", "\u{e9}"] {
-            let err = super::decode_resume_token(&serde_json::json!({ "rt": rt })).unwrap_err();
+            let err =
+                crate::source::mongo::cdc::decode_resume_token(&serde_json::json!({ "rt": rt }))
+                    .unwrap_err();
             crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
             let shown = format!(
                 "{:#}",

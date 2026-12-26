@@ -1445,7 +1445,7 @@ mod tests {
                 message: "Query execution was interrupted, max_execution_time exceeded".into(),
                 code,
             });
-            assert_eq!(super::is_statement_timeout(&said), timeout, "{code}");
+            assert_eq!(crate::mysql::is_statement_timeout(&said), timeout, "{code}");
         }
     }
 

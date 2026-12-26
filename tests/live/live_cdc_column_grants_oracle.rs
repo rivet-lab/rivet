@@ -2,10 +2,10 @@
 
 use std::path::Path;
 
-use super::live_cdc_column_grants::a_hidden_cursor_or_chunk_column_is_refused;
 use super::live_cdc_oracledb::cdc_table;
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_column_grants::a_hidden_cursor_or_chunk_column_is_refused;
 
 const SECRET: &str = "SECRET-";
 const BOUNDARY_TEXT: &str = "columns_from: grants - batch reads are enforced by the server (a column the \

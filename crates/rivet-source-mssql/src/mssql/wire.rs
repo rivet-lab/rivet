@@ -125,7 +125,7 @@ mod tests {
             .expect("a runtime");
         runtime.block_on(async {
             let tcp = tokio::net::TcpStream::connect(at).await.expect("connected");
-            let (mut wire, lost) = super::Wire::watch(tcp);
+            let (mut wire, lost) = crate::mssql::wire::Wire::watch(tcp);
             assert_eq!(wire.read(&mut []).await.expect("an empty read"), 0);
             assert!(!lost.seen(), "a full buffer");
             wire.shutdown().await.expect("a shutdown");

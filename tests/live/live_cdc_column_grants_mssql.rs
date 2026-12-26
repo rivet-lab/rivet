@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use super::live_cdc_column_grants::a_hidden_cursor_or_chunk_column_is_refused;
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_column_grants::a_hidden_cursor_or_chunk_column_is_refused;
 
 const SECRET: &str = "SECRET-";
 const PW: &str = "Cg_Passw0rd1";
