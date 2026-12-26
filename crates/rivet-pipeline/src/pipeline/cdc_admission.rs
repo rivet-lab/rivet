@@ -344,7 +344,7 @@ impl Baselines {
         };
         let target = self.targets.get(i).ok_or_else(|| no_flag(i))?;
         let t = &target.label;
-        let snap = super::finalize::destination_uri_for_manifest(&target.dcfg);
+        let snap = crate::pipeline::finalize::destination_uri_for_manifest(&target.dcfg);
         let snap = snap.trim_end_matches('/');
         let dir = snap.strip_suffix("/snapshot").unwrap_or(snap);
         crate::rivet_bail!(

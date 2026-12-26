@@ -5,7 +5,7 @@ use arrow::datatypes::i256;
 /// Format a scaled `Decimal128` value as exact decimal text (no float).
 pub fn scaled_i128_to_decimal_str(value: i128, scale: i8) -> String {
     if scale < 0 {
-        return super::decimal_plain(value, scale);
+        return crate::types::decimal_plain(value, scale);
     }
     #[expect(clippy::as_conversions)]
     let scale_u = scale as u32;

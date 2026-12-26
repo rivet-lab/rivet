@@ -3,11 +3,11 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::super::commit::{PartKind, PartRecord, UnitId};
-use super::super::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, drive_chunk};
 use super::super::{RunSummary, progress::ChunkProgress};
 use super::{ChunkSource, chunked_plan, config_hint, ensure_chunk_checkpoint_plan};
 use crate::error::Result;
+use crate::pipeline::commit::{PartKind, PartRecord, UnitId};
+use crate::pipeline::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, drive_chunk};
 use crate::plan::ResolvedRunPlan;
 use crate::resource;
 use crate::state::StateStore;

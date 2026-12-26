@@ -361,7 +361,7 @@ const METRIC_COLUMNS: &str = "export_name, run_id, run_at, duration_ms, total_ro
     status, error_message, tuning_profile, format, mode, files_produced, bytes_written, retries, \
     validated, schema_changed, bytes_read, source_type, skip_reason";
 
-fn metric_from_row(r: &super::row::StateRow<'_>) -> ExportMetric {
+fn metric_from_row(r: &crate::state::row::StateRow<'_>) -> ExportMetric {
     ExportMetric {
         export_name: r.text(0),
         run_id: r.opt_text(1),

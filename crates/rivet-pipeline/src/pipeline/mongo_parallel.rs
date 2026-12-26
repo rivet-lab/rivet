@@ -12,7 +12,7 @@ pub(crate) fn run_mongo_parallel(
     summary: &mut RunSummary,
     state: &StateStore,
 ) -> Result<()> {
-    let kp = super::keyset::keyset_plan(plan)?;
+    let kp = crate::pipeline::keyset::keyset_plan(plan)?;
     let parallel = kp.parallel.max(1);
     let url = plan.source.resolve_url()?;
     let collection = crate::sql::strip_select_star_from(&plan.base_query).ok_or_else(|| {
