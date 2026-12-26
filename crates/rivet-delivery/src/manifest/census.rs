@@ -45,10 +45,10 @@ impl<'a> ManifestCensus<'a> {
     pub fn new(keyed: &'a [(String, RunManifest)]) -> Self {
         let runs = keep_one_per_run(keyed)
             .into_iter()
+            .zip(keyed)
             .enumerate()
-            .filter(|(_, keep)| *keep)
-            .map(|(index, _)| {
-                let (key, manifest) = &keyed[index];
+            .filter(|(_, (keep, _))| *keep)
+            .map(|(index, (_, (key, manifest)))| {
                 let family = identity_family(manifest, keyed);
                 CensusRun {
                     index,

@@ -19,13 +19,16 @@ fn folded_from_non_ascii(c: u8) -> bool {
     })
 }
 
-/// Whether `name` (at most 127 bytes, as a MySQL identifier is) is a part of `text`, folding ASCII case and letting one non-ASCII character stand for the letters the server folds, in one pass over `text`.
+/// Whether `name` (at most 127 bytes) is a part of `text`, folding ASCII case, taking any other byte as written and letting one non-ASCII character stand for the letters the server folds, in one pass over `text`.
 fn folds_inside(name: &str, text: &[u8]) -> bool {
-    let mut masks = [0u128; 128];
+    let mut masks = [0u128; 256];
     let mut stands = 0u128;
     for (j, c) in name.bytes().enumerate() {
-        masks[usize::from(c.to_ascii_lowercase())] |= 1 << j;
-        masks[usize::from(c.to_ascii_uppercase())] |= 1 << j;
+        for byte in [c.to_ascii_lowercase(), c.to_ascii_uppercase()] {
+            if let Some(mask) = masks.get_mut(usize::from(byte)) {
+                *mask |= 1 << j;
+            }
+        }
         if folded_from_non_ascii(c) {
             stands |= 1 << j;
         }
@@ -33,10 +36,10 @@ fn folds_inside(name: &str, text: &[u8]) -> bool {
     let goal = 1u128 << name.len();
     let (mut matched, mut whole, mut lead) = (1u128, [0u128; 4], [0u128; 4]);
     for &x in text {
-        let mut next = 1u128;
+        let own = masks.get(usize::from(x)).copied().unwrap_or_default();
+        let mut next = 1u128 | (matched & own) << 1;
         let (mut next_whole, mut next_lead) = ([0u128; 4], [0u128; 4]);
         if x < 0x80 {
-            next |= (matched & masks[usize::from(x)]) << 1;
             if is_trail(x) {
                 next_whole = lead;
             }
@@ -184,7 +187,7 @@ pub(super) fn folded(name: &str, byte_per_char: bool, spelling: Spelling) -> Str
         match spelled {
             Some((seq, letter)) => {
                 out.push(*letter);
-                rest = &rest[seq.len()..];
+                rest = rest.get(seq.len()..).unwrap_or_default();
             }
             None => {
                 out.push(first.to_ascii_lowercase());
@@ -229,6 +232,17 @@ mod tests {
         let stmt = format!("TRUNCATE TABLE shop.`{KELVIN}inds`");
         assert!(mentions_name(true, "kinds", stmt.as_bytes()));
         assert!(!mentions_name(false, "kinds", stmt.as_bytes()));
+    }
+
+    /// A name that holds non-ASCII letters is found where it is written and nowhere else.
+    #[test]
+    fn a_non_ascii_name_is_found_as_it_is_written() {
+        for name in ["θέσεις_items", "bücher_kinds"] {
+            let named = format!("TRUNCATE TABLE shop.`{}`", name.to_ascii_uppercase());
+            assert!(mentions_name(true, name, named.as_bytes()), "{name}");
+        }
+        let other = "TRUNCATE TABLE shop.`υπόλοιπα_items`";
+        assert!(!mentions_name(true, "θέσεις_items", other.as_bytes()));
     }
 
     /// ASCII case folds either way and the length must agree.

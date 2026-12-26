@@ -162,9 +162,11 @@ pub(crate) use crate::config::resolve::format_bytes;
 
 /// Strip the trailing recovery-hint portion of a chunked-pipeline error message produced by `pipeline::chunked`.
 pub fn strip_chunked_recovery_hint(msg: &str) -> (&str, bool) {
-    let cut = msg.rfind("`rivet ").and_then(|last| msg[..last].find("; "));
+    let cut = msg
+        .rfind("`rivet ")
+        .and_then(|last| msg.get(..last)?.split_once("; "));
     match cut {
-        Some(at) => (&msg[..at], true),
+        Some((head, _)) => (head, true),
         None => (msg, false),
     }
 }

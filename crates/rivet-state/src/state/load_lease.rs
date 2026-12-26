@@ -316,9 +316,9 @@ pub(super) fn host_name() -> String {
     #[expect(unsafe_code, reason = "gethostname has no safe spelling in std")]
     // SAFETY: `buf` is writable for the `buf.len()` bytes passed.
     let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
-    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let name = buf.split(|&b| b == 0).next().unwrap_or_default();
     if rc == 0 {
-        String::from_utf8_lossy(&buf[..end]).into_owned()
+        String::from_utf8_lossy(name).into_owned()
     } else {
         String::new()
     }

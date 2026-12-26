@@ -429,14 +429,10 @@ pub fn reread_column_checksums(
             };
             let key_col = key_col_name.and_then(|n| batch.schema().index_of(n).ok());
             let key_arr = key_col.map(|k| batch.column(k).clone());
-            let sums: Vec<u64> = batch
-                .columns()
-                .iter()
-                .map(|c| column_xxh3_with(c.as_ref(), key_arr.as_deref(), fold))
-                .collect();
-            for (i, f) in batch.schema().fields().iter().enumerate() {
+            for (f, column) in batch.schema().fields().iter().zip(batch.columns()) {
+                let sum = column_xxh3_with(column.as_ref(), key_arr.as_deref(), fold);
                 let e = actual.entry(f.name().clone()).or_insert(0);
-                *e = fold.combine(*e, sums[i]);
+                *e = fold.combine(*e, sum);
             }
         }
     }

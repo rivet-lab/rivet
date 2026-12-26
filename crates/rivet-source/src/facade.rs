@@ -142,7 +142,7 @@ pub mod source {
         };
     }
     pub mod partition_bucket {
-        pub use crate::source::partition_bucket::bucket_of;
+        pub use crate::source::partition_bucket::{bucket_of, range_index};
     }
     pub mod preflight {
         pub use crate::source::preflight::{

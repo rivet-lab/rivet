@@ -193,7 +193,8 @@ impl ClickhouseLoader {
     fn post(&self, params: &[(&str, &str)], body: bytes::Bytes, repeat: Repeat) -> Result<String> {
         let pass = self.password()?;
         let client = self.client()?;
-        for attempt in 1..=MAX_ATTEMPTS {
+        let mut attempt = 1_u32;
+        loop {
             let (failure, err) = match self.send_once(client, &pass, params, body.clone()) {
                 Ok(text) => return Ok(text),
                 Err(e) => e,
@@ -205,13 +206,13 @@ impl ClickhouseLoader {
                     attempt,
                     0,
                 )));
+                attempt += 1;
                 continue;
             }
             return Err(err.context(format!(
                 "ClickHouse statement failed on attempt {attempt} of {MAX_ATTEMPTS}"
             )));
         }
-        unreachable!("retry_after refuses attempt {MAX_ATTEMPTS}, so the last attempt returns")
     }
 
     /// One HTTP attempt: the response text, or how it failed and why.
@@ -1558,9 +1559,10 @@ fn parquet_footer(file: &[u8]) -> Result<parquet::file::metadata::ParquetMetaDat
         .len()
         .checked_sub(TAIL + len)
         .context("the Parquet footer is longer than the file")?;
-    Ok(ParquetMetaDataReader::decode_metadata(
-        &file[start..file.len() - TAIL],
-    )?)
+    let footer = file
+        .get(start..file.len() - TAIL)
+        .context("the Parquet footer is longer than the file")?;
+    Ok(ParquetMetaDataReader::decode_metadata(footer)?)
 }
 
 /// The row count a Parquet footer declares.

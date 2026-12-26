@@ -728,7 +728,8 @@ pub(super) fn rejoins_over_a_baseline(
     tables: &[String],
     done: &[bool],
 ) -> Option<usize> {
-    (0..tables.len()).find(|&i| done[i] && crate::state::joins_capture(captured, &tables[i]))
+    let mut baselines = tables.iter().zip(done);
+    baselines.position(|(table, done)| *done && crate::state::joins_capture(captured, table))
 }
 
 pub(crate) use crate::destination::dest_for_table;

@@ -590,7 +590,7 @@ impl StateStore {
         }
         Some(
             Self::open_at_ref(&crate::state::StateRef::Postgres(url.into()))
-                .unwrap_or_else(|e| panic!("open the Postgres test state: {e:?}")),
+                .unwrap_or_else(|e| test_panic!("open the Postgres test state: {e:?}")),
         )
     }
 }
