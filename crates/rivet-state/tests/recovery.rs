@@ -73,9 +73,7 @@ fn f1_pre_write_failure_leaves_manifest_clean() {
 
     // dest.write() returned Err — record_file is never called.
 
-    let files = state
-        .get_files(Some(RunScope::new("orders", "pg://a/db")), 10)
-        .unwrap();
+    let files = state.get_files(Some("orders"), 10).unwrap();
     assert!(
         files.is_empty(),
         "manifest must be empty when dest.write() never succeeded"
@@ -122,9 +120,7 @@ fn f2_crash_window_manifest_written_cursor_absent() {
 
     // state.update() never called.
 
-    let files = state
-        .get_files(Some(RunScope::new("orders", "pg://a/db")), 10)
-        .unwrap();
+    let files = state.get_files(Some("orders"), 10).unwrap();
     assert_eq!(
         files.len(),
         1,
@@ -151,9 +147,7 @@ fn f2_crash_window_is_detectable_via_state_inspection() {
     record_file(&state, "run-b", "events", "events_20240601.parquet", 500);
     // state.update() not called — crash window
 
-    let files = state
-        .get_files(Some(RunScope::new("events", "pg://a/db")), 10)
-        .unwrap();
+    let files = state.get_files(Some("events"), 10).unwrap();
     let cursor = state.get("events", "").unwrap();
 
     let manifest_has_file = !files.is_empty();
@@ -195,9 +189,7 @@ fn f3_write_cycle_complete_without_metric_is_recoverable() {
     // state.record_metric() never called — process crashed before final verdict.
 
     // Write phase is intact:
-    let files = state
-        .get_files(Some(RunScope::new("users", "pg://a/db")), 10)
-        .unwrap();
+    let files = state.get_files(Some("users"), 10).unwrap();
     assert_eq!(
         files.len(),
         1,
@@ -239,9 +231,7 @@ fn f4_manifest_not_idempotent_duplicate_calls_create_duplicate_entries() {
     record_file(&state, "run-d", "sales", "sales_20240601.parquet", 100); // retry 1
     record_file(&state, "run-d", "sales", "sales_20240601.parquet", 100); // retry 2
 
-    let files = state
-        .get_files(Some(RunScope::new("sales", "pg://a/db")), 10)
-        .unwrap();
+    let files = state.get_files(Some("sales"), 10).unwrap();
     assert_eq!(
         files.len(),
         3,
@@ -262,9 +252,7 @@ fn f4_state_written_exactly_once_after_retries() {
     // Attempt 3: dest.write() → Ok  → record_file called once.
     record_file(&state, "run-e", "sales", "sales_20240601.parquet", 100);
 
-    let files = state
-        .get_files(Some(RunScope::new("sales", "pg://a/db")), 10)
-        .unwrap();
+    let files = state.get_files(Some("sales"), 10).unwrap();
     assert_eq!(
         files.len(),
         1,

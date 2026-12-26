@@ -85,7 +85,6 @@ fn scoped_metrics(runs: &str) -> String {
 pub(super) enum RunTable {
     Metrics,
     Files,
-    Journals,
     CdcSnapshots,
 }
 
@@ -95,7 +94,6 @@ impl RunTable {
         match self {
             Self::Metrics => "export_metrics",
             Self::Files => "file_log",
-            Self::Journals => "run_journal",
             Self::CdcSnapshots => "cdc_snapshot",
         }
     }
@@ -281,23 +279,6 @@ impl StateStore {
                 |_| (),
             )?
             .is_some())
-    }
-
-    /// Whether the ledger holds runs of one of `exports` from two sources.
-    pub fn runs_of_two_sources(&self, exports: &[&str]) -> Result<bool> {
-        let recorded = self.query(
-            "SELECT DISTINCT export_name, source FROM run_status WHERE source IS NOT NULL",
-            &[],
-            |r| (r.text(0), r.text(1)),
-        )?;
-        let mut first: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
-        Ok(recorded
-            .iter()
-            .filter(|(export, _)| exports.contains(&export.as_str()))
-            .any(|(export, source)| {
-                let source = crate::config::canonical_source_key(source);
-                *first.entry(export).or_insert_with(|| source.clone()) != source
-            }))
     }
 
     /// The condition that drops from `table` the rows of `scope.export` whose run another source made, with its parameters numbered from `first`; empty when no other source used the name.
@@ -639,7 +620,6 @@ impl StateStore {
 mod tests {
     use super::*;
 
-    /// A run begun by this release records that it stops on a lost lease, a row an older release wrote reads as no record, and a re-begun row takes the mark of the release that begins it again.
     /// Every reader of a run history answers for one source; a row of no source, of no recorded run, and of the same source spelled without its port, counts.
     #[test]
     fn every_history_reader_leaves_out_the_runs_of_another_source() {
@@ -663,19 +643,6 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-            s.record_file(crate::state::FilePart {
-                run_id: run,
-                export_name: "orders",
-                file_name: "p.parquet",
-                rows: 1,
-                bytes: 1,
-                format: "parquet",
-                compression: None,
-                cursor_high: None,
-            })
-            .unwrap();
-            s.store_journal(&crate::journal::RunJournal::new(run, "orders"))
-                .unwrap();
         };
         log("own", Some(A), "file:///a");
         log("own_no_port", Some("postgres://a/db"), "file:///a");
@@ -694,12 +661,6 @@ mod tests {
             let metrics = s.get_metrics(Some(scope), 10).unwrap();
             let metrics = metrics.into_iter().filter_map(|m| m.run_id).collect();
             assert_eq!(sorted(metrics), want, "metrics of {source}");
-            let files = s.get_files(Some(scope), 10).unwrap();
-            let files = files.into_iter().map(|f| f.run_id).collect();
-            assert_eq!(sorted(files), want, "files of {source}");
-            let journals = s.recent_journals(scope, 10).unwrap();
-            let journals = journals.into_iter().map(|j| j.run_id).collect();
-            assert_eq!(sorted(journals), want, "journals of {source}");
         }
         let newest = |source| {
             s.get_last_success_metric(RunScope::new("orders", source))
@@ -729,14 +690,6 @@ mod tests {
             5,
             "a scope of no source holds every row"
         );
-        assert!(s.runs_of_two_sources(&["orders"]).unwrap());
-        assert!(!s.runs_of_two_sources(&["users"]).unwrap());
-        s.execute("DELETE FROM run_status WHERE run_id = 'other'", &[])
-            .unwrap();
-        assert!(
-            !s.runs_of_two_sources(&["orders"]).unwrap(),
-            "one source spelled with and without its port is one source"
-        );
     }
 
     /// A delivery and a checkpoint another source left under the export's name are not this source's.
@@ -755,6 +708,18 @@ mod tests {
         )
         .unwrap();
         assert!(s.cdc_delivery_recorded(b).unwrap() && !s.cdc_delivery_recorded(a).unwrap());
+        s.begin_run("rc", "orders", "file:///c", "2026-01-01T00:00:00Z")
+            .unwrap();
+        s.record_run_source("rc", "postgres://c:5432/db").unwrap();
+        s.execute(
+            "INSERT INTO file_log (run_id, export_name, file_name, row_count, bytes, format, created_at) VALUES ('rc', 'orders', 'p', 1, 1, 'parquet', '')",
+            &[],
+        )
+        .unwrap();
+        assert!(
+            !s.cdc_delivery_recorded(a).unwrap(),
+            "a snapshot of one source and a part of another are neither this source's"
+        );
         for insert in [
             "INSERT INTO chunk_run (run_id, export_name, plan_hash, status, created_at, updated_at, source) VALUES ('rb', 'orders', '', 'in_progress', '', '', 'postgres://b:5432/db')",
             "INSERT INTO export_state (export_name, prefix, resume_run_id) VALUES ('orders', 'postgres://b:5432/db', 'rb')",
@@ -770,6 +735,7 @@ mod tests {
         assert!(s.has_resumable_checkpoint(a).unwrap());
     }
 
+    /// A run begun by this release records that it stops on a lost lease, a row an older release wrote reads as no record, and a re-begun row takes the mark of the release that begins it again.
     #[test]
     fn a_run_records_that_it_stops_on_a_lost_lease_and_an_old_row_reads_as_no_record() {
         let s = StateStore::open_in_memory().unwrap();

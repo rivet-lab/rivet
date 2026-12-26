@@ -1548,8 +1548,8 @@ fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(kind: Sour
     }
 }
 
-/// `metrics`, `journal`, `state files` and `validate` answer for the runs of the config's own source: a run another host made under the export's name is not listed, and its delivery is not this source's.
-fn history_of_another_host(mut rig: Rig, url: &str) {
+/// `validate` answers for the deliveries of the config's own source, and `metrics`, `journal` and `state files` list the runs of every source under the export's name.
+fn delivery_of_another_host(mut rig: Rig, url: &str) {
     rig.run_ok();
     let export = rig.export_name().to_string();
     let other = unreachable(url);
@@ -1589,29 +1589,22 @@ fn history_of_another_host(mut rig: Rig, url: &str) {
         !rig.run().status.success(),
         "fixture: nothing listens at {other}"
     );
-    assert_eq!(
-        answers(&rig),
-        (vec!["failed".to_string()], 0, 1),
-        "the run of the first host is listed beside this source's"
-    );
+    let both = (vec!["failed".to_string(), "success".to_string()], 1, 2);
+    assert_eq!(answers(&rig), both, "a run is missing under the other host");
     rig.rebuilt(|r| r.source_url(url));
-    assert_eq!(
-        answers(&rig),
-        (vec!["success".to_string()], 1, 1),
-        "the failed run of another host is listed beside this source's"
-    );
+    assert_eq!(answers(&rig), both, "a run is missing under the first host");
 }
 
-/// The operator-contract row `history_of_another_host` on the source `kind`.
-fn the_history_commands_leave_out_the_runs_of_another_host(kind: SourceType) {
+/// The operator-contract row `delivery_of_another_host` on the source `kind`.
+fn validate_calls_a_delivery_lost_only_for_its_own_source(kind: SourceType) {
     match LiveSource::of(kind) {
         LiveSource::Sql(engine) => {
             let (table, _guard) = id_v_table(engine, "oc_history", ROWS);
-            history_of_another_host(engine.rig(&table), engine.url());
+            delivery_of_another_host(engine.rig(&table), engine.url());
         }
         LiveSource::Mongo => {
             let (url, _m, _guard) = mongo_db("oc_history", 20);
-            history_of_another_host(Rig::mongo_batch("t").source_url(&url), &url);
+            delivery_of_another_host(Rig::mongo_batch("t").source_url(&url), &url);
         }
     }
 }
@@ -9106,38 +9099,38 @@ fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn the_history_commands_leave_out_the_runs_of_another_host_postgres() {
+fn validate_calls_a_delivery_lost_only_for_its_own_source_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    the_history_commands_leave_out_the_runs_of_another_host(SourceType::Postgres)
+    validate_calls_a_delivery_lost_only_for_its_own_source(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn the_history_commands_leave_out_the_runs_of_another_host_mysql() {
+fn validate_calls_a_delivery_lost_only_for_its_own_source_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    the_history_commands_leave_out_the_runs_of_another_host(SourceType::Mysql)
+    validate_calls_a_delivery_lost_only_for_its_own_source(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn the_history_commands_leave_out_the_runs_of_another_host_mssql() {
+fn validate_calls_a_delivery_lost_only_for_its_own_source_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    the_history_commands_leave_out_the_runs_of_another_host(SourceType::Mssql)
+    validate_calls_a_delivery_lost_only_for_its_own_source(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn the_history_commands_leave_out_the_runs_of_another_host_oracle() {
+fn validate_calls_a_delivery_lost_only_for_its_own_source_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    the_history_commands_leave_out_the_runs_of_another_host(SourceType::Oracle)
+    validate_calls_a_delivery_lost_only_for_its_own_source(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn the_history_commands_leave_out_the_runs_of_another_host_mongo() {
+fn validate_calls_a_delivery_lost_only_for_its_own_source_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
-    the_history_commands_leave_out_the_runs_of_another_host(SourceType::Mongo)
+    validate_calls_a_delivery_lost_only_for_its_own_source(SourceType::Mongo)
 }
 
 #[test]

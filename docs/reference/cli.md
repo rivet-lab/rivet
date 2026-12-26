@@ -707,8 +707,6 @@ Narrative guide, heuristics, and Docker Compose examples: **[init.md](init.md)**
 
 Show export run history (duration, row count, file size, status).
 
-When one state holds runs of this export name from two sources (two databases, or one server under two host names), only the runs of the source this config reads are shown.
-
 ```bash
 rivet metrics --config <PATH> [OPTIONS]
 ```
@@ -784,8 +782,6 @@ rivet compact -c my_export.yaml --pool 4
 ## `rivet journal`
 
 Inspect the structured run journal for an export — per-run event log with status, file/row/byte summary, retries, quality issues, schema changes, and the first error line.
-
-When one state holds runs of this export name from two sources (two databases, or one server under two host names), only the runs of the source this config reads are shown.
 
 ```bash
 rivet journal --config <PATH> --export <NAME> [OPTIONS]

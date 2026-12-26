@@ -2,7 +2,6 @@ use crate::error::Result;
 use crate::journal::RunJournal;
 
 use super::StateStore;
-use crate::state::run_status_store::{RunScope, RunTable};
 
 impl StateStore {
     /// Persist a completed `RunJournal` to the state DB.
@@ -40,20 +39,16 @@ impl StateStore {
         })
     }
 
-    /// The most recent `limit` journals of the runs of `scope`, newest first.
-    pub fn recent_journals(&self, scope: RunScope<'_>, limit: usize) -> Result<Vec<RunJournal>> {
-        let (own, others) = self.drop_other_sources(RunTable::Journals, scope, 3)?;
+    /// Return the most recent `limit` journal entries for an export, newest first.
+    #[allow(dead_code)]
+    pub fn recent_journals(&self, export_name: &str, limit: usize) -> Result<Vec<RunJournal>> {
         #[expect(clippy::as_conversions)]
-        let mut params = vec![scope.export.into(), (limit as i64).into()];
-        params.extend(others);
         let jsons = self.query(
-            &format!(
-                "SELECT journal_json FROM run_journal
-             WHERE export_name = ?1{own}
+            "SELECT journal_json FROM run_journal
+             WHERE export_name = ?1
              ORDER BY finished_at DESC
-             LIMIT ?2"
-            ),
-            &params,
+             LIMIT ?2",
+            &[export_name.into(), (limit as i64).into()],
             |r| r.text(0),
         )?;
         jsons
@@ -131,9 +126,7 @@ mod tests {
                 .unwrap();
         }
 
-        let recent = store
-            .recent_journals(RunScope::new("events", "pg://a/db"), 2)
-            .unwrap();
+        let recent = store.recent_journals("events", 2).unwrap();
         assert_eq!(recent.len(), 2);
         assert_eq!(recent[0].run_id, "run_003");
         assert_eq!(recent[1].run_id, "run_002");

@@ -657,6 +657,29 @@ mod tests {
         }
     }
 
+    /// A check of a source that cannot be reached is an error, never a verdict.
+    #[test]
+    fn a_check_of_an_unreachable_source_gives_no_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rivet.yaml");
+        std::fs::write(
+            &path,
+            "source: { type: postgres, url: \"postgresql://u@127.0.0.1:1/app\" }\nexports:\n  - { name: a, table: a, mode: full, format: parquet, destination: { type: local, path: ./a } }\n",
+        )
+        .unwrap();
+        let checked = crate::preflight::check(
+            path.to_str().unwrap(),
+            None,
+            None,
+            false,
+            false,
+            false,
+            None,
+            &Default::default(),
+        );
+        crate::error::assert_coded(&checked.unwrap_err(), "RIVET_SOURCE_CONNECT_FAILED", 2);
+    }
+
     /// The measured row count of a run lands on the diagnostic of its own export and on no other.
     #[test]
     fn a_measured_run_is_laid_over_its_own_export_only() {
