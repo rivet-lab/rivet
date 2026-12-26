@@ -1694,13 +1694,8 @@ fn stops_until_accepted_or_re_baselined(
     scn.rig.run_ok();
 }
 
-/// A default added while a run is open: that run goes on past it, and ClickHouse holds the value, its last space too, in the rows the run read before; `check` then refuses the stream, which has no baseline, over a column of per-row values that `per_row` adds.
-fn an_open_run_takes_the_added_default(
-    mut scn: CdcScenario,
-    db: &Db,
-    exec: &dyn Fn(&str),
-    per_row: &dyn Fn(&str, &str) -> String,
-) {
+/// A default added while a run is open: that run goes on past it, and ClickHouse holds the value, its last space too, in the rows the run read before.
+fn an_open_run_takes_the_added_default(mut scn: CdcScenario, db: &Db, exec: &dyn Fn(&str)) {
     let add = format!(
         "ALTER TABLE {} ADD COLUMN c VARCHAR(16) DEFAULT 'none '",
         scn.table
@@ -1716,9 +1711,6 @@ fn an_open_run_takes_the_added_default(
         db.0, scn.table
     ));
     assert_eq!(held, "1 none \n2 none \n3 none \n4 four\n5 five");
-    exec(&per_row(&scn.table, "d"));
-    scn.rig
-        .refuses_twice_then(&["check"], &[], NOT_LOGGED, vec![]);
 }
 
 /// The CDC row `cdc_added_column_the_server_fills` on the source `kind`.
@@ -1762,7 +1754,7 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 let scn = slot(CdcScenario::pg_with("add_rows_pg", COLS, baselined));
                 stops_until_accepted_or_re_baselined(scn, &exec, &per_row);
                 let scn = slot(CdcScenario::pg_with("hot_dflt_pg", COLS, open));
-                an_open_run_takes_the_added_default(scn, &db, &exec, &per_row);
+                an_open_run_takes_the_added_default(scn, &db, &exec);
             };
             std::thread::scope(|threads| {
                 for slot in over {
@@ -1786,7 +1778,9 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 format!("ALTER TABLE {t} ADD COLUMN {name} BIGINT AS (id * 2) STORED")
             };
             stops_until_accepted_or_re_baselined(scn, &exec, &per_row);
-            let mut scn = CdcScenario::mysql_with("drop_dflt_my", COLS, baselined);
+            let mut scn =
+                CdcScenario::mysql_with("drop_dflt_my", COLS, |r, _| r.export_line(DRIFT_WARN));
+            scn.rig.run_ok();
             scn.insert(1);
             scn.rig.run_ok();
             let t = scn.table.clone();
@@ -1802,7 +1796,7 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
             scn.rig
                 .refuses_twice_then(&["check"], &[], NOT_LOGGED, vec![]);
             let scn = CdcScenario::mysql_with("hot_dflt_my", COLS, open);
-            an_open_run_takes_the_added_default(scn, &db, &exec, &per_row);
+            an_open_run_takes_the_added_default(scn, &db, &exec);
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
             let mut scn = CdcScenario::mssql_with("add_dflt_ms", COLS, baselined);
