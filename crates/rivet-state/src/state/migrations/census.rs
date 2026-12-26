@@ -227,7 +227,7 @@ fn body_items(body: &str) -> Vec<&str> {
         match c {
             '\'' => quoted = !quoted,
             '(' if !quoted => depth += 1,
-            ')' if !quoted => depth = depth.saturating_sub(1),
+            ')' if !quoted => depth -= usize::from(depth > 0),
             ',' if !quoted && depth == 0 => {
                 out.push(body[start..i].trim());
                 start = i + 1;

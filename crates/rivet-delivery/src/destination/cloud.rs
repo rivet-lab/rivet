@@ -1,5 +1,7 @@
 //! **Layer: Execution** — shared base for OpenDAL-backed cloud destinations.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::Arc;
@@ -79,20 +81,23 @@ fn note_retry(err: &opendal::Error, dur: Duration) {
 const DEFAULT_ONESHOT_BUDGET_MB: u64 = 64;
 
 /// The process-wide one-shot pool for a budget size, shared by every destination configured with it.
-fn oneshot_pool(config: &DestinationConfig) -> &'static AtomicI64 {
+fn oneshot_pool(config: &DestinationConfig) -> Result<&'static AtomicI64> {
     static POOLS: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<u64, &'static AtomicI64>>,
     > = std::sync::LazyLock::new(Default::default);
     let mb = config
         .oneshot_budget_mb
         .unwrap_or(DEFAULT_ONESHOT_BUDGET_MB);
+    let bytes = i64::try_from(u128::from(mb) * 1024 * 1024).map_err(|_| {
+        crate::error::coded(
+            crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+            format!("destination.oneshot_budget_mb {mb} is more bytes than rivet can count"),
+        )
+    })?;
     let mut pools = POOLS.lock().unwrap_or_else(|e| e.into_inner());
-    pools.entry(mb).or_insert_with(|| {
-        let bytes = i64::try_from(mb)
-            .unwrap_or(i64::MAX)
-            .saturating_mul(1024 * 1024);
-        Box::leak(Box::new(AtomicI64::new(bytes)))
-    })
+    Ok(pools
+        .entry(mb)
+        .or_insert_with(|| Box::leak(Box::new(AtomicI64::new(bytes)))))
 }
 
 /// Releases the reserved bytes back to the pool it was taken from on drop.
@@ -217,7 +222,7 @@ impl<B: CloudBackend> CloudDestination<B> {
 
         let async_op =
             B::build_operator(config)?.layer(retry_layer(max_times, &crate::error::retry::spent));
-        let op = blocking::Operator::new(async_op)?;
+        let op = blocking::Operator::new(async_op).or_code(&codes::DEST_REQUEST_FAILED)?;
 
         let prefix = normalize_prefix(config.prefix.clone().unwrap_or_default());
 
@@ -227,7 +232,7 @@ impl<B: CloudBackend> CloudDestination<B> {
             prefix,
             container: config.bucket.clone().unwrap_or_default(),
             container_answered: std::sync::OnceLock::new(),
-            oneshot_budget: oneshot_pool(config),
+            oneshot_budget: oneshot_pool(config)?,
             _backend: PhantomData,
         })
     }
@@ -291,18 +296,27 @@ impl<B: CloudBackend> CloudDestination<B> {
     /// Upload one local part to `remote_key` under the prefix.
     fn write_part(&self, local_path: &Path, remote_key: &str) -> Result<super::WriteOutcome> {
         let key = format!("{}{}", self.prefix, remote_key);
-        let size = std::fs::metadata(local_path)?.len();
+        let size = std::fs::metadata(local_path)
+            .or_code(&codes::DEST_REQUEST_FAILED)?
+            .len();
         let outcome = if let Some(_reservation) = self.reserve_oneshot(size) {
-            let body = std::fs::read(local_path)?;
-            let meta = self.op.write(&key, body)?;
+            let body = std::fs::read(local_path).or_code(&codes::DEST_REQUEST_FAILED)?;
+            let meta = self
+                .op
+                .write(&key, body)
+                .or_code(&codes::DEST_REQUEST_FAILED)?;
             super::WriteOutcome {
                 content_md5: meta.content_md5().map(str::to_string),
             }
         } else {
-            let mut src = std::fs::File::open(local_path)?;
-            let mut dst = self.op.writer(&key)?.into_std_write();
-            std::io::copy(&mut src, &mut dst)?;
-            dst.close()?;
+            let mut src = std::fs::File::open(local_path).or_code(&codes::DEST_REQUEST_FAILED)?;
+            let mut dst = self
+                .op
+                .writer(&key)
+                .or_code(&codes::DEST_REQUEST_FAILED)?
+                .into_std_write();
+            std::io::copy(&mut src, &mut dst).or_code(&codes::DEST_REQUEST_FAILED)?;
+            dst.close().or_code(&codes::DEST_REQUEST_FAILED)?;
             super::WriteOutcome::opaque()
         };
         log::info!(target: "rivet::destination::cloud", "uploaded {}://{} ({size} bytes)", B::SCHEME, key);
@@ -336,7 +350,12 @@ impl<B: CloudBackend> super::Destination for CloudDestination<B> {
                         ..Default::default()
                     },
                 )
-                .map_err(|e| self.absent_container_or(e.into()))?
+                .map_err(|e| {
+                    self.absent_container_or(anyhow::Error::surfaced(
+                        &codes::DEST_REQUEST_FAILED,
+                        e,
+                    ))
+                })?
         } else {
             self.op
                 .list_options(
@@ -346,7 +365,12 @@ impl<B: CloudBackend> super::Destination for CloudDestination<B> {
                         ..Default::default()
                     },
                 )
-                .map_err(|e| self.absent_container_or(e.into()))?
+                .map_err(|e| {
+                    self.absent_container_or(anyhow::Error::surfaced(
+                        &codes::DEST_REQUEST_FAILED,
+                        e,
+                    ))
+                })?
         };
         let mut out = Vec::with_capacity(listed.len());
         for entry in listed {
@@ -373,23 +397,28 @@ impl<B: CloudBackend> super::Destination for CloudDestination<B> {
 
     fn read(&self, key: &str) -> Result<Vec<u8>> {
         let full = format!("{}{}", self.prefix, key);
-        let buf = self
-            .op
-            .read(&full)
-            .map_err(|e| self.absent_container_or(e.into()))?;
+        let buf = self.op.read(&full).map_err(|e| {
+            self.absent_container_or(anyhow::Error::surfaced(&codes::DEST_REQUEST_FAILED, e))
+        })?;
         Ok(buf.to_vec())
     }
 
     fn remove(&self, key: &str) -> Result<()> {
-        self.op.delete(&format!("{}{}", self.prefix, key))?;
+        self.op
+            .delete(&format!("{}{}", self.prefix, key))
+            .or_code(&codes::DEST_REQUEST_FAILED)?;
         Ok(())
     }
 
     fn r#move(&self, from: &str, to: &str) -> Result<()> {
         let from_full = format!("{}{}", self.prefix, from);
         let to_full = format!("{}{}", self.prefix, to);
-        self.op.copy(&from_full, &to_full)?;
-        self.op.delete(&from_full)?;
+        self.op
+            .copy(&from_full, &to_full)
+            .or_code(&codes::DEST_REQUEST_FAILED)?;
+        self.op
+            .delete(&from_full)
+            .or_code(&codes::DEST_REQUEST_FAILED)?;
         Ok(())
     }
 
@@ -409,7 +438,7 @@ impl<B: CloudBackend> super::Destination for CloudDestination<B> {
                 );
                 Ok(None)
             }
-            Err(e) => Err(e.into()),
+            Err(e) => Err(anyhow::Error::surfaced(&codes::DEST_REQUEST_FAILED, e)),
         }
     }
 }
@@ -537,14 +566,21 @@ mod tests {
     fn an_unset_budget_is_the_64mb_pool_and_a_value_sizes_its_own() {
         assert!(
             std::ptr::eq(
-                oneshot_pool(&gcs_cfg(None)),
-                oneshot_pool(&gcs_cfg(Some(64)))
+                oneshot_pool(&gcs_cfg(None)).unwrap(),
+                oneshot_pool(&gcs_cfg(Some(64))).unwrap()
             ),
             "unset must be the historical process-wide 64 MB pool"
         );
-        assert_eq!(oneshot_pool(&gcs_cfg(Some(0))).load(Ordering::Relaxed), 0);
         assert_eq!(
-            oneshot_pool(&gcs_cfg(Some(131))).load(Ordering::Relaxed),
+            oneshot_pool(&gcs_cfg(Some(0)))
+                .unwrap()
+                .load(Ordering::Relaxed),
+            0
+        );
+        assert_eq!(
+            oneshot_pool(&gcs_cfg(Some(131)))
+                .unwrap()
+                .load(Ordering::Relaxed),
             131 * 1024 * 1024
         );
     }
@@ -571,7 +607,9 @@ mod tests {
         let dest = CloudDestination::<GcsBackend>::new_with_retries(&gcs_cfg(Some(71)), 0).unwrap();
         assert!(dest.reserve_oneshot(72 * 1024 * 1024).is_none());
         assert_eq!(
-            oneshot_pool(&gcs_cfg(Some(71))).load(Ordering::Relaxed),
+            oneshot_pool(&gcs_cfg(Some(71)))
+                .unwrap()
+                .load(Ordering::Relaxed),
             71 * 1024 * 1024,
             "a part that streams must not grow the one-shot budget"
         );
@@ -752,7 +790,11 @@ mod tests {
         let err = stub_destination(&endpoint)
             .write(part.path(), "part.parquet")
             .expect_err("the store refused the write");
-        assert_eq!(crate::error::error_code(&err), None, "{err:#}");
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_DEST_REQUEST_FAILED"),
+            "{err:#}"
+        );
         assert_eq!(
             listings.lock().unwrap().len(),
             1,
@@ -763,7 +805,11 @@ mod tests {
         let err = stub_destination(&endpoint)
             .write(part.path(), "part.parquet")
             .expect_err("the store failed the write");
-        assert_eq!(crate::error::error_code(&err), None, "{err:#}");
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_DEST_REQUEST_FAILED"),
+            "{err:#}"
+        );
         assert!(
             listings.lock().unwrap().is_empty(),
             "only a 404 asks about the bucket"
@@ -922,9 +968,9 @@ mod tests {
         use crate::destination::azure::AzureBackend;
         use crate::destination::s3::S3Backend;
         use opendal::ErrorKind::{ConfigInvalid, NotFound, PermissionDenied};
-        let op = |k| anyhow::Error::new(opendal::Error::new(k, "write")).context("upload");
+        let op = |k| anyhow::Error::uncoded(opendal::Error::new(k, "write")).context("upload");
         let wrapped = |k| {
-            anyhow::Error::new(std::io::Error::new(
+            anyhow::Error::uncoded(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
                 opendal::Error::new(k, "write"),
             ))
@@ -941,7 +987,7 @@ mod tests {
         assert!(probed::<AzureBackend>(&wrapped(NotFound)));
         assert!(!probed::<GcsBackend>(&op(ConfigInvalid)));
         assert!(!probed::<AzureBackend>(&wrapped(PermissionDenied)));
-        let local = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let local = anyhow::Error::uncoded(std::io::Error::from(std::io::ErrorKind::NotFound));
         assert!(
             !probed::<GcsBackend>(&local),
             "a missing LOCAL part file is not a store answer"

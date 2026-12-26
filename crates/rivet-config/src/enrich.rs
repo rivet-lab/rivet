@@ -1,3 +1,4 @@
+use anyhow::OrCode as _;
 use std::sync::Arc;
 
 use arrow::array::{ArrayRef, Int64Array, TimestampMicrosecondArray};
@@ -172,7 +173,8 @@ pub fn enrich_batch(
         columns.push(row_hash_array(batch, &names)?);
     }
 
-    Ok(RecordBatch::try_new(enriched_schema.clone(), columns)?)
+    RecordBatch::try_new(enriched_schema.clone(), columns)
+        .or_code(&crate::error::codes::INTERNAL_TYPE_BUILDER)
 }
 
 /// The columns `_rivet_row_hash` covers, in projection order for `row_hash: true`; a declared name outside the projection is refused.

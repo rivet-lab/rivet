@@ -229,11 +229,11 @@ impl EngineInterface for MongoEngine {
 
     fn readable_columns(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
-        _tables: &[String],
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
-        Ok(HashMap::new())
+        crate::source::mongo::column_grants::resolve_for_tables(url, tls, tables)
     }
 
     fn capture_instance_relation(
@@ -287,17 +287,16 @@ impl KeyRange for IdRange {
 mod load_probe_tests {
     use super::*;
 
-    /// A MongoDB source reads no grants and names no capture-instance relation.
+    /// A MongoDB source that cannot be reached refuses the grants read and names no capture-instance relation.
     #[test]
     fn the_load_probe_answers_of_this_engine() {
-        let readable = MongoEngine
+        MongoEngine
             .readable_columns(
                 "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
                 None,
                 &["t".to_string()],
             )
-            .expect("a MongoDB source reads no grants");
-        assert!(readable.is_empty(), "{readable:?}");
+            .expect_err("the grants are read from the server");
         assert!(
             MongoEngine
                 .capture_instance_relation(

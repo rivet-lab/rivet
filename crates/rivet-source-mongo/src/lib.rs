@@ -30,7 +30,10 @@ mod source {
 pub(crate) use rivet_config::facade::config;
 pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
+#[cfg(feature = "seeded")]
+pub(crate) use rivet_core::facade::seeded;
 pub(crate) use rivet_core::facade::sql;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
+pub(crate) use rivet_core::facade::unreachable;

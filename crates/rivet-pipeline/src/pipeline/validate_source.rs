@@ -1,5 +1,6 @@
 //! **Layer: Coordinator** — `rivet validate --depth source`: the delivered values read back against counts the source server computes itself.
 
+use anyhow::OrCode as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -156,7 +157,13 @@ pub(crate) fn compare(
         &source.non_null
     );
     for (col, &src_nn) in checked {
-        let expected = src_nn.saturating_sub(nulled.get(col).copied().unwrap_or(0));
+        let as_null = nulled.get(col).copied().unwrap_or(0);
+        let Some(expected) = src_nn.checked_sub(as_null) else {
+            out.push(format!(
+                "column '{col}': the source holds {src_nn} non-NULL values, fewer than the {as_null} the run wrote as NULL"
+            ));
+            continue;
+        };
         match file.non_null.get(col) {
             Some(&got) if got == expected => {}
             Some(&got) => out.push(format!(
@@ -213,7 +220,8 @@ pub(crate) fn grade_export(
     };
 
     let canonical: RunManifest =
-        serde_json::from_slice(&dest.read(&join_key("", MANIFEST_FILENAME))?)?;
+        serde_json::from_slice(&dest.read(&join_key("", MANIFEST_FILENAME))?)
+            .or_code(&crate::error::codes::DEST_CONTROL_ARTIFACT_INVALID)?;
     let units = latest_split_generation(split_unit_manifests(dest, "", canonical)?)?;
     let mut tmps = Vec::new();
     for unit in &units {
@@ -302,7 +310,12 @@ mod tests {
             1
         );
         let over = BTreeMap::from([("a".to_string(), 9)]);
-        assert!(compare(&counts(1, &[("a", 1)]), &counts(1, &[("a", 0)]), &over).is_empty());
+        assert_eq!(
+            compare(&counts(1, &[("a", 1)]), &counts(1, &[("a", 0)]), &over),
+            [
+                "column 'a': the source holds 1 non-NULL values, fewer than the 9 the run wrote as NULL"
+            ]
+        );
     }
 
     /// The columns `meta_columns` appends are not counted at the source; every query column is.

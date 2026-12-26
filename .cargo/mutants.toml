@@ -348,15 +348,6 @@ exclude_re = [
     # it fails plan_refuses_a_table_that_does_not_exist_mongo and
     # check_refuses_a_collection_that_does_not_exist_as_run_does_mongo.
     "replace MongoSession::require_collection -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
-    # NOTE the `$`: cargo-mutants names a mutant `<path>:<line>:<col>: <what> in
-    # <fn>`, so an UNANCHORED `in check` also matches every `check_*` function.
-    # Written without it, this entry removed 13 further mutants in six unrelated
-    # files — quality.rs::check_null_ratios / check_uniqueness,
-    # resource.rs::check_memory, cli/dispatch.rs::check_export_selection /
-    # check_plan_compatibility, plan/analysis.rs::check_* — all of which
-    # have offline tests and are exactly what the gate exists to grade. Anchored
-    # it matches the three preflight/mod.rs::check sites and nothing else.
-    "replace == with != in check$",
     # overlay_measured_rows: `est != before && est.is_some()` guards a RECOMPUTE
     # that is IDEMPOTENT when the estimate is unchanged (recomputing verdict/
     # profile from the same number yields the same values). `est` is None only
@@ -965,9 +956,8 @@ exclude_re = [
     "replace MongoSource::id_span -> Result<Option<\\(Document, Document\\)>> with Ok\\(",
     # 2026-11-11: MongoChangeStream::next_change is the live change-stream pump over a server cursor, its keyed-_id decision lives in id_types::admit_change (unit-tested); live cell a_mongo_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source fails the None stub (the stream ends with no event, the view stays at the snapshot); closes with an offline MongoDB fake.
     "replace <impl ChangeStream for MongoChangeStream>::next_change -> Option<Result<ChangeEvent>> with None$",
-    # 2026-11-14: a `seeded!` match guard whose good arm is `false` is that constant in the shipped build (stop_class, load_block, keyset_key_refusal); the stub to it is the code as shipped, and dev/seeded/recall.py grades the switch; closes never.
-    "replace match guard seeded!\\(.*, false ?\\) with false in stop_class$",
-    "replace match guard seeded!\\(.*, false ?\\) with false in load_block$",
+    # 2026-11-14: a `seeded!` match guard whose good arm is `false` is that constant in the shipped build (kind_class, keyset_key_refusal); the stub to it is the code as shipped, and dev/seeded/recall.py grades the switch; closes never.
+    "replace match guard seeded!\\(.*, false ?\\) with false in kind_class$",
     "replace match guard seeded!\\(.*, false ?\\) with false in keyset_key_refusal$",
     # 2026-11-21: a `seeded!` match guard whose good arm is `false` is that constant in the shipped build (flag_value); the stub to it is the code as shipped, and dev/seeded/recall.py grades cdc-bool-cell-any-nonzero-true; closes never.
     "replace match guard seeded!\\(.*, false ?\\) with false in flag_value$",

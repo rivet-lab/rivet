@@ -6,6 +6,7 @@ mod catalog_replay;
 mod yaml_scaffold;
 
 use crate::config::capability::EngineCapabilities as _;
+use anyhow::OrCode as _;
 pub(crate) use artifact::{
     ChunkCandidate, CursorCandidate, CursorCandidateReason, DiscoveryArtifact, TableDiscovery,
 };
@@ -854,7 +855,8 @@ fn introspect_single_table(
 /// Whether the PostgreSQL server at `source_url` answers that it is in recovery (a standby).
 fn pg_in_recovery(source_url: &str, tls: Option<&crate::config::TlsConfig>) -> bool {
     let probe = crate::source::postgres::connect_client(source_url, tls).and_then(|mut c| {
-        Ok(c.query_one("SELECT pg_is_in_recovery()", &[])?
+        Ok(c.query_one("SELECT pg_is_in_recovery()", &[])
+            .or_code(&crate::error::codes::SOURCE_QUERY_FAILED)?
             .get::<_, bool>(0))
     });
     seeded!(

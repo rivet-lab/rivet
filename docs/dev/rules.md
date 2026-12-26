@@ -31,7 +31,7 @@ Ids are stable: D = design rule and R = Rust rule (full text in docs/dev/design-
 | Id | Rule | Held by |
 |---|---|---|
 | D1 D5 D19 | An engine branch lives only in an interface home | `tests/offline/engine_interface_ratchets.rs` for a `match` or `==` on the engine enum under `src/` and `crates/`; a branch on an engine's name as text, and any branch in `tests/` or `dev/`, is yours to hold |
-| D3 R4 P24 | No uncoded `bail!` | `clippy.toml` disallowed macros, `make lint-ast` `no-uncoded-anyhow-macro` |
+| D3 R4 P24 | No error without a code | type `rivet_error::Error` (`anyhow` in every crate), `clippy.toml` disallowed macros, `make lint-ast` `no-uncoded-anyhow-macro` |
 | D3 R4 P24 | Classify by type, not by text | `tests/offline/invariant_ratchets.rs` in `redact.rs`, `error.rs` and `error/retry.rs` only; elsewhere it is yours to hold |
 | D6 | Layers point one way; engines do not import each other | the crate graph, cargo-deny bans generated from `workspace.metadata.layers`, `tests/offline/module_layer_guard.rs` |
 | D10 D12 D18 | Lists and test matrices are derived from code | `enum_with_all!`, the `*_matrix_guard.rs` tests, `scenario_matrix_guard.rs` |
@@ -39,7 +39,7 @@ Ids are stable: D = design rule and R = Rust rule (full text in docs/dev/design-
 | D15 D20 | One test body for all engines, no per-engine fn | `tests/offline/harness_census_ratchet.rs` |
 | D17 | Use the seam the map names | `seam_map_guard.rs`, `seam_bypass_guard.rs`, pr-ready row `seam map declared` |
 | R1 | No `unwrap`, `expect`, `todo!`, `unimplemented!` | clippy deny |
-| R1 | No `panic!`, `unreachable!`, slice index or byte-offset string cut | clippy deny, `panic` in every package, `unreachable`, `indexing_slicing` and `string_slice` at every crate root outside `cfg(test)` |
+| R1 | No `panic!`, `unreachable!`, slice index, byte-offset string cut or `saturating_*` call | clippy deny, `panic` in every package, `unreachable`, `indexing_slicing` and `string_slice` at every crate root outside `cfg(test)`; `disallowed_methods` for the `saturating_*` family |
 | R2 | No numeric `as` | clippy `as_conversions` |
 | R3 | No wildcard arm over an enum | clippy `wildcard_enum_match_arm` |
 | R5 | `pub(crate)` by default | rustc `unreachable_pub` in every library, the root package's included |

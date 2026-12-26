@@ -315,35 +315,65 @@ impl StateDb {
 
     /// Make every insert into `chunk_task` fail, so a chunk run whose task list never lands can be graded.
     pub fn install_task_insert_failure(&self) {
+        self.fail_inserts("fail_task", "chunk_task", "1 = 1");
+    }
+
+    /// Undo [`StateDb::install_task_insert_failure`].
+    pub fn remove_task_insert_failure(&self) {
+        self.allow_inserts("fail_task", "chunk_task");
+    }
+
+    /// Make the ledger lose every run a load into the warehouse table `table` consumes: the row that marks it loaded fails.
+    pub fn lose_the_ledger_rows_of(&self, table: &str) {
+        let when = format!("NEW.target_table LIKE '%.{table}'");
+        self.fail_inserts(&format!("lost_{table}"), "loaded_source_run", &when);
+    }
+
+    /// Undo [`StateDb::lose_the_ledger_rows_of`].
+    pub fn keep_the_ledger_rows_of(&self, table: &str) {
+        self.allow_inserts(&format!("lost_{table}"), "loaded_source_run");
+    }
+
+    /// Install the trigger `name`, which fails every row added to the state table `table` that `when` holds for.
+    fn fail_inserts(&self, name: &str, table: &str, when: &str) {
         match self.backend() {
             StateBackend::Sqlite => {
                 self.execute(
-                    "CREATE TRIGGER fail_task BEFORE INSERT ON chunk_task BEGIN SELECT RAISE(ABORT, 'injected task insert failure'); END",
+                    &format!(
+                        "CREATE TRIGGER {name} BEFORE INSERT ON {table} WHEN {when} \
+                         BEGIN SELECT RAISE(ABORT, 'injected {table} insert failure'); END"
+                    ),
                     &[],
                 );
             }
             StateBackend::Postgres => {
                 self.execute(
-                    "CREATE FUNCTION fail_task() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected task insert failure'; END $$",
+                    &format!(
+                        "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+                         RAISE EXCEPTION 'injected {table} insert failure'; END $$"
+                    ),
                     &[],
                 );
                 self.execute(
-                    "CREATE TRIGGER fail_task BEFORE INSERT ON chunk_task FOR EACH ROW EXECUTE FUNCTION fail_task()",
+                    &format!(
+                        "CREATE TRIGGER {name} BEFORE INSERT ON {table} \
+                         FOR EACH ROW WHEN ({when}) EXECUTE FUNCTION {name}()"
+                    ),
                     &[],
                 );
             }
         }
     }
 
-    /// Undo [`StateDb::install_task_insert_failure`].
-    pub fn remove_task_insert_failure(&self) {
+    /// Remove the trigger `name` of [`StateDb::fail_inserts`].
+    fn allow_inserts(&self, name: &str, table: &str) {
         match self.backend() {
             StateBackend::Sqlite => {
-                self.execute("DROP TRIGGER fail_task", &[]);
+                self.execute(&format!("DROP TRIGGER {name}"), &[]);
             }
             StateBackend::Postgres => {
-                self.execute("DROP TRIGGER fail_task ON chunk_task", &[]);
-                self.execute("DROP FUNCTION fail_task()", &[]);
+                self.execute(&format!("DROP TRIGGER {name} ON {table}"), &[]);
+                self.execute(&format!("DROP FUNCTION {name}()"), &[]);
             }
         }
     }

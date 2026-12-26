@@ -300,7 +300,7 @@ pub(crate) fn reconstruct_units_from_prefix(
     giant: &ExportConfig,
 ) -> anyhow::Result<Option<Vec<ExportConfig>>> {
     let keyed = list_split_prefix(dest_config, family).map_err(|e| {
-        crate::error::coded(
+        crate::error::coded_over(
             crate::error::codes::DEST_PREFIX_UNLISTABLE,
             format!(
                 "apply --pool --split --resume: cannot LIST the split prefix to reconstruct \
@@ -308,6 +308,7 @@ pub(crate) fn reconstruct_units_from_prefix(
              unreadable prefix (that is how a resume silently gaps). Retry when the \
              destination is reachable."
             ),
+            &e,
         )
     })?;
     let manifests = keyed.into_iter().map(|(_, m)| m).collect();
@@ -573,12 +574,17 @@ pub(crate) fn share_quality(
 }
 
 /// A split unit resumes only when it has a checkpoint to resume; any other export keeps the run-wide flag.
-pub(crate) fn unit_resume(export: &ExportConfig, resume: bool, state: &StateStore) -> bool {
+pub(crate) fn unit_resume(
+    export: &ExportConfig,
+    source: &str,
+    resume: bool,
+    state: &StateStore,
+) -> bool {
     match export.split {
         Some(_) => {
             resume
                 && state
-                    .has_resumable_checkpoint(&export.name)
+                    .has_resumable_checkpoint(crate::state::RunScope::new(&export.name, source))
                     .unwrap_or(false)
         }
         None => resume,
@@ -635,10 +641,12 @@ fn fail_units_of_a_refused_export(
 
 /// Rewrite the manifest of the unit run `run` at `dest` as failed.
 fn mark_manifest_failed(dest: &crate::config::DestinationConfig, run: &str) -> Result<()> {
+    use crate::error::OrCode;
     use crate::pipeline::manifest_writer::{Commit, write_manifest_as};
     let dest = crate::destination::create_destination(dest)?;
     let copy = crate::manifest::run_unique_manifest_name(run);
-    let mut manifest: crate::manifest::RunManifest = serde_json::from_slice(&dest.read(&copy)?)?;
+    let mut manifest: crate::manifest::RunManifest = serde_json::from_slice(&dest.read(&copy)?)
+        .or_code(&crate::error::codes::DEST_CONTROL_ARTIFACT_INVALID)?;
     manifest.status = crate::manifest::ManifestStatus::Failed;
     write_manifest_as(&*dest, &manifest, Commit::SplitUnit).map(|_| ())
 }
@@ -740,15 +748,18 @@ mod tests {
         giant.mode = ExportMode::Chunked;
         giant.chunk_by_key = Some("id".into());
         let unit = synthesize(&giant, "id", &["10".into()]).remove(0);
-        assert!(unit_resume(&plain, true, &state));
-        assert!(!unit_resume(&plain, false, &state));
+        assert!(unit_resume(&plain, "pg://a/db", true, &state));
+        assert!(!unit_resume(&plain, "pg://a/db", false, &state));
         assert!(
-            !unit_resume(&unit, true, &state),
+            !unit_resume(&unit, "pg://a/db", true, &state),
             "a never-started unit runs fresh"
         );
         state.create_chunk_run("r0", &unit.name, "h", 3).unwrap();
-        assert!(unit_resume(&unit, true, &state), "a crashed unit resumes");
-        assert!(!unit_resume(&unit, false, &state));
+        assert!(
+            unit_resume(&unit, "pg://a/db", true, &state),
+            "a crashed unit resumes"
+        );
+        assert!(!unit_resume(&unit, "pg://a/db", false, &state));
     }
 
     /// A unit forced fresh (or re-sampled) must not leave its crashed chunk run in_progress.

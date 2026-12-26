@@ -201,11 +201,7 @@ impl QualityTracker {
         }
         self.unique_capped.extend(unique_capped);
         for (col, set) in unique_sets {
-            let own_dupes = unique_non_null_counts
-                .get(&col)
-                .copied()
-                .unwrap_or(0)
-                .saturating_sub(set.len());
+            let own_dupes = unique_non_null_counts.get(&col).copied().unwrap_or(0) - set.len();
             let mine = self.unique_sets.entry(col.clone()).or_default();
             let mut folded = 0;
             for h in set {
@@ -265,7 +261,7 @@ impl QualityTracker {
             }
             if let Some(set) = self.unique_sets.get(col) {
                 let non_null = self.unique_non_null_counts.get(col).copied().unwrap_or(0);
-                let dupes = non_null.saturating_sub(set.len());
+                let dupes = non_null - set.len();
                 if dupes > 0 {
                     let at_least = if capped { "at least " } else { "" };
                     issues.push(QualityIssue {
@@ -619,11 +615,13 @@ mod tests {
     #[test]
     fn a_typed_integrity_stop_is_never_retried_even_if_its_text_says_timeout() {
         use crate::error::retry::{Attempt, classify_error, should_retry};
-        let err: anyhow::Error = crate::error::DataIntegrityError::new(failure_message(
-            "session_timeouts",
-            &["column 'timeout_ms': 3 duplicate values"],
-        ))
-        .into();
+        let err = crate::error::coded(
+            crate::error::codes::RUN_QUALITY_FAILED,
+            failure_message(
+                "session_timeouts",
+                &["column 'timeout_ms': 3 duplicate values"],
+            ),
+        );
         assert!(!classify_error(&err).is_transient());
         assert!(!should_retry(Attempt {
             attempt: 0,

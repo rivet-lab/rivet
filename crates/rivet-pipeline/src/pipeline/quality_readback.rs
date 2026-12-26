@@ -69,17 +69,17 @@ fn measure_part(
     part: &ManifestPart,
     measured: &mut QualityTracker,
 ) -> Result<()> {
+    use crate::error::OrCode;
+    use crate::error::codes::RUN_QUALITY_UNVERIFIED;
     use parquet::arrow::ProjectionMask;
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
     let bytes = crate::pipeline::value_readback::read_part(dest, "", part)?.map_err(|altered| {
         let altered = crate::pipeline::validate_manifest::Failure::from(altered);
-        crate::error::coded(
-            crate::error::codes::RUN_QUALITY_UNVERIFIED,
-            altered.to_string(),
-        )
+        crate::error::coded(RUN_QUALITY_UNVERIFIED, altered.to_string())
     })?;
-    let builder = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(bytes))?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(bytes))
+        .or_code(&RUN_QUALITY_UNVERIFIED)?;
     let mut tracker = QualityTracker::new(Some(rules.clone()));
     tracker.resolve_columns(builder.schema())?;
     let named = builder
@@ -92,10 +92,13 @@ fn measure_part(
         })
         .map(|(i, _)| i);
     let mask = ProjectionMask::roots(builder.parquet_schema(), named);
-    let reader = builder.with_projection(mask).build()?;
+    let reader = builder
+        .with_projection(mask)
+        .build()
+        .or_code(&RUN_QUALITY_UNVERIFIED)?;
     tracker.resolve_columns(&arrow::record_batch::RecordBatchReader::schema(&reader))?;
     for batch in reader {
-        tracker.track(&batch?)?;
+        tracker.track(&batch.or_code(&RUN_QUALITY_UNVERIFIED)?)?;
     }
     measured.merge(tracker);
     Ok(())

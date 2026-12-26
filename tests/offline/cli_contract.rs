@@ -14,7 +14,7 @@
 //!
 //! Live-source tests (auth failure, destination failure) are out of scope for
 //! this suite because they require a real database.  The classifier-level
-//! behaviour is already covered by `crates/rivet-pipeline/tests/retry_integration.rs`.
+//! behaviour is already covered by the unit tests of `crates/rivet-core/src/error/retry.rs`.
 //!
 //! ## How it works
 //!

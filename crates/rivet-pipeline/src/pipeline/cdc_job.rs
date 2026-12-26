@@ -132,7 +132,7 @@ pub(super) fn run_cdc_export(
                 0,
                 0,
                 started.elapsed().as_millis() as i64,
-                Some(crate::redact::redact_error(&e)),
+                Some(crate::redact::coded_line(&e)),
             );
             return (Err(e), summary);
         }
@@ -189,7 +189,7 @@ pub(super) fn run_cdc_export(
         duration_ms,
         outcome.as_ref().err().map(|e| match delivered {
             true => super::manifest_writer::unmarked_record(&format!("{e:#}")),
-            false => crate::redact::redact_error(e),
+            false => crate::redact::coded_line(e),
         }),
     );
     summary.peak_rss_mb = peak_rss_mb;
@@ -284,7 +284,7 @@ pub(super) fn refused_run(
     ) {
         log::warn!("{e:#}");
     }
-    let why = Some(crate::redact::redact_error(stopped));
+    let why = Some(crate::redact::coded_line(stopped));
     let mut summary = cdc_summary(&run_id, export, "failed", 0, 0, 0, 0, 0, why);
     publish_run(config_path, config, export, state, &mut summary, false);
     summary
@@ -1205,12 +1205,7 @@ mod tests {
                 config_path: &path,
             };
             let admitted = AdmittedStream::of(stream, Some(&state), None, asker);
-            admitted.map(|a| {
-                format!(
-                    "{:#}",
-                    a.first_refusal(std::io::Error::other("later").into())
-                )
-            })
+            admitted.map(|a| format!("{:#}", a.first_refusal(test_anyhow!("later"))))
         };
         let of_the_server = "the test engine reads nothing";
         write_checkpoint(dir.path());
@@ -1421,7 +1416,9 @@ mod tests {
         let export = crate::config::sample_export("cdc_t");
         let summary = super::cdc_summary("r_m1", &export, "success", 7, 1, 100, 10, 50, None);
         super::record_metric(&store, &config, &export, &summary);
-        let got = store.get_metrics(Some("cdc_t"), 10).unwrap();
+        let got = store
+            .get_metrics(Some(crate::state::RunScope::new("cdc_t", "pg://a/db")), 10)
+            .unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].run_id.as_deref(), Some("r_m1"));
         assert_eq!(got[0].total_rows, 7);
