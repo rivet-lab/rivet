@@ -9,7 +9,7 @@ import sys
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
-from dev.release_oracle.core import DEVBOX, HOSTED, read_yaml
+from dev.release_oracle.core import DEVBOX, HOSTED, REPLICAS, read_yaml
 from dev.seeded.patch_seeds import PATCH_SEEDS
 from dev.seeded import recall_seconds
 from dev.seeded.recall_seconds import Seconds
@@ -122,11 +122,11 @@ def coverage_problems(shards: Sequence[dict], expected: Sequence[str]) -> list[s
 
 
 def load() -> tuple[list[Row], set[str], set[str]]:
-    """The ledger's rows, the devbox-only live test names, and every live test name (a generated cell also as module::cell and a `state_cells!` test also by its body, as the ledger names them)."""
+    """The ledger's rows, the live test names the lean stack cannot run, and every live test name (a generated cell also as module::cell and a `state_cells!` test also by its body, as the ledger names them)."""
     from dev.release_oracle import live_modules
     table = live_modules.live_test_table()
     live = {name for _, name, _ in table} | {f"{m}::{name}" for m, name, _ in table if "::" in name} | live_modules.state_bodies() | live_modules.lib_live_tests()
-    return parse_manifest(read_yaml(MANIFEST)), live_modules.part_tests(DEVBOX, table), live
+    return parse_manifest(read_yaml(MANIFEST)), live_modules.part_tests(DEVBOX, table) | live_modules.part_tests(REPLICAS, table), live
 
 
 def expected(rows: Sequence[Row], devbox_tests: Collection[str], only: Sequence[str] = ()) -> list[str]:

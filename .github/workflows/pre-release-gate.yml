@@ -1,0 +1,125 @@
+name: Pre-release gate
+
+run-name: Pre-release gate ${{ inputs.sha || github.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Release candidate to grade (full or short sha).
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  NO_COLOR: "1"
+
+jobs:
+  plan:
+    name: Resolve the commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - id: resolve
+        env:
+          WANT: ${{ inputs.sha || github.sha }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          sha=$(gh api "repos/$REPO/commits/$WANT" --jq .sha)
+          [ "${#sha}" -eq 40 ]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build the graded binary once
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - name: The tree is the commit asked for
+        env:
+          WANT: ${{ needs.plan.outputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$WANT"
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.94"
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: uv
+
+      - name: Build it from nothing in a clean tree
+        id: build
+        run: |
+          set -o pipefail
+          uv run --frozen python -m dev.release_oracle.prebuilt build "$RUNNER_TEMP/graded" | tee build.log
+          grep -E '^sha256=[0-9a-f]{64}$' build.log | tee -a "$GITHUB_STEP_SUMMARY" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: graded-rivet
+          path: ${{ runner.temp }}/graded/rivet
+          if-no-files-found: error
+          retention-days: 1
+
+  hosted:
+    name: Hosted half
+    needs: [plan, build]
+    permissions:
+      contents: write
+      checks: write
+    uses: ./.github/workflows/gate-hosted.yml
+    with:
+      sha: ${{ needs.plan.outputs.sha }}
+      binary_sha256: ${{ needs.build.outputs.sha256 }}
+
+  parts:
+    name: Gate parts
+    needs: [plan, build]
+    uses: ./.github/workflows/nightly-gate.yml
+    with:
+      sha: ${{ needs.plan.outputs.sha }}
+      binary_sha256: ${{ needs.build.outputs.sha256 }}
+
+  recall:
+    name: Seeded recall
+    needs: plan
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-recall.yml
+    with:
+      sha: ${{ needs.plan.outputs.sha }}
+
+  verdict:
+    name: Pre-release verdict
+    needs: [plan, build, hosted, parts, recall]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Green only when every block is
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -o pipefail
+          {
+            echo "### Pre-release gate on GitHub for ${SHA:0:12}"
+            echo "| block | result |"
+            echo "|---|---|"
+            jq -r 'to_entries[] | "| \(.key) | \(.value.result) |"' <<< "$NEEDS"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -e 'all(.[]; .result == "success")' <<< "$NEEDS"

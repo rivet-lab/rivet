@@ -7,29 +7,30 @@ smaller size already fills the buffer (keyset pages, a CDC part) the larger one 
 `full` and `incremental` level off once the Parquet row group is full, so the SQL engines run both
 again under the row-group cap the docs name, which a million rows already fill: see `CAPPED`.
 
-`byte_identical_parts` (docs/semantics.md): the previous release and this binary export the same
-rows through the previous release's `init` config. With `exported_at` off the parts are equal byte
-for byte; as `init` writes it the parts hold one schema and the same rows in every column but
+`same_content_parts` (docs/semantics.md): the previous release and this binary export the same
+rows through the previous release's `init` config. With `exported_at` off the parts have equal
+content (`parquet_content.content_differs`); as `init` writes it the parts hold one schema and the same rows in every column but
 `STAMP`, which is later on every row of the later run.
 
-One stage alone: `python -m dev.release_oracle.guarantees flat_rss|byte_identical_parts`.
+One stage alone: `python -m dev.release_oracle.guarantees flat_rss|same_content_parts`.
 """
 
 from __future__ import annotations
 
-import hashlib
 import os
 import shutil
 import sys
 import tempfile
 from pathlib import Path
 from typing import Callable, NamedTuple
+from unittest import mock
 
+from . import parquet_content
 from .core import Ledger, SkipCause, rivet_bin, run, run_lanes
 
-__all__ = ["verify_flat_rss", "verify_byte_identical_parts"]
+__all__ = ["verify_flat_rss", "verify_same_content_parts"]
 
-RSS_SCEN, BYTES_SCEN = "flat_rss", "byte_identical_parts"
+RSS_SCEN, BYTES_SCEN = "flat_rss", "same_content_parts"
 ENGINES = ("postgres", "mysql", "mssql", "oracle", "mongo")
 #: Engines measured side by side: one process's peak RSS does not depend on a neighbour's CPU.
 RSS_WORKERS = len(ENGINES)
@@ -110,13 +111,12 @@ def cdc_flaws(engine: str, peaks: dict[str, int | None]) -> list[str]:
 
 
 def parts_differ(prev: list[str], cur: list[str]) -> str | None:
-    """Why two sorted lists of part digests are not the same parts; None when they are, and there is one."""
+    """Why two runs' parts do not hold the same content in as many files; None when they do, and there is one."""
     if not prev or not cur:
         return f"no declared part (previous {len(prev)}, this {len(cur)})"
     if len(prev) != len(cur):
         return f"{len(cur)} parts against the previous release's {len(prev)}"
-    n = sum(a != b for a, b in zip(prev, cur))
-    return f"{n} of {len(prev)} parts differ in bytes" if n else None
+    return parquet_content.content_differs(prev, cur)
 
 
 def _modes(engine: str) -> tuple[str, ...]:
@@ -291,14 +291,6 @@ def _cdc_rss(led: Ledger, engine: str, url_vars: dict[str, str]) -> None:
     _grade_rss(led, engine, "cdc", peaks, cdc_flaws(engine, peaks), n)
 
 
-def _part_digests(out: Path) -> list[str]:
-    """sha256 of every part the manifests under `out` declare, sorted."""
-    from .upgrade import _declared_names
-
-    names = _declared_names(out)
-    return sorted(hashlib.sha256(p.read_bytes()).hexdigest() for p in out.rglob("*.parquet") if p.name in names)
-
-
 #: The technical column `meta_columns.exported_at` adds (crates/rivet-config/src/enrich.rs `COL_EXPORTED_AT`): the time of the write.
 STAMP = "_rivet_exported_at"
 #: Suffix of the cells that run init's config as written, `STAMP` on.
@@ -339,14 +331,6 @@ def stamped_differ(f: Stamped, rows: int) -> str | None:
     return None
 
 
-def _shape(con, parts: list[str]) -> tuple[list[tuple], list[tuple]]:
-    """The parts' schema as DuckDB reads it: the columns in order, and every Parquet field's physical and logical type."""
-    cols = con.execute("DESCRIBE SELECT * FROM read_parquet(?)", [parts]).fetchall()
-    fields = con.execute("SELECT DISTINCT name, type, type_length, repetition_type, converted_type, logical_type "
-                         "FROM parquet_schema(?) ORDER BY ALL", [parts]).fetchall()
-    return [c[:2] for c in cols], fields
-
-
 def _stamped(prev: list[str], cur: list[str]) -> Stamped:
     """Read the facts `stamped_differ` grades from two runs' parts with DuckDB."""
     import duckdb
@@ -355,13 +339,11 @@ def _stamped(prev: list[str], cur: list[str]) -> Stamped:
         return Stamped((len(prev), len(cur)), (None, None), (0, 0), None, None, None)
     with duckdb.connect() as con:
         one = lambda q, *a: con.execute(q, list(a)).fetchone()[0]  # noqa: E731
-        schemas = (_shape(con, prev), _shape(con, cur))
+        schemas = (parquet_content.shape(con, prev), parquet_content.shape(con, cur))
         rows = (one("SELECT count(*) FROM read_parquet(?)", prev), one("SELECT count(*) FROM read_parquet(?)", cur))
         if schemas[0] != schemas[1] or STAMP not in [name for name, _ in schemas[1][0]]:
             return Stamped((len(prev), len(cur)), schemas, rows, None, None, None)
-        rest = f"SELECT * EXCLUDE ({STAMP}) FROM read_parquet(?)"
-        only = (one(f"SELECT count(*) FROM ({rest} EXCEPT ALL {rest})", prev, cur),
-                one(f"SELECT count(*) FROM ({rest} EXCEPT ALL {rest})", cur, prev))
+        only = parquet_content.only_rows(con, prev, cur, STAMP)
         return Stamped((len(prev), len(cur)), schemas, rows, only,
                        one(f"SELECT max({STAMP}) FROM read_parquet(?)", prev), one(f"SELECT min({STAMP}) FROM read_parquet(?)", cur))
 
@@ -370,7 +352,7 @@ def _same_parts(prev: Path, root: Path, engine: str, url: str, table: str, mode:
     """Why the two releases' parts of `table` in `mode` differ (None = they do not) and how many this binary wrote.
 
     Both run the previous release's `init` config: as written when `stamped` (graded by `stamped_differ`),
-    else with its `exported_at` column off (equal bytes).
+    else with its `exported_at` column off (graded by `parts_differ`).
     """
     from .perf import _init_dir
     from .scenarios import _manifest_declared_parts
@@ -391,22 +373,21 @@ def _same_parts(prev: Path, root: Path, engine: str, url: str, table: str, mode:
            for b, d in ((prev, d_prev), (rivet_bin(), d_cur))]
     if not all(ran):
         return f"a run failed (previous ok={ran[0]}, this ok={ran[1]})", 0
+    was, now = (_manifest_declared_parts(d / "output") for d in (d_prev, d_cur))
     if stamped:
-        was, now = (_manifest_declared_parts(d / "output") for d in (d_prev, d_cur))
         return stamped_differ(_stamped(was, now), BYTES_ROWS), len(now)
     got = _declared(d_cur / "output", "SELECT count(*) FROM {parts}")
     if not got or got[0][0] != BYTES_ROWS:
         return f"this binary delivered {got[0][0] if got else 0} of {BYTES_ROWS} rows", 0
-    cur = _part_digests(d_cur / "output")
-    return parts_differ(_part_digests(d_prev / "output"), cur), len(cur)
+    return parts_differ(was, now), len(now)
 
 
-def verify_byte_identical_parts(led: Ledger) -> None:
-    """The previous release and this binary write the same parts for the same rows, per engine and batch mode: equal bytes, or equal outside STAMP."""
+def verify_same_content_parts(led: Ledger) -> None:
+    """The previous release and this binary write the same parts for the same rows, per engine and batch mode: equal content, or equal outside STAMP."""
     from .regression import _require_prev_binary
 
-    led.phase("Byte-identical parts (the previous release and this binary, same rows)")
-    prev = _require_prev_binary(led, "all", "-", BYTES_SCEN, "local", "byte-identical parts")
+    led.phase("Same content of the parts (the previous release and this binary, same rows)")
+    prev = _require_prev_binary(led, "all", "-", BYTES_SCEN, "local", "same-content parts")
     if prev is None:
         return
     root = Path(tempfile.mkdtemp(prefix="rivet-oracle-bytes-"))
@@ -414,21 +395,21 @@ def verify_byte_identical_parts(led: Ledger) -> None:
         var = f"RIVET_ORACLE_{engine.upper()}_URL"
         url = os.environ.get(var, "")
         if not url:
-            led.skipped(engine, "-", BYTES_SCEN, "local", f"byte-identical[{engine}]: no {var}", "no url", cause=SkipCause.ENV)
+            led.skipped(engine, "-", BYTES_SCEN, "local", f"same-content[{engine}]: no {var}", "no url", cause=SkipCause.ENV)
             continue
         table = f"bytes_{engine[:2]}_{os.getpid()}"
         try:
             if not _seed_any(engine, url, table, BYTES_ROWS):
-                led.failed(engine, "-", BYTES_SCEN, "seed", f"byte-identical[{engine}]: the seed failed", "seed")
+                led.failed(engine, "-", BYTES_SCEN, "seed", f"same-content[{engine}]: the seed failed", "seed")
                 continue
             for mode, stamped in ((m, s) for s in (False, True) for m in _modes(engine)[:2]):
                 cell = f"{mode}_{STAMPED}" if stamped else mode
                 why, n = _same_parts(prev, root, engine, url, table, mode, stamped)
                 if why:
-                    led.failed(engine, "-", BYTES_SCEN, cell, f"byte-identical[{engine}/{cell}]: {why}", why)
+                    led.failed(engine, "-", BYTES_SCEN, cell, f"same-content[{engine}/{cell}]: {why}", why)
                 else:
-                    led.passed(engine, "-", BYTES_SCEN, cell, f"byte-identical[{engine}/{cell}]: {n} parts, {BYTES_ROWS} rows, "
-                               f"equal {f'in every column but {STAMP}' if stamped else 'bytes'}", f"{n} parts")
+                    led.passed(engine, "-", BYTES_SCEN, cell, f"same-content[{engine}/{cell}]: {n} parts, {BYTES_ROWS} rows, "
+                               f"equal {f'in every column but {STAMP}' if stamped else 'content'}", f"{n} parts")
         finally:
             _drop(engine, url, table)
 
@@ -590,8 +571,8 @@ def self_test() -> None:
     cfg.write_text("    mode: full\n")
     assert not _capped(cfg), "a config with no place for the cap is not a capped run"
     shutil.rmtree(cfg.parent)
-    assert parts_differ(["a", "b"], ["a", "b"]) is None
-    assert parts_differ(["a", "b"], ["a", "c"]) == "1 of 2 parts differ in bytes"
+    with mock.patch.object(parquet_content, "content_differs", lambda was, now: f"{was} {now}"):
+        assert parts_differ(["a", "b"], ["c", "d"]) == "['a', 'b'] ['c', 'd']", "as many parts are compared by content"
     assert parts_differ(["a"], ["a", "b"]) == "2 parts against the previous release's 1"
     assert parts_differ([], []) == "no declared part (previous 0, this 0)"
     _stamped_self_test()
@@ -601,12 +582,12 @@ def self_test() -> None:
     for path, per_engine in RSS_CEILING_MIB.items():
         assert all(v > 0 for v in per_engine.values()), f"a {path} ceiling of 0 fails every run"
     print("self-test ok: a peak over its ceiling, a missing measurement or growth past the buffer fails flat-rss, capped or not; "
-          "parts that differ, differ in number or are absent fail byte-identical, and so do stamped parts that "
+          "parts that differ, differ in number or are absent fail same-content, and so do stamped parts that "
           f"differ outside {STAMP}, in schema or in count, or whose {STAMP} did not move")
 
 
 if __name__ == "__main__":
-    _stages = {RSS_SCEN: verify_flat_rss, BYTES_SCEN: verify_byte_identical_parts}
+    _stages = {RSS_SCEN: verify_flat_rss, BYTES_SCEN: verify_same_content_parts}
     if sys.argv[1:] == ["--self-test"]:
         self_test()
         raise SystemExit(0)

@@ -4,6 +4,16 @@ on:
   schedule:
     - cron: "15 2 * * *"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      sha:
+        description: Full sha to grade.
+        type: string
+        required: true
+      binary_sha256:
+        description: The SHA-256 of the binary the caller built and uploaded as graded-rivet.
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -19,10 +29,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
-      sha256: ${{ steps.build.outputs.sha256 }}
+      sha256: ${{ inputs.binary_sha256 || steps.build.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.sha || github.sha }}
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -34,12 +45,14 @@ jobs:
 
       - name: Build it from nothing in a clean tree
         id: build
+        if: ${{ !inputs.binary_sha256 }}
         run: |
           set -o pipefail
           uv run --frozen python -m dev.release_oracle.prebuilt build "$RUNNER_TEMP/graded" | tee build.log
           grep -E '^sha256=[0-9a-f]{64}$' build.log | tee -a "$GITHUB_STEP_SUMMARY" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !inputs.binary_sha256 }}
         with:
           name: graded-rivet
           path: ${{ runner.temp }}/graded/rivet
@@ -65,6 +78,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.sha || github.sha }}
           persist-credentials: false
 
       - uses: ./.github/actions/live-stack
@@ -108,6 +122,14 @@ jobs:
           path: out/
           if-no-files-found: warn
 
+      - name: Red when the part holds a red nobody acknowledged
+        env:
+          PART: ${{ matrix.part.name }}
+        run: |
+          mkdir -p graded-alone
+          cp -r out "graded-alone/gate-part-$PART"
+          python3 .github/scripts/nightly_delta.py --workflow .github/workflows/nightly-gate.yml --job part --parts graded-alone --part "$PART"
+
       - name: Disk after the part
         if: always()
         run: df -h / && free -m
@@ -123,6 +145,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.sha || github.sha }}
           persist-credentials: false
       - name: A ledger row past its review date fails the night
         run: python3 dev/pytools/dev_reach.py
@@ -136,6 +159,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.sha || github.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
