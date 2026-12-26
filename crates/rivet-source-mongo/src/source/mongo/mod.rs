@@ -763,7 +763,11 @@ impl Catalog for MongoSource {
         query: &str,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
-        collection_of(crate::sql::strip_select_star_from(query), query).map(|_| ())
+        let collection = collection_of(crate::sql::strip_select_star_from(query), query)?;
+        if seeded!("mongo-missing-collection-admitted", true, false) {
+            return Ok(());
+        }
+        self.session.require_collection(collection)
     }
 
     fn native_column_types(&mut self, _table: TableName<'_>) -> Result<Vec<(String, String)>> {

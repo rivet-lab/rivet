@@ -728,6 +728,24 @@ scenarios:
     oracle: { test: a_stream_changed_since_the_last_run_is_refused_by_every_command_oracle }
     mongo: { test: a_stream_changed_since_the_last_run_is_refused_by_every_command_mongo }
 
+  - id: dropped_source_is_one_verdict
+    what: "2026-12-26 finding: a table dropped after an incremental run that stored a cursor: `run` said RIVET_SOURCE_TABLE_NOT_FOUND and `check`, `doctor` and `plan` RIVET_SOURCE_QUERY_FAILED; over a dropped MongoDB collection `doctor` passed and `plan` said RIVET_PLAN_SOURCE_UNREADABLE; all four now give one refusal"
+    code: [RIVET_SOURCE_TABLE_NOT_FOUND, RIVET_SOURCE_COLLECTION_NOT_FOUND]
+    postgres: { test: a_source_dropped_since_the_last_run_is_refused_by_every_command_postgres }
+    mysql: { test: a_source_dropped_since_the_last_run_is_refused_by_every_command_mysql }
+    mssql: { test: a_source_dropped_since_the_last_run_is_refused_by_every_command_mssql }
+    oracle: { test: a_source_dropped_since_the_last_run_is_refused_by_every_command_oracle }
+    mongo: { test: a_source_dropped_since_the_last_run_is_refused_by_every_command_mongo }
+
+  - id: override_key_case_is_one_verdict
+    what: "2026-12-26 finding: a `columns:` key spelled in another case than its column: `run` refused it and `check`, `doctor` and `plan` said good (on Oracle `check` refused and `plan` named another code); all four now give one refusal before a part is written"
+    code: [RIVET_CONFIG_COLUMN_OVERRIDE_CASE]
+    postgres: { test: an_override_key_in_another_case_is_refused_by_every_command_postgres }
+    mysql: { test: an_override_key_in_another_case_is_refused_by_every_command_mysql }
+    mssql: { test: an_override_key_in_another_case_is_refused_by_every_command_mssql }
+    oracle: { test: an_override_key_in_another_case_is_refused_by_every_command_oracle }
+    mongo: { test: an_override_key_in_another_case_is_refused_by_every_command_mongo }
+
   - id: stream_place_is_one_verdict
     what: "2026-12-25 finding: a change stream over a state database it cannot write, or over a prefix that holds a batch manifest: `check` and `doctor` said good and `run` refused; all three now give one refusal"
     code: [RIVET_STATE_NOT_WRITABLE, RIVET_DEST_PREFIX_MODE_MISMATCH]

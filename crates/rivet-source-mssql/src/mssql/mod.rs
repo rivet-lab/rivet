@@ -102,6 +102,12 @@ async fn session_set(client: &mut MssqlClient, set: &str) -> tiberius::Result<()
         .map(drop)
 }
 
+/// Whether the catalog of the one table `query` reads, `found` or not, types every column it returns: the table is read whole.
+fn catalog_types_every_column(found: bool, query: &str) -> bool {
+    let whole = found && crate::sql::strip_select_star_from(query).is_some();
+    seeded!("mssql-expression-type-unread-by-the-probe", true, whole)
+}
+
 /// The warning an incremental read on a locking-READ-COMMITTED database emits.
 fn locking_incremental_read_warning(db: &str) -> String {
     let ident = db.replace(']', "]]");
@@ -440,17 +446,15 @@ impl MssqlSource {
     /// The declared facts of the columns `query` returns: the catalog's for a table read whole, and the server's description of any other statement over them.
     fn mssql_catalog_hints_opt(&mut self, query: &str) -> Option<Arc<arrow_convert::CatalogHints>> {
         let table = self.table_catalog_hints(query);
-        if table.is_some() && crate::sql::strip_select_star_from(query).is_some()
-            || seeded!("mssql-expression-type-unread-by-the-probe", true, false)
-        {
+        if catalog_types_every_column(table.is_some(), query) {
             return table;
         }
         if let Some(hints) = self.catalog_hints.get(query) {
             return Some(Arc::clone(hints));
         }
         let described = match self.described_result_columns(query) {
-            Ok(columns) if !columns.is_empty() => columns,
-            Ok(_) => return table,
+            Ok(columns) if columns.is_empty() => return table,
+            Ok(columns) => columns,
             Err(e) => {
                 log::debug!(target: "rivet::source::mssql", "mssql: the query was not described: {e:#}");
                 return table;
@@ -1670,6 +1674,18 @@ mod tls_posture_tests {
             Locking,
             "IN_TRANSITION_TO_ON"
         );
+    }
+
+    /// Only a table found in the catalog and read whole needs no description from the server.
+    #[test]
+    fn the_catalog_types_every_column_of_a_table_read_whole_alone() {
+        for (found, query, whole) in [
+            (true, "SELECT * FROM dbo.t", true),
+            (false, "SELECT * FROM dbo.t", false),
+            (true, "SELECT id, amount * 2 AS twice FROM dbo.t", false),
+        ] {
+            assert_eq!(catalog_types_every_column(found, query), whole, "{query}");
+        }
     }
 
     #[test]

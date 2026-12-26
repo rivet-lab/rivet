@@ -20,3 +20,10 @@
   now shows the type the files get, and a decimal column whose first batch is all NULL is written with its declared
   scale; it was `decimal(38,0)`. **What to do:** nothing, or accept the change once with `on_schema_drift: warn` where
   the message names such a column after the upgrade.
+- **Behaviour change: `rivet check`, `rivet doctor` and `rivet plan` refuse a `columns:` key spelled in another case than its column.**
+  `run` stopped with `RIVET_CONFIG_COLUMN_OVERRIDE_CASE` and the others said good; on Oracle `plan` named another code.
+  **Now** all four give that code (exit 1) before a row is read. **What to do:** spell the key as the message does.
+- **A table dropped since the last run has one code in every command.** After an incremental run that stored a cursor,
+  `check`, `doctor` and `plan` answered `RIVET_SOURCE_QUERY_FAILED` where `run` answers `RIVET_SOURCE_TABLE_NOT_FOUND`.
+  Over a dropped MongoDB collection `doctor` passed and `plan` answered `RIVET_PLAN_SOURCE_UNREADABLE`. **Now** each gives
+  the code of `run` (exit 1). **What to do:** nothing, or change a script that matches the old code.

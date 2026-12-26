@@ -9598,6 +9598,72 @@ seeds:
       mongo:
         na: 'only the SQL Server wire leaves the scale of an expression out of its column metadata'
 
+  - name: dropped-table-under-a-cursor-miscoded
+    class: "check, doctor and plan name another code than run when the table under a stored cursor was dropped"
+    history: "2026-12-26 - rows 33 and 34 of the comparison of `check` with `run`, main 35861d9"
+    scope: source
+    switch: dropped-table-under-a-cursor-miscoded
+    engines:
+      postgres:
+        cells:
+          - a_source_dropped_since_the_last_run_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_source_dropped_since_the_last_run_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_source_dropped_since_the_last_run_is_refused_by_every_command_mssql
+      mongo:
+        na: 'a MongoDB batch export stores no cursor'
+      oracle:
+        cells:
+          - a_source_dropped_since_the_last_run_is_refused_by_every_command_oracle
+
+  - name: mongo-missing-collection-admitted
+    class: "doctor and plan admit a MongoDB export whose collection does not exist"
+    history: "2026-12-26 - rows 33 and 34 of the comparison of `check` with `run`, main 35861d9"
+    scope: source
+    switch: mongo-missing-collection-admitted
+    engines:
+      postgres:
+        na: 'a SQL engine fails the read of a missing table by itself'
+      mysql:
+        na: 'a SQL engine fails the read of a missing table by itself'
+      mssql:
+        na: 'a SQL engine fails the read of a missing table by itself'
+      mongo:
+        cells:
+          - a_source_dropped_since_the_last_run_is_refused_by_every_command_mongo
+      oracle:
+        na: 'a SQL engine fails the read of a missing table by itself'
+
+  - name: override-case-miss-passes-the-open
+    class: "check, doctor and plan admit a `columns:` key spelled in another case than its column, which run refuses"
+    history: "2026-12-26 - rows 33 and 34 of the comparison of `check` with `run`, main 35861d9"
+    scope: source
+    switch: override-case-miss-passes-the-open
+    engines:
+      postgres:
+        cells:
+          - an_override_key_in_another_case_is_refused_by_every_command_postgres
+          - "lib:plan_open_columns_refuses_an_override_key_in_another_case"
+      mysql:
+        cells:
+          - an_override_key_in_another_case_is_refused_by_every_command_mysql
+          - "lib:plan_open_columns_refuses_an_override_key_in_another_case"
+      mssql:
+        cells:
+          - an_override_key_in_another_case_is_refused_by_every_command_mssql
+          - "lib:plan_open_columns_refuses_an_override_key_in_another_case"
+      mongo:
+        cells:
+          - an_override_key_in_another_case_is_refused_by_every_command_mongo
+          - "lib:plan_open_columns_refuses_an_override_key_in_another_case"
+      oracle:
+        cells:
+          - an_override_key_in_another_case_is_refused_by_every_command_oracle
+          - "lib:plan_open_columns_refuses_an_override_key_in_another_case"
+
   - name: guessed-probe-type-read-as-drift
     class: "the type an earlier rivet guessed for a column of a chunked query is read as schema drift after the upgrade"
     history: "2026-12-26 - rows 29 and 30 of the comparison of `check` with `run`, main 35861d9"

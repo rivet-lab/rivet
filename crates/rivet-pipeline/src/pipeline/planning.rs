@@ -288,6 +288,12 @@ pub fn plan_and_admit(
             cause,
         )),
     })
+    .map_err(|e| {
+        if seeded!("dropped-table-under-a-cursor-miscoded", true, false) {
+            return e;
+        }
+        missing_relation_of(export)(e)
+    })
 }
 
 /// The refusal a batch run of `plan` gives a prefix that holds a change stream's manifest.

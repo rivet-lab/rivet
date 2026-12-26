@@ -362,12 +362,18 @@ fn a_join_of_decimals_and_fine_times_reads_no_drift_mssql() {
         lines.push("on_schema_drift: fail");
         let rig = e.rig(&table).query(&query).restage(mode, &lines);
         rig.run_ok();
-        let delivered =
-            duckdb_declared_dir_scalar(&rig.out_dir(), "sum(CAST(amount * 100 AS BIGINT))");
-        assert_eq!(
-            delivered, 12_345,
-            "{mode}: the scale outlives an all-NULL first batch"
-        );
+        for part in read_all_parts(&rig.out_dir()) {
+            let schema = part.schema();
+            let scale = |name: &str| match schema.field_with_name(name).unwrap().data_type() {
+                arrow::datatypes::DataType::Decimal128(_, scale) => *scale,
+                other => panic!("{mode}: {name} is {other}"),
+            };
+            assert_eq!(
+                (scale("amount"), scale("none")),
+                (2, 3),
+                "{mode}: the scale outlives an all-NULL first batch"
+            );
+        }
         assert!(rig.cli(&["check"]).status.success(), "{mode}");
         if mode == "chunked" {
             let guessed = "UPDATE export_schema SET columns_json = REPLACE(REPLACE(REPLACE(REPLACE(columns_json, \

@@ -840,11 +840,6 @@ exclude_re = [
     "replace <impl crate::source::value_checksum::CellSource for PgCellSource<'_>>::int16 -> Option<i16>",
     "replace <impl crate::source::value_checksum::CellSource for PgCellSource<'_>>::int32 -> Option<i32>",
     "replace <impl crate::source::value_checksum::CellSource for PgCellSource<'_>>::int64 -> Option<i64>",
-    # `override_case_fail_oracle` (rivet-source-oracle preflight.rs) is glue: it reads the result schema
-    # from a live Oracle and hands it to the shared, unit-tested `refuse_override_case_miss`.
-    # Stubbed Ok, `check_refuses_a_column_override_key_in_the_wrong_case` goes red
-    # (RED-checked 2026-09-30).
-    "replace override_case_fail_oracle -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     # Side A's `PgCellSource::utf8` reads a live `tokio_postgres::Row`. Its stubs and the TEXT
     # and INTERVAL arm deletions fail the value checksum in
     # `postgres_cdc_delivers_values_as_batch_does` (a batch export of every PG ledger type); the UUID arm

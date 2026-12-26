@@ -6737,6 +6737,30 @@ define_scenarios! {
             stem: "a_stream_changed_since_the_last_run_is_refused_by_every_command",
         }),
     };
+    ContractDroppedSourceIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "dropped_source_is_one_verdict",
+        what: "2026-12-26 finding: a table dropped after an incremental run that stored a cursor: `run` said RIVET_SOURCE_TABLE_NOT_FOUND and `check`, `doctor` and `plan` RIVET_SOURCE_QUERY_FAILED; over a dropped MongoDB collection `doctor` passed and `plan` said RIVET_PLAN_SOURCE_UNREADABLE; all four now give one refusal",
+        codes: &[codes::SOURCE_TABLE_NOT_FOUND, codes::SOURCE_COLLECTION_NOT_FOUND],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_source_dropped_since_the_last_run_is_refused_by_every_command",
+            stem: "a_source_dropped_since_the_last_run_is_refused_by_every_command",
+        }),
+    };
+    ContractOverrideKeyCaseIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "override_key_case_is_one_verdict",
+        what: "2026-12-26 finding: a `columns:` key spelled in another case than its column: `run` refused it and `check`, `doctor` and `plan` said good (on Oracle `check` refused and `plan` named another code); all four now give one refusal before a part is written",
+        codes: &[codes::CONFIG_COLUMN_OVERRIDE_CASE],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "an_override_key_in_another_case_is_refused_by_every_command",
+            stem: "an_override_key_in_another_case_is_refused_by_every_command",
+        }),
+    };
     ContractStreamPlaceIsOneVerdict => {
         matrix: OperatorContract,
         id: "stream_place_is_one_verdict",

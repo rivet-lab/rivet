@@ -219,6 +219,11 @@ pub(super) fn plan_open_columns(
     let subject = format!("export '{}'", plan.export_name);
     match open.as_ref() {
         Some(m) => {
+            if seeded!("override-case-miss-passes-the-open", false, true) {
+                let keys: Vec<String> = plan.column_overrides.keys().cloned().collect();
+                let names: Vec<&str> = m.iter().map(|m| m.column_name.as_str()).collect();
+                crate::types::refuse_override_case_miss(&keys, &names)?;
+            }
             let planned = crate::types::plan_columns(
                 m.clone(),
                 &crate::types::policy::TypePolicy::from_strict(strict),
@@ -4682,6 +4687,27 @@ mod tests {
         );
         let cause = crate::error::coded(crate::error::codes::SOURCE_CONNECT_FAILED, "unused");
         assert!(plan_open_columns(&plan, &mut None, false, Some(cause)).is_ok());
+    }
+
+    /// An override key that differs from its column in case alone stops the plan before any read; the exact key and a key of no column pass.
+    #[test]
+    fn plan_open_columns_refuses_an_override_key_in_another_case() {
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        let open = |key: &str| {
+            let mut plan = crate::plan::test_support::test_plan();
+            plan.column_overrides = [(key.to_string(), RivetType::Int64)].into_iter().collect();
+            let column = SourceColumn::simple("amount", "bigint", true);
+            let mut columns = Some(vec![TypeMapping::from_source(&column, RivetType::Int64)]);
+            plan_open_columns(&plan, &mut columns, false, None)
+        };
+        let err = open("Amount").unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_CONFIG_COLUMN_OVERRIDE_CASE")
+        );
+        for passes in ["amount", "nope"] {
+            assert!(open(passes).is_ok(), "{passes}");
+        }
     }
 
     /// A column the export's format cannot write stops the plan before any read, under warn and strict alike.

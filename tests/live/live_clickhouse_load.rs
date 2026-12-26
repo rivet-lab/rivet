@@ -6220,11 +6220,9 @@ fn a_joined_decimal_loads_into_clickhouse_with_every_digit(kind: SourceType) {
         "ch_digits",
         &format!("id {key} PRIMARY KEY, amount {}", e.decimal(10, 2)),
     );
-    for (id, amount) in [(1, "1.25"), (2, "2.75")] {
-        e.exec(&format!(
-            "INSERT INTO {table} (id, amount) VALUES ({id}, {amount})"
-        ));
-    }
+    e.insert_rows(&table, "id, amount", 1..=2, |id| {
+        format!("({id}, {})", ["1.25", "2.75"][usize::from(id == 2)])
+    });
     let query = format!(
         "SELECT a.id, b.amount, CAST(b.amount * 3 AS {}) AS thrice FROM {table} a JOIN {table} b ON b.id = a.id",
         e.decimal(12, 3)
