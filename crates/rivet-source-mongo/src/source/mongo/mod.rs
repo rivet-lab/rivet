@@ -1209,6 +1209,16 @@ mod tests {
         assert!(!answered.contains("no answer from"), "{answered}");
     }
 
+    /// A URL the driver cannot parse is refused before any server is asked, so nothing says a server gave no answer.
+    #[test]
+    fn a_url_the_driver_refuses_is_not_a_silent_server() {
+        let url = "mongodb://127.0.0.1:1/db?maxPoolSize=x";
+        let err = MongoSession::connect(url, None).err().expect("no session");
+        let said = format!("{err:#}");
+        assert!(said.contains("maxpoolsize"), "{said}");
+        assert!(!said.contains("no answer from"), "{said}");
+    }
+
     /// A page starts after its cursor; an edge read takes one document, at the cursor or the newest.
     #[test]
     fn an_edge_read_takes_one_document_and_the_newest_comes_first() {
