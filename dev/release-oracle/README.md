@@ -379,7 +379,7 @@ the sha (the devbox arm64 macOS, the runner x86_64 Linux), so the binaries' hash
 
 - the devbox half: the latest `release-oracle-full-devbox` line of the full 40-hex sha in `--gate-record`, clean, `RELEASE-READY`,
   stamped with the sha, canonical, no unexcused env skip, run on `Darwin/arm64`;
-- the hosted half: the `hosted-verdict` artifact of one finished, wholly green run of `.github/workflows/gate-hosted.yml` on `main` of this
+- the hosted half: the `hosted-verdict` artifact of one finished, wholly green run on `main` of `.github/workflows/gate-hosted.yml`, or of `.github/workflows/pre-release-gate.yml` that calls it, of this
   repository (not a fork, a pull request, another branch or another event), whose every slice record is of the sha, clean, green, exit 0,
   stamped, canonical, run on `Linux/x86_64`, and whose run and job list GitHub itself reports success for. It is fetched with `gh`
   (the newest completed run of that sha), or read from `--hosted-record DIR` holding `verdict.json`, `run.json` (`gh api repos/R/actions/runs/ID`)
@@ -388,6 +388,10 @@ the sha (the devbox arm64 macOS, the runner x86_64 Linux), so the binaries' hash
   (`stage_names([])` in `dev/release_oracle/__main__.py`, the very selector a run uses), each in exactly one half. A stage in neither half, in
   both, outside the gate, or run by the wrong half refuses. Per-stage verdicts are not recorded, so "both halves, different verdicts" is
   refused as "both halves ran it".
+
+`pre-release-gate.yml` (`gh workflow run pre-release-gate.yml -f sha=SHA`) runs everything of the gate that GitHub's runners can: it builds
+the graded binary once and hands it by its SHA-256 to the hosted half and to the parts of `nightly-gate.yml`, and runs the seeded recall of
+`nightly-recall.yml`, which builds its own `seeded` binaries. Its last job is green only when every block is. The devbox half, the island and the satellites stay where they are.
 
 `--halves` cannot be combined with `--graded-sha`. The halves do not close known reds or matrix rows (see above); the whole-gate run still does.
 

@@ -13,6 +13,8 @@ rules:
       - nightly-gate.yml
       # 2026-11-14: same actionlint limit for the hosted gate half; closes with the entries above.
       - gate-hosted.yml
+      # 2026-12-26: same actionlint limit for the pre-release gate, which calls the three workflows above; closes with the entries above.
+      - pre-release-gate.yml
       - action.yml
       # 2026-11-14: same actionlint limit for the nightly deny workflow; closes with the entries above.
       - deny-nightly.yml

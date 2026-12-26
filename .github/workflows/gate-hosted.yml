@@ -12,6 +12,16 @@ on:
         description: Commit to grade (full or short sha); empty grades the head of the ref the run was started on.
         required: false
         default: ""
+  workflow_call:
+    inputs:
+      sha:
+        description: Full sha to grade.
+        type: string
+        required: true
+      binary_sha256:
+        description: The SHA-256 of the binary the caller built and uploaded as graded-rivet.
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -76,7 +86,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
-      sha256: ${{ steps.build.outputs.sha256 }}
+      sha256: ${{ inputs.binary_sha256 || steps.build.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,12 +107,14 @@ jobs:
 
       - name: Build it from nothing in a clean tree
         id: build
+        if: ${{ !inputs.binary_sha256 }}
         run: |
           set -o pipefail
           uv run --frozen python -m dev.release_oracle.prebuilt build "$RUNNER_TEMP/graded" | tee build.log
           grep -E '^sha256=[0-9a-f]{64}$' build.log | tee -a "$GITHUB_STEP_SUMMARY" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !inputs.binary_sha256 }}
         with:
           name: graded-rivet
           path: ${{ runner.temp }}/graded/rivet

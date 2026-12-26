@@ -13,6 +13,15 @@ on:
         description: "Comma-separated hosted seed names (empty = every hosted seed, sharded)"
         required: false
         default: ""
+  workflow_call:
+    inputs:
+      sha:
+        description: Full sha to grade.
+        type: string
+        required: true
+      seeds:
+        type: string
+        default: ""
 
 concurrency:
   group: recall-${{ github.ref == 'refs/heads/main' && github.run_id || format('{0}-{1}', github.ref, inputs.seeds) }}
