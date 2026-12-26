@@ -1,4 +1,6 @@
 use crate::error::Result;
+use crate::error::codes;
+use anyhow::OrCode as _;
 
 use super::StateStore;
 
@@ -103,13 +105,13 @@ impl StateStore {
             |r| r.text(0),
         )?;
         Ok(match json {
-            Some(s) => Some(serde_json::from_str(&s)?),
+            Some(s) => Some(serde_json::from_str(&s).or_code(&codes::STATE_RECORD_UNREADABLE)?),
             None => None,
         })
     }
 
     pub fn store_schema(&self, export_name: &str, columns: &[SchemaColumn]) -> Result<()> {
-        let json = serde_json::to_string(columns)?;
+        let json = serde_json::to_string(columns).or_code(&codes::INTERNAL_STATE_INVARIANT)?;
         let now = chrono::Utc::now().to_rfc3339();
         self.execute(
             "INSERT INTO export_schema (export_name, columns_json, updated_at)

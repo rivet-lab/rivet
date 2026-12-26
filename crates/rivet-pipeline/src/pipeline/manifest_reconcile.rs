@@ -13,7 +13,7 @@ pub(crate) fn md5_digest_bytes(s: &str) -> Option<[u8; 16]> {
     if s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
         let mut out = [0u8; 16];
         for (i, slot) in out.iter_mut().enumerate() {
-            *slot = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+            *slot = u8::from_str_radix(s.get(i * 2..i * 2 + 2)?, 16).ok()?;
         }
         return Some(out);
     }

@@ -1,9 +1,10 @@
+use anyhow::OrCode as _;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
 
-use crate::error::{CodedError, Result, codes};
+use crate::error::{Result, codes};
 
 use super::{StateRef, StateStore};
 
@@ -238,7 +239,8 @@ impl Keeper {
             let shared = shared.clone();
             std::thread::Builder::new()
                 .name("rivet-lease-keeper".into())
-                .spawn(move || keep_alive(client, &shared, &stopped))?
+                .spawn(move || keep_alive(client, &shared, &stopped))
+                .or_code(&codes::STATE_LEASE_KEEPER_UNAVAILABLE)?
         };
         Ok(Self {
             shared,
@@ -279,7 +281,7 @@ fn keeper_for(url: &str, ttl: u64) -> Result<Arc<Keeper>> {
 
 /// The refusal of a lease whose keeper could not be started.
 fn keeper_unavailable(key: &str, cause: &anyhow::Error) -> anyhow::Error {
-    anyhow::Error::new(CodedError::new(
+    crate::error::coded_over(
         codes::STATE_LEASE_KEEPER_UNAVAILABLE,
         format!(
             "cannot take the lease on `{key}`: the connection that keeps this process's leases \
@@ -288,7 +290,8 @@ fn keeper_unavailable(key: &str, cause: &anyhow::Error) -> anyhow::Error {
              state database (or raise its `max_connections`), raise the open-file limit \
              (`ulimit -n`), or lower `--pool`, then run again."
         ),
-    ))
+        cause,
+    )
 }
 
 /// Seconds a Postgres lease outlives its last renewal (`RIVET_STATE_LEASE_TTL_S`, default 30).
@@ -316,9 +319,9 @@ pub(super) fn host_name() -> String {
     #[expect(unsafe_code, reason = "gethostname has no safe spelling in std")]
     // SAFETY: `buf` is writable for the `buf.len()` bytes passed.
     let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
-    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let name = buf.split(|&b| b == 0).next().unwrap_or_default();
     if rc == 0 {
-        String::from_utf8_lossy(&buf[..end]).into_owned()
+        String::from_utf8_lossy(name).into_owned()
     } else {
         String::new()
     }
@@ -385,9 +388,11 @@ fn lease_path(db: &std::path::Path, key: &str) -> std::path::PathBuf {
 fn flocked(path: &std::path::Path, how: libc::c_int) -> Result<Option<std::fs::File>> {
     use std::os::unix::io::AsRawFd;
     let file = if seeded!("unwritable-state-run-exports", true, false) {
-        std::fs::File::create(path).or_else(|_| std::fs::File::open(path))?
+        std::fs::File::create(path)
+            .or_else(|_| std::fs::File::open(path))
+            .or_code(&codes::STATE_NOT_WRITABLE)?
     } else {
-        std::fs::File::create(path)?
+        std::fs::File::create(path).or_code(&codes::STATE_NOT_WRITABLE)?
     };
     #[expect(unsafe_code, reason = "the lease is a non-blocking flock on its file")]
     // SAFETY: `file` owns the open descriptor for the whole call.
@@ -399,7 +404,7 @@ fn flocked(path: &std::path::Path, how: libc::c_int) -> Result<Option<std::fs::F
     if err.kind() == std::io::ErrorKind::WouldBlock {
         return Ok(None);
     }
-    Err(err.into())
+    Err(anyhow::Error::surfaced(&codes::STATE_NOT_WRITABLE, err))
 }
 
 /// The lease file 0.32.1 locked for `key` (named by the lossy token alone), while a run of that release may still hold it.

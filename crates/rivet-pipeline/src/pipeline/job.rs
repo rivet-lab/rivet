@@ -93,14 +93,16 @@ fn strategy_key_column(plan: &ResolvedRunPlan) -> Option<(&'static str, &str)> {
 /// A compact JSON descriptor of the resolved strategy's KEY.
 fn key_descriptor_json(plan: &ResolvedRunPlan, key_native_type: Option<&str>) -> Option<String> {
     let (strategy, key) = strategy_key_column(plan)?;
-    let mut obj = serde_json::json!({ "strategy": strategy, "key": key });
+    let mut obj = serde_json::Map::new();
+    obj.insert("strategy".to_string(), serde_json::json!(strategy));
+    obj.insert("key".to_string(), serde_json::json!(key));
     if let Some(t) = key_native_type {
-        obj["db_type"] = serde_json::Value::String(t.to_string());
+        obj.insert("db_type".to_string(), serde_json::json!(t));
         if t.to_ascii_lowercase().contains("unsigned") {
-            obj["unsigned"] = serde_json::Value::Bool(true);
+            obj.insert("unsigned".to_string(), serde_json::json!(true));
         }
     }
-    Some(obj.to_string())
+    Some(serde_json::Value::Object(obj).to_string())
 }
 
 /// Capture failure-forensics context at run OPEN, best-effort; a failed column probe is returned coded as `rivet check` codes it.
@@ -334,7 +336,7 @@ fn unsettled_timestamp_warning(
 ) -> Option<String> {
     let coalesced = inc.mode == crate::config::IncrementalCursorMode::Coalesce;
     let fallback = inc.fallback_column.as_deref().filter(|_| coalesced);
-    let native = std::iter::once(inc.primary_column.as_str())
+    let natives = std::iter::once(inc.primary_column.as_str())
         .chain(fallback)
         .map(|c| {
             mappings
@@ -348,7 +350,8 @@ fn unsettled_timestamp_warning(
                 })
                 .map(|m| m.source_native_type.as_str())
         })
-        .collect::<Option<Vec<_>>>()?[0];
+        .collect::<Option<Vec<_>>>()?;
+    let native = natives.first()?;
     Some(format!(
         "export '{}': incremental cursor `{}` is a {native} column and `settle` is not set — a \
          row committed late, or re-stamped with a value equal to or older than the stored cursor, \
@@ -828,14 +831,15 @@ fn validate_run_gate(summary: &RunSummary) -> crate::error::Result<()> {
 
 /// The failure of a run whose rows and manifest are durable and whose incremental cursor was not stored.
 fn cursor_not_stored(kind: &str, export_name: &str, cause: &anyhow::Error) -> anyhow::Error {
-    anyhow::Error::new(crate::error::CodedError::new(
+    crate::error::coded_over(
         crate::error::codes::STATE_CURSOR_NOT_STORED,
         format!(
             "{kind} '{export_name}': the rows are delivered and the manifest is written, but \
              the incremental cursor could not be stored ({cause:#}), so the next run delivers \
              the same rows again. Repair the state database before the next run."
         ),
-    ))
+        cause,
+    )
 }
 
 fn reconcile_run_gate(
@@ -843,13 +847,15 @@ fn reconcile_run_gate(
     could_not_verify: Option<&str>,
 ) -> crate::error::Result<()> {
     if summary.reconciled == Some(false) {
-        return Err(crate::error::DataIntegrityError::new(format!(
-            "reconcile MISMATCH for '{}': the exported dataset disagrees with the source \
+        return Err(crate::error::coded(
+            crate::error::codes::RUN_RECONCILE_MISMATCH,
+            format!(
+                "reconcile MISMATCH for '{}': the exported dataset disagrees with the source \
              count {} — see the reconcile log above",
-            summary.export_name,
-            summary.source_count.unwrap_or(-1),
-        ))
-        .into());
+                summary.export_name,
+                summary.source_count.unwrap_or(-1),
+            ),
+        ));
     }
     if let Some(reason) = could_not_verify {
         crate::rivet_bail!(
@@ -1023,7 +1029,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         validated: None,
         schema_changed: None,
         quality_passed: None,
-        error_message: Some(crate::redact::redact_error(err)),
+        error_message: Some(crate::redact::coded_line(err)),
         tuning_profile: "balanced (default)".into(),
         batch_size: 0,
         batch_size_memory_mb: None,
@@ -1293,7 +1299,7 @@ fn cdc_run_lease<'s>(
 
 /// The refusal of a run whose state store did not take its first write.
 fn state_not_writable(export_name: &str, cause: &anyhow::Error) -> anyhow::Error {
-    anyhow::Error::new(crate::error::CodedError::new(
+    crate::error::coded_over(
         crate::error::codes::STATE_NOT_WRITABLE,
         format!(
             "export '{export_name}': the state database did not take this run's first write \
@@ -1301,7 +1307,8 @@ fn state_not_writable(export_name: &str, cause: &anyhow::Error) -> anyhow::Error
              the next run, so the export did not start and nothing was written to the \
              destination. Make the state database writable and run again."
         ),
-    ))
+        cause,
+    )
 }
 
 /// Transition a run to its terminal status in the run-status ledger at finalize.
@@ -1424,7 +1431,8 @@ fn promotes_to_success(current_status: &str) -> bool {
 /// Fail `summary` for the manifest gap `why`.
 fn fail_for_manifest_gap(summary: &mut RunSummary, why: &str) {
     summary.status = "failed".into();
-    summary.error_message = Some(crate::redact::redact_secrets(why));
+    let code = crate::error::codes::DEST_MANIFEST_NOT_WRITTEN.id;
+    summary.error_message = Some(format!("[{code}] {}", crate::redact::redact_secrets(why)));
 }
 
 /// Record on the run why its prefix lacks a manifest (`gap`, a failed run) or only its marker (a delivery that keeps the reason).
@@ -1448,7 +1456,7 @@ pub(super) fn report_an_unmarked_delivery_failed(summary: &mut RunSummary, unmar
 /// Mark the run failed by `e`, logging the error with its credentials masked.
 fn mark_failed(summary: &mut RunSummary, kind: &str, e: &anyhow::Error) {
     summary.status = "failed".into();
-    let redacted = crate::redact::redact_error(e);
+    let redacted = crate::redact::coded_line(e);
     summary.error_message = Some(redacted.clone());
     log::error!("{kind} '{}' failed: {redacted}", summary.export_name);
 }
@@ -1526,7 +1534,7 @@ fn claim_export_run<'s>(
     Option<ResolvedRunPlan>,
 )> {
     let lease =
-        chunked::claim_run(state, plan).map_err(|e| match crate::error::error_code(&e) {
+        chunked::claim_run(state, plan).map_err(|e| match crate::error::named_code(&e) {
             Some(_) => e,
             None => state_not_writable(&plan.export_name, &e),
         })?;
@@ -1943,7 +1951,7 @@ fn cdc_outcome_with_legs(
                 let _ = stream();
             }
             let mut failed = synthetic_failed_summary(export_name, &e);
-            failed.mode = "cdc".into();
+            failed.mode = crate::pipeline::cdc_job::MODE_LABEL.into();
             failed.run_id = run_id;
             failed.failed_after_delivery =
                 super::manifest_writer::is_unmarked_stop(&e).then_some(FailedAfterDelivery::Marker);
@@ -3191,8 +3199,7 @@ mod tests {
         };
         let err = reconcile_run_gate(&s, None).unwrap_err();
         assert!(
-            err.downcast_ref::<crate::error::DataIntegrityError>()
-                .is_some(),
+            crate::error::code_of(&err) == Some(crate::error::codes::RUN_RECONCILE_MISMATCH),
             "a reconcile mismatch must carry the data-integrity marker"
         );
         assert_eq!(
@@ -3209,8 +3216,7 @@ mod tests {
         let err = reconcile_run_gate(&s, Some("could not connect to the source"))
             .expect_err("a could-not-verify reconcile must gate non-zero");
         assert!(
-            err.downcast_ref::<crate::error::DataIntegrityError>()
-                .is_none(),
+            crate::error::code_of(&err) != Some(crate::error::codes::RUN_RECONCILE_MISMATCH),
             "could-not-verify must NOT be data-integrity (exit 3)"
         );
         assert_eq!(
@@ -3554,8 +3560,8 @@ mod tests {
 
     #[test]
     fn resolve_final_result_surfaces_reconcile_mismatch_when_export_succeeded() {
-        use crate::error::DataIntegrityError;
-        let gate: crate::error::Result<()> = Err(DataIntegrityError::new("mismatch").into());
+        use crate::error::{coded, codes};
+        let gate: crate::error::Result<()> = Err(coded(codes::RUN_RECONCILE_MISMATCH, "mismatch"));
         let out = resolve_final_result(
             false,
             Ok(()),
@@ -3568,7 +3574,7 @@ mod tests {
         );
         assert_eq!(crate::error::classify_exit(&out.unwrap_err()), 3);
 
-        let qfail: crate::error::Result<()> = Err(DataIntegrityError::new("quality").into());
+        let qfail: crate::error::Result<()> = Err(coded(codes::RUN_QUALITY_FAILED, "quality"));
         let gate: crate::error::Result<()> = Err(test_anyhow!("a gate"));
         let out = resolve_final_result(
             true,
@@ -5094,7 +5100,10 @@ mod tests {
         assert_eq!(recorded(None, Marker::Written), ("success".into(), None));
         assert_eq!(
             recorded(Some("no manifest"), Marker::Written),
-            ("failed".into(), Some("no manifest".into()))
+            (
+                "failed".into(),
+                Some("[RIVET_DEST_MANIFEST_NOT_WRITTEN] no manifest".into())
+            )
         );
     }
 
@@ -5106,7 +5115,7 @@ mod tests {
         assert_eq!(summary.status, "failed");
         assert_eq!(
             summary.error_message.as_deref(),
-            Some("manifest gap: part 3 missing")
+            Some("[RIVET_DEST_MANIFEST_NOT_WRITTEN] manifest gap: part 3 missing")
         );
     }
 

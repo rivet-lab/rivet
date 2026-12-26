@@ -927,6 +927,44 @@ fn read_only_state_on(mut rig: Rig) {
     }
 }
 
+/// An upgrade that a reader of a state outside WAL keeps from being stored is refused by code before a run exports or a `finish-run` claims its stamp, and runs once the reader is gone.
+#[test]
+#[ignore = "live: requires RIVET_MIGRATION_CARRIER_BIN"]
+fn an_upgrade_beside_a_reader_of_a_state_outside_wal_is_refused_and_runs_after_it() {
+    let _pg = needs::<Postgres>();
+    let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_upreader", 10);
+    let mut rig = SqlEngine::Pg
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    let Some(old) = rig.as_migration_carrier() else {
+        return;
+    };
+    first_run_on_sqlite(&old);
+    insert_ids(SqlEngine::Pg, &table, 11..=13);
+    let reader = rusqlite::Connection::open(rig.config_path().with_file_name(".rivet_state.db"))
+        .expect("the state the older release wrote");
+    reader
+        .execute_batch("PRAGMA journal_mode=DELETE; BEGIN;")
+        .expect("leave WAL");
+    let run_id: String = reader
+        .query_row("SELECT run_id FROM run_status", [], |r| r.get(0))
+        .expect("the older release's run, read in a transaction left open");
+    let locked = Refused::by_code("RIVET_STATE_MIGRATION_LOCKED", 2);
+    let out = rig.cli_env(&["state", "finish-run", "--run-id", &run_id], SQLITE_STATE);
+    assert_refused(&out, locked);
+    rig.refuses_twice_then(
+        &["run"],
+        SQLITE_STATE,
+        locked,
+        vec![Remedy::new(
+            "Close that program or wait for it to finish, then run again.",
+            Then::DeliversTheSource,
+            move |_| drop(reader),
+        )],
+    );
+}
+
 /// HDW-1: a CDC run whose ledger row cannot be written is refused by code before it reads its stream, and the run that follows the remedy delivers every change.
 fn cdc_run_over_a_state_that_refuses_its_ledger_row(mut s: CdcScenario) {
     s.rig.run_ok();
@@ -2117,6 +2155,20 @@ fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command(kind: SourceTy
     );
     s.rig.set_top_line(&load(s.pk()));
     s.rig.run_ok();
+}
+
+/// A change stream whose login lacks a right to read the log: check, doctor and run give one refusal, and pass once it is granted.
+fn a_stream_its_login_may_not_read_is_refused_by_every_command(kind: SourceType) {
+    match kind {
+        SourceType::Postgres => crate::live_cdc::a_stream_waits_for_each_right(),
+        SourceType::Mysql => crate::live_cdc_column_grants::a_stream_waits_for_each_right(),
+        SourceType::Mssql => crate::live_cdc_column_grants_mssql::a_stream_waits_for_each_right(),
+        #[cfg(not(feature = "oracle"))]
+        SourceType::Oracle => unreachable!("the Oracle cell needs the `oracle` feature"),
+        #[cfg(feature = "oracle")]
+        SourceType::Oracle => crate::live_cdc_column_grants_oracle::a_stream_waits_for_each_right(),
+        SourceType::Mongo => crate::live_cdc_column_grants_mongo::a_stream_waits_for_each_right(),
+    }
 }
 
 /// A stream over a column whose name is lower case and starts with an underscore delivers its changes.
@@ -3656,6 +3708,47 @@ fn repair_settles_a_failed_run_reconcile(kind: SourceType) {
     assert_eq!(
         ids_of(&rig.read_declared_parts()),
         (1..=40).collect::<Vec<_>>(),
+        "the listed parts hold every source row once"
+    );
+}
+
+/// A `repair --execute` that could not update `manifest.json` leaves its chunk owed: `reconcile` still flags it, and the repair run again lists what the source holds.
+fn a_repair_the_manifest_does_not_name_is_still_owed(kind: SourceType) {
+    let e = sql(kind);
+    let (table, _guard) = range_table(e, "oc_repair_owed", 40);
+    let rig = e
+        .rig(&table)
+        .mode("chunked")
+        .export_line("chunk_column: id")
+        .export_line("chunk_size: 20")
+        .export_line("chunk_checkpoint: true");
+    rig.run_ok();
+    e.exec(&format!("DELETE FROM {table} WHERE {} = 5", e.col("id")));
+    let cli = |args: &[&str]| rig.cli(&[args, &["--export", rig.export_name()]].concat());
+    let manifest = rig.out_dir().join("manifest.json");
+    let whole = std::fs::read(&manifest).expect("a manifest");
+    std::fs::write(&manifest, b"{not a manifest").expect("damage the manifest");
+    let refused = cli(&["repair", "--execute"]);
+    std::fs::write(&manifest, whole).expect("restore the manifest");
+    let said = text(&refused);
+    assert_eq!(refused.status.code(), Some(5), "{said}");
+    for (step, args, code) in [
+        ("reconcile still flags the chunk", &["reconcile"][..], 3),
+        ("the repair run again", &["repair", "--execute"], 0),
+        ("reconcile after it", &["reconcile"], 0),
+    ] {
+        let out = cli(args);
+        assert_eq!(out.status.code(), Some(code), "{step}:\n{}", text(&out));
+    }
+    for want in [
+        "[RIVET_DEST_CONTROL_ARTIFACT_INVALID]",
+        "run `rivet repair --execute` again",
+    ] {
+        assert!(said.contains(want), "{want} in\n{said}");
+    }
+    assert_eq!(
+        ids_of(&rig.read_declared_parts()),
+        (1..=40).filter(|id| *id != 5).collect::<Vec<_>>(),
         "the listed parts hold every source row once"
     );
 }
@@ -8367,6 +8460,35 @@ fn repair_settles_a_failed_run_reconcile_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn a_repair_the_manifest_does_not_name_is_still_owed_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_repair_the_manifest_does_not_name_is_still_owed(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_the_manifest_does_not_name_is_still_owed_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_repair_the_manifest_does_not_name_is_still_owed(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_the_manifest_does_not_name_is_still_owed_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_repair_the_manifest_does_not_name_is_still_owed(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_the_manifest_does_not_name_is_still_owed_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_repair_the_manifest_does_not_name_is_still_owed(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_baseline_under_reconcile_is_not_counted_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_cdc_baseline_under_reconcile_is_not_counted(SourceType::Postgres)
@@ -9890,6 +10012,42 @@ fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_oracle() {
 fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_stream_keyed_by_a_missing_column_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_its_login_may_not_read_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_its_login_may_not_read_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_its_login_may_not_read_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_its_login_may_not_read_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_its_login_may_not_read_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_its_login_may_not_read_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_its_login_may_not_read_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_its_login_may_not_read_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_its_login_may_not_read_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_its_login_may_not_read_is_refused_by_every_command(SourceType::Mongo)
 }
 
 #[test]

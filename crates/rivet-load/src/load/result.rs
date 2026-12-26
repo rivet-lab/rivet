@@ -466,7 +466,10 @@ pub(crate) mod tests {
                     "events",
                     &at("proj.analytics.events", None),
                     "loaded",
-                    &Err(test_anyhow!("table 'events': connection reset by peer")),
+                    &Err(rivet_core::facade::test_stub::socket_failed(
+                        std::io::ErrorKind::ConnectionReset,
+                        "table 'events': connection reset by peer",
+                    )),
                     &journal_of(&[("rivet_load_events_1", None, None)]),
                 ),
             ],

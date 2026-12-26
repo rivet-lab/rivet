@@ -1,6 +1,8 @@
 //! PostgreSQL CDC adapter — logical replication slot → canonical [`cdc::ChangeEvent`].
 #![allow(dead_code)]
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::collections::HashMap;
 
 use postgres::Client;
@@ -255,7 +257,8 @@ pub(crate) fn slot_exists_on(client: &mut Client, slot: &str) -> Result<bool> {
         .query_one(
             "SELECT EXISTS(SELECT 1 FROM pg_replication_slots WHERE slot_name = $1)",
             &[&slot],
-        )?
+        )
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
         .get(0))
 }
 
@@ -295,7 +298,9 @@ pub(crate) trait CatalogRows {
 
 impl CatalogRows for Client {
     fn text_rows(&mut self, sql: &str, arg: &str) -> Result<Vec<Vec<Option<String>>>> {
-        let rows = self.query(sql, &[&arg])?;
+        let rows = self
+            .query(sql, &[&arg])
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         Ok(rows
             .iter()
             .map(|r| {
@@ -361,7 +366,7 @@ pub fn drop_slot(url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()> {
         |e| log::debug!(target: "rivet::source::postgres::cdc", "pg cdc: slot '{slot}' not dropped yet: {e}"),
         || std::thread::sleep(std::time::Duration::from_millis(200)),
     )
-    .map_err(anyhow::Error::from)?;
+    .or_code(&codes::SOURCE_QUERY_FAILED)?;
     super::pgoutput_stream::drop_publications(&mut client, slot);
     Ok(())
 }
@@ -579,9 +584,12 @@ fn refuse_grants_moved_since_resolved(
 }
 
 impl PgChangeStream {
-    /// Each captured table's old image, from its replica identity and primary key; a catalog error answers nothing.
-    pub(crate) fn old_images_on(client: &mut Client, tables: &[String]) -> Vec<(String, OldImage)> {
-        let Ok(rows) = client.query(
+    /// Each captured table's old image, from its replica identity and primary key.
+    pub(crate) fn old_images_on(
+        client: &mut Client,
+        tables: &[String],
+    ) -> Result<Vec<(String, OldImage)>> {
+        let read = client.query(
             "SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname), c.relreplident::pg_catalog.text, \
                     (SELECT i.indimmediate FROM pg_index i \
                       WHERE i.indrelid = c.oid AND i.indisprimary), \
@@ -591,17 +599,28 @@ impl PgChangeStream {
                JOIN pg_namespace n ON n.oid = c.relnamespace \
               WHERE c.relkind IN ('r', 'p')",
             &[&tables],
-        ) else {
-            return Vec::new();
-        };
-        rows.iter()
+        );
+        let rows = seeded!(
+            "cdc-open-check-error-read-as-no",
+            read.or_else(|_| Ok(Vec::new())),
+            read
+        )
+        .map_err(|e: postgres::Error| {
+            crate::error::coded_driver(
+                crate::error::codes::SOURCE_QUERY_FAILED,
+                "pg cdc: reading the replica identity of the captured tables",
+                e,
+            )
+        })?;
+        Ok(rows
+            .iter()
             .map(|r| {
                 (
                     r.get(0),
                     old_image(&r.get::<_, String>(1), r.get(2), r.get(3)),
                 )
             })
-            .collect()
+            .collect())
     }
 
     /// The `(schema, table)` the router reads a configured name as; `None` when the catalog holds no match.
@@ -636,7 +655,7 @@ impl PgChangeStream {
                         ),
                     )
                 } else {
-                    anyhow::Error::new(e)
+                    anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)
                         .context(format!("pg cdc: listing catalog matches for `{cfg}`"))
                 }
             })?
@@ -696,7 +715,7 @@ impl PgChangeStream {
                      GROUP BY c.relkind, c.relpersistence, n.nspname, c.relname, c.oid",
                     &[&cfg.as_str(), &rs, &rt],
                 )
-                .with_context(|| {
+                .or_code(&codes::SOURCE_QUERY_FAILED).with_context(|| {
                     format!("pg cdc: reading pg_class to check that `{cfg}` is routable")
                 })?
             else {
@@ -756,8 +775,14 @@ impl PgChangeStream {
         say_note: bool,
         probe: Probe<'_>,
     ) -> Result<()> {
-        let wal_level: String = client.query_one("SHOW wal_level", &[])?.get(0);
-        let in_recovery: bool = client.query_one("SELECT pg_is_in_recovery()", &[])?.get(0);
+        let wal_level: String = client
+            .query_one("SHOW wal_level", &[])
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .get(0);
+        let in_recovery: bool = client
+            .query_one("SELECT pg_is_in_recovery()", &[])
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
+            .get(0);
         if let Some(why) = server_refusal(&wal_level, mode.is_bounded(), in_recovery) {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "{why}");
         }
@@ -816,7 +841,7 @@ impl PgChangeStream {
             client.batch_execute(
                 "SET datestyle = 'ISO, MDY'; SET bytea_output = 'hex'; SET intervalstyle = 'postgres'; \
                  SET extra_float_digits = 3; SET TimeZone = 'UTC';",
-            )?;
+            ).or_code(&codes::SOURCE_QUERY_FAILED)?;
         }
         if seeded!("cdc-anchor-written-before-the-refusal", false, true) {
             Self::refuse_unmet_prerequisites_on(
@@ -866,6 +891,7 @@ impl PgChangeStream {
             use anyhow::Context as _;
             let lsn: String = client
                 .query_one("SELECT pg_current_wal_lsn()::pg_catalog.text", &[])
+                .or_code(&codes::SOURCE_QUERY_FAILED)
                 .context(
                     "bounded (until_current) CDC pins its ceiling with pg_current_wal_lsn(), \
                      which is unavailable during recovery — on a standby, stream continuously \
@@ -955,7 +981,8 @@ impl PgChangeStream {
                 "SELECT lsn::pg_catalog.text, data FROM pg_logical_slot_peek_changes($1, NULL, $2)",
                 &[&self.slot.name, &self.slot.batch_limit],
             )
-        })?;
+        })
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
         self.refuse_grants_moved()?;
         let n_rows = rows.len();
         let mut tx = TxBuffer::new(&TX_TERMS, self.spill_dir.clone());
@@ -1335,10 +1362,12 @@ impl PgChangeStream {
                 "pg cdc: refusing to advance to a malformed LSN {lsn:?}"
             );
         }
-        self.client.execute(
-            &format!("SELECT pg_replication_slot_advance($1, '{lsn}'::pg_catalog.pg_lsn)"),
-            &[&self.slot.name],
-        )?;
+        self.client
+            .execute(
+                &format!("SELECT pg_replication_slot_advance($1, '{lsn}'::pg_catalog.pg_lsn)"),
+                &[&self.slot.name],
+            )
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         self.window.exhausted = false;
         Ok(())
     }
@@ -1438,7 +1467,7 @@ fn open_verdict_of(
         .query_one(
             "SELECT confirmed_flush_lsn::pg_catalog.text FROM pg_replication_slots WHERE slot_name = $1",
             &[&slot],
-        )?
+        ).or_code(&codes::SOURCE_QUERY_FAILED)?
         .get(0);
     match open_verdict(slot, &saved, own, confirmed.as_deref()) {
         OpenVerdict::Refuse(why) => Err(crate::source::cdc::checkpoint_identity::log_gap(why)),
@@ -1694,35 +1723,32 @@ fn encode_wire_row(lsn: &str, data: &str) -> Vec<u8> {
 
 /// Inverse of [`encode_wire_row`].
 fn decode_wire_row(rec: &[u8]) -> Result<(String, String)> {
-    if rec.len() < 4 {
+    let Some((width, body)) = rec.split_first_chunk() else {
         crate::rivet_bail!(
             crate::error::codes::INTERNAL_SPILL,
             "pg cdc spill: a record of {} bytes holds no frame",
             rec.len()
         );
-    }
+    };
     #[expect(clippy::as_conversions)]
-    let n = u32::from_be_bytes([rec[0], rec[1], rec[2], rec[3]]) as usize;
-    let end = 4usize
-        .checked_add(n)
-        .filter(|e| *e <= rec.len())
-        .ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::INTERNAL_SPILL,
-                format!(
-                    "pg cdc spill: a record declares a {n}-byte lsn the {}-byte frame \
+    let n = u32::from_be_bytes(*width) as usize;
+    let (lsn, data) = body.split_at_checked(n).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_SPILL,
+            format!(
+                "pg cdc spill: a record declares a {n}-byte lsn the {}-byte frame \
                  does not hold",
-                    rec.len()
-                ),
-            )
-        })?;
-    let lsn = std::str::from_utf8(&rec[4..end]).map_err(|e| {
+                rec.len()
+            ),
+        )
+    })?;
+    let lsn = std::str::from_utf8(lsn).map_err(|e| {
         crate::error::coded(
             crate::error::codes::INTERNAL_SPILL,
             format!("pg cdc spill: the lsn is not utf-8: {e}"),
         )
     })?;
-    let data = std::str::from_utf8(&rec[end..]).map_err(|e| {
+    let data = std::str::from_utf8(data).map_err(|e| {
         crate::error::coded(
             crate::error::codes::INTERNAL_SPILL,
             format!("pg cdc spill: the row is not utf-8: {e}"),
@@ -1733,7 +1759,7 @@ fn decode_wire_row(rec: &[u8]) -> Result<(String, String)> {
 
 impl ChangeStream for PgChangeStream {
     fn row_image(&mut self, tables: &[String]) -> Result<crate::source::cdc::RowImage> {
-        let images = Self::old_images_on(&mut self.client, tables);
+        let images = Self::old_images_on(&mut self.client, tables)?;
         for (t, img) in &images {
             if let OldImage::NoKey(why) = img {
                 log::warn!(target: "rivet::source::postgres::cdc", "postgres cdc: {}", no_old_key_warning(t, *why));
@@ -1882,7 +1908,7 @@ fn search_path_schema(client: &mut Client, cfg: &str) -> Result<Option<String>> 
              WHERE c.oid = to_regclass($1) AND c.relkind IN ('r','m') AND c.relpersistence = 'p'",
             &[&cfg],
         )
-        .with_context(|| format!("pg cdc: resolving `{cfg}` through the search_path"))?
+        .or_code(&codes::SOURCE_QUERY_FAILED).with_context(|| format!("pg cdc: resolving `{cfg}` through the search_path"))?
         .map(|r| r.get(0)))
 }
 
@@ -2076,9 +2102,12 @@ fn decode_line<'a>(
                     before.zip(before_names).map(|(v, bn)| {
                         names
                             .iter()
-                            .map(|n| match bn.iter().position(|b| b == n) {
-                                Some(i) => v[i].clone(),
-                                None => RivetValue::Null,
+                            .map(|n| {
+                                let at = bn.iter().position(|b| b == n);
+                                match at.and_then(|i| v.get(i)) {
+                                    Some(old) => old.clone(),
+                                    None => RivetValue::Null,
+                                }
                             })
                             .collect::<Vec<RivetValue>>()
                     }),
@@ -2509,7 +2538,8 @@ fn read_untouched_base(
 ) -> Result<Option<String>> {
     let rows = crate::connect::postgres::read_pinned_qualified(client, |c| {
         c.query(UNTOUCHED_TYPES_SQL, &[&slot, &names])
-    })?;
+    })
+    .or_code(&codes::SOURCE_QUERY_FAILED)?;
     let found: Vec<(String, Option<bool>)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
     Ok(untouched_base(names.len(), &found))
 }
@@ -2535,7 +2565,8 @@ fn read_written_names(
             "SELECT data FROM pg_catalog.pg_logical_slot_peek_changes($1, NULL, $2)",
             &[&slot, &batch_limit],
         )
-    })?;
+    })
+    .or_code(&codes::SOURCE_QUERY_FAILED)?;
     let mut names = std::collections::HashSet::new();
     for r in &rows {
         let Some(line) = td_line::tokenize(r.get(0)) else {
@@ -2628,7 +2659,9 @@ fn read_column_types(
     schema: &str,
     table: &str,
 ) -> Result<HashMap<String, ColumnNow>> {
-    let rows = client.query(COLUMN_TYPES_SQL, &[&schema, &table])?;
+    let rows = client
+        .query(COLUMN_TYPES_SQL, &[&schema, &table])
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(rows
         .iter()
         .map(|r| {
@@ -2661,7 +2694,9 @@ fn run_types_query(
         std::borrow::Cow::Owned(REACHED_TYPES_SQL.replace("::pg_catalog.", "::")),
         std::borrow::Cow::Borrowed(REACHED_TYPES_SQL)
     );
-    let rows = client.query(&*sql, &[&schemas, &relations, &all, &decided, &labels])?;
+    let rows = client
+        .query(&*sql, &[&schemas, &relations, &all, &decided, &labels])
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(rows
         .iter()
         .map(|r| ReachedType {
@@ -3090,7 +3125,8 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
 /// The columns a catalog read lists as `[name, value, oid, type label, element typtype]`, `value` the server's text of the one value its unwritten rows hold and null when each row has its own.
 pub(super) fn held_defaults(json: &str) -> Result<Vec<crate::source::catalog::Filled>> {
     type Listed = (String, Option<String>, u32, String, Option<String>);
-    let listed: Vec<Listed> = serde_json::from_str(json)?;
+    let listed: Vec<Listed> =
+        serde_json::from_str(json).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?;
     Ok(listed
         .into_iter()
         .map(
@@ -3151,17 +3187,11 @@ fn parse_pg_array_literal(inner_type: &str, val: &str) -> Option<Vec<RivetValue>
         if b.get(i) == Some(&b'"') {
             let mut elem = String::new();
             i += 1;
-            while i < b.len() && b[i] != b'"' {
-                if b[i] == b'\\' && i + 1 < b.len() {
-                    let n = utf8_len(b[i + 1]);
-                    let end = (i + 1 + n).min(b.len());
-                    elem.push_str(&body[i + 1..end]);
-                    i = end;
-                } else {
-                    let n = utf8_len(b[i]);
-                    elem.push_str(&body[i..i + n]);
-                    i += n;
-                }
+            while let Some(&c) = b.get(i).filter(|c| **c != b'"') {
+                let escaped = b.get(i + 1).filter(|_| c == b'\\');
+                let start = i + usize::from(escaped.is_some());
+                i = (start + utf8_len(*escaped.unwrap_or(&c))).min(b.len());
+                elem.push_str(body.get(start..i)?);
             }
             i += 1;
             out.push(map_pg_value(inner_type, &elem, true)?);
@@ -3173,8 +3203,9 @@ fn parse_pg_array_literal(inner_type: &str, val: &str) -> Option<Vec<RivetValue>
         } else if b.get(i) == Some(&b'{') {
             return None;
         } else {
-            let end = body[i..].find(',').map(|p| i + p).unwrap_or(body.len());
-            let tok = &body[i..end];
+            let rest = body.get(i..)?;
+            let tok = rest.split(',').next().unwrap_or(rest);
+            let end = i + tok.len();
             out.push(if tok == "NULL" {
                 RivetValue::Null
             } else {
@@ -3211,7 +3242,7 @@ fn parse_pg_time_micros(val: &str) -> Option<i64> {
     } else {
         format!("{frac:0<6}").get(..6)?.parse().ok()?
     };
-    Some(((h * 3600 + m * 60 + s) * 1_000_000) + us)
+    Some((h * 3600 + m * 60 + s) * 1_000_000 + us)
 }
 
 /// Parse PostgreSQL's `postgres`-style interval text rendering.
@@ -3271,7 +3302,7 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
     }
     (0..s.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
         .collect()
 }
 
@@ -6372,6 +6403,35 @@ mod tests {
                 &[&slot],
             )
             .unwrap();
+    }
+
+    /// Live: a replica-identity read cut off by the server is an error, so no table is published on it.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_replica_identity_read_the_server_cut_off_is_an_error_not_a_keyed_table() {
+        let mut admin = Client::connect(CONN, NoTls).unwrap();
+        let mut asked = Client::connect(CONN, NoTls).unwrap();
+        let tables = ["pg_catalog.pg_class".to_string()];
+        assert_eq!(
+            PgChangeStream::old_images_on(&mut asked, &tables)
+                .unwrap()
+                .len(),
+            1
+        );
+        let pid: i32 = asked
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
+        admin
+            .execute("SELECT pg_terminate_backend($1)", &[&pid])
+            .unwrap();
+        let err = PgChangeStream::old_images_on(&mut asked, &tables)
+            .expect_err("no answer is not an answer");
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some(crate::error::codes::SOURCE_QUERY_FAILED.id),
+            "{err:#}"
+        );
     }
 
     /// Live: a `pgoutput` slot whose publication does not exist is refused before any read; a `test_decoding` slot is reused.

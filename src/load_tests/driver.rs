@@ -8,7 +8,6 @@ use crate::types::target::{TargetColumnSpec, TargetStatus};
 use crate::{bigquery, snowflake};
 use anyhow::Result;
 use rivet_load::facade::load::*;
-use staging::Cleanup;
 use std::sync::Arc;
 
 /// The four login env vars win over the config when set and not blank; the config holds otherwise.
@@ -203,6 +202,12 @@ impl FakeLoader {
     /// Run `hook` at every `object_kind` probe.
     pub(crate) fn probing(mut self, hook: impl Fn(&str) + 'static) -> Self {
         self.on_probe = Some(Box::new(hook));
+        self
+    }
+
+    /// The same warehouse, whose every append fails.
+    pub(crate) fn failing_appends(mut self) -> Self {
+        self.append_fails = true;
         self
     }
 
@@ -417,7 +422,6 @@ fn a_whole_pass_is_ranked_over_the_rows_its_log_holds() {
             uris: &uris(),
             pk: &["id".to_string()],
             expected_delta: Some(3),
-            cleanup: None,
             ownership: Ownership::Own,
             outranks_held,
         };
@@ -454,7 +458,6 @@ fn load_incremental_with(
             uris: &uris(),
             pk: &["id".to_string()],
             expected_delta: Some(3),
-            cleanup: None,
             ownership,
             outranks_held: false,
         },
@@ -578,7 +581,6 @@ fn a_stop_before_the_write_is_typed_and_a_failure_after_it_is_not() {
                     uris: &uris(),
                     pk: &[],
                     expected_delta: None,
-                    cleanup: None,
                     ownership: Ownership::Own,
                     outranks_held: false,
                 },
@@ -607,7 +609,6 @@ fn a_stop_before_the_write_is_typed_and_a_failure_after_it_is_not() {
         &spec(TargetStatus::Ok),
         &uris(),
         Some(99),
-        None,
         Ownership::Own,
     )
     .unwrap_err();
@@ -794,15 +795,7 @@ fn an_unreadable_ledger_refuses_where_an_absent_one_proceeds() {
 }
 
 fn full_load(f: &FakeLoader, ownership: Ownership) -> Result<LoadReport> {
-    run_load(
-        f,
-        "t",
-        &spec(TargetStatus::Ok),
-        &uris(),
-        Some(3),
-        None,
-        ownership,
-    )
+    run_load(f, "t", &spec(TargetStatus::Ok), &uris(), Some(3), ownership)
 }
 
 #[test]
@@ -861,7 +854,6 @@ fn a_full_load_table_is_adopted_on_the_cdc_path_too() {
             uris: &uris(),
             pk: &["id".to_string()],
             expected_delta: Some(3),
-            cleanup: None,
             ownership: Ownership::Own,
             outranks_held: false,
         },
@@ -1112,7 +1104,6 @@ fn a_rename_that_loses_rows_is_reported() {
         uris: &uris(),
         pk: &["id".to_string()],
         expected_delta: None,
-        cleanup: None,
         ownership: Ownership::Own,
         outranks_held: false,
     };
@@ -1184,7 +1175,6 @@ fn appends_over(
             uris: &uris(),
             pk: &["id".to_string()],
             expected_delta: Some(3),
-            cleanup: None,
             ownership,
             outranks_held: false,
         },
@@ -1337,7 +1327,6 @@ fn a_buffer_append_onto_a_base_or_buffer_the_ledger_has_no_record_of_is_refused(
                 uris: &uris(),
                 pk: &["id".into()],
                 expected_delta: Some(3),
-                cleanup: None,
                 ownership,
                 outranks_held: false,
             },
@@ -1423,14 +1412,6 @@ fn object_kind_probe_codes_decode_and_unknown_codes_fail() {
     assert_eq!(ObjectKind::from_probe(2).unwrap(), ObjectKind::View);
     assert_eq!(ObjectKind::from_probe(4).unwrap(), ObjectKind::Other);
     assert!(ObjectKind::from_probe(3).is_err());
-}
-
-/// An fs-backed [`GcsStore`] seeded with one object under the bucket-relative `rel`.
-fn fs_store_with_prefix(dir: &tempfile::TempDir, rel: &str) -> GcsStore {
-    let obj = dir.path().join(rel).join("x.parquet");
-    std::fs::create_dir_all(obj.parent().unwrap()).unwrap();
-    std::fs::write(obj, b"x").unwrap();
-    GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap()
 }
 
 /// Whether the fs store still holds an object under bucket-relative `rel`.
@@ -1524,148 +1505,6 @@ fn spec(status: TargetStatus) -> Vec<TargetColumnSpec> {
 fn uris() -> Vec<String> {
     vec!["gs://b/p/x.parquet".into()]
 }
-/// The cleanup prefix the driver receives (a `gs://bucket/…` URI) and its bucket-relative form the fs store is keyed by.
-const REL: &str = "p";
-
-/// Make `run` the directory's committed run at `REL`, the way an extract's commit leaves it.
-fn commit_canonical(store: &GcsStore, run: &str) {
-    let bytes = serde_json::to_vec(&run_manifest(run, "x.parquet")).unwrap();
-    store
-        .put(
-            &format!("{REL}/{}", crate::manifest::MANIFEST_FILENAME),
-            &bytes,
-        )
-        .unwrap();
-    store
-        .put(
-            &format!("{REL}/{}", crate::manifest::SUCCESS_FILENAME),
-            crate::manifest::success_marker_body(&bytes).as_bytes(),
-        )
-        .unwrap();
-}
-
-/// A pointer another run takes over while a driver's warehouse jobs run survives that driver's cleanup, whichever driver it is.
-#[test]
-fn every_driver_leaves_a_canonical_pointer_that_changed_hands_during_the_jobs() {
-    type Driver = Box<dyn Fn(&FakeLoader, &Cleanup, &GcsStore)>;
-    let runs: [(&str, Driver); 4] = [
-        (
-            "full",
-            Box::new(|f, c, s| {
-                run_load(
-                    f,
-                    "t",
-                    &spec(TargetStatus::Ok),
-                    &uris(),
-                    Some(10),
-                    Some((s, c)),
-                    Ownership::Own,
-                )
-                .unwrap();
-            }),
-        ),
-        (
-            "cdc",
-            Box::new(|f, c, s| {
-                run_load_cdc(
-                    Append {
-                        loader: f,
-                        table: "t",
-                        specs: &spec(TargetStatus::Ok),
-                        uris: &uris(),
-                        pk: &["id".into()],
-                        expected_delta: Some(10),
-                        cleanup: Some((s, c)),
-                        ownership: Ownership::Own,
-                        outranks_held: false,
-                    },
-                    crate::config::SourceType::Mysql,
-                    false,
-                )
-                .unwrap();
-            }),
-        ),
-        (
-            "incremental",
-            Box::new(|f, c, s| {
-                run_load_incremental(
-                    Append {
-                        loader: f,
-                        table: "t",
-                        specs: &spec(TargetStatus::Ok),
-                        uris: &uris(),
-                        pk: &["id".into()],
-                        expected_delta: Some(10),
-                        cleanup: Some((s, c)),
-                        ownership: Ownership::Own,
-                        outranks_held: false,
-                    },
-                    "id",
-                    false,
-                )
-                .unwrap();
-            }),
-        ),
-        (
-            "buffer",
-            Box::new(|f, c, s| {
-                run_load_buffer(
-                    Append {
-                        loader: f,
-                        table: "t",
-                        specs: &spec(TargetStatus::Ok),
-                        uris: &uris(),
-                        pk: &["id".into()],
-                        expected_delta: Some(10),
-                        cleanup: Some((s, c)),
-                        ownership: Ownership::Own,
-                        outranks_held: false,
-                    },
-                    "buffer",
-                )
-                .unwrap();
-            }),
-        ),
-    ];
-    for (driver, run) in runs {
-        let dir = tempfile::tempdir().unwrap();
-        let store = fs_store_with_prefix(&dir, REL);
-        commit_canonical(&store, "r1");
-        let racing = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
-        let cleanup = staging::cleanup_keys(
-            &[(
-                format!("{REL}/manifest-r1.json"),
-                run_manifest("r1", "x.parquet"),
-            )],
-            &Default::default(),
-            |_| Some("r1".into()),
-        );
-        let fired = std::rc::Rc::new(std::cell::Cell::new(false));
-        let seen = fired.clone();
-        let f = FakeLoader {
-            rows: 10,
-            ..Default::default()
-        }
-        .writing(move |_| {
-            seen.set(true);
-            commit_canonical(&racing, "r2");
-        });
-        run(&f, &cleanup, &store);
-        assert!(fired.get(), "{driver}: fixture is inert");
-        assert!(
-            store.read(&format!("{REL}/manifest.json")).is_ok_and(|b| {
-                serde_json::from_slice::<crate::manifest::RunManifest>(&b)
-                    .is_ok_and(|m| m.run_id == "r2")
-            }),
-            "{driver}: r2's canonical manifest.json survives r1's cleanup"
-        );
-        assert!(
-            store.read(&format!("{REL}/_SUCCESS")).is_ok(),
-            "{driver}: r2's _SUCCESS survives r1's cleanup"
-        );
-    }
-}
-
 /// Runs that declare rows but whose files are gone must never empty the table.
 #[test]
 fn missing_files_for_declared_rows_refuse_before_any_write() {
@@ -1677,7 +1516,6 @@ fn missing_files_for_declared_rows_refuse_before_any_write() {
             &spec(TargetStatus::Ok),
             &[],
             expected,
-            None,
             Ownership::Own,
         )
         .unwrap_err()
@@ -1700,7 +1538,6 @@ fn an_empty_file_list_reaches_the_loader_and_the_count_gate_still_applies() {
         &spec(TargetStatus::Ok),
         &[],
         Some(0),
-        None,
         Ownership::Own,
     )
     .expect("an empty newest run empties the table");
@@ -1716,7 +1553,6 @@ fn an_empty_file_list_reaches_the_loader_and_the_count_gate_still_applies() {
             &spec(TargetStatus::Ok),
             &[],
             Some(0),
-            None,
             Ownership::Own
         )
         .is_err(),
@@ -1734,7 +1570,6 @@ fn fail_spec_bails_before_materialize() {
             &spec(TargetStatus::Fail),
             &uris(),
             Some(10),
-            None,
             Ownership::Own
         )
         .is_err()
@@ -1743,74 +1578,36 @@ fn fail_spec_bails_before_materialize() {
 }
 
 #[test]
-fn count_mismatch_bails_without_cleanup() {
+fn count_mismatch_bails() {
     let f = FakeLoader {
         rows: 7,
         ..Default::default()
     };
-    let dir = tempfile::tempdir().unwrap();
-    let store = fs_store_with_prefix(&dir, REL);
     let err = run_load(
         &f,
         "t",
         &spec(TargetStatus::Ok),
         &uris(),
         Some(10),
-        Some((&store, &Cleanup::plain(vec![format!("{REL}/x.parquet")]))),
         Ownership::Own,
     )
     .unwrap_err()
     .to_string();
     assert!(err.contains("count validation failed"), "{err}");
-    assert!(
-        prefix_populated(&store, REL),
-        "cleanup must not run on a failed gate — the source prefix stays intact"
-    );
 }
 
 #[test]
-fn match_with_prefix_cleans_once() {
-    let f = FakeLoader {
-        rows: 10,
-        ..Default::default()
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let store = fs_store_with_prefix(&dir, REL);
+fn an_exact_count_reports_the_table_it_landed() {
     let r = run_load(
-        &f,
+        &fake_loader(10),
         "t",
         &spec(TargetStatus::Ok),
         &uris(),
         Some(10),
-        Some((&store, &Cleanup::plain(vec![format!("{REL}/x.parquet")]))),
         Ownership::Own,
     )
     .unwrap();
-    assert!(r.source_cleaned);
-    assert!(
-        !prefix_populated(&store, REL),
-        "a passed gate drains the source prefix through the injected store"
-    );
-    assert_eq!(r.target_table, "db.t");
-}
-
-#[test]
-fn match_without_prefix_does_not_clean() {
-    let f = FakeLoader {
-        rows: 10,
-        ..Default::default()
-    };
-    let r = run_load(
-        &f,
-        "t",
-        &spec(TargetStatus::Ok),
-        &uris(),
-        Some(10),
-        None,
-        Ownership::Own,
-    )
-    .unwrap();
-    assert!(!r.source_cleaned);
+    assert_eq!((r.rows_loaded, r.target_table.as_str()), (10, "db.t"));
 }
 
 #[test]
@@ -1826,7 +1623,6 @@ fn none_expected_skips_the_gate() {
             &spec(TargetStatus::Ok),
             &uris(),
             None,
-            None,
             Ownership::Own
         )
         .is_ok()
@@ -1839,8 +1635,6 @@ fn cdc_delta_mismatch_bails_without_view() {
         rows: 3,
         ..Default::default()
     };
-    let dir = tempfile::tempdir().unwrap();
-    let store = fs_store_with_prefix(&dir, REL);
     let err = run_load_cdc(
         Append {
             loader: &f,
@@ -1849,7 +1643,6 @@ fn cdc_delta_mismatch_bails_without_view() {
             uris: &uris(),
             pk: &["id".into()],
             expected_delta: Some(5),
-            cleanup: Some((&store, &Cleanup::plain(vec![format!("{REL}/x.parquet")]))),
             ownership: Ownership::Own,
             outranks_held: false,
         },
@@ -1866,10 +1659,6 @@ fn cdc_delta_mismatch_bails_without_view() {
     assert!(
         f.views.borrow().is_empty(),
         "view must not be built on a failed gate"
-    );
-    assert!(
-        prefix_populated(&store, REL),
-        "cleanup must not run on a failed gate"
     );
 }
 
@@ -1888,7 +1677,6 @@ fn a_buffer_count_mismatch_exits_as_integrity_even_on_a_table_named_like_a_netwo
             uris: &uris(),
             pk: &["id".into()],
             expected_delta: Some(5),
-            cleanup: None,
             ownership: Ownership::Own,
             outranks_held: false,
         },
@@ -1911,8 +1699,6 @@ fn buffer_delta_mismatch_bails_and_an_exact_delta_reports() {
         rows: 3,
         ..Default::default()
     };
-    let dir = tempfile::tempdir().unwrap();
-    let store = fs_store_with_prefix(&dir, REL);
     let err = run_load_buffer(
         Append {
             loader: &f,
@@ -1921,7 +1707,6 @@ fn buffer_delta_mismatch_bails_and_an_exact_delta_reports() {
             uris: &uris(),
             pk: &["id".into()],
             expected_delta: Some(5),
-            cleanup: Some((&store, &Cleanup::plain(vec![format!("{REL}/x.parquet")]))),
             ownership: Ownership::Own,
             outranks_held: false,
         },
@@ -1934,10 +1719,6 @@ fn buffer_delta_mismatch_bails_and_an_exact_delta_reports() {
     );
     let err = err.to_string();
     assert!(err.contains("CDC count validation failed"), "{err}");
-    assert!(
-        prefix_populated(&store, REL),
-        "cleanup must not run on a failed gate"
-    );
 
     let ok = run_load_buffer(
         Append {
@@ -1947,7 +1728,6 @@ fn buffer_delta_mismatch_bails_and_an_exact_delta_reports() {
             uris: &uris(),
             pk: &["id".into()],
             expected_delta: Some(3),
-            cleanup: None,
             ownership: Ownership::Own,
             outranks_held: false,
         },
@@ -1962,13 +1742,11 @@ fn buffer_delta_mismatch_bails_and_an_exact_delta_reports() {
 }
 
 #[test]
-fn cdc_match_builds_view_then_cleans() {
+fn cdc_match_builds_the_view() {
     let f = FakeLoader {
         rows: 5,
         ..Default::default()
     };
-    let dir = tempfile::tempdir().unwrap();
-    let store = fs_store_with_prefix(&dir, REL);
     let r = run_load_cdc(
         Append {
             loader: &f,
@@ -1977,7 +1755,6 @@ fn cdc_match_builds_view_then_cleans() {
             uris: &uris(),
             pk: &["id".into()],
             expected_delta: Some(5),
-            cleanup: Some((&store, &Cleanup::plain(vec![format!("{REL}/x.parquet")]))),
             ownership: Ownership::Own,
             outranks_held: false,
         },
@@ -1987,10 +1764,6 @@ fn cdc_match_builds_view_then_cleans() {
     .unwrap();
     assert_eq!(r.rows_appended, 5);
     assert_eq!(*f.views.borrow(), vec!["t".to_string()]);
-    assert!(
-        !prefix_populated(&store, REL),
-        "a passed CDC gate drains the source prefix after the view is built"
-    );
     assert_eq!(r.changes_table, "db.t__changes");
 }
 
@@ -2068,7 +1841,6 @@ fn cdc_empty_pk_bails() {
                 uris: &uris(),
                 pk: &[],
                 expected_delta: None,
-                cleanup: None,
                 ownership: Ownership::Own,
                 outranks_held: false,
             },
@@ -2099,7 +1871,6 @@ fn a_uri_with_a_quote_backslash_or_control_char_bails_before_the_driver_runs() {
                 &spec(TargetStatus::Ok),
                 &uris,
                 Some(1),
-                None,
                 Ownership::Own
             )
             .is_err(),
@@ -2118,7 +1889,6 @@ fn a_uri_with_a_quote_backslash_or_control_char_bails_before_the_driver_runs() {
                     uris: &uris,
                     pk: &["id".to_string()],
                     expected_delta: Some(1),
-                    cleanup: None,
                     ownership: Ownership::Own,
                     outranks_held: false,
                 },
@@ -2147,7 +1917,6 @@ fn incremental_cursor_not_in_specs_bails_before_append() {
             uris: &uris(),
             pk: &["id".to_string()],
             expected_delta: None,
-            cleanup: None,
             ownership: Ownership::Own,
             outranks_held: false,
         },
@@ -2177,7 +1946,6 @@ fn incremental_hostile_pk_is_refused_before_the_view_splice() {
             uris: &uris(),
             pk: &["id) OR (1=1) --".to_string()],
             expected_delta: None,
-            cleanup: None,
             ownership: Ownership::Own,
             outranks_held: false,
         },
@@ -2223,7 +1991,7 @@ fn a_snowflake_decimal_past_scale_37_is_refused_before_any_write() {
         ),
     ];
     let f = fake_loader(3);
-    let err = run_load(&f, "t", &specs, &uris(), Some(3), None, Ownership::Own).unwrap_err();
+    let err = run_load(&f, "t", &specs, &uris(), Some(3), Ownership::Own).unwrap_err();
     assert!(err.is::<Refused>(), "{err:#}");
     assert_eq!(
         (
@@ -2239,7 +2007,7 @@ fn a_snowflake_decimal_past_scale_37_is_refused_before_any_write() {
 #[test]
 fn each_whole_table_stop_carries_its_code() {
     let full = |f: &FakeLoader, specs: &[TargetColumnSpec], uris: &[String]| {
-        run_load(f, "t", specs, uris, Some(3), None, Ownership::Own)
+        run_load(f, "t", specs, uris, Some(3), Ownership::Own)
     };
     let mut odd = spec(TargetStatus::Ok);
     odd[0].column_name = "a b".into();
@@ -2309,7 +2077,6 @@ fn each_append_stop_carries_its_code() {
                 uris: &uris(),
                 pk,
                 expected_delta: Some(3),
-                cleanup: None,
                 ownership: Ownership::Own,
                 outranks_held: false,
             },
@@ -2333,7 +2100,6 @@ fn each_append_stop_carries_its_code() {
             uris: &uris(),
             pk: &["id".to_string()],
             expected_delta: Some(3),
-            cleanup: None,
             ownership: Ownership::Own,
             outranks_held: false,
         },
@@ -2850,9 +2616,18 @@ fn a_stop_before_the_write_keeps_the_code_and_the_exit_class_of_its_cause() {
         (
             || crate::manifest::ManifestInconsistency::DuplicatePartId(1).into(),
             3,
+            Some("RIVET_LOAD_MANIFEST_INCONSISTENT"),
+        ),
+        (
+            || {
+                rivet_core::facade::test_stub::socket_failed(
+                    std::io::ErrorKind::ConnectionReset,
+                    "connection reset by peer",
+                )
+            },
+            2,
             None,
         ),
-        (|| test_anyhow!("connection reset by peer"), 2, None),
         (|| test_anyhow!("no partition statistics"), 1, None),
     ];
     for (cause, exit, code) in causes {

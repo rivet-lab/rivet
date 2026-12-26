@@ -1,5 +1,6 @@
 //! **Layer: Execution**
 
+use anyhow::OrCode as _;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
@@ -67,7 +68,8 @@ impl PipelinedSink {
                     }
                 }
                 Ok(sink)
-            })?;
+            })
+            .or_code(&crate::error::codes::RUN_PART_NOT_WRITTEN)?;
         Ok(Self {
             tx: Some(tx),
             worker: Some(worker),

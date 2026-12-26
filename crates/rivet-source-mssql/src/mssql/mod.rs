@@ -11,8 +11,11 @@ mod instance_catalog;
 mod interface;
 mod partition_switch;
 mod preflight;
+use crate::error::codes;
+use anyhow::OrCode as _;
 pub use interface::MssqlEngine;
 mod proxy;
+mod wire;
 
 pub use proxy::MssqlProxyKind;
 
@@ -38,7 +41,7 @@ use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
 use crate::types::{ColumnOverrides, TypeMapping};
 
-type MssqlClient = Client<Compat<TcpStream>>;
+pub(crate) type MssqlClient = Client<Compat<wire::Wire>>;
 
 /// SQL Server source.
 const SERVER_COUNTERS_GRANTED: &str = "SELECT CAST(CASE WHEN HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER PERFORMANCE STATE') = 1 \
@@ -187,20 +190,22 @@ pub(crate) async fn dial(config: Config, at: &str) -> Result<MssqlClient> {
     let tcp = TcpStream::connect(config.get_addr()).await.map_err(|e| {
         crate::source::describe_connect_error(
             at,
-            crate::error::coded(
-                crate::error::codes::SOURCE_CONNECT_FAILED,
-                format!("mssql: TCP connect failed: {e}"),
-            ),
+            anyhow::Error::surfaced(&crate::error::codes::SOURCE_CONNECT_FAILED, e)
+                .context("mssql: TCP connect failed"),
         )
     })?;
     tcp.set_nodelay(true).ok();
-    Client::connect(config, tcp.compat_write())
+    let (wire, lost) = wire::Wire::watch(tcp);
+    Client::connect(config, wire.compat_write())
         .await
         .map_err(|e| {
-            crate::error::coded(
-                crate::error::codes::SOURCE_CONNECT_FAILED,
-                format!("mssql: login failed: {e}"),
-            )
+            let said = format!("mssql: login failed: {e}");
+            let code = crate::error::codes::SOURCE_CONNECT_FAILED;
+            if lost.seen() && !matches!(e, tiberius::error::Error::Server(_)) {
+                let gone = std::io::Error::from(std::io::ErrorKind::ConnectionAborted);
+                return crate::error::coded_from(code, said, &gone);
+            }
+            crate::error::coded_from(code, said, &e)
         })
 }
 
@@ -1167,9 +1172,11 @@ impl MssqlSource {
                     "SELECT CONVERT(varchar(24), sys.fn_cdc_get_max_lsn(), 1)",
                     &[],
                 )
-                .await?
+                .await
+                .or_code(&codes::SOURCE_QUERY_FAILED)?
                 .into_row()
-                .await?
+                .await
+                .or_code(&codes::SOURCE_QUERY_FAILED)?
                 .and_then(|r| r.get::<&str, _>(0).map(|s| s.to_string()));
 
             let instance = match capture_instance {
@@ -1288,7 +1295,7 @@ async fn instance_state(client: &mut MssqlClient, ci: &str) -> Result<InstanceSt
             async || client.query(sql.as_str(), &[&ci]).await?.into_row().await,
             tiberius::error::Error::code,
         );
-        let Some(row) = asked.await? else {
+        let Some(row) = asked.await.or_code(&codes::SOURCE_QUERY_FAILED)? else {
             break;
         };
         state = instance_state_of_row(

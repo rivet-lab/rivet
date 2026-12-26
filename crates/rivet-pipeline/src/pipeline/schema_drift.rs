@@ -1,7 +1,7 @@
 //! Schema-drift detection + baseline persistence.
 
 use crate::config::SchemaDriftPolicy;
-use crate::error::{Result, SchemaDriftError};
+use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::plan::ResolvedRunPlan;
 use crate::state::{
@@ -176,14 +176,14 @@ fn migrate_upgrade_labels(
     let mut out = stored.to_vec();
     let mut moved = false;
     for m in mappings {
-        let at = out.iter().position(|c| c.name == m.column_name);
-        if at.is_none()
+        let held = out.iter_mut().find(|c| c.name == m.column_name);
+        if held.is_none()
             && absent == AbsentColumns::Drift
             && seeded!("batch-absent-column-adopted", false, true)
         {
             continue;
         }
-        if !is_upgrade_label_migration(at.map(|i| &out[i]), m) {
+        if !is_upgrade_label_migration(held.as_deref(), m) {
             continue;
         }
         let Some(field) = crate::types::build_arrow_field(m) else {
@@ -192,7 +192,7 @@ fn migrate_upgrade_labels(
         let col = SchemaColumn {
             name: m.column_name.clone(),
             data_type: format!("{:?}", field.data_type()),
-            fill: at.and_then(|i| out[i].fill.clone()),
+            fill: held.as_ref().and_then(|held| held.fill.clone()),
         };
         log::info!(
             "schema drift: column '{}' ({}) is now delivered as {}; the baseline \
@@ -204,8 +204,8 @@ fn migrate_upgrade_labels(
                 _ => "native",
             }
         );
-        match at {
-            Some(i) => out[i] = col,
+        match held {
+            Some(held) => *held = col,
             None => out.push(col),
         }
         moved = true;
@@ -306,15 +306,17 @@ fn hold_or_refuse(
             drift_lines(&change)
                 .iter()
                 .for_each(|line| log::error!("{line}"));
-            return Err(SchemaDriftError::new(format!(
-                "schema drift detected for export '{export_name}': \
+            return Err(crate::error::coded(
+                crate::error::codes::RUN_SCHEMA_DRIFT,
+                format!(
+                    "schema drift detected for export '{export_name}': \
                  {} column(s) added, {} removed, {} retyped — \
                  set `on_schema_drift: warn` to accept, or fix the schema mismatch",
-                change.added.len(),
-                change.removed.len(),
-                change.type_changed.len()
-            ))
-            .into());
+                    change.added.len(),
+                    change.removed.len(),
+                    change.type_changed.len()
+                ),
+            ));
         }
     }
     Ok(())
@@ -869,7 +871,7 @@ mod tests {
         let mut s = summary();
         let err = check_from_type_mappings(&mut src, &st, &plan, &mut s)
             .expect_err("a column retyped since the baseline aborts under fail");
-        assert!(err.downcast_ref::<SchemaDriftError>().is_some(), "{err:#}");
+        crate::error::assert_coded(&err, "RIVET_RUN_SCHEMA_DRIFT", 4);
         assert_eq!(src.catalog.seen_queries, vec![plan.base_query.clone()]);
         assert_eq!(src.seen_limits, Some(plan.tuning.limits()));
 

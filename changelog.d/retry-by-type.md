@@ -1,0 +1,7 @@
+- **Whether a failure is tried again was read from the words of its message.** An error whose type rivet did not know was searched for about seventy phrases (`connection reset`, `timed out`, `deadlock`, `ORA-03113`, ...), so an operator's own name or a driver's new wording could turn a retry on or off. **Now** only the type decides: the server's error number or SQLSTATE, the kind of the socket error, or the verdict of the client that failed; an error none of them names is final, exit 1. **What to do:** nothing.
+
+- **A SQL Server connection cut while the rows are being read is tried again.** It ended the run at once with `RIVET_SOURCE_QUERY_FAILED`, exit 1 and no retry, where PostgreSQL, MySQL, MongoDB and Oracle opened a new connection. **Now** the run retries within `tuning.max_retries` and delivers every row once; a cut that outlasts the retries exits 2. **Behaviour change:** a scheduler that read exit 1 there now reads exit 2.
+
+- **A SQL Server login the server closes without an answer is tried again.** It exited 1 with no retry; a login cut inside the TLS handshake already exited 2 by its words. **Now** both exit 2, because rivet sees that the server closed the socket; a certificate it does not trust still exits 1 at once.
+
+- **A BigQuery job that ran past the service's time limit is final.** Its message says `timed out`, so `rivet load` exited 2 and a scheduler ran the same job again. BigQuery gives the reason `timeout`, which it does not list as worth a retry. **Now** the load exits 1, `RIVET_LOAD_WAREHOUSE_REJECTED`.

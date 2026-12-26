@@ -2,8 +2,10 @@
 
 use crate::config::capability::{TableNames, table_names};
 use crate::error::Result;
+use crate::error::codes;
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
+use anyhow::OrCode as _;
 
 use super::manifest_writer::{Commit, Delivery, Marker, write_manifest_as};
 use super::summary::{FailedAfterDelivery, RunSummary};
@@ -104,13 +106,10 @@ fn apply_quality_gate(
     if fails.is_empty() {
         return Ok(());
     }
-    Err(
-        crate::error::DataIntegrityError::new(crate::quality::failure_message(
-            &plan.export_name,
-            &fails,
-        ))
-        .into(),
-    )
+    Err(crate::error::coded(
+        crate::error::codes::RUN_QUALITY_FAILED,
+        crate::quality::failure_message(&plan.export_name, &fails),
+    ))
 }
 
 /// The parts the manifest declares: every part the run committed.
@@ -604,7 +603,10 @@ fn manifest_at(
         return Ok(None);
     }
     let bytes = dest.read(name)?;
-    Ok(Some((serde_json::from_slice(&bytes)?, bytes)))
+    Ok(Some((
+        serde_json::from_slice(&bytes).or_code(&codes::DEST_CONTROL_ARTIFACT_INVALID)?,
+        bytes,
+    )))
 }
 
 /// Make the manifest `name` at `dest` hold `bytes`.
@@ -613,8 +615,8 @@ fn put_manifest(
     name: &str,
     bytes: &[u8],
 ) -> Result<()> {
-    let tmp = tempfile::NamedTempFile::new()?;
-    std::fs::write(tmp.path(), bytes)?;
+    let tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+    std::fs::write(tmp.path(), bytes).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     dest.write(tmp.path(), name)?;
     Ok(())
 }
@@ -662,7 +664,9 @@ fn prefix_of_run(
     let Some((prefix, started)) = state.where_run_wrote(run)? else {
         return Ok(None);
     };
-    let started = chrono::DateTime::parse_from_rfc3339(&started)?.to_utc();
+    let started = chrono::DateTime::parse_from_rfc3339(&started)
+        .or_code(&codes::STATE_RECORD_UNREADABLE)?
+        .to_utc();
     let day = started.date_naive();
     Ok([Some(day), day.pred_opt()]
         .into_iter()
@@ -1428,8 +1432,7 @@ pub(crate) mod tests {
         let mut summary = RunSummary::default();
         let err = finalize_export(&plan, None, &mut summary).expect_err("3 < 100 must fail");
         assert!(
-            err.downcast_ref::<crate::error::DataIntegrityError>()
-                .is_some(),
+            crate::error::code_of(&err) == Some(crate::error::codes::RUN_QUALITY_FAILED),
             "a quality failure is a typed data-integrity error"
         );
         assert_eq!(crate::error::classify_exit(&err), 3);

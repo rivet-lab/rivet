@@ -1,5 +1,7 @@
 //! CDC file sink — canonical change stream → typed Arrow `RecordBatch` → a temp part → the existing **commit seam** (`write_part_file` → `Destination`), then a `RunManifest` + `_SUCCESS` at clean end.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -328,9 +330,12 @@ fn unwritten_part(e: anyhow::Error) -> anyhow::Error {
 impl OpenPart {
     /// An empty part under `schema`.
     fn create(schema: &SchemaRef, format: FormatType) -> Result<Self> {
-        let tmp = NamedTempFile::new()?;
+        let tmp = NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         let fmt = crate::format::create_format(format, part_compression(format), None, None);
-        let writer = fmt.create_writer(schema, Box::new(tmp.reopen()?))?;
+        let writer = fmt.create_writer(
+            schema,
+            Box::new(tmp.reopen().or_code(&codes::RUN_PART_NOT_WRITTEN)?),
+        )?;
         Ok(Self {
             tmp,
             writer,
@@ -343,7 +348,7 @@ impl OpenPart {
     fn write(&mut self, rows: &RecordBatch, columns: &[TypeMapping]) -> Result<()> {
         self.writer.write_batch(rows)?;
         self.writer.release_past(WRITER_MEMORY)?;
-        self.held.rows += i64::try_from(rows.num_rows())?;
+        self.held.rows += i64::try_from(rows.num_rows()).or_code(&codes::INTERNAL_RUN_INVARIANT)?;
         for (name, sum) in slice_column_sums(rows, columns) {
             let e = self.held.sums.entry(name).or_insert(0);
             *e = e.wrapping_add(sum);
@@ -374,7 +379,8 @@ impl OpenPart {
 fn warn_of_nulled_dates(parts: &[ClosedPart]) {
     let mut nulled = std::collections::BTreeMap::<&str, u64>::new();
     for (name, n) in parts.iter().flat_map(|p| &p.held.nulled) {
-        *nulled.entry(name).or_insert(0) += n;
+        let held = nulled.entry(name).or_insert(0);
+        *held += *n;
     }
     for (name, n) in nulled {
         if seeded!("mysql-zero-date-null-without-warn", false, true) {
@@ -639,12 +645,13 @@ impl TableSink<'_> {
     }
 
     /// Buffer one routed change of `bytes` resident bytes.
-    fn buffer(&mut self, ev: ChangeEvent, moved_in: bool, bytes: usize) {
+    fn buffer(&mut self, ev: ChangeEvent, moved_in: bool, bytes: usize) -> Result<()> {
         self.buf
             .moved
-            .push(&mut self.buf.rows, ev, &self.out.key, moved_in);
+            .push(&mut self.buf.rows, ev, &self.out.key, moved_in)?;
         self.buf.bytes += bytes;
         self.buf.fresh = (self.buf.fresh.0 + 1, self.buf.fresh.1 + bytes);
+        Ok(())
     }
 
     /// Buffer the changes one event was routed to, adding their bytes to `total`, and count them.
@@ -652,14 +659,14 @@ impl TableSink<'_> {
         &mut self,
         routed: Vec<(ChangeEvent, bool)>,
         total: &mut ResidentBytes,
-    ) -> usize {
+    ) -> Result<usize> {
         let added = routed.len();
         for (ev, moved_in) in routed {
             let before = total.bytes();
             total.add(&ev);
-            self.buffer(ev, moved_in, total.bytes().saturating_sub(before));
+            self.buffer(ev, moved_in, total.bytes().saturating_sub(before))?;
         }
-        added
+        Ok(added)
     }
 
     /// Encode the buffered changes into the open part once they are a portion, keeping those a later change of the transaction may still reorder.
@@ -739,7 +746,8 @@ impl TableSink<'_> {
         }
         if let Some(part) = &mut self.open {
             for (name, n) in nulled {
-                *part.held.nulled.entry(name).or_insert(0) += n;
+                let held = part.held.nulled.entry(name).or_insert(0);
+                *held += n;
             }
         }
         Ok(())
@@ -955,7 +963,7 @@ impl FileSink<'_, '_> {
             }
             None => vec![(ev, false)],
         };
-        let added = sink.buffer_routed(routed, &mut self.held_bytes);
+        let added = sink.buffer_routed(routed, &mut self.held_bytes)?;
         self.held += added;
         drain.count(added);
         if !self.roll_is_due(committed) {
@@ -1455,11 +1463,12 @@ fn flush(
                 .cloned()
                 .collect::<Vec<_>>(),
         ));
-        let bare = RecordBatch::try_new(base, arrays.clone())?;
+        let bare =
+            RecordBatch::try_new(base, arrays.clone()).or_code(&codes::INTERNAL_TYPE_BUILDER)?;
         arrays.push(crate::enrich::row_hash_array(&bare, &covered)?);
-        RecordBatch::try_new(schema.clone(), arrays)?
+        RecordBatch::try_new(schema.clone(), arrays).or_code(&codes::INTERNAL_TYPE_BUILDER)?
     } else {
-        RecordBatch::try_new(schema.clone(), arrays)?
+        RecordBatch::try_new(schema.clone(), arrays).or_code(&codes::INTERNAL_TYPE_BUILDER)?
     };
     crate::source::refuse_decimal_overflow(&batch)?;
     crate::source::refuse_non_json(&batch, |c| overridden.contains(c))?;
@@ -1610,14 +1619,19 @@ mod partition_budget_tests {
     #[test]
     fn a_part_the_disk_refused_names_the_temporary_directory() {
         let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
-        let named = format!("{:#}", super::unwritten_part(anyhow::Error::from(full)));
+        let named = format!(
+            "{:#}",
+            crate::pipeline::cdc::sink::unwritten_part(anyhow::Error::uncoded(full))
+        );
         let dir = std::env::temp_dir().display().to_string();
         assert!(
             named.contains(&dir) && named.contains("TMPDIR"),
             "got: {named}"
         );
         assert!(named.ends_with("no storage space"), "got: {named}");
-        let other = super::unwritten_part(anyhow::Error::from("x".parse::<i64>().unwrap_err()));
+        let other = crate::pipeline::cdc::sink::unwritten_part(anyhow::Error::uncoded(
+            "x".parse::<i64>().unwrap_err(),
+        ));
         assert_eq!(format!("{other:#}"), "invalid digit found in string");
     }
 
@@ -3458,7 +3472,7 @@ mod tests {
             assert!(!sink.has_rows(), "nothing was buffered yet");
             for i in 1..=rows {
                 assert_eq!(sink.buf.rows.len(), i - 1, "no portion is due yet");
-                sink.buffer(insert(1), false, bytes);
+                sink.buffer(insert(1), false, bytes).unwrap();
                 sink.take_portion(&run).unwrap();
             }
             assert!(sink.buf.rows.is_empty());
@@ -3580,7 +3594,7 @@ mod tests {
                 let mut ev = in_one_transaction(i64::try_from(i).unwrap());
                 ev.seq = u64::try_from(i).unwrap();
                 ev.row_id = Some(format!("row {i}"));
-                sink.buffer(ev, i == 10, 1_000);
+                sink.buffer(ev, i == 10, 1_000).unwrap();
                 sink.take_portion(&sink_run(caps))?;
             }
             Ok(())
@@ -3602,7 +3616,7 @@ mod tests {
             seq: u64::try_from(PORTION.0).unwrap(),
             ..in_one_transaction(10)
         };
-        sink.buffer(delete, false, 1);
+        sink.buffer(delete, false, 1).unwrap();
         let (first, last) = (
             sink.buf.rows.first().unwrap(),
             sink.buf.rows.last().unwrap(),

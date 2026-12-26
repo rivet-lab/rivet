@@ -163,7 +163,7 @@ const MATRICES: &[(&str, usize)] = &[
     // Lowered 10 -> 5 (2026-10-08): five Oracle crash rows cite the every_*_runner_hook_loses_nothing_on_oracle cells that already crash at their hooks.
     // Lowered 5 -> 0 (2026-10-08): Oracle clean-state, rapid-run and keyset two-run cells; assert_no_loss now requires each declared row once.
     // Raised 0 -> 3 (2026-11-06): mid-row cut retry unproven on mssql/mongo/oracle; closed by a live cut cell per engine (0.33.1).
-    ("docs/resilience-matrix.yaml", 3),
+    ("docs/resilience-matrix.yaml", 0),
     // Generated from `CommonKind::ALL`, `TargetOutcome` and the scenario registry; columns are the export targets.
     ("docs/warehouse-load-matrix.yaml", 0),
     // Fail-loud / error-surface — the inverse of silent corruption: every
@@ -179,7 +179,8 @@ const MATRICES: &[(&str, usize)] = &[
     // Generated from the scenario registry; columns are the load modes.
     ("docs/load-mode-matrix.yaml", 0),
     // Generated from the scenario registry; a row is a cargo-fuzz target or a parser none feeds yet.
-    ("docs/fuzz-matrix.yaml", 2),
+    // Lowered 2 -> 1 (2026-12-25): the Oracle LogMiner value decoder has a target.
+    ("docs/fuzz-matrix.yaml", 1),
     // Generated from the scenario registry: redaction sweeps, parser round trips and end-to-end sinks.
     // Raised 0 -> 3 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 3 -> 0 (2026-10-08): oracle:// in the redaction sweep and a fields -> URL -> parse round-trip.

@@ -1,5 +1,7 @@
 //! **Layer: Coordinator**
 
+use crate::error::codes;
+use anyhow::{Context as _, OrCode as _};
 use std::io::Read;
 use std::path::Path;
 
@@ -210,17 +212,23 @@ pub(crate) fn compute_part_checksums(path: &Path) -> Result<(String, String)> {
     use base64::Engine as _;
     use md5::{Digest, Md5};
     use xxhash_rust::xxh3::Xxh3;
-    let mut f = std::fs::File::open(path)?;
+    let mut f = std::fs::File::open(path).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     let mut xxh = Xxh3::new();
     let mut md5 = Md5::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = f.read(&mut buf)?;
+        let n = f.read(&mut buf).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         if n == 0 {
             break;
         }
-        xxh.update(&buf[..n]);
-        md5.update(&buf[..n]);
+        let read = buf.get(..n).ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                format!("a read of a part file returned {n} bytes into a smaller buffer"),
+            )
+        })?;
+        xxh.update(read);
+        md5.update(read);
     }
     Ok((
         format!("xxh3:{:016x}", xxh.digest()),
@@ -523,16 +531,18 @@ fn write_manifest_staged(
 
     crate::manifest::guard_manifest_mode(dest, &manifest.mode)?;
 
-    let bytes = serde_json::to_vec_pretty(manifest)?;
+    let bytes = serde_json::to_vec_pretty(manifest).or_code(&codes::INTERNAL_RUN_INVARIANT)?;
     let success = matches!(manifest.status, ManifestStatus::Success);
 
-    let manifest_tmp = anyhow::Context::with_context(stage(staging, &bytes), || {
-        let dir = std::env::temp_dir();
-        format!(
-            "writing a manifest in the temporary directory {}",
-            dir.display()
-        )
-    })?;
+    let manifest_tmp = stage(staging, &bytes)
+        .or_code(&codes::RUN_PART_NOT_WRITTEN)
+        .with_context(|| {
+            let dir = std::env::temp_dir();
+            format!(
+                "writing a manifest in the temporary directory {}",
+                dir.display()
+            )
+        })?;
     let run_copy = run_unique_manifest_name(&manifest.run_id);
     let put = |name: &str| dest.write(manifest_tmp.path(), name).map(|_| ());
     let retire = || match success && how != Commit::HoldMarker {
@@ -578,7 +588,7 @@ fn write_manifest_staged(
 
 /// Write `body` as the prefix-level `_SUCCESS` through `staging`: the one place the marker is written.
 fn publish_marker(dest: &dyn Destination, body: &str, staging: NewStagingFile) -> Result<()> {
-    let tmp = stage(staging, body.as_bytes())?;
+    let tmp = stage(staging, body.as_bytes()).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     dest.write(tmp.path(), SUCCESS_FILENAME)?;
     Ok(())
 }

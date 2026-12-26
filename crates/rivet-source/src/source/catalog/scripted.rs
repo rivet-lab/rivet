@@ -83,14 +83,7 @@ impl ScriptedCatalog {
 
     /// Refuse every `type_mappings` with `message`.
     pub fn mapping_fails(self, message: &'static str) -> Self {
-        self.mapping_with(move |_, _| {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the scripted test catalog fails with text"
-            )]
-            let uncoded = anyhow::Error::msg(message);
-            Err(uncoded)
-        })
+        self.mapping_with(move |_, _| Err(anyhow::Error::msg(message)))
     }
 
     /// Answer every `primary_key` with `f`.
@@ -176,12 +169,7 @@ impl ScriptedCatalog {
 fn failure(message: &Option<String>) -> Result<()> {
     message.as_deref().map_or(Ok(()), |m| {
         let text = m.to_string();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the scripted test catalog fails with text"
-        )]
-        let uncoded = anyhow::Error::msg(text);
-        Err(uncoded)
+        Err(anyhow::Error::msg(text))
     })
 }
 
@@ -313,12 +301,7 @@ impl Default for ScriptedSource {
             types: &UnreadTypes(SourceType::Mongo),
             export: Box::new(|_, _| {
                 let text = "the scripted source has no export";
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "the scripted test catalog fails with text"
-                )]
-                let uncoded = anyhow::Error::msg(text);
-                Err(uncoded)
+                Err(anyhow::Error::msg(text))
             }),
             scalar: Box::new(|_| Ok(None)),
             introspect: None,

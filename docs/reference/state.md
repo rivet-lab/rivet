@@ -76,7 +76,7 @@ lease taken over while it was stalled stops with `RIVET_STATE_RUN_LEASE_LOST`; a
 not, so its row has no value. A batch run other than `time_window` removes the unpublished parts of an earlier dead run
 only when that run's row carries the mark; the parts of an unmarked run (including a row written before
 rows carried a source) stay in the destination, outside every manifest, and the run logs a WARN naming them.
-The removal runs before the new run opens its row, and the dead row is closed only after it. The v40 migration only adds the column, and the
+The removal runs before the new run opens its row, and the dead row is closed only after it. A dead row closed without a removal (by a `time_window` or `cdc` run, by a run into another destination, or by `rivet state finish-run`) is not forgotten: the next run of a mode that removes parts, into the destination the dead run wrote to, removes them. The v40 migration only adds the column, and the
 rows it finds keep no value. The copy it leaves behind restores v39, and the previous release refuses a
 v40 state until that copy is put back ("Rolling back an upgrade").
 
@@ -109,7 +109,14 @@ If the copy cannot be written (no disk space, a read-only directory, a role with
 database), the migration does not run: rivet stops with `RIVET_STATE_BACKUP_FAILED` (exit 1), the
 state stays as the previous release left it, and the previous release still opens it.
 
-rivet never deletes a copy. Delete it yourself once the upgrade is accepted.
+The same holds when the last step, the commit, cannot be stored. A SQLite state that is not in WAL
+mode (one just put back from a `.bak` copy, or one on a filesystem without WAL) cannot be migrated
+while another program keeps it open for reading, for example a backup or a database browser: rivet
+waits about 15 seconds, then stops with `RIVET_STATE_MIGRATION_LOCKED` (exit 2, retryable). Close
+that program or wait for it, then run again. The copy made for the failed attempt is deleted.
+
+rivet never deletes the copy of a migration that was stored. Delete it yourself once the upgrade is
+accepted.
 
 ## Rolling back an upgrade
 

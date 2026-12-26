@@ -1,6 +1,7 @@
 //! The HTTP transport every cloud operator sends through.
 
-use anyhow::Context as _;
+use crate::error::codes;
+use anyhow::OrCode as _;
 use http::header::{AUTHORIZATION, HOST};
 use http::{HeaderValue, Request, Response, request::Parts};
 use opendal::{
@@ -45,10 +46,15 @@ pub(super) enum GoogleIdentity {
 impl GoogleIdentity {
     /// The identity of the key file whose JSON is `key`.
     pub(super) fn key(key: &[u8]) -> Result<Self> {
-        let http = HttpTransporter::new(ReqwestTransport::new(crate::http::shared_client()?));
+        let http = HttpTransporter::new(ReqwestTransport::new(
+            crate::http::shared_client().or_code(&codes::DEST_REQUEST_FAILED)?,
+        ));
         Ok(Self::Key(Signer::new(
             credential_context().with_http_send(http),
-            StaticCredentialProvider::new(std::str::from_utf8(key)?).with_scope(GCS_SCOPE),
+            StaticCredentialProvider::new(
+                std::str::from_utf8(key).or_code(&codes::DEST_CREDENTIALS_INVALID)?,
+            )
+            .with_scope(GCS_SCOPE),
             RequestSigner::new("storage").with_scope(GCS_SCOPE),
         )))
     }
@@ -57,14 +63,26 @@ impl GoogleIdentity {
     async fn sign(&self, parts: &mut Parts) -> anyhow::Result<()> {
         match self {
             Self::Adc(loader) => {
-                let token = loader.provide_credential(&Context::new()).await?;
-                let token = token.and_then(|c| c.token).context("no access token")?;
-                let mut value = HeaderValue::from_str(&format!("Bearer {}", token.access_token))?;
+                let token = loader
+                    .provide_credential(&Context::new())
+                    .await
+                    .or_code(&codes::DEST_CREDENTIALS_INVALID)?;
+                let token = token.and_then(|c| c.token).ok_or_else(|| {
+                    crate::error::coded(
+                        crate::error::codes::DEST_CREDENTIALS_INVALID,
+                        "no access token",
+                    )
+                })?;
+                let mut value = HeaderValue::from_str(&format!("Bearer {}", token.access_token))
+                    .or_code(&codes::DEST_CREDENTIALS_INVALID)?;
                 value.set_sensitive(true);
                 parts.headers.insert(AUTHORIZATION, value);
             }
             Self::Key(signer) => {
-                signer.sign(parts, None).await?;
+                signer
+                    .sign(parts, None)
+                    .await
+                    .or_code(&codes::DEST_CREDENTIALS_INVALID)?;
                 parts.headers.remove(HOST);
             }
         }
@@ -91,7 +109,7 @@ impl HttpTransport for CloudTransport {
             )
             .set_temporary()
             .with_operation("reqsign::LoadCredential")
-            .set_source(e)
+            .set_source(e.into_chain())
         })?;
         self.inner.fetch(Request::from_parts(parts, body)).await
     }
@@ -104,7 +122,9 @@ pub(super) fn through_rivet_http(
 ) -> Result<Operator> {
     let _ = reqsign::crypto::install_default(RustCryptoProvider::new());
     let transport = HttpTransporter::new(CloudTransport {
-        inner: ReqwestTransport::new(crate::http::shared_client()?),
+        inner: ReqwestTransport::new(
+            crate::http::shared_client().or_code(&codes::DEST_REQUEST_FAILED)?,
+        ),
         identity,
     });
     let ctx = op

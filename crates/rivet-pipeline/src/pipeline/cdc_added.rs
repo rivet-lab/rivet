@@ -1,7 +1,7 @@
 //! A column added to a captured table whose earlier rows hold values the log never carried.
 
 use crate::config::{Config, ExportConfig};
-use crate::error::Result;
+use crate::error::{Result, codes};
 use crate::pipeline::cdc::CaptureMeta;
 use crate::pipeline::cdc_job::{cdc_drift_key, cdc_tables, resolve_grants, snapshot_targets};
 use crate::pipeline::schema_drift::{
@@ -13,6 +13,7 @@ use crate::source::engine_interface::Engines;
 use crate::sql::TableName;
 use crate::state::{PendingBaselines, SchemaColumn, StateStore};
 use crate::types::{ColumnOverrides, TypeMapping};
+use anyhow::OrCode as _;
 
 /// Added columns, each with the cell the stream would read of it in a row older than the column.
 pub(super) type Held = Vec<(String, RivetValue)>;
@@ -128,7 +129,12 @@ impl Settled {
         self.columns
             .iter()
             .filter_map(filled)
-            .map(|(name, fill)| Ok((name, serde_json::from_value(fill)?)))
+            .map(|(name, fill)| {
+                Ok((
+                    name,
+                    serde_json::from_value(fill).or_code(&codes::STATE_RECORD_UNREADABLE)?,
+                ))
+            })
             .collect()
     }
 }

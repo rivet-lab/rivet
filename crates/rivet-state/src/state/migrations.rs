@@ -5,7 +5,10 @@ use rusqlite::Connection;
 use crate::error::Result;
 
 /// Current schema version — always the last entry in `MIGRATIONS`.
-const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
+const SCHEMA_VERSION: i64 = match MIGRATIONS.last() {
+    Some(&(version, _)) => version,
+    None => panic!("rivet has no state migration"),
+};
 
 /// Each entry is `(version, sql)`.
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -1025,7 +1028,7 @@ fn copy_state_before_migration(conn: &Connection, old: i64) -> Result<Option<std
         Ok(())
     };
     if let Err(e) = write() {
-        let _ = std::fs::remove_file(&copy);
+        remove_copy(&copy);
         return Err(crate::error::coded(
             crate::error::codes::STATE_BACKUP_FAILED,
             format!(
@@ -1038,6 +1041,19 @@ fn copy_state_before_migration(conn: &Connection, old: i64) -> Result<Option<std
         ));
     }
     Ok(Some(copy))
+}
+
+/// Delete the copy of a migration that did not happen; one that stays is named.
+fn remove_copy(copy: &std::path::Path) {
+    if copy.exists()
+        && let Err(e) = std::fs::remove_file(copy)
+    {
+        log::warn!(target: "rivet::state::migrations",
+            "state: nothing was migrated, and the copy at `{}` could not be deleted ({e}): \
+             delete it yourself",
+            copy.display()
+        );
+    }
 }
 
 /// Refuse to migrate a v`old` state while `held`, a lease on it, is another live process's `(lease, holder)`.
@@ -1060,7 +1076,7 @@ fn refuse_beside_a_live_lease(old: i64, held: Option<(String, String)>) -> Resul
 fn sqlite_lease_held(conn: &Connection) -> Result<Option<(String, String)>> {
     match conn.path().filter(|p| !p.is_empty()) {
         Some(db) => super::load_lease::sqlite_lease_held(std::path::Path::new(db))
-            .map_err(|e| leases_unreadable(db, &e)),
+            .map_err(|e| leases_unreadable(db, &e, &e)),
         None => Ok(None),
     }
 }
@@ -1092,13 +1108,18 @@ fn wait_while_a_lease_is_held(
 }
 
 /// The leases of the state `at` could not be read before a migration; nothing was migrated.
-fn leases_unreadable(at: &str, e: &dyn std::fmt::Display) -> anyhow::Error {
-    crate::error::coded(
+fn leases_unreadable(
+    at: &str,
+    said: &dyn std::fmt::Display,
+    e: &(dyn std::error::Error + 'static),
+) -> anyhow::Error {
+    crate::error::coded_from(
         crate::error::codes::STATE_BACKEND_FAILED,
         format!(
             "state: could not read the leases of `{at}` before migrating it to v{SCHEMA_VERSION} \
-             ({e}). Nothing was migrated; the state is as the previous rivet left it."
+             ({said}). Nothing was migrated; the state is as the previous rivet left it."
         ),
+        e,
     )
 }
 
@@ -1108,7 +1129,7 @@ fn created_table_names(sql: &str) -> std::collections::BTreeSet<String> {
     lower
         .match_indices("create table")
         .filter_map(|(i, kw)| {
-            let after = lower[i + kw.len()..].trim_start();
+            let after = lower.get(i + kw.len()..)?.trim_start();
             let after = after
                 .strip_prefix("if not exists")
                 .map_or(after, str::trim_start);
@@ -1124,16 +1145,13 @@ fn created_table_names(sql: &str) -> std::collections::BTreeSet<String> {
 /// The ladder step with its `DO $$` guard removed, so a replay runs the body again.
 #[cfg(feature = "seeded")]
 fn unguarded(sql: &str) -> String {
-    let (Some(start), Some(then), Some(end_if), Some(end)) = (
-        sql.find("DO $$ BEGIN"),
-        sql.find("THEN\n"),
-        sql.find("END IF;"),
-        sql.find("END $$;"),
-    ) else {
-        return sql.to_string();
-    };
-    let body = &sql[then + "THEN\n".len()..end_if];
-    format!("{}{}{}", &sql[..start], body, &sql[end + "END $$;".len()..])
+    let body = sql.split_once("DO $$ BEGIN").and_then(|(head, guard)| {
+        let (_, body) = guard.split_once("THEN\n")?;
+        let (body, rest) = body.split_once("END IF;")?;
+        let (_, tail) = rest.split_once("END $$;")?;
+        Some(format!("{head}{body}{tail}"))
+    });
+    body.unwrap_or_else(|| sql.to_string())
 }
 
 /// Every table the PostgreSQL ladder creates or renames to, plus the version table.
@@ -1143,7 +1161,9 @@ fn pg_state_table_names() -> Vec<String> {
         out.extend(created_table_names(sql));
         let lower = sql.to_lowercase();
         for (i, kw) in lower.match_indices("rename to ") {
-            let name: String = lower[i + kw.len()..]
+            let name: String = lower
+                .get(i + kw.len()..)
+                .unwrap_or_default()
                 .trim_start()
                 .chars()
                 .take_while(|c| c.is_alphanumeric() || *c == '_')
@@ -1165,7 +1185,7 @@ fn pg_backup_schema(old: i64) -> String {
 fn copy_pg_state_before_migration(client: &mut postgres::Transaction<'_>, old: i64) -> Result<()> {
     let schema = pg_backup_schema(old);
     let failed = |what: &str, e: &postgres::Error| {
-        crate::error::coded(
+        crate::error::coded_from(
             crate::error::codes::STATE_BACKUP_FAILED,
             format!(
                 "state(pg): could not write a copy of the v{old} state into schema `{schema}` \
@@ -1174,6 +1194,7 @@ fn copy_pg_state_before_migration(client: &mut postgres::Transaction<'_>, old: i
                  database (or free the space) and run again, or keep running the previous release.",
                 super::pg_detail(e)
             ),
+            e,
         )
     };
     let exists: bool = client
@@ -1243,17 +1264,27 @@ fn copy_pg_state_before_migration(client: &mut postgres::Transaction<'_>, old: i
     Ok(())
 }
 
-fn ensure_schema_version_table(conn: &Connection) {
-    let _ = conn.execute_batch(SQLITE_VERSION_DDL);
-}
-
-fn get_current_version(conn: &Connection) -> i64 {
+/// The schema version the state records (0 for none yet), or why it cannot be read.
+fn recorded_version(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM schema_version",
         [],
         |row| row.get(0),
     )
-    .unwrap_or(0)
+}
+
+/// [`recorded_version`] for a caller that then takes the migration lock and reads it again: an unreadable one is 0.
+fn get_current_version(conn: &Connection) -> i64 {
+    recorded_version(conn).unwrap_or(0)
+}
+
+/// The migration's step `what` met `e`: a coded error, nothing is migrated.
+fn step_failed(what: &str, e: rusqlite::Error) -> anyhow::Error {
+    crate::error::coded_driver(
+        crate::error::codes::STATE_BACKEND_FAILED,
+        &format!("state: {what}"),
+        e,
+    )
 }
 
 /// Whether a version read WITHOUT the migration lock already equals this build's schema.
@@ -1271,11 +1302,57 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
             sqlite_lease_held(conn)
         })?;
     }
-    conn.execute_batch("BEGIN IMMEDIATE;")
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| write_lock_not_taken(conn.path(), &e))?;
-    let out = migrate_locked(conn);
-    let _ = conn.execute_batch(if out.is_ok() { "COMMIT;" } else { "ROLLBACK;" });
+    let mut copied = None;
+    let out = migrate_locked(&tx, &mut copied).and_then(|()| {
+        seeded!(
+            "state-migration-commit-dropped",
+            tx.commit().or_else(|_| Ok(())),
+            tx.commit()
+        )
+        .map_err(|e| migration_not_stored(conn.path(), e))
+    });
+    if let Some((old, copy)) = copied {
+        if out.is_ok() {
+            log::warn!(target: "rivet::state::migrations",
+                "state: upgrading the state schema v{old} -> v{SCHEMA_VERSION}; a copy of the \
+                 v{old} state is at `{}` — to go back to the previous rivet release, see {RESTORE_DOC}",
+                copy.display()
+            );
+        } else if get_current_version(conn) == old {
+            remove_copy(&copy);
+        }
+    }
     out
+}
+
+/// Why the `COMMIT` of a finished migration failed; the transaction is rolled back.
+fn migration_not_stored(db: Option<&str>, e: rusqlite::Error) -> anyhow::Error {
+    let at = db.map_or(String::new(), |path| format!(" `{path}`"));
+    if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) {
+        return crate::error::coded(
+            crate::error::codes::STATE_MIGRATION_LOCKED,
+            format!(
+                "state: the migration to v{SCHEMA_VERSION} was not stored ({e}): another program \
+                 keeps the state database{at} open for reading. Nothing was migrated; the state \
+                 is as it was. Close that program or wait for it to finish, then run again."
+            ),
+        );
+    }
+    step_failed(
+        &format!(
+            "the migration of the state database{at} to v{SCHEMA_VERSION} was not stored; nothing \
+             was migrated and the state is as it was"
+        ),
+        e,
+    )
+}
+
+/// Create the table that records the schema version, when it is not there.
+fn ensure_schema_version_table(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SQLITE_VERSION_DDL)
+        .map_err(|e| step_failed("create the schema version table", e))
 }
 
 /// Why `BEGIN IMMEDIATE` did not take the write lock.
@@ -1390,48 +1467,48 @@ mod write_lock_tests {
     }
 }
 
-fn migrate_locked(conn: &Connection) -> Result<()> {
-    ensure_schema_version_table(conn);
+/// Add the `export_metrics` columns a state written before the ladder existed may lack.
+fn complete_unversioned_metrics(conn: &Connection) -> rusqlite::Result<()> {
+    let present: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('export_metrics')")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if present.is_empty() {
+        return Ok(());
+    }
+    for (name, kind) in [
+        ("files_produced", "INTEGER DEFAULT 0"),
+        ("bytes_written", "INTEGER DEFAULT 0"),
+        ("retries", "INTEGER DEFAULT 0"),
+        ("validated", "INTEGER"),
+        ("schema_changed", "INTEGER"),
+        ("run_id", "TEXT"),
+    ] {
+        if !present.iter().any(|p| p == name) {
+            conn.execute_batch(&format!(
+                "ALTER TABLE export_metrics ADD COLUMN {name} {kind};"
+            ))?;
+        }
+    }
+    Ok(())
+}
 
-    let current = get_current_version(conn);
+/// Run the ladder inside the caller's transaction; `copied` takes the old version and the copy of it written first, if any.
+fn migrate_locked(conn: &Connection, copied: &mut Option<(i64, std::path::PathBuf)>) -> Result<()> {
+    ensure_schema_version_table(conn)?;
+
+    let current = recorded_version(conn).map_err(|e| step_failed("read the schema version", e))?;
 
     if current == 0 {
-        let has_export_state: bool = conn
-            .query_row(
-                "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type='table' AND name='export_state'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or(false);
-
-        if has_export_state {
-            let metrics_cols = [
-                "files_produced INTEGER DEFAULT 0",
-                "bytes_written INTEGER DEFAULT 0",
-                "retries INTEGER DEFAULT 0",
-                "validated INTEGER",
-                "schema_changed INTEGER",
-                "run_id TEXT",
-            ];
-            for col_def in &metrics_cols {
-                let sql = format!("ALTER TABLE export_metrics ADD COLUMN {}", col_def);
-                let _ = conn.execute(&sql, []);
-            }
-        }
+        complete_unversioned_metrics(conn)
+            .map_err(|e| step_failed("complete `export_metrics`", e))?;
     }
 
     if needs_copy(current) {
         refuse_beside_a_live_lease(current, sqlite_lease_held(conn)?)?;
     }
-    if needs_copy(current)
-        && seeded!("migration-without-a-way-back", false, true)
-        && let Some(copy) = copy_state_before_migration(conn, current)?
-    {
-        log::warn!(target: "rivet::state::migrations",
-            "state: upgrading the state schema v{current} -> v{SCHEMA_VERSION}; a copy of the \
-             v{current} state is at `{}` — to go back to the previous rivet release, see {RESTORE_DOC}",
-            copy.display()
-        );
+    if needs_copy(current) && seeded!("migration-without-a-way-back", false, true) {
+        *copied = copy_state_before_migration(conn, current)?.map(|copy| (current, copy));
     }
 
     for &(ver, sql) in MIGRATIONS {
@@ -1450,12 +1527,14 @@ fn migrate_locked(conn: &Connection) -> Result<()> {
         }
     }
 
-    let _ = conn.execute(
+    conn.execute(
         "DELETE FROM schema_version WHERE version < (SELECT MAX(version) FROM schema_version)",
         [],
-    );
+    )
+    .map_err(|e| step_failed("prune the schema versions", e))?;
 
-    let final_version = get_current_version(conn);
+    let final_version =
+        recorded_version(conn).map_err(|e| step_failed("read the final schema version", e))?;
     if final_version > SCHEMA_VERSION {
         crate::rivet_bail!(
             crate::error::codes::STATE_SCHEMA_NEWER,
@@ -1493,58 +1572,44 @@ pub(super) fn migrate_pg(client: &mut postgres::Client) -> Result<()> {
     }
     if needs_copy(unlocked) {
         wait_while_a_lease_is_held(std::time::Duration::from_secs(super::lock_wait_s()), || {
-            super::load_lease::pg_lease_held(client)
-                .map_err(|e| leases_unreadable("the PostgreSQL state", &super::pg_detail(&e)))
+            crate::state::load_lease::pg_lease_held(client).map_err(|e| {
+                leases_unreadable("the PostgreSQL state", &crate::state::pg_detail(&e), &e)
+            })
         })?;
     }
-    let mut tx = client.transaction().map_err(|e| {
-        crate::error::coded(
-            crate::error::codes::STATE_BACKEND_FAILED,
-            format!("state(pg): begin migration: {}", super::pg_detail(&e)),
-        )
-    })?;
+    let mut tx = client
+        .transaction()
+        .map_err(|e| crate::state::pg_failed("state(pg): begin migration", &e))?;
     tx.batch_execute(&format!(
         "SELECT pg_advisory_xact_lock({PG_MIGRATION_LOCK});"
     ))
-    .map_err(|e| {
-        crate::error::coded(
-            crate::error::codes::STATE_BACKEND_FAILED,
-            format!("state(pg): take migration lock: {}", super::pg_detail(&e)),
-        )
-    })?;
+    .map_err(|e| crate::state::pg_failed("state(pg): take migration lock", &e))?;
     migrate_pg_locked(&mut tx)?;
-    tx.commit().map_err(|e| {
-        crate::error::coded(
-            crate::error::codes::STATE_BACKEND_FAILED,
-            format!("state(pg): commit migration: {}", super::pg_detail(&e)),
-        )
-    })
+    seeded!(
+        "state-migration-commit-dropped",
+        tx.commit().or_else(|_| Ok(())),
+        tx.commit()
+    )
+    .map_err(|e| crate::state::pg_failed("state(pg): commit migration", &e))
 }
 
 fn migrate_pg_locked(client: &mut postgres::Transaction<'_>) -> Result<()> {
-    client.batch_execute(PG_VERSION_DDL).map_err(|e| {
-        crate::error::coded(
-            crate::error::codes::STATE_BACKEND_FAILED,
-            format!("state(pg): create version table: {}", super::pg_detail(&e)),
-        )
-    })?;
+    client
+        .batch_execute(PG_VERSION_DDL)
+        .map_err(|e| crate::state::pg_failed("state(pg): create version table", &e))?;
 
     let current: i64 = client
         .query_one(
             "SELECT COALESCE(MAX(version), 0) FROM rivet_schema_version",
             &[],
         )
-        .map_err(|e| {
-            crate::error::coded(
-                crate::error::codes::STATE_BACKEND_FAILED,
-                format!("state(pg): read schema version: {}", super::pg_detail(&e)),
-            )
-        })?
+        .map_err(|e| crate::state::pg_failed("state(pg): read schema version", &e))?
         .get(0);
 
     if needs_copy(current) {
-        let held = super::load_lease::pg_lease_held(client)
-            .map_err(|e| leases_unreadable("the PostgreSQL state", &super::pg_detail(&e)))?;
+        let held = crate::state::load_lease::pg_lease_held(client).map_err(|e| {
+            leases_unreadable("the PostgreSQL state", &crate::state::pg_detail(&e), &e)
+        })?;
         refuse_beside_a_live_lease(current, held)?;
         seeded!(
             "migration-without-a-way-back",
@@ -1566,14 +1631,7 @@ fn migrate_pg_locked(client: &mut postgres::Transaction<'_>) -> Result<()> {
                 ver
             );
             client.batch_execute(&batch).map_err(|e| {
-                crate::error::coded(
-                    crate::error::codes::STATE_BACKEND_FAILED,
-                    format!(
-                        "state(pg): migration v{} failed: {}",
-                        ver,
-                        super::pg_detail(&e)
-                    ),
-                )
+                crate::state::pg_failed(&format!("state(pg): migration v{ver} failed"), &e)
             })?;
         }
     }
@@ -1583,27 +1641,14 @@ fn migrate_pg_locked(client: &mut postgres::Transaction<'_>) -> Result<()> {
             "DELETE FROM rivet_schema_version \
              WHERE version < (SELECT MAX(version) FROM rivet_schema_version);",
         )
-        .map_err(|e| {
-            crate::error::coded(
-                crate::error::codes::STATE_BACKEND_FAILED,
-                format!("state(pg): prune schema versions: {}", super::pg_detail(&e)),
-            )
-        })?;
+        .map_err(|e| crate::state::pg_failed("state(pg): prune schema versions", &e))?;
 
     let final_version: i64 = client
         .query_one(
             "SELECT COALESCE(MAX(version), 0) FROM rivet_schema_version",
             &[],
         )
-        .map_err(|e| {
-            crate::error::coded(
-                crate::error::codes::STATE_BACKEND_FAILED,
-                format!(
-                    "state(pg): read final schema version: {}",
-                    super::pg_detail(&e)
-                ),
-            )
-        })?
+        .map_err(|e| crate::state::pg_failed("state(pg): read final schema version", &e))?
         .get(0);
     if final_version > SCHEMA_VERSION {
         crate::rivet_bail!(
@@ -1766,7 +1811,7 @@ mod tests {
     #[test]
     fn v34_keeps_in_flight_runs_without_a_source_and_keys_new_ones_by_source() {
         let conn = Connection::open_in_memory().unwrap();
-        ensure_schema_version_table(&conn);
+        ensure_schema_version_table(&conn).unwrap();
         for &(ver, sql) in MIGRATIONS {
             if ver <= 33 {
                 conn.execute_batch(&format!(
@@ -1839,7 +1884,7 @@ mod tests {
         let file = dir.path().join("old_state.db");
         {
             let conn = Connection::open(&file).unwrap();
-            ensure_schema_version_table(&conn);
+            ensure_schema_version_table(&conn).unwrap();
             for &(ver, sql) in MIGRATIONS {
                 if ver <= 33 {
                     conn.execute_batch(&format!(
@@ -1885,7 +1930,7 @@ mod tests {
     #[test]
     fn v38_keys_the_load_spec_by_source_and_keeps_a_v37_row_as_sourceless() {
         let conn = Connection::open_in_memory().unwrap();
-        ensure_schema_version_table(&conn);
+        ensure_schema_version_table(&conn).unwrap();
         for &(ver, sql) in MIGRATIONS {
             if ver <= 37 {
                 conn.execute_batch(&format!(
@@ -1932,7 +1977,7 @@ mod tests {
     fn v37_adds_the_applied_plan_to_run_status_on_a_v36_state_and_on_a_fresh_one() {
         for from_v36 in [true, false] {
             let conn = Connection::open_in_memory().unwrap();
-            ensure_schema_version_table(&conn);
+            ensure_schema_version_table(&conn).unwrap();
             if from_v36 {
                 for &(ver, sql) in MIGRATIONS {
                     if ver <= 36 {
@@ -2052,7 +2097,7 @@ mod tests {
     fn v40_adds_the_lease_stop_mark_to_run_status_and_an_old_row_reads_unmarked() {
         for from_v39 in [true, false] {
             let conn = Connection::open_in_memory().unwrap();
-            ensure_schema_version_table(&conn);
+            ensure_schema_version_table(&conn).unwrap();
             if from_v39 {
                 for &(ver, sql) in MIGRATIONS {
                     if ver <= 39 {
@@ -2160,7 +2205,7 @@ mod tests {
     #[test]
     fn v30_keeps_every_cursor_under_the_empty_prefix_and_keys_by_destination() {
         let conn = Connection::open_in_memory().unwrap();
-        ensure_schema_version_table(&conn);
+        ensure_schema_version_table(&conn).unwrap();
         for &(ver, sql) in MIGRATIONS {
             if ver <= 29 {
                 conn.execute_batch(&format!(
@@ -2202,7 +2247,7 @@ mod tests {
     #[test]
     fn v29_keeps_legacy_snapshot_rows_and_keys_baselines_by_prefix() {
         let conn = Connection::open_in_memory().unwrap();
-        ensure_schema_version_table(&conn);
+        ensure_schema_version_table(&conn).unwrap();
         for &(ver, sql) in MIGRATIONS {
             if ver <= 28 {
                 conn.execute_batch(&format!(
@@ -2354,7 +2399,7 @@ mod tests {
     #[test]
     fn upgrading_from_v12_adds_the_ledger_and_snapshot_tables_and_keeps_data() {
         let conn = Connection::open_in_memory().unwrap();
-        ensure_schema_version_table(&conn);
+        ensure_schema_version_table(&conn).unwrap();
         for &(ver, sql) in MIGRATIONS {
             if ver <= 12 {
                 conn.execute_batch(&format!(
@@ -2644,7 +2689,7 @@ mod tests {
     /// A SQLite state file staged at exactly schema v`upto`, with one incremental cursor row.
     fn stage_sqlite(path: &std::path::Path, upto: i64) -> Connection {
         let conn = open_connection(path).unwrap();
-        ensure_schema_version_table(&conn);
+        ensure_schema_version_table(&conn).unwrap();
         for &(ver, sql) in MIGRATIONS {
             if ver <= upto {
                 conn.execute_batch(&format!(
@@ -2807,6 +2852,197 @@ mod tests {
             Vec::<String>::new(),
             "a newer state: nothing is rewritten, nothing copied"
         );
+    }
+
+    /// A migration whose `COMMIT` meets a reader (a state outside WAL) is refused as retryable, leaves the old state and no copy, and runs once the reader is gone.
+    #[test]
+    fn a_migration_whose_commit_is_kept_out_by_a_reader_is_refused_and_runs_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join(".rivet_state.db");
+        let old = SCHEMA_VERSION - 1;
+        let conn = stage_sqlite(&db, old);
+        conn.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA busy_timeout=100;")
+            .unwrap();
+        let reader = Connection::open(&db).unwrap();
+        reader.execute_batch("BEGIN;").unwrap();
+        assert_eq!(
+            get_current_version(&reader),
+            old,
+            "the reader holds the state"
+        );
+
+        for attempt in 1..=2 {
+            let e = migrate(&conn).unwrap_err();
+            crate::error::assert_coded(&e, "RIVET_STATE_MIGRATION_LOCKED", 2);
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "state: the migration to v{SCHEMA_VERSION} was not stored (database is \
+                     locked): another program keeps the state database `{}` open for reading. \
+                     Nothing was migrated; the state is as it was. Close that program or wait for \
+                     it to finish, then run again.",
+                    conn.path().unwrap()
+                ),
+                "attempt {attempt}"
+            );
+            assert!(conn.is_autocommit(), "no transaction is left open");
+            assert_eq!(get_current_version(&conn), old);
+            assert_eq!(copies_beside(&db), Vec::<String>::new());
+        }
+
+        reader.execute_batch("ROLLBACK;").unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!(copies_beside(&db).len(), 1);
+        drop(conn);
+        assert_eq!(
+            get_current_version(&Connection::open(&db).unwrap()),
+            SCHEMA_VERSION,
+            "another connection reads the migrated state"
+        );
+    }
+
+    /// A migration whose `COMMIT` fails for another cause than a reader names that cause and leaves the old state.
+    #[test]
+    fn a_migration_whose_commit_fails_names_its_cause_and_leaves_the_old_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join(".rivet_state.db");
+        let old = SCHEMA_VERSION - 1;
+        let conn = stage_sqlite(&db, old);
+        conn.execute_batch(
+            "PRAGMA foreign_keys=ON; CREATE TABLE parent (id INTEGER PRIMARY KEY); \
+             CREATE TABLE child (id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED); \
+             CREATE TRIGGER refuse_commit AFTER INSERT ON schema_version \
+             BEGIN INSERT INTO child VALUES (1); END;",
+        )
+        .unwrap();
+
+        let e = migrate(&conn).unwrap_err();
+
+        crate::error::assert_coded(&e, "RIVET_STATE_BACKEND_FAILED", 1);
+        let said = e.to_string();
+        assert!(
+            said.contains("nothing was migrated") && said.contains("FOREIGN KEY"),
+            "{said}"
+        );
+        assert!(conn.is_autocommit(), "no transaction is left open");
+        assert_eq!(get_current_version(&conn), old);
+        assert_eq!(copies_beside(&db), Vec::<String>::new());
+    }
+
+    /// PostgreSQL state: a migration whose `COMMIT` fails is refused by code and leaves the old state with no copy.
+    #[test]
+    fn pg_a_migration_whose_commit_fails_is_refused_and_leaves_the_old_state() {
+        let url = match live_pg_state_url() {
+            Ok(url) => url,
+            Err(why) => return crate::skip_log::skip_live(why),
+        };
+        let old = SCHEMA_VERSION - 1;
+        let mut client = connect_pg(&url).expect("connect pg state");
+        let reset = format!(
+            "DROP SCHEMA IF EXISTS rivet_commit_test CASCADE; \
+             DROP SCHEMA IF EXISTS {} CASCADE;",
+            pg_backup_schema(old)
+        );
+        client.batch_execute(&reset).unwrap();
+        client
+            .batch_execute(
+                "CREATE SCHEMA rivet_commit_test; SET search_path TO rivet_commit_test; \
+                 CREATE TABLE rivet_schema_version (version BIGINT NOT NULL);",
+            )
+            .unwrap();
+        for &(ver, sql) in PG_MIGRATIONS.iter().filter(|(ver, _)| *ver <= old) {
+            client
+                .batch_execute(&format!(
+                    "BEGIN; {sql} INSERT INTO rivet_schema_version (version) VALUES ({ver}); COMMIT;"
+                ))
+                .unwrap();
+        }
+        client
+            .batch_execute(
+                "CREATE FUNCTION refuse_commit() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$ BEGIN RAISE EXCEPTION 'commit refused'; END $$; \
+                 CREATE CONSTRAINT TRIGGER refuse_commit AFTER INSERT ON rivet_schema_version \
+                 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_commit();",
+            )
+            .unwrap();
+
+        let e = migrate_pg(&mut client).unwrap_err();
+
+        crate::error::assert_coded(&e, "RIVET_STATE_BACKEND_FAILED", 1);
+        assert!(e.to_string().contains("commit refused"), "{e}");
+        let left = client
+            .query_one(
+                "SELECT (SELECT MAX(version) FROM rivet_schema_version), \
+                 (SELECT COUNT(*) FROM pg_namespace WHERE nspname = $1)",
+                &[&pg_backup_schema(old)],
+            )
+            .unwrap();
+        assert_eq!((left.get::<_, i64>(0), left.get::<_, i64>(1)), (old, 0));
+        client.batch_execute(&reset).unwrap();
+    }
+
+    /// A schema version that cannot be read, or old version rows that cannot be deleted, stop the migration by code.
+    #[test]
+    fn a_failed_statement_on_the_schema_version_stops_the_migration() {
+        let schema = |c: &Connection| -> String {
+            c.query_row("SELECT group_concat(sql) FROM sqlite_master", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        for (break_it, said) in [
+            (
+                "UPDATE schema_version SET version = 'x';",
+                "read the schema version",
+            ),
+            (
+                "CREATE TRIGGER keep BEFORE DELETE ON schema_version \
+                 BEGIN SELECT RAISE(ABORT, 'kept'); END;",
+                "prune the schema versions",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join(".rivet_state.db");
+            let conn = stage_sqlite(&db, SCHEMA_VERSION - 1);
+            conn.execute_batch(break_it).unwrap();
+            let before = schema(&conn);
+            let e = migrate(&conn).unwrap_err();
+            crate::error::assert_coded(&e, "RIVET_STATE_BACKEND_FAILED", 1);
+            assert!(e.to_string().contains(said), "{e}");
+            assert_eq!(schema(&conn), before, "no step of the ladder stays");
+        }
+    }
+
+    /// A state from before the ladder gets the `export_metrics` columns it lacks and keeps the ones it has.
+    #[test]
+    fn an_unversioned_state_gets_the_metrics_columns_it_lacks() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE export_state (export_name TEXT PRIMARY KEY, last_cursor_value TEXT, last_run_at TEXT); \
+             CREATE TABLE export_metrics (id INTEGER PRIMARY KEY AUTOINCREMENT, export_name TEXT NOT NULL, \
+                 run_at TEXT NOT NULL, duration_ms INTEGER NOT NULL, total_rows INTEGER NOT NULL, \
+                 peak_rss_mb INTEGER, status TEXT NOT NULL, error_message TEXT, tuning_profile TEXT, \
+                 format TEXT, mode TEXT, retries INTEGER DEFAULT 0); \
+             INSERT INTO export_metrics (export_name, run_at, duration_ms, total_rows, status, retries) \
+                 VALUES ('orders', 'now', 1, 1, 'success', 7);",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        for col in [
+            "files_produced",
+            "bytes_written",
+            "validated",
+            "schema_changed",
+            "run_id",
+        ] {
+            assert!(has_column(&conn, "export_metrics", col), "{col}");
+        }
+        let retries: i64 = conn
+            .query_row("SELECT retries FROM export_metrics", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(retries, 7, "a column it had keeps its value");
     }
 
     /// Puts the permission bits back when dropped, so the temp dir can be removed.

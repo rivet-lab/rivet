@@ -1,5 +1,7 @@
 //! A column value as text, for a reader that has only the column's type.
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use serde::{Deserialize, Serialize};
 
 /// A value as text a reader casts to the column's type.
@@ -40,8 +42,14 @@ impl FillValue {
         let format = FormatOptions::new()
             .with_timestamp_format(Some(STAMP))
             .with_timestamp_tz_format(Some(STAMP));
-        let cells = ArrayFormatter::try_new(column, &format)?;
-        Ok(Self::Text(cells.value(row).try_to_string()?))
+        let cells =
+            ArrayFormatter::try_new(column, &format).or_code(&codes::INTERNAL_VALUE_CONVERTER)?;
+        Ok(Self::Text(
+            cells
+                .value(row)
+                .try_to_string()
+                .or_code(&codes::INTERNAL_VALUE_CONVERTER)?,
+        ))
     }
 }
 

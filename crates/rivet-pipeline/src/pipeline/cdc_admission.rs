@@ -214,9 +214,18 @@ impl<'a> AdmittedStream<'a> {
             crate::error::coded(crate::error::codes::CONFIG_CDC_SHAPE_INVALID, why)
         })?;
         let grants = self.grants.as_ref();
-        let targets = self.pending.iter().map(|&i| &self.baselines.targets[i]);
-        targets
-            .map(|target| snapshot_leg(config, export, target, &recipes, grants, anchored_at))
+        let targets = &self.baselines.targets;
+        self.pending
+            .iter()
+            .map(|&i| {
+                let target = targets.get(i).ok_or_else(|| {
+                    crate::error::coded(
+                        crate::error::codes::INTERNAL_RUN_INVARIANT,
+                        format!("cdc: no target for captured table {i}, which owes a baseline"),
+                    )
+                })?;
+                snapshot_leg(config, export, target, &recipes, grants, anchored_at)
+            })
             .collect()
     }
 
@@ -331,11 +340,26 @@ impl Baselines {
                 .captured_tables(&capture, &export.destination.state_key())?
                 .unwrap_or_else(|| tables.clone())
         );
-        let Some(i) = rejoins_over_a_baseline(&captured, &tables, &self.done()) else {
+        let done = self.done();
+        let no_flag = |i: usize| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                format!(
+                    "cdc: captured table {i} of {} has no baseline flag or target ({} flags)",
+                    tables.len(),
+                    done.len()
+                ),
+            )
+        };
+        if done.len() != tables.len() {
+            return Err(no_flag(done.len()));
+        }
+        let Some(i) = rejoins_over_a_baseline(&captured, &tables, &done) else {
             return Ok(());
         };
-        let t = &tables[i];
-        let snap = super::finalize::destination_uri_for_manifest(&self.targets[i].dcfg);
+        let target = self.targets.get(i).ok_or_else(|| no_flag(i))?;
+        let t = &target.label;
+        let snap = crate::pipeline::finalize::destination_uri_for_manifest(&target.dcfg);
         let snap = snap.trim_end_matches('/');
         let dir = snap.strip_suffix("/snapshot").unwrap_or(snap);
         crate::rivet_bail!(

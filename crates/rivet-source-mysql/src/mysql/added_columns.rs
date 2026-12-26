@@ -6,11 +6,12 @@ use mysql::binlog::value::BinlogValue;
 use mysql::consts::ColumnType;
 use mysql::prelude::Queryable as _;
 
-use crate::error::Result;
+use crate::error::{Result, codes};
 use crate::source::catalog::Filled;
 use crate::source::cdc::value::RivetValue;
 use crate::sql::dialect::SqlEngine;
 use crate::sql::{TableName, quote_ident};
+use anyhow::OrCode as _;
 
 /// `ER_NO_DEFAULT_FOR_FIELD`: the server's answer to `DEFAULT(c)` of a column whose default was dropped.
 const NO_DEFAULT_FOR_FIELD: u16 = 1364;
@@ -87,7 +88,7 @@ fn columns_of(conn: &mut mysql::Conn, table: TableName<'_>) -> Result<Vec<Declar
            FROM information_schema.COLUMNS \
           WHERE TABLE_SCHEMA = COALESCE(?, DATABASE()) AND TABLE_NAME = ?",
         (schema, name),
-    )?;
+    ).or_code(&codes::SOURCE_QUERY_FAILED)?;
     rows.into_iter().map(Declared::of).collect()
 }
 
@@ -97,7 +98,7 @@ fn cell_of<T: mysql::prelude::FromValue>(row: &mut mysql::Row, name: &str) -> Re
         .and_then(std::result::Result::ok)
         .ok_or_else(|| {
             crate::error::coded(
-                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                codes::INTERNAL_SOURCE_INVARIANT,
                 format!("mysql: the catalog's `{name}` of a column is unreadable"),
             )
         })
@@ -136,7 +137,7 @@ fn stored_values(
     let rows: Vec<(String, Option<String>)> = match asked {
         Ok(rows) => rows,
         Err(mysql::Error::MySqlError(e)) if NO_INNODB_COLUMNS.contains(&e.code) => Vec::new(),
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(e).or_code(&codes::SOURCE_QUERY_FAILED),
     };
     Ok(rows
         .into_iter()
@@ -236,10 +237,12 @@ impl Declared {
         charset: &str,
         raw: &[u8],
     ) -> Result<Option<RivetValue>> {
-        let text: Option<Option<String>> = conn.exec_first(
-            format!("SELECT CONVERT(CONVERT(CAST(? AS BINARY) USING {charset}) USING utf8mb4)"),
-            (raw,),
-        )?;
+        let text: Option<Option<String>> = conn
+            .exec_first(
+                format!("SELECT CONVERT(CONVERT(CAST(? AS BINARY) USING {charset}) USING utf8mb4)"),
+                (raw,),
+            )
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         Ok(text.flatten().map(|text| {
             let kept = if self.kind == "char" {
                 text.trim_end_matches(' ')
@@ -295,7 +298,7 @@ fn default_was_dropped(conn: &mut mysql::Conn, table: TableName<'_>, column: &st
     match conn.query_drop(asked) {
         Ok(()) => Ok(false),
         Err(mysql::Error::MySqlError(e)) if e.code == NO_DEFAULT_FOR_FIELD => Ok(true),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(e).or_code(&codes::SOURCE_QUERY_FAILED),
     }
 }
 

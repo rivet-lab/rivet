@@ -185,7 +185,7 @@ fn a_column_grant_role_delivers_only_what_it_may_read(identity: &str, expected: 
         let _slot = Slot::new(slot.clone());
         let role = GrantRole::new(&table, "id, name");
         let rig = grant_rig(&table, &slot, &role, text);
-        let check = rig.cli(&["check"]);
+        let check = rig.cli(&["check", "--strict"]);
         assert!(
             check.status.success(),
             "check under a column grant:\n{}",
@@ -193,6 +193,15 @@ fn a_column_grant_role_delivers_only_what_it_may_read(identity: &str, expected: 
         );
         assert_names_the_columns_left_out(&check, &table, "`pass`");
         let checked = said_by(&check);
+        let reported = |column: &str| {
+            checked
+                .lines()
+                .any(|l| l.split_whitespace().next() == Some(column))
+        };
+        assert!(
+            reported("name") && !reported("pass"),
+            "the type report lists the readable columns and not the hidden one:\n{checked}"
+        );
         assert!(
             checked.contains("Verdict:") && checked.contains("client-side projection"),
             "check reads the export and says the boundary:

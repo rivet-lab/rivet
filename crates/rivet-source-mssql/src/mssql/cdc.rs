@@ -1,11 +1,11 @@
 //! SQL Server CDC adapter — `cdc.*` change-table poll → canonical [`cdc::ChangeEvent`].
 #![allow(dead_code)]
 
+use crate::error::codes;
+use anyhow::OrCode as _;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde_json::json;
-use tiberius::{Client, ColumnData, Row};
-use tokio::net::TcpStream;
-use tokio_util::compat::Compat;
+use tiberius::{ColumnData, Row};
 
 use super::arrow_convert::{
     cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text, utf8_is_rendered,
@@ -17,6 +17,7 @@ use super::partition_switch::{
 };
 use crate::config::TlsConfig;
 use crate::error::Result;
+use crate::mssql::MssqlClient;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
 use crate::source::cdc::tx_buffer::Committed;
 use crate::source::cdc::value::RivetValue;
@@ -193,7 +194,43 @@ pub(crate) fn refuse_unmet_prerequisites(
         &mut |sql| session.first_column(&sql),
         capture_instance,
         columns_from_grants,
+    )?;
+    seeded!(
+        "check-skips-the-right-to-read-the-log",
+        Ok(()),
+        refuse_an_unreadable_log(&mut session, capture_instance)
     )
+}
+
+/// T-SQL: whether the login passes the gate of the capture instance `@P1`; it reads the two tables of the cdc schema a stream cannot do without.
+const GATE_PASSED_SQL: &str = "SELECT CASE \
+    WHEN IS_SRVROLEMEMBER('sysadmin') = 1 OR IS_MEMBER('db_owner') = 1 THEN 1 \
+    WHEN ct.role_name IS NOT NULL AND ISNULL(IS_MEMBER(ct.role_name), 0) = 0 THEN 0 ELSE 1 END \
+    FROM cdc.change_tables ct \
+    WHERE ct.capture_instance = @P1 AND NOT EXISTS (SELECT TOP 0 1 FROM cdc.lsn_time_mapping)";
+
+/// Refuse a login the server answers nothing about capture instance `ci`: without SELECT on the cdc schema, or outside the gating role.
+fn refuse_an_unreadable_log(Session { rt, client }: &mut Session, ci: &str) -> Result<()> {
+    let refused = |said: &str| {
+        crate::source::cdc::log_unreadable("sqlserver", said, crate::source::cdc::MSSQL_CDC_HINT)
+    };
+    let asked = rt.block_on(async {
+        client
+            .query(GATE_PASSED_SQL, &[&ci])
+            .await?
+            .into_row()
+            .await
+    });
+    match asked {
+        Ok(row) if row.as_ref().and_then(|r| r.get::<i32, _>(0)) == Some(0) => {
+            Err(refused(&format!(
+                "it is outside the gating role of capture instance '{ci}' (cdc.change_tables.role_name)"
+            )))
+        }
+        Ok(_) => Ok(()),
+        Err(e) if is_denied(e.code()) => Err(refused(&e.to_string())),
+        Err(e) => Err(anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e)),
+    }
 }
 
 /// Build one poll's T-SQL.
@@ -264,7 +301,10 @@ fn poll_failure(e: tiberius::error::Error) -> anyhow::Error {
     if is_retention_gap(e.code()) {
         crate::error::CodedError::new(crate::error::codes::SOURCE_CDC_LOG_GAP, e.to_string()).into()
     } else {
-        with_setup_hint(e.into(), MSSQL_CDC_HINT)
+        with_setup_hint(
+            anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+            MSSQL_CDC_HINT,
+        )
     }
 }
 
@@ -363,16 +403,18 @@ pub(crate) fn identity_verdict(
 }
 
 /// The connected database's identity, or `None` when the login cannot see it.
-async fn db_identity(client: &mut Client<Compat<TcpStream>>) -> Result<Option<DbIdentity>> {
+async fn db_identity(client: &mut MssqlClient) -> Result<Option<DbIdentity>> {
     let row = client
         .query(
             "SELECT CONVERT(varchar(36), family_guid), CONVERT(varchar(36), recovery_fork_guid) \
              FROM sys.database_recovery_status WHERE database_id = DB_ID()",
             &[],
         )
-        .await?
+        .await
+        .or_code(&codes::SOURCE_QUERY_FAILED)?
         .into_row()
-        .await?;
+        .await
+        .or_code(&codes::SOURCE_QUERY_FAILED)?;
     Ok(row.and_then(|r| {
         Some(DbIdentity {
             family: r.get::<&str, _>(0)?.to_string(),
@@ -630,7 +672,7 @@ pub(crate) struct MssqlChangeStream {
 /// The stream's connection and the runtime that drives it.
 struct Session {
     rt: tokio::runtime::Runtime,
-    client: Client<Compat<TcpStream>>,
+    client: MssqlClient,
 }
 
 impl Session {
@@ -663,7 +705,12 @@ impl Session {
         let rows = match self.rows(sql) {
             Ok(rows) => rows,
             Err(e) if is_denied(e.code()) => return Ok(Vec::new()),
-            Err(e) => return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT)),
+            Err(e) => {
+                return Err(with_setup_hint(
+                    anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+                    MSSQL_CDC_HINT,
+                ));
+            }
         };
         Ok(rows
             .iter()
@@ -851,7 +898,12 @@ fn captured_relation(
             .zip(row.get::<&str, _>(1))
             .map(|(s, t)| (s.to_string(), t.to_string())),
         Err(e) if is_denied(e.code()) => None,
-        Err(e) => return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT)),
+        Err(e) => {
+            return Err(with_setup_hint(
+                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+                MSSQL_CDC_HINT,
+            ));
+        }
     };
     let (schema, table) = meta.unwrap_or_else(|| {
         ci.split_once('_')
@@ -893,9 +945,11 @@ fn open_bound(Session { rt, client }: &mut Session) -> Result<Option<String>> {
                     "SELECT CONVERT(varchar(24), sys.fn_cdc_get_max_lsn(), 1)",
                     &[],
                 )
-                .await?
+                .await
+                .or_code(&codes::SOURCE_QUERY_FAILED)?
                 .into_row()
-                .await?
+                .await
+                .or_code(&codes::SOURCE_QUERY_FAILED)?
                 .and_then(|r| r.get::<&str, _>(0).map(|s| s.to_string())),
         )
     })?;
@@ -922,6 +976,7 @@ impl MssqlChangeStream {
     ) -> Result<Self> {
         let (mut session, identity) = connect_to_resume(cfg, tls)?;
         let relation = captured_relation(&mut session, &cfg.capture_instance, configured_tables)?;
+        refuse_an_unreadable_log(&mut session, &cfg.capture_instance)?;
         let bound = match mode.is_bounded() {
             true => open_bound(&mut session)?,
             false => None,
@@ -932,7 +987,8 @@ impl MssqlChangeStream {
             window: Window {
                 from_lsn: cfg.from_lsn.clone(),
                 bound,
-                batch_limit: i64::try_from(peek.rows_capped())?,
+                batch_limit: i64::try_from(peek.rows_capped())
+                    .or_code(&codes::INTERNAL_SOURCE_INVARIANT)?,
                 exhausted: false,
             },
             identity,
@@ -1026,7 +1082,12 @@ impl MssqlChangeStream {
                 log::warn!(target: "rivet::source::mssql::cdc", "{}", unread_warning(schema, table));
                 return Ok(());
             }
-            Err(e) => return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT)),
+            Err(e) => {
+                return Err(with_setup_hint(
+                    anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+                    MSSQL_CDC_HINT,
+                ));
+            }
         };
         let history = history.iter().filter_map(|r| {
             Some(RecordedDdl {
@@ -1078,7 +1139,10 @@ impl MssqlChangeStream {
         match self.session.sets(&sql).map(|sets| types_in(&sets)) {
             Ok(types) if !types.is_empty() => return Ok(Some(types)),
             Err(e) if !is_denied(e.code()) => {
-                return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT));
+                return Err(with_setup_hint(
+                    anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+                    MSSQL_CDC_HINT,
+                ));
             }
             Ok(_) | Err(_) => {}
         }
@@ -1419,10 +1483,7 @@ fn cell_fallthrough(data: &ColumnData<'_>) -> Result<RivetValue> {
     )
 }
 
-async fn connect(
-    cfg: &MssqlCdcConfig,
-    tls: Option<&TlsConfig>,
-) -> Result<Client<Compat<TcpStream>>> {
+async fn connect(cfg: &MssqlCdcConfig, tls: Option<&TlsConfig>) -> Result<MssqlClient> {
     let config = crate::mssql::tiberius_config(
         &cfg.host,
         cfg.port,
@@ -1478,9 +1539,11 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
                      @max), 1)",
                 &[&capture_instance],
             )
-            .await?
+            .await
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
             .into_row()
-            .await?
+            .await
+            .or_code(&codes::SOURCE_QUERY_FAILED)?
             .and_then(|r| r.get::<&str, _>(0).map(bare_lsn));
         Ok::<_, anyhow::Error>((identity, anchor))
     })?;
