@@ -258,7 +258,7 @@ impl super::Destination for LocalDestination {
     fn write(&self, local_path: &Path, remote_key: &str) -> Result<super::WriteOutcome> {
         let target = self.safe_join(remote_key)?;
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
+            crate::durable::create_dir_all(parent)?;
             sweep_once(parent);
         }
         let file_name = target
@@ -273,9 +273,9 @@ impl super::Destination for LocalDestination {
             .into_owned();
         let (tmp, staged) = stage(local_path, &target, &file_name)?;
         crate::test_hook::maybe_block_at("before_commit_rename");
-        let renamed = std::fs::rename(&tmp, &target);
+        let published = crate::durable::publish(&staged, &tmp, &target);
         unlock(&staged);
-        if let Err(e) = renamed {
+        if let Err(e) = published {
             remove_staging(&tmp);
             return Err(e.into());
         }
@@ -445,6 +445,28 @@ mod tests {
         let target = dir.path().join("a/b/c/payload.csv");
         assert!(target.exists(), "nested target must exist");
         assert_eq!(std::fs::read(&target).unwrap(), b"hello\n");
+    }
+
+    /// A part, a manifest and `_SUCCESS` are on the disk before the write returns, so progress recorded after it never outlives them.
+    #[test]
+    fn a_write_returns_after_the_disk_holds_the_file_and_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dest_at(dir.path());
+        let src = source_file_with(b"rows\n");
+        let steps = crate::durable::steps_of(|| {
+            dest.write(src.path(), "t/part.parquet").unwrap();
+        });
+        let [made, bytes, name, names] = &steps[..] else {
+            panic!("{steps:?}");
+        };
+        let sub = dir.path().join("t");
+        assert_eq!(made, &("sync", dir.path().to_path_buf()));
+        assert_eq!(bytes.0, "sync");
+        assert!(is_staging_name(
+            &bytes.1.file_name().unwrap().to_string_lossy()
+        ));
+        assert_eq!(name, &("rename", sub.join("part.parquet")));
+        assert_eq!(names, &("sync", sub));
     }
 
     /// Writing twice to the same key must produce a deterministic final state (second payload wins).

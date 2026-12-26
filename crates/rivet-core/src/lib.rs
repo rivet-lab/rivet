@@ -11,6 +11,7 @@ mod console;
 pub mod facade;
 
 mod change_order;
+mod durable;
 mod engine;
 #[macro_use]
 mod error;
