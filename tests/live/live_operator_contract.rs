@@ -1814,7 +1814,7 @@ fn pg_cdc_missing_table_leaves_no_slot(baseline: bool) {
     rig.refuses_twice_then(
         &["run"],
         &[],
-        Refused::by_code(CDC_PREREQUISITE, 1),
+        Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1),
         vec![Remedy::new(
             "Create the table",
             Then::DeliversTheSource,
@@ -4806,7 +4806,7 @@ fn a_refused_cdc_run_leaves_no_checkpoint_on_mysql() {
     rig.refuses_twice_then(
         &["run"],
         &[],
-        Refused::by_code(CDC_PREREQUISITE, 1),
+        Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1),
         vec![Remedy::new(
             "Create the table",
             Then::DeliversTheSource,

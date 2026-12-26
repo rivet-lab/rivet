@@ -1089,7 +1089,7 @@ fn catalog_of(
 ) -> Result<(String, String, Vec<CatalogColumn>)> {
     if cols.is_empty() {
         crate::rivet_bail!(
-            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            crate::error::codes::SOURCE_TABLE_NOT_FOUND,
             "oracle cdc: table `{cfg}` not found or not readable — Oracle stores unquoted names \
              upper-case; check the spelling and that the capture user can SELECT it"
         )
@@ -2426,20 +2426,21 @@ fn vetted_tables(
     Ok(captured)
 }
 
-/// The open's refusals (container, table vetting, supplemental logging), asked before any anchor or snapshot part is written.
+/// The open's refusals (container, table vetting, the database's log mode and supplemental logging), asked before any anchor or snapshot part is written.
 pub(crate) fn refuse_unmet_prerequisites(
     url: &str,
     tls: Option<&TlsConfig>,
     tables: &[String],
 ) -> Result<()> {
     let conn = connect(url, tls)?;
-    let (_, con_name, _) = container(&conn)?;
+    let (_, con_name, con_dbid) = container(&conn)?;
     vetted_tables(&conn, tables, None)?;
     seeded!(
         "check-skips-the-right-to-read-the-log",
         Ok(()),
         enter_the_root(&conn, &con_name).and_then(|()| refuse_an_unreadable_log(&conn))
-    )
+    )?;
+    root_identity(&conn, con_name, con_dbid).map(drop)
 }
 
 /// What the capture reads in the root, as the catalog names it; the login needs a right on each.
@@ -3848,7 +3849,7 @@ mod error_code_tests {
         assert!(format!("{err:#}").contains("V XMLTYPE"), "{err:#}");
         assert_eq!(read, ["app.a", "app.b"]);
         let err = refuse_unmineable_tables(&tables, 19, |_| Ok(Vec::new())).unwrap_err();
-        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        crate::error::assert_coded(&err, "RIVET_SOURCE_TABLE_NOT_FOUND", 1);
         let err = refuse_unmineable_tables(&tables, 19, |_| {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "read failed")
         })
@@ -3873,7 +3874,7 @@ mod error_code_tests {
             .expect("a capturable table");
         assert_eq!((o.as_str(), t.as_str(), cols.len()), ("APP", "DOCS", 2));
         let missing = catalog_of("app.docs", &[], 19).unwrap_err();
-        crate::error::assert_coded(&missing, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        crate::error::assert_coded(&missing, "RIVET_SOURCE_TABLE_NOT_FOUND", 1);
         assert!(
             format!("{missing:#}").contains("`app.docs` not found"),
             "{missing:#}"

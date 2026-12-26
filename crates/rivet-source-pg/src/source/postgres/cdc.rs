@@ -3637,7 +3637,7 @@ mod tests {
         );
         assert_eq!(
             crate::error::error_code(&absent),
-            Some("RIVET_SOURCE_CDC_PREREQUISITE")
+            Some("RIVET_SOURCE_TABLE_NOT_FOUND")
         );
         assert_eq!(
             absent.to_string(),

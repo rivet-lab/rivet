@@ -6331,7 +6331,7 @@ define_scenarios! {
     ContractRefusedCdcRunLeavesASlot => {
         matrix: OperatorContract,
         id: "refused_cdc_run_leaves_a_slot",
-        what: "RESULTS 15: a PostgreSQL CDC run refused for a missing table (RIVET_SOURCE_CDC_PREREQUISITE) leaves no replication slot, and creating the table then runs",
+        what: "RESULTS 15: a PostgreSQL CDC run refused for a missing table (RIVET_SOURCE_TABLE_NOT_FOUND) leaves no replication slot, and creating the table then runs",
         codes: &[],
         needs: &[],
         body: Body::External(External {
