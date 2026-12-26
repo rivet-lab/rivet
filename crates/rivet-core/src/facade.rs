@@ -30,7 +30,7 @@ pub mod error {
         states_code, unreachable_marker_kind, values_unread_note, worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
-    pub use crate::error::{assert_coded, test_error, test_failed};
+    pub use crate::error::{assert_coded, test_error};
     pub use anyhow::{Context, OrCode};
     pub mod codes {
         pub use crate::error::codes::{
@@ -212,6 +212,10 @@ pub mod test_hook {
 #[cfg(any(test, feature = "testkit"))]
 pub mod test_num {
     pub use crate::test_num::f64_of;
+}
+#[cfg(any(test, feature = "testkit"))]
+pub mod test_fail {
+    pub use crate::test_fail::test_failed;
 }
 #[cfg(any(test, feature = "testkit"))]
 pub mod test_stub {
