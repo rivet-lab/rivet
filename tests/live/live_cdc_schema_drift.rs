@@ -1724,7 +1724,7 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 rows.iter().map(|r| r.get(0)).collect()
             };
             let over: [fn(CdcScenario) -> CdcScenario; 2] = [|s| s, CdcScenario::on_text_slot];
-            for slot in over {
+            let on = |slot: fn(CdcScenario) -> CdcScenario| {
                 let scn = slot(CdcScenario::pg_with("add_dflt_pg", COLS, loaded));
                 a_default_reaches_the_earlier_rows(scn, &db, &exec, &add, &source);
                 let scn = slot(CdcScenario::pg_with("add_rows_pg", COLS, baselined));
@@ -1733,7 +1733,13 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 });
                 let scn = slot(CdcScenario::pg_with("hot_dflt_pg", COLS, open));
                 an_open_run_takes_the_added_default(scn, &db, &exec);
-            }
+            };
+            std::thread::scope(|threads| {
+                for slot in over {
+                    let on = &on;
+                    threads.spawn(move || on(slot));
+                }
+            });
         }
         LiveSource::Sql(SqlEngine::Mysql) => {
             let exec = |q: &str| cdc_conn().query_drop(q).expect(q);
