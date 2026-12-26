@@ -87,7 +87,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/job.rs::run_export_job_inner#1",
-        167,
+        158,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset#1",
@@ -105,7 +105,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         "crates/rivet-pipeline/src/pipeline/report.rs::render_markdown#1",
         172,
     ),
-    ("crates/rivet-pipeline/src/pipeline/run.rs::run#1", 219),
+    ("crates/rivet-pipeline/src/pipeline/run.rs::run#1", 216),
     (
         "crates/rivet-pipeline/src/pipeline/run.rs::run_waves#1",
         164,
