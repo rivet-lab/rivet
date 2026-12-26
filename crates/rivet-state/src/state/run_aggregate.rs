@@ -1,7 +1,7 @@
 //! Aggregate run summary store — one row per `rivet run` invocation.
 use crate::error::Result;
 
-use super::StateStore;
+use crate::state::StateStore;
 
 /// One aggregated `rivet run`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

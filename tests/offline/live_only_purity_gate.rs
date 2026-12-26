@@ -396,7 +396,7 @@ fn read_exclusions(patterns: Option<&str>) -> Exclusions {
     use std::io::Write;
     let mut cmd = std::process::Command::new("python3");
     cmd.arg(CLAIM_READER)
-        .current_dir(super::nonvacuity::repo_root())
+        .current_dir(crate::nonvacuity::repo_root())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     if patterns.is_some() {
@@ -871,11 +871,11 @@ fn fn_names(b: &[char]) -> HashSet<String> {
 
 /// Every `<path>::<fn>` site a whole-function exclusion covers, with its decision counts.
 fn graded_sites() -> BTreeMap<String, Decisions> {
-    let files: Vec<&std::path::PathBuf> = super::source_tree::files("src", "rs")
+    let files: Vec<&std::path::PathBuf> = crate::source_tree::files("src", "rs")
         .iter()
-        .chain(super::source_tree::files("crates", "rs"))
+        .chain(crate::source_tree::files("crates", "rs"))
         .collect();
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         files.len(),
         60,
         "`.rs` files walked under src/",
@@ -886,11 +886,11 @@ fn graded_sites() -> BTreeMap<String, Decisions> {
         .iter()
         .map(|p| {
             let rel = p
-                .strip_prefix(super::nonvacuity::repo_root())
+                .strip_prefix(crate::nonvacuity::repo_root())
                 .expect("under repo root")
                 .to_string_lossy()
                 .replace('\\', "/");
-            let code: Vec<char> = blank_noncode(&super::nonvacuity::subject_text(&rel))
+            let code: Vec<char> = blank_noncode(&crate::nonvacuity::subject_text(&rel))
                 .chars()
                 .collect();
             let names = fn_names(&code);
@@ -976,7 +976,7 @@ fn live_only_bodies_decide_only_through_named_predicates() {
     // resolving them — at which point every assertion below passes over the
     // empty set, which is how a source lint reports green while grading
     // nothing.
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         sites.len(),
         10,
         "live-only function sites resolved from .cargo/mutants.toml",
@@ -992,7 +992,7 @@ fn live_only_bodies_decide_only_through_named_predicates() {
     // real guard against a noisy scanner is
     // `the_decision_scanner_counts_operators_not_syntax`, which grades it
     // against hand-written bodies.
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         sites.values().filter(|d| d.total() == 0).count(),
         1,
         "live-only bodies that are already CLEAN",
@@ -1218,7 +1218,7 @@ fn anchored_and_unanchored_unit_stubs_parse_alike_and_malformed_ones_fail() {
 #[test]
 fn anchored_exclusions_the_gate_cannot_grade_never_grow() {
     let read = read_exclusions(None);
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         read.claims.len(),
         50,
         "whole-function claims in .cargo/mutants.toml",

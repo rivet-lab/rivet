@@ -13,14 +13,13 @@ pub enum PrioritizationStrategyKind {
 
 impl PrioritizationStrategyKind {
     /// Derive the prioritization kind from a resolved extraction strategy.
-    pub fn from_extraction(strategy: &super::ExtractionStrategy) -> Self {
+    pub fn from_extraction(strategy: &crate::plan::ExtractionStrategy) -> Self {
         match strategy {
-            super::ExtractionStrategy::Snapshot => Self::Snapshot,
-            super::ExtractionStrategy::Incremental(_) => Self::Incremental,
-            super::ExtractionStrategy::Chunked(_) | super::ExtractionStrategy::Keyset(_) => {
-                Self::Chunked
-            }
-            super::ExtractionStrategy::TimeWindow { .. } => Self::TimeWindow,
+            crate::plan::ExtractionStrategy::Snapshot => Self::Snapshot,
+            crate::plan::ExtractionStrategy::Incremental(_) => Self::Incremental,
+            crate::plan::ExtractionStrategy::Chunked(_)
+            | crate::plan::ExtractionStrategy::Keyset(_) => Self::Chunked,
+            crate::plan::ExtractionStrategy::TimeWindow { .. } => Self::TimeWindow,
         }
     }
 }
@@ -177,7 +176,7 @@ pub struct PrioritizationInputs {
     pub source_freshness_hint: Option<SourceFreshnessHint>,
     /// Epic I — historical signals; `None` when history lookup is skipped or unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub history: Option<super::HistorySnapshot>,
+    pub history: Option<crate::plan::HistorySnapshot>,
 }
 
 #[cfg(test)]

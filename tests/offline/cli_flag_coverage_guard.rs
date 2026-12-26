@@ -29,7 +29,7 @@ const EXEMPT: &[(&str, &str)] = &[
 
 /// Every long flag the clap tree declares, without its `--`, from the shared `cli_reference` reader.
 fn declared_long_flags() -> BTreeSet<String> {
-    super::cli_reference::all_flags()
+    crate::cli_reference::all_flags()
         .into_iter()
         .map(|f| f.trim_start_matches("--").to_string())
         .collect()
@@ -50,7 +50,7 @@ fn referenced_in_tests(haystack: &str, flag: &str) -> bool {
 fn test_tree_text() -> String {
     let mut out = String::new();
     let mut files = 0usize;
-    let mut stack = vec![super::nonvacuity::repo_root().join("tests")];
+    let mut stack = vec![crate::nonvacuity::repo_root().join("tests")];
     while let Some(dir) = stack.pop() {
         if dir.ends_with(".live-tmp") {
             continue;
@@ -70,7 +70,7 @@ fn test_tree_text() -> String {
     // the vacuity risk is the other way round only for the STALE-exemption half
     // — but a walk that lost the tree should say so as a missing subject rather
     // than through a hundred false "untested flag" lines. 150+ files today.
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         files,
         60,
         "`.rs` files walked under tests/",

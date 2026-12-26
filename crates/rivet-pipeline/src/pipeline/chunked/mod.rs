@@ -40,8 +40,9 @@ pub(crate) enum ChunkSource {
     Precomputed(Vec<(i64, i64)>),
 }
 
-use super::RunSummary;
 use crate::error::Result;
+use crate::pipeline::RunSummary;
+use crate::pipeline::schema_drift;
 use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
 use crate::state::StateStore;
 
@@ -72,7 +73,7 @@ pub(super) fn prepare_chunk_plan(
 ) -> Result<Vec<(i64, i64)>> {
     let ranges = chunk_windows(src, plan, chunked_plan(plan)?)?;
     if let Some(st) = state {
-        super::schema_drift::check_from_type_mappings(src, st, plan, summary)?;
+        schema_drift::check_from_type_mappings(src, st, plan, summary)?;
     }
     Ok(ranges)
 }
@@ -85,7 +86,7 @@ pub(super) fn check_drift_only(
     summary: &mut RunSummary,
 ) -> Result<()> {
     let Some(st) = state else { return Ok(()) };
-    super::schema_drift::check_from_type_mappings(src, st, plan, summary)
+    schema_drift::check_from_type_mappings(src, st, plan, summary)
 }
 
 /// The ranges a resumed run plans again: the source's key span as it is now under `Detect`, none for a sealed plan.
@@ -734,13 +735,13 @@ mod tests {
 
     #[test]
     fn only_precomputed_ranges_that_read_rows_need_the_drift_gate() {
-        assert!(!super::precomputed_ranges_need_the_drift_gate(&[]));
-        assert!(super::precomputed_ranges_need_the_drift_gate(&[(1, 10)]));
+        assert!(!chunked::precomputed_ranges_need_the_drift_gate(&[]));
+        assert!(chunked::precomputed_ranges_need_the_drift_gate(&[(1, 10)]));
     }
 
     #[test]
     fn a_dead_owners_plan_resumes_unless_resume_was_asked_or_nothing_crashed() {
-        use super::{CrashedChunkRun::*, crashed_chunk_run_action};
+        use crate::pipeline::chunked::{CrashedChunkRun::*, crashed_chunk_run_action};
         for force in [false, true] {
             assert_eq!(crashed_chunk_run_action(false, true, force), Resume);
             assert_eq!(crashed_chunk_run_action(true, true, force), Nothing);
@@ -768,13 +769,13 @@ mod tests {
     #[test]
     fn a_live_owner_is_refused_without_a_remedy_that_touches_it() {
         assert_eq!(
-            super::live_run_refusal("t", Some("r1"), true),
+            chunked::live_run_refusal("t", Some("r1"), true),
             "export 't': chunk checkpoint run 'r1' still in progress in another live rivet \
              process (it holds the export's run lease); wait for it to finish — if it is \
              stopped instead, the next run resumes it"
         );
         assert_eq!(
-            super::live_run_refusal("t", None, false),
+            chunked::live_run_refusal("t", None, false),
             "export 't': a run still in progress in another live rivet process (it holds the \
              export's run lease); wait for it to finish — if it is stopped instead, the next \
              run starts over"
@@ -819,6 +820,7 @@ mod tests {
 
     use super::*;
 
+    use crate::pipeline::chunked;
     use crate::plan::test_support::test_plan;
     use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
 
@@ -1511,8 +1513,9 @@ mod tests {
 
 #[cfg(test)]
 mod incomplete_run_tests {
-    use super::{chunk_failures, incomplete_run_check};
     use crate::error::{assert_coded, coded, codes};
+    use crate::pipeline::chunked;
+    use crate::pipeline::chunked::{chunk_failures, incomplete_run_check};
     use crate::state::ChunkTaskInfo;
 
     const REMEDY: &str = "2 chunk task(s) of export 'orders' not completed; fix the cause, then \
@@ -1549,7 +1552,7 @@ mod incomplete_run_tests {
             ("chunk 1".to_string(), test_anyhow!("never reached")),
         ];
         let (pending, tasks, kept) =
-            super::settle_after_reclaims(&s, "run_1", 2, failures).unwrap();
+            chunked::settle_after_reclaims(&s, "run_1", 2, failures).unwrap();
         assert_eq!((pending, tasks.len()), (1, 2));
         let kept: Vec<String> = kept.into_iter().map(|(label, _)| label).collect();
         assert_eq!(kept, ["chunk 1"]);
@@ -1569,7 +1572,7 @@ mod incomplete_run_tests {
             task(1, "failed", Some("still failed")),
             task(10, "failed", None),
         ];
-        let kept: Vec<String> = super::without_completed_chunks(failures, &tasks)
+        let kept: Vec<String> = chunked::without_completed_chunks(failures, &tasks)
             .into_iter()
             .map(|(label, _)| label)
             .collect();

@@ -175,7 +175,7 @@ impl Knob {
     /// Refuse the first (by column name) null-ratio threshold that is not a number from 0 to 1.
     pub(crate) fn ratios(
         scope: &str,
-        thresholds: &std::collections::HashMap<String, f64>,
+        thresholds: &std::collections::BTreeMap<String, f64>,
     ) -> Result<()> {
         let mut sorted: Vec<_> = thresholds.iter().collect();
         sorted.sort_by(|a, b| a.0.cmp(b.0));

@@ -1,12 +1,12 @@
 //! Helpers that translate CLI strings into the shapes pipeline code wants.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::error::Result;
 
 /// Collect repeated `--param KEY=VALUE` strings into a map.
-pub(super) fn parse_params(raw: &[String]) -> Result<HashMap<String, String>> {
-    let mut map = HashMap::with_capacity(raw.len());
+pub(super) fn parse_params(raw: &[String]) -> Result<BTreeMap<String, String>> {
+    let mut map = BTreeMap::new();
     for s in raw {
         let (k, v) = s.split_once('=').ok_or_else(|| {
             crate::error::coded(
@@ -34,10 +34,13 @@ pub(super) fn resolve_init_source(
         return Ok((url, SourceProvenance::Inline));
     }
     if let Some(var) = source_env {
-        let url = crate::host_env::operator_var(&var).map_err(|_| {
+        let url = crate::host_env::operator_var(&var).map_err(|e| {
             crate::error::coded(
                 crate::error::codes::CONFIG_SECRET_UNSET,
-                format!("--source-env '{}' is not set in the environment", var),
+                format!(
+                    "--source-env '{var}' {} in the environment",
+                    crate::host_env::why_unreadable(&e)
+                ),
             )
         })?;
         return Ok((url.into(), SourceProvenance::Env(var)));
@@ -125,9 +128,11 @@ mod tests {
 
 #[cfg(test)]
 mod error_code_tests {
+    use crate::cli::params;
+
     #[test]
     fn a_param_without_an_equals_sign_is_refused_by_code() {
-        let err = super::parse_params(&["table".to_string()]).unwrap_err();
+        let err = params::parse_params(&["table".to_string()]).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CLI_VALUE_INVALID", 1);
     }
 }

@@ -4,6 +4,7 @@ use crate::config::{ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::catalog::Catalog;
+use crate::source::oracle;
 use crate::source::oracle::OracleSource;
 use crate::source::preflight::{
     ExportProbe, PreflightSchemaError, ProbeFacts, ProbedSource, Reading, auto_pk_probe_target,
@@ -171,7 +172,7 @@ fn oracle_schema_verdict(e: anyhow::Error, export: &ExportConfig) -> Option<anyh
             export.query.as_deref(),
         ));
     }
-    if !super::server_said(&e, &[super::INVALID_IDENTIFIER]) {
+    if !oracle::server_said(&e, &[oracle::INVALID_IDENTIFIER]) {
         return None;
     }
     Some(
@@ -224,7 +225,7 @@ fn key_column_fail_oracle(
     let quoted = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Oracle, col);
     let probe = format!("SELECT {quoted} FROM ({base_query}) \"_rivet_probe\"");
     let e = conn.parses(&probe).err()?;
-    if !super::server_said(&e, &[super::INVALID_IDENTIFIER]) {
+    if !oracle::server_said(&e, &[oracle::INVALID_IDENTIFIER]) {
         return None;
     }
     let catalog = base_table.and_then(|t| catalog_column(conn, t, col));
@@ -309,6 +310,8 @@ fn index_probe_sql(qualified: &str, column: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::source::oracle;
+
     use super::*;
 
     #[test]
@@ -323,8 +326,7 @@ mod tests {
             table: Some("ORDERS".to_string()),
             ..crate::config::sample_export("orders")
         };
-        let parse =
-            |number: usize, text: &str| super::super::driver_failure(text.into(), Some(number));
+        let parse = |number: usize, text: &str| oracle::driver_failure(text.into(), Some(number));
         let missing = oracle_schema_verdict(
             parse(
                 942,

@@ -3,6 +3,7 @@
 use rusqlite::Connection;
 
 use crate::error::Result;
+use crate::state::load_lease;
 
 /// Current schema version — always the last entry in `MIGRATIONS`.
 const SCHEMA_VERSION: i64 = match MIGRATIONS.last() {
@@ -1075,7 +1076,7 @@ fn refuse_beside_a_live_lease(old: i64, held: Option<(String, String)>) -> Resul
 /// The lease beside the SQLite state of `conn` that another live process holds, if any.
 fn sqlite_lease_held(conn: &Connection) -> Result<Option<(String, String)>> {
     match conn.path().filter(|p| !p.is_empty()) {
-        Some(db) => super::load_lease::sqlite_lease_held(std::path::Path::new(db))
+        Some(db) => load_lease::sqlite_lease_held(std::path::Path::new(db))
             .map_err(|e| leases_unreadable(db, &e, &e)),
         None => Ok(None),
     }
@@ -1086,7 +1087,7 @@ fn wait_while_a_lease_is_held(
     wait: std::time::Duration,
     mut held: impl FnMut() -> Result<Option<(String, String)>>,
 ) -> Result<()> {
-    use super::load_lease::{WAIT_NOTE_EVERY, WAIT_POLL, note_due};
+    use crate::state::load_lease::{WAIT_NOTE_EVERY, WAIT_POLL, note_due};
     let started = std::time::Instant::now();
     let mut noted: Option<std::time::Instant> = None;
     while let Some((lease, holder)) = held()? {
@@ -1192,7 +1193,7 @@ fn copy_pg_state_before_migration(client: &mut postgres::Transaction<'_>, old: i
                  before migrating it to v{SCHEMA_VERSION} ({what}: {}). Nothing was migrated; \
                  the state is as the previous rivet left it. Give the state role CREATE on the \
                  database (or free the space) and run again, or keep running the previous release.",
-                super::pg_detail(e)
+                crate::state::pg_detail(e)
             ),
             e,
         )
@@ -1298,9 +1299,10 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
         return Ok(());
     }
     if needs_copy(unlocked) {
-        wait_while_a_lease_is_held(std::time::Duration::from_secs(super::lock_wait_s()), || {
-            sqlite_lease_held(conn)
-        })?;
+        wait_while_a_lease_is_held(
+            std::time::Duration::from_secs(crate::state::lock_wait_s()),
+            || sqlite_lease_held(conn),
+        )?;
     }
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| write_lock_not_taken(conn.path(), &e))?;
@@ -1396,7 +1398,7 @@ fn write_lock_not_taken(db: Option<&str>, e: &rusqlite::Error) -> anyhow::Error 
 
 #[cfg(test)]
 mod write_lock_tests {
-    use super::write_lock_not_taken;
+    use crate::state::migrations::write_lock_not_taken;
 
     /// The error SQLite gives for primary or extended result code `code`.
     fn sqlite(code: std::ffi::c_int, text: &str) -> rusqlite::Error {
@@ -1571,11 +1573,14 @@ pub(super) fn migrate_pg(client: &mut postgres::Client) -> Result<()> {
         return Ok(());
     }
     if needs_copy(unlocked) {
-        wait_while_a_lease_is_held(std::time::Duration::from_secs(super::lock_wait_s()), || {
-            crate::state::load_lease::pg_lease_held(client).map_err(|e| {
-                leases_unreadable("the PostgreSQL state", &crate::state::pg_detail(&e), &e)
-            })
-        })?;
+        wait_while_a_lease_is_held(
+            std::time::Duration::from_secs(crate::state::lock_wait_s()),
+            || {
+                crate::state::load_lease::pg_lease_held(client).map_err(|e| {
+                    leases_unreadable("the PostgreSQL state", &crate::state::pg_detail(&e), &e)
+                })
+            },
+        )?;
     }
     let mut tx = client
         .transaction()
@@ -1678,8 +1683,9 @@ mod golden;
 
 #[cfg(test)]
 mod tests {
-    use super::super::{StateConn, StateStore, connect_pg, open_connection};
     use super::*;
+    use crate::state::load_lease;
+    use crate::state::{StateConn, StateStore, connect_pg, open_connection};
 
     /// The live Postgres state URL from `RIVET_TEST_STATE_URL`, or why a live cell skips.
     pub(super) fn live_pg_state_url() -> std::result::Result<String, &'static str> {
@@ -3496,7 +3502,7 @@ mod tests {
         let mut dead = std::process::Command::new("true").spawn().unwrap();
         let dead_pid = dead.id();
         dead.wait().unwrap();
-        let here = super::super::load_lease::host_name();
+        let here = load_lease::host_name();
         client
             .execute(
                 "INSERT INTO state_lease (lease_key, holder, expires_at) VALUES \
@@ -3542,7 +3548,7 @@ mod tests {
             .unwrap();
         let mut tx = client.transaction().unwrap();
         assert_eq!(
-            super::super::load_lease::pg_lease_held(&mut tx).unwrap(),
+            load_lease::pg_lease_held(&mut tx).unwrap(),
             None,
             "an expired row and a dead holder on this host are not live"
         );

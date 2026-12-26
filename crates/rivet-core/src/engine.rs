@@ -83,7 +83,7 @@ impl SourceType {
 
 #[cfg(test)]
 mod tests {
-    use super::SourceType;
+    use crate::engine::SourceType;
 
     #[test]
     fn an_engine_is_named_in_a_persisted_key_by_its_fixed_spelling() {

@@ -8,8 +8,8 @@ pub(crate) mod env;
 pub(crate) use driven::{drove, reach_second_service};
 #[path = "../common/registry.rs"]
 mod registry;
-use super::need::ENTRIES;
-use super::{need, stand};
+use crate::need::ENTRIES;
+use crate::{need, stand};
 
 use std::path::Path;
 
@@ -190,10 +190,9 @@ fn graded(url: &Url, services: &[stand::ComposeService]) -> Result<(), String> {
             Err("no entry has this scheme and login".to_string())
         };
     }
-    let port: u16 = url
-        .port
-        .parse()
-        .map_err(|_| format!("port `{}` is neither a number nor a placeholder", url.port))?;
+    let port: u16 = url.port.parse().map_err(|_not_a_port| {
+        format!("port `{}` is neither a number nor a placeholder", url.port)
+    })?;
     let publishers: Vec<&stand::ComposeService> = services
         .iter()
         .filter(|s| s.publishes.iter().any(|p| p.host_port == Some(port)))

@@ -19,10 +19,16 @@
 //! key in `last_cursor_value` (its `cursor_extract_column` resolves to the
 //! keyset key), which the loop reads to advance to the next page.
 
-use super::unit_driver::{PageSpec, commit_page_debris, drive_page};
-use super::{RunSummary, key_space::Axis};
 use crate::config::IncrementalCursorMode;
 use crate::error::Result;
+use crate::pipeline::chunked;
+use crate::pipeline::commit;
+use crate::pipeline::fan_in;
+use crate::pipeline::frame;
+use crate::pipeline::single;
+use crate::pipeline::summary;
+use crate::pipeline::unit_driver::{PageSpec, commit_page_debris, drive_page};
+use crate::pipeline::{RunSummary, key_space::Axis};
 use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
 use crate::source::Source;
 use crate::sql::{first_rows, row_at};
@@ -35,7 +41,7 @@ fn rehydrate_keyset_pages_probed(
     plan: &ResolvedRunPlan,
     summary: &mut crate::pipeline::RunSummary,
 ) -> anyhow::Result<()> {
-    let probe: Option<super::chunked::Listed> =
+    let probe: Option<chunked::Listed> =
         match crate::destination::create_destination(&plan.destination) {
             Ok(dest) if dest.capabilities().commit_protocol.leaves_objects_at_rest() => {
                 match dest.list_prefix("") {
@@ -46,7 +52,7 @@ fn rehydrate_keyset_pages_probed(
                                 let base = m.key.rsplit('/').next().unwrap_or(&m.key);
                                 (base.to_string(), m.size_bytes)
                             })
-                            .collect::<super::chunked::Listed>(),
+                            .collect::<chunked::Listed>(),
                     ),
                     Err(e) => {
                         log::warn!(
@@ -60,7 +66,7 @@ fn rehydrate_keyset_pages_probed(
             _ => None,
         };
     let (_, missing) =
-        super::chunked::rehydrate_manifest_parts_probed(st, run_id, summary, probe.as_ref())?;
+        chunked::rehydrate_manifest_parts_probed(st, run_id, summary, probe.as_ref())?;
     if !missing.is_empty() {
         let names: Vec<&str> = missing.iter().map(|(_, n)| n.as_str()).collect();
         return Err(committed_pages_gone(&plan.export_name, &names));
@@ -315,7 +321,10 @@ pub(crate) fn sample_key_boundaries(
     ceil: Option<&str>,
 ) -> Result<Vec<String>> {
     let bounds = read_key_boundaries(src, plan, key, parts, int_parts, floor, ceil)?;
-    if bounds.iter().any(|b| super::key_space::before_year_one(b)) {
+    if bounds
+        .iter()
+        .any(|b| crate::pipeline::key_space::before_year_one(b))
+    {
         log::warn!(
             "export '{}': parallel keyset cannot cut a key range at a date before year 1, which no engine reads back from the text of a boundary; the keys stay in one range: data is complete, with fewer workers.",
             plan.export_name
@@ -792,7 +801,7 @@ fn seek_bounds(
         return Ok(SeekOutcome::Percentile);
     }
     let parts = if on_axis { int_parts } else { parts };
-    for cut in super::key_space::split(&lo, &hi, parts) {
+    for cut in crate::pipeline::key_space::split(&lo, &hi, parts) {
         let after = bounds.last().unwrap_or(&lo);
         let mut preds = fence.to_vec();
         preds.push(format!(
@@ -875,10 +884,7 @@ fn partition_ranges(
 }
 
 /// A connection to read a range on: an idle one that still answers over the export's query, or a fresh one.
-fn range_source(
-    idle: &super::chunked::IdleSources,
-    plan: &ResolvedRunPlan,
-) -> Result<Box<dyn Source>> {
+fn range_source(idle: &chunked::IdleSources, plan: &ResolvedRunPlan) -> Result<Box<dyn Source>> {
     if let Some(mut open) = idle.idle() {
         let no_rows = format!(
             "SELECT COUNT(*) FROM ({}) {} WHERE 1 = 0",
@@ -891,7 +897,7 @@ fn range_source(
     }
     idle.engines
         .create_source(&plan.source)
-        .map_err(|e| super::single::attach_connect_hint(e, &plan.source))
+        .map_err(|e| single::attach_connect_hint(e, &plan.source))
 }
 
 /// Sampled ranges as the worker seeks them: a composite key's lead-column bounds become one-value key tuples.
@@ -1239,8 +1245,8 @@ pub(crate) fn run_keyset_parallel(
         page_size
     );
 
-    let (dest, ext) = super::frame::RunnerFrame::open_shared(plan)?;
-    let run_tag = super::summary::run_scoped_tag(&summary.run_id, &plan.export_name);
+    let (dest, ext) = frame::RunnerFrame::open_shared(plan)?;
+    let run_tag = summary::run_scoped_tag(&summary.run_id, &plan.export_name);
     let run_id = summary.run_id.clone();
     let state_ref = if checkpoint {
         state.map(|s| s.state_ref().clone())
@@ -1248,7 +1254,7 @@ pub(crate) fn run_keyset_parallel(
         None
     };
 
-    let fan = super::fan_in::FanIn::default();
+    let fan = fan_in::FanIn::default();
     let range_max: Mutex<Vec<Option<String>>> =
         Mutex::new(seeded_range_max(total_ranges, committed_max));
     let range_first: Mutex<Option<String>> = Mutex::new(None);
@@ -1257,7 +1263,7 @@ pub(crate) fn run_keyset_parallel(
     let slots = crate::resource::Semaphore::new(parallel.max(1));
     let governor = crate::pipeline::governor::GovernorHarness::arm(engines, plan, parallel);
 
-    let idle = super::chunked::IdleSources::new(engines);
+    let idle = chunked::IdleSources::new(engines);
     std::thread::scope(|scope| {
         governor.spawn_into(
             scope,
@@ -1275,7 +1281,7 @@ pub(crate) fn run_keyset_parallel(
             let (sref_r, rid_r, sem_r, slots_r) = (&state_ref, run_id.as_str(), &semaphore, &slots);
             #[expect(clippy::as_conversions)]
             let nth = ridx as i64;
-            let unit = super::commit::UnitId::Range(nth);
+            let unit = commit::UnitId::Range(nth);
             fan.spawn(scope, format!("range {ridx}"), move || {
                 let _slot = crate::pipeline::governor::TaskPermit::acquire(slots_r);
                 let mut wsrc = range_source(idle_r, plan_r)?;
@@ -1283,7 +1289,7 @@ pub(crate) fn run_keyset_parallel(
                 let mut pages = 0usize;
                 let mut rmax: Option<String> = None;
                 let mut range_parts: Vec<crate::state::KeysetRangePart> = Vec::new();
-                let mut local_checks: Vec<super::commit::UnitChecksums> = Vec::new();
+                let mut local_checks: Vec<commit::UnitChecksums> = Vec::new();
                 loop {
                     let _permit = crate::pipeline::governor::TaskPermit::acquire(sem_r);
                     #[expect(clippy::as_conversions)]
@@ -1382,7 +1388,7 @@ pub(crate) fn run_keyset_parallel(
         summary,
         file_log_state,
         Some(governor),
-        |idx, _| super::commit::PartKind::Page {
+        |idx, _| commit::PartKind::Page {
             page_index: idx as i64,
             cursor_high: None,
         },
@@ -1709,9 +1715,9 @@ pub(crate) fn run_keyset(
 
     let mut pages: usize = 0;
 
-    let frame = super::frame::RunnerFrame::open(plan)?;
+    let frame = frame::RunnerFrame::open(plan)?;
     let (dest, ext) = (frame.dest, frame.ext);
-    let run_tag = super::summary::run_scoped_tag(&summary.run_id, &plan.export_name);
+    let run_tag = summary::run_scoped_tag(&summary.run_id, &plan.export_name);
 
     loop {
         let base = format!(
@@ -1823,14 +1829,14 @@ mod tests {
         idle.give(Box::new(
             ScriptedSource::default().scalar_with(|_| Ok(Some("0".into()))),
         ));
-        assert!(super::range_source(&idle, &plan).is_ok(), "no dial");
+        assert!(keyset::range_source(&idle, &plan).is_ok(), "no dial");
         idle.give(Box::new(ScriptedSource::default().scalar_with(|_| {
             Err(crate::error::coded(
                 crate::error::codes::SOURCE_QUERY_FAILED,
                 "closed",
             ))
         })));
-        assert!(super::range_source(&idle, &plan).is_err(), "a new dial");
+        assert!(keyset::range_source(&idle, &plan).is_err(), "a new dial");
         assert!(idle.idle().is_none(), "the closed one is not kept");
     }
 
@@ -2198,6 +2204,7 @@ mod tests {
 
     use super::*;
     use crate::config::SourceType;
+    use crate::pipeline::keyset;
     use crate::source::catalog::scripted::ScriptedSource;
     use crate::sql::dialect::SqlEngine;
 
@@ -2286,9 +2293,9 @@ mod tests {
 
     #[test]
     fn only_a_committed_open_ended_last_range_leaves_a_tail_to_read() {
-        use super::UnreadTail::{Again, Past};
+        use crate::pipeline::keyset::UnreadTail::{Again, Past};
         let first = stored_range(0, None, Some("100"), true, Some("100"));
-        let tail = |last| super::unread_tail(&[first.clone(), last]);
+        let tail = |last| keyset::unread_tail(&[first.clone(), last]);
         assert_eq!(
             tail(stored_range(1, Some("100"), None, true, Some("200"))),
             Some(Past("200".into()))
@@ -2303,10 +2310,10 @@ mod tests {
             None,
             "an incremental run stops at the ceiling it pinned"
         );
-        assert_eq!(super::unread_tail(&[]), None);
+        assert_eq!(keyset::unread_tail(&[]), None);
         let open_first = stored_range(0, None, None, true, Some("9"));
         let bounded_last = stored_range(1, Some("9"), Some("20"), false, None);
-        assert_eq!(super::unread_tail(&[open_first, bounded_last]), None);
+        assert_eq!(keyset::unread_tail(&[open_first, bounded_last]), None);
     }
 
     #[test]
@@ -2317,11 +2324,11 @@ mod tests {
                 crate::pipeline::summary::run_scoped_tag("r-1", "orders")
             )
         };
-        assert_eq!(super::range_of_part(&part(0, 3)), Some(0));
-        assert_eq!(super::range_of_part(&part(12, 0)), Some(12));
+        assert_eq!(keyset::range_of_part(&part(0, 3)), Some(0));
+        assert_eq!(keyset::range_of_part(&part(12, 0)), Some(12));
         let rotated = crate::pipeline::commit::part_indexed_name(&part(7, 2), 1, 3);
-        assert_eq!(super::range_of_part(&rotated), Some(7));
-        assert_eq!(super::range_of_part("orders_pk_w3_0"), Some(3));
+        assert_eq!(keyset::range_of_part(&rotated), Some(7));
+        assert_eq!(keyset::range_of_part("orders_pk_w3_0"), Some(3));
         for not_one in [
             "orders_20260101T000000_chunk3_0123456789abcdef.parquet",
             "orders_r-1_pk_wx_0.parquet",
@@ -2329,7 +2336,7 @@ mod tests {
             "orders_r-1_pk_w_0.parquet",
             "orders.parquet",
         ] {
-            assert_eq!(super::range_of_part(not_one), None, "{not_one}");
+            assert_eq!(keyset::range_of_part(not_one), None, "{not_one}");
         }
     }
 
@@ -2360,7 +2367,7 @@ mod tests {
         };
         let plan = |st: &StateStore| {
             let mut ranges = st.load_keyset_ranges("e", "run", "id").unwrap();
-            super::plan_unread_tail(st, "e", "p", "run", "id", &mut ranges).unwrap();
+            keyset::plan_unread_tail(st, "e", "p", "run", "id", &mut ranges).unwrap();
             let stored = st.load_keyset_ranges("e", "run", "id").unwrap();
             let shape = |r: &crate::state::KeysetRangeRow| (r.range_index, r.lo.clone(), r.done);
             assert_eq!(

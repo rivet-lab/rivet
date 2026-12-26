@@ -88,7 +88,7 @@ fn oneshot_pool(config: &DestinationConfig) -> Result<&'static AtomicI64> {
     let mb = config
         .oneshot_budget_mb
         .unwrap_or(DEFAULT_ONESHOT_BUDGET_MB);
-    let bytes = i64::try_from(u128::from(mb) * 1024 * 1024).map_err(|_| {
+    let bytes = i64::try_from(u128::from(mb) * 1024 * 1024).map_err(|_too_big| {
         crate::error::coded(
             crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
             format!("destination.oneshot_budget_mb {mb} is more bytes than rivet can count"),
@@ -294,7 +294,11 @@ impl<B: CloudBackend> CloudDestination<B> {
     }
 
     /// Upload one local part to `remote_key` under the prefix.
-    fn write_part(&self, local_path: &Path, remote_key: &str) -> Result<super::WriteOutcome> {
+    fn write_part(
+        &self,
+        local_path: &Path,
+        remote_key: &str,
+    ) -> Result<crate::destination::WriteOutcome> {
         let key = format!("{}{}", self.prefix, remote_key);
         let size = std::fs::metadata(local_path)
             .or_code(&codes::DEST_REQUEST_FAILED)?
@@ -305,7 +309,7 @@ impl<B: CloudBackend> CloudDestination<B> {
                 .op
                 .write(&key, body)
                 .or_code(&codes::DEST_REQUEST_FAILED)?;
-            super::WriteOutcome {
+            crate::destination::WriteOutcome {
                 content_md5: meta.content_md5().map(str::to_string),
             }
         } else {
@@ -317,29 +321,33 @@ impl<B: CloudBackend> CloudDestination<B> {
                 .into_std_write();
             std::io::copy(&mut src, &mut dst).or_code(&codes::DEST_REQUEST_FAILED)?;
             dst.close().or_code(&codes::DEST_REQUEST_FAILED)?;
-            super::WriteOutcome::opaque()
+            crate::destination::WriteOutcome::opaque()
         };
         log::info!(target: "rivet::destination::cloud", "uploaded {}://{} ({size} bytes)", B::SCHEME, key);
         Ok(outcome)
     }
 }
 
-impl<B: CloudBackend> super::Destination for CloudDestination<B> {
-    fn write(&self, local_path: &Path, remote_key: &str) -> Result<super::WriteOutcome> {
+impl<B: CloudBackend> crate::destination::Destination for CloudDestination<B> {
+    fn write(
+        &self,
+        local_path: &Path,
+        remote_key: &str,
+    ) -> Result<crate::destination::WriteOutcome> {
         self.write_part(local_path, remote_key)
             .map_err(|e| self.absent_container_or(e))
     }
 
-    fn capabilities(&self) -> super::DestinationCapabilities {
-        super::DestinationCapabilities {
-            commit_protocol: super::WriteCommitProtocol::FinalizeOnClose,
+    fn capabilities(&self) -> crate::destination::DestinationCapabilities {
+        crate::destination::DestinationCapabilities {
+            commit_protocol: crate::destination::WriteCommitProtocol::FinalizeOnClose,
             idempotent_overwrite: true,
             retry_safe: true,
             partial_write_risk: false,
         }
     }
 
-    fn list_prefix(&self, prefix: &str) -> Result<Vec<super::ObjectMeta>> {
+    fn list_prefix(&self, prefix: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
         let full = format!("{}{}", self.prefix, prefix);
         let listed = if full.is_empty() || full.ends_with('/') {
             self.op
@@ -382,7 +390,7 @@ impl<B: CloudBackend> super::Destination for CloudDestination<B> {
                 .strip_prefix(self.prefix.as_str())
                 .unwrap_or(abs.as_str())
                 .to_string();
-            out.push(super::ObjectMeta {
+            out.push(crate::destination::ObjectMeta {
                 key: rel,
                 size_bytes: entry.metadata().content_length(),
                 content_md5: if B::LIST_MD5_IS_TRUSTWORTHY {
@@ -422,10 +430,10 @@ impl<B: CloudBackend> super::Destination for CloudDestination<B> {
         Ok(())
     }
 
-    fn head(&self, key: &str) -> Result<Option<super::ObjectMeta>> {
+    fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
         let full = format!("{}{}", self.prefix, key);
         match self.op.stat(&full) {
-            Ok(meta) => Ok(Some(super::ObjectMeta {
+            Ok(meta) => Ok(Some(crate::destination::ObjectMeta {
                 key: key.to_string(),
                 size_bytes: meta.content_length(),
                 content_md5: meta.content_md5().map(str::to_string),
@@ -445,10 +453,12 @@ impl<B: CloudBackend> super::Destination for CloudDestination<B> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
+    use crate::destination::cloud;
+    use crate::destination::cloud::{
         AtomicI64, CloudDestination, OneShotReservation, Ordering, normalize_prefix, oneshot_pool,
         take_from,
     };
+    use crate::destination::gcs;
     /// Only the first transient retry of the process warns; every later one is DEBUG, so a retry storm cannot flood the log.
     #[test]
     fn a_transient_retry_after_the_first_does_not_warn() {
@@ -457,11 +467,11 @@ mod tests {
         let first = "intercept-probe-first-7f3a";
         let later = "intercept-probe-later-7f3a";
         let wait = std::time::Duration::from_millis(400);
-        super::note_retry(
+        cloud::note_retry(
             &opendal::Error::new(opendal::ErrorKind::Unexpected, first),
             wait,
         );
-        super::note_retry(
+        cloud::note_retry(
             &opendal::Error::new(opendal::ErrorKind::Unexpected, later),
             wait,
         );
@@ -482,7 +492,7 @@ mod tests {
     fn the_production_object_store_retry_schedule_is_these_delays() {
         use std::time::Duration;
         let passed = std::cell::RefCell::new(Vec::new());
-        let _layer = super::retry_layer(3, &|d| {
+        let _layer = cloud::retry_layer(3, &|d| {
             passed.borrow_mut().push(d);
             d
         });
@@ -490,7 +500,7 @@ mod tests {
             passed.into_inner(),
             vec![Duration::from_millis(200), Duration::from_secs(10)]
         );
-        assert_eq!(super::super::gcs::LOAD_STORE_RETRIES, 3);
+        assert_eq!(gcs::LOAD_STORE_RETRIES, 3);
     }
 
     /// The RELEASE half: a finished reservation must return its bytes, or the pool drains for the life of the process and every later part silently streams.
@@ -665,12 +675,12 @@ mod tests {
     /// The retry interceptor must COUNT every transient retry it absorbs.
     #[test]
     fn retry_interceptor_counts_every_absorbed_retry() {
-        use super::transient_retries_total;
+        use crate::destination::cloud::transient_retries_total;
         use std::time::Duration;
         let before = transient_retries_total();
         let err = opendal::Error::new(opendal::ErrorKind::Unexpected, "transient blip");
-        super::note_retry(&err, Duration::from_millis(200));
-        super::note_retry(&err, Duration::from_millis(400));
+        cloud::note_retry(&err, Duration::from_millis(200));
+        cloud::note_retry(&err, Duration::from_millis(400));
         assert!(
             transient_retries_total() >= before + 2,
             "both retries must be counted"
@@ -680,7 +690,7 @@ mod tests {
     /// The summary line must state what was MEASURED — retry ATTEMPTS — and must never claim the retries recovered.
     #[test]
     fn transient_retries_line_reports_attempts_and_never_claims_recovery() {
-        use super::transient_retries_summary;
+        use crate::destination::cloud::transient_retries_summary;
         assert_eq!(
             transient_retries_summary(0),
             None,
@@ -947,8 +957,8 @@ mod tests {
     /// Which listing errors mean an absent container is the backend's to say: S3's `NoSuchBucket` is `ConfigInvalid`.
     #[test]
     fn each_backend_names_the_listing_errors_of_an_absent_container() {
-        use super::listing_says_container_absent as absent;
         use crate::destination::azure::AzureBackend;
+        use crate::destination::cloud::listing_says_container_absent as absent;
         use crate::destination::s3::S3Backend;
         use opendal::ErrorKind::{ConfigInvalid, NotFound, PermissionDenied};
         assert!(absent::<GcsBackend>(Some(NotFound)));
@@ -964,8 +974,8 @@ mod tests {
     /// A write is probed for an absent container when an error in its chain, or the opendal error a std-writer `io::Error` wraps, has one of the backend's absent-container kinds.
     #[test]
     fn a_failed_write_is_probed_by_the_backends_absent_container_kinds() {
-        use super::write_error_may_mean_absent_container as probed;
         use crate::destination::azure::AzureBackend;
+        use crate::destination::cloud::write_error_may_mean_absent_container as probed;
         use crate::destination::s3::S3Backend;
         use opendal::ErrorKind::{ConfigInvalid, NotFound, PermissionDenied};
         let op = |k| anyhow::Error::uncoded(opendal::Error::new(k, "write")).context("upload");
@@ -997,9 +1007,11 @@ mod tests {
 
 #[cfg(test)]
 mod error_code_tests {
+    use crate::destination::cloud;
+
     #[test]
     fn a_runtime_the_os_refuses_is_reported_by_code() {
-        let err = super::io_runtime_unavailable(std::io::Error::other(
+        let err = cloud::io_runtime_unavailable(std::io::Error::other(
             "Resource temporarily unavailable",
         ));
         crate::error::assert_coded(&err, "RIVET_DEST_IO_RUNTIME_UNAVAILABLE", 1);
