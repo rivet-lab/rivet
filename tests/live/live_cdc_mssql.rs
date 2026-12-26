@@ -766,7 +766,7 @@ fn mssql_cdc_rebaseline_remedy_recovers_the_lost_rows() {
          @low_water_mark = @lw, @threshold = 5000;",
         s.table
     ));
-    assert_refused_alike(&s.rig, "RIVET_SOURCE_CDC_LOG_GAP");
+    assert_refused_alike(&s.rig, Refused::by_code("RIVET_SOURCE_CDC_LOG_GAP", 5));
     let said = s.rig.run_expect_fail();
     assert!(
         said.contains("older than the SQL Server CDC change-table retention")
@@ -2437,10 +2437,9 @@ impl Drop for ForkDb {
     }
 }
 
-/// `check`, `doctor` and `run` refuse the export of `rig` by the one `code`.
-fn assert_refused_alike(rig: &Rig, code: &'static str) {
+/// `check`, `doctor` and `run` refuse the export of `rig` as `want`.
+fn assert_refused_alike(rig: &Rig, want: Refused) {
     let said = rig.run_after(&["check"], &[], Pairing::SameRefusal);
-    let want = Refused::by_code(code, 1);
     assert_refused(&said.preflight, want);
     assert_refused(&said.run, want);
     assert_refused(&rig.cli(&["doctor"]), want);
@@ -2452,7 +2451,7 @@ fn assert_refused_alike(rig: &Rig, code: &'static str) {
 fn mssql_a_database_without_cdc_is_refused_alike_by_check_doctor_and_run() {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let (_db, rig) = ForkDb::new("rivet_nocdc", false);
-    assert_refused_alike(&rig, "RIVET_SOURCE_CDC_PREREQUISITE");
+    assert_refused_alike(&rig, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
 }
 
 /// A captured table dropped while its capture instance still stands: `check`, `doctor` and `run` say the table is gone.
@@ -2466,7 +2465,7 @@ fn mssql_a_dropped_table_whose_instance_still_stands_is_refused_alike_by_check_d
         db.0
     ));
     mssql_cdc_drop_table(&format!("[{}].dbo.t", db.0));
-    assert_refused_alike(&rig, "RIVET_SOURCE_TABLE_NOT_FOUND");
+    assert_refused_alike(&rig, Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1));
 }
 
 #[test]
