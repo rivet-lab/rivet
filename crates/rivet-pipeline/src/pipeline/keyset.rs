@@ -949,6 +949,33 @@ fn range_of_part(file_name: &str) -> Option<i64> {
         .flatten()
 }
 
+/// The ranges of `run_id` that logged a part.
+fn ranges_with_parts(st: &StateStore, run_id: &str) -> Result<std::collections::BTreeSet<i64>> {
+    Ok(st
+        .list_files_for_run(run_id)?
+        .iter()
+        .filter_map(|f| range_of_part(&f.file_name))
+        .collect())
+}
+
+/// Read again every range marked done that logged no part: it was empty, or the mark is not its commit's.
+fn reopen_ranges_without_parts(
+    st: &StateStore,
+    export_name: &str,
+    run_id: &str,
+    ranges: &mut [crate::state::KeysetRangeRow],
+) -> Result<()> {
+    let with_parts = ranges_with_parts(st, run_id)?;
+    for range in ranges {
+        let unlogged = range.done && !with_parts.contains(&range.range_index);
+        if seeded!("resumed-keyset-trusts-its-done-marks", false, unlogged) {
+            st.reopen_keyset_range(export_name, run_id, range.range_index)?;
+            range.done = false;
+        }
+    }
+    Ok(())
+}
+
 /// Plan what a resumed full pass still owes past its committed last range, so rows that arrived above it since the crash are read.
 fn plan_unread_tail(
     st: &StateStore,
@@ -998,6 +1025,20 @@ fn plan_unread_tail(
          open-ended — reading the keys the source holds past it now"
     );
     Ok(())
+}
+
+/// The stored ranges a resumed run works from: those marked done without a part and the unread tail are pending.
+fn ranges_to_resume(
+    st: &StateStore,
+    export_name: &str,
+    scope: &str,
+    run_id: &str,
+    key: &str,
+) -> Result<Vec<crate::state::KeysetRangeRow>> {
+    let mut stored = st.load_keyset_ranges(export_name, run_id, key)?;
+    reopen_ranges_without_parts(st, export_name, run_id, &mut stored)?;
+    plan_unread_tail(st, export_name, scope, run_id, key, &mut stored)?;
+    Ok(stored)
 }
 
 /// Parallel keyset (feat/parallel-keyset).
@@ -1089,20 +1130,21 @@ pub(crate) fn run_keyset_parallel(
     } else {
         None
     };
+    let cursor = progress.cursor()?.last_cursor_value;
     let resume_run_id = resume_anchor(
         state,
         (&plan.export_name, &scope),
         resume_run_id,
         true,
         &key,
-        kp.incremental,
+        (kp.incremental, cursor.as_deref()),
         &|st, run_id| crate::pipeline::dead_parts::remove_abandoned_parts(st, plan, run_id),
     )?;
 
     let incremental = kp.incremental;
     let (floor, ceil): (Option<String>, Option<String>) = if incremental && resume_run_id.is_none()
     {
-        let anchor = progress.cursor()?.last_cursor_value;
+        let anchor = cursor;
         let st = plan.sql_engine()?;
         let key_q = crate::sql::quote_ident(st, &kp.key_column);
         let of = crate::source::query::KeyOf {
@@ -1138,8 +1180,7 @@ pub(crate) fn run_keyset_parallel(
         (Some(rid), Some(st)) => {
             summary.run_id = rid.clone();
             summary.resumed = true;
-            let mut stored = st.load_keyset_ranges(&plan.export_name, rid, &key)?;
-            plan_unread_tail(st, &plan.export_name, &scope, rid, &key, &mut stored)?;
+            let stored = ranges_to_resume(st, &plan.export_name, &scope, rid, &key)?;
             #[expect(clippy::as_conversions)]
             stored
                 .into_iter()
@@ -1447,14 +1488,51 @@ fn anchor_is_own(parallel_runner: bool, anchor_has_ranges: bool) -> bool {
     parallel_runner == anchor_has_ranges
 }
 
-/// The crash anchor to resume, or `None` when another runner shape wrote it: the parts of that run go by `remove_parts`, because this run reads their rows again, then the anchor is cleared.
+/// Whether the stored ranges of a crashed run cover its key span once and agree with the parts they logged (`with_parts`): numbered from 0, each starting where the one before it ends, open at both ends on a full pass, from `floor` on an incremental one.
+fn ranges_cover_the_span(
+    ranges: &[crate::state::KeysetRangeRow],
+    with_parts: &std::collections::BTreeSet<i64>,
+    incremental: bool,
+    floor: Option<&str>,
+) -> bool {
+    let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
+        return false;
+    };
+    let numbered = (0i64..)
+        .zip(ranges)
+        .all(|(index, range)| range.range_index == index);
+    let joined = ranges.iter().zip(ranges.iter().skip(1)).all(|(a, b)| {
+        let end = if a.done && a.hi.is_none() {
+            &a.max_key
+        } else {
+            &a.hi
+        };
+        end.is_some() && *end == b.lo
+    });
+    let ends = if incremental {
+        last.hi.is_some() && first.lo.as_deref() == floor
+    } else {
+        last.hi.is_none() && first.lo.is_none()
+    };
+    let committed = ranges.iter().all(|r| {
+        let logged = with_parts.contains(&r.range_index);
+        if r.done {
+            logged || r.max_key.is_none()
+        } else {
+            !logged
+        }
+    });
+    numbered && joined && ends && committed
+}
+
+/// The crash anchor to resume, or `None` when another runner shape wrote it or its stored ranges no longer cover the key span: the parts of that run go by `remove_parts`, because this run reads their rows again, then the anchor is cleared.
 fn resume_anchor(
     state: Option<&StateStore>,
     (export_name, scope): (&str, &str),
     rid: Option<String>,
     parallel_runner: bool,
     key: &str,
-    incremental: bool,
+    (incremental, floor): (bool, Option<&str>),
     remove_parts: &dyn Fn(&StateStore, &str) -> Result<()>,
 ) -> Result<Option<String>> {
     let (Some(rid), Some(st)) = (rid.clone(), state) else {
@@ -1462,7 +1540,19 @@ fn resume_anchor(
     };
     let on_key = parallel_runner.then_some(key);
     let anchor_has_ranges = st.has_keyset_ranges(export_name, &rid, on_key)?;
-    if anchor_is_own(parallel_runner, anchor_has_ranges) {
+    let own = anchor_is_own(parallel_runner, anchor_has_ranges);
+    let whole = !parallel_runner || {
+        let ranges = st.load_keyset_ranges(export_name, &rid, key)?;
+        let cursor_moved =
+            incremental && floor.is_some() && ranges.last().and_then(|r| r.hi.as_deref()) == floor;
+        cursor_moved
+            || seeded!(
+                "resumed-keyset-trusts-its-stored-ranges",
+                true,
+                ranges_cover_the_span(&ranges, &ranges_with_parts(st, &rid)?, incremental, floor)
+            )
+    };
+    if own && whole {
         return Ok(Some(rid));
     }
     if parallel_runner && incremental && !st.has_keyset_ranges(export_name, &rid, None)? {
@@ -1474,7 +1564,9 @@ fn resume_anchor(
              then raise `parallel:`."
         );
     }
-    let why = if parallel_runner {
+    let why = if own {
+        "has stored key ranges that do not cover the whole table (the state was edited or damaged)"
+    } else if parallel_runner {
         "left no parallel ranges on this key (a sequential run, or one keyed differently)"
     } else {
         "was a parallel keyset run, which a sequential one cannot continue"
@@ -1543,7 +1635,7 @@ pub(crate) fn run_keyset(
                 progress.resume_run_id()?,
                 false,
                 &kp.key_column,
-                kp.incremental,
+                (kp.incremental, None),
                 &|st, run_id| crate::pipeline::dead_parts::remove_abandoned_parts(st, plan, run_id),
             )?,
             None => None,
@@ -1836,7 +1928,7 @@ mod tests {
             Some(rid.into()),
             parallel,
             "id",
-            incremental,
+            (incremental, None),
             &remove,
         )?;
         let dropped = Vec::from_iter(kept.is_none().then(|| rid.to_string()));
@@ -1862,6 +1954,139 @@ mod tests {
             st.get_resume_run_id("e", "p").unwrap(),
             Some("seq".into()),
             "the anchor keeps the crashed run's pages reachable"
+        );
+    }
+
+    /// Three joined ranges `(-inf, 5] (5, 9] (9, +inf)`, the first committed with a part.
+    fn three_ranges() -> Vec<crate::state::KeysetRangeRow> {
+        let bounds = [(None, Some("5")), (Some("5"), Some("9")), (Some("9"), None)];
+        (0i64..)
+            .zip(bounds)
+            .map(|(range_index, (lo, hi))| crate::state::KeysetRangeRow {
+                range_index,
+                lo: lo.map(str::to_string),
+                hi: hi.map(str::to_string),
+                done: range_index == 0,
+                max_key: (range_index == 0).then(|| "4".to_string()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stored_ranges_that_do_not_cover_the_span_once_are_not_resumed() {
+        type Edit = fn(&mut Vec<crate::state::KeysetRangeRow>);
+        let covers = |edit: Edit, logged: &[i64], incremental, floor| {
+            let mut ranges = three_ranges();
+            edit(&mut ranges);
+            let logged = logged.iter().copied().collect();
+            ranges_cover_the_span(&ranges, &logged, incremental, floor)
+        };
+        let whole: [(&str, Edit, &[i64]); 3] = [
+            ("as the crash left them", |_| {}, &[0]),
+            ("an empty committed range", |r| r[1].done = true, &[0]),
+            (
+                "a tail planned past the committed last range",
+                |r| {
+                    r[2].done = true;
+                    r[2].max_key = Some("12".into());
+                    r.push(crate::state::KeysetRangeRow {
+                        range_index: 3,
+                        lo: Some("12".into()),
+                        hi: None,
+                        done: false,
+                        max_key: None,
+                    });
+                },
+                &[0, 2],
+            ),
+        ];
+        for (what, edit, logged) in whole {
+            assert!(covers(edit, logged, false, None), "{what}");
+        }
+        let damaged: [(&str, Edit, &[i64]); 9] = [
+            ("no range", |r| r.clear(), &[]),
+            ("the first gone", |r| drop(r.remove(0)), &[]),
+            ("the middle gone", |r| drop(r.remove(1)), &[0]),
+            ("the last gone", |r| drop(r.pop()), &[0]),
+            ("a hole", |r| r[1].lo = Some("7".into()), &[0]),
+            ("an open middle", |r| r[1].hi = None, &[0]),
+            ("a bounded start", |r| r[0].lo = Some("1".into()), &[0]),
+            (
+                "a committed range pending again",
+                |r| r[0].done = false,
+                &[0],
+            ),
+            ("a committed range without its part", |_| {}, &[]),
+        ];
+        for (what, edit, logged) in damaged {
+            assert!(!covers(edit, logged, false, None), "{what}");
+        }
+        let from_one: Edit = |r| {
+            r[0].lo = Some("1".into());
+            r[2].hi = Some("20".into());
+        };
+        assert!(covers(from_one, &[0], true, Some("1")));
+        assert!(
+            !covers(from_one, &[0], true, Some("0")),
+            "not from the cursor"
+        );
+        assert!(!covers(|_| {}, &[0], true, None), "no upper end");
+    }
+
+    #[test]
+    fn a_damaged_range_set_starts_a_fresh_pass_and_a_moved_cursor_does_not() {
+        let st = StateStore::open_in_memory().unwrap();
+        let open = |rid: &str, hi: Option<&str>| {
+            let ranges = [
+                (Some("1".to_string()), Some("5".to_string())),
+                (Some("7".to_string()), hi.map(str::to_string)),
+            ];
+            st.set_resume_run_id(&anchor_key(), rid).unwrap();
+            st.persist_keyset_ranges("e", "p", rid, "id", &ranges)
+                .unwrap();
+        };
+        let resume = |rid: &str, floor| {
+            resume_anchor(
+                Some(&st),
+                ("e", "p"),
+                Some(rid.into()),
+                true,
+                "id",
+                (true, floor),
+                &|_, _| Ok(()),
+            )
+            .unwrap()
+        };
+        open("holed", Some("9"));
+        assert_eq!(resume("holed", Some("1")), None);
+        assert_eq!(st.get_resume_run_id("e", "p").unwrap(), None);
+        open("finished", Some("9"));
+        assert_eq!(resume("finished", Some("9")), Some("finished".into()));
+    }
+
+    #[test]
+    fn a_range_marked_done_without_a_part_is_read_again() {
+        let st = StateStore::open_in_memory().unwrap();
+        let key = |k: &str| Some(k.to_string());
+        let pairs = [(None, key("5")), (key("5"), key("9")), (key("9"), None)];
+        st.persist_keyset_ranges("e", "p", "run", "id", &pairs)
+            .unwrap();
+        let part = |index: i64| crate::state::KeysetRangePart {
+            file_name: format!("e_x_pk_w{index}_0.parquet"),
+            rows: 3,
+            bytes: 30,
+        };
+        st.commit_keyset_range("run", "e", (0, Some("4")), &[part(0)], "parquet", None)
+            .unwrap();
+        st.commit_keyset_range("run", "e", (1, Some("8")), &[], "parquet", None)
+            .unwrap();
+        let ranges = ranges_to_resume(&st, "e", "p", "run", "id").unwrap();
+        let done =
+            |rows: &[crate::state::KeysetRangeRow]| rows.iter().map(|r| r.done).collect::<Vec<_>>();
+        assert_eq!(done(&ranges), [true, false, false]);
+        assert_eq!(
+            done(&st.load_keyset_ranges("e", "run", "id").unwrap()),
+            [true, false, false]
         );
     }
 
@@ -1918,7 +2143,7 @@ mod tests {
                 Some("x".into()),
                 true,
                 "id",
-                false,
+                (false, None),
                 &|_, _| Ok(())
             )
             .unwrap(),
