@@ -929,7 +929,7 @@ fn read_only_state_on(mut rig: Rig) {
 
 /// An upgrade that a reader of a state outside WAL keeps from being stored is refused by code before a run exports or a `finish-run` claims its stamp, and runs once the reader is gone.
 #[test]
-#[ignore = "live: requires docker compose postgres + RIVET_MIGRATION_CARRIER_BIN"]
+#[ignore = "live: requires RIVET_MIGRATION_CARRIER_BIN"]
 fn an_upgrade_beside_a_reader_of_a_state_outside_wal_is_refused_and_runs_after_it() {
     let _pg = needs::<Postgres>();
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_upreader", 10);
