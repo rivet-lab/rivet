@@ -160,49 +160,104 @@ pub fn seed_oracle_numeric_table(rows: i64) -> OracleTable {
     t
 }
 
-/// A throwaway login with SELECT on `RIVET.<table>` whose every session runs `logon_body` (an AFTER LOGON trigger); trigger and user dropped on scope exit.
-pub struct OracleLogonUser(String);
+/// Run `sql` as `SYSTEM` in the root container.
+pub fn ora_root_exec(sql: &str) {
+    let conn = ora_system_conn();
+    for statement in ["ALTER SESSION SET CONTAINER = CDB$ROOT", sql] {
+        ora(conn.execute(statement, &[]), statement);
+    }
+}
 
-impl OracleLogonUser {
+/// A throwaway login with CREATE SESSION and SELECT on `RIVET.<table>`; dropped on scope exit.
+pub struct OracleUser(String);
+
+impl OracleUser {
     pub const PASSWORD: &'static str = "Odd_passw0rd1";
 
-    pub fn create(prefix: &str, table: &str, logon_body: &str) -> Self {
-        let name = super::unique_name(prefix).to_uppercase();
-        ora_system_exec(&format!(
+    /// A login of the pluggable database.
+    pub fn create(prefix: &str, table: &str) -> Self {
+        Self::made(super::unique_name(prefix), ora_system_exec, table)
+    }
+
+    /// A common login, one that may be granted the rights to mine the redo.
+    pub fn common(prefix: &str, table: &str) -> Self {
+        let name = format!("c##{}", super::unique_name(prefix));
+        let user = Self::made(name, ora_root_exec, table);
+        ora_root_exec(&format!(
+            "GRANT CREATE SESSION, SET CONTAINER TO {} CONTAINER = ALL",
+            user.0
+        ));
+        user
+    }
+
+    /// The login `name`, made by `exec` where such a login lives.
+    fn made(name: String, exec: fn(&str), table: &str) -> Self {
+        let name = name.to_uppercase();
+        exec(&format!(
             "CREATE USER {name} IDENTIFIED BY \"{}\"",
             Self::PASSWORD
         ));
         let user = Self(name);
-        ora_system_exec(&format!("GRANT CREATE SESSION TO {}", user.0));
+        exec(&format!("GRANT CREATE SESSION TO {}", user.0));
         ora_system_exec(&format!("GRANT SELECT ON RIVET.{table} TO {}", user.0));
-        ora_system_exec(&format!(
-            "CREATE OR REPLACE TRIGGER SYSTEM.{0}_LOGON AFTER LOGON ON {0}.SCHEMA \
-             BEGIN {logon_body} END;",
-            user.0
-        ));
         user
+    }
+
+    pub fn url(&self) -> String {
+        format!(
+            "oracle://{}:{}@127.0.0.1:1521/FREEPDB1",
+            self.0.replace('#', "%23"),
+            Self::PASSWORD
+        )
     }
 
     /// The user's name as the catalog holds it.
     pub fn name(&self) -> &str {
         &self.0
     }
+}
+
+impl Drop for OracleUser {
+    fn drop(&mut self) {
+        let exec = if self.0.starts_with("C##") {
+            ora_root_exec
+        } else {
+            ora_system_exec
+        };
+        let _ = std::panic::catch_unwind(|| exec(&format!("DROP USER {} CASCADE", self.0)));
+    }
+}
+
+/// An [`OracleUser`] whose every session runs `logon_body` (an AFTER LOGON trigger); the trigger is dropped before the user.
+pub struct OracleLogonUser(OracleUser);
+
+impl OracleLogonUser {
+    pub const PASSWORD: &'static str = OracleUser::PASSWORD;
+
+    pub fn create(prefix: &str, table: &str, logon_body: &str) -> Self {
+        let user = Self(OracleUser::create(prefix, table));
+        ora_system_exec(&format!(
+            "CREATE OR REPLACE TRIGGER SYSTEM.{0}_LOGON AFTER LOGON ON {0}.SCHEMA \
+             BEGIN {logon_body} END;",
+            user.name()
+        ));
+        user
+    }
+
+    /// The user's name as the catalog holds it.
+    pub fn name(&self) -> &str {
+        self.0.name()
+    }
 
     pub fn url(&self) -> String {
-        format!(
-            "oracle://{}:{}@127.0.0.1:1521/FREEPDB1",
-            self.0,
-            Self::PASSWORD
-        )
+        self.0.url()
     }
 }
 
 impl Drop for OracleLogonUser {
     fn drop(&mut self) {
         let _ = std::panic::catch_unwind(|| {
-            ora_system_exec(&format!("DROP TRIGGER SYSTEM.{}_LOGON", self.0))
+            ora_system_exec(&format!("DROP TRIGGER SYSTEM.{}_LOGON", self.name()))
         });
-        let _ =
-            std::panic::catch_unwind(|| ora_system_exec(&format!("DROP USER {} CASCADE", self.0)));
     }
 }

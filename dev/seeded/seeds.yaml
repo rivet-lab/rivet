@@ -9318,6 +9318,23 @@ seeds:
       mongo:
         na: "a document store has no literal column"
 
+  - name: check-skips-the-right-to-read-the-log
+    class: "check and doctor pass a change stream whose login may not read the change log, and run refuses it, on Oracle only once there is a change to mine"
+    history: "2026-12-25: `check` exit 0 on MySQL, MongoDB and Oracle; `run` refused without a code, with RIVET_SOURCE_QUERY_FAILED (Oracle) or as a log gap (SQL Server, outside the gating role)"
+    scope: source
+    switch: check-skips-the-right-to-read-the-log
+    engines:
+      postgres:
+        na: "the right to read a slot is asked with the first slot, seed check-skips-the-first-slot"
+      mysql:
+        cells: [a_stream_its_login_may_not_read_is_refused_by_every_command_mysql]
+      mssql:
+        cells: [a_stream_its_login_may_not_read_is_refused_by_every_command_mssql]
+      oracle:
+        cells: [a_stream_its_login_may_not_read_is_refused_by_every_command_oracle]
+      mongo:
+        cells: [a_stream_its_login_may_not_read_is_refused_by_every_command_mongo]
+
   - name: check-run-refusal-split
     class: "check, plan and doctor pass a batch export that run then refuses by code: a column the export's format cannot write (csv of a nested list; parquet of a negative-scale decimal) and a column no Arrow type carries and no `columns:` entry declares, because those two refusals were raised only where run opens its writer or converts a row"
     history: "issues #912 and #918; RED on main 2026-11-19 by the no_silent_null matrix CHECK_RUN_SPLIT verdict (batch full tier: mssql 10 pairs, mysql 19, oracle 19, postgres 24)"

@@ -1108,40 +1108,6 @@ const HARM_VIEWS_NOTE: &str = "[note] This Oracle user cannot read V$SYSSTAT / V
     so source-harm metrics and governor pressure will be absent. Data extraction is unaffected. \
     Grant with: GRANT SELECT_CATALOG_ROLE TO your_user; (or SELECT on V_$SYSSTAT and V_$SYSTEM_EVENT)";
 
-/// A user with only CREATE SESSION and SELECT on one table, dropped on scope exit.
-struct LeastPrivUser(String);
-
-impl LeastPrivUser {
-    const PASSWORD: &'static str = "Lp_passw0rd1";
-
-    fn create(table: &str) -> Self {
-        let name = unique_name("ora_lp").to_uppercase();
-        ora_system_exec(&format!(
-            "CREATE USER {name} IDENTIFIED BY \"{}\"",
-            Self::PASSWORD
-        ));
-        let user = Self(name);
-        ora_system_exec(&format!("GRANT CREATE SESSION TO {}", user.0));
-        ora_system_exec(&format!("GRANT SELECT ON RIVET.{table} TO {}", user.0));
-        user
-    }
-
-    fn url(&self) -> String {
-        format!(
-            "oracle://{}:{}@127.0.0.1:1521/FREEPDB1",
-            self.0,
-            Self::PASSWORD
-        )
-    }
-}
-
-impl Drop for LeastPrivUser {
-    fn drop(&mut self) {
-        let _ =
-            std::panic::catch_unwind(|| ora_system_exec(&format!("DROP USER {} CASCADE", self.0)));
-    }
-}
-
 /// `rivet doctor`'s stdout for an Oracle source authenticating via `url`; source auth must pass.
 fn oracle_doctor_stdout(url: &str, table: &str) -> String {
     let out = tempfile::tempdir().unwrap();
@@ -1168,7 +1134,7 @@ fn oracle_doctor_stdout(url: &str, table: &str) -> String {
 fn doctor_notes_unreadable_harm_views_for_a_least_privilege_user() {
     let _oracle = needs::<Oracle>();
     let t = seed_oracle_numeric_table(5);
-    let user = LeastPrivUser::create(t.name());
+    let user = OracleUser::create("ora_lp", t.name());
     let stdout = oracle_doctor_stdout(&user.url(), t.name());
     assert!(
         stdout.lines().any(|l| l == HARM_VIEWS_NOTE),

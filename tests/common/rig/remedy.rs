@@ -64,6 +64,25 @@ pub fn assert_refused(out: &std::process::Output, want: Refused) {
     }
 }
 
+/// `check`, `doctor` and `run` refuse the change stream of `rig` for want of a prerequisite of its source, and pass once `cure` has given it.
+pub fn refused_until(case: &str, rig: &Rig, cure: impl FnOnce()) {
+    for command in ["check", "doctor", "run"] {
+        eprintln!("{case}: rivet {command}");
+        let want = Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        assert_refused(&rig.cli(&[command]), want);
+    }
+    cure();
+    for command in ["check", "doctor"] {
+        let out = rig.cli(&[command]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{case}, cured: rivet {command}:\n{said}"
+        );
+    }
+    rig.run_ok();
+}
+
 /// What the invocation must do once a remedy has been applied.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Then<'a> {

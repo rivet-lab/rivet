@@ -202,7 +202,52 @@ pub(crate) fn refuse_unmet_prerequisites(
         &mut |sql| first_column_on(&rt, &mut client, sql),
         capture_instance,
         columns_from_grants,
+    )?;
+    seeded!(
+        "check-skips-the-right-to-read-the-log",
+        Ok(()),
+        refuse_an_unreadable_log(&rt, &mut client, capture_instance)
     )
+}
+
+/// T-SQL: whether the login passes the gate of the capture instance `@P1`; it reads the two tables of the cdc schema a stream cannot do without.
+const GATE_PASSED_SQL: &str = "SELECT CASE \
+    WHEN IS_SRVROLEMEMBER('sysadmin') = 1 OR IS_MEMBER('db_owner') = 1 THEN 1 \
+    WHEN ct.role_name IS NOT NULL AND ISNULL(IS_MEMBER(ct.role_name), 0) = 0 THEN 0 ELSE 1 END \
+    FROM cdc.change_tables ct \
+    WHERE ct.capture_instance = @P1 AND NOT EXISTS (SELECT TOP 0 1 FROM cdc.lsn_time_mapping)";
+
+/// Refuse a login the server answers nothing about capture instance `ci`: no SELECT on the cdc schema, outside the gating role, or without a captured column.
+fn refuse_an_unreadable_log(
+    rt: &tokio::runtime::Runtime,
+    client: &mut Client<Compat<TcpStream>>,
+    ci: &str,
+) -> Result<()> {
+    let refused = |said: &str| {
+        crate::source::cdc::log_unreadable("sqlserver", said, crate::source::cdc::MSSQL_CDC_HINT)
+    };
+    let mut ask = |sql: &str| {
+        rt.block_on(async { client.query(sql, &[&ci]).await?.into_row().await })
+            .map(|row| row.and_then(|r| r.get::<i32, _>(0)))
+    };
+    match ask(GATE_PASSED_SQL) {
+        Ok(Some(0)) => {
+            return Err(refused(&format!(
+                "it is outside the gating role of capture instance '{ci}' (cdc.change_tables.role_name)"
+            )));
+        }
+        Ok(_) => {}
+        Err(e) if is_denied(e.code()) => return Err(refused(&e.to_string())),
+        Err(e) => return Err(e.into()),
+    }
+    match ask(&format!("SELECT {}", crate::mssql::INSTANCE_READABLE_SQL)) {
+        Ok(Some(0)) => Err(refused(&format!(
+            "it may not SELECT every column capture instance '{ci}' captures"
+        ))),
+        Ok(_) => Ok(()),
+        Err(e) if is_denied(e.code()) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Build one poll's T-SQL.

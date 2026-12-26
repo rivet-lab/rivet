@@ -6614,6 +6614,50 @@ define_scenarios! {
             stem: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
         }),
     };
+    ContractLogRightsAreOneVerdictMysql => {
+        matrix: OperatorContract,
+        id: "log_rights_are_one_verdict_mysql",
+        what: "2026-12-25 finding: MySQL: a login without `REPLICATION SLAVE` or without `REPLICATION CLIENT`: `check` said good and `run` refused; `check`, `doctor` and `run` now give one refusal and pass once the right is granted",
+        codes: &[codes::SOURCE_CDC_PREREQUISITE],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants.rs",
+            test: "a_stream_its_login_may_not_read_is_refused_by_every_command_mysql",
+        }),
+    };
+    ContractLogRightsAreOneVerdictMssql => {
+        matrix: OperatorContract,
+        id: "log_rights_are_one_verdict_mssql",
+        what: "2026-12-25 finding: SQL Server: a login without SELECT on the `cdc` schema or on a captured column: `check` said good and `run` refused; `check`, `doctor` and `run` now give one refusal and pass once the right is granted",
+        codes: &[codes::SOURCE_CDC_PREREQUISITE],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants_mssql.rs",
+            test: "a_stream_its_login_may_not_read_is_refused_by_every_command_mssql",
+        }),
+    };
+    ContractLogRightsAreOneVerdictOracle => {
+        matrix: OperatorContract,
+        id: "log_rights_are_one_verdict_oracle",
+        what: "2026-12-25 finding: Oracle: a login without LOGMINING, `DBMS_LOGMNR` or the `V_$` views, which an earlier `run` with nothing to mine passed too: `check` said good and `run` refused; `check`, `doctor` and `run` now give one refusal and pass once the right is granted",
+        codes: &[codes::SOURCE_CDC_PREREQUISITE],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants_oracle.rs",
+            test: "a_stream_its_login_may_not_read_is_refused_by_every_command_oracle",
+        }),
+    };
+    ContractLogRightsAreOneVerdictMongo => {
+        matrix: OperatorContract,
+        id: "log_rights_are_one_verdict_mongo",
+        what: "2026-12-25 finding: MongoDB: a login without the `changeStream` action: `check` said good and `run` refused; `check`, `doctor` and `run` now give one refusal and pass once the right is granted",
+        codes: &[codes::SOURCE_CDC_PREREQUISITE],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants_mongo.rs",
+            test: "a_stream_its_login_may_not_read_is_refused_by_every_command_mongo",
+        }),
+    };
     ContractQueryOverACollectionIsOneVerdict => {
         matrix: OperatorContract,
         id: "query_over_a_collection_is_one_verdict",
