@@ -243,7 +243,8 @@ fn replaced_refusal(table: &str, old: &str, new: &str) -> anyhow::Error {
              the value belongs to `{new}`, and writes it under neither. The change is not \
              acknowledged. To deliver every change, each value under the name it was written \
              by: add `{old}` back to the table with the type it had, run this export until it has \
-             caught up, then drop `{old}` again (after a rename its older values are then in \
+             caught up (on PostgreSQL the first run stops over `{old}` as a column added again: \
+             `rivet state accept` takes it), then drop `{old}` again (after a rename its older values are then in \
              `{old}` and the newer ones in `{new}`). Or, to take the rows as they are now without \
              the changes between: {}",
             crate::source::cdc::checkpoint_identity::RECOVER

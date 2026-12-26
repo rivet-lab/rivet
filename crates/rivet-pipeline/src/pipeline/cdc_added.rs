@@ -327,7 +327,7 @@ fn baseline_marks_key(export: &str, table: &str) -> String {
     )
 }
 
-/// Keep `marks`, read before the baseline of `table`, for the first run of the stream after it.
+/// Keep `marks`, read before the baseline of `table`, for the first run of the stream after it; what is kept already is not written again.
 pub(super) fn keep_baseline_marks(
     state: &StateStore,
     export: &str,
@@ -341,7 +341,11 @@ pub(super) fn keep_baseline_marks(
         mark: None,
     });
     let columns = marked(named.collect(), marks.to_vec());
-    state.store_schema(&baseline_marks_key(export, table), &columns)
+    let key = baseline_marks_key(export, table);
+    if state.get_stored_schema(&key)?.unwrap_or_default() == columns {
+        return Ok(());
+    }
+    state.store_schema(&key, &columns)
 }
 
 /// Forget which columns the stream of `table` last read: the baseline just taken holds every column the table has.
@@ -861,6 +865,22 @@ mod tests {
         state.store_schema("e/t", &kept).unwrap();
         let (_, settled) = settled_marks(&state, &now, CLICKHOUSE);
         assert_eq!(said(&settled), None, "the column accepted is known now");
+    }
+
+    /// A source that gives its columns no marks leaves no record of them; marks that changed replace the ones kept.
+    #[test]
+    fn baseline_marks_are_kept_only_where_there_is_something_new() {
+        let state = StateStore::open_in_memory().unwrap();
+        let kept = || {
+            let columns = state.get_stored_schema(&baseline_marks_key("e", "t"));
+            columns.unwrap().map(|c| c.len())
+        };
+        keep_baseline_marks(&state, "e", "t", &[]).unwrap();
+        assert_eq!(kept(), None);
+        keep_baseline_marks(&state, "e", "t", &[mark(("id", 1), "1", "a")]).unwrap();
+        assert_eq!(kept(), Some(1));
+        keep_baseline_marks(&state, "e", "t", &[]).unwrap();
+        assert_eq!(kept(), Some(0));
     }
 
     /// Before the stream's first run the marks kept with the baseline answer.

@@ -169,14 +169,14 @@ fn mssql_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
     duckdb_assert_deferred_changes_landed(&rig.out_dir(), 20);
 }
 
-const KEY_ID: &str = "load: { target: bigquery, project: p, dataset: d, pk: [id] }";
-const KEY_MISSING: &str = "load: { target: bigquery, project: p, dataset: d, pk: [nope] }";
+const KEY_ID: &str = "load: { target: clickhouse, url: \"http://127.0.0.1:1\", database: d, user: u, password_env: P, pk: [id] }";
+const KEY_MISSING: &str = "load: { target: clickhouse, url: \"http://127.0.0.1:1\", database: d, user: u, password_env: P, pk: [nope] }";
 
 /// Whether the stored baseline of the rig's export records `v` with the given Arrow type.
 fn stored_v_is(rig: &Rig, arrow: &str) -> bool {
     rig.state_count(&format!(
         "SELECT COUNT(*) FROM export_schema WHERE export_name = '{{export}}' \
-         AND columns_json LIKE '%{{\"name\":\"v\",\"type\":\"{arrow}\"}}%'"
+         AND columns_json LIKE '%{{\"name\":\"v\",\"type\":\"{arrow}\"%'"
     )) > 0
 }
 
@@ -1231,6 +1231,7 @@ fn written_before_the_retype(
     exec: &dyn Fn(&str),
     alter: &str,
     cols: &[Retyped],
+    taken: &dyn Fn(&mut Rig),
 ) {
     let names: Vec<String> = (0..cols.len()).map(|i| format!("c{i}")).collect();
     let spec: Vec<String> = names
@@ -1251,6 +1252,7 @@ fn written_before_the_retype(
     for (n, c) in names.iter().zip(cols) {
         exec(&retype(alter, &t, n, c.1));
     }
+    taken(&mut scn.rig);
     scn.rig.run_ok();
     let got: Vec<String> = names
         .iter()
@@ -1266,6 +1268,12 @@ fn written_before_the_retype(
         .map(|c| format!("{} -> {}: {}", c.0, c.1, c.3))
         .collect();
     assert_eq!(got, want, "each value as it was written");
+}
+
+/// The run stops at a column whose earlier rows no log tells of, and `rivet state accept` takes it.
+pub(crate) fn accepts_what_no_log_tells(rig: &mut Rig) {
+    assert_refused(&rig.run(), NOT_LOGGED);
+    accept_the_earlier_rows(rig, "keeps what it held");
 }
 
 /// The PostgreSQL cells of [`written_before_the_retype`].
@@ -1296,12 +1304,18 @@ const PG_RETYPED: [Retyped; 13] = [
 ];
 
 /// A value too long for the type its column has now is refused, whatever the row holds since; the column altered back, as the refusal says, every change lands.
-fn refused_until_altered_back(mut scn: CdcScenario, exec: &dyn Fn(&str), alter: &str) {
+fn refused_until_altered_back(
+    mut scn: CdcScenario,
+    exec: &dyn Fn(&str),
+    alter: &str,
+    taken: &dyn Fn(&mut Rig),
+) {
     let t = scn.table.clone();
     scn.sql(&insert_into(&t, "id, v", "1, 'abcdefgh'"));
     scn.sql(&format!("UPDATE {t} SET v = 'abc' WHERE id = 1"));
     scn.settle();
     exec(&retype(alter, &t, "v", "VARCHAR(4)"));
+    taken(&mut scn.rig);
     for _ in 0..2 {
         let refused = scn.rig.run();
         assert_refused(
@@ -1317,6 +1331,7 @@ fn refused_until_altered_back(mut scn: CdcScenario, exec: &dyn Fn(&str), alter: 
     exec(&retype(alter, &t, "v", "VARCHAR(16)"));
     scn.rig.run_ok();
     exec(&retype(alter, &t, "v", "VARCHAR(4)"));
+    taken(&mut scn.rig);
     scn.rig.run_ok();
     let cells = delivered_cells(&read_all_parts(&scn.rig.out_dir()), "v");
     let values: Vec<&str> = cells.iter().map(|(_, v)| v.as_str()).collect();
@@ -1383,6 +1398,7 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
                     &exec,
                     ALTER,
                     &PG_RETYPED,
+                    &accepts_what_no_log_tells,
                 );
                 refused_until_altered_back(
                     slot(CdcScenario::pg(
@@ -1391,6 +1407,7 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
                     )),
                     &exec,
                     ALTER,
+                    &accepts_what_no_log_tells,
                 );
             }
         }
@@ -1471,11 +1488,13 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
                         "{\"a\": 2, \"b\": 1}",
                     ),
                 ],
+                &|_| {},
             );
             refused_until_altered_back(
                 CdcScenario::mysql("back_type_my", "id BIGINT PRIMARY KEY, v VARCHAR(16)"),
                 &exec,
                 ALTER,
+                &|_| {},
             );
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
@@ -1504,6 +1523,7 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
                         "0A1B2C3D-0000-4000-8000-000000000001",
                     ),
                 ],
+                &|_| {},
             );
             refused_until_the_capture_job_follows(
                 CdcScenario::mssql("lag_type_ms", "id BIGINT PRIMARY KEY, v DATE"),
