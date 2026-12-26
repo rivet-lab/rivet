@@ -19,7 +19,7 @@ from pathlib import Path
 from dev.pytools import registry
 from dev.release_oracle.core import docker_exec
 
-from .stand import GCS, parquet_rows
+from .stand import GCS, Postgres, parquet_rows
 from .walk import SQL, UNPRIVILEGED, Walk, journey
 
 UNFINISHED, GONE = "RIVET_STATE_CHUNK_RUN_UNFINISHED", "RIVET_DEST_COMMITTED_PART_GONE"
@@ -258,8 +258,8 @@ def state_copy(w: Walk) -> None:
     w.init(t, "" if w.mongo else "--mode incremental")
     w.cli("run -c rivet.yaml --validate")
     w.cli("state vacuum -c rivet.yaml")
-    on_server(f"DROP DATABASE IF EXISTS {db} WITH (FORCE)")
-    on_server(f"CREATE DATABASE {db}")
+    on_server(Postgres().statement("drop state database", db=db))
+    on_server(Postgres().statement("state database", db=db))
     try:
         url = registry.url_of(entry).rsplit("/", 1)[0] + f"/{db}"
         before, moved = w.state_dump(), {"RIVET_STATE_URL": url}
@@ -279,7 +279,7 @@ def state_copy(w: Walk) -> None:
         if not w.mongo:
             w.same("all files hold the source", w.files(w.all_parts()), w.source(t))
     finally:
-        on_server(f"DROP DATABASE IF EXISTS {db} WITH (FORCE)")
+        on_server(Postgres().statement("drop state database", db=db))
 
 
 @journey("J13")

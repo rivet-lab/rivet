@@ -385,7 +385,7 @@ def types(w: Walk) -> None:
     w.cli("check -c rivet.yaml --type-report")
     w.check("the report names the columns", w.mongo or "updated_at" in w.said.lower(), w.said[-300:])
     w.cli("check -c rivet.yaml --type-report --strict")
-    for target in ("clickhouse", "duckdb", "bigquery", "snowflake"):
+    for target in ("clickhouse", "bigquery", "snowflake", "duckdb"):
         w.cli(f"check -c rivet.yaml --type-report --target {target}")
     w.cli("check -c rivet.yaml --json")
     w.check("check --json is JSON", parses(w.out), w.out[:200])
@@ -394,9 +394,9 @@ def types(w: Walk) -> None:
     w.part = "breakage"
     inexact, wide = f"{w.short}_u", f"{w.short}_b"
     w.tables += [inexact, wide]
-    for table, ddl in ((inexact, w.engine.inexact_ddl), (wide, f"CREATE TABLE {{t}}({w.engine.wide_columns});\nINSERT INTO {{t}} VALUES(1,12345678901234567890.1234567891);")):
+    for table, name in ((inexact, "inexact column"), (wide, "wide decimal")):
         w.engine.drop(table)
-        w.engine.sql(ddl.format(t=table))
+        w.engine.sql(w.engine.statement(name, t=table))
     w.init(inexact, config="inexact.yaml")
     w.cli("check -c inexact.yaml --type-report", want=None)
     w.cli("check -c inexact.yaml --type-report --strict", want=None, why="a column without an exact type")

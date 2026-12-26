@@ -90,12 +90,12 @@ def batch_load(w: Walk) -> None:
     name = w.engine.export(other)
     w.init_load(other, db, config="foreign.yaml")
     w.cli("run -c foreign.yaml --validate")
-    CLICKHOUSE.query(f"CREATE TABLE {db}.`{name}` (id Int64, x String) ENGINE=MergeTree ORDER BY id")
-    CLICKHOUSE.query(f"INSERT INTO {db}.`{name}` VALUES (77,'mine')")
+    CLICKHOUSE.query(CLICKHOUSE.statement("foreign table", db=db, t=name))
+    CLICKHOUSE.query(CLICKHOUSE.statement("foreign row", db=db, t=name))
     for why in ("rivet did not create the table", "the refusal repeats"):
         w.cli("load -c foreign.yaml", want=5, code="RIVET_LOAD_TARGET_NOT_RIVETS", why=why)
     w.check("somebody else's table is untouched", CLICKHOUSE.query(f"SELECT * FROM {db}.`{name}`").strip() == "77\tmine")
-    CLICKHOUSE.query(f"DROP TABLE {db}.`{name}` SYNC")
+    CLICKHOUSE.query(CLICKHOUSE.statement("drop foreign table", db=db, t=name))
     w.cli("load -c foreign.yaml", why="the way out: the table is gone")
     w.same("ClickHouse holds the source", w.loaded(db, name), w.source(other))
 

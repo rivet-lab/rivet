@@ -93,7 +93,7 @@ class Walk:
         for path in glob.glob(f"{self.dir}/**/", recursive=True):
             os.chmod(path, 0o755)
         for name in self.databases:
-            CLICKHOUSE.query(f"DROP DATABASE IF EXISTS {name} SYNC")
+            CLICKHOUSE.drop_database(name)
         if self.cdc and isinstance(self.engine, Postgres):
             self.engine.drop_slots(f"%{self.short}%")
         for t in self.tables:

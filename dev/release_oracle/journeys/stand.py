@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import decimal
+import functools
 import json
 import re
 import subprocess
@@ -14,6 +15,7 @@ import urllib.request
 from collections.abc import Iterable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from dev.pytools import registry
 
@@ -55,6 +57,22 @@ def client(args: Sequence[str], text: str) -> str:
     return p.stdout
 
 
+class Statements:
+    """The named statements of one file under `sql/`, where the walk's tables and rows are defined."""
+
+    def __init__(self, name: str) -> None:
+        path = next((Path(__file__).parent / "sql").glob(f"{name}.*"))
+        parts = re.split(r"^(?:--|//) (.+)\n", path.read_text(encoding="utf-8"), flags=re.MULTILINE)
+        self.named = {k: v.strip() for k, v in zip(parts[1::2], parts[2::2], strict=True)}
+
+    def __call__(self, name: str, **values: object) -> str:
+        """The statement `name` with each `{key}` of `values` filled in."""
+        text = self.named[name]
+        for key, value in values.items():
+            text = text.replace(f"{{{key}}}", str(value))
+        return text
+
+
 class Engine:
     """One source engine: its batch and CDC servers and the dialect of the walk's table."""
 
@@ -63,16 +81,8 @@ class Engine:
     stream = ""
     #: The name `rivet init` gives an export of table `t`.
     upper = False
-    ddl = ""
-    rename_sql = "ALTER TABLE {a} RENAME TO {b};"
-    analyze_sql = ""
-    insert_sql = ""
-    rows_sql = ""
     #: The password in the engine's URL, empty when it has none.
     password = "rivet"
-    #: A table whose column type rivet cannot name exactly, and the columns of one whose decimal no double holds.
-    inexact_ddl = ""
-    wide_columns = "id bigint primary key, v decimal(30,10)"
     #: Whether `--strict` takes a decimal(12,2) declared float64 as exact.
     decimal_as_float = False
     #: A newer `updated_at` for the rows of batch `k`.
@@ -81,6 +91,11 @@ class Engine:
     truncates = True
     #: The flags `rivet cdc` needs beside the table.
     cdc_flags = ""
+
+    @functools.cached_property
+    def statement(self) -> Statements:
+        """The statements of this engine."""
+        return Statements(self.name)
 
     def service(self, cdc: bool) -> str:
         """The stand service of the batch or the CDC side."""
@@ -116,33 +131,33 @@ class Engine:
 
     def drop(self, table: str, cdc: bool = False) -> None:
         """Drop `table` when it exists."""
-        self.sql(f"DROP TABLE IF EXISTS {table};", cdc)
+        self.sql(self.statement("drop", t=table), cdc)
 
     def create(self, table: str, rows: int, cdc: bool = False) -> None:
         """(Re)create `table` with ids 1..`rows` and fresh statistics."""
         self.drop(table, cdc)
-        self.sql(self.ddl.format(t=table), cdc)
+        self.sql(self.statement("table", t=table), cdc)
         self.insert(table, 1, rows, cdc)
-        if self.analyze_sql:
-            self.sql(self.analyze_sql.format(t=table), cdc)
+        if "analyze" in self.statement.named:
+            self.sql(self.statement("analyze", t=table), cdc)
 
     def insert(self, table: str, first: int, last: int, cdc: bool = False) -> None:
         """Add ids `first`..`last`; `updated_at` grows with the id, every fifth note is NULL."""
         if last >= first:
-            self.sql(self.insert_sql.format(t=table, a=first, b=last), cdc)
+            self.sql(self.statement("insert", t=table, a=first, b=last), cdc)
 
     def change(self, table: str, k: int, cdc: bool = False) -> None:
         """Insert ids k..k+2, update ids 1 and 2, delete one id between 3 and 52."""
         self.insert(table, k, k + 2, cdc)
-        self.sql(f"UPDATE {table} SET note='upd{k}', amount={k}.55 WHERE id IN (1,2);\nDELETE FROM {table} WHERE id={3 + k % 50};", cdc)
+        self.sql(self.statement("change", t=table, k=k, gone=3 + k % 50), cdc)
 
     def rename(self, table: str, to: str) -> None:
         """Rename `table`."""
-        self.sql(self.rename_sql.format(a=table, b=to))
+        self.sql(self.statement("rename", a=table, b=to))
 
     def rows(self, table: str, cdc: bool = False) -> Rows:
         """Every row of `table` as the engine's own client prints it."""
-        return rows_of(line.split("|") for line in self.sql(self.rows_sql.format(t=table), cdc).splitlines() if line.count("|") == 5)
+        return rows_of(line.split("|") for line in self.sql(self.statement("rows", t=table), cdc).splitlines() if line.count("|") == 5)
 
     def stream_ready(self, table: str) -> None:
         """Make `table` a CDC source."""
@@ -155,15 +170,8 @@ class Postgres(Engine):
     """PostgreSQL."""
 
     name, batch, stream = "postgres", "postgres", "postgres-cdc"
-    inexact_ddl = "CREATE TABLE {t}(id bigint primary key, v numeric);INSERT INTO {t} VALUES(1,12345678901234567890.123456789),(2,NULL);"
     touched = "timestamp '2026-02-01'+({k}*100+id)*interval '1 second'"
     cdc_flags = " --slot {t}_slot"
-    ddl = ("CREATE TABLE {t}(id bigint primary key, customer_id int not null, name text not null, amount numeric(12,2) not null, "
-           "updated_at timestamp(6) not null, note text); CREATE INDEX ON {t}(updated_at);")
-    analyze_sql = "ANALYZE {t};"
-    insert_sql = ("INSERT INTO {t} SELECT g, g%97, 'Имя '||g||' ünï 雪', (g*7%100000)/100.0, timestamp '2026-01-01 00:00:00.123456'+g*interval '1 second', "
-                  "CASE WHEN g%5=0 THEN NULL ELSE 'n'||g END FROM generate_series({a},{b}) g;")
-    rows_sql = ("SELECT concat_ws('|',id,customer_id,name,amount,to_char(updated_at,'YYYY-MM-DD HH24:MI:SS.US'),coalesce(note,'<NULL>')) FROM {t};")
 
     def client_args(self) -> list[str]:
         """psql, tuples only, stopping at the first error."""
@@ -175,24 +183,16 @@ class Postgres(Engine):
 
     def drop_slots(self, like: str) -> None:
         """Drop the idle replication slots whose name matches `like`."""
-        self.sql(f"SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name LIKE '{like}' AND NOT active;", cdc=True)
+        self.sql(self.statement("drop slots", like=like), cdc=True)
 
 
 class MySql(Engine):
     """MySQL."""
 
     name, batch, stream = "mysql", "mysql", "mysql-cdc"
-    inexact_ddl = "CREATE TABLE {t}(id bigint primary key, v geometry, d double);INSERT INTO {t} VALUES(1,ST_GeomFromText('POINT(1 2)'),1.5),(2,NULL,NULL);"
     decimal_as_float = True
     touched = "'2026-02-01'+INTERVAL ({k}*100+id) SECOND"
     cdc_flags = " --server-id 990811"
-    ddl = ("CREATE TABLE {t}(id bigint primary key, customer_id int not null, name varchar(100) not null, amount decimal(12,2) not null, "
-           "updated_at datetime(6) not null, note varchar(100), key(updated_at)) CHARACTER SET utf8mb4;")
-    rename_sql = "RENAME TABLE {a} TO {b};"
-    analyze_sql = "ANALYZE TABLE {t};"
-    insert_sql = ("SET SESSION cte_max_recursion_depth=10000000; INSERT INTO {t} WITH RECURSIVE s(g) AS (SELECT {a} UNION ALL SELECT g+1 FROM s WHERE g<{b}) "
-                  "SELECT g, g%97, CONCAT('Имя ',g,' ünï 雪'), (g*7%100000)/100, '2026-01-01 00:00:00.123456'+INTERVAL g SECOND, IF(g%5=0,NULL,CONCAT('n',g)) FROM s;")
-    rows_sql = ("SELECT CONCAT_WS('|',id,customer_id,name,amount,DATE_FORMAT(updated_at,'%Y-%m-%d %H:%i:%s.%f'),COALESCE(note,'<NULL>')) FROM {t};")
 
     def client_args(self) -> list[str]:
         """mysql, raw rows without a header."""
@@ -204,17 +204,9 @@ class SqlServer(Engine):
 
     name, batch, stream = "mssql", "mssql", "mssql-cdc"
     password = "Rivet_Passw0rd!"
-    inexact_ddl = "CREATE TABLE {t}(id bigint primary key, v sql_variant);INSERT INTO {t} VALUES(1,CAST(1 AS int)),(2,NULL);"
     touched = "DATEADD(second,{k}*100+id,CAST('2026-02-01' AS datetime2(6)))"
     truncates = False
     cdc_flags = " --capture-instance dbo_{t}"
-    ddl = ("CREATE TABLE {t}(id bigint primary key, customer_id int not null, name nvarchar(100) not null, amount decimal(12,2) not null, "
-           "updated_at datetime2(6) not null, note nvarchar(100)); CREATE INDEX ix_{t} ON {t}(updated_at);")
-    rename_sql = "EXEC sp_rename '{a}','{b}';"
-    insert_sql = ("WITH s AS (SELECT TOP ({b}-{a}+1) ROW_NUMBER() OVER (ORDER BY (SELECT 1))+{a}-1 AS g FROM sys.all_columns x CROSS JOIN sys.all_columns y) "
-                  "INSERT INTO {t} SELECT g, g%97, CONCAT(N'Имя ',g,N' ünï 雪'), CAST((g*7%100000) AS decimal(12,2))/100, "
-                  "DATEADD(second,g,CAST('2026-01-01 00:00:00.123456' AS datetime2(6))), CASE WHEN g%5=0 THEN NULL ELSE CONCAT(N'n',g) END FROM s;")
-    rows_sql = ("SELECT CONCAT(id,'|',customer_id,'|',name,'|',amount,'|',CONVERT(varchar(26),updated_at,121),'|',COALESCE(note,N'<NULL>')) FROM {t};")
 
     def client_args(self) -> list[str]:
         """sqlcmd over a file, so a statement of any length and any script reaches it whole."""
@@ -227,23 +219,19 @@ class SqlServer(Engine):
     def drop(self, table: str, cdc: bool = False) -> None:
         """Drop `table`, its capture instances first."""
         if cdc:
-            self.sql(f"IF EXISTS(SELECT 1 FROM sys.tables WHERE name='{table}' AND is_tracked_by_cdc=1) "
-                     f"EXEC sys.sp_cdc_disable_table @source_schema=N'dbo',@source_name=N'{table}',@capture_instance=N'all';", cdc)
+            self.sql(self.statement("end capture", t=table), cdc)
         super().drop(table, cdc)
 
     def stream_ready(self, table: str) -> None:
         """Enable CDC on the database, on the walk's marker table and on `table`."""
-        self.sql("IF (SELECT is_cdc_enabled FROM sys.databases WHERE name=N'rivet')=0 EXEC sys.sp_cdc_enable_db;\n"
-                 f"IF OBJECT_ID('dbo.{MARKER}') IS NULL CREATE TABLE dbo.{MARKER}(id bigint identity primary key, note int);\n"
-                 f"IF OBJECT_ID('cdc.dbo_{MARKER}_CT') IS NULL EXEC sys.sp_cdc_enable_table @source_schema=N'dbo',@source_name=N'{MARKER}',@role_name=NULL,@supports_net_changes=0;\n"
-                 f"EXEC sys.sp_cdc_enable_table @source_schema=N'dbo',@source_name=N'{table}',@role_name=NULL,@supports_net_changes=0;", cdc=True)
+        self.sql(self.statement("capture", t=table, marker=MARKER), cdc=True)
         self.settle()
 
     def settle(self) -> None:
         """The capture job copies the log in commit order on its own clock: commit a marker row and wait until it is captured."""
-        mark = int(self.sql(f"INSERT INTO dbo.{MARKER}(note) VALUES (1); SELECT CAST(SCOPE_IDENTITY() AS bigint);", cdc=True).split()[0])
+        mark = int(self.sql(self.statement("mark", marker=MARKER), cdc=True).split()[0])
         deadline = time.monotonic() + 90
-        while not int(self.sql(f"SELECT COUNT(*) FROM cdc.dbo_{MARKER}_CT WHERE id={mark};", cdc=True).split()[0]):
+        while not int(self.sql(self.statement("captured", marker=MARKER, mark=mark), cdc=True).split()[0]):
             if time.monotonic() > deadline:
                 raise RuntimeError(f"SQL Server's capture job did not copy marker {mark} in 90 s")
             time.sleep(0.5)
@@ -253,20 +241,12 @@ class Oracle(Engine):
     """Oracle."""
 
     name, batch, stream, upper = "oracle", "oracle", "oracle", True
-    inexact_ddl = "CREATE TABLE {t}(id number(18) primary key, v number);\nINSERT INTO {t} VALUES(1,1234567890.123456789);\nINSERT INTO {t} VALUES(2,NULL);"
-    wide_columns = "id number(18) primary key, v number(30,10)"
     decimal_as_float = True
     touched = "TIMESTAMP '2026-02-01 00:00:00'+NUMTODSINTERVAL({k}*100+id,'SECOND')"
-    ddl = ("CREATE TABLE {t}(id number(18) primary key, customer_id number(9) not null, name varchar2(200) not null, amount number(12,2) not null, "
-           "updated_at timestamp(6) not null, note varchar2(200));\nCREATE INDEX ix_{t} ON {t}(updated_at);")
-    analyze_sql = "BEGIN DBMS_STATS.GATHER_TABLE_STATS(USER,UPPER('{t}')); END;\n/"
-    insert_sql = ("INSERT INTO {t} SELECT g, MOD(g,97), 'Имя '||g||' ünï 雪', MOD(g*7,100000)/100, TIMESTAMP '2026-01-01 00:00:00.123456'+NUMTODSINTERVAL(g,'SECOND'), "
-                  "CASE WHEN MOD(g,5)=0 THEN NULL ELSE 'n'||g END FROM (SELECT LEVEL+{a}-1 g FROM dual CONNECT BY LEVEL<={b}-{a}+1);")
 
     def loaded(self, table: str) -> str:
         """The warehouse table a CDC load of `table` fills: Oracle's carries the schema."""
         return f"RIVET_{table.upper()}"
-    rows_sql = ("SELECT id||'|'||customer_id||'|'||name||'|'||TO_CHAR(amount,'FM9999999990.00')||'|'||TO_CHAR(updated_at,'YYYY-MM-DD HH24:MI:SS.FF6')||'|'||NVL(note,'<NULL>') FROM {t};")
 
     def url(self, cdc: bool) -> str:
         """The batch user's URL, or the LogMiner user's on the same server."""
@@ -286,13 +266,9 @@ class Oracle(Engine):
         """The LogMiner user reads the table of another schema."""
         return f"RIVET.{table}"
 
-    def drop(self, table: str, cdc: bool = False) -> None:
-        """Drop `table` when it exists."""
-        self.sql(f"BEGIN EXECUTE IMMEDIATE 'DROP TABLE {table} PURGE'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 THEN RAISE; END IF; END;\n/")
-
     def stream_ready(self, table: str) -> None:
         """Log every column of `table` and let the LogMiner user read it."""
-        self.sql(f"ALTER TABLE {table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;\nGRANT SELECT ON {table} TO c##rivetcdc;")
+        self.sql(self.statement("capture", t=table))
 
 
 class Mongo(Engine):
@@ -301,7 +277,6 @@ class Mongo(Engine):
     name, batch, stream = "mongo", "mongo", "mongo-rs"
     password = ""
     truncates = False
-    rename_sql = "db.getCollection('{a}').renameCollection('{b}')"
 
     def url(self, cdc: bool) -> str:
         """The walk's own database of the server, `directConnection` on the replica set."""
@@ -310,37 +285,7 @@ class Mongo(Engine):
 
     def sql(self, text: str, cdc: bool = False) -> str:
         """Run a mongosh script."""
-        return client(["docker", "exec", "-i", registry.stand_source(self.service(cdc))["container"], "mongosh", "--quiet",
-                       "mongodb://127.0.0.1:27017/rivet?directConnection=true", "--eval", text], "")
-
-    def drop(self, table: str, cdc: bool = False) -> None:
-        """Drop the collection."""
-        self.sql(f"db.getCollection('{table}').drop()", cdc)
-
-    def create(self, table: str, rows: int, cdc: bool = False) -> None:
-        """(Re)create the collection with `_id` 1..`rows`."""
-        self.drop(table, cdc)
-        self.sql(f"db.createCollection('{table}')", cdc)
-        self.insert(table, 1, rows, cdc)
-
-    def insert(self, table: str, first: int, last: int, cdc: bool = False) -> None:
-        """Add documents with `_id` `first`..`last`."""
-        if last >= first:
-            self.sql(f"let d=[];for(let g={first};g<={last};g++){{d.push({{_id:g,customer_id:g%97,name:'Имя '+g+' ünï 雪',amount:NumberDecimal(((g*7%100000)/100).toFixed(2)),"
-                     f"updated_at:new Date(Date.UTC(2026,0,1)+g*1000+123),note:g%5==0?null:'n'+g}});if(d.length==5000){{db.getCollection('{table}').insertMany(d);d=[]}}}};"
-                     f"if(d.length)db.getCollection('{table}').insertMany(d);0", cdc)
-
-    def change(self, table: str, k: int, cdc: bool = False) -> None:
-        """Insert `_id` k..k+2, update 1 and 2, delete one between 3 and 52."""
-        self.insert(table, k, k + 2, cdc)
-        self.sql(f"db.getCollection('{table}').updateMany({{_id:{{$in:[1,2]}}}},{{$set:{{note:'upd{k}',amount:NumberDecimal('{k}.55')}}}});"
-                 f"db.getCollection('{table}').deleteOne({{_id:{3 + k % 50}}})", cdc)
-
-    def rows(self, table: str, cdc: bool = False) -> Rows:
-        """Every document as mongosh prints its fields."""
-        script = (f"db.getCollection('{table}').find().forEach(d=>print([d._id,d.customer_id,d.name,d.amount.toString(),"
-                  "d.updated_at.toISOString().replace('T',' ').replace('Z','000'),d.note===null?'<NULL>':d.note].join('|')))")
-        return rows_of(line.split("|") for line in self.sql(script, cdc).splitlines() if line.count("|") == 5)
+        return client(["docker", "exec", "-i", registry.stand_source(self.service(cdc))["container"], "mongosh", "--quiet", "rivet", "--eval", text], "")
 
 
 ENGINES: dict[str, Engine] = {e.name: e() for e in Engine.__subclasses__()}
@@ -402,10 +347,19 @@ class ClickHouse:
         return http(f"{self.url}/?database={database}&output_format_decimal_trailing_zeros=1", sql.encode(), "POST",
                     {"X-ClickHouse-User": "rivet", "X-ClickHouse-Key": "rivet"}).decode()
 
+    @functools.cached_property
+    def statement(self) -> Statements:
+        """The walk's statements for ClickHouse."""
+        return Statements("clickhouse")
+
+    def drop_database(self, name: str) -> None:
+        """Drop the database `name` when it exists."""
+        self.query(self.statement("database gone", db=name))
+
     def fresh_database(self, name: str) -> str:
         """An empty database `name`."""
-        self.query(f"DROP DATABASE IF EXISTS {name} SYNC")
-        self.query(f"CREATE DATABASE {name}")
+        self.drop_database(name)
+        self.query(self.statement("database", db=name))
         return name
 
     def table(self, database: str, table: str) -> str:

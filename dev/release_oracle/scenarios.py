@@ -1695,6 +1695,10 @@ def verify_cdc_standby(led: Ledger) -> None:
 
 
 
+#: The offline battery runs on the default state backend, and its planted verdicts are not the gate's.
+OFFLINE_ENV = ("env", "-u", "RIVET_STATE_URL", "-u", "RIVET_GATE_STATE_URL", "-u", "RIVET_TEST_STATE_URL", "-u", "RIVET_ORACLE_LOG")
+
+
 def verify_live_only_coverage(led: Ledger) -> None:
     """The live-only claim, MEASURED. mutants.toml's whole-function exclusions
     assert "no offline test reaches this body"; this leg runs the offline
@@ -1719,8 +1723,7 @@ def verify_live_only_coverage(led: Ledger) -> None:
         skip_log = work_dir() / "offline_battery.skips"
         skip_log.write_text("")
         plain = run(
-            ["env", "-u", "RIVET_STATE_URL", "-u", "RIVET_GATE_STATE_URL", "-u", "RIVET_TEST_STATE_URL",
-             "cargo", "nextest", "run", "--no-fail-fast", "--manifest-path", str(ROOT / "Cargo.toml")],
+            [*OFFLINE_ENV, "cargo", "nextest", "run", "--no-fail-fast", "--manifest-path", str(ROOT / "Cargo.toml")],
             env={"RIVET_SKIP_LOG": str(skip_log)},
             timeout=NO_TIMEOUT,
         )
@@ -1754,8 +1757,7 @@ def verify_live_only_coverage(led: Ledger) -> None:
     skip_log.write_text("")
     with led.split("live-only coverage llvm-cov battery"):
         build = run(
-            ["env", "-u", "RIVET_STATE_URL", "-u", "RIVET_GATE_STATE_URL", "-u", "RIVET_TEST_STATE_URL",
-             "cargo", "llvm-cov", "nextest", "--no-fail-fast", "--lcov", "--output-path", str(lcov)],
+            [*OFFLINE_ENV, "cargo", "llvm-cov", "nextest", "--no-fail-fast", "--lcov", "--output-path", str(lcov)],
             env={"RIVET_SKIP_LOG": str(skip_log)},
             timeout=NO_TIMEOUT,
         )

@@ -16,11 +16,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .core import Ledger, rivet_bin, run_lanes
-from .journeys import (  # noqa: F401  (they register the journeys)
-    exports,
-    loads,
-    recovery,
-)
+from .journeys import exports, loads, recovery  # noqa: F401
 from .journeys.stand import ENGINES, GCS
 from .journeys.walk import JOURNEYS, STOPPED, Step, keyed, walk
 from .regression import _require_prev_binary
