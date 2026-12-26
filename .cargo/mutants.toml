@@ -521,8 +521,6 @@ exclude_re = [
     "replace nullable_through_views -> Result<Option<bool>> with ",
     "replace introspect_pg_on -> Result<crate::source::TableIntrospection> with ",
     "replace pg_fetch_numeric_catalog_hints -> crate::error::Result<Option<HashMap<String, \\(u8, i8\\)>>> with ",
-    # 2026-10-31 #728: `note_statement` only sets `in_transaction` and `grants_pending`, both live-only; the live_cdc_column_grants:: cells kill its stub.
-    "replace MysqlChangeStream::note_statement with \\(\\)",
     # 2026-11-18 readable_columns: live catalog read; witness live_cdc_column_grants::a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql (RED in the 2026-11-15 stub run).
     "^crates/rivet-source-mysql/src/mysql/column_grants\\.rs:\\d+:\\d+: replace readable_columns \\-> Result<Vec<String>> with .*$",
     # 2026-11-18 readable_columns_of: live catalog read; witness live_cdc_column_grants::a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql (RED in the 2026-11-15 stub run).

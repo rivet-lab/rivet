@@ -135,7 +135,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         "crates/rivet-source-mysql/src/mysql/cdc.rs::fill",
         0,
         0,
-        3,
+        2,
         0,
     ),
     (
