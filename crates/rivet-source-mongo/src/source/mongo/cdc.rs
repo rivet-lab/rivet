@@ -1155,8 +1155,8 @@ impl ChangeStream for MongoChangeStream {
         Position::new(self.ids.delivered.stamp_checkpoint(position.json().clone()))
     }
 
-    fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
-        crate::source::cdc::RowImage::Whole
+    fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
+        Ok(crate::source::cdc::RowImage::Whole)
     }
 
     fn retention_warnings(&mut self) -> Vec<String> {
@@ -2038,7 +2038,10 @@ mod stream_answer_tests {
             None,
         )
         .expect("a stream opens on the fake server");
-        assert_eq!(stream.row_image(&["t".to_string()]), RowImage::Whole);
+        assert_eq!(
+            stream.row_image(&["t".to_string()]).unwrap(),
+            RowImage::Whole
+        );
         assert_eq!(stream.retention_warnings(), Vec::<String>::new());
         assert_eq!(stream.resolved_identity("t"), None);
         assert_eq!(stream.readable_columns("t"), None);
