@@ -1,5 +1,6 @@
 //! Per-export configuration: query/table/mode, chunking, format, destination link.
 
+use anyhow::OrCode as _;
 use std::path::Path;
 
 use schemars::JsonSchema;
@@ -593,7 +594,8 @@ impl ExportConfig {
                         );
                     }
                 }
-                let raw = std::fs::read_to_string(&joined)?;
+                let raw = std::fs::read_to_string(&joined)
+                    .or_code(&crate::error::codes::CONFIG_FILE_UNREADABLE)?;
                 resolve_vars(&raw, params).map(|q| (q, Some(raw)))
             }
             (Some(_), Some(_)) => {

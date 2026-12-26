@@ -9,8 +9,9 @@ use super::pgoutput::{Cell, retyped_refusal};
 use super::retyped::{Asked, Cast, TypeNow, place, print_casts};
 use super::td_line::{Line, LineOp, RawColumn, split_qualified_ident, tokenize};
 use crate::connect::postgres::read_pinned_text;
-use crate::error::Result;
+use crate::error::{Result, codes};
 use crate::source::cdc::ChangeEvent;
+use anyhow::OrCode as _;
 
 /// The columns of `$1`.`$2` as the catalog holds them, each with the label a log line gives its type.
 const COLUMNS_NOW_SQL: &str = "\
@@ -171,7 +172,8 @@ impl RetypedText {
             return Ok(());
         }
         self.read_again.insert(at.clone());
-        let rows = read_pinned_text(client, |c| c.query(COLUMNS_NOW_SQL, &[&at.0, &at.1]))?;
+        let rows = read_pinned_text(client, |c| c.query(COLUMNS_NOW_SQL, &[&at.0, &at.1]))
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         let columns = rows
             .iter()
             .map(|r| {
@@ -259,7 +261,8 @@ impl RetypedText {
             return Ok(());
         }
         let labels: Vec<&String> = unmet.into_iter().collect();
-        let rows = read_pinned_text(client, |c| c.query(BUILT_IN_SQL, &[&labels]))?;
+        let rows = read_pinned_text(client, |c| c.query(BUILT_IN_SQL, &[&labels]))
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         self.built_in
             .extend(labels.into_iter().map(|l| (l.clone(), None)));
         for r in rows {

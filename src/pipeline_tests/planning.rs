@@ -17,7 +17,7 @@ fn the_plan_coder_names_a_missing_relation_and_keeps_any_other_error() {
     let missing = || {
         let (url, _queries) = answering_server(Answer::Error("42P01"));
         let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
-        anyhow::Error::new(client.query("SELECT 1", &[]).unwrap_err())
+        anyhow::Error::uncoded(client.query("SELECT 1", &[]).unwrap_err())
     };
     let export = crate::config::sample_export("orders");
     let coded = missing_relation_of(&export)(missing());

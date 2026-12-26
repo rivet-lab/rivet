@@ -410,7 +410,7 @@ pub struct Decl {
 pub fn owes_a_row(matrix: Matrix, code: Code) -> bool {
     match code.kind {
         ErrorKind::Refusal => matches!(matrix, Matrix::FailLoud | Matrix::Sabotage),
-        ErrorKind::Integrity | ErrorKind::Internal => matrix == Matrix::FailLoud,
+        ErrorKind::Integrity | ErrorKind::Drift | ErrorKind::Internal => matrix == Matrix::FailLoud,
         ErrorKind::Busy => matrix == Matrix::Sabotage,
         ErrorKind::Usage | ErrorKind::Environment(_) | ErrorKind::Transient => false,
     }
@@ -1610,6 +1610,46 @@ define_scenarios! {
             file: "tests/live/live_load_missing_part.rs",
             body: "a_chunked_load_over_a_short_part",
             stem: "refusal_load_short_part_chunked",
+        }),
+    };
+    RunQualityFailed => {
+        matrix: FailLoud,
+        id: "run_quality_failed",
+        what: "RIVET_RUN_QUALITY_FAILED: an export under its `quality: row_count_min` exits 3 and publishes no `_SUCCESS`",
+        codes: &[codes::RUN_QUALITY_FAILED],
+        body: Body::External(External {
+            file: "tests/live/sec_exit_codes.rs",
+            test: "quality_gate_failure_exits_data_integrity_3",
+        }),
+    };
+    RunReconcileMismatch => {
+        matrix: FailLoud,
+        id: "run_reconcile_mismatch",
+        what: "RIVET_RUN_RECONCILE_MISMATCH: `rivet reconcile` over a source that lost a row since the export exits 3",
+        codes: &[codes::RUN_RECONCILE_MISMATCH],
+        body: Body::External(External {
+            file: "tests/live/sec_exit_codes.rs",
+            test: "reconcile_mismatch_exits_data_integrity_3",
+        }),
+    };
+    RunRetryWouldDuplicate => {
+        matrix: FailLoud,
+        id: "run_retry_would_duplicate",
+        what: "RIVET_RUN_RETRY_WOULD_DUPLICATE: a transient failure after parts were written, in a mode that cannot tell which rows it delivered, is not retried",
+        codes: &[codes::RUN_RETRY_WOULD_DUPLICATE],
+        body: Body::External(External {
+            file: "crates/rivet-pipeline/src/pipeline/single.rs",
+            test: "duplicate_guard_is_typed_data_integrity_exit_3",
+        }),
+    };
+    RunSchemaDrift => {
+        matrix: FailLoud,
+        id: "run_schema_drift",
+        what: "RIVET_RUN_SCHEMA_DRIFT: a column retyped at the source since the stored baseline exits 4 under `on_schema_drift: fail`",
+        codes: &[codes::RUN_SCHEMA_DRIFT],
+        body: Body::External(External {
+            file: "crates/rivet-pipeline/src/pipeline/schema_drift.rs",
+            test: "the_chunked_gate_judges_the_catalog_mappings_against_the_stored_baseline",
         }),
     };
     RefusalPlanArtifactStale => {

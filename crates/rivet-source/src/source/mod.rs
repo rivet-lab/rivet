@@ -446,7 +446,7 @@ pub fn code_a_missing_relation(
 
 /// An uncoded read failure as `RIVET_SOURCE_QUERY_FAILED`, the code `rivet check` gives a refused statement, with the failure kept in the chain for its retry verdict; a coded one passes unchanged.
 pub fn code_read_failure(err: anyhow::Error) -> anyhow::Error {
-    let coded = crate::error::error_code(&err).is_some();
+    let coded = crate::error::named_code(&err).is_some();
     if seeded!("refused-read-uncoded-on-run", true, coded) {
         return err;
     }
@@ -526,6 +526,12 @@ impl std::fmt::Display for ProbeDone {
 }
 
 impl std::error::Error for ProbeDone {}
+
+impl crate::error::Coded for ProbeDone {
+    fn code(&self) -> crate::error::Code {
+        crate::error::codes::INTERNAL_SOURCE_INVARIANT
+    }
+}
 
 /// A sink that ends the export after the first converted batch.
 struct FirstBatchProbe;
@@ -972,11 +978,11 @@ mod missing_relation_tests {
             .expect_err("the server refuses every statement");
         drop(client);
         drop(queries);
-        anyhow::Error::new(err)
+        anyhow::Error::uncoded(err)
     }
 
     fn mysql_error(code: u16, message: &str) -> anyhow::Error {
-        anyhow::Error::new(::mysql::Error::MySqlError(::mysql::MySqlError {
+        anyhow::Error::uncoded(::mysql::Error::MySqlError(::mysql::MySqlError {
             state: "42S02".to_string(),
             message: message.to_string(),
             code,
@@ -1502,7 +1508,7 @@ mod read_export_tests {
     #[test]
     fn a_dropped_connection_keeps_its_transient_exit_under_the_code() {
         let err = read(
-            || anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+            || anyhow::Error::uncoded(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
             "",
         );
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 2);

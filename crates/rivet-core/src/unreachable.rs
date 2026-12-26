@@ -49,11 +49,11 @@ impl Surface {
     }
 
     /// The code of a connect that never reached the server.
-    fn unreachable_code(self) -> Code {
+    fn unreachable_code(self) -> &'static Code {
         match self {
-            Surface::Source => codes::SOURCE_CONNECT_FAILED,
-            Surface::ClickhouseLoad | Surface::BigQueryApi => codes::LOAD_WAREHOUSE_UNAVAILABLE,
-            Surface::SecretManager => codes::CONFIG_GCP_SECRET_UNREADABLE,
+            Surface::Source => &codes::SOURCE_CONNECT_FAILED,
+            Surface::ClickhouseLoad | Surface::BigQueryApi => &codes::LOAD_WAREHOUSE_UNAVAILABLE,
+            Surface::SecretManager => &codes::CONFIG_GCP_SECRET_UNREADABLE,
         }
     }
 
@@ -101,23 +101,35 @@ pub fn tls_handshake_failed(
     err.context(TlsHandshakeFailed::new(text, code))
 }
 
+/// True when a TLS alert, a bad certificate or a reply that is no TLS record is what stopped `err`.
+fn stopped_by_tls(err: &(dyn std::error::Error + 'static)) -> bool {
+    if err.is::<rustls::Error>() {
+        return true;
+    }
+    let wrapped = err.downcast_ref::<std::io::Error>();
+    match wrapped.and_then(std::io::Error::get_ref) {
+        Some(inner) => stopped_by_tls(inner),
+        None => err.source().is_some_and(stopped_by_tls),
+    }
+}
+
 /// A failed HTTP send to `url`: a connect that never reached the server reads through the connect seam, any other failure passes through as the client gave it.
 pub fn describe_http_error(url: &str, surface: Surface, err: reqwest::Error) -> anyhow::Error {
     if seeded!("http-connect-verdict-dropped", false, true) && err.is_connect() {
-        return describe_unreachable(url, surface, anyhow::Error::new(err.without_url()));
+        let by_tls = stopped_by_tls(&err);
+        let err = anyhow::Error::surfaced(surface.unreachable_code(), err.without_url());
+        return match by_tls {
+            true => tls_handshake_failed(err, Some(&endpoint(url)), surface),
+            false => describe_unreachable(url, surface, err),
+        };
     }
-    anyhow::Error::new(err)
+    anyhow::Error::surfaced(surface.unreachable_code(), err)
 }
 
 /// The error with its unreachable-host hint and the code of the surface that dialled, before any connect code of a caller is put on it.
 pub fn describe_unreachable(url: &str, surface: Surface, err: anyhow::Error) -> anyhow::Error {
     let text = format!("{err:#}").to_ascii_lowercase();
-    let (host, port) = url_host_port(url);
-    let at = if port.is_empty() {
-        host.clone()
-    } else {
-        format!("{host}:{port}")
-    };
+    let (host, at) = (url_host_port(url).0, endpoint(url));
     if is_tls_handshake_failure(&text) {
         return tls_handshake_failed(err, Some(&at), surface);
     }
@@ -152,15 +164,18 @@ pub fn describe_unreachable(url: &str, surface: Surface, err: anyhow::Error) -> 
     let code = seeded!(
         "surface-code-read-from-marker-type",
         codes::SOURCE_CONNECT_FAILED,
-        surface.unreachable_code()
+        *surface.unreachable_code()
     );
     let marker = UnreachableTarget::new(format!("{hint} (driver: {err:#})"), kind, code);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the unreachable-target marker carries its own Code"
-    )]
-    let uncoded = anyhow::Error::msg(marker);
-    uncoded
+    anyhow::Error::new(marker)
+}
+
+/// The `host:port` a connection URL dials, or the host alone when it names no port.
+fn endpoint(url: &str) -> String {
+    match url_host_port(url) {
+        (host, port) if port.is_empty() => host,
+        (host, port) => format!("{host}:{port}"),
+    }
 }
 
 /// The `(host, port)` of a connection URL; the port is empty when the URL has none.
@@ -172,5 +187,30 @@ pub fn url_host_port(url: &str) -> (String, String) {
             (h.trim_matches(['[', ']']).to_string(), p.to_string())
         }
         _ => (first.trim_matches(['[', ']']).to_string(), String::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+
+    /// A server that answers a TLS hello in plaintext is a failed handshake: the warehouse refuses, and no retry is offered.
+    #[test]
+    fn a_plaintext_server_behind_an_https_url_is_a_failed_handshake() {
+        let listener = crate::test_stub::bind();
+        let url = format!("https://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+        });
+        let err = crate::http::test_client().get(&url).send().unwrap_err();
+        let said = describe_http_error(&url, Surface::ClickhouseLoad, err);
+        crate::error::assert_coded(&said, codes::LOAD_WAREHOUSE_REJECTED.id, 1);
+        assert!(
+            format!("{said:#}").contains("does not speak TLS"),
+            "{said:#}"
+        );
     }
 }

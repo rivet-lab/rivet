@@ -39,6 +39,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_CONFIG_MODE_SETTING_INVALID` | usage | 1 | add the setting the export's mode requires, or remove the setting the mode does not take, as the message names |
 | `RIVET_CONFIG_DESTINATION_AUTH_INVALID` | usage | 1 | configure one complete auth mode for the destination (keys, a credentials file, or `allow_anonymous`) and drop the others |
 | `RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE` | usage | 1 | drop `endpoint:` to use the provider default, or point it at a loopback emulator with `allow_anonymous: true` |
+| `RIVET_CONFIG_SOURCE_TLS_REQUIRED` | usage | 1 | add `source.tls: { mode: verify-full }` (with `ca_file:` for a private CA), or `source.tls: { mode: disable }` on a network path that is already trusted |
 | `RIVET_CONFIG_REMOTE_PLAINTEXT` | usage | 1 | use an `https://` URL, or point it at a loopback host; a ClickHouse `load.url` on a trusted network may opt in with `load.allow_plaintext: true` |
 | `RIVET_CONFIG_VALUE_OUT_OF_RANGE` | usage | 1 | set the value in the range or form the message names, and set only one of two mutually exclusive sizing knobs |
 | `RIVET_CONFIG_CDC_SHAPE_INVALID` | usage | 1 | list each captured table once, in a shape this source and destination take, with at most one baseline per table |
@@ -52,9 +53,11 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_SOURCE_STATEMENT_TIMEOUT` | environment | 1 | raise `tuning.statement_timeout_s`, or narrow the chunk |
 | `RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND` | refusal | 5 | cursor on a column at microsecond precision or coarser, or cast the cursor to TIMESTAMP(6) in a curated query |
 | `RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT` | refusal | 5 | re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run |
+| `RIVET_SOURCE_CDC_CHECKPOINT_NOT_STORED` | environment | 2 if its cause is transient, else 1 | make the checkpoint file the message names and its directory readable and writable, free disk space, then run again: the stream goes on from the position last stored |
 | `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` | refusal | 5 | give the export a `cdc.checkpoint` (or the `rivet cdc` command a `--checkpoint`) of its own and keep the shared file, the other stream's position; with `cdc.initial: snapshot` an export's first run re-reads every table |
 | `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` | refusal | 5 | restore the checkpoint file, or re-baseline the stream: delete it, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run |
 | `RIVET_SOURCE_CDC_LOG_GAP` | refusal | 5 | restore the missing log, or re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run |
+| `RIVET_SOURCE_CDC_LOG_SET_CHANGED` | environment | 2 | run the export again: nothing past the last delivered change was checkpointed; if it repeats, give the database larger online redo logs so a switch does not overtake the read |
 | `RIVET_SOURCE_CDC_TRUNCATED` | refusal | 5 | re-baseline the stream: delete the checkpoint (PostgreSQL: first advance the slot past the truncate), empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run |
 | `RIVET_SOURCE_CDC_UNDECODABLE` | refusal | 5 | re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run |
 | `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` | refusal | 5 | leave the column out of the capture (SQL Server: @captured_column_list), then re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run |
@@ -70,6 +73,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_CLI_CHECK_REPORTED_ERRORS` | environment | 1 | fix what the ERROR lines above name (the source, the state, the destination), then run `rivet check` again |
 | `RIVET_STATE_URL_TLS_REQUIRED` | refusal | 5 | add `?sslmode=require` (or `verify-ca` / `verify-full`) to `RIVET_STATE_URL` with TLS enabled on the state server, or `?sslmode=disable` to accept plaintext on a private network |
 | `RIVET_STATE_NOT_WRITABLE` | environment | 2 if its cause is transient, else 1 | make the state database writable (the SQLite file and its directory, a read-only filesystem, a read-only role) and run again; the export did not start |
+| `RIVET_STATE_RECORD_UNREADABLE` | environment | 1 | restore the state database from its backup: the row the message names was changed by hand or damaged |
 | `RIVET_STATE_CURSOR_NOT_STORED` | environment | 2 if its cause is transient, else 1 | repair the state database before the next run; the rows are delivered, and the next run delivers them again from the previous cursor |
 | `RIVET_STATE_SCHEMA_NEWER` | refusal | 5 | upgrade rivet, or point this binary at a state DB it created |
 | `RIVET_STATE_BACKUP_FAILED` | environment | 2 if its cause is transient, else 1 | free disk space or make the state writable for the copy (SQLite: the directory beside the state file; PostgreSQL: CREATE on the database) and run again; the state was not migrated, and the previous rivet release still opens it |
@@ -144,6 +148,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_WAREHOUSE_ACCESS_DENIED` | environment | 1 | grant the load's identity the warehouse permission the message names |
 | `RIVET_LOAD_WAREHOUSE_OBJECT_NOT_FOUND` | environment | 1 | create the dataset or database the load writes into, or correct the names of the `load:` target |
 | `RIVET_LOAD_WAREHOUSE_REJECTED` | environment | 2 if its cause is transient, else 1 | read the warehouse's reason in the message and fix what it names, then re-run |
+| `RIVET_LOAD_WAREHOUSE_WAIT_EXPIRED` | environment | 1 | check the job the message names in the warehouse before running again: it may still be running, and an append would land twice |
 | `RIVET_LOAD_WAREHOUSE_UNAVAILABLE` | transient | 2 | re-run the same command later; the warehouse failed with a transient error (HTTP 5xx or 429, or a job reason it documents as retryable) that rivet's retries did not outlast |
 | `RIVET_LOAD_WAREHOUSE_ANSWER_UNREADABLE` | internal | 6 | the warehouse answered in a shape rivet does not read — report it with the message |
 | `RIVET_INTERNAL_LOAD_INVARIANT` | internal | 6 | a load invariant did not hold — a bug; report it with the message |
@@ -183,6 +188,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_STATE_CHUNK_RUN_MISSING` | usage | 1 | set `chunk_checkpoint: true` and run the export before `rivet reconcile` |
 | `RIVET_STATE_CHUNK_RUN_UNFINISHED` | refusal | 5 | `rivet run … --resume` continues the unfinished chunk run; `rivet state reset-chunks` abandons it |
 | `RIVET_DEST_MANIFEST_MISSING` | usage | 1 | finish the export (a complete run writes `manifest.json` at the prefix) before `rivet repair` |
+| `RIVET_DEST_REQUEST_FAILED` | environment | 2 if its cause is transient, else 1 | check the destination the message names: its bucket or directory, the credential's rights on it, the free space and the network path |
 | `RIVET_DEST_MANIFEST_NOT_WRITTEN` | environment | 2 if its cause is transient, else 1 | restore write access to the destination prefix and run again; until a run completes, no manifest names the parts already there |
 | `RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN` | environment | 2 if its cause is transient, else 1 | restore write access to the destination prefix and run again: the data is delivered and a manifest names it, so a rerun is safe and writes `_SUCCESS` |
 | `RIVET_DEST_OBJECT_NOT_FOUND` | environment | 2 | run again: the object vanished between rivet's two reads of it; if it repeats, check what else writes to the prefix |
@@ -193,6 +199,11 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_DEST_CONTROL_ARTIFACT_INVALID` | refusal | 5 | inspect the manifest at the prefix: one rivet wrote parses and is small; restore or remove it, then run again |
 | `RIVET_DEST_PART_ROWS_MISMATCH` | integrity | 3 | stop and report it: a writer bug or a damaged disk; the part was not committed |
 | `RIVET_RUN_UNITS_FAILED` | environment | 2 if its cause is transient, else 1 | fix the first cause the message names and run again; a checkpointed run resumes from where it stopped |
+| `RIVET_RUN_PART_NOT_WRITTEN` | environment | 2 if its cause is transient, else 1 | free space in the temporary directory (`TMPDIR`) and check its write permission, then run again; no part of the failed write reached the destination |
+| `RIVET_RUN_RECONCILE_MISMATCH` | integrity | 3 | compare the counts the output names before loading the run: rows changed in the source while the export read it, or rows are missing |
+| `RIVET_RUN_QUALITY_FAILED` | integrity | 3 | check the rows the message names at the source, or change the export's `quality:` rule if it is wrong; `rivet load` does not read the run |
+| `RIVET_RUN_RETRY_WOULD_DUPLICATE` | integrity | 3 | run `rivet reconcile` to see what was delivered, then run the export again into a clean prefix, or use a mode with a checkpoint |
+| `RIVET_RUN_SCHEMA_DRIFT` | drift | 4 | review the columns the message counts, then set `on_schema_drift: warn` to accept them, or put the source table back |
 | `RIVET_RUN_RECONCILE_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run the export again, or drop `--reconcile`; the parts are at the destination, but the run is recorded failed and `rivet load` does not read them |
 | `RIVET_INTERNAL_RUN_INVARIANT` | internal | 6 | a run invariant did not hold — a bug; report it with the message |
 | `RIVET_CONFIG_SOURCE_URL_INVALID` | usage | 1 | write the source URL in the form the message shows (`<scheme>://user:password@host:port/<database or service>`) |

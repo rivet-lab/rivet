@@ -375,10 +375,10 @@ mod tests {
                 return Ok(());
             }
             let ids = arrow::array::Int64Array::from(vec![1, 2, 3]);
-            sink.on_batch(&arrow::record_batch::RecordBatch::try_new(
-                schema,
-                vec![std::sync::Arc::new(ids)],
-            )?)
+            sink.on_batch(
+                &arrow::record_batch::RecordBatch::try_new(schema, vec![std::sync::Arc::new(ids)])
+                    .map_err(anyhow::Error::uncoded)?,
+            )
         })
     }
 

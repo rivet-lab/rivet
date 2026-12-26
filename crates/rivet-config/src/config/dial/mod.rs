@@ -38,6 +38,11 @@ impl std::fmt::Display for TlsRequiredError {
     }
 }
 impl std::error::Error for TlsRequiredError {}
+impl crate::error::Coded for TlsRequiredError {
+    fn code(&self) -> crate::error::Code {
+        crate::error::codes::CONFIG_SOURCE_TLS_REQUIRED
+    }
+}
 
 /// Refuse a plaintext or trust-any-cert dial of a non-loopback host that has no `tls:` block, before any network I/O (CWE-319 / CWE-295); an explicit `tls:` block, `mode: disable` included, is never refused.
 pub fn require_tls_or_loopback(url: &str, tls: Option<&TlsConfig>) -> Result<()> {

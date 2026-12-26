@@ -1000,7 +1000,7 @@ fn a_killed_childs_entry_is_the_target_shape_until_the_parent_fills_it() {
 #[test]
 fn today_the_exit_of_an_untyped_fold_follows_its_text_documents_two_requirements() {
     let killed = |name: &str| {
-        classify_exit(&anyhow::anyhow!(
+        classify_exit(&rivet_core::test_anyhow!(
             "export '{name}' exited with status signal"
         ))
     };
@@ -1010,8 +1010,8 @@ fn today_the_exit_of_an_untyped_fold_follows_its_text_documents_two_requirements
 
     let load = fixture("json_errors_load.json");
     let text = |i: usize| load["failures"][i]["message"].as_str().unwrap().to_string();
-    assert_eq!(classify_exit(&anyhow::anyhow!(text(1))), 2);
-    let folded = anyhow::anyhow!(text(1)).context(format!(
+    assert_eq!(classify_exit(&rivet_core::test_anyhow!("{}", text(1))), 2);
+    let folded = rivet_core::test_anyhow!("{}", text(1)).context(format!(
         "2 load(s) failed; representative error follows (also: {})",
         text(0)
     ));
