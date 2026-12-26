@@ -869,12 +869,7 @@ impl MysqlChangeStream {
         columns_from_grants: bool,
     ) -> Result<()> {
         let mut conn = connect_conn(url, tls)?;
-        Self::refuse_unmet_prerequisites_on(&mut conn, configured_tables)?;
-        seeded!(
-            "check-skips-the-right-to-read-the-log",
-            Ok(()),
-            Self::refuse_an_unreadable_log(&mut conn, mode)
-        )?;
+        Self::refuse_unmet_prerequisites_on(&mut conn, configured_tables, mode)?;
         crate::source::cdc::refuse_a_partial_image(
             crate::config::SourceType::Mysql,
             Self::row_image_on(&mut conn)?,
@@ -889,11 +884,17 @@ impl MysqlChangeStream {
     fn refuse_unmet_prerequisites_on(
         conn: &mut mysql::Conn,
         configured_tables: &[String],
+        mode: DrainMode,
     ) -> Result<()> {
         Self::refuse_nameless_binlog(conn)?;
         refuse_compressed_binlog(conn)?;
         refuse_replica_without_relog(conn)?;
-        Self::check_configured_tables_are_routable(conn, configured_tables)
+        Self::check_configured_tables_are_routable(conn, configured_tables)?;
+        seeded!(
+            "check-skips-the-right-to-read-the-log",
+            Ok(()),
+            Self::refuse_an_unreadable_log(conn, mode)
+        )
     }
 
     /// Refuse a login that may not dump the binlog or, for a bounded drain, ask where it ends, by statements that need the same rights.
@@ -1048,7 +1049,7 @@ impl MysqlChangeStream {
     ) -> Result<Self> {
         let mut conn = connect_conn(url, tls)?;
         if seeded!("cdc-anchor-written-before-the-refusal", false, true) {
-            Self::refuse_unmet_prerequisites_on(&mut conn, &configured_tables)?;
+            Self::refuse_unmet_prerequisites_on(&mut conn, &configured_tables, mode)?;
         }
         let identity = Self::server_identity(&mut conn)?;
         Self::open_on(
@@ -1489,7 +1490,7 @@ impl MysqlChangeStream {
         spill_dir: Option<std::path::PathBuf>,
     ) -> Result<Self> {
         let mut conn = connect_conn(url, tls)?;
-        Self::refuse_unmet_prerequisites_on(&mut conn, &configured_tables)?;
+        Self::refuse_unmet_prerequisites_on(&mut conn, &configured_tables, mode)?;
         let readable = Self::readable_on(&mut conn, &configured_tables, resolved_grants.is_some())?;
         if let (Some(read), Some(resolved)) = (&readable, &resolved_grants) {
             Self::refuse_grants_moved_since_resolved(&configured_tables, resolved, read)?;
@@ -1539,7 +1540,7 @@ impl MysqlChangeStream {
             Self::write_anchor(path, &file, pos, &identity)?;
         }
         if seeded!("cdc-anchor-written-before-the-refusal", true, false) {
-            Self::refuse_unmet_prerequisites_on(&mut conn, &configured_tables)?;
+            Self::refuse_unmet_prerequisites_on(&mut conn, &configured_tables, mode)?;
             if !projecting {
                 Self::refuse_absent_tables_on(&mut conn, &configured_tables)?;
             }
