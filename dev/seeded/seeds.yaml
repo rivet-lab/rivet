@@ -5418,6 +5418,18 @@ seeds:
           - "lib:a_dead_holder_on_this_host_is_recognised_and_nothing_else_is"
       sqlite-state:
         na: the SQLite lease is an flock on a sidecar file that the kernel drops with its holder; there is no holder row naming a host to misjudge
+  - name: lease-of-another-container-taken
+    class: "a run lease whose holder is alive in another container under the same host name is judged by a local pid probe, so the second container takes it and both runs deliver"
+    history: "2026-12-26 on main 10ee00d95: two containers with one host name and one PostgreSQL state; the second run took the lease of the live one, exit 0, and the folder held 90 rows of a 45-row table (fixed by recording the boot and the pid namespace in the holder id)"
+    scope: state
+    switch: lease-of-another-container-taken
+    engines:
+      postgres-state:
+        cells:
+          - a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_postgres
+          - "lib:a_holder_in_another_container_of_the_same_host_name_is_not_dead_here"
+      sqlite-state:
+        na: the SQLite lease is an flock on a sidecar file that the kernel drops with its holder; no pid is probed
   - name: repair-under-a-changed-chunk-plan
     class: "`reconcile` and `repair` read the stored chunk run without comparing the chunk plan it was planned under with the config, so after a `chunk_column` edit they re-read the stored windows on the new column and a repair supersedes parts: the manifest lists fewer rows than the source has"
     history: "2026-10-16 - P-21 (live_reconcile_repair): a repair --execute after chunk_column was edited from id to other_id left the manifest listing 39 rows over 39 distinct ids for 40 source ids, exit 0, on main through 0.31.0; fixed by routing reconcile and repair through the check `run --resume` already runs (`chunked::refuse_changed_chunk_plan`, via `reconcile_cmd::latest_chunk_run_under_this_plan`)"

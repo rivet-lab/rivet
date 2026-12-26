@@ -1922,7 +1922,7 @@ scenarios:
     oracle: { test: a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill_oracle }
 
   - id: dead_owner_on_another_host
-    what: "the run lease of a killed range run naming an owner on a host that is gone (Postgres state): the run is refused twice, and waiting the lease out delivers the source"
+    what: "the run lease of a killed range run naming an owner on a host that is gone, and then one in another container under this host name (Postgres state): the run is refused twice, and waiting the lease out delivers the source"
     needs: [mode_chunked]
     postgres: { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_postgres }
     mysql: { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_mysql }
