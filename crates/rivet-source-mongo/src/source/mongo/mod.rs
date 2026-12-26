@@ -815,6 +815,15 @@ impl Catalog for MongoSource {
         Ok(Vec::new())
     }
 
+    fn filled_without_a_change(
+        &mut self,
+        _table: TableName<'_>,
+        _added: &[String],
+        _under_grants: bool,
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        Ok(Vec::new())
+    }
+
     fn captured_relations(
         &mut self,
         _captured: &[String],
@@ -1220,6 +1229,27 @@ mod tests {
         let url = fake.url("db").replace("TimeoutMS=5000", "TimeoutMS=500");
         let answered = said(&format!("{url}&replicaSet=other"));
         assert!(!answered.contains("no answer from"), "{answered}");
+    }
+
+    /// The server's code 18 refuses the login and another code does not; a seed list no resolver knows is an unknown host.
+    #[test]
+    fn a_refused_command_or_lookup_names_its_cause() {
+        let cause = |e: mongodb::error::Error| {
+            let met = Err::<(), _>(e).or_code(&codes::SOURCE_QUERY_FAILED);
+            let url = "mongodb://127.0.0.1:1/db?serverSelectionTimeoutMS=300";
+            dial_cause(url, false, &Heartbeat::Answered, &met.unwrap_err())
+        };
+        let refused = |code: i32| {
+            let said = serde_json::json!({ "code": code, "errmsg": "no" });
+            let refusal = serde_json::from_value(said).unwrap();
+            mongodb::error::Error::from(mongodb::error::ErrorKind::Command(refusal))
+        };
+        assert_eq!(cause(refused(18)), ConnectCause::LoginRefused);
+        assert_eq!(cause(refused(13)), ConnectCause::Other);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let unknown = ClientOptions::parse("mongodb+srv://nosuch.host.invalid/db");
+        let unknown = rt.block_on(async { unknown.await }).unwrap_err();
+        assert_eq!(cause(unknown), ConnectCause::HostUnknown);
     }
 
     /// A URL the driver cannot parse is refused before any server is asked, so nothing says a server gave no answer.

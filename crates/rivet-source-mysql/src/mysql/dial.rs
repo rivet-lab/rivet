@@ -130,6 +130,12 @@ mod tests {
         }
     }
 
+    /// The address keeps the host and the port and never the login.
+    #[test]
+    fn the_address_names_the_server_without_the_login() {
+        assert_eq!(address(URL), "mysql://127.0.0.1:1");
+    }
+
     /// A failure the driver raises itself is told by its type: no TLS on the server, a login method it does not speak, the socket under it.
     #[test]
     fn a_driver_failure_at_connect_names_its_cause() {

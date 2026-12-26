@@ -716,6 +716,15 @@ impl Catalog for MssqlSource {
         Ok(Vec::new())
     }
 
+    fn filled_without_a_change(
+        &mut self,
+        _table: TableName<'_>,
+        _added: &[String],
+        _under_grants: bool,
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        Ok(Vec::new())
+    }
+
     fn captured_relations(
         &mut self,
         _captured: &[String],

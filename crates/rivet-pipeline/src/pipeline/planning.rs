@@ -407,7 +407,7 @@ pub fn plan_run(
             continue;
         }
         let admitted = AdmittedStream::of(stream, state.as_ref(), shared, Asker::Rehearsal)
-            .and_then(AdmittedStream::rehearse)
+            .and_then(|admitted| admitted.rehearse(state.as_ref()))
             .and_then(|legs| {
                 refuse_recorded_unit(engines, state.as_ref(), config, export, config_dir, params)
                     .map(|()| legs)
@@ -997,6 +997,22 @@ mod tests {
         .unwrap();
         assert_eq!(planned.len(), 1);
         planned.remove(0).1
+    }
+
+    /// A source that cannot be opened stops the whole plan under `columns_from: grants`, which reads it first, and leaves each export its own verdict otherwise.
+    #[test]
+    fn an_unopened_source_stops_the_plan_only_under_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rivet.yaml");
+        let mut config = incremental_config(dir.path(), "updated_at", "out");
+        let mut planned = |policy| {
+            config.source.columns_from = policy;
+            let engines = crate::pipeline::TEST_ENGINES;
+            let (path, flags) = (path.to_str().unwrap(), PlanFlags::default());
+            plan_run(engines, &config, path, None, None, flags, false).map(|all| all.len())
+        };
+        assert_eq!(planned(None).unwrap(), 1);
+        assert!(planned(Some(crate::config::ColumnsFrom::Grants)).is_err());
     }
 
     /// The columns of every `export_state` row, in a fixed order, read from the SQLite file in `dir`.

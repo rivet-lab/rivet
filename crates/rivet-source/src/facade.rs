@@ -18,7 +18,7 @@ pub mod source {
         pub use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
     }
     pub mod catalog {
-        pub use crate::source::catalog::{Catalog, primary_key_of, primary_key_or_empty};
+        pub use crate::source::catalog::{Catalog, Filled, primary_key_of, primary_key_or_empty};
         #[cfg(any(test, feature = "testkit"))]
         pub mod scripted {
             pub use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
