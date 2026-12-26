@@ -326,6 +326,8 @@ fn i2_manifest_absent_before_record_file_is_called() {
             format: "parquet",
             compression: Some("zstd"),
             cursor_high: None,
+            content_fingerprint: "",
+            content_md5: "",
         })
         .unwrap();
 
@@ -350,6 +352,8 @@ fn i2_distinct_files_produce_distinct_manifest_entries() {
             format: "parquet",
             compression: None,
             cursor_high: None,
+            content_fingerprint: "",
+            content_md5: "",
         })
         .unwrap();
     state
@@ -362,6 +366,8 @@ fn i2_distinct_files_produce_distinct_manifest_entries() {
             format: "parquet",
             compression: None,
             cursor_high: None,
+            content_fingerprint: "",
+            content_md5: "",
         })
         .unwrap();
 
@@ -403,6 +409,8 @@ fn i7_prior_manifest_entries_survive_subsequent_record_file_calls() {
             format: "parquet",
             compression: None,
             cursor_high: None,
+            content_fingerprint: "",
+            content_md5: "",
         })
         .unwrap();
 
@@ -418,6 +426,8 @@ fn i7_prior_manifest_entries_survive_subsequent_record_file_calls() {
         format: "parquet",
         compression: None,
         cursor_high: None,
+        content_fingerprint: "",
+        content_md5: "",
     });
 
     // The first manifest entry must still be present — SQLite row-level durability

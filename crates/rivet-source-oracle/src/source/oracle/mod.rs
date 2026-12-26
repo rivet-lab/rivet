@@ -67,7 +67,11 @@ fn driver_class(e: &oracledb::Error) -> crate::error::retry::RetryClass {
     }
     match matches!(e.kind(), NotConnected | CallTimeoutExceeded) {
         true => TRANSIENT_RECONNECT,
-        false => classify_driver(e),
+        false => seeded!(
+            "interrupted-source-read-not-retried",
+            crate::error::retry::PERMANENT,
+            classify_driver(e)
+        ),
     }
 }
 
@@ -2023,6 +2027,22 @@ mod error_code_tests {
         assert!(!answer("v$system_event", 1031).unwrap());
         assert!(answer("v$sysstat", 1013).is_err());
         assert!(OracleSource::sample_harm_views("oracle://u:p@127.0.0.1:1/X", None).is_err());
+    }
+
+    /// A socket read a signal broke off is retried; bytes of the stream the driver cannot read are not.
+    #[test]
+    fn a_read_broken_off_by_a_signal_is_retried_and_an_undecodable_stream_is_not() {
+        use std::io::ErrorKind::{Interrupted, InvalidData};
+        for (kind, retried) in [(Interrupted, true), (InvalidData, false)] {
+            let failed: std::result::Result<(), _> =
+                Err(oracledb::Error::from(std::io::Error::from(kind)));
+            let err = failed.ora().unwrap_err();
+            assert_eq!(
+                crate::error::retry::classify_error(&err).is_transient(),
+                retried,
+                "{err:#}"
+            );
+        }
     }
 
     /// A malformed URL (usage), the driver's failures by phase (environment), an alias-less re-read column (usage) and an unsupported `tls.ca_file` (usage) carry their codes.

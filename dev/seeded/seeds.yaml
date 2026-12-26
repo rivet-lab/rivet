@@ -1864,6 +1864,23 @@ seeds:
       oracle:
         cells: [validate_does_not_pass_over_a_run_copy_the_store_withholds_oracle, "lib:an_unread_run_copy_is_could_not_verify"]
 
+  - name: resumed-part-declared-without-its-checksum
+    class: "a run continued after a crash declares the parts written before it with an empty content_md5 and content_fingerprint, so a changed part of the right size passes `rivet validate`"
+    history: "see #1349 and #1471 - the state's file_log kept only name, rows and size; range chunks and keyset with `chunk_checkpoint: true` and MongoDB with `resume: true`, every destination"
+    scope: source
+    switch: resumed-part-declared-without-its-checksum
+    engines:
+      postgres:
+        cells: [a_range_checkpoint_run_killed_at_each_point_recovers_postgres, a_keyset_checkpoint_run_killed_at_each_point_recovers_postgres, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_postgres, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+      mysql:
+        cells: [a_range_checkpoint_run_killed_at_each_point_recovers_mysql, a_keyset_checkpoint_run_killed_at_each_point_recovers_mysql, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_mysql, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+      mssql:
+        cells: [a_range_checkpoint_run_killed_at_each_point_recovers_mssql, a_keyset_checkpoint_run_killed_at_each_point_recovers_mssql, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_mssql, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+      mongo:
+        cells: [mongo_resume_crash_after_keyset_page_recovers_manifest_driven, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+      oracle:
+        cells: [a_range_checkpoint_run_killed_at_each_point_recovers_oracle, a_keyset_checkpoint_run_killed_at_each_point_recovers_oracle, a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_oracle, "lib:a_part_the_state_logged_is_declared_with_its_checksums"]
+
   - name: vanished-entry-fails-the-local-listing
     class: "a listing of a local destination fails when one of its files is removed or renamed between the read of the directory and the look at the file, so a run beside another writer stops with RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE, exit 1, though the file is gone as intended"
     history: "2026-12-25 - Nightly Recall run 51787727541, stand_pool_split_keyset_recovers_a_crash_postgres: two units of one `apply --pool --split` share a directory, one removes its dead run's part while the other lists; S3, GCS and Azure list with the metadata in one answer and have no such window"
@@ -3314,6 +3331,40 @@ seeds:
         na: "the drained frontier already moves the checkpoint to the open-time bound; mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap grades it"
       oracle:
         na: "save_frontier already moves the checkpoint to the position pinned at the open on every drained run"
+
+  - name: continuous-cdc-never-ends-over-a-silent-table
+    class: "a run in continuous mode that stays up never ends over a silent table: a change below the rollover stays in memory and is never delivered, and the checkpoint stays behind, so a restart is refused as a log gap once the server drops the older log"
+    history: "2026-12-25, the part #1777 and #1843 left out: `--stream` and `until_current: false` on MySQL and MongoDB on main; the owner's choice is to end the run"
+    scope: source
+    switch: continuous-cdc-never-ends-over-a-silent-table
+    engines:
+      postgres:
+        na: "an unbounded run exits on catch-up"
+      mysql:
+        cells: [retained_changes_removed_after_a_changes_run_are_refused_by_code_mysql]
+      mongo:
+        cells: [retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo]
+      mssql:
+        na: "an unbounded run exits on catch-up"
+      oracle:
+        na: "continuous mode is refused: RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED"
+
+  - name: continuous-cdc-quiet-table-leaves-the-checkpoint-behind
+    class: "an unbounded run that exits on catch-up leaves the checkpoint at the last change of a table that fell silent, so the next run is refused as a log gap once the server drops the older log"
+    history: "2026-12-25, the part #1777 and #1843 left out: `--stream` and `until_current: false` on SQL Server on main"
+    scope: source
+    switch: continuous-cdc-quiet-table-leaves-the-checkpoint-behind
+    engines:
+      postgres:
+        na: "the slot itself keeps the log, and an unbounded run releases it through release_empty_frontier"
+      mysql:
+        na: "an unbounded run ends through the seed continuous-cdc-never-ends-over-a-silent-table"
+      mongo:
+        na: "an unbounded run ends through the seed continuous-cdc-never-ends-over-a-silent-table"
+      mssql:
+        cells: [mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap]
+      oracle:
+        na: "continuous mode is refused: RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED"
 
   - name: stdout-drain-leaves-the-checkpoint-behind
     class: "one of two outputs of the same stream misses a fix of the other: `rivet cdc` to stdout read the log to its end and left the checkpoint at the last change it printed, so a quiet source was refused as a log gap once the server dropped the older log"
@@ -7946,6 +7997,23 @@ seeds:
       oracle:
         cells:
           - a_connection_cut_mid_read_is_retried_oracle
+
+  - name: interrupted-source-read-not-retried
+    class: "a signal that breaks off a socket read (a process stopped and continued) ends an Oracle export with exit 1 and its rows missing: the driver does not repeat the read, and rivet took the failure for a permanent one"
+    history: "2026-12-26 - Nightly Recall 51920178213, shard 5: a chunk lost with `oracle: stream operation failed: Interrupted system call (os error 4)`; reproduced on main 7f3077b18 with SIGSTOP and SIGCONT in full, chunked and incremental mode"
+    scope: source
+    switch: interrupted-source-read-not-retried
+    engines:
+      postgres:
+        na: "the driver reads through tokio, which waits on epoll and repeats an interrupted call; a_run_paused_while_it_waits_for_rows_delivers_each_once_postgres holds it"
+      mysql:
+        na: "mysql_common repeats a read that ends with Interrupted; a_run_paused_while_it_waits_for_rows_delivers_each_once_mysql holds it"
+      mssql:
+        na: "the driver reads through tokio, which waits on epoll and repeats an interrupted call; a_run_paused_while_it_waits_for_rows_delivers_each_once_mssql holds it"
+      oracle:
+        cells: ["lib:a_read_broken_off_by_a_signal_is_retried_and_an_undecodable_stream_is_not"]
+      mongo:
+        na: "the driver reads through tokio, which waits on epoll and repeats an interrupted call; a_run_paused_while_it_waits_for_rows_delivers_each_once_mongo holds it"
 
   - name: mongo-sharded-cdc-requests-pre-images-below-6-0
     class: a MongoDB CDC stream asks the server for pre-images whatever its version, and a sharded cluster before 6.0 refuses that option (error 51771), so every run on a sharded 4.4 or 5.0 cluster stops before reading a change

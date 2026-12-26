@@ -132,6 +132,8 @@ fn fresh_db_opens_and_is_functional_end_to_end() {
             format: "parquet",
             compression: Some("zstd"),
             cursor_high: None,
+            content_fingerprint: "",
+            content_md5: "",
         })
         .unwrap();
     assert_eq!(

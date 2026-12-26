@@ -2934,6 +2934,8 @@ mod tests {
             format: "parquet",
             compression: None,
             cursor_high: Some("3"),
+            content_fingerprint: "",
+            content_md5: "",
         })
         .unwrap();
         st
@@ -4346,6 +4348,8 @@ mod tests {
                 format: "parquet",
                 compression: None,
                 cursor_high: Some("1"),
+                content_fingerprint: "",
+                content_md5: "",
             })
             .unwrap();
         let anchored = || state.get_resume_run_id(name, &key.source).unwrap();
