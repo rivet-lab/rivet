@@ -249,6 +249,7 @@ pub(crate) fn refuse_unmet_prerequisites(
     let cfg = MssqlCdcConfig::of(url, capture_instance, fresh, tls)?;
     let mut session = Session::open(&cfg, tls)?;
     let relation = captured_relation(&mut session, capture_instance, tables)?;
+    refuse_an_absent_table(&mut session, tables)?;
     refuse_partial_with(
         &mut |sql| session.first_column(&sql),
         capture_instance,
@@ -630,6 +631,42 @@ fn capture_instance_absent(ci: &str, tables: &[String]) -> anyhow::Error {
     )
 }
 
+/// Why the server refused a read.
+#[derive(Debug, PartialEq, Eq)]
+enum ReadRefusal {
+    /// An object the statement names does not exist (Msg 208).
+    NoObject,
+    /// The login may not read it.
+    Denied,
+    /// Anything else, a lost connection among it.
+    Other,
+}
+
+impl ReadRefusal {
+    /// The refusal behind the server's error number `code`.
+    fn of(code: Option<u32>) -> Self {
+        match code {
+            Some(208) => Self::NoObject,
+            code if is_denied(code) => Self::Denied,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// The refusal of a database that change data capture is not enabled on.
+fn cdc_not_enabled(ci: &str) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        format!(
+            "sqlserver cdc: change data capture is not enabled on this database, so there is no \
+             capture instance '{ci}' to read. As a sysadmin: `EXEC sys.sp_cdc_enable_db`, enable \
+             CDC on each captured table (`sys.sp_cdc_enable_table`), then re-run. Disabling CDC \
+             on a database removes every capture instance with the changes it held: if it was \
+             enabled before, the next run says how to re-baseline the stream."
+        ),
+    )
+}
+
 /// The refusal of a `table:` that names another relation than its capture instance emits.
 fn capture_instance_mismatch(
     export: &str,
@@ -965,12 +1002,46 @@ pub(crate) fn refuse_a_lost_position(
         .map_err(poll_failure)
 }
 
+/// The error of a read the server failed for a reason of its own, with what change data capture needs set up.
+fn read_failed(e: tiberius::error::Error) -> anyhow::Error {
+    with_setup_hint(
+        anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
+        MSSQL_CDC_HINT,
+    )
+}
+
+/// Refuse the first of `tables` that the server does not hold; only a name the login sees no object behind is read, because a refused read is an error line in the log.
+fn refuse_an_absent_table(session: &mut Session, tables: &[String]) -> Result<()> {
+    for table in tables {
+        crate::source::cdc::validate_table_ident(table)?;
+        let named = literal(table);
+        let hidden = session.first_column(&format!(
+            "SELECT N'hidden' WHERE OBJECT_ID(N{named}) IS NULL"
+        ))?;
+        if hidden.is_empty() {
+            continue;
+        }
+        let Err(e) = session.sets(&format!("SELECT TOP 0 * FROM {table}")) else {
+            continue;
+        };
+        match ReadRefusal::of(e.code()) {
+            ReadRefusal::NoObject => {
+                return Err(crate::source::cdc::table_absent(
+                    "sqlserver",
+                    table,
+                    "a bare name is read in the login's default schema",
+                ));
+            }
+            ReadRefusal::Denied => {}
+            ReadRefusal::Other => return Err(read_failed(e)),
+        }
+    }
+    Ok(())
+}
+
 /// The relation capture instance `ci` emits changes for, refused when the database has no such instance or it follows none of `tables`.
-fn captured_relation(
-    Session { rt, client }: &mut Session,
-    ci: &str,
-    tables: &[String],
-) -> Result<Relation> {
+fn captured_relation(session: &mut Session, ci: &str, tables: &[String]) -> Result<Relation> {
+    let Session { rt, client } = &mut *session;
     let row = rt.block_on(async {
         client
             .query(
@@ -985,19 +1056,21 @@ fn captured_relation(
     });
     let meta: Option<(String, String)> = match row {
         Ok(None) => {
+            refuse_an_absent_table(session, tables)?;
             return Err(capture_instance_absent(ci, tables));
         }
         Ok(Some(row)) => row
             .get::<&str, _>(0)
             .zip(row.get::<&str, _>(1))
             .map(|(s, t)| (s.to_string(), t.to_string())),
-        Err(e) if is_denied(e.code()) => None,
-        Err(e) => {
-            return Err(with_setup_hint(
-                anyhow::Error::surfaced(&codes::SOURCE_QUERY_FAILED, e),
-                MSSQL_CDC_HINT,
-            ));
-        }
+        Err(e) => match ReadRefusal::of(e.code()) {
+            ReadRefusal::NoObject => {
+                refuse_an_absent_table(session, tables)?;
+                return Err(cdc_not_enabled(ci));
+            }
+            ReadRefusal::Denied => None,
+            ReadRefusal::Other => return Err(read_failed(e)),
+        },
     };
     let (schema, table) = meta.unwrap_or_else(|| {
         ci.split_once('_')
@@ -1716,6 +1789,24 @@ mod tests {
             bare.starts_with("sqlserver cdc: capture instance 'dbo_orders' is not in"),
             "{bare}"
         );
+    }
+
+    /// Only Msg 208, a missing object, reads as a database without CDC: a denied read and a lost connection do not.
+    #[test]
+    fn a_database_without_cdc_is_refused_by_code_with_what_to_do() {
+        use crate::mssql::cdc::ReadRefusal::{self, Denied, NoObject, Other};
+        let of = [Some(208), Some(229), Some(18456), None].map(ReadRefusal::of);
+        assert_eq!(of, [NoObject, Denied, Other, Other]);
+        let err = crate::mssql::cdc::cdc_not_enabled("dbo_orders");
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        let shown = err.to_string();
+        for part in [
+            "capture instance 'dbo_orders'",
+            "sys.sp_cdc_enable_db",
+            "sys.sp_cdc_enable_table",
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
     }
 
     #[test]
