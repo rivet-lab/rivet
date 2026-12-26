@@ -46,6 +46,19 @@ enum Reading {
     Over,
 }
 
+impl Reading {
+    /// How a stream that had caught up before, or did with this read, reads on after an event, `woke`, or none; it is over at a cursor the server closed.
+    fn after([before, now]: [bool; 2], woke: bool, alive: bool) -> Self {
+        match woke || alive {
+            true => Self::On {
+                caught_up: before || now,
+                woke,
+            },
+            false => Self::Over,
+        }
+    }
+}
+
 /// What a stream captures and how it renders it.
 struct Capture {
     /// Render `document` as canonical (type-tagged) extended JSON when set.
@@ -811,13 +824,8 @@ impl MongoChangeStream {
             Ok(None) => self.end.reached(read_to(stream).as_deref()),
             Err(_) => false,
         };
-        self.reading = match &read {
-            Ok(None) if !stream.is_alive() => Reading::Over,
-            _ => Reading::On {
-                caught_up: caught_up || at_end,
-                woke: matches!(read, Ok(Some(_))),
-            },
-        };
+        let woke = matches!(read, Ok(Some(_)));
+        self.reading = Reading::after([caught_up, at_end], woke, stream.is_alive());
         read.map_err(diagnose_stream_error).transpose()
     }
 
@@ -2168,6 +2176,14 @@ mod stream_answer_tests {
         assert!(stream.next_change().is_none() && stream.waiting().is_none());
         let at = stream.drained_frontier().unwrap();
         assert_eq!(at.json()["_data"], "00");
+        for (caught_up, woke, alive, then) in [
+            ([true, false], false, true, on(true, false)),
+            ([false, true], false, true, on(true, false)),
+            ([false, false], true, false, on(false, true)),
+            ([true, true], false, false, Reading::Over),
+        ] {
+            assert_eq!(Reading::after(caught_up, woke, alive), then);
+        }
         let mut closed = open(DrainMode::Continuous);
         assert!(closed.next_change().is_none());
         assert!(closed.waiting().is_none(), "the server closed the cursor");
