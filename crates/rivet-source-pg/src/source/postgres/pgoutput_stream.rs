@@ -163,7 +163,7 @@ fn refuse_an_unreadable_slot(client: &mut Client, slot: &str) -> Result<()> {
 fn plugin_of_a_new_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotPlugin> {
     refuse_an_unreadable_slot(client, at.slot)?;
     new_slot_plugin(server_version_num(client)?, || {
-        Ok(!at.tables.is_empty() && publication::publishable(client, at.tables)?)
+        Ok(!at.tables.is_empty() && publication::unpublishable(client, at.tables)?.is_none())
     })
 }
 
@@ -1642,6 +1642,51 @@ mod tests {
         assert_eq!(p.made_objects(), (None, None));
         drop(p.made(&["public.m"]).unwrap());
         assert_eq!(p.made_objects(), (Some("test_decoding".into()), None));
+    }
+
+    /// Live: a stored generated column arrives with its value over the slot rivet makes, the server's own identity of a table keyed by it included; a publication that leaves it out is refused before a read.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_stored_generated_column_arrives_with_its_value() {
+        let ddl = "CREATE TABLE k (id int NOT NULL, x int GENERATED ALWAYS AS (id * 10) STORED PRIMARY KEY);";
+        let mut p = Pair::new("gencol", ddl, "public.k");
+        let sends = server_version_num(&mut p.client).unwrap() >= 180_000;
+        let slot = format!("{}_new", p.db);
+        let opened = open_at(&p.url, &slot, &["public.k"], 100, DrainMode::BoundedAtOpen);
+        let said = refused(opened, PREREQUISITE);
+        assert!(said.contains("public.k.x"), "{said}");
+        assert_eq!(said.contains("ALTER PUBLICATION"), sends, "{said}");
+        p.client
+            .batch_execute(&format!("DROP PUBLICATION {slot}"))
+            .unwrap();
+        drop(p.made(&["public.k"]).unwrap());
+        let (plugin, published) = p.made_objects();
+        let want = if sends { "pgoutput" } else { "test_decoding" };
+        assert_eq!(plugin.as_deref(), Some(want));
+        assert_eq!(published.is_some(), sends);
+        for sql in [
+            "INSERT INTO k VALUES (1)",
+            "UPDATE k SET id = 2",
+            "DELETE FROM k",
+        ] {
+            p.client.batch_execute(sql).unwrap();
+        }
+        let mut stream = p.made(&["public.k"]).unwrap();
+        let changes: Vec<ChangeEvent> = std::iter::from_fn(|| stream.next_change())
+            .map(Result::unwrap)
+            .collect();
+        for (change, value) in changes.iter().zip([10, 20, 20]) {
+            let row = if change.op == ChangeOp::Delete {
+                &change.before
+            } else {
+                &change.after
+            };
+            assert!(
+                format!("{row:?}").contains(&format!("({value})")),
+                "{change:?}"
+            );
+        }
+        assert_eq!(changes.len(), 3, "{changes:?}");
     }
 
     /// Live: a table whose UPDATE a publication would break is not published, and nothing is created until it has an identity.
