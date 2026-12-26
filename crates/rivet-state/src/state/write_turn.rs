@@ -83,7 +83,9 @@ pub(super) fn take(db: &Path, patience: Duration) -> Option<Turn> {
                 overdue: false,
             });
         }
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .unwrap_or_default();
         if left.is_zero() {
             q.waiting.retain(|t| *t != me);
             let place = seeded!(

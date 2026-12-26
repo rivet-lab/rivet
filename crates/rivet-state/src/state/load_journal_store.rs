@@ -1,3 +1,4 @@
+use anyhow::OrCode as _;
 use std::collections::HashSet;
 
 use crate::error::Result;
@@ -56,7 +57,8 @@ impl LoadStatus {
 impl StateStore {
     /// Log one load into `load_run` and — only for a **successful** load.
     pub fn store_load(&self, rec: &LoadRecord) -> Result<()> {
-        let run_ids_json = serde_json::to_string(&rec.source_run_ids)?;
+        let run_ids_json = serde_json::to_string(&rec.source_run_ids)
+            .or_code(&crate::error::codes::INTERNAL_STATE_INVARIANT)?;
         let mark_loaded = rec.status == LoadStatus::Success.as_str();
         self.transaction(|| {
             self.execute(

@@ -2,7 +2,7 @@
 
 pub use crate::destination::gcs::GcsStore;
 use crate::types::target::{TargetColumnSpec, TargetStatus};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::sync::Arc;
 
 pub(crate) mod cdc;
@@ -43,6 +43,19 @@ pub struct CompactReport {
     pub merge_jobs: usize,
     /// Whether a buffer existed to compact at all.
     pub had_buffer: bool,
+}
+
+/// The rows a statement added to `table`, from its counts around it; a table that shrank under the load is refused.
+pub fn rows_added(table: &str, before: u64, after: u64) -> Result<u64> {
+    after.checked_sub(before).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::LOAD_COUNT_MISMATCH,
+            format!(
+                "`{table}` held {before} rows before the load and {after} after it: something else \
+                 removed rows from it at the same time"
+            ),
+        )
+    })
 }
 
 impl CompactReport {
@@ -528,7 +541,9 @@ pub fn probe_with(
         if asked.contains(&credential) {
             continue;
         }
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let left = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .unwrap_or_default();
         if left.is_zero() {
             log::warn!(
                 target: "rivet::load", "check: did not ask {} with the credential of export '{}': the {} s `rivet \
@@ -1198,7 +1213,12 @@ pub fn split_object_uri(uri: &str) -> Result<(&str, &str)> {
         .iter()
         .find_map(|s| uri.strip_prefix(s))
         .and_then(|rest| rest.split_once('/'))
-        .with_context(|| format!("not a `gs://`, `s3://` or `az://` bucket/path URI: {uri}"))?;
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                format!("not a `gs://`, `s3://` or `az://` bucket/path URI: {uri}"),
+            )
+        })?;
     if key.trim_matches('/').is_empty() {
         crate::rivet_bail!(
             crate::error::codes::LOAD_STAGING_PREFIX_INVALID,
@@ -1231,4 +1251,20 @@ pub fn scheme_of(uri: &str) -> &str {
 #[allow(private_interfaces)]
 pub fn open_store(dest: &crate::config::DestinationConfig) -> Result<GcsStore> {
     GcsStore::new(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::load::rows_added;
+
+    /// The rows a load added are the difference of the two counts, and a table that shrank is refused, not read as zero rows.
+    #[test]
+    fn a_table_that_shrank_under_the_load_is_refused() {
+        assert_eq!(rows_added("t__changes", 3, 10).unwrap(), 7);
+        assert_eq!(rows_added("t__changes", 3, 3).unwrap(), 0);
+        let err = rows_added("t__changes", 10, 4).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_LOAD_COUNT_MISMATCH", 3);
+        let text = format!("{err:#}");
+        assert!(text.contains("`t__changes` held 10 rows"), "{text}");
+    }
 }

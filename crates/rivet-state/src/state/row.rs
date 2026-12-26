@@ -1,6 +1,8 @@
 //! The SQLite-vs-Postgres dispatch seam for the state layer.
 
 use crate::error::Result;
+use crate::error::codes;
+use anyhow::OrCode as _;
 
 use super::{StateConn, StateStore, pg_sql};
 
@@ -146,8 +148,8 @@ impl<'a> StateRow<'a> {
         self.keep(
             i,
             match self.row {
-                BackendRow::Sqlite(r) => r.get(i).map_err(Into::into),
-                BackendRow::Postgres(r) => r.try_get(i).map_err(Into::into),
+                BackendRow::Sqlite(r) => r.get(i).or_code(&codes::STATE_BACKEND_FAILED),
+                BackendRow::Postgres(r) => r.try_get(i).or_code(&codes::STATE_BACKEND_FAILED),
             },
         )
     }
@@ -199,9 +201,15 @@ fn pg_int(row: &postgres::Row, i: usize) -> Result<Option<i64>> {
         .get(i)
         .ok_or_else(|| pg_mismatch("the row has no such column"))?;
     Ok(match *col.type_() {
-        Type::INT2 => row.try_get::<_, Option<i16>>(i)?.map(i64::from),
-        Type::INT4 => row.try_get::<_, Option<i32>>(i)?.map(i64::from),
-        Type::INT8 => row.try_get(i)?,
+        Type::INT2 => row
+            .try_get::<_, Option<i16>>(i)
+            .or_code(&codes::STATE_BACKEND_FAILED)?
+            .map(i64::from),
+        Type::INT4 => row
+            .try_get::<_, Option<i32>>(i)
+            .or_code(&codes::STATE_BACKEND_FAILED)?
+            .map(i64::from),
+        Type::INT8 => row.try_get(i).or_code(&codes::STATE_BACKEND_FAILED)?,
         ref other => {
             return Err(pg_mismatch(&format!(
                 "it is {other}, not an integer (INT2/INT4/INT8)"
@@ -220,17 +228,21 @@ impl StateStore {
     ) -> Result<Vec<T>> {
         match &self.conn {
             StateConn::Sqlite(c) => {
-                let mut stmt = c.prepare(sql)?;
-                let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+                let mut stmt = c.prepare(sql).or_code(&codes::STATE_BACKEND_FAILED)?;
+                let mut rows = stmt
+                    .query(rusqlite::params_from_iter(params.iter()))
+                    .or_code(&codes::STATE_BACKEND_FAILED)?;
                 let mut out = Vec::new();
-                while let Some(row) = rows.next()? {
+                while let Some(row) = rows.next().or_code(&codes::STATE_BACKEND_FAILED)? {
                     out.push(StateRow::mapped(BackendRow::Sqlite(row), &map)?);
                 }
                 Ok(out)
             }
             StateConn::Postgres(client) => {
                 let mut c = client.borrow_mut();
-                let rows = c.query(&pg_sql(sql), &pg_params(params))?;
+                let rows = c
+                    .query(&pg_sql(sql), &pg_params(params))
+                    .or_code(&codes::STATE_BACKEND_FAILED)?;
                 rows.iter()
                     .map(|row| StateRow::mapped(BackendRow::Postgres(row), &map))
                     .collect()
@@ -253,12 +265,14 @@ impl StateStore {
         match &self.conn {
             StateConn::Sqlite(c) => {
                 let _turn = self.write_turn();
-                Ok(c.execute(sql, rusqlite::params_from_iter(params.iter()))?)
+                c.execute(sql, rusqlite::params_from_iter(params.iter()))
+                    .or_code(&codes::STATE_BACKEND_FAILED)
             }
             StateConn::Postgres(client) => {
                 let mut c = client.borrow_mut();
                 #[expect(clippy::as_conversions)]
-                Ok(c.execute(&pg_sql(sql), &pg_params(params))? as usize)
+                Ok(c.execute(&pg_sql(sql), &pg_params(params))
+                    .or_code(&codes::STATE_BACKEND_FAILED)? as usize)
             }
         }
     }
@@ -311,8 +325,11 @@ impl StateStore {
     /// Run a parameterless statement on the active backend.
     fn batch(&self, sql: &str) -> Result<()> {
         match &self.conn {
-            StateConn::Sqlite(c) => Ok(c.execute_batch(sql)?),
-            StateConn::Postgres(client) => Ok(client.borrow_mut().batch_execute(sql)?),
+            StateConn::Sqlite(c) => c.execute_batch(sql).or_code(&codes::STATE_BACKEND_FAILED),
+            StateConn::Postgres(client) => client
+                .borrow_mut()
+                .batch_execute(sql)
+                .or_code(&codes::STATE_BACKEND_FAILED),
         }
     }
 }

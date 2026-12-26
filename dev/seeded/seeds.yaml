@@ -7854,7 +7854,7 @@ seeds:
         na: "tls_to_mongo hands ca_file to the driver as its whole root store; mongo_system_store_is_not_a_second_anchor holds it, and no rivet line adds the system roots to seed"
 
   - name: connection-cut-mid-row-not-retried
-    class: "a source connection cut while a row is being read exits 1 with no retry: the driver reports the peer closing inside a packet as a codec error (MySQL), a connection error whose source is an io error (PostgreSQL) or an invalid reply (MongoDB, driver 3.10), and the retry classifier read none of them as a lost connection"
+    class: "a source connection cut while a row is being read exits 1 with no retry: the driver reports the peer closing inside a packet as a codec error (MySQL), a connection error whose source is an io error (PostgreSQL) or an invalid reply (MongoDB, driver 3.10), an io error of the driver (SQL Server) or a dead connection (Oracle), and the retry classifier read none of them as a lost connection"
     history: "2026-11-06 - toxiproxy cut at +3 s and +6 s into a 2M-row MySQL export: exit 1, CodecError bytes remaining on stream, retries 0, rows 0; a cut at +1 s between queries retried; RED on main for MySQL and PostgreSQL with a 60 KB-row table; 2026-12-25 - Nightly Live 51774038147: the MongoDB cell RED on 4.4 to 8.0 after the driver moved from 3.9.1 to 3.10.2"
     scope: source
     switch: connection-cut-mid-row-not-retried
@@ -7868,13 +7868,15 @@ seeds:
           - mysql_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once
           - "lib:mysql_codec_errors_keep_their_class_except_a_connection_lost_mid_packet"
       mssql:
-        na: "the SQL Server source lifts a tiberius streaming error into text before the classifier sees it; the same cut is not reproduced live (docs/resilience-matrix.yaml source_connection_cut_mid_row_retried carries the gap)"
+        cells:
+          - a_connection_cut_mid_read_is_retried_mssql
       mongo:
         cells:
           - mongo_export_recovers_after_mid_stream_connection_cut_with_retries
           - "lib:a_mongo_reply_cut_inside_its_document_is_retried_and_an_undecodable_one_is_not"
       oracle:
-        na: "the Oracle source lifts oracledb errors into text read by is_oracle_lost_session, a different arm from the one this seed removes"
+        cells:
+          - a_connection_cut_mid_read_is_retried_oracle
 
   - name: mongo-sharded-cdc-requests-pre-images-below-6-0
     class: a MongoDB CDC stream asks the server for pre-images whatever its version, and a sharded cluster before 6.0 refuses that option (error 51771), so every run on a sharded 4.4 or 5.0 cluster stops before reading a change
@@ -11411,6 +11413,33 @@ seeds:
           - a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo
           - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
 
+
+  - name: run-history-read-by-export-name
+    class: "a reader of an export's run history asks by the export's name alone, so the runs of another source under the same name are estimated from and graded as this source's: `validate` reports a lost delivery (exit 3) for a source that never delivered there"
+    history: "2026-12-26 - pull request 1467, reproduced on main 5ad186a9: validate exit 3 with RIVET_VERIFY_DELIVERY_ABSENT, and check estimated about 60 rows for a table of 10"
+    scope: source
+    switch: run-history-read-by-export-name
+    engines:
+      postgres:
+        cells:
+          - validate_calls_a_delivery_lost_only_for_its_own_source_postgres
+          - "lib:every_history_reader_leaves_out_the_runs_of_another_source"
+      mysql:
+        cells:
+          - validate_calls_a_delivery_lost_only_for_its_own_source_mysql
+          - "lib:every_history_reader_leaves_out_the_runs_of_another_source"
+      mssql:
+        cells:
+          - validate_calls_a_delivery_lost_only_for_its_own_source_mssql
+          - "lib:every_history_reader_leaves_out_the_runs_of_another_source"
+      oracle:
+        cells:
+          - validate_calls_a_delivery_lost_only_for_its_own_source_oracle
+          - "lib:every_history_reader_leaves_out_the_runs_of_another_source"
+      mongo:
+        cells:
+          - validate_calls_a_delivery_lost_only_for_its_own_source_mongo
+          - "lib:every_history_reader_leaves_out_the_runs_of_another_source"
 
   - name: pg-fetch-sized-without-rounding
     class: "a FETCH is sized by the plain row width while the server rounds each held row up to a power of two, so every FETCH outgrows `work_mem` and the source writes the table to temp files"

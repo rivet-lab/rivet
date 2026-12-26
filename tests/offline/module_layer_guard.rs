@@ -12,6 +12,7 @@ const LAYERS: &[(&str, &str)] = &[
         "host_env",
         "EnvVar, every env name the product reads, and the one module that reads the environment",
     ),
+    ("test_fail", "the one way test support fails a test"),
     ("error", "error type, exit codes and the bail macros"),
     (
         "seeded",
@@ -143,7 +144,7 @@ const EXCEPTIONS: &[&str] = &[
     // ratchet-pin: module-layer-exceptions (review 2027-02-01) strings
     // 2026-12-12: error calls the `#[macro_use]` seeded macros and seeded.rs uses error (seeded.rs:39-40, :73); both move to rivet-core at step 1; closes when both seeded.rs uses are cut (ADR-0044)
     "error -> seeded::seeded",
-    "error -> seeded::seeded_resolver_text_arm",
+    "error -> seeded::seeded_words_say_retry",
     "notify -> pipeline::RunSummary",
 ]; // ratchet-pin: end
 
@@ -398,7 +399,7 @@ pub(crate) fn closer_of(t: &[(Tok, usize)], open: usize) -> usize {
         match x {
             Tok::Punct('(' | '[' | '{') => depth += 1,
             Tok::Punct(')' | ']' | '}') => {
-                depth = depth.saturating_sub(1);
+                depth -= usize::from(depth > 0);
                 if depth == 0 {
                     return k;
                 }
@@ -540,7 +541,7 @@ fn cfg_attr_payload(attr: &[(Tok, usize)]) -> Option<Vec<&[(Tok, usize)]>> {
         for k in open + 1..close {
             match tok(attr, k) {
                 Some(Tok::Punct('(' | '[' | '{')) => depth += 1,
-                Some(Tok::Punct(')' | ']' | '}')) => depth = depth.saturating_sub(1),
+                Some(Tok::Punct(')' | ']' | '}')) => depth -= usize::from(depth > 0),
                 Some(Tok::Punct(',')) if depth == 0 => {
                     parts.push(&attr[from..k]);
                     from = k + 1;
@@ -641,10 +642,10 @@ fn generic_list_end(t: &[(Tok, usize)], open: usize) -> usize {
     for k in open..t.len() {
         match tok(t, k) {
             Some(Tok::Punct('(' | '[' | '{')) => nest += 1,
-            Some(Tok::Punct(')' | ']' | '}')) => nest = nest.saturating_sub(1),
+            Some(Tok::Punct(')' | ']' | '}')) => nest -= usize::from(nest > 0),
             Some(Tok::Punct('<')) if nest == 0 => angle += 1,
             Some(Tok::Punct('>')) if nest == 0 && tok(t, k - 1) != Some(&Tok::Punct('-')) => {
-                angle = angle.saturating_sub(1);
+                angle -= usize::from(angle > 0);
                 if angle == 0 {
                     return k;
                 }
@@ -1118,7 +1119,7 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                 groups.pop();
                 if *close == '}' {
                     unbalanced |= depth == 0;
-                    depth = depth.saturating_sub(1);
+                    depth -= usize::from(depth > 0);
                     if mods.last().is_some_and(|m| m.1 == depth) {
                         mods.pop();
                     }

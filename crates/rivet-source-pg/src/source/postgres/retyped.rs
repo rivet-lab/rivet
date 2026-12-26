@@ -8,7 +8,8 @@ use postgres::types::{FromSql, ToSql, Type};
 use super::pgoutput::{Cell, Column, Message};
 use super::wire_types::{RawCell, bound_type};
 use crate::connect::postgres::read_pinned_text;
-use crate::error::Result;
+use crate::error::{Result, codes};
+use anyhow::OrCode as _;
 
 /// The type a column has in the catalog now.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -230,7 +231,7 @@ fn cast_or_refuse(
             done.extend(chunk.iter().cloned().zip(cells));
             Ok(())
         }
-        Err(e) if !is_value_refusal(&e) => Err(e.into()),
+        Err(e) if !is_value_refusal(&e) => Err(e).or_code(&codes::SOURCE_QUERY_FAILED),
         Err(e) => {
             if let [one] = chunk {
                 let why = casts
@@ -254,7 +255,7 @@ fn chunks(cells: Vec<Asked>) -> Vec<Vec<Asked>> {
     for cell in cells {
         let size = cell.2.len();
         match out.last_mut() {
-            Some(run) if run.len() < CAST_CHUNK && bytes.saturating_add(size) <= CAST_BYTES => {
+            Some(run) if run.len() < CAST_CHUNK && bytes + size <= CAST_BYTES => {
                 bytes += size;
                 run.push(cell);
             }
@@ -361,7 +362,8 @@ impl Retyped {
             return Ok(());
         }
         let unread: Vec<u32> = unread.into_iter().collect();
-        let rows = read_pinned_text(client, |c| c.query(COLUMNS_NOW_SQL, &[&unread]))?;
+        let rows = read_pinned_text(client, |c| c.query(COLUMNS_NOW_SQL, &[&unread]))
+            .or_code(&codes::SOURCE_QUERY_FAILED)?;
         for relation in unread {
             self.now.insert(relation, HashMap::new());
         }
@@ -402,7 +404,8 @@ impl Retyped {
             return Ok(());
         }
         let names: HashMap<u32, String> =
-            read_pinned_text(client, |c| c.query(TYPE_NAMES_SQL, &[&from]))?
+            read_pinned_text(client, |c| c.query(TYPE_NAMES_SQL, &[&from]))
+                .or_code(&codes::SOURCE_QUERY_FAILED)?
                 .iter()
                 .map(|r| (r.get(0), r.get(1)))
                 .collect();
@@ -491,4 +494,24 @@ pub(crate) fn print_casts(
         cast_or_refuse(client, casts, &chunk, Form::Printed, &mut done)?;
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A run is full at its cell count or at its bytes, whichever comes first, and no cell is lost.
+    #[test]
+    fn a_run_of_casts_is_cut_at_its_cells_and_at_its_bytes() {
+        let runs = |sizes: Vec<usize>| -> Vec<usize> {
+            let cells = sizes.into_iter().map(|n| (0, false, vec![b'1'; n]));
+            chunks(cells.collect()).iter().map(Vec::len).collect()
+        };
+        assert_eq!(runs(vec![1; CAST_CHUNK + 1]), [CAST_CHUNK, 1]);
+        let half = CAST_BYTES / 2;
+        assert_eq!(runs(vec![half, half, 1]), [2, 1]);
+        assert_eq!(runs(vec![1, 1, CAST_BYTES - 1]), [2, 1]);
+        assert_eq!(runs(vec![CAST_BYTES + 1, 1]), [1, 1]);
+        assert!(runs(Vec::new()).is_empty());
+    }
 }

@@ -5,7 +5,8 @@ pub mod connect {
 }
 pub mod source {
     pub use crate::config::dial::{
-        TlsRequiredError, describe_connect_error, driver_runtime, require_tls_or_loopback,
+        TlsRequiredError, describe_connect_error, describe_connect_met, driver_runtime,
+        require_tls_or_loopback,
     };
     pub use crate::config::url::url_tls;
     pub use crate::error::StatementDurationTimeout;
@@ -116,7 +117,7 @@ pub mod source {
         pub mod density {
             pub use crate::source::init::density::{
                 DensityProbe, EstimateMethod, PROBE_K, PROBE_W, catalog_claim_trusted,
-                estimate_from_windows, probe_trustworthy, stratified_offsets,
+                estimate_from_windows, key_span, probe_trustworthy, stratified_offsets, window_end,
             };
         }
     }

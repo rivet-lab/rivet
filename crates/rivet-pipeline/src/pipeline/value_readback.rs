@@ -1,7 +1,9 @@
 //! Form B at the destination: the exported parts re-read against the value checksums their manifests recorded.
 
 use crate::error::Result;
+use crate::error::codes;
 use crate::source::value_checksum::{Fold, reread_column_checksums};
+use anyhow::OrCode as _;
 
 /// Form B: re-read the exported Parquet parts and recompute the per-column checksum ("side C") BY NAME.
 pub(crate) fn validate_recorded_checksums(
@@ -122,16 +124,15 @@ fn part_row_count_mismatch(
         .filter(|p| p.status == crate::manifest::PartStatus::Committed);
     for (part, path) in committed.zip(paths) {
         if manifest.format == crate::config::FormatType::Csv.label() {
-            let records = crate::format::csv::count_csv_records(path).map_err(|e| {
+            let records = crate::format::csv::csv_data_rows(path).map_err(|e| {
                 crate::error::coded(
                     crate::error::codes::VALIDATE_UNVERIFIED,
                     format!("part row count: read {}: {e}", part.path),
                 )
             })?;
-            let actual = i64::try_from(records.saturating_sub(1)).unwrap_or(i64::MAX);
-            if actual != part.rows {
+            if crate::config::quantity::Knob::wide(records) != i128::from(part.rows) {
                 return Ok(Some(format!(
-                    "part '{}' declares {} rows but holds {actual} CSV records after the header",
+                    "part '{}' declares {} rows but holds {records} CSV records after the header",
                     part.path, part.rows
                 )));
             }
@@ -176,7 +177,8 @@ pub(crate) fn validate_manifest_checksums(
     use crate::manifest::{MANIFEST_FILENAME, PartStatus, RunManifest, join_key};
 
     let manifest_key = join_key(prefix, MANIFEST_FILENAME);
-    let manifest: RunManifest = serde_json::from_slice(&dest.read(&manifest_key)?)?;
+    let manifest: RunManifest = serde_json::from_slice(&dest.read(&manifest_key)?)
+        .or_code(&codes::DEST_CONTROL_ARTIFACT_INVALID)?;
 
     let units = split_unit_manifests(dest, prefix, manifest)?;
     let committed = || {
@@ -255,9 +257,9 @@ pub(crate) fn materialize_committed_parts(
             Ok(body) => body,
             Err(altered) => return Ok(Err(altered)),
         };
-        let mut tmp = tempfile::NamedTempFile::new()?;
-        tmp.write_all(&body)?;
-        tmp.flush()?;
+        let mut tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+        tmp.write_all(&body).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+        tmp.flush().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
         tmps.push(tmp);
     }
     Ok(Ok(tmps))

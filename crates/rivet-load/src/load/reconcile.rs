@@ -1,13 +1,14 @@
 //! End-to-end load integrity — reconcile **source → file → warehouse** row counts before (and after) a load.
 
 use crate::destination::gcs::GcsStore;
+use crate::error::codes;
 use crate::load::plan::LoadMode;
 use crate::manifest::MANIFEST_MAX_BYTES;
 use crate::manifest::census::{
     CensusRun, ManifestCensus, dedupe_by_run_id, ensure_single_generation,
 };
 use crate::manifest::{MANIFEST_FILENAME, ManifestStatus, PartStatus, RunManifest};
-use anyhow::{Context, Result};
+use anyhow::{Context, OrCode as _, Result};
 
 /// The reconciled row-count chain for one export's load, derived from the run manifests under its GCS prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +48,7 @@ pub fn fetch_manifests_keyed(
                 ))
             })?;
             let m = serde_json::from_slice::<RunManifest>(&bytes)
+                .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)
                 .with_context(|| format!("parsing manifest {key}"))?;
             Ok((key.to_string(), m))
         })
@@ -178,7 +180,7 @@ fn missing_parts_refusal(missing: &[MissingParts], gcs_prefix: &str, mode: LoadM
                 .take(MISSING_SHOWN)
                 .map(String::as_str)
                 .collect();
-            let more = r.keys.len().saturating_sub(MISSING_SHOWN);
+            let more = r.keys.len() - r.keys.len().min(MISSING_SHOWN);
             let tail = if more == 0 {
                 String::new()
             } else {
@@ -548,12 +550,14 @@ pub fn reconcile(manifests: &[RunManifest], allow_source_drift: bool) -> Result<
             ))
         })?;
 
-        let rows = u64::try_from(m.row_count).with_context(|| {
-            format!(
-                "manifest for run `{}` has a negative row_count ({})",
-                m.run_id, m.row_count
-            )
-        })?;
+        let rows = u64::try_from(m.row_count)
+            .or_code(&codes::LOAD_MANIFEST_INCONSISTENT)
+            .with_context(|| {
+                format!(
+                    "manifest for run `{}` has a negative row_count ({})",
+                    m.run_id, m.row_count
+                )
+            })?;
         file_rows = counted(file_rows, rows)?;
 
         if let Some(src) = m
@@ -562,12 +566,14 @@ pub fn reconcile(manifests: &[RunManifest], allow_source_drift: bool) -> Result<
             .as_ref()
             .and_then(|x| x.source_row_count)
         {
-            let src = u64::try_from(src).with_context(|| {
-                format!(
-                    "manifest for run `{}` has a negative source_row_count ({src})",
-                    m.run_id
-                )
-            })?;
+            let src = u64::try_from(src)
+                .or_code(&codes::LOAD_MANIFEST_INCONSISTENT)
+                .with_context(|| {
+                    format!(
+                        "manifest for run `{}` has a negative source_row_count ({src})",
+                        m.run_id
+                    )
+                })?;
             any_source = true;
             source_rows = counted(source_rows, src)?;
             if src != rows {

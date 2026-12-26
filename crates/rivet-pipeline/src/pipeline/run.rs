@@ -1260,7 +1260,12 @@ fn pool_worker(w: &PoolWorker<'_>) {
         let pair = match StateStore::open(config_path) {
             Ok(st) => {
                 let mut unit_opts = opts;
-                unit_opts.resume = super::split::unit_resume(export, resume, &st);
+                unit_opts.resume = crate::pipeline::split::unit_resume(
+                    export,
+                    &config.source.state_key(),
+                    resume,
+                    &st,
+                );
                 job::run_export_job(config_path, config, export, &st, config_dir, &unit_opts)
             }
             Err(e) => {
@@ -1319,6 +1324,7 @@ impl PoolTally {
 /// Predict the pool's per-export cost, print the makespan line, and return the dispatch order and predicted makespan.
 fn predict_and_announce_pool(
     state: &StateStore,
+    source: &str,
     effective: &[ExportConfig],
     realized: Option<&super::split::Realized>,
     m: usize,
@@ -1326,6 +1332,7 @@ fn predict_and_announce_pool(
     let no_seeds = std::collections::HashMap::new();
     let predicted = super::pool::predict_items(
         state,
+        source,
         effective
             .iter()
             .map(|e| (e.name.as_str(), is_parallel_safe(e))),
@@ -1429,6 +1436,7 @@ pub(crate) fn run_pool(
     let predicted_pre: Vec<(super::pool::PoolItem, super::pool::PredictedFrom)> =
         super::pool::predict_items(
             &state,
+            &config.source.state_key(),
             effective
                 .iter()
                 .map(|e| (e.name.as_str(), is_parallel_safe(e))),
@@ -1462,8 +1470,13 @@ pub(crate) fn run_pool(
         }
     }
 
-    let (order, predicted_secs) =
-        predict_and_announce_pool(&state, &effective, realized.as_ref(), m);
+    let (order, predicted_secs) = predict_and_announce_pool(
+        &state,
+        &config.source.state_key(),
+        &effective,
+        realized.as_ref(),
+        m,
+    );
 
     let pending: Vec<&ExportConfig> = effective.iter().collect();
     {
@@ -2254,7 +2267,7 @@ mod pool_harm_tests {
         let at = waves
             .find("degenerate_parallel_warning(")
             .expect("run_waves must call the diagnostic");
-        let statement = &waves[at.saturating_sub(200)..waves.len().min(at + 400)];
+        let statement = &waves[at.max(200) - 200..waves.len().min(at + 400)];
         assert!(
             statement.contains("log::warn!"),
             "the diagnostic must be emitted at WARN — the default log filter is \
@@ -2402,9 +2415,10 @@ pub(crate) mod run_tail_tests {
                 let at = at.min(failures.len());
                 failures.insert(
                     at,
-                    anyhow::Error::new(crate::error::DataIntegrityError::new(
+                    crate::error::coded(
+                        crate::error::codes::RUN_RECONCILE_MISMATCH,
                         "checksum mismatch",
-                    )),
+                    ),
                 );
             }
             let n = failures.len();
@@ -2413,8 +2427,8 @@ pub(crate) mod run_tail_tests {
             if integrity_at.is_some() {
                 let err = out.unwrap_err();
                 proptest::prop_assert!(
-                    err.chain().any(|c| c.downcast_ref::<crate::error::DataIntegrityError>().is_some()),
-                    "the DataIntegrityError marker must survive the fold's context \
+                    crate::error::code_of(&err) == Some(crate::error::codes::RUN_RECONCILE_MISMATCH),
+                    "the integrity code must survive the fold's context \
                      chain wherever it sat: {err:#}"
                 );
             }
@@ -2424,12 +2438,12 @@ pub(crate) mod run_tail_tests {
     /// `fold_failures` is the shared representative-failure fold the three orchestrator tails route through (arch-roast 2026-08-21).
     #[test]
     fn fold_failures_returns_ok_only_when_empty_and_keeps_the_typed_marker() {
-        use crate::error::DataIntegrityError;
+        use crate::error::{coded, codes};
 
         assert!(fold_failures(Vec::new(), " in the pool").is_ok());
 
         let one = fold_failures(
-            vec![DataIntegrityError::new("rows differ").into()],
+            vec![coded(codes::RUN_RECONCILE_MISMATCH, "rows differ")],
             " across waves",
         )
         .expect_err("a failure must not fold to Ok");
@@ -2442,7 +2456,7 @@ pub(crate) mod run_tail_tests {
         let many = fold_failures(
             vec![
                 test_anyhow!("plain boom"),
-                DataIntegrityError::new("rows differ").into(),
+                coded(codes::RUN_RECONCILE_MISMATCH, "rows differ"),
             ],
             " in the pool",
         )
@@ -2476,7 +2490,10 @@ pub(crate) mod run_tail_tests {
         ];
         assert_eq!(classify_exit(&fold_failures(permanent, "").unwrap_err()), 1);
         let retryable = vec![
-            test_anyhow!("connection reset by peer"),
+            crate::test_stub::socket_failed(
+                std::io::ErrorKind::ConnectionReset,
+                "connection reset by peer",
+            ),
             test_anyhow!("permission denied on table x"),
         ];
         assert_eq!(classify_exit(&fold_failures(retryable, "").unwrap_err()), 2);

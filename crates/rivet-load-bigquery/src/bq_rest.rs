@@ -4,8 +4,9 @@ use crate::load::{no_attempt_made, truncate};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use crate::error::codes;
 use crate::secret::Secret;
-use anyhow::{Context, Result};
+use anyhow::{Context, OrCode as _, Result};
 use serde_json::{Value, json};
 
 use crate::config::DestinationCredential;
@@ -67,9 +68,11 @@ fn shared_http() -> Result<reqwest::blocking::Client> {
     if let Some(http) = HTTP.get() {
         return Ok(http.clone());
     }
-    let built = crate::http::blocking_client(Vec::new())?
+    let built = crate::http::blocking_client(Vec::new())
+        .or_code(&codes::INTERNAL_LOAD_INVARIANT)?
         .timeout(HTTP_TIMEOUT)
         .build()
+        .or_code(&codes::INTERNAL_LOAD_INVARIANT)
         .context("building the BigQuery HTTP client")?;
     Ok(HTTP.get_or_init(|| built).clone())
 }
@@ -356,12 +359,15 @@ impl BigQueryApi {
         let Some(meta) = self.table_metadata(dataset, table)? else {
             return Ok(None);
         };
-        let rows = meta
-            .get("numRows")
-            .and_then(Value::as_str)
-            .context("BigQuery tables.get returned no numRows")?;
+        let rows = meta.get("numRows").and_then(Value::as_str).ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "BigQuery tables.get returned no numRows",
+            )
+        })?;
         rows.parse::<u64>()
             .map(Some)
+            .or_code(&codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE)
             .with_context(|| format!("BigQuery returned a non-numeric numRows: {rows}"))
     }
 
@@ -477,7 +483,8 @@ impl BigQueryApi {
                     }
                 },
                 Err(e) => {
-                    last = anyhow::Error::new(e).context("BigQuery jobs.insert request failed");
+                    last = anyhow::Error::surfaced(&codes::LOAD_WAREHOUSE_UNAVAILABLE, e)
+                        .context("BigQuery jobs.insert request failed");
                 }
             }
         }
@@ -592,7 +599,10 @@ impl BigQueryApi {
                     last = transient_reply(resp.status().as_u16());
                 }
                 Ok(resp) => return Ok(resp),
-                Err(e) => last = anyhow::Error::new(e).context("BigQuery request failed"),
+                Err(e) => {
+                    last = anyhow::Error::surfaced(&codes::LOAD_WAREHOUSE_UNAVAILABLE, e)
+                        .context("BigQuery request failed")
+                }
             }
         }
         Err(last).context(crate::error::CodedError::new(
@@ -615,6 +625,7 @@ impl BigQueryApi {
             ));
         }
         serde_json::from_str(&body)
+            .or_code(&codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE)
             .with_context(|| format!("parsing the BigQuery {what} response as JSON"))
     }
 
@@ -740,6 +751,7 @@ fn mint_token_via_gcloud_cli() -> Result<Secret> {
     let out = std::process::Command::new("gcloud")
         .args(GCLOUD_TOKEN_ARGV)
         .output()
+        .or_code(&codes::LOAD_WAREHOUSE_AUTH_FAILED)
         .context(
             "no ADC credentials rivet can mint in process (authorized_user / service_account) \
              and `gcloud` is not on PATH — run `gcloud auth application-default login`, point \
@@ -868,7 +880,12 @@ pub(crate) fn parse_job_reference(job: &Value, fallback_project: &str) -> Result
     let job_id = r
         .and_then(|r| r.get("jobId"))
         .and_then(Value::as_str)
-        .context("BigQuery jobs.insert returned no jobReference.jobId")?;
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "BigQuery jobs.insert returned no jobReference.jobId",
+            )
+        })?;
     Ok(JobRef {
         project: r
             .and_then(|r| r.get("projectId"))
@@ -1100,7 +1117,12 @@ pub(crate) fn parse_first_row(results: &Value) -> Result<Vec<Option<String>>> {
         .and_then(|rows| rows.first())
         .and_then(|row| row.get("f"))
         .and_then(Value::as_array)
-        .context("BigQuery getQueryResults returned no rows[0].f")?;
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "BigQuery getQueryResults returned no rows[0].f",
+            )
+        })?;
     Ok(fields
         .iter()
         .map(|f| match f.get("v") {
@@ -1121,15 +1143,24 @@ pub(crate) fn parse_scalar_u64(results: &Value) -> Result<u64> {
         .and_then(Value::as_array)
         .and_then(|fields| fields.first())
         .and_then(|f| f.get("v"))
-        .context("BigQuery getQueryResults returned no rows[0].f[0].v")?;
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "BigQuery getQueryResults returned no rows[0].f[0].v",
+            )
+        })?;
     #[expect(clippy::wildcard_enum_match_arm)]
     match cell {
         Value::String(s) => s
             .parse::<u64>()
+            .or_code(&codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE)
             .with_context(|| format!("BigQuery returned a non-numeric count: {s}")),
-        Value::Number(n) => n
-            .as_u64()
-            .context("BigQuery returned a count that is not a non-negative integer"),
+        Value::Number(n) => n.as_u64().ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "BigQuery returned a count that is not a non-negative integer",
+            )
+        }),
         other => crate::rivet_bail!(
             crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
             "BigQuery returned a count of an unexpected JSON type: {other}"
@@ -1154,10 +1185,12 @@ pub(crate) fn kind_of_resource(meta: Option<&Value>) -> Result<crate::load::Obje
     let Some(meta) = meta else {
         return Ok(crate::load::ObjectKind::Absent);
     };
-    let kind = meta
-        .get("type")
-        .and_then(Value::as_str)
-        .context("BigQuery tables.get returned no type")?;
+    let kind = meta.get("type").and_then(Value::as_str).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+            "BigQuery tables.get returned no type",
+        )
+    })?;
     Ok(match kind {
         "TABLE" => crate::load::ObjectKind::Table,
         "VIEW" => crate::load::ObjectKind::View,
@@ -2215,7 +2248,7 @@ mod tests {
         }
     }
 
-    /// Next to a transient reason: a rejection keeps BigQuery's words exactly, only `errorResult.reason` is read (not `errors[]`), and the text of a rejection still decides its exit as it did.
+    /// Next to a transient reason: a rejection keeps BigQuery's words exactly, only `errorResult.reason` is read (not `errors[]`), and no word of a rejection makes it retryable.
     #[test]
     fn the_neighbours_of_a_transient_reason_keep_their_verdict() {
         let message = "Error encountered during execution. Retrying may solve the problem.";
@@ -2248,7 +2281,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             code_and_exit(&e),
-            (Some("RIVET_LOAD_WAREHOUSE_REJECTED"), 2),
+            (Some("RIVET_LOAD_WAREHOUSE_REJECTED"), 1),
             "{e:#}"
         );
     }

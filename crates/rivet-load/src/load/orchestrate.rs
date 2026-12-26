@@ -17,7 +17,7 @@ use crate::load::staging::{
 };
 use crate::state::LoadStatus;
 use crate::state::{LoadRecord, StateRef, StateStore};
-use anyhow::Context as _;
+use anyhow::{Context as _, OrCode as _};
 
 pub struct LoadArgs {
     pub config: String,
@@ -769,14 +769,17 @@ pub fn prepare_load(
         Some(s) => match s.loaded_source_run_ids(target_fqtn) {
             Ok(set) => set,
             Err(e) if load::reconcile::ledger_read_failure_is_fatal(plan.mode) => {
-                crate::rivet_bail!(
+                return Err(crate::error::coded_over(
                     crate::error::codes::LOAD_LEDGER_UNREADABLE,
-                    "`{}`: cannot read which extraction runs are already loaded ({e:#}) — \
+                    format!(
+                        "`{}`: cannot read which extraction runs are already loaded ({e:#}) — \
                      refusing an append load rather than re-consuming every run the target \
                      may already hold. Fix the state backend and re-run; a `full` load is \
                      unaffected because it overwrites.",
-                    plan.table
-                );
+                        plan.table
+                    ),
+                    &e,
+                ));
             }
             Err(e) => {
                 log::warn!(
@@ -974,7 +977,7 @@ pub fn active_run_note(active_runs: usize, prefix: &str) -> Option<String> {
 
 impl LoadCtx<'_> {
     /// Best-effort ledger write (a state-DB failure warns but never fails a load), returning the runs the ledger does not hold as consumed by it.
-    pub fn record(&self, source_run_ids: &[String], rows_loaded: i64, status: &str) -> Vec<String> {
+    pub fn record(&self, source_run_ids: &[String], rows_loaded: u64, status: &str) -> Vec<String> {
         self.try_record(source_run_ids, rows_loaded, status)
             .unwrap_or_else(|e| {
                 eprintln!(
@@ -989,7 +992,7 @@ impl LoadCtx<'_> {
     fn try_record(
         &self,
         source_run_ids: &[String],
-        rows_loaded: i64,
+        rows_loaded: u64,
         status: &str,
     ) -> Result<Vec<String>> {
         let Some(s) = self.state else {
@@ -1023,7 +1026,8 @@ impl LoadCtx<'_> {
             warehouse: self.warehouse.to_string(),
             mode: self.mode.ledger_str().to_string(),
             source_run_ids: consumable,
-            rows_loaded,
+            rows_loaded: i64::try_from(rows_loaded)
+                .or_code(&crate::error::codes::STATE_BACKEND_FAILED)?,
             status: status.to_string(),
             finished_at: chrono::Utc::now().to_rfc3339(),
         };
@@ -1051,7 +1055,7 @@ impl LoadCtx<'_> {
         self.record(run_ids, 0, LoadStatus::Failed.as_str());
     }
     /// The load appended/loaded `rows` from `run_ids`; returns the runs the ledger does not hold as consumed.
-    pub fn record_success(&self, run_ids: &[String], rows: i64) -> Vec<String> {
+    pub fn record_success(&self, run_ids: &[String], rows: u64) -> Vec<String> {
         self.record(run_ids, rows, LoadStatus::Success.as_str())
     }
 }
@@ -1230,7 +1234,7 @@ pub fn execute_load<R>(
     };
     let remaining = remaining_run_ids(&inputs.source_run_ids, &legs.consumed);
     if closing_record_applies(&remaining, &legs.consumed) {
-        let left_out = ctx.record_success(&remaining, i64::try_from(rows).unwrap_or(i64::MAX));
+        let left_out = ctx.record_success(&remaining, rows);
         legs.unrecorded.extend(left_out);
     }
     let cleaned = staged.run(seeded!(
@@ -1462,9 +1466,7 @@ pub struct LegLedger<'a> {
 impl LegLedger<'_> {
     /// Record `run_ids` as loaded with `rows`, ahead of the load's closing record.
     fn landed(&mut self, run_ids: &[String], rows: u64) {
-        let left_out = self
-            .ctx
-            .record_success(run_ids, i64::try_from(rows).unwrap_or(i64::MAX));
+        let left_out = self.ctx.record_success(run_ids, rows);
         self.unrecorded.extend(left_out);
         self.consumed.extend(run_ids.iter().cloned());
     }
@@ -1893,7 +1895,9 @@ fn passes_over_the_log(
         let rows = runs.iter().map(|(_, m)| u64::try_from(m.row_count));
         passes.push(LogPass {
             uris,
-            rows: rows.sum::<std::result::Result<u64, _>>()?,
+            rows: rows
+                .sum::<std::result::Result<u64, _>>()
+                .or_code(&crate::error::codes::INTERNAL_LOAD_INVARIANT)?,
             rereads,
         });
     }
@@ -1936,7 +1940,12 @@ pub fn append_passes<'a>(
         report.rows_appended += before;
         landed = Some(report);
     }
-    landed.context("a load of no pass over the log")
+    landed.ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_LOAD_INVARIANT,
+            "a load of no pass over the log",
+        )
+    })
 }
 
 /// Whether a whole-table run joins the change log rather than landing as `<table>`.

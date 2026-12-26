@@ -63,7 +63,7 @@ fn a_chunked_run_writes_no_temp_files_on_the_source() {
         )
         .expect("temp_bytes post")
         .get(0);
-    let delta = temp_bytes_after.saturating_sub(temp_bytes_before);
+    let delta = temp_bytes_after - temp_bytes_before;
     let budget = heap_bytes / 10;
     assert!(
         delta < budget,

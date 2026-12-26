@@ -7,8 +7,6 @@ use std::sync::Arc;
 use chrono::NaiveDateTime;
 use oracledb::{Connection, Cursor, Row};
 
-use super::ddl::{DdlReader, RowMove};
-use super::{Ora, connect};
 use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
@@ -16,6 +14,8 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, TxnFramer,
 };
+use crate::source::oracle::ddl::{DdlReader, RowMove};
+use crate::source::oracle::{KEYS_SQL, Ora, TextRows, connect, rows_about, text_rows};
 use crate::types::kind::CommonKind;
 
 /// How an Oracle commit group buffer is named to the operator.
@@ -644,13 +644,11 @@ pub(crate) fn plan_logs(
         }
     }
     let log_gap = |why: String| {
-        if seeded!("oracle-cdc-log-gap-uncoded", true, false) {
-            #[expect(clippy::disallowed_methods, reason = "the seeded uncoded log gap")]
-            let uncoded = anyhow::Error::msg(why);
-            uncoded
-        } else {
+        seeded!(
+            "oracle-cdc-log-gap-uncoded",
+            crate::seeded::uncoded(why),
             crate::source::cdc::checkpoint_identity::log_gap(why)
-        }
+        )
     };
     if threads.is_empty() {
         return Err(log_gap(format!(
@@ -751,6 +749,15 @@ impl std::fmt::Display for LogSetFault {
 
 impl std::error::Error for LogSetFault {}
 
+impl crate::error::Coded for LogSetFault {
+    fn code(&self) -> crate::error::Code {
+        match self {
+            Self::Hole(..) => crate::error::codes::SOURCE_CDC_LOG_GAP,
+            Self::Reused { .. } => crate::error::codes::SOURCE_CDC_LOG_SET_CHANGED,
+        }
+    }
+}
+
 /// Whether `e` may be cured by re-listing the logs.
 pub(crate) fn re_plannable(e: &anyhow::Error) -> bool {
     e.is::<LogSetFault>() || names_a_log_set_change(&format!("{e:#}"))
@@ -790,10 +797,13 @@ pub(crate) fn log_set_changed_error(e: anyhow::Error) -> anyhow::Error {
     if !names_a_log_set_change(&format!("{e:#}")) {
         return e;
     }
-    e.context(format!(
-        "oracle cdc: the redo log changed under LogMiner {REMINE_ATTEMPTS} times while mining \
-         (a log switch reused or archived a file it had registered); nothing past the last \
-         acknowledged change was checkpointed, so rerunning resumes without loss"
+    e.context(crate::error::CodedError::new(
+        crate::error::codes::SOURCE_CDC_LOG_SET_CHANGED,
+        format!(
+            "oracle cdc: the redo log changed under LogMiner {REMINE_ATTEMPTS} times while mining \
+             (a log switch reused or archived a file it had registered); nothing past the last \
+             acknowledged change was checkpointed, so rerunning resumes without loss"
+        ),
     ))
 }
 
@@ -861,18 +871,8 @@ fn scalar(conn: &Connection, sql: &str) -> Result<Option<String>> {
 }
 
 /// Every row of `sql`, each cell as text.
-/// A catalog query's rows, every cell as text.
-type TextRows = Vec<Vec<Option<String>>>;
-
 fn rows(conn: &Connection, sql: &str) -> Result<TextRows> {
-    let cursor = conn.query(sql, &[]).ora()?;
-    let n = cursor.columns().len();
-    cursor
-        .map(|r| {
-            let r = r.ora()?;
-            (0..n).map(|i| r.get::<Option<String>>(i).ora()).collect()
-        })
-        .collect()
+    text_rows(conn.query(sql, &[]).ora()?)
 }
 
 fn scn(conn: &Connection, sql: &str) -> Result<u64> {
@@ -1139,17 +1139,17 @@ fn resolve_tables(
         )?;
         let (ev_schema, ev_table) = event_spelling(cfg);
         let names: Arc<[String]> = columns.iter().map(|(n, _)| n.clone()).collect();
-        let rowid_stable = scalar(
+        let rowid_stable = rows_about(
             conn,
-            &format!(
-                "SELECT CASE WHEN row_movement = 'DISABLED' AND iot_type IS NULL THEN 'Y' END \
-                   FROM all_tables WHERE owner = {} AND table_name = {}",
-                lit(&o),
-                lit(&t)
-            ),
+            "SELECT 'Y' FROM all_tables WHERE owner = :own AND table_name = :tab \
+                AND row_movement = 'DISABLED' AND iot_type IS NULL",
+            Some(&o),
+            &t,
         )?
-        .is_some();
-        let parents = parents_of(&o, &t, &mut |o, t| rows(conn, &parents_sql(o, t)))?;
+        .iter()
+        .flatten()
+        .any(Option::is_some);
+        let parents = parents_of(&o, &t, &mut |o, t| parents_step(conn, o, t))?;
         out.push(Captured {
             owner: o,
             table: t,
@@ -1164,18 +1164,30 @@ fn resolve_tables(
     Ok(out)
 }
 
-/// The tables one step up from `owner.table` over a cascading or partitioning foreign key, and its cluster.
-fn parents_sql(owner: &str, table: &str) -> String {
-    let (owner, table) = (lit(owner), lit(table));
-    format!(
-        "SELECT c.r_owner, p.table_name FROM all_constraints c LEFT JOIN all_constraints p \
-         ON p.owner = c.r_owner AND p.constraint_name = c.r_constraint_name \
-         WHERE c.owner = {owner} AND c.table_name = {table} AND c.constraint_type = 'R' \
-         AND (c.delete_rule = 'CASCADE' OR c.constraint_name IN (SELECT ref_ptn_constraint_name \
-         FROM all_part_tables WHERE owner = {owner} AND table_name = {table})) \
-         UNION SELECT cluster_owner, cluster_name FROM all_tables \
-         WHERE owner = {owner} AND table_name = {table} AND cluster_name IS NOT NULL"
-    )
+/// The tables one step up from `:own.:tab` over a cascading or partitioning foreign key.
+const PARENTS_SQL: &str = "SELECT c.r_owner, p.table_name \
+     FROM all_constraints c LEFT JOIN all_constraints p \
+     ON p.owner = c.r_owner AND p.constraint_name = c.r_constraint_name \
+     WHERE c.owner = :own AND c.table_name = :tab AND c.constraint_type = 'R' \
+     AND (c.delete_rule = 'CASCADE' OR c.constraint_name IN (SELECT ref_ptn_constraint_name \
+     FROM all_part_tables WHERE owner = :own AND table_name = :tab))";
+
+/// The rows [`parents_of`] asks for one table: its cluster, and the parents of its foreign keys when it has any.
+fn parents_step(conn: &Connection, owner: &str, table: &str) -> Result<TextRows> {
+    let mut found = rows_about(
+        conn,
+        "SELECT cluster_owner, cluster_name FROM all_tables \
+          WHERE owner = :own AND table_name = :tab AND cluster_name IS NOT NULL",
+        Some(owner),
+        table,
+    )?;
+    let has_foreign_key = rows_about(conn, KEYS_SQL, Some(owner), table)?
+        .iter()
+        .any(|r| r.first().is_some_and(|kind| kind.as_deref() == Some("R")));
+    if has_foreign_key {
+        found.extend(rows_about(conn, PARENTS_SQL, Some(owner), table)?);
+    }
+    Ok(found)
 }
 
 /// Every table above `owner.table` whose emptied rows take this one's with them.
@@ -1229,13 +1241,11 @@ fn logging_check(conn: &Connection, tables: &[Captured]) -> Result<Option<String
         .flatten()
         .is_some_and(|v| v == "YES");
     for t in tables {
-        let groups: Vec<String> = rows(
+        let groups: Vec<String> = rows_about(
             conn,
-            &format!(
-                "SELECT log_group_type FROM all_log_groups WHERE owner = {} AND table_name = {}",
-                lit(&t.owner),
-                lit(&t.table)
-            ),
+            "SELECT log_group_type FROM all_log_groups WHERE owner = :own AND table_name = :tab",
+            Some(&t.owner),
+            &t.table,
         )?
         .into_iter()
         .filter_map(|r| r.into_iter().next().flatten())
@@ -2954,9 +2964,6 @@ mod tests {
                 ("A".to_string(), cell("TOP")),
             ]
         );
-        let sql = parents_sql("O'X", "T");
-        assert_eq!(sql.matches("owner = 'O''X' AND").count(), 3, "{sql}");
-        assert!(sql.contains("c.delete_rule = 'CASCADE'"), "{sql}");
     }
 
     #[test]

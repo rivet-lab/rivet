@@ -1,10 +1,11 @@
 //! The partitions a load touches, estimated from the Parquet footers it is about to load.
 
 use crate::destination::gcs::GcsStore;
+use crate::error::codes;
 use crate::load;
 use crate::load::plan::{Granularity, PartitionKey, TablePartition};
 use crate::types::target::{TemporalKind, ValueRange};
-use anyhow::{Context, Result};
+use anyhow::{Context, OrCode as _, Result};
 use chrono::{DateTime, Datelike};
 use parquet::basic::{LogicalType, TimeUnit, TimestampType, Type as PhysicalType};
 use parquet::file::FOOTER_SIZE;
@@ -115,7 +116,7 @@ fn pack_batches(key: &PartitionKey, mut files: Vec<Part>) -> Result<Vec<Vec<Stri
             None => (vec![uri], span, rows, has_nulls),
             Some((mut uris, cur, cur_rows, cur_nulls)) => {
                 let merged = merge(cur, span);
-                let merged_rows = cur_rows.saturating_add(rows);
+                let merged_rows = cur_rows + rows;
                 let merged_nulls = cur_nulls || has_nulls;
                 if budgeted(key, merged, merged_rows, merged_nulls) > MAX_PARTITIONS_PER_JOB {
                     batches.push(uris);
@@ -175,13 +176,16 @@ fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<Parqu
     }
     let guess = size.min(guess.max(tail_len));
     let end = store.read_range(key, size - guess, guess)?;
-    let tail: [u8; FOOTER_SIZE] = end
-        .get(end.len().saturating_sub(FOOTER_SIZE)..)
-        .unwrap_or_default()
-        .try_into()
-        .context("the Parquet footer tail is not 8 bytes")?;
+    let tail = end.last_chunk::<FOOTER_SIZE>().ok_or_else(|| {
+        crate::error::coded(
+            codes::LOAD_STAGING_OBJECT_UNSAFE,
+            "the Parquet footer tail is not 8 bytes",
+        )
+    })?;
     #[expect(clippy::as_conversions)]
-    let len = FooterTail::try_new(&tail)?.metadata_length() as u64;
+    let len = FooterTail::try_new(tail)
+        .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?
+        .metadata_length() as u64;
     if size < tail_len + len {
         crate::rivet_bail!(
             crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,
@@ -189,10 +193,11 @@ fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<Parqu
         );
     }
     if let Some(metadata) = metadata_in(&end, len) {
-        return Ok(ParquetMetaDataReader::decode_metadata(metadata)?);
+        return ParquetMetaDataReader::decode_metadata(metadata)
+            .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE);
     }
     let bytes = store.read_range(key, size - tail_len - len, len)?;
-    Ok(ParquetMetaDataReader::decode_metadata(&bytes)?)
+    ParquetMetaDataReader::decode_metadata(&bytes).or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)
 }
 
 /// The `len` metadata bytes that sit before the 8-byte tail of `end`, an object's last bytes.
@@ -1167,6 +1172,14 @@ mod tests {
             plan_load_batches(&store, &["gs://b/scattered.parquet".to_string()], &key).unwrap(),
             vec![vec!["gs://b/scattered.parquet".to_string()]],
             "1,001 rows can touch at most 1,001 partitions, whatever they span"
+        );
+        let later: Vec<i64> = scattered.iter().map(|t| t + DAY).collect();
+        ts_file(dir.path(), "later.parquet", &later, true);
+        let both = ["gs://b/scattered.parquet", "gs://b/later.parquet"].map(String::from);
+        assert_eq!(
+            plan_load_batches(&store, &both, &key).unwrap(),
+            vec![both.to_vec()],
+            "2,002 rows of two files fit one job"
         );
     }
 

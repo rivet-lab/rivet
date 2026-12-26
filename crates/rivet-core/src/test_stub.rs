@@ -8,6 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+/// A socket's own error of `kind` that says `text`, as a driver hands it on.
+pub fn socket_failed(kind: io::ErrorKind, text: &str) -> anyhow::Error {
+    anyhow::Error::uncoded(io::Error::new(kind, text))
+}
+
 /// A listener on a fresh loopback port whose accepts give up once the thread that bound it has ended.
 pub struct Listener {
     inner: Arc<TcpListener>,
