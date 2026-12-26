@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from dev.release_oracle.core import DEVBOX, HOSTED, HOSTED_SHARD_GATE, half_gate  # noqa: E402
+from dev.release_oracle.halves import OWN_RUNNERS, live_slices  # noqa: E402
 
 WORKFLOW = ".github/workflows/gate-hosted.yml"
 #: The workflow that builds one binary and calls `WORKFLOW` with it beside the other hosted parts of the gate.
@@ -223,9 +224,9 @@ def hosted_refusal(sha: str, hosted: Path, plans: dict[str, dict], repo: str, ra
 
 
 def slices_of(verdict: object) -> int:
-    """The live slice count a hosted verdict names, 0 when it names none."""
+    """The slice count a hosted verdict names, 0 when it leaves no live slice beside the own runners."""
     n = verdict.get("slices") if isinstance(verdict, dict) else None
-    return n if isinstance(n, int) and not isinstance(n, bool) and n >= 1 else 0
+    return n if isinstance(n, int) and not isinstance(n, bool) and live_slices(n) >= 1 else 0
 
 
 def halves_refusal(sha: str, gate_record: Path, hosted: Path, *, plans: dict[str, dict] | None = None, repo: str | None = None,
@@ -233,7 +234,7 @@ def halves_refusal(sha: str, gate_record: Path, hosted: Path, *, plans: dict[str
     """Why `sha` may not be tagged on the account of the two halves, or None when both are green on this commit, built from it, from the right runs, and together run every stage of the gate once."""
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         return refuse("SHA", f"the gate identity is a full 40-hex commit sha, got {sha!r}")
-    n = slices_of(load_json(hosted / "verdict.json")) or 1
+    n = slices_of(load_json(hosted / "verdict.json")) or len(OWN_RUNNERS) + 1
     try:
         whole, hosted_cut, devbox_cut = stage_cuts(n, stage_names)
     except SystemExit as e:
@@ -307,7 +308,7 @@ REPO = "rivet-lab/rivet"
 RUN_ID = 43625455951
 
 
-def green(slices: int = 3, sha: str = SHA, path: str = WORKFLOW) -> dict:
+def green(slices: int = 6, sha: str = SHA, path: str = WORKFLOW) -> dict:
     """A green pair of halves of `sha` as plain data: the devbox gate line and the hosted verdict, run of the workflow `path` and job list, with the stages the real selector cuts."""
     from dev.pytools import release
 
@@ -394,7 +395,7 @@ def mutants() -> list[tuple[str, str, Callable[[dict], None]]]:
         ("verdict holds no record list", "SLICE_MISSING", lambda d: d["verdict"].update(records=None)),
         ("slice record missing", "SLICE_MISSING", lambda d: d["verdict"]["records"].pop(2)),
         ("slice record empty", "SLICE_MISSING", lambda d: d["verdict"]["records"][1].update(record=None)),
-        ("slice holds another shard's record", "SLICE_MISSING", lambda d: rec(d, 2).update(shard="1/3")),
+        ("slice holds another shard's record", "SLICE_MISSING", lambda d: rec(d, 2).update(shard="1/6")),
         ("a slice job never ran", "SLICE_MISSING", lambda d: d["jobs"]["jobs"].pop(3)),
         ("the verdict job never ran", "SLICE_MISSING", lambda d: d["jobs"]["jobs"].pop()),
         ("slice gate exited non-zero", "SLICE_FAILED", lambda d: d["verdict"]["records"][3].update(exit_code=2)),
@@ -461,7 +462,7 @@ def self_test() -> int:
     """The green fixture passes on the real stage table, each mutant of it refuses with its own code, and the fetch picks the right run."""
     good = green()
     assert refusal_of(good) is None, refusal_of(good)
-    assert refusal_of(green(1)) is None, "one live slice is a legal cut"
+    assert refusal_of(green(len(OWN_RUNNERS) + 1)) is None, "one live slice is a legal cut"
     assert refusal_of(green(path=PRE_RELEASE)) is None, refusal_of(green(path=PRE_RELEASE))
     for path in (WORKFLOW, PRE_RELEASE):
         for name, code, mutate in mutants():

@@ -63,6 +63,8 @@ TREE_MOVED = "TREE-MOVED"
 #: The two machines one gate sha is graded on (`--half`); each writes its own record kind, `half_gate(half)`.
 HOSTED, DEVBOX = "hosted", "devbox"
 HALVES = (HOSTED, DEVBOX)
+#: The place of a live test the hosted half runs on the runner that holds the replica topologies instead of the lean stand.
+REPLICAS = "replicas"
 
 
 def half_gate(half: str) -> str:

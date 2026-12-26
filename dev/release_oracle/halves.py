@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 
-from .core import DEVBOX, HALVES, HOSTED
+from .core import DEVBOX, HALVES, HOSTED, REPLICAS
 
 #: Every per-run gate stage by name, in table order, with the half that runs it; the measured stages are the island's and are not here.
 STAGE_HALF: dict[str, str] = {
@@ -17,13 +17,13 @@ STAGE_HALF: dict[str, str] = {
     "tls downgrade": HOSTED,
     "no_secret_in_output": HOSTED,
     "auth": HOSTED,
-    "cdc standby": DEVBOX,
+    "cdc standby": HOSTED,
     "coverage matrices": HOSTED,
     "property matrices": HOSTED,
     "flag surface": HOSTED,
     "run strict": HOSTED,
     "gif currency": HOSTED,
-    "replica read": DEVBOX,
+    "replica read": HOSTED,
     "pool e2e": HOSTED,
     "pool split": HOSTED,
     "failed-run tail": HOSTED,
@@ -44,10 +44,10 @@ STAGE_HALF: dict[str, str] = {
     "no silent null full mongo": HOSTED,
     "cdc e2e": HOSTED,
     "cdc differential": HOSTED,
-    "live-only coverage": DEVBOX,
+    "live-only coverage": HOSTED,
     "upgrade continuity": DEVBOX,
     "upgrade from a field state": DEVBOX,
-    "byte-identical parts": HOSTED,
+    "same-content parts": HOSTED,
     "state backend parity": HOSTED,
     "shared state": DEVBOX,
     "warehouse layout": DEVBOX,
@@ -56,13 +56,14 @@ STAGE_HALF: dict[str, str] = {
     "clickhouse load": HOSTED,
     "cdc schema drift": HOSTED,
     "concurrent writers": DEVBOX,
-    "engine matrix": DEVBOX,
+    "engine matrix": HOSTED,
     "cloud legs": DEVBOX,
     "no silent null load cloud": DEVBOX,
     "bigquery golden": DEVBOX,
     "fix cells": DEVBOX,
     "live modules devbox": DEVBOX,
     "live modules": HOSTED,
+    "live modules replicas": HOSTED,
 }
 
 #: The half each `Need` variant of tests/common/mod.rs places a live test in: a test whose call graph names a need runs where the need is held; a variant missing here fails `needs_problems`.
@@ -73,20 +74,29 @@ NEED_HALF: dict[str, str] = {
     "Timing": DEVBOX,
 }
 
-#: The topology a live test's `#[ignore = "..."]` reason names that no call in the test says (a gate-only stand, a replica or availability-group pair, a standby, a latin1 server).
-DEVBOX_TOPOLOGY = re.compile(r"gate-only|--profile replica|replica-profile|replica profile|mongo-rs2|mssql-ag|cdc-standby|oracle-latin1", re.I)
+#: The hosted runners with a stand of their own, in slice order after the live slices: the stand stack each starts and the stages it runs.
+OWN_RUNNERS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "replicas": ("replicas", ("cdc standby", "replica read", "live modules replicas")),
+    "engines": ("engines", ("engine matrix",)),
+    "coverage": ("offline", ("live-only coverage",)),
+}
 
-#: The stage that runs the live tests the hosted stack can run, and the stage that runs the rest.
-LIVE_HOSTED_STAGE, LIVE_DEVBOX_STAGE = "live modules", "live modules devbox"
+#: The topology a live test's `#[ignore = "..."]` reason names that no call in the test says (a gate-only stand, a replica or availability-group pair, a standby, a latin1 server).
+TOPOLOGY = re.compile(r"gate-only|--profile replica|replica-profile|replica profile|mongo-rs2|mssql-ag|cdc-standby|oracle-latin1", re.I)
+
+#: The stage that runs the live tests the lean stack can run, the one that runs those that name a replica topology, and the one that runs the rest.
+LIVE_HOSTED_STAGE, LIVE_REPLICAS_STAGE, LIVE_DEVBOX_STAGE = "live modules", "live modules replicas", "live modules devbox"
 
 
 #: What the name of each engine's full no-silent-null stage starts with.
 FULL_TIER = "no silent null full "
 
 
-def devbox_only(reason: str, needs: Iterable[str] = ()) -> bool:
-    """Whether a live test runs in the devbox half: its `#[ignore]` reason names a topology only the devbox holds, or its call graph carries a need `NEED_HALF` places there."""
-    return DEVBOX_TOPOLOGY.search(reason) is not None or any(NEED_HALF[n] == DEVBOX for n in needs)
+def live_place(reason: str, needs: Iterable[str] = ()) -> str:
+    """Where a live test runs: the devbox half when its call graph carries a need `NEED_HALF` places there, the replicas runner when its `#[ignore]` reason names a topology, else the lean hosted stand."""
+    if any(NEED_HALF[n] == DEVBOX for n in needs):
+        return DEVBOX
+    return REPLICAS if TOPOLOGY.search(reason) else HOSTED
 
 
 def needs_problems(variants: Iterable[str]) -> list[str]:
@@ -98,16 +108,29 @@ def needs_problems(variants: Iterable[str]) -> list[str]:
 
 
 def parse_live_shard(spec: str) -> tuple[int, int]:
-    """`i/n` as (i, n) with 0 <= i <= n and n >= 1; anything else raises ValueError."""
+    """`i/n` as (i, n) with 0 <= i <= n and at least one live slice before the own runners; anything else raises ValueError."""
     m = re.fullmatch(r"(\d+)/(\d+)", spec)
-    if not m or not (0 <= int(m[1]) <= int(m[2])) or int(m[2]) < 1:
-        raise ValueError(f"--live-shard wants i/n with 0 <= i <= n and n >= 1 (0 = the hosted stages but the live modules and the full no-silent-null tier, 1..n = a slice of them), got {spec!r}")
+    if not m or not (0 <= int(m[1]) <= int(m[2])) or live_slices(int(m[2])) < 1:
+        raise ValueError(f"--live-shard wants i/n with 0 <= i <= n and n > {len(OWN_RUNNERS)} (0 = the hosted stages no other slice runs, then the slices of the live modules and of "
+                         f"the full no-silent-null tier, then {', '.join(OWN_RUNNERS)}), got {spec!r}")
     return int(m[1]), int(m[2])
 
 
+def live_slices(n: int) -> int:
+    """How many of the slices 1..`n` run live modules: all but the own runners, which come last."""
+    return n - len(OWN_RUNNERS)
+
+
+def slice_stack(i: int, n: int) -> str:
+    """The stand stack the runner of slice `i` of `n` starts."""
+    return "lean" if i <= live_slices(n) else [stack for stack, _ in OWN_RUNNERS.values()][i - live_slices(n) - 1]
+
+
 def stage_slices(names: Sequence[str], n: int) -> dict[str, int]:
-    """The slice 1..`n` that runs each full-tier stage of `names` beside its live modules, dealt round in table order; a hosted stage not in the answer runs in slice 0."""
-    return {name: i % n + 1 for i, name in enumerate(s for s in names if s.startswith(FULL_TIER))}
+    """The slice 1..`n` that runs each full-tier stage of `names` beside its live modules, dealt round in table order, and each own runner's stages; a hosted stage not in the answer runs in slice 0."""
+    live = live_slices(n)
+    return {name: i % live + 1 for i, name in enumerate(s for s in names if s.startswith(FULL_TIER))} | {
+        stage: live + 1 + i for i, (_, stages) in enumerate(OWN_RUNNERS.values()) for stage in stages}
 
 
 def slice_modules(weights: Mapping[str, float], n: int, anchored: Collection[str] | None = None) -> list[list[str]]:

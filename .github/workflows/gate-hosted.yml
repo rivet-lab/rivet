@@ -29,7 +29,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: never
   NO_COLOR: "1"
-  LIVE_SLICES: "6"
+  LIVE_SLICES: "10"
 
 jobs:
   plan:
@@ -146,7 +146,15 @@ jobs:
 
       - uses: ./.github/actions/live-stack
         with:
-          stack: lean
+          stack: ${{ matrix.stack }}
+
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        if: ${{ matrix.stack == 'offline' }}
+        with:
+          tool: cargo-llvm-cov
+
+      - if: ${{ matrix.stack == 'offline' }}
+        run: rustup component add llvm-tools-preview
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

@@ -21,8 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import live_needs, live_owners, module_minutes
-from .core import DEVBOX, HOSTED, PLAN_PIN_BASE_ENV, RAN_LIVE_MODULES, RAN_LIVE_TESTS, ROOT, Ledger, SkipCause, release_bin_env, run
-from .halves import NEED_HALF, STAGE_HALF, devbox_only, needs_problems, slice_modules
+from .core import DEVBOX, HOSTED, REPLICAS, PLAN_PIN_BASE_ENV, RAN_LIVE_MODULES, RAN_LIVE_TESTS, ROOT, Ledger, SkipCause, release_bin_env, run
+from .halves import NEED_HALF, STAGE_HALF, live_place, live_slices, needs_problems, slice_modules, slice_stack
 from .scenarios import _run_live_modules, cfg
 
 __all__ = ["verify_live_modules", "live_suite_modules", "exclusive_tests", "EXCLUDED", "select_modules", "engines_arg"]
@@ -165,20 +165,20 @@ def _need_map() -> dict[tuple[str, str], frozenset[str]]:
     return live_needs.test_needs()
 
 
-def live_test_table() -> list[tuple[str, str, bool]]:
-    """Every ignored live test as (module, test name, runs in the devbox half), read from tests/live/*.rs: a test goes to the devbox when its reason names a topology only it holds or its call graph carries a need only it meets."""
+def live_test_table() -> list[tuple[str, str, str]]:
+    """Every ignored live test as (module, test name, place), read from tests/live/*.rs; `halves.live_place` names the place."""
     return list(_live_test_rows())
 
 
 @functools.cache
-def _live_test_rows() -> tuple[tuple[str, str, bool], ...]:
+def _live_test_rows() -> tuple[tuple[str, str, str], ...]:
     """The rows of `live_test_table`, read once per process."""
     problems = needs_problems(live_needs.need_variants())
     if problems:
         raise ValueError("; ".join(problems))
     needs = _need_map()
     hooks = unit_phase_hooks((ROOT / PHASE_TABLE).read_text())
-    return tuple((m, name, devbox_only(reason, needs.get((m, name.split("::")[0]), ()))) for m, reason, name in scan_tests(live_sources(), hooks, state_backends()))
+    return tuple((m, name, live_place(reason, needs.get((m, name.split("::")[0]), ()))) for m, reason, name in scan_tests(live_sources(), hooks, state_backends()))
 
 
 def state_bodies() -> set[str]:
@@ -187,7 +187,7 @@ def state_bodies() -> set[str]:
     return {body for body, _, label in (name.rpartition("::") for _, name, _ in live_test_table()) if label in labels and "::" not in body and body}
 
 
-def unplanned_modules(sources: dict[str, str], table: list[tuple[str, str, bool]]) -> list[str]:
+def unplanned_modules(sources: dict[str, str], table: list[tuple[str, str, str]]) -> list[str]:
     """The modules that hold an `#[ignore` of any shape and no row in `table`: the planner drops a module with no names, so the gate would never run it."""
     planned = {m for m, _, _ in table}
     return sorted(m for m, text in sources.items() if IGNORE_ANY.search(text) and m not in planned)
@@ -210,7 +210,7 @@ def inner_modules(sources: dict[str, str]) -> dict[str, set[str]]:
     return {m: set(INNER_MOD.findall(text)) for m, text in sources.items()}
 
 
-def listing_problems(table: list[tuple[str, str, bool]], listed: Collection[str], inner: dict[str, set[str]]) -> list[str]:
+def listing_problems(table: list[tuple[str, str, str]], listed: Collection[str], inner: dict[str, set[str]]) -> list[str]:
     """One line per side where the planned table and nextest's ignored listing differ: a listed test no planned (module, name) reads, or a planned one nextest does not list; a planned name is read at `name` or under a `mod` its module declares."""
     accepted: dict[str, dict[str, set[str]]] = {}
     for m, n, _ in table:
@@ -229,7 +229,7 @@ def listing_problems(table: list[tuple[str, str, bool]], listed: Collection[str]
     return out
 
 
-def live_listing_problems(table: list[tuple[str, str, bool]]) -> list[str]:
+def live_listing_problems(table: list[tuple[str, str, str]]) -> list[str]:
     """`listing_problems` of `table` against nextest's listing of the tree, with the tree's own `mod` blocks."""
     return listing_problems(table, listed_live_tests(), inner_modules(live_sources()))
 
@@ -271,9 +271,9 @@ def lib_live_tests() -> set[str]:
             if reason and not reason.startswith("measurement")}
 
 
-def part_tests(part: str, table: list[tuple[str, str, bool]] | None = None) -> set[str]:
-    """Bare names of the live tests the `part` ("hosted" or "devbox") half runs."""
-    return {name for _, name, devbox in (live_test_table() if table is None else table) if devbox is (part == DEVBOX)}
+def part_tests(part: str, table: list[tuple[str, str, str]] | None = None) -> set[str]:
+    """Bare names of the live tests the place `part` (hosted, replicas or devbox) runs."""
+    return {name for _, name, place in (live_test_table() if table is None else table) if place == part}
 
 
 def _strings(node: ast.AST, consts: dict[str, set[str]]) -> set[str]:
@@ -363,8 +363,8 @@ def stage_rows(file: str, function: str) -> set[tuple[str, str]]:
     """(module, test) of every live test the stage `function` of `file` runs: its whole modules' hosted tests, its named tests and its pool filters' matches."""
     named, filters = stage_strings(file, function)
     modules = {m for m in live_suite_modules() if m in named}
-    return {(m, n) for m, n, devbox in live_test_table()
-            if (m in modules and not devbox) or n in named or any(f in f"{m}::{n}" for f in filters)}
+    return {(m, n) for m, n, place in live_test_table()
+            if (m in modules and place == HOSTED) or n in named or any(f in f"{m}::{n}" for f in filters)}
 
 
 @functools.cache
@@ -412,7 +412,7 @@ def verify_registry_covered(led: Ledger) -> None:
     led.passed("-", "-", "live_registry", "-", f"live registry: {len(RAN_LIVE_TESTS)} test(s) and {len(RAN_LIVE_MODULES)} module(s) registered, all held by the static dedicated set")
 
 
-def grade_listing(led: Ledger, table: list[tuple[str, str, bool]]) -> None:
+def grade_listing(led: Ledger, table: list[tuple[str, str, str]]) -> None:
     """The planned table equals nextest's ignored listing of live_suite: a test the planner does not read is run by no part, which no other check sees."""
     try:
         bad = live_listing_problems(table)
@@ -447,15 +447,15 @@ def live_modules_env(state: str) -> tuple[dict[str, str], tuple[str, dict[str, s
     return env, again
 
 
-def part_filter(expr: str, part: str, table: list[tuple[str, str, bool]]) -> str:
-    """`expr` narrowed to the tests `part` runs: the devbox part keeps the devbox-only tests, the hosted part drops them."""
-    names = "|".join(re.escape(n) for n in sorted(part_tests(DEVBOX, table)))
-    return f"({expr}) & test(/::({names})$/)" if part == DEVBOX else f"({expr}) - test(/::({names})$/)"
+def part_filter(expr: str, part: str, table: list[tuple[str, str, str]]) -> str:
+    """`expr` narrowed to the tests `part` runs: the devbox and the replicas part keep their own tests, the hosted part drops both."""
+    names = "|".join(re.escape(n) for p in ((DEVBOX, REPLICAS) if part == HOSTED else (part,)) for n in sorted(part_tests(p, table)))
+    return f"({expr}) - test(/::({names})$/)" if part == HOSTED else f"({expr}) & test(/::({names})$/)"
 
 
-def part_plan(table: list[tuple[str, str, bool]], modules: list[str], part: str, gone: set[str], dedicated_modules: set[str],
+def part_plan(table: list[tuple[str, str, str]], modules: list[str], part: str, gone: set[str], dedicated_modules: set[str],
               shard: tuple[int, int] | None = None, costs: module_minutes.Table | None = None) -> dict[str, list[str]]:
-    """The tests each of `modules` runs in `part`, minus the tests in `gone` and, in the hosted part, the dedicated modules (their hosted tests run in their own stage; their devbox tests stay here); under `shard` (i, n) the i-th slice of those modules only, cut by measured minutes."""
+    """The tests each of `modules` runs in `part`, minus the tests in `gone` and, in the hosted part, the dedicated modules (their hosted tests run in their own stage; their other tests stay in their part); under `shard` (i, n) the i-th slice of those modules only, cut by measured minutes."""
     own = part_tests(part, table)
     skipped_modules = dedicated_modules if part == HOSTED else set()
     plan = {m: sorted(name for mod, name, _ in table if mod == m and name in own and name not in gone) for m in modules if m not in skipped_modules}
@@ -468,20 +468,20 @@ def part_plan(table: list[tuple[str, str, bool]], modules: list[str], part: str,
     return plan
 
 
-def coverage_problems(table: list[tuple[str, str, bool]], modules: list[str], dedicated_modules: set[str], dedicated_tests: set[str], slices: int) -> list[str]:
-    """Live tests that run in no place or in two: a dedicated test or a hosted test of a dedicated module must run in no live part, every other one in exactly one of the devbox part and the hosted slices."""
+def coverage_problems(table: list[tuple[str, str, str]], modules: list[str], dedicated_modules: set[str], dedicated_tests: set[str], slices: int) -> list[str]:
+    """Live tests that run in no place or in two: a dedicated test or a hosted test of a dedicated module must run in no live part, every other one in exactly one of the devbox part, the replicas part and the hosted slices."""
     runs: dict[tuple[str, str], int] = {}
-    plans = [part_plan(table, modules, DEVBOX, set(dedicated_tests), dedicated_modules)] + [
+    plans = [part_plan(table, modules, p, set(dedicated_tests), dedicated_modules) for p in (DEVBOX, REPLICAS)] + [
         part_plan(table, modules, HOSTED, set(dedicated_tests), dedicated_modules, (i, slices)) for i in range(1, slices + 1)]
     for plan in plans:
         for m, names in plan.items():
             for n in names:
                 runs[(m, n)] = runs.get((m, n), 0) + 1
     out = []
-    for mod, name, devbox in table:
+    for mod, name, place in table:
         if mod not in modules:
             continue
-        want = 0 if name in dedicated_tests or (mod in dedicated_modules and not devbox) else 1
+        want = 0 if name in dedicated_tests or (mod in dedicated_modules and place == HOSTED) else 1
         if runs.get((mod, name), 0) != want:
             out.append(f"{mod}::{name} runs {runs.get((mod, name), 0)} time(s) in the live parts, wants {want}")
     return out
@@ -515,18 +515,18 @@ def slice_budget_problems(plans: list[dict[str, list[str]]], ceiling: float = SL
 
 
 def plan_matrix(slices: int) -> str:
-    """The gate-hosted matrix JSON for `slices` live slices plus slice 0, or a SystemExit naming every slice over the ceiling."""
+    """The gate-hosted matrix JSON for slices 0..`slices` with the stand stack each starts, or a SystemExit naming every live slice over the ceiling."""
     import json
 
-    plans = hosted_slice_plans(slices)
+    plans = hosted_slice_plans(live_slices(slices))
     costs = module_minutes.load()
     for i, plan in enumerate(plans, 1):
         tests = sum(len(v) for v in plan.values())
         unmeasured = sum(not module_minutes.measured(costs, m) for m in plan)
-        print(f"live slice {i}/{slices}: {tests} tests, {len(plan)} modules ({unmeasured} unmeasured), ~{module_minutes.slice_minutes(costs, plan_cost(plan, costs)):.0f} min", file=sys.stderr)
+        print(f"live slice {i}/{len(plans)}: {tests} tests, {len(plan)} modules ({unmeasured} unmeasured), ~{module_minutes.slice_minutes(costs, plan_cost(plan, costs)):.0f} min", file=sys.stderr)
     if bad := slice_budget_problems(plans):
         raise SystemExit("\n".join(bad))
-    return json.dumps({"slice": list(range(slices + 1))})
+    return json.dumps({"include": [{"slice": i, "stack": slice_stack(i, slices)} for i in range(slices + 1)]})
 
 
 @dataclass(frozen=True)
@@ -553,7 +553,7 @@ def live_selection(engines: list[str], part: str, shard: tuple[int, int] | None 
 
 
 def verify_live_modules(led: Ledger, engines: list[str] | None = None, part: str = HOSTED, shard: tuple[int, int] | None = None) -> None:
-    """Run the live_suite modules and tests no dedicated cell ran and `part` (hosted or devbox) can run, those of `engines` only when named and of slice `shard` (i, n) only when given; one ledger row per test."""
+    """Run the live_suite modules and tests no dedicated cell ran and `part` (hosted, replicas or devbox) can run, those of `engines` only when named and of slice `shard` (i, n) only when given; one ledger row per test."""
     grade_listing(led, live_test_table())
     picked = live_selection(engines or [], part, shard)
     sel, plan, left, expr = picked.sel, picked.plan, picked.left, picked.expr
@@ -564,18 +564,18 @@ def verify_live_modules(led: Ledger, engines: list[str] | None = None, part: str
         for e, mods in sel.left_out.items():
             led.skipped(e, "-", "live modules", "-", f"--engines {','.join(sel.engines)}: {len(mods)} {e} live module(s) not run",
                         cause=SkipCause.REDUCED)
-    label = "live modules" if part == HOSTED else "live modules devbox"
+    label = "live modules" if part == HOSTED else f"live modules {part}"
     if not run_modules:
         led.skipped("-", "-", label, "-", f"{label}: no live test left for this part and slice", cause=SkipCause.DESIGN)
         return
     excl = [n for n in exclusive_tests(set(run_modules)) if n in {t for names in plan.values() for t in names}]
     env, again = live_modules_env(os.environ.get("RIVET_CDC_STATE_URL") or os.environ.get("RIVET_GATE_STATE_URL") or "")
-    _run_live_modules(led, "live" if part == HOSTED else "live_devbox", label,
+    _run_live_modules(led, "live" if part == HOSTED else f"live_{part}", label,
                       f"every other live_suite module ({len(left)}), derived from tests/live_suite.rs",
                       left, env=env, again=again, keep=True, register=False,
                       expr=f"({expr}) - test(/::({'|'.join(excl)})$/)" if excl else expr)
     if excl:
-        _run_live_modules(led, "live_modules" if part == HOSTED else "live_devbox_excl", f"{label} (exclusive)",
+        _run_live_modules(led, "live_modules" if part == HOSTED else f"live_{part}_excl", f"{label} (exclusive)",
                           f"tests that need the stand to themselves ({len(excl)}), one at a time",
                           left, env={**env, **EXCLUSIVE_ENV}, threads=1, again=again, keep=True, register=False,
                           expr=live_owners.narrow_foreign("(" + " | ".join(f"test(/::{n}$/)" for n in excl) + ")", left, set(owners)))
@@ -584,10 +584,10 @@ def verify_live_modules(led: Ledger, engines: list[str] | None = None, part: str
 def _slices_by_minutes_self_test() -> None:
     """Slices are cut by measured minutes: two heavy modules with few tests part, a test added elsewhere or an unmeasured module moves no measured module, and a slice over the ceiling is refused."""
     shape = {"light_a": 30, "light_b": 20, "slow_1": 2, "slow_2": 2}
-    table = [(m, f"{m}_t{i}", False) for m, n in shape.items() for i in range(n)]
+    table = [(m, f"{m}_t{i}", HOSTED) for m, n in shape.items() for i in range(n)]
     costs = module_minutes.Table({"light_a": (30, 3.0), "light_b": (20, 2.0), "slow_1": (2, 60.0), "slow_2": (2, 60.0)}, 30.0, 0.3, 15.0)
 
-    def cut(tab: list[tuple[str, str, bool]], c: module_minutes.Table, n: int) -> list[dict[str, list[str]]]:
+    def cut(tab: list[tuple[str, str, str]], c: module_minutes.Table, n: int) -> list[dict[str, list[str]]]:
         """Every slice of `tab` under `c`."""
         mods = sorted({m for m, _, _ in tab})
         return [part_plan(tab, mods, HOSTED, set(), set(), (i, n), c) for i in range(1, n + 1)]
@@ -596,12 +596,12 @@ def _slices_by_minutes_self_test() -> None:
     assert not any({"slow_1", "slow_2"} <= set(p) for p in base), f"two modules of 60 minutes each share a slice: {[sorted(p) for p in base]}"
     assert base == cut(table, costs, 2), "the slices are not deterministic"
     ten = module_minutes.Table({f"m{i}": (10, 5.0 + i * 0.1) for i in range(12)}, 30.0, 0.3, 15.0)
-    ten_table = [(m, f"{m}_t{i}", False) for m in ten.modules for i in range(10)]
+    ten_table = [(m, f"{m}_t{i}", HOSTED) for m in ten.modules for i in range(10)]
     before = cut(ten_table, ten, 3)
     for m in ten.modules:
-        grown = [*ten_table, (m, f"{m}_extra", False)]
+        grown = [*ten_table, (m, f"{m}_extra", HOSTED)]
         assert [sorted(p) for p in cut(grown, ten, 3)] == [sorted(p) for p in before], f"a test added to {m} moved modules between slices"
-    unseen = [*ten_table, *[("zz_new", f"z{i}", False) for i in range(40)]]
+    unseen = [*ten_table, *[("zz_new", f"z{i}", HOSTED) for i in range(40)]]
     placed = cut(unseen, ten, 3)
     assert [sorted(set(p) - {"zz_new"}) for p in placed] == [sorted(p) for p in before], "an unmeasured module moved a measured one"
     assert any("zz_new" in p for p in placed), "an unmeasured module is in no slice"
@@ -611,7 +611,7 @@ def _slices_by_minutes_self_test() -> None:
     assert len(slice_budget_problems([{"m": ["t"] * 100}, {"x": ["t"]}], 70.0, over)) == 1, "a slice over the ceiling is not refused alone"
 
 
-def _plan_pin_self_test(sources: dict[str, str], real: list[tuple[str, str, bool]]) -> None:
+def _plan_pin_self_test(sources: dict[str, str], real: list[tuple[str, str, str]]) -> None:
     """A module of generated cells is planned, a module the planner reads nothing of is named, and no module the base plans tests for drops to none at the head."""
     hooks = unit_phase_hooks((ROOT / PHASE_TABLE).read_text())
     assert hooks, "no phase hook read from the unit-phase table"
@@ -621,11 +621,11 @@ def _plan_pin_self_test(sources: dict[str, str], real: list[tuple[str, str, bool
     cells = scan_tests({"s": "state_cells!(fn a);\ncells!(fn b);\n"}, [], [("x", "why"), ("y", "why")])
     assert sorted(n for _, _, n in cells) == ["a::x", "a::y", "b::x", "b::y"], "a cells!(fn ..) body is planned once per backend"
     assert [label for label, _ in state_backends()] and all(reason for _, reason in state_backends()), "no state backend read from StateBackend::label"
-    assert unplanned_modules({"g": gen}, []) == ["g"] and unplanned_modules({"g": gen}, [("g", "a::postgres", False)]) == [], "a module with no planned test is not named"
+    assert unplanned_modules({"g": gen}, []) == ["g"] and unplanned_modules({"g": gen}, [("g", "a::postgres", HOSTED)]) == [], "a module with no planned test is not named"
     assert plan_count_drops({"m": 3, "n": 2}, {"m": 3}, {"m", "n"}) == ["n: 2 planned test(s) at base, 0 at head"], "a module dropping to none is not named"
     assert not plan_count_drops({"m": 3}, {"m": 1}, {"m"}) and not plan_count_drops({"n": 2}, {}, {"m"}), "a shrunk or a removed module is named"
     shapes = {"m": '#[test]\nfn visible() {}\n#[cfg_attr(all(), ignore = "live: x")]\nfn hidden() {}\n#[ignore = "live: y"]\nfn plain() {}\n'}
-    shape_table = [(m, n, False) for m, _, n in scan_tests(shapes, [])]
+    shape_table = [(m, n, HOSTED) for m, _, n in scan_tests(shapes, [])]
     bare: dict[str, set[str]] = {}
     assert [n for _, n, _ in shape_table] == ["plain"], shape_table
     assert len(listing_problems(shape_table, {"m::plain", "m::hidden"}, bare)) == 1, "an attribute shape the reader misses is not named by the nextest listing"
@@ -672,7 +672,7 @@ def self_test() -> None:
     gate_engines = cfg("engines").split()
     assert set(gate_engines) <= set(live_owners.SOURCE_ENGINES), f"a gate engine no live module can be tied to: {gate_engines}"
 
-    table = [(m, f"{m}_t{i}", False) for m in mods for i in (1, 2)] + [("cloud", "cloud_bq", True)]
+    table = [(m, f"{m}_t{i}", HOSTED) for m in mods for i in (1, 2)] + [("cloud", "cloud_bq", DEVBOX)]
 
     def stage(engines: list[str] | None, part: str = HOSTED, shard: tuple[int, int] | None = None) -> tuple[list[str], str, list]:
         """Run verify_live_modules over the fake owners; return the modules handed to nextest, the report line and the ledger rows."""
@@ -722,12 +722,12 @@ def self_test() -> None:
     assert literal == marked, f"{marked - literal} ignored live test(s) the reason scan does not read: the hosted/devbox split would lose them"
     assert not unplanned_modules(sources, real), f"live module(s) with an #[ignore] and no planned test, which the gate never runs: {unplanned_modules(sources, real)}"
     _plan_pin_self_test(sources, real)
-    assert part_tests(HOSTED, real) | part_tests(DEVBOX, real) == {n for _, n, _ in real} and not part_tests(HOSTED, real) & part_tests(DEVBOX, real), "a live test runs in neither part or in both"
-    assert part_tests(DEVBOX, real), "no live test needs the devbox half"
+    placed = [part_tests(p, real) for p in (HOSTED, REPLICAS, DEVBOX)]
+    assert all(placed) and set().union(*placed) == {n for _, n, _ in real} and sum(map(len, placed)) == len(set().union(*placed)), "a live test runs in no part or in two, or a part is empty"
     derived = _need_map()
     carried = set().union(*derived.values())
-    strays = sorted(n for m, n, devbox in real if not devbox and any(NEED_HALF[v] == DEVBOX for v in derived.get((m, n), ())))
-    assert not strays, f"{len(strays)} live test(s) carry a need only the devbox half meets and run hosted: {strays[:5]}"
+    strays = sorted(n for m, n, place in real if place != DEVBOX and any(NEED_HALF[v] == DEVBOX for v in derived.get((m, n), ())))
+    assert not strays, f"{len(strays)} live test(s) carry a need only the devbox half meets and run elsewhere: {strays[:5]}"
     assert carried == set(NEED_HALF), f"a Need variant no live test carries, or one the scanner does not read: {sorted(carried ^ set(NEED_HALF))}"
     assert needs_problems(live_needs.need_variants()) == [] and len(needs_problems([*live_needs.need_variants(), "Ghost"])) == 1 and len(needs_problems([])) == len(NEED_HALF), "the Need placement guard does not name an unplaced or a stale variant"
     live_needs.self_test()
@@ -737,7 +737,7 @@ def self_test() -> None:
     assert dedicated_stage_problems({"a.py": audit.replace("{}", "audit suspects") % ""}) == [], "a hosted stage over whole modules is refused"
     assert len(dedicated_stage_problems({"a.py": audit.replace("{}", devbox_stage) % ""})) == 1, "a devbox stage over whole modules goes unnoticed"
     assert dedicated_stage_problems({"a.py": audit.replace("{}", devbox_stage) % ", expr=E"}) == [], "a stage with its own filter is not a whole-module run"
-    audit_devbox = sorted(n for m, n, devbox in real if m == "live_audit_suspects" and devbox)
+    audit_devbox = sorted(n for m, n, place in real if m == "live_audit_suspects" and place == DEVBOX)
     assert audit_devbox, f"the audit stage's credential tests are not placed in the devbox half: {audit_devbox}"
     audit_expr = dedicated_expr(["live_audit_suspects"])
     assert all(n in audit_expr for n in audit_devbox) and audit_expr.count(" - test(") == 1, f"the audit stage's filter must drop its devbox tests: {audit_expr[:200]}"

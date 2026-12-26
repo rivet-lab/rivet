@@ -110,26 +110,22 @@ recover from raw object listing:
 2. A **content-addressable identity** per part (`content_fingerprint`)
    that survives object renames, lifecycle migrations, and CDN copies.
 
-`content_fingerprint` is the **supported dedup key**: it is an xxh3 over the
-exact part bytes, computed deterministically. Because rivet pins the Parquet
-`created_by` to a version-independent constant, **identical rows produce
-identical bytes — and therefore the same `content_fingerprint` — across rivet
-releases**, not just within one build. So a re-extraction of the same window
-(e.g. a crash + `--resume`, or a deliberate re-run) yields parts a downstream
-`MERGE` can dedup on by fingerprint alone. Two parts with the same
-`content_fingerprint` are byte-identical and interchangeable; drop one.
+`content_fingerprint` is an xxh3 over the exact part bytes. **Equal fingerprints
+mean one file**: two parts with the same `content_fingerprint` are byte-identical
+and interchangeable, so drop one.
 
-(The fingerprint is over file *bytes*, not logical rows — so it is stable for
-the same rows + schema + compression settings. Changing `compression:` or the
-column projection changes the bytes, hence the fingerprint.)
+**Different fingerprints do not mean different rows.** Identical rows give parts
+of the same content (schema and rows) across rivet releases, but the bytes can
+differ: the size of the portions read from the source and the release
+decide where Parquet pages are cut, and `compression:` changes every page. So
+after a re-extraction (a crash + `--resume`, a deliberate re-run, an upgrade)
+**dedup on the key**, not on the fingerprint.
 
-**This holds with `meta_columns.exported_at` off** (the config default; a
+**The same content holds with `meta_columns.exported_at` off** (the config default; a
 `rivet init` scaffold turns it on). `_rivet_exported_at` is a technical column:
 it holds the time of the write, not source data, so it differs between two
-extractions of the same rows by design — and with it the part bytes,
-`content_fingerprint` and `content_md5`. Every other column, `_rivet_row_hash`
-included, is identical. To dedup by fingerprint, set `exported_at: false`; with
-the column on, dedup on the key.
+extractions of the same rows by design. Every other column, `_rivet_row_hash`
+included, is identical.
 
 ---
 

@@ -920,26 +920,26 @@ guarantees:
     held_by:
       postgres: { test: golden_bytea_exact_binary_roundtrip, asserts: "DataType::Binary" }
 
-  - id: identical_rows_produce_byte_identical_parts_across_releases
+  - id: identical_rows_produce_same_content_parts_across_releases
     stated:
       - file: docs/semantics.md
-        sentence: "with `meta_columns.exported_at` off, identical rows produce byte-identical parts (and the same fingerprint) across rivet releases, so a duplicate is safely droppable by fingerprint."
+        sentence: "With `meta_columns.exported_at` off, identical rows give parts of the same content across rivet releases: the same schema and the same rows."
     held_by:
-      postgres: { gate: verify_byte_identical_parts, asserts: "parts_differ(_part_digests(d_prev / \"output\"), cur)" }
-      mysql: { gate: verify_byte_identical_parts, asserts: "parts_differ(_part_digests(d_prev / \"output\"), cur)" }
-      mssql: { gate: verify_byte_identical_parts, asserts: "parts_differ(_part_digests(d_prev / \"output\"), cur)" }
-      mongo: { gate: verify_byte_identical_parts, asserts: "parts_differ(_part_digests(d_prev / \"output\"), cur)" }
-      oracle: { gate: verify_byte_identical_parts, asserts: "parts_differ(_part_digests(d_prev / \"output\"), cur)" }
+      postgres: { gate: verify_same_content_parts, asserts: "parts_differ(was, now), len(now)" }
+      mysql: { gate: verify_same_content_parts, asserts: "parts_differ(was, now), len(now)" }
+      mssql: { gate: verify_same_content_parts, asserts: "parts_differ(was, now), len(now)" }
+      mongo: { gate: verify_same_content_parts, asserts: "parts_differ(was, now), len(now)" }
+      oracle: { gate: verify_same_content_parts, asserts: "parts_differ(was, now), len(now)" }
 
   - id: two_extractions_differ_only_in_the_exported_at_column
     stated:
       - file: docs/semantics.md
-        sentence: "with it on, two extractions of the same rows differ in that column by design, and so in part bytes and fingerprint, and are identical in every other column"
+        sentence: "with it on, two extractions of the same rows differ in that column by design, and are identical in every other column"
       - file: docs/recipes/idempotent-warehouse-load.md
         sentence: "Every other column, `_rivet_row_hash` included, is identical."
     held_by:
-      postgres: { gate: verify_byte_identical_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
-      mysql: { gate: verify_byte_identical_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
-      mssql: { gate: verify_byte_identical_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
-      mongo: { gate: verify_byte_identical_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
-      oracle: { gate: verify_byte_identical_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
+      postgres: { gate: verify_same_content_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
+      mysql: { gate: verify_same_content_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
+      mssql: { gate: verify_same_content_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
+      mongo: { gate: verify_same_content_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
+      oracle: { gate: verify_same_content_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
