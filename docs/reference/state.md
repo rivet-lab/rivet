@@ -109,7 +109,14 @@ If the copy cannot be written (no disk space, a read-only directory, a role with
 database), the migration does not run: rivet stops with `RIVET_STATE_BACKUP_FAILED` (exit 1), the
 state stays as the previous release left it, and the previous release still opens it.
 
-rivet never deletes a copy. Delete it yourself once the upgrade is accepted.
+The same holds when the last step, the commit, cannot be stored. A SQLite state that is not in WAL
+mode (one just put back from a `.bak` copy, or one on a filesystem without WAL) cannot be migrated
+while another program keeps it open for reading, for example a backup or a database browser: rivet
+waits about 15 seconds, then stops with `RIVET_STATE_MIGRATION_LOCKED` (exit 2, retryable). Close
+that program or wait for it, then run again. The copy made for the failed attempt is deleted.
+
+rivet never deletes the copy of a migration that was stored. Delete it yourself once the upgrade is
+accepted.
 
 ## Rolling back an upgrade
 

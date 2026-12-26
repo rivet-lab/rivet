@@ -258,7 +258,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_STATE_COPY_TARGET_MISSING` | usage | 1 | pass `--to postgresql://…`, or set RIVET_STATE_URL to the PostgreSQL state |
 | `RIVET_STATE_COPY_TARGET_NOT_EMPTY` | refusal | 5 | copy into a PostgreSQL database (or schema) that holds no rivet state |
 | `RIVET_STATE_COPY_COUNT_MISMATCH` | integrity | 3 | nothing was committed; keep using the SQLite state and report the table the message names |
-| `RIVET_STATE_MIGRATION_LOCKED` | environment | 2 | wait for the other rivet process migrating this state database to finish, then run again |
+| `RIVET_STATE_MIGRATION_LOCKED` | environment | 2 | wait for the other rivet process migrating this state database, or the program that keeps it open, to finish, then run again |
 | `RIVET_INTERNAL_DEST_INVARIANT` | internal | 6 | a destination invariant did not hold — a bug; report it with the message |
 | `RIVET_INTERNAL_STATE_INVARIANT` | internal | 6 | a state-store invariant did not hold — a bug; report it with the message |
 
