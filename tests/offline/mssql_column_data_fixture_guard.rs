@@ -25,7 +25,7 @@
 
 use std::collections::BTreeSet;
 
-const SRC: &str = "src/source/mssql/cdc.rs";
+const SRC: &str = "crates/rivet-source-mssql/src/mssql/cdc.rs";
 
 /// Variants no unit test can reach, each with the live test that does.
 ///
@@ -43,30 +43,30 @@ const ROW_BOUND: &[(&str, &str)] = &[
     (
         "Date",
         "needs a Row (tiberius decodes it via try_get) — live: \
-         mssql_batch_and_cdc_deliver_every_ledger_row_alike, RED \"no decoder for a captured \
+         mssql_cdc_delivers_values_as_batch_does, RED \"no decoder for a captured \
          Date\"",
     ),
     (
         "Time",
-        "needs a Row — live: mssql_batch_and_cdc_deliver_every_ledger_row_alike, RED \"no \
+        "needs a Row — live: mssql_cdc_delivers_values_as_batch_does, RED \"no \
          decoder for a captured Time\"",
     ),
     (
         "DateTime",
         "needs a Row; its own arm rounds to the microsecond, and the ledger carries DATETIME, \
          DATETIME2 and SMALLDATETIME as SEPARATE columns — live: \
-         mssql_batch_and_cdc_deliver_every_ledger_row_alike, RED \"c13 DATETIME\"",
+         mssql_cdc_delivers_values_as_batch_does, RED \"c13 DATETIME\"",
     ),
     (
         "DateTime2",
         "needs a Row; shares SmallDateTime's arm, its own ledger column — live: \
-         mssql_batch_and_cdc_deliver_every_ledger_row_alike, RED \"no decoder for a captured \
+         mssql_cdc_delivers_values_as_batch_does, RED \"no decoder for a captured \
          DateTime2\"",
     ),
     (
         "SmallDateTime",
         "needs a Row; shares DateTime2's arm, its own ledger column — live: \
-         mssql_batch_and_cdc_deliver_every_ledger_row_alike",
+         mssql_cdc_delivers_values_as_batch_does",
     ),
     (
         "DateTimeOffset",
@@ -181,10 +181,7 @@ fn a_row_bound_variant_the_mapper_dropped_must_leave_the_list() {
 fn every_row_bound_entry_names_the_live_test_that_covers_it() {
     let bad: Vec<&str> = ROW_BOUND
         .iter()
-        .filter(|(_, why)| {
-            !why.contains("live:")
-                || !(why.contains("mssql_cdc_") || why.contains("mssql_batch_and_cdc_"))
-        })
+        .filter(|(_, why)| !why.contains("live:") || !why.contains("mssql_cdc_"))
         .map(|(v, _)| *v)
         .collect();
     assert!(

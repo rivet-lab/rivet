@@ -9,6 +9,8 @@
 //! name and fails compilation-adjacent (plain `cargo test`) when a new engine
 //! or a new case lands without its row. Adding a case: add it to CASES with
 //! the three expectations; adding an engine: every case must decide.
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
 
@@ -34,88 +36,83 @@ use Expect::{NA, Test};
 const CASES: &[(&str, Expect, Expect, Expect, Expect, Expect)] = &[
     (
         "intra_transaction_seq",
-        Test("fn cdc_intra_transaction_updates_get_distinct_seq"),
-        Test("fn pg_cdc_intra_transaction_updates_get_distinct_seq"),
-        Test("fn mssql_cdc_intra_transaction_updates_get_distinct_seq"),
-        NA(
-            "a Mongo change stream gives EVERY event a distinct, order-preserving \
-            resume token (__pos), even within one transaction, so __seq is always \
-            0 and the total order is __pos alone — the SQL shared-__pos + __seq \
-            tiebreak is unrepresentable (mongo_cdc_soak proves __pos-only dedup)",
-        ),
-        Test("fn oracle_cdc_intra_transaction_updates_get_distinct_seq"),
+        Test("fn mysql_cdc_orders_the_changes_of_one_transaction"),
+        Test("fn postgres_cdc_orders_the_changes_of_one_transaction"),
+        Test("fn mssql_cdc_orders_the_changes_of_one_transaction"),
+        Test("fn mongo_cdc_orders_the_changes_of_one_transaction"),
+        Test("fn oracle_cdc_orders_the_changes_of_one_transaction"),
     ),
     (
         "sum_reconciles_intra_txn",
         Test("fn cdc_sum_reconciles_across_intra_txn_updates"),
         Test("fn pg_cdc_sum_reconciles_across_intra_txn_updates"),
         Test("fn mssql_cdc_sum_reconciles_across_intra_txn_updates"),
-        Test("fn mongo_cdc_soak_dedup_matches_source"),
+        Test("fn mongo_cdc_orders_the_changes_of_one_transaction"),
         Test("fn oracle_cdc_sum_reconciles_across_intra_txn_updates"),
     ),
     (
         "resume_two_run",
-        Test("fn cdc_resume_captures_only_new_changes"),
-        Test("fn pg_cdc_resume_captures_only_new_changes"),
+        Test("fn mysql_cdc_resume_captures_only_new_changes"),
+        Test("fn postgres_cdc_resume_captures_only_new_changes"),
         Test("fn mssql_cdc_resume_captures_only_new_changes"),
-        Test("fn mongo_cdc_capture_resume"),
+        Test("fn mongo_cdc_resume_captures_only_new_changes"),
         Test("fn oracle_cdc_resume_captures_only_new_changes"),
     ),
     (
         "idle_first_run",
-        Test("fn cdc_idle_first_run_then_change_is_captured"),
-        Test("fn pg_cdc_idle_first_run_then_change_is_captured"),
+        Test("fn mysql_cdc_idle_first_run_then_change_is_captured"),
+        Test("fn postgres_cdc_idle_first_run_then_change_is_captured"),
         Test("fn mssql_cdc_idle_first_run_then_change_is_captured"),
         Test("fn mongo_cdc_idle_first_run_then_change_is_captured"),
         Test("fn oracle_cdc_idle_first_run_then_change_is_captured"),
     ),
     (
         "crash_before_ack",
-        Test("fn cdc_crash_after_flush_before_ack"),
-        Test("fn pg_cdc_crash_after_flush_before_ack"),
-        Test("fn mssql_cdc_crash_before_checkpoint"),
-        Test("fn mongo_cdc_crash_after_flush_before_ack"),
-        Test("fn oracle_cdc_crash_after_flush_before_ack"),
+        Test("fn mysql_cdc_crash_before_the_ack_is_reread_on_resume"),
+        Test("fn postgres_cdc_crash_before_the_ack_is_reread_on_resume"),
+        Test("fn mssql_cdc_crash_before_the_ack_is_reread_on_resume"),
+        Test("fn mongo_cdc_crash_before_the_ack_is_reread_on_resume"),
+        Test("fn oracle_cdc_crash_before_the_ack_is_reread_on_resume"),
     ),
     (
         "full_type_matrix",
-        Test("fn mysql_batch_and_cdc_deliver_every_ledger_row_alike"),
-        Test("fn postgres_batch_and_cdc_deliver_every_ledger_row_alike"),
-        Test("fn mssql_batch_and_cdc_deliver_every_ledger_row_alike"),
+        Test("fn mysql_cdc_delivers_values_as_batch_does"),
+        Test("fn postgres_cdc_delivers_values_as_batch_does"),
+        Test("fn mssql_cdc_delivers_values_as_batch_does"),
         NA(
             "CDC and batch render `document` through the SAME `document_to_json` \
             blob serializer — the batch mongo_batch_type_fidelity test pins the \
             type surface (large Int64 / Decimal128 verbatim); there is no per-op \
             typing that could diverge CDC from batch",
         ),
-        Test("fn oracle_batch_and_cdc_deliver_every_ledger_row_alike"),
+        Test("fn oracle_cdc_delivers_values_as_batch_does"),
     ),
     (
         "update_delete_typed",
-        Test("fn cdc_update_and_delete_carry_full_types"),
-        Test("fn pg_cdc_update_and_delete_carry_full_types"),
-        Test("fn mssql_cdc_update_and_delete_carry_full_types"),
-        Test("fn mongo_cdc_update_and_delete_carry_document"),
-        Test("fn oracle_cdc_update_and_delete_carry_full_types"),
+        Test("fn mysql_cdc_update_and_delete_carry_the_row"),
+        Test("fn postgres_cdc_update_and_delete_carry_the_row"),
+        Test("fn mssql_cdc_update_and_delete_carry_the_row"),
+        Test("fn mongo_cdc_update_and_delete_carry_the_row"),
+        Test("fn oracle_cdc_update_and_delete_carry_the_row"),
     ),
     (
         "initial_snapshot",
-        Test("fn cdc_initial_snapshot_covers_preexisting_rows"),
-        Test("fn pg_cdc_initial_snapshot_covers_preexisting_rows"),
+        Test("fn mysql_cdc_initial_snapshot_covers_preexisting_rows"),
+        Test("fn postgres_cdc_initial_snapshot_covers_preexisting_rows"),
         Test("fn mssql_cdc_initial_snapshot_covers_preexisting_rows"),
         Test("fn mongo_cdc_initial_snapshot_covers_preexisting_rows"),
         Test("fn oracle_cdc_initial_snapshot_covers_preexisting_rows"),
     ),
     (
         "vanished_anchor_loud",
-        Test("fn cdc_resume_from_missing_binlog_fails_loudly"),
+        Test("fn mysql_cdc_log_gone_before_the_first_changes_run_is_refused"),
         Test("fn pg_cdc_vanished_slot_with_checkpoint_fails_loudly"),
         Test("fn mssql_cdc_resume_past_retention_errors"),
         NA("a resume token older than the oplog surfaces the server's \
             ChangeStreamHistoryLost error DIRECTLY (rivet does not swallow it, no \
             silent re-anchor); forcing an oplog rollover in the gate is \
             impractical — the loud failure is the driver's"),
-        Test("fn oracle_cdc_resume_past_log_retention_fails_loudly"),
+        Test("fn oracle_cdc_log_gone_before_the_first_changes_run_is_refused"),
     ),
     (
         // #99: distinct from vanished_anchor_loud — the checkpoint FILE itself is
@@ -259,7 +256,7 @@ const CASES: &[(&str, Expect, Expect, Expect, Expect, Expect)] = &[
         NA("same shared merge; MSSQL's change-table ordering is server-side"),
         NA(
             "the shared merge; Mongo's convergence-to-source under mixed \
-            transactional writes is proven in mongo_cdc_soak",
+            transactional writes is proven in mongo_cdc_orders_the_changes_of_one_transaction",
         ),
         NA(
             "the shared merge; Oracle's convergence under intra-transaction rewrites is oracle_cdc_sum_reconciles_across_intra_txn_updates",
@@ -290,7 +287,7 @@ const CASES: &[(&str, Expect, Expect, Expect, Expect, Expect)] = &[
             type-fidelity test, and CDC shares the document_to_json renderer",
         ),
         NA(
-            "same anchoring; CDC==batch is oracle_batch_and_cdc_deliver_every_ledger_row_alike and the batch surface is graded against Oracle's own rendering in live_oracle",
+            "same anchoring; CDC==batch is oracle_cdc_delivers_values_as_batch_does and the batch surface is graded against Oracle's own rendering in live_oracle",
         ),
     ),
     (
@@ -305,7 +302,7 @@ const CASES: &[(&str, Expect, Expect, Expect, Expect, Expect)] = &[
             unit-tested in its adapter"),
         NA(
             "Mongo's __pos (resume token) IS commit order by construction — \
-            mongo_cdc_soak's __pos-ordered dedup matching source proves it",
+            mongo_cdc_orders_the_changes_of_one_transaction's __pos-ordered dedup matching source proves it",
         ),
         NA(
             "LogMiner COMMITTED_DATA_ONLY returns transactions in commit order and SEQUENCE# orders rows within one; the framing is unit-tested in the adapter and the sink ordering is shared",
@@ -427,6 +424,7 @@ fn derived_capture_marker_set_is_pinned() {
         // routed around the invoke seam).
         "apply_env(",
         "cli(",
+        "cli_as_written(",
         "cli_cdc(",
         "cli_cdc_ndjson(",
         "cli_cdc_raw(",
@@ -437,6 +435,8 @@ fn derived_capture_marker_set_is_pinned() {
         "run(",
         "run_after(",
         "run_after_env(",
+        // `CdcScenario::run_and_assert_update_and_delete` — the one update/delete body of the SQL engines.
+        "run_and_assert_update_and_delete(",
         "run_and_read(",
         "run_args(",
         "run_args_env(",
@@ -795,6 +795,7 @@ fn oracle_class_census_is_pinned() {
         "dir_parquet_id_set(",
         "dir_parquet_i64(",
         "run_cells(",
+        "run_and_assert_update_and_delete(",
     ];
     let self_counter = ["manifest_rows(", "dir_manifest_copy_total_rows("];
     let mut counts = [0usize; 4]; // [independent, shared_codec, self_counter, presence]
@@ -912,7 +913,13 @@ fn oracle_class_census_is_pinned() {
 // 2026-11-15: +1 independent - the flat Mongo `_id` label of a CDC part, the delivered `_id` set counted by DuckDB.
 // 2026-11-18: +6 independent (#712) - the PostgreSQL column-grants cells read the slot back through `confirmed_flush_lsn`.
 // 126 -> 129 (2026-11-25): the PostgreSQL CDC text-declaration cells compare the delivered ids and strings with the row count and the `v::text` a second client reads (`query_one`).
-const PIN_INDEPENDENT: usize = 129; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 129 -> 135 (2026-12-24): the Oracle CDC cells for a no-op UPDATE, unflushed commits, a PDB rewind and a NUMBER infinity read the parts with DuckDB; two Oracle BigQuery load cells read the warehouse with `bq`.
+// 136 -> 137 (2026-12-24): the Oracle cell whose logs are reused under an open stream reads the parts with DuckDB.
+// 137 -> 138 (2026-12-24): the Oracle cell of a DDL that moves rows without row changes counts the delivered row with DuckDB.
+// 138 -> 139 (2026-12-24): the SQL Server SWITCH cell reads the re-baseline's ids through DuckDB.
+// 139 -> 140 (2026-12-25): the MySQL cell of memory against the transaction's size compares source, parts and state with `row_census`.
+// 140 -> 141 (2026-12-25): the PostgreSQL cell of a stream that grows by a table counts the published tables on the server.
+const PIN_INDEPENDENT: usize = 141; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.
@@ -956,7 +963,10 @@ const PIN_INDEPENDENT: usize = 129; // ratchet-pin: cdc-census-independent (revi
 // 160 -> 161 (2026-11-22, #1149): the Oracle CDC time-override cell reads the delivered change ids and values with arrow against the rows the test wrote; the verdict is graded by `check` and `--strict`.
 // 161 -> 162 (2026-11-22, #1183): the Oracle CDC cell for an LTZ value outside Oracle's range reads the delivered in-range snapshot value with arrow and compares the refusal codes of the batch, snapshot and stream legs; closes when the census reads it as independent.
 // 162 -> 163 (2026-11-23): the PG CDC numeric-declared-text cell reads the snapshot and stream strings with arrow against the server's n::text; the rig oracle grades each run.
-const PIN_SHARED_CODEC: usize = 163; // ratchet-pin: cdc-census-shared-codec (review 2027-02-01)
+// 163 -> 162 (2026-12-24): the PostgreSQL timestamp-declared-text cell also compares with the server's own text (`query_one`).
+// 162 -> 161 (2026-12-25): the PG CDC declared-numeric cell runs its capture through a helper shared by text and decimal, which the census does not see.
+// 161 -> 159 (2026-12-25): the hand cells of `rivet cdc` are generated and run through one body; the PG crash before the ack also reads its parts with DuckDB.
+const PIN_SHARED_CODEC: usize = 159; // ratchet-pin: cdc-census-shared-codec (review 2027-02-01)
 const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (review 2027-02-01)
 // 2026-09-28: +1 presence — the SQL Server undecodable-cell refusal, whose oracle is the refusal.
 // 2026-09-29: +2 presence — the PG CDC LMT-timezone and DOMAIN parity cells compare CDC to batch output.
@@ -973,7 +983,7 @@ const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (revi
 // 2026-10-02: +1 presence — the MySQL failover refusal, whose oracle is the refusal plus the unmoved checkpoint and parts.
 // 2026-10-03: +1 presence - the PG refusal of an undecodable old cell in a key move, whose oracle is the refusal naming the column.
 // 2026-10-03: -1 presence — mongo_cdc_initial_snapshot_covers_preexisting_rows moved to independent.
-// 2026-10-03: -1 presence — oracle_cdc_resume_past_log_retention_fails_loudly moved to shared codec.
+// 2026-10-03: -1 presence — oracle_cdc_log_gone_before_the_first_changes_run_is_refused moved to shared codec.
 // 2026-10-03: +2 presence - the MySQL and MongoDB capped `rivet cdc` NDJSON cells; the test reads the cap's stop
 // point off stdout, the rig oracle (which this census does not see) grades both runs against the source.
 // 2026-10-06: +1 presence - the SQL Server case-only `--table` mismatch refusal, whose oracle is the refusal text and an untouched destination.
@@ -988,7 +998,8 @@ const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (revi
 // 117 -> 122 (2026-11-19, #713): five SQL Server column-grants cells whose oracle is a coded refusal, the server's own refusal text, or an unmoved checkpoint.
 // 122 -> 121 (2026-11-20, MYSQL_TIME_RANGE_REFUSED): the MySQL TIME refusal-text capture cell now compares the stream text with the source, so it left the presence bucket.
 // 119 -> 118 (2026-11-25, mssql-xml-text): the SQL Server refusal cell for an undecodable xml cell left, xml is delivered as text.
-const PIN_PRESENCE: usize = 118; // ratchet-pin: cdc-census-presence (review 2027-02-01)
+// 118 -> 116 (2026-12-25): the hand cells of `rivet cdc` are generated and run through one body.
+const PIN_PRESENCE: usize = 116; // ratchet-pin: cdc-census-presence (review 2027-02-01)
 
 /// TIER 2 (harness audit, 2026-08-29): a test whose NAME makes a
 /// COMPLETENESS claim must carry a class-(a) INDEPENDENT oracle — not merely
@@ -1303,6 +1314,7 @@ fn every_live_cdc_test_asserts_an_outcome() {
                 || chunk.contains("read_all(")
                 || chunk.contains("read_all_parts(")
                 || chunk.contains("run_cells(")
+                || chunk.contains("run_and_assert_update_and_delete(")
                 // run_and_read( is deliberately NOT here: it is a CAPTURE
                 // marker (derived set), and a dual-role spelling lets
                 // `let _ = rig.run_and_read();` self-satisfy the gate. The
@@ -1416,7 +1428,7 @@ fn conformance_columns_cover_every_source_engine() {
         .iter()
         .map(|e| e.to_ascii_lowercase())
         .collect();
-    let variants = enum_variants_lowercased("src/config/source.rs", "SourceType");
+    let variants = enum_variants_lowercased("crates/rivet-core/src/engine.rs", "SourceType");
     // Parse sanity: a silent parse failure would make this vacuously pass.
     assert!(
         variants.len() >= 4 && variants.contains("postgres") && variants.contains("mongo"),

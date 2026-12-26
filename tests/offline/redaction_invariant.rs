@@ -5,7 +5,7 @@
 //! Scope:
 //!
 //! - Unit-level coverage of `crate::redact::*` lives in
-//!   [`src/redact.rs#tests`].  This file complements those by exercising
+//!   [`crates/rivet-core/src/redact.rs#tests`].  This file complements those by exercising
 //!   the *application* — proving the redactor is actually wired into
 //!   the structures that persist or emit user-facing error context
 //!   (`RunSummary::error_message`, `validate` JSON output, journal
@@ -15,7 +15,9 @@
 //!   `redact_error` at a downstream site can never corrupt an
 //!   upstream-redacted message.
 
-use rivet::redact::{redact_error, redact_secrets, redact_url_passwords, redacted_log_line};
+use rivet_core::facade::redact::{
+    redact_error, redact_secrets, redact_url_passwords, redacted_log_line,
+};
 
 /// Magic marker stand-in for a real password.  Any test that finds this
 /// string in a redacted artifact is a leak.
@@ -116,7 +118,7 @@ fn redactor_passes_through_already_redacted_log_lines() {
 // ── Run-summary error_message wiring ─────────────────────────────────────────
 //
 // The pipeline assigns `summary.error_message = redact_error(&e)` at the
-// failure boundary in `src/pipeline/job.rs`.  These tests freeze that
+// failure boundary in `crates/rivet-pipeline/src/pipeline/job.rs`.  These tests freeze that
 // invariant by checking the resulting summary JSON the run report
 // writer produces (the same bytes that hit `.rivet/runs/<id>/summary.json`).
 
@@ -150,7 +152,7 @@ mod run_summary_redaction {
         // that exact contract by passing the message through the
         // public redactor here — the assertion below then proves the
         // produced summary JSON never contains the marker.
-        s = s.with_error(rivet::redact::redact_secrets(&msg));
+        s = s.with_error(rivet_core::facade::redact::redact_secrets(&msg));
         s.with_status("failed")
     }
 

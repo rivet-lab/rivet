@@ -12,6 +12,14 @@
 //! **Stable for integration tests**: `config`, `format`, `pipeline`, `resource`, `state`.
 //! All other modules are `pub(crate)` and not reachable from external consumers.
 
+#![deny(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::disallowed_types
+)]
+
 // Re-exported so a downstream crate implementing `source::BatchSink` uses the
 // SAME arrow as this crate. Declaring arrow separately there would compile
 // against a second copy whose types are unrelated — the error is confusing and
@@ -19,33 +27,50 @@
 pub use arrow;
 
 #[macro_use]
-mod seeded;
+extern crate rivet_core;
+
+pub use rivet_core::{config_bail, rivet_bail};
 
 // Public — accessed by integration tests in tests/*.rs
-pub mod config;
-pub(crate) mod connect;
-pub mod error;
-pub mod format;
-pub(crate) mod gcp_auth;
+pub use rivet_config::facade::config;
+pub use rivet_core::facade::error;
+/// The connect seam, with the pinned PostgreSQL reads of the PostgreSQL engine crate under their old path.
+pub(crate) mod connect {
+    #[cfg(test)]
+    pub(crate) use rivet_source::facade::connect::*;
+    pub(crate) use rivet_source_pg::facade::connect::*;
+}
+pub mod engines;
+pub(crate) use rivet_core::facade::gcp_auth;
+pub use rivet_delivery::facade::format;
 // Fuzz-only entry points (feature = "fuzzing"); not part of the public API.
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
-pub mod journal;
-pub mod load;
-pub mod manifest;
-pub mod pipeline;
-pub mod resource;
-pub mod source;
-pub mod state;
-pub mod tuning;
-pub mod types;
+pub use rivet_config::facade::journal;
+pub use rivet_config::facade::tuning;
+pub use rivet_core::facade::resource;
+pub use rivet_core::facade::types;
+pub use rivet_delivery::facade::manifest;
+pub use rivet_load::facade::load;
+pub use rivet_pipeline::facade::pipeline;
+/// The source layer under its old path, each extracted engine crate in it.
+pub mod source {
+    pub use rivet_source::facade::source::*;
+    pub use rivet_source_mongo::facade::source::mongo;
+    pub use rivet_source_mssql::facade::mssql;
+    pub use rivet_source_mysql::facade::mysql;
+    #[cfg(feature = "oracle")]
+    pub use rivet_source_oracle::facade::source::oracle;
+    pub use rivet_source_pg::facade::source::postgres;
+}
+pub use rivet_state::facade::state;
 
 // Public for the `rivet-mcp` binary in src/bin/. Not part of any external
 // API contract — same "internal, may change at any patch" disclaimer applies.
 pub mod mcp;
 
 // pub(crate) — internal implementation modules; not part of any external API contract
-pub(crate) mod destination;
+pub(crate) use rivet_delivery::facade::destination;
 
 /// Test-only re-exports of the otherwise `pub(crate)` `destination` module.
 ///
@@ -60,6 +85,21 @@ pub(crate) mod destination;
 #[doc(hidden)]
 pub mod destination_for_tests {
     pub use crate::destination::{Destination, ObjectMeta, create_destination};
+}
+/// The clap tree and its leaves, read by the operator-journey and documentation-command guards (not an API).
+#[cfg(not(doctest))]
+#[doc(hidden)]
+pub mod cli_for_tests {
+    pub use crate::cli::args::Cli;
+    pub use crate::cli::roles::Leaf;
+    pub use crate::cli::validate::validate_cli;
+}
+/// The engine x capability cells of the seam, read by the docs-matrix guard and the binary cells (not an API).
+#[doc(hidden)]
+pub mod capability_for_tests {
+    pub use crate::config::capability_cells::{
+        CapabilityCell, CellRefusal, capability_cells, runner_cells,
+    };
 }
 // Public since §5h: the auditor recomputes `_rivet_row_hash` over re-extracted
 // sample rows, and it must do so with THIS function. A reimplementation on the
@@ -97,29 +137,21 @@ pub mod google_auth {
 // Its clap help text indents shell examples, which rustdoc would compile as doctests.
 #[cfg(not(doctest))]
 pub mod cli;
-pub mod enrich;
+pub use rivet_config::facade::enrich;
 pub(crate) mod init;
-pub(crate) mod notify;
-pub(crate) mod plan;
-// Credential redaction invariant (ADR-0014, v0.7.2 P0.3).  `pub` so the
-// integration test `tests/redaction_invariant.rs` can drive it directly
-// — same "internal, may change at any patch" disclaimer as the rest of
-// the public-by-necessity surface.
-pub mod redact;
-pub mod secret;
-pub(crate) mod unreachable;
-pub(crate) mod url_text;
-// Test-only fault-injection hook used by `tests/live_crash_recovery.rs`.
-// Activated by the `RIVET_TEST_PANIC_AT` env var; no-op otherwise.  See
-// module docs for details.
+pub use rivet_core::facade::redact;
+pub use rivet_core::facade::secret;
+#[cfg(feature = "seeded")]
+pub(crate) use rivet_core::facade::seeded;
 #[cfg(test)]
-pub(crate) mod test_budget;
-pub(crate) mod test_hook;
+pub(crate) use rivet_core::facade::skip_log;
 #[cfg(test)]
-pub(crate) mod test_stub;
+pub(crate) use rivet_core::facade::test_arrow;
+pub(crate) use rivet_env::facade::host_env;
+pub(crate) use rivet_pipeline::facade::notify;
+pub(crate) use rivet_plan::facade::plan;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
-// from `src/cli/dispatch.rs` (binary-only) and the internal
-// `get_export_diagnostic` is used by `pipeline::plan_cmd` (lib + binary).
+// from `src/cli/dispatch.rs` (binary-only).
 //
 // We expose this as `pub mod` rather than `pub(crate) mod` so dead-code
 // analysis sees the entry points as part of the crate's public API. Without
@@ -128,7 +160,12 @@ pub(crate) mod test_stub;
 // `#[allow(dead_code)]` that silences genuine dead code inside the module.
 // Same "no external API contract" disclaimer as the other lib modules.
 pub mod preflight;
-pub(crate) mod quality;
-pub(crate) mod scalar;
-pub(crate) mod sql;
-pub(crate) mod workers;
+pub(crate) use rivet_core::facade::sql;
+#[cfg(test)]
+mod load_tests;
+#[cfg(test)]
+mod pipeline_tests;
+pub(crate) mod targets;
+pub(crate) use rivet_load_bigquery::facade::{bigquery, bq_rest};
+pub(crate) use rivet_load_clickhouse::facade::clickhouse;
+pub(crate) use rivet_load_snowflake::facade::snowflake;

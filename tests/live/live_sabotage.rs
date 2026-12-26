@@ -9,10 +9,28 @@
 //! run reads about itself (`Rig::damage`, `Rig::edit_state`) and grade the next command through
 //! `Rig::delivers_or_refuses`.
 
+use crate::common::need::{Azurite, FakeGcs, Minio, Mongo, Postgres, PostgresState, needs};
 use crate::common::*;
+use rivet::config::SourceType;
 
 pub(crate) const N: i64 = 40;
 const MONGO_PORT: u16 = 27017;
+/// The mode of a loaded export, the YAML lines that go with it, and whether it reads a column list instead of the whole table.
+type Logged = (&'static str, &'static [&'static str], bool);
+/// An `incremental` export by `id`: its change log is the table its first load made, sorted by the key.
+const BY_CURSOR: Logged = ("incremental", &["cursor_column: id"], true);
+/// A `keyset_incremental` export by `id`: its change log sorts by nothing.
+const BY_KEY_PAGES: Logged = (
+    "chunked",
+    &[
+        "chunk_by_key: id",
+        "chunk_size: 100",
+        "chunk_checkpoint: true",
+        "keyset_incremental: true",
+    ],
+    false,
+);
+const WIDENED: Refused = Refused::by_code("RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5);
 
 const RANGE_CHECKPOINT: &[&str] = &[
     "chunk_column: id",
@@ -44,7 +62,7 @@ pub(crate) fn mongo_rig(tag: &str) -> (Rig, MongoDbGuard) {
 
 /// [`mongo_rig`] over `docs` documents.
 fn mongo_rig_of(tag: &str, docs: i64) -> (Rig, MongoDbGuard) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name(tag);
     let guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -133,6 +151,14 @@ fn cursor_incomparable(engine: SqlEngine) {
             ),
         ],
     );
+}
+
+/// A text cursor MySQL reads as 0: the next run is not refused, reads the table from its start and delivers the source.
+fn cursor_coerced_to_zero(engine: SqlEngine) {
+    let (table, rig, _guard) = cursor_edited(engine, "not-a-number");
+    rig.run_ok();
+    let last = manifest_rows(&rig.out_dir());
+    assert_eq!(last, N + 3, "{table}: the run read every row again");
 }
 
 /// RIVET_STATE_CURSOR_PAST_MANIFEST: a stored cursor moved past the `cursor_high` of the destination's success manifest.
@@ -471,6 +497,17 @@ enum Harm {
     PrefixRemoved,
 }
 
+/// The first part of `rig`'s export whose byte size differs from that of its first part.
+fn sibling_of_another_size(rig: &Rig) -> std::path::PathBuf {
+    let size = |p: &std::path::PathBuf| std::fs::metadata(p).expect("a delivered part").len();
+    let parts = rig.manifest_parts();
+    let first = size(&parts[0]);
+    let other = parts.iter().find(|p| size(p) != first);
+    other
+        .expect("fixture: two parts of different sizes")
+        .clone()
+}
+
 /// Damage `rig`'s complete export.
 fn harm(rig: &Rig, how: Harm) {
     let manifest = rig.out_dir().join("manifest.json");
@@ -495,7 +532,9 @@ fn harm(rig: &Rig, how: Harm) {
         ),
         Harm::ManifestRemoved => rig.damage(&manifest, Damage::Removed),
         Harm::PartTruncated => rig.damage(&part(0), Damage::Truncated),
-        Harm::PartReplacedByItsSibling => rig.damage(&part(0), Damage::ReplacedBy(&part(1))),
+        Harm::PartReplacedByItsSibling => {
+            rig.damage(&part(0), Damage::ReplacedBy(&sibling_of_another_size(rig)));
+        }
         Harm::PartRemoved => rig.damage(&part(0), Damage::Removed),
         Harm::PrefixRemoved => {
             for gone in rig.manifest_parts() {
@@ -554,9 +593,20 @@ fn state_schema_newer_sql(engine: SqlEngine) {
     state_schema_newer(engine.rig(&table), &table);
 }
 
-/// A manifest whose marker is gone: the next run delivers the source and writes the marker again.
-fn marker_removed(engine: SqlEngine) {
-    let (rig, _guard) = complete(engine, "sab_marker");
+/// [`validate_sees`] over a MongoDB export of several parts, which its parallel reader writes.
+fn validate_sees_mongo_parts(how: Harm) {
+    let (rig, _guard) = mongo_rig("sab_validate");
+    let rig = rig.mongo("page_size: 10").export_line("parallel: 2");
+    rig.run_ok();
+    assert!(
+        rig.manifest_parts().len() > 1,
+        "fixture: a parallel run writes several parts"
+    );
+    validate_sees(rig, how);
+}
+
+/// The complete export of `rig` loses its marker: the next run delivers the source and writes the marker again.
+fn marker_removed(rig: &Rig) {
     let marker = rig.out_dir().join("_SUCCESS");
     rig.damage(&marker, Damage::Removed);
     rig.run_ok();
@@ -603,6 +653,11 @@ fn continued_after_with(
 
 /// Sorted ids of the parts the success manifests of `rig`'s destination declare: the cell's own read of what a recovered run delivered, beside the default oracle's.
 fn declared_ids(rig: &Rig) -> Vec<i64> {
+    declared_keys(rig, "id")
+}
+
+/// [`declared_ids`] of the integer column `key`, whatever case and Parquet type it has.
+fn declared_keys(rig: &Rig, key: &str) -> Vec<i64> {
     let mut ids: Vec<i64> = rig
         .read_declared_parts()
         .iter()
@@ -611,13 +666,14 @@ fn declared_ids(rig: &Rig) -> Vec<i64> {
             let i = schema
                 .fields()
                 .iter()
-                .position(|f| f.name().eq_ignore_ascii_case("id"))
-                .expect("an id column");
-            let col = b.column(i).clone();
+                .position(|f| f.name().eq_ignore_ascii_case(key))
+                .expect("the key column");
+            let col = arrow::compute::cast(b.column(i), &arrow::datatypes::DataType::Int64)
+                .expect("an integer key");
             let col = col
                 .as_any()
                 .downcast_ref::<arrow::array::Int64Array>()
-                .expect("a 64-bit id");
+                .expect("a 64-bit key");
             col.values().to_vec()
         })
         .collect();
@@ -948,7 +1004,13 @@ fn live(engine: SqlEngine, tag: &str, shape: Shape) -> (String, Rig, Box<dyn std
     let (table, rig, guard) = shaped(engine, tag, shape);
     let anchor: &[Leftover] = match shape {
         Shape::KeysetCheckpoint => &[Leftover::ResumePoint],
-        _ => &[],
+        Shape::Full
+        | Shape::Incremental
+        | Shape::Range
+        | Shape::RangeCheckpoint
+        | Shape::Keyset
+        | Shape::RangeCheckpointParallel
+        | Shape::KeysetCheckpointParallel => &[],
     };
     (table, stopped_mid_run(rig, anchor).slowed(150), guard)
 }
@@ -965,7 +1027,7 @@ fn mongo_live_leaving(tag: &str, also: &[Leftover]) -> (Rig, MongoTest, MongoDbG
 
 /// [`mongo_live_leaving`] over `docs` documents.
 fn mongo_live_of(tag: &str, also: &[Leftover], docs: i64) -> (Rig, MongoTest, MongoDbGuard) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name(tag);
     let guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -1115,6 +1177,11 @@ enum Store {
 
 /// The bucket of a live range-checkpoint export removed once it holds an object, then created again empty.
 fn bucket_removed(store: Store) {
+    let endpoint = match store {
+        Store::S3 => needs::<(Postgres, Minio)>().1.url(),
+        Store::Gcs => needs::<(Postgres, FakeGcs)>().1.url(),
+        Store::Azure => needs::<(Postgres, Azurite)>().1.url(),
+    };
     let engine = SqlEngine::Pg;
     let (_table, rig, _guard) = live(engine, "sab_bucket", Shape::RangeCheckpoint);
     let bucket = unique_name("sab-bucket").replace('_', "-");
@@ -1123,7 +1190,7 @@ fn bucket_removed(store: Store) {
         Store::S3 => {
             ensure_minio_bucket(b);
             (
-                rig.dest_s3(b, "p", MINIO_ENDPOINT),
+                rig.dest_s3(b, "p", &endpoint),
                 vec![
                     ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
                     ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
@@ -1133,7 +1200,7 @@ fn bucket_removed(store: Store) {
         }
         Store::Gcs => {
             ensure_gcs_bucket(b);
-            (rig.dest_gcs(b, "p", FAKE_GCS_ENDPOINT), Vec::new())
+            (rig.dest_gcs(b, "p", &endpoint), Vec::new())
         }
         Store::Azure => {
             ensure_azure_container(b);
@@ -1164,6 +1231,7 @@ fn bucket_removed(store: Store) {
 
 /// The Postgres state database of a live range-checkpoint export closed to connections, its sessions ended, then opened again.
 fn postgres_state_cut_off() {
+    needs::<(Postgres, PostgresState)>();
     let (_table, rig, _guard) = live(SqlEngine::Pg, "sab_pgstate", Shape::RangeCheckpoint);
     let db = ScratchStateDb::new("sab_state");
     let url = db.url();
@@ -1426,7 +1494,7 @@ fn runs_at_one_instant(engine: SqlEngine, shape: Shape) {
     }
 }
 
-/// One run of the MongoDB parallel reader, whose worker parts carry the single runner's stamp: every part is named after its run (two `full` runs started together are the beside_run_full row).
+/// One run of the MongoDB parallel reader, whose worker parts carry the single runner's stamp: every part is named after its run (two `full` runs started together are the concurrent_full_runs row).
 fn parallel_parts_named_by_their_run_mongo() {
     let (rig, _guard) = mongo_rig("sab_name");
     let rig = rig.mongo("page_size: 10").export_line("parallel: 2");
@@ -1552,7 +1620,7 @@ fn repair_beside_a_live_run(engine: SqlEngine) {
 
 // kill_*: the process killed at a named point of each runner
 
-/// Crash `rig`'s run at `point` (a fault hook of src/test_hook.rs: a panic, or a hard exit of a parallel worker).
+/// Crash `rig`'s run at `point` (a fault hook of crates/rivet-core/src/test_hook.rs: a panic, or a hard exit of a parallel worker).
 fn crashed_at(rig: &Rig, point: &str) {
     let crash = rig.run_with_env("RIVET_TEST_PANIC_AT", point);
     assert!(
@@ -1589,7 +1657,19 @@ fn killed_at(engine: SqlEngine, shape: Shape, points: &[&str]) {
         crashed_at(&rig, point);
         state_answers(&rig, point);
         recovers(&rig, &[]);
+        the_prefix_holds_each_declared_row_once(&rig, point);
     }
+}
+
+/// A reader that takes every file of the prefix after the recovery reads what the success manifests declare, and no row of the crashed run twice.
+fn the_prefix_holds_each_declared_row_once(rig: &Rig, point: &str) {
+    let declared: usize = rig.read_declared_parts().iter().map(|b| b.num_rows()).sum();
+    let present = total_parquet_rows(&rig.out_dir());
+    assert!(declared > 0, "nothing was declared after a kill at {point}");
+    assert_eq!(
+        present, declared,
+        "after a kill at {point} the prefix holds {present} rows and its manifests declare {declared}"
+    );
 }
 
 /// [`killed_at`] for a `mode: full` MongoDB export.
@@ -1599,6 +1679,7 @@ fn killed_at_mongo(points: &[&str]) {
         crashed_at(&rig, point);
         state_answers(&rig, point);
         recovers(&rig, &[]);
+        the_prefix_holds_each_declared_row_once(&rig, point);
     }
 }
 
@@ -1649,7 +1730,7 @@ fn killed_with_no_recorded_top_then_source_grows(engine: SqlEngine) {
     );
     rig.edit_state(
         "UPDATE keyset_range SET max_key = NULL WHERE export_name = '{export}' AND max_key IS NOT NULL",
-        recorded as u64,
+        u64::try_from(recorded).unwrap(),
     );
     engine.insert(&table, LIVE_ROWS + 1..=LIVE_ROWS + 3, 170, Some(10));
     recovers_to_the_source_as_it_is(&rig, RERUN, LIVE_ROWS + 3);
@@ -1701,6 +1782,21 @@ enum ConfigEdit {
     DestinationPath,
     Format,
     Compression,
+    Tuning,
+    Exports,
+}
+
+impl ConfigEdit {
+    /// The source rows added before the edited run of an incremental export, and the fewest parts that run writes for them.
+    fn grows(self) -> (i64, usize) {
+        match self {
+            ConfigEdit::Tuning => (60, 2),
+            ConfigEdit::DestinationPath
+            | ConfigEdit::Format
+            | ConfigEdit::Compression
+            | ConfigEdit::Exports => (3, 1),
+        }
+    }
 }
 
 /// `rig` after `edit`; a moved destination is `fresh`.
@@ -1709,6 +1805,10 @@ fn edited(rig: Rig, edit: ConfigEdit, fresh: &std::path::Path) -> Rig {
         ConfigEdit::DestinationPath => rig.dest_path(fresh.to_path_buf()),
         ConfigEdit::Format => rig.with_format("csv"),
         ConfigEdit::Compression => rig.export_line("compression: gzip"),
+        ConfigEdit::Tuning => rig
+            .export_line("tuning: { batch_size: 2 }")
+            .export_line("max_file_size: 1KB"),
+        ConfigEdit::Exports => rig.without_other_exports(),
     }
 }
 
@@ -1730,14 +1830,328 @@ fn delivers_whole(rig: &Rig, edit: ConfigEdit, rows: i64) {
     ok(rig.cli(&["validate"]));
 }
 
-/// An incremental export that ran once, then another `compression` and three more source rows: the run continues.
-fn edited_incremental(engine: SqlEngine) {
+/// An incremental export that ran once, then `edit` and more source rows: the run continues, in as many parts as the edit asks for.
+fn edited_incremental(engine: SqlEngine, edit: ConfigEdit) {
     let (table, _guard) = seeded(engine, "sab_edit");
     let rig = Shape::Incremental.staged(engine, engine.rig(&table));
     rig.run_ok();
+    let before = files_with_extension(&rig.out_dir(), "parquet").len();
+    let (rows, parts) = edit.grows();
+    engine.insert(&table, N + 1..=N + rows, 170, Some(10));
+    let fresh = tempfile::tempdir().unwrap();
+    let rig = edited(rig, edit, fresh.path());
+    delivers_whole(&rig, edit, N + rows);
+    let wrote = files_with_extension(&rig.out_dir(), "parquet").len() - before;
+    assert!(
+        wrote >= parts,
+        "after {edit:?} was edited the run wrote {wrote} part(s) for {rows} rows, at least {parts} expected"
+    );
+}
+
+/// An incremental export that ran once, a second export added beside it and later removed: the first continues through both edits and the second is delivered whole while it is there.
+fn export_added_then_removed(engine: SqlEngine) {
+    let (table, _guard) = seeded(engine, "sab_edit");
+    let (other, _other_guard) = seeded(engine, "sab_edit_b");
+    let rig = Shape::Incremental.staged(engine, engine.rig(&table));
+    rig.run_ok();
     engine.insert(&table, N + 1..=N + 3, 170, Some(10));
-    let rig = rig.export_line("compression: gzip");
-    delivers_whole(&rig, ConfigEdit::Compression, N + 3);
+    let rig = rig.also_batch_export(&other, &other, "full");
+    ok(rig.run());
+    assert_eq!(declared_ids(&rig), (1..=N + 3).collect::<Vec<_>>());
+    let added = files_with_extension(&rig.out_dir_for(&other), "parquet");
+    assert_eq!(
+        read_ids(&rig.out_dir_for(&other)),
+        (1..=N).collect::<Vec<_>>()
+    );
+
+    engine.insert(&table, N + 4..=N + 6, 170, Some(10));
+    engine.insert(&other, N + 1..=N + 3, 170, Some(10));
+    let out = rig.out_dir_for(&other);
+    let rig = rig.without_other_exports();
+    delivers_whole(&rig, ConfigEdit::Exports, N + 6);
+    assert_eq!(files_with_extension(&out, "parquet"), added);
+}
+
+/// A table with its guard, the warehouse it is loaded into and the rig of its export.
+type Loaded = (String, Box<dyn std::any::Any>, Warehouse, Rig);
+
+/// A table of `e` with a 64-bit `id` and an integer `v` of type `value`, and an export of its `id, v` whose first run is loaded into a ClickHouse database.
+fn loaded_once(e: SqlEngine, value: &str, (mode, lines, by_query): Logged) -> Option<Loaded> {
+    WarehouseKind::ClickHouse.needs_source::<()>(e.source_type());
+    let w = Warehouse::of(WarehouseKind::ClickHouse, "sabcol")?;
+    let (id, v) = (e.col("id"), e.col("v"));
+    let (table, guard) = e.create(
+        "sab_col",
+        &format!("{id} {} PRIMARY KEY, {v} {value}", e.int64()),
+    );
+    let rig = e.rig(&table).restage(mode, lines);
+    let rig = match by_query {
+        true => rig.query(&format!("SELECT {id}, {v} FROM {table}")),
+        false => rig,
+    };
+    let rig = w.shape(rig, "id");
+    add_rows(e, &table, 1..=10, "");
+    rig.run_ok();
+    w.load(&rig);
+    Some((table, guard, w, rig))
+}
+
+/// [`loaded_once`], and a second loaded run, after which ClickHouse holds a change log.
+fn logged_in_the_warehouse(e: SqlEngine, value: &str, pipeline: Logged) -> Option<Loaded> {
+    let (table, guard, w, rig) = loaded_once(e, value, pipeline)?;
+    add_rows(e, &table, 11..=13, "");
+    rig.run_ok();
+    w.load(&rig);
+    assert_eq!(
+        w.loaded_pairs(&table, "id", "v", true),
+        (1..=13).map(|g| (g, g)).collect::<Vec<_>>(),
+        "before the edit ClickHouse holds the source"
+    );
+    Some((table, guard, w, rig))
+}
+
+/// Insert rows `(id, id)` for `ids` into `table`, each with `id * 10` in the column `extra` when one is named.
+fn add_rows(e: SqlEngine, table: &str, ids: std::ops::RangeInclusive<i64>, extra: &str) {
+    let (id, v) = (e.col("id"), e.col("v"));
+    match extra.is_empty() {
+        true => e.insert_rows(table, &format!("{id}, {v}"), ids, |g| format!("({g}, {g})")),
+        false => e.insert_rows(table, &format!("{id}, {v}, {extra}"), ids, |g| {
+            format!("({g}, {g}, {g}0)")
+        }),
+    }
+}
+
+/// An incremental export by column list into ClickHouse: a column the source gains lands once the query names it, a column the source drops stops the run until the query forgets it, and the loaded rows stay the source's.
+fn query_column_added_then_removed(e: SqlEngine) {
+    let Some((table, _guard, w, rig)) = logged_in_the_warehouse(e, e.int64(), BY_CURSOR) else {
+        return;
+    };
+    let (id, v, extra) = (e.col("id"), e.col("v"), e.col("extra"));
+    let source = || e.id_v_pairs(&table);
+    let loaded = || w.loaded_pairs(&table, "id", "v", true);
+
+    e.exec(&format!("ALTER TABLE {table} ADD {extra} {}", e.int64()));
+    add_rows(e, &table, 14..=16, "");
+    rig.run_ok();
+    w.load(&rig);
+    assert_eq!(
+        loaded(),
+        source(),
+        "a column the query does not name changes nothing"
+    );
+
+    let rig = rig.query(&format!("SELECT {id}, {v}, {extra} FROM {table}"));
+    add_rows(e, &table, 17..=19, &extra);
+    rig.run_ok();
+    w.load(&rig);
+    assert_eq!(
+        loaded(),
+        source(),
+        "the rows after the query named the column"
+    );
+    let landed: Vec<(i64, i64)> = (1..=19)
+        .map(|g| (g, if g < 17 { -1 } else { g * 10 }))
+        .collect();
+    assert_eq!(
+        w.loaded_pairs(&table, "id", "ifNull(extra, -1)", true),
+        landed,
+        "the new column holds the values of the rows exported since the query named it"
+    );
+
+    e.exec(&format!("ALTER TABLE {table} DROP COLUMN {extra}"));
+    add_rows(e, &table, 20..=22, "");
+    let staged = rig.fake_gcs_destination_names();
+    let out = rig.run();
+    assert!(
+        !out.status.success(),
+        "a run whose query names a dropped column must fail"
+    );
+    assert_eq!(
+        rig.fake_gcs_destination_names(),
+        staged,
+        "a failed run stages nothing"
+    );
+
+    let rig = rig.query(&format!("SELECT {id}, {v} FROM {table}"));
+    rig.run_ok();
+    w.load(&rig);
+    assert_eq!(
+        loaded(),
+        source(),
+        "the rows after the query forgot the column"
+    );
+}
+
+/// `rig` loads into `w`, then twice over: `change` gives every source row another value under its old cursor value, `state reset` has the next run read the table again, and the view of `table` serves the values `source` holds, before and after ClickHouse merges the log, and after a further delta that `grow` adds.
+fn equal_cursor_serves_the_newest(
+    w: &Warehouse,
+    rig: &Rig,
+    (table, key, value): (&str, &str, &str),
+    change: &dyn Fn(i64),
+    grow: &dyn Fn(),
+    source: &dyn Fn() -> Vec<(i64, i64)>,
+) {
+    let serves_the_source = |when: &str| {
+        w.load(rig);
+        let held = || w.loaded_pairs(table, key, value, true);
+        assert_eq!(held(), source(), "{when}");
+        w.merge_change_log(table);
+        assert_eq!(held(), source(), "{when}, once ClickHouse merged the log");
+    };
+    let reads_the_table_again = |version: i64| {
+        change(version);
+        ok(rig.cli(&["state", "reset", "--export", rig.export_name()]));
+        rig.run_ok();
+    };
+    rig.run_ok();
+    w.load(rig);
+    reads_the_table_again(1);
+    serves_the_source("after a whole pass over the log");
+    reads_the_table_again(2);
+    reads_the_table_again(3);
+    serves_the_source("after two whole passes landed by one load");
+    grow();
+    rig.run_ok();
+    serves_the_source("after a delta that follows the whole passes");
+}
+
+/// The sabotage row `equal_cursor_versions_clickhouse` on the source `kind`.
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(kind: SourceType) {
+    WarehouseKind::ClickHouse.needs_source::<()>(kind);
+    let w = Warehouse::of(WarehouseKind::ClickHouse, "sabtie").expect("the stand's ClickHouse");
+    match LiveSource::of(kind) {
+        LiveSource::Sql(e) => {
+            for (mode, lines) in [
+                ("incremental", &["cursor_column: id"][..]),
+                ("chunked", KEYSET_INCREMENTAL),
+            ] {
+                let (id, v) = (e.col("id"), e.col("v"));
+                let columns = format!("{id} {} PRIMARY KEY, {v} {}", e.int64(), e.int64());
+                let (table, _guard) = e.create("sab_tie", &columns);
+                add_rows(e, &table, 1..=10, "");
+                let rig = w.shape(e.rig(&table).restage(mode, lines), "id");
+                equal_cursor_serves_the_newest(
+                    &w,
+                    &rig,
+                    (&table, "id", "v"),
+                    &|_| e.exec(&format!("UPDATE {table} SET {v} = {v} + 100")),
+                    &|| add_rows(e, &table, 11..=13, ""),
+                    &|| e.id_v_pairs(&table),
+                );
+            }
+        }
+        LiveSource::Mongo => {
+            let db = unique_name("sab_tie");
+            let m = MongoTest::connect(MONGO_PORT, &db);
+            m.seed_string_id("t", 10);
+            let rig = Rig::mongo_batch("t")
+                .source_url(&MongoTest::url(MONGO_PORT, &db))
+                .mongo("page_size: 3, resume: true");
+            let value = std::cell::Cell::new(0);
+            let write = |q: mongodb::bson::Document, v: i64| {
+                let update = mongodb::bson::doc! {
+                    "q": q, "u": { "$set": { "v": v } }, "multi": true, "upsert": true
+                };
+                m.run_command_on(
+                    &db,
+                    mongodb::bson::doc! { "update": "t", "updates": [update] },
+                )
+                .expect("another value in the documents");
+            };
+            equal_cursor_serves_the_newest(
+                &w,
+                &w.shape(rig, "_id"),
+                (
+                    "t",
+                    "toInt64(substring(_id, 5))",
+                    "JSONExtractInt(toString(document), 'v')",
+                ),
+                &|version| {
+                    write(mongodb::bson::doc! {}, version * 100);
+                    value.set(version * 100);
+                },
+                &|| write(mongodb::bson::doc! { "_id": "sku-00011" }, 11),
+                &|| {
+                    let served = |g| if value.get() == 0 { g } else { value.get() };
+                    let grown = (m.count("t") > 10).then_some((11, 11));
+                    (1..=10).map(|g| (g, served(g))).chain(grown).collect()
+                },
+            );
+            m.drop_database();
+        }
+    }
+}
+
+/// An incremental export into ClickHouse, already `loaded`, whose source column is widened from 32 to 64 bits: the load is refused by code on every attempt, `rivet validate` leaves the refusal, and the `ALTER TABLE` the refusal prints, run as printed, lets the load deliver the source.
+fn source_column_widened(e: SqlEngine, loaded: Option<Loaded>) {
+    let Some((table, _guard, w, mut rig)) = loaded else {
+        return;
+    };
+    let (id, v) = (e.col("id"), e.col("v"));
+    e.widen_to_int64(&table, &v);
+    e.insert_rows(&table, &format!("{id}, {v}"), 14..=14, |g| {
+        format!("({g}, 5000000000)")
+    });
+    rig.run_ok();
+    let before = w.fingerprint(&rig, &table);
+    let out = rig.cli_env(&["load"], &w.load_envs());
+    assert_refused(&out, WIDENED);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(
+        w.fingerprint(&rig, &table),
+        before,
+        "a refused load touches no warehouse object"
+    );
+    let remedy = said
+        .split_once("Widen it with `")
+        .and_then(|(_, rest)| rest.split_once("` (not possible"))
+        .unwrap_or_else(|| {
+            panic!("the refusal prints the statement that widens the column:\n{said}")
+        })
+        .0
+        .to_string();
+
+    rig.refuses_twice_and_walks_out(
+        &["load"],
+        &w.load_envs(),
+        WIDENED,
+        vec![
+            Remedy::wrong(
+                "checks the staged files with `rivet validate`",
+                Then::Refuses(WIDENED),
+                |r| ok(r.cli(&["validate"])),
+            ),
+            Remedy::new("Widen it with `ALTER TABLE", Then::DeliversTheSource, |r| {
+                assert_eq!(
+                    w.fingerprint(r, &table),
+                    before,
+                    "no refused load touched a warehouse object"
+                );
+                clickhouse_run_sql_json(&remedy);
+            })
+            .in_place(),
+        ],
+    );
+    assert_eq!(
+        w.loaded_pairs(&table, "id", "v", true),
+        e.id_v_pairs(&table),
+        "after the printed statement the load delivers the source"
+    );
+}
+
+/// A full export that ran once, then another destination path: the next run is a full pass delivered there.
+fn edited_full(kind: SourceType) {
+    let seeded = seeded_full(kind, N);
+    seeded.rig.run_ok();
+    let fresh = tempfile::tempdir().unwrap();
+    let rig = seeded.rig.dest_path(fresh.path().to_path_buf());
+    let how = rig.delivers_or_refuses(RERUN, &[]);
+    assert!(
+        how == Survived::Delivered,
+        "after the destination path was edited `rivet run` did not deliver the source: {how:?}"
+    );
+    assert_eq!(declared_keys(&rig, seeded.key), (1..=N).collect::<Vec<_>>());
+    ok(rig.cli(&["validate"]));
 }
 
 /// An unfinished range-checkpoint run, then `edit` (a moved destination): the run delivers the source.
@@ -1761,7 +2175,10 @@ fn walks_out_of_a_cursor_destination_mismatch(
             "restore the destination and format the export had to continue",
             "empty that location first if the full pass lands in it too",
         ),
-        _ => (
+        ConfigEdit::DestinationPath
+        | ConfigEdit::Compression
+        | ConfigEdit::Tuning
+        | ConfigEdit::Exports => (
             "restore the destination and format the export had to continue",
             "starts over with a full pass delivered to",
         ),
@@ -1795,42 +2212,73 @@ fn walks_out_of_a_cursor_destination_mismatch(
     );
 }
 
-/// RIVET_STATE_CURSOR_DESTINATION_MISMATCH: an incremental export that ran once, then `edit` (its destination moved, or its format changed in place) and three more source rows.
-fn cursor_destination_mismatch(engine: SqlEngine, edit: ConfigEdit) {
-    let (table, _guard) = seeded(engine, "sab_edit");
-    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let rig = Shape::Incremental
-        .staged(engine, engine.rig(&table))
-        .dest_path(first.path().to_path_buf());
-    rig.run_ok();
-    engine.insert(&table, N + 1..=N + 3, 170, Some(10));
-    let mut rig = edited(rig, edit, second.path());
-    walks_out_of_a_cursor_destination_mismatch(&mut rig, edit, first.path());
+/// An export of the source `kind` that continues from its stored progress: its rig over ids `1..=N`, its source URL, how its source grows by ids, and its drop guard; MongoDB's is a `resume: true` export, which continues from a stored `_id`.
+struct Continuing {
+    rig: Rig,
+    url: String,
+    grow: Box<dyn Fn(std::ops::RangeInclusive<i64>)>,
+    /// Deletes the rows of these ids.
+    cut: Box<dyn Fn(std::ops::RangeInclusive<i64>)>,
+    _guard: Box<dyn std::any::Any>,
 }
 
-/// [`cursor_destination_mismatch`] for a MongoDB `resume` export, which continues from a stored `_id`.
-fn cursor_destination_mismatch_mongo(edit: ConfigEdit) {
-    require_alive(LiveService::Mongo);
-    let db = unique_name("sab_edit");
-    let _guard = MongoDbGuard {
-        port: MONGO_PORT,
-        db: db.clone(),
-    };
-    let mongo = MongoTest::connect(MONGO_PORT, &db);
-    let collection = match edit {
-        ConfigEdit::Format => "reformatted",
-        _ => "moved",
-    };
-    mongo.seed_int_id(collection, N);
-    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let rig = Rig::mongo_batch(collection)
-        .source_url(&MongoTest::url(MONGO_PORT, &db))
-        .mongo("page_size: 4, resume: true")
-        .dest_path(first.path().to_path_buf());
-    rig.run_ok();
-    for id in N + 1..=N + 3 {
-        mongo.upsert_set(collection, id, "v", "new");
+/// Delete the rows of `ids` from `table`.
+fn cut(engine: SqlEngine, table: &str, ids: std::ops::RangeInclusive<i64>) {
+    let (lo, hi) = ids.into_inner();
+    engine.exec(&format!(
+        "DELETE FROM {table} WHERE id BETWEEN {lo} AND {hi}"
+    ));
+}
+
+/// [`Continuing`] of the source `kind` under `tag`.
+fn continuing(kind: SourceType, tag: &str) -> Continuing {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, guard) = seeded(engine, tag);
+            let from = table.clone();
+            Continuing {
+                cut: Box::new(move |ids| cut(engine, &from, ids)),
+                rig: Shape::Incremental.staged(engine, engine.rig(&table)),
+                url: engine.url().to_string(),
+                grow: Box::new(move |ids| engine.insert(&table, ids, 170, Some(10))),
+                _guard: guard,
+            }
+        }
+        LiveSource::Mongo => {
+            let _mongo = needs::<Mongo>();
+            let db = unique_name(tag);
+            let guard = MongoDbGuard {
+                port: MONGO_PORT,
+                db: db.clone(),
+            };
+            let mongo = MongoTest::connect(MONGO_PORT, &db);
+            mongo.seed_int_id("t", N);
+            let url = MongoTest::url(MONGO_PORT, &db);
+            let same = MongoTest::connect(MONGO_PORT, &db);
+            Continuing {
+                cut: Box::new(move |ids| ids.for_each(|id| same.delete_one("t", id))),
+                rig: Rig::mongo_batch("t")
+                    .source_url(&url)
+                    .mongo("page_size: 4, resume: true"),
+                url,
+                grow: Box::new(move |ids| {
+                    for id in ids {
+                        mongo.upsert_set("t", id, "v", "new");
+                    }
+                }),
+                _guard: Box::new(guard),
+            }
+        }
     }
+}
+
+/// RIVET_STATE_CURSOR_DESTINATION_MISMATCH: an export of the source `kind` that ran once, then `edit` (its destination moved, or its format changed in place) and three more source rows.
+fn cursor_destination_mismatch(kind: SourceType, edit: ConfigEdit) {
+    let source = continuing(kind, "sab_edit");
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let rig = source.rig.dest_path(first.path().to_path_buf());
+    rig.run_ok();
+    (source.grow)(N + 1..=N + 3);
     let mut rig = edited(rig, edit, second.path());
     walks_out_of_a_cursor_destination_mismatch(&mut rig, edit, first.path());
 }
@@ -1879,42 +2327,271 @@ fn walks_out_of_a_respelled_source(rig: &mut Rig) {
     );
 }
 
-/// RIVET_STATE_CURSOR_SOURCE_RESPELLED: an incremental export that ran once against `127.0.0.1`, then the same server reached through a forwarder on another loopback port and three more source rows.
-fn cursor_source_respelled(engine: SqlEngine) {
-    let (table, _guard) = seeded(engine, "sab_respell");
-    let rig = Shape::Incremental.staged(engine, engine.rig(&table));
-    rig.run_ok();
-    engine.insert(&table, N + 1..=N + 3, 170, Some(10));
-    let (_forward, url) = respelled_source(engine.url());
-    let mut rig = rig.source_url(&url);
+/// RIVET_STATE_CURSOR_SOURCE_RESPELLED: an export of the source `kind` that ran once against `127.0.0.1`, then the same server reached through a forwarder on another loopback port and three more source rows.
+fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out(
+    kind: SourceType,
+) {
+    let source = continuing(kind, "sab_respell");
+    source.rig.run_ok();
+    (source.grow)(N + 1..=N + 3);
+    let (_forward, url) = respelled_source(&source.url);
+    let mut rig = source.rig.source_url(&url);
     walks_out_of_a_respelled_source(&mut rig);
 }
 
-/// [`cursor_source_respelled`] for a MongoDB `resume` export.
-fn cursor_source_respelled_mongo() {
-    require_alive(LiveService::Mongo);
-    let db = unique_name("sab_respell");
-    let _guard = MongoDbGuard {
-        port: MONGO_PORT,
-        db: db.clone(),
-    };
-    let mongo = MongoTest::connect(MONGO_PORT, &db);
-    mongo.seed_int_id("respelled", N);
-    let url = MongoTest::url(MONGO_PORT, &db);
-    let rig = Rig::mongo_batch("respelled")
-        .source_url(&url)
-        .mongo("page_size: 4, resume: true");
-    rig.run_ok();
-    for id in N + 1..=N + 3 {
-        mongo.upsert_set("respelled", id, "v", "new");
+/// Refuse `rig`'s run twice with RIVET_STATE_EXPORT_RENAMED, then walk out: `state accept` continues from the moved progress, the old name `old` put back continues, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, and neither `state reset` nor `state reset-chunks` lifts the refusal.
+fn walks_out_of_a_rename(rig: &mut Rig, old: &str) {
+    let export = rig.export_name().to_string();
+    let refused = Refused::by_code("RIVET_STATE_EXPORT_RENAMED", 5);
+    let fresh = tempfile::tempdir().unwrap();
+    rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            Remedy::new("moves the progress from", Then::DeliversTheSource, |r| {
+                state(r, "accept", &export)
+            }),
+            Remedy::new(
+                "or put the old name back",
+                Then::DeliversTheSource,
+                |r| r.rebuilt(|r| r.export_named(old)),
+            ),
+            Remedy::new(
+                &format!(
+                    "`rivet state accept` followed by `rivet state reset -c <config> --export {export}`"
+                ),
+                Then::DeliversTheSource,
+                |r| {
+                    state(r, "accept", &export);
+                    state(r, "reset", &export);
+                    std::fs::remove_dir_all(r.out_dir()).expect("empty the destination");
+                    std::fs::create_dir_all(r.out_dir()).expect("the destination directory");
+                },
+            ),
+            Remedy::new(
+                "give it a destination of its own",
+                Then::DeliversTheSource,
+                |r| r.rebuilt(|r| r.dest_path(fresh.path().to_path_buf())),
+            ),
+            Remedy::wrong(
+                "runs `rivet state reset`, which clears only the progress of the new name",
+                Then::Refuses(refused),
+                |r| state(r, "reset", &export),
+            ),
+            Remedy::wrong(
+                "runs `rivet state reset-chunks`, the sibling of the command the text names",
+                Then::Refuses(refused),
+                |r| state(r, "reset-chunks", &export),
+            ),
+        ],
+    );
+}
+
+/// RIVET_STATE_EXPORT_RENAMED: an export of the source `kind` that ran once, then only its name edited and three more source rows; on a SQL engine a `keyset_incremental` export is refused the same way.
+fn a_renamed_export_is_refused_and_walked_out(kind: SourceType) {
+    let source = continuing(kind, "sab_rename");
+    source.rig.run_ok();
+    (source.grow)(N + 1..=N + 3);
+    let old = source.rig.export_name().to_string();
+    let mut rig = source.rig.export_named(&format!("{old}_v2"));
+    walks_out_of_a_rename(&mut rig, &old);
+    if kind == SourceType::Mongo {
+        return;
     }
-    let (_forward, respelled) = respelled_source(&url);
-    let mut rig = rig.source_url(&respelled);
-    walks_out_of_a_respelled_source(&mut rig);
+    let engine = sql(kind);
+    let (table, _guard) = seeded(engine, "sab_rename_ks");
+    let rig = engine.staged(engine.rig(&table), "chunked", KEYSET_INCREMENTAL);
+    rig.run_ok();
+    engine.insert(&table, N + 1..=N + 3, 170, Some(10));
+    let renamed = format!("{}_v2", rig.export_name());
+    let rig = rig.export_named(&renamed);
+    let refused = Refused::by_code("RIVET_STATE_EXPORT_RENAMED", 5);
+    assert_refused(&rig.run(), refused);
+    state(&rig, "accept", &renamed);
+    rig.run_ok();
+    plan_and_apply_of_a_renamed_export_are_refused_until_the_progress_is_accepted(engine);
+}
+
+/// Refuse `rig`'s run twice with RIVET_STATE_CURSOR_PAST_SOURCE, then walk out: `state reset` over an emptied destination and the export under another name and destination deliver the source whole, and `state reset-chunks` leaves the refusal.
+fn walks_out_of_a_refilled_source(rig: &mut Rig) {
+    let export = rig.export_name().to_string();
+    let refused = Refused::by_code("RIVET_STATE_CURSOR_PAST_SOURCE", 5);
+    let fresh = tempfile::tempdir().unwrap();
+    rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            Remedy::new(
+                &format!("`rivet state reset -c <config> --export {export}` starts over"),
+                Then::DeliversTheSource,
+                |r| {
+                    state(r, "reset", &export);
+                    std::fs::remove_dir_all(r.out_dir()).expect("empty the destination");
+                    std::fs::create_dir_all(r.out_dir()).expect("the destination directory");
+                },
+            ),
+            Remedy::new(
+                "give the export another name, a destination",
+                Then::DeliversTheSource,
+                |r| {
+                    r.rebuilt(|r| {
+                        r.export_named(&format!("{export}_v2"))
+                            .dest_path(fresh.path().to_path_buf())
+                    })
+                },
+            ),
+            Remedy::wrong(
+                "runs `rivet state reset-chunks`, the sibling of the command the text names",
+                Then::Refuses(refused),
+                |r| state(r, "reset-chunks", &export),
+            ),
+        ],
+    );
+}
+
+/// The rows the parts of `rig` hold.
+fn rows_delivered(rig: &Rig) -> usize {
+    let parts = read_all_parts(&rig.out_dir());
+    parts.iter().map(|batch| batch.num_rows()).sum()
+}
+
+/// RIVET_STATE_CURSOR_PAST_SOURCE: an export that ran twice, the second time over an unchanged source, then its three newest rows deleted: refused, and `state accept` moves the cursor back so that rows added after the newest one left are delivered; with every row gone `state accept` is refused too. The same on a SQL engine for `keyset_incremental`.
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(kind: SourceType) {
+    let source = continuing(kind, "sab_refill");
+    let mut rig = source.rig;
+    rig.run_ok();
+    rig.run_ok();
+    (source.cut)(N - 2..=N);
+    walks_out_of_a_refilled_source(&mut rig);
+    accepts_the_newest_row_left(&rig, &*source.grow, &*source.cut);
+    if kind == SourceType::Mongo {
+        return;
+    }
+    let engine = sql(kind);
+    let (table, _guard) = seeded(engine, "sab_refill_ks");
+    let rig = engine.staged(engine.rig(&table), "chunked", KEYSET_INCREMENTAL);
+    rig.run_ok();
+    rig.run_ok();
+    cut(engine, &table, N - 2..=N);
+    accepts_the_newest_row_left(
+        &rig,
+        &|ids| engine.insert(&table, ids, 170, Some(10)),
+        &|ids| cut(engine, &table, ids),
+    );
+}
+
+/// The way back of a `rig` whose three newest source rows are gone: `state accept`, a quiet run, and the ids used again delivered once more; an emptied source is refused by the run and by `state accept`.
+fn accepts_the_newest_row_left(
+    rig: &Rig,
+    grow: &dyn Fn(std::ops::RangeInclusive<i64>),
+    cut: &dyn Fn(std::ops::RangeInclusive<i64>),
+) {
+    let refused = Refused::by_code("RIVET_STATE_CURSOR_PAST_SOURCE", 5);
+    let before = rows_delivered(rig);
+    assert_refused(&rig.run(), refused);
+    state(rig, "accept", rig.export_name());
+    rig.run_ok();
+    assert_eq!(rows_delivered(rig), before, "nothing below the cursor");
+    grow(N - 2..=N + 1);
+    rig.run_ok();
+    assert_eq!(
+        rows_delivered(rig),
+        before + 4,
+        "the rows after the newest one left"
+    );
+    cut(1..=N + 1);
+    assert_refused(&rig.run(), refused);
+    let accept = rig.cli_env(&["state", "accept", "--export", rig.export_name()], &[]);
+    assert_refused(&accept, refused);
+}
+
+/// The state database file of `rig`.
+fn state_file(rig: &Rig) -> std::path::PathBuf {
+    rig.config_path().with_file_name(".rivet_state.db")
+}
+
+/// Refuse `rig`'s run twice with RIVET_STATE_PROGRESS_LOST, then walk out: the state database put back from `kept` continues, `state accept` continues from the manifest's cursor, an emptied destination and a destination of its own deliver the source whole, and neither `state reset` nor `state reset-chunks` lifts the refusal.
+fn walks_out_of_a_lost_state(rig: &mut Rig, kept: &std::path::Path) {
+    let export = rig.export_name().to_string();
+    let refused = Refused::by_code("RIVET_STATE_PROGRESS_LOST", 5);
+    let fresh = tempfile::tempdir().unwrap();
+    rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            Remedy::new(
+                "put back the state database that run wrote",
+                Then::DeliversTheSource,
+                |r| {
+                    std::fs::copy(kept, state_file(r)).expect("the state put back");
+                },
+            ),
+            Remedy::new("takes cursor", Then::DeliversTheSource, |r| {
+                state(r, "accept", &export)
+            }),
+            Remedy::new(
+                "To start over with a full pass, empty",
+                Then::DeliversTheSource,
+                |r| {
+                    std::fs::remove_dir_all(r.out_dir()).expect("empty the destination");
+                    std::fs::create_dir_all(r.out_dir()).expect("the destination directory");
+                },
+            ),
+            Remedy::new(
+                "give the export a destination of its own",
+                Then::DeliversTheSource,
+                |r| r.rebuilt(|r| r.dest_path(fresh.path().to_path_buf())),
+            ),
+            Remedy::wrong(
+                "runs `rivet state reset`, which has nothing to clear",
+                Then::Refuses(refused),
+                |r| state(r, "reset", &export),
+            ),
+            Remedy::wrong(
+                "runs `rivet state reset-chunks`, which has nothing to clear",
+                Then::Refuses(refused),
+                |r| state(r, "reset-chunks", &export),
+            ),
+        ],
+    );
+}
+
+/// RIVET_STATE_PROGRESS_LOST: an export of the source `kind` that ran twice, the second time with no new row, then its state database deleted and three more source rows; on a SQL engine a `keyset_incremental` export is refused the same way.
+fn an_export_whose_state_was_lost_is_refused_and_walked_out(kind: SourceType) {
+    if state_url_under_test().is_some() {
+        skip_live("the state database of this test is a file it deletes");
+        return;
+    }
+    let source = continuing(kind, "sab_lost");
+    source.rig.run_ok();
+    source.rig.run_ok();
+    (source.grow)(N + 1..=N + 3);
+    let aside = tempfile::tempdir().unwrap();
+    let kept = aside.path().join("state.db");
+    let mut rig = source.rig;
+    std::fs::rename(state_file(&rig), &kept).expect("lose the state");
+    walks_out_of_a_lost_state(&mut rig, &kept);
+    if kind == SourceType::Mongo {
+        return;
+    }
+    let engine = sql(kind);
+    let (table, _guard) = seeded(engine, "sab_lost_ks");
+    let rig = engine.staged(engine.rig(&table), "chunked", KEYSET_INCREMENTAL);
+    rig.run_ok();
+    engine.insert(&table, N + 1..=N + 3, 170, Some(10));
+    std::fs::remove_file(state_file(&rig)).expect("lose the state");
+    let refused = Refused::by_code("RIVET_STATE_PROGRESS_LOST", 5);
+    assert_refused(&rig.run(), refused);
+    state(&rig, "accept", rig.export_name());
+    rig.run_ok();
 }
 
 /// RIVET_STATE_CURSOR_DESTINATION_MISMATCH across stores: an incremental export that delivered to a local directory, then its destination is an S3 bucket; `state reset-chunks` leaves the refusal and `state reset` delivers the source into the bucket.
 fn cursor_destination_moved_to_another_store() {
+    let (_pg, minio) = needs::<(Postgres, Minio)>();
     let engine = SqlEngine::Pg;
     let (table, _guard) = seeded(engine, "sab_store");
     let first = tempfile::tempdir().unwrap();
@@ -1930,7 +2607,7 @@ fn cursor_destination_moved_to_another_store() {
         ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
         ("AWS_EC2_METADATA_DISABLED", "true"),
     ];
-    let mut rig = rig.dest_s3(&bucket, "p", MINIO_ENDPOINT);
+    let mut rig = rig.dest_s3(&bucket, "p", &minio.url());
     let refused = Refused::by_code("RIVET_STATE_CURSOR_DESTINATION_MISMATCH", 5);
     rig.refuses_twice_and_walks_out(
         &["run"],
@@ -1982,7 +2659,7 @@ fn cursor_stored_before_destinations_were_recorded(engine: SqlEngine) {
 
 /// [`continues_then_refuses_a_moved_destination`] for a MongoDB `resume` export.
 fn cursor_stored_before_destinations_were_recorded_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("sab_adopt");
     let _guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -2157,19 +2834,15 @@ fn hold_a_lease(rig: &Rig, db: Option<&ScratchStateDb>) -> Box<dyn FnOnce() + Se
             })
         }
         None => {
-            use std::os::unix::io::AsRawFd;
             let path = rig
                 .config_path()
                 .parent()
                 .expect("a config directory")
                 .join(".rivet_state.db.lease-sab_cell_holder");
             let file = std::fs::File::create(&path).expect("a lease file beside the state");
-            // SAFETY: `flock` on a descriptor this cell owns.
-            let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            assert_eq!(locked, 0, "fixture: lock the lease file");
+            file.try_lock().expect("fixture: lock the lease file");
             Box::new(move || {
-                // SAFETY: `flock` on the descriptor this closure owns.
-                unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+                file.unlock().expect("release the lease file lock");
                 drop(file);
             })
         }
@@ -2345,7 +3018,7 @@ fn state_volume_fills_up_sql(engine: SqlEngine) {
 }
 
 /// [`crashed_runs_rows_closed_by_the_next`] on a `mode: full` export of `engine`.
-fn a_crashed_runs_rows_are_closed_by_the_next(engine: SqlEngine) {
+fn crashed_runs_rows_are_closed_by_the_next_sql(engine: SqlEngine) {
     let (_table, rig, _guard) = shaped(engine, "sab_dead", Shape::Full);
     crashed_runs_rows_closed_by_the_next(&rig);
 }
@@ -2420,7 +3093,7 @@ impl Ddl {
     }
 }
 
-/// `ddl` on the table of a live range-checkpoint run once it has committed a part, the statement back before the run ends: the run delivers or fails loudly; a dropped table fails every run loudly until it is there again with the rows it held; then a run delivers the source as it is now.
+/// `ddl` on the table of a live range-checkpoint run once it has committed a part, the statement back before the run ends: the run delivers or fails loudly; a dropped table fails every run loudly until it is there again with the rows it held, and where the catalog numbers a table the interrupted run is then refused until `rivet state reset-chunks`; then a run delivers the source as it is now.
 fn table_changed_under_it(engine: SqlEngine, ddl: Ddl) {
     let (table, rig, _guard) = live(engine, "sab_ddl", Shape::RangeCheckpoint);
     let (copy, _copy_guard) = engine.range_table("sab_ddl_copy");
@@ -2434,7 +3107,79 @@ fn table_changed_under_it(engine: SqlEngine, ddl: Ddl) {
         fails_loudly_twice(&rig, "a run of a dropped table");
         engine.range_table_again(&table);
         engine.exec(&format!("INSERT INTO {table} SELECT * FROM {copy}"));
+        if engine.numbers_a_new_table() {
+            return refused_over_a_new_table_until_its_run_is_abandoned(rig);
+        }
     }
+    recovers(&rig, &[]);
+}
+
+/// The interrupted range-checkpoint run of `rig`, whose table was created again, is refused twice by a text that names the way out, and that way out delivers the source.
+fn refused_over_a_new_table_until_its_run_is_abandoned(mut rig: Rig) {
+    let export = rig.export_name().to_string();
+    let refused = Refused::by_code("RIVET_STATE_RUN_SHAPE_CHANGED", 5);
+    let said = rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            Remedy::wrong(
+                "runs `rivet state accept`, which answers the same event under a stored cursor",
+                Then::Refuses(refused),
+                |r| state(r, "accept", &export),
+            ),
+            Remedy::new(
+                "and the next run reads the new table from the start",
+                Then::DeliversTheSource,
+                |r| state(r, "reset-chunks", &export),
+            ),
+        ],
+    );
+    assert!(said.contains("was dropped and created again"), "{said}");
+    recovers(&rig, &[]);
+}
+
+/// `update` on every document of the collection of a live MongoDB export, held once it has committed a part until the update is done: the run delivers or fails loudly, and then a run delivers the documents as they are now.
+fn documents_changed_under_it(update: mongodb::bson::Document) {
+    let (rig, m, guard) = mongo_live("sab_ddl");
+    let met = rig.beside_a_held_run(Rig::has_a_part, |_| {
+        let said = m
+            .run_command_on(
+                &guard.db,
+                mongodb::bson::doc! { "update": "t", "updates": [{ "q": {}, "u": [update], "multi": true }] },
+            )
+            .expect("the update runs");
+        assert_eq!(
+            said.get_i32("nModified").map(i64::from),
+            Ok(MONGO_LIVE),
+            "every document changed: {said}"
+        );
+    });
+    let (run, ()) = met.answered_while_alive();
+    rig.delivered_or_failed_loudly("the run whose documents changed under it", &run);
+    recovers(&rig, &[]);
+}
+
+/// Oracle refuses to change the type of a column that holds values (ORA-01439) while a run reads it: the table is as it was, and the run delivers the source.
+#[cfg(feature = "oracle")]
+fn retype_refused_under_it(engine: SqlEngine) {
+    let (table, rig, _guard) = live(engine, "sab_ddl", Shape::RangeCheckpoint);
+    let met = rig.beside_a_live_run(&[], Rig::has_a_part, |_| {
+        let refused = ora_conn_to(engine.url())
+            .execute(
+                &format!("ALTER TABLE {table} MODIFY time_spent VARCHAR2(40)"),
+                &[],
+            )
+            .map(|_| ())
+            .expect_err("Oracle changed the type of a column that holds values");
+        assert!(format!("{refused:?}").contains("ORA-01439"), "{refused:?}");
+    });
+    let (run, ()) = met.answered_while_alive();
+    assert!(
+        run.status.success(),
+        "the table did not change, so the run delivers:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     recovers(&rig, &[]);
 }
 
@@ -2474,7 +3219,7 @@ fn collection_changed_under_a_held_read(
     held: usize,
     under: UnderHold,
 ) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("sab_ddl_held");
     let _guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -2578,7 +3323,7 @@ const OTHER_DOCS: i64 = 10;
 
 /// A resumable keyset MongoDB export refused after its first page because its collection was dropped and created again with other ids: the next run delivers exactly the new collection, or is refused by code until the operator's remedy, after which a run delivers exactly the new collection.
 fn collection_created_again_with_other_ids_after_a_refused_resume() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("sab_ddl_other");
     let _guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -2764,7 +3509,7 @@ fn hostile(engine: SqlEngine, values: &[(&str, &str)]) {
 
 /// Each value alone in a collection of its own, exported whole twice: delivered as the source holds it, or a loud failure both times.
 fn hostile_mongo(values: Vec<(&str, mongodb::bson::Bson)>) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     for (what, value) in values {
         let db = unique_name("sab_hostile");
         let _guard = MongoDbGuard {
@@ -2946,1209 +3691,402 @@ fn hostile_dates(engine: SqlEngine) -> Vec<(&'static str, &'static str)> {
 
 // cells: one per engine, each named in docs/sabotage-matrix.yaml
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_changed_cursor_column_is_refused_and_walked_out_postgres() {
-    cursor_owner_mismatch(SqlEngine::Pg);
+/// The sabotage row `refusal_state_cursor_owner_mismatch` on the source `kind`.
+fn a_changed_cursor_column_is_refused_and_walked_out(kind: SourceType) {
+    let engine = sql(kind);
+    cursor_owner_mismatch(engine);
 }
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_stored_cursor_of_another_type_is_refused_and_walked_out_postgres() {
-    cursor_incomparable(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_stored_cursor_of_another_type_is_refused_and_walked_out_mssql() {
-    cursor_incomparable(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_stored_cursor_of_another_type_is_refused_and_walked_out_oracle() {
-    cursor_incomparable(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_cursor_past_the_manifest_is_refused_and_walked_out_postgres() {
-    cursor_past_manifest(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_cursor_past_the_manifest_is_refused_and_walked_out_mysql() {
-    cursor_past_manifest(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_cursor_past_the_manifest_is_refused_and_walked_out_mssql() {
-    cursor_past_manifest(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_cursor_past_the_manifest_is_refused_and_walked_out_oracle() {
-    cursor_past_manifest(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_changed_cursor_column_is_refused_and_walked_out_mysql() {
-    cursor_owner_mismatch(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_changed_cursor_column_is_refused_and_walked_out_mssql() {
-    cursor_owner_mismatch(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_changed_cursor_column_is_refused_and_walked_out_oracle() {
-    cursor_owner_mismatch(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_repointed_incremental_export_is_refused_and_walked_out_postgres() {
-    cursor_stream_mismatch(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_repointed_incremental_export_is_refused_and_walked_out_mysql() {
-    cursor_stream_mismatch(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_repointed_incremental_export_is_refused_and_walked_out_mssql() {
-    cursor_stream_mismatch(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_repointed_incremental_export_is_refused_and_walked_out_oracle() {
-    cursor_stream_mismatch(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_postgres() {
-    interrupted_run_owner_mismatch(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_mysql() {
-    interrupted_run_owner_mismatch(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_mssql() {
-    interrupted_run_owner_mismatch(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_oracle() {
-    interrupted_run_owner_mismatch(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_changed_chunk_plan_is_refused_on_resume_and_walked_out_postgres() {
-    chunk_plan_changed(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mysql() {
-    chunk_plan_changed(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mssql() {
-    chunk_plan_changed(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_changed_chunk_plan_is_refused_on_resume_and_walked_out_oracle() {
-    chunk_plan_changed(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_changed_run_shape_is_refused_on_resume_and_walked_out_postgres() {
-    run_shape_changed(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_changed_run_shape_is_refused_on_resume_and_walked_out_mysql() {
-    run_shape_changed(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_changed_run_shape_is_refused_on_resume_and_walked_out_mssql() {
-    run_shape_changed(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_changed_run_shape_is_refused_on_resume_and_walked_out_oracle() {
-    run_shape_changed(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn broken_chunk_windows_are_refused_on_resume_and_walked_out_postgres() {
-    chunk_windows_broken(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn broken_chunk_windows_are_refused_on_resume_and_walked_out_mysql() {
-    chunk_windows_broken(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn broken_chunk_windows_are_refused_on_resume_and_walked_out_mssql() {
-    chunk_windows_broken(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn broken_chunk_windows_are_refused_on_resume_and_walked_out_oracle() {
-    chunk_windows_broken(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_postgres() {
-    keyset_sequential_anchor_unfinished(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mysql() {
-    keyset_sequential_anchor_unfinished(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mssql() {
-    keyset_sequential_anchor_unfinished(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_oracle() {
-    keyset_sequential_anchor_unfinished(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_newer_state_schema_is_refused_and_walked_out_postgres() {
-    state_schema_newer_sql(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_newer_state_schema_is_refused_and_walked_out_mysql() {
-    state_schema_newer_sql(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_newer_state_schema_is_refused_and_walked_out_mssql() {
-    state_schema_newer_sql(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_newer_state_schema_is_refused_and_walked_out_mongo() {
-    state_schema_newer_mongo();
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_newer_state_schema_is_refused_and_walked_out_oracle() {
-    state_schema_newer_sql(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn validate_sees_a_truncated_manifest_postgres() {
-    validate_sees_sql(SqlEngine::Pg, Harm::ManifestTruncated);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn validate_sees_a_truncated_manifest_mysql() {
-    validate_sees_sql(SqlEngine::Mysql, Harm::ManifestTruncated);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn validate_sees_a_truncated_manifest_mssql() {
-    validate_sees_sql(SqlEngine::Mssql, Harm::ManifestTruncated);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn validate_sees_a_truncated_manifest_mongo() {
-    validate_sees_mongo(Harm::ManifestTruncated);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn validate_sees_a_truncated_manifest_oracle() {
-    validate_sees_sql(SqlEngine::Oracle, Harm::ManifestTruncated);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn validate_sees_a_manifest_that_is_not_json_postgres() {
-    validate_sees_sql(SqlEngine::Pg, Harm::ManifestNotJson);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn validate_sees_a_manifest_that_is_not_json_mysql() {
-    validate_sees_sql(SqlEngine::Mysql, Harm::ManifestNotJson);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn validate_sees_a_manifest_that_is_not_json_mssql() {
-    validate_sees_sql(SqlEngine::Mssql, Harm::ManifestNotJson);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn validate_sees_a_manifest_that_is_not_json_mongo() {
-    validate_sees_mongo(Harm::ManifestNotJson);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn validate_sees_a_manifest_that_is_not_json_oracle() {
-    validate_sees_sql(SqlEngine::Oracle, Harm::ManifestNotJson);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn validate_sees_a_manifest_that_drops_a_part_postgres() {
-    validate_sees_sql(SqlEngine::Pg, Harm::ManifestDropsAPart);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn validate_sees_a_manifest_that_drops_a_part_mysql() {
-    validate_sees_sql(SqlEngine::Mysql, Harm::ManifestDropsAPart);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn validate_sees_a_manifest_that_drops_a_part_mssql() {
-    validate_sees_sql(SqlEngine::Mssql, Harm::ManifestDropsAPart);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn validate_sees_a_manifest_that_drops_a_part_oracle() {
-    validate_sees_sql(SqlEngine::Oracle, Harm::ManifestDropsAPart);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn validate_sees_a_manifest_naming_a_part_that_is_not_there_postgres() {
-    validate_sees_sql(SqlEngine::Pg, Harm::ManifestNamesAGhostPart);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn validate_sees_a_manifest_naming_a_part_that_is_not_there_mysql() {
-    validate_sees_sql(SqlEngine::Mysql, Harm::ManifestNamesAGhostPart);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn validate_sees_a_manifest_naming_a_part_that_is_not_there_mssql() {
-    validate_sees_sql(SqlEngine::Mssql, Harm::ManifestNamesAGhostPart);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn validate_sees_a_manifest_naming_a_part_that_is_not_there_mongo() {
-    validate_sees_mongo(Harm::ManifestNamesAGhostPart);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn validate_sees_a_manifest_naming_a_part_that_is_not_there_oracle() {
-    validate_sees_sql(SqlEngine::Oracle, Harm::ManifestNamesAGhostPart);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn validate_fails_on_a_marker_without_a_manifest_postgres() {
-    validate_sees_sql(SqlEngine::Pg, Harm::ManifestRemoved);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn validate_fails_on_a_marker_without_a_manifest_mysql() {
-    validate_sees_sql(SqlEngine::Mysql, Harm::ManifestRemoved);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn validate_fails_on_a_marker_without_a_manifest_mssql() {
-    validate_sees_sql(SqlEngine::Mssql, Harm::ManifestRemoved);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn validate_fails_on_a_marker_without_a_manifest_oracle() {
-    validate_sees_sql(SqlEngine::Oracle, Harm::ManifestRemoved);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn validate_fails_on_a_marker_without_a_manifest_mongo() {
-    validate_sees_mongo(Harm::ManifestRemoved);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn validate_fails_on_a_removed_prefix_of_a_recorded_delivery_postgres() {
-    validate_sees_sql(SqlEngine::Pg, Harm::PrefixRemoved);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn validate_fails_on_a_removed_prefix_of_a_recorded_delivery_mysql() {
-    validate_sees_sql(SqlEngine::Mysql, Harm::PrefixRemoved);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn validate_fails_on_a_removed_prefix_of_a_recorded_delivery_mssql() {
-    validate_sees_sql(SqlEngine::Mssql, Harm::PrefixRemoved);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn validate_fails_on_a_removed_prefix_of_a_recorded_delivery_oracle() {
-    validate_sees_sql(SqlEngine::Oracle, Harm::PrefixRemoved);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn validate_fails_on_a_removed_prefix_of_a_recorded_delivery_mongo() {
-    validate_sees_mongo(Harm::PrefixRemoved);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_run_restores_a_removed_success_marker_postgres() {
-    marker_removed(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_run_restores_a_removed_success_marker_mysql() {
-    marker_removed(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_run_restores_a_removed_success_marker_mssql() {
-    marker_removed(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_run_restores_a_removed_success_marker_oracle() {
-    marker_removed(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn validate_sees_a_truncated_part_postgres() {
-    validate_sees_sql(SqlEngine::Pg, Harm::PartTruncated);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn validate_sees_a_truncated_part_mysql() {
-    validate_sees_sql(SqlEngine::Mysql, Harm::PartTruncated);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn validate_sees_a_truncated_part_mssql() {
-    validate_sees_sql(SqlEngine::Mssql, Harm::PartTruncated);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn validate_sees_a_truncated_part_mongo() {
-    validate_sees_mongo(Harm::PartTruncated);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn validate_sees_a_truncated_part_oracle() {
-    validate_sees_sql(SqlEngine::Oracle, Harm::PartTruncated);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn validate_sees_a_part_replaced_by_its_sibling_postgres() {
-    validate_sees_sql(SqlEngine::Pg, Harm::PartReplacedByItsSibling);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn validate_sees_a_part_replaced_by_its_sibling_mysql() {
-    validate_sees_sql(SqlEngine::Mysql, Harm::PartReplacedByItsSibling);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn validate_sees_a_part_replaced_by_its_sibling_mssql() {
-    validate_sees_sql(SqlEngine::Mssql, Harm::PartReplacedByItsSibling);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn validate_sees_a_part_replaced_by_its_sibling_oracle() {
-    validate_sees_sql(SqlEngine::Oracle, Harm::PartReplacedByItsSibling);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn validate_sees_a_removed_part_postgres() {
-    validate_sees_sql(SqlEngine::Pg, Harm::PartRemoved);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn validate_sees_a_removed_part_mysql() {
-    validate_sees_sql(SqlEngine::Mysql, Harm::PartRemoved);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn validate_sees_a_removed_part_mssql() {
-    validate_sees_sql(SqlEngine::Mssql, Harm::PartRemoved);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn validate_sees_a_removed_part_mongo() {
-    validate_sees_mongo(Harm::PartRemoved);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn validate_sees_a_removed_part_oracle() {
-    validate_sees_sql(SqlEngine::Oracle, Harm::PartRemoved);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_resume_over_a_task_marked_completed_delivers_or_refuses_postgres() {
-    task_marked_completed(SqlEngine::Pg, RERUN);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_resume_over_a_task_marked_completed_delivers_or_refuses_mysql() {
-    task_marked_completed(SqlEngine::Mysql, RERUN);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_resume_over_a_task_marked_completed_delivers_or_refuses_mssql() {
-    task_marked_completed(SqlEngine::Mssql, RERUN);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_resume_over_a_task_marked_completed_delivers_or_refuses_oracle() {
-    task_marked_completed(SqlEngine::Oracle, RERUN);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_resume_over_edited_task_bounds_delivers_or_refuses_postgres() {
-    task_bounds_edited(SqlEngine::Pg, RERUN);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_resume_over_edited_task_bounds_delivers_or_refuses_mysql() {
-    task_bounds_edited(SqlEngine::Mysql, RERUN);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_resume_over_edited_task_bounds_delivers_or_refuses_mssql() {
-    task_bounds_edited(SqlEngine::Mssql, RERUN);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_resume_over_edited_task_bounds_delivers_or_refuses_oracle() {
-    task_bounds_edited(SqlEngine::Oracle, RERUN);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_resume_over_deleted_tasks_delivers_or_refuses_postgres() {
-    tasks_deleted(SqlEngine::Pg, RERUN);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_resume_over_deleted_tasks_delivers_or_refuses_mysql() {
-    tasks_deleted(SqlEngine::Mysql, RERUN);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_resume_over_deleted_tasks_delivers_or_refuses_mssql() {
-    tasks_deleted(SqlEngine::Mssql, RERUN);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_resume_over_deleted_tasks_delivers_or_refuses_oracle() {
-    tasks_deleted(SqlEngine::Oracle, RERUN);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_resume_over_a_deleted_chunk_run_delivers_or_refuses_postgres() {
-    chunk_run_deleted(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_resume_over_a_deleted_chunk_run_delivers_or_refuses_mysql() {
-    chunk_run_deleted(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_resume_over_a_deleted_chunk_run_delivers_or_refuses_mssql() {
-    chunk_run_deleted(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_resume_over_a_deleted_chunk_run_delivers_or_refuses_oracle() {
-    chunk_run_deleted(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses_postgres() {
-    chunk_run_marked_completed(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses_mysql() {
-    chunk_run_marked_completed(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses_mssql() {
-    chunk_run_marked_completed(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses_oracle() {
-    chunk_run_marked_completed(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out_postgres() {
-    plan_fingerprint_edited(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out_mysql() {
-    plan_fingerprint_edited(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out_mssql() {
-    plan_fingerprint_edited(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out_oracle() {
-    plan_fingerprint_edited(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_resume_over_a_truncated_committed_part_delivers_or_refuses_postgres() {
-    committed_part_truncated(SqlEngine::Pg, RERUN);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_resume_over_a_truncated_committed_part_delivers_or_refuses_mysql() {
-    committed_part_truncated(SqlEngine::Mysql, RERUN);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_resume_over_a_truncated_committed_part_delivers_or_refuses_mssql() {
-    committed_part_truncated(SqlEngine::Mssql, RERUN);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_resume_over_a_truncated_committed_part_delivers_or_refuses_oracle() {
-    committed_part_truncated(SqlEngine::Oracle, RERUN);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_resume_over_a_removed_committed_part_delivers_or_refuses_postgres() {
-    committed_part_removed(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_resume_over_a_removed_committed_part_delivers_or_refuses_mysql() {
-    committed_part_removed(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_resume_over_a_removed_committed_part_delivers_or_refuses_mssql() {
-    committed_part_removed(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_resume_over_a_removed_committed_part_delivers_or_refuses_oracle() {
-    committed_part_removed(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source_postgres() {
-    declared_chunk_unlogged(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source_mysql() {
-    declared_chunk_unlogged(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source_mssql() {
-    declared_chunk_unlogged(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source_oracle() {
-    declared_chunk_unlogged(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_resume_over_a_replaced_committed_part_delivers_or_refuses_postgres() {
-    committed_part_replaced(SqlEngine::Pg, RERUN);
+
+/// The sabotage row `refusal_state_cursor_incomparable` on the source `kind`.
+fn a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again(kind: SourceType) {
+    let engine = sql(kind);
+    if matches!(engine, SqlEngine::Mysql) {
+        return cursor_coerced_to_zero(engine);
+    }
+    cursor_incomparable(engine);
+}
+
+/// The sabotage row `refusal_state_cursor_past_manifest` on the source `kind`.
+fn a_cursor_past_the_manifest_is_refused_and_walked_out(kind: SourceType) {
+    let engine = sql(kind);
+    cursor_past_manifest(engine);
+}
+
+/// The sabotage row `refusal_state_cursor_stream_mismatch` on the source `kind`.
+fn a_repointed_incremental_export_is_refused_and_walked_out(kind: SourceType) {
+    let engine = sql(kind);
+    cursor_stream_mismatch(engine);
+}
+
+/// The sabotage row `refusal_state_interrupted_run_owner_mismatch` on the source `kind`.
+fn an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out(kind: SourceType) {
+    let engine = sql(kind);
+    interrupted_run_owner_mismatch(engine);
+}
+
+/// The sabotage row `refusal_state_chunk_plan_changed` on the source `kind`.
+fn a_changed_chunk_plan_is_refused_on_resume_and_walked_out(kind: SourceType) {
+    let engine = sql(kind);
+    chunk_plan_changed(engine);
+}
+
+/// The sabotage row `refusal_state_run_shape_changed` on the source `kind`.
+fn a_changed_run_shape_is_refused_on_resume_and_walked_out(kind: SourceType) {
+    let engine = sql(kind);
+    run_shape_changed(engine);
+}
+
+/// The sabotage row `refusal_state_chunk_windows_broken` on the source `kind`.
+fn broken_chunk_windows_are_refused_on_resume_and_walked_out(kind: SourceType) {
+    let engine = sql(kind);
+    chunk_windows_broken(engine);
+}
+
+/// The sabotage row `refusal_state_keyset_sequential_anchor_unfinished` on the source `kind`.
+fn an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out(kind: SourceType) {
+    let engine = sql(kind);
+    keyset_sequential_anchor_unfinished(engine);
+}
+
+/// The sabotage row `refusal_state_schema_newer` on the source `kind`.
+fn a_newer_state_schema_is_refused_and_walked_out(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            state_schema_newer_sql(engine);
+        }
+        LiveSource::Mongo => {
+            state_schema_newer_mongo();
+        }
+    }
+}
+
+/// The sabotage row `corrupt_manifest_truncated` on the source `kind`.
+fn validate_sees_a_truncated_manifest(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            validate_sees_sql(engine, Harm::ManifestTruncated);
+        }
+        LiveSource::Mongo => {
+            validate_sees_mongo(Harm::ManifestTruncated);
+        }
+    }
+}
+
+/// The sabotage row `corrupt_manifest_not_json` on the source `kind`.
+fn validate_sees_a_manifest_that_is_not_json(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            validate_sees_sql(engine, Harm::ManifestNotJson);
+        }
+        LiveSource::Mongo => {
+            validate_sees_mongo(Harm::ManifestNotJson);
+        }
+    }
+}
+
+/// The sabotage row `corrupt_manifest_drops_a_part` on the source `kind`.
+fn validate_sees_a_manifest_that_drops_a_part(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => validate_sees_sql(engine, Harm::ManifestDropsAPart),
+        LiveSource::Mongo => validate_sees_mongo_parts(Harm::ManifestDropsAPart),
+    }
+}
+
+/// The sabotage row `corrupt_manifest_names_a_ghost_part` on the source `kind`.
+fn validate_sees_a_manifest_naming_a_part_that_is_not_there(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            validate_sees_sql(engine, Harm::ManifestNamesAGhostPart);
+        }
+        LiveSource::Mongo => {
+            validate_sees_mongo(Harm::ManifestNamesAGhostPart);
+        }
+    }
+}
+
+/// The sabotage row `corrupt_success_without_manifest` on the source `kind`.
+fn validate_fails_on_a_marker_without_a_manifest(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            validate_sees_sql(engine, Harm::ManifestRemoved);
+        }
+        LiveSource::Mongo => {
+            validate_sees_mongo(Harm::ManifestRemoved);
+        }
+    }
+}
+
+/// The sabotage row `corrupt_prefix_removed` on the source `kind`.
+fn validate_fails_on_a_removed_prefix_of_a_recorded_delivery(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            validate_sees_sql(engine, Harm::PrefixRemoved);
+        }
+        LiveSource::Mongo => {
+            validate_sees_mongo(Harm::PrefixRemoved);
+        }
+    }
+}
+
+/// The sabotage row `corrupt_manifest_without_success` on the source `kind`.
+fn a_run_restores_a_removed_success_marker(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (rig, _guard) = complete(engine, "sab_marker");
+            marker_removed(&rig);
+        }
+        LiveSource::Mongo => {
+            let (rig, _guard) = mongo_rig("sab_marker");
+            rig.run_ok();
+            marker_removed(&rig);
+        }
+    }
+}
+
+/// The sabotage row `corrupt_part_truncated` on the source `kind`.
+fn validate_sees_a_truncated_part(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            validate_sees_sql(engine, Harm::PartTruncated);
+        }
+        LiveSource::Mongo => {
+            validate_sees_mongo(Harm::PartTruncated);
+        }
+    }
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_resume_over_a_replaced_committed_part_delivers_or_refuses_mysql() {
-    committed_part_replaced(SqlEngine::Mysql, RERUN);
+/// The sabotage row `corrupt_part_replaced` on the source `kind`.
+fn validate_sees_a_part_replaced_by_its_sibling(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => validate_sees_sql(engine, Harm::PartReplacedByItsSibling),
+        LiveSource::Mongo => validate_sees_mongo_parts(Harm::PartReplacedByItsSibling),
+    }
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_resume_over_a_replaced_committed_part_delivers_or_refuses_mssql() {
-    committed_part_replaced(SqlEngine::Mssql, RERUN);
+/// The sabotage row `corrupt_part_removed` on the source `kind`.
+fn validate_sees_a_removed_part(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            validate_sees_sql(engine, Harm::PartRemoved);
+        }
+        LiveSource::Mongo => {
+            validate_sees_mongo(Harm::PartRemoved);
+        }
+    }
 }
 
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_resume_over_a_replaced_committed_part_delivers_or_refuses_oracle() {
-    committed_part_replaced(SqlEngine::Oracle, RERUN);
+/// The sabotage row `corrupt_chunk_task_marked_completed` on the source `kind`.
+fn a_resume_over_a_task_marked_completed_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    task_marked_completed(engine, RERUN);
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers_postgres() {
-    committed_part_replaced_at_its_size(SqlEngine::Pg);
+/// The sabotage row `corrupt_chunk_task_bounds` on the source `kind`.
+fn a_resume_over_edited_task_bounds_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    task_bounds_edited(engine, RERUN);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers_mysql() {
-    committed_part_replaced_at_its_size(SqlEngine::Mysql);
+/// The sabotage row `corrupt_chunk_tasks_deleted` on the source `kind`.
+fn a_resume_over_deleted_tasks_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    tasks_deleted(engine, RERUN);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers_mssql() {
-    committed_part_replaced_at_its_size(SqlEngine::Mssql);
+/// The sabotage row `corrupt_chunk_run_deleted` on the source `kind`.
+fn a_resume_over_a_deleted_chunk_run_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    chunk_run_deleted(engine);
 }
 
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers_oracle() {
-    committed_part_replaced_at_its_size(SqlEngine::Oracle);
+/// The sabotage row `corrupt_chunk_run_marked_completed` on the source `kind`.
+fn a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    chunk_run_marked_completed(engine);
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_cursor_moved_back_delivers_or_refuses_postgres() {
-    cursor_moved(SqlEngine::Pg, 5);
+/// The sabotage row `corrupt_chunk_plan_fingerprint` on the source `kind`.
+fn an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out(kind: SourceType) {
+    let engine = sql(kind);
+    plan_fingerprint_edited(engine);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_cursor_moved_back_delivers_or_refuses_mysql() {
-    cursor_moved(SqlEngine::Mysql, 5);
+/// The sabotage row `corrupt_committed_part_truncated` on the source `kind`.
+fn a_resume_over_a_truncated_committed_part_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    committed_part_truncated(engine, RERUN);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_cursor_moved_back_delivers_or_refuses_mssql() {
-    cursor_moved(SqlEngine::Mssql, 5);
+/// The sabotage row `corrupt_committed_part_removed` on the source `kind`.
+fn a_resume_over_a_removed_committed_part_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    committed_part_removed(engine);
 }
 
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_cursor_moved_back_delivers_or_refuses_oracle() {
-    cursor_moved(SqlEngine::Oracle, 5);
+/// The sabotage row `corrupt_declared_chunk_unlogged` on the source `kind`.
+fn a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source(kind: SourceType) {
+    let engine = sql(kind);
+    declared_chunk_unlogged(engine);
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out_postgres() {
-    cursor_moved_forward(SqlEngine::Pg);
+/// The sabotage row `corrupt_committed_part_replaced` on the source `kind`.
+fn a_resume_over_a_replaced_committed_part_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    committed_part_replaced(engine, RERUN);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out_mysql() {
-    cursor_moved_forward(SqlEngine::Mysql);
+/// The sabotage row `corrupt_committed_part_replaced_at_its_size` on the source `kind`.
+fn a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers(kind: SourceType) {
+    let engine = sql(kind);
+    committed_part_replaced_at_its_size(engine);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out_mssql() {
-    cursor_moved_forward(SqlEngine::Mssql);
+/// The sabotage row `corrupt_cursor_moved_back` on the source `kind`.
+fn a_cursor_moved_back_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    cursor_moved(engine, 5);
 }
 
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out_oracle() {
-    cursor_moved_forward(SqlEngine::Oracle);
+/// The sabotage row `corrupt_cursor_moved_forward` on the source `kind`.
+fn a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out(kind: SourceType) {
+    let engine = sql(kind);
+    cursor_moved_forward(engine);
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_postgres() {
-    cursor_of_another_type(SqlEngine::Pg);
+/// The sabotage row `refusal_state_cursor_destination_mismatch` on the source `kind`.
+fn an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out(
+    kind: SourceType,
+) {
+    cursor_destination_mismatch(kind, ConfigEdit::DestinationPath);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_mysql() {
-    cursor_of_another_type(SqlEngine::Mysql);
+/// The sabotage row `edit_format_incremental` on the source `kind`.
+fn an_incremental_export_whose_format_is_edited_is_refused_and_walked_out(kind: SourceType) {
+    cursor_destination_mismatch(kind, ConfigEdit::Format);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_mssql() {
-    cursor_of_another_type(SqlEngine::Mssql);
+/// The sabotage row `beside_run_same_instant` on the source `engine`.
+fn incremental_runs_started_together_each_declare_their_own_part(engine: SqlEngine) {
+    runs_at_one_instant(engine, Shape::Incremental);
 }
 
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_oracle() {
-    cursor_of_another_type(SqlEngine::Oracle);
+/// The sabotage row `corrupt_cursor_wrong_type` on the source `kind`.
+fn a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out(kind: SourceType) {
+    let engine = sql(kind);
+    cursor_of_another_type(engine);
 }
 
 // cells: a resource taken away mid-run, two processes on one export, `--resume` over a damaged checkpoint
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres() {
-    source_session_killed(SqlEngine::Pg, Shape::Full);
+/// The sabotage row `takeaway_source_session_full` on the source `kind`.
+fn a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            source_session_killed(engine, Shape::Full);
+        }
+        LiveSource::Mongo => {
+            source_session_killed_mongo();
+        }
+    }
+}
+
+/// The sabotage row `takeaway_source_session_incremental` on the source `kind`.
+fn a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly(kind: SourceType) {
+    let engine = sql(kind);
+    source_session_killed(engine, Shape::Incremental);
+}
+
+/// The sabotage row `takeaway_source_session_range` on the source `kind`.
+fn a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly(kind: SourceType) {
+    let engine = sql(kind);
+    source_session_killed(engine, Shape::Range);
+}
+
+/// The sabotage row `takeaway_source_session_range_checkpoint` on the source `kind`.
+fn a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly(
+    kind: SourceType,
+) {
+    let engine = sql(kind);
+    source_session_killed(engine, Shape::RangeCheckpoint);
+}
+
+/// The sabotage row `takeaway_source_session_keyset` on the source `kind`.
+fn a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly(kind: SourceType) {
+    let engine = sql(kind);
+    source_session_killed(engine, Shape::Keyset);
+}
+
+/// The sabotage row `takeaway_source_session_keyset_checkpoint` on the source `kind`.
+fn a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly(
+    kind: SourceType,
+) {
+    let engine = sql(kind);
+    source_session_killed(engine, Shape::KeysetCheckpoint);
+}
+
+/// The sabotage row `takeaway_destination_read_only_range` on the source `kind`.
+fn a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly(kind: SourceType) {
+    let engine = sql(kind);
+    destination_read_only_sql(engine, Shape::Range);
+}
+
+/// The sabotage row `takeaway_destination_read_only_range_checkpoint` on the source `kind`.
+fn a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly(
+    kind: SourceType,
+) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            destination_read_only_sql(engine, Shape::RangeCheckpoint);
+        }
+        LiveSource::Mongo => {
+            destination_read_only_mongo();
+        }
+    }
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql() {
-    source_session_killed(SqlEngine::Mysql, Shape::Full);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql() {
-    source_session_killed(SqlEngine::Mssql, Shape::Full);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly_mongo() {
-    source_session_killed_mongo();
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle() {
-    source_session_killed(SqlEngine::Oracle, Shape::Full);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres() {
-    source_session_killed(SqlEngine::Pg, Shape::Incremental);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql() {
-    source_session_killed(SqlEngine::Mysql, Shape::Incremental);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql() {
-    source_session_killed(SqlEngine::Mssql, Shape::Incremental);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle() {
-    source_session_killed(SqlEngine::Oracle, Shape::Incremental);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres() {
-    source_session_killed(SqlEngine::Pg, Shape::Range);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql() {
-    source_session_killed(SqlEngine::Mysql, Shape::Range);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql() {
-    source_session_killed(SqlEngine::Mssql, Shape::Range);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle() {
-    source_session_killed(SqlEngine::Oracle, Shape::Range);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres() {
-    source_session_killed(SqlEngine::Pg, Shape::RangeCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql() {
-    source_session_killed(SqlEngine::Mysql, Shape::RangeCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql() {
-    source_session_killed(SqlEngine::Mssql, Shape::RangeCheckpoint);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle() {
-    source_session_killed(SqlEngine::Oracle, Shape::RangeCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres() {
-    source_session_killed(SqlEngine::Pg, Shape::Keyset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql() {
-    source_session_killed(SqlEngine::Mysql, Shape::Keyset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql() {
-    source_session_killed(SqlEngine::Mssql, Shape::Keyset);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle() {
-    source_session_killed(SqlEngine::Oracle, Shape::Keyset);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres() {
-    source_session_killed(SqlEngine::Pg, Shape::KeysetCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql() {
-    source_session_killed(SqlEngine::Mysql, Shape::KeysetCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql() {
-    source_session_killed(SqlEngine::Mssql, Shape::KeysetCheckpoint);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle() {
-    source_session_killed(SqlEngine::Oracle, Shape::KeysetCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly_postgres() {
-    destination_read_only_sql(SqlEngine::Pg, Shape::Range);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly_mysql() {
-    destination_read_only_sql(SqlEngine::Mysql, Shape::Range);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly_mssql() {
-    destination_read_only_sql(SqlEngine::Mssql, Shape::Range);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly_oracle() {
-    destination_read_only_sql(SqlEngine::Oracle, Shape::Range);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly_postgres() {
-    destination_read_only_sql(SqlEngine::Pg, Shape::RangeCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly_mysql() {
-    destination_read_only_sql(SqlEngine::Mysql, Shape::RangeCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly_mssql() {
-    destination_read_only_sql(SqlEngine::Mssql, Shape::RangeCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly_mongo() {
-    destination_read_only_mongo();
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly_oracle() {
-    destination_read_only_sql(SqlEngine::Oracle, Shape::RangeCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres + minio"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_whose_s3_bucket_is_removed_delivers_or_fails_loudly_postgres() {
+    let (_pg, _minio) = needs::<(Postgres, Minio)>();
     bucket_removed(Store::S3);
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_whose_gcs_bucket_is_removed_delivers_or_fails_loudly_postgres() {
+    let (_pg, _gcs) = needs::<(Postgres, FakeGcs)>();
     bucket_removed(Store::Gcs);
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + azurite"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_whose_azure_bucket_is_removed_delivers_or_fails_loudly_postgres() {
+    let (_pg, _azurite) = needs::<(Postgres, Azurite)>();
     bucket_removed(Store::Azure);
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly_postgres() {
-    state_read_only_sql(SqlEngine::Pg, Shape::Incremental);
+/// The sabotage row `takeaway_state_read_only_incremental` on the source `kind`.
+fn a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly(kind: SourceType) {
+    let engine = sql(kind);
+    state_read_only_sql(engine, Shape::Incremental);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly_mysql() {
-    state_read_only_sql(SqlEngine::Mysql, Shape::Incremental);
+/// The sabotage row `takeaway_state_read_only_range` on the source `kind`.
+fn a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly(kind: SourceType) {
+    let engine = sql(kind);
+    state_read_only_sql(engine, Shape::Range);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly_mssql() {
-    state_read_only_sql(SqlEngine::Mssql, Shape::Incremental);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly_oracle() {
-    state_read_only_sql(SqlEngine::Oracle, Shape::Incremental);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly_postgres() {
-    state_read_only_sql(SqlEngine::Pg, Shape::Range);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly_mysql() {
-    state_read_only_sql(SqlEngine::Mysql, Shape::Range);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly_mssql() {
-    state_read_only_sql(SqlEngine::Mssql, Shape::Range);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly_oracle() {
-    state_read_only_sql(SqlEngine::Oracle, Shape::Range);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly_postgres() {
-    state_read_only_sql(SqlEngine::Pg, Shape::RangeCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly_mysql() {
-    state_read_only_sql(SqlEngine::Mysql, Shape::RangeCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly_mssql() {
-    state_read_only_sql(SqlEngine::Mssql, Shape::RangeCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly_mongo() {
-    state_read_only_mongo();
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly_oracle() {
-    state_read_only_sql(SqlEngine::Oracle, Shape::RangeCheckpoint);
+/// The sabotage row `takeaway_state_read_only_range_checkpoint` on the source `kind`.
+fn a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            state_read_only_sql(engine, Shape::RangeCheckpoint);
+        }
+        LiveSource::Mongo => {
+            state_read_only_mongo();
+        }
+    }
 }
 
 #[test]
@@ -4157,523 +4095,155 @@ fn a_run_whose_postgres_state_is_cut_off_delivers_or_fails_loudly_postgres() {
     postgres_state_cut_off();
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_run_whose_select_is_revoked_fails_loudly_and_recovers_postgres() {
-    select_revoked(SqlEngine::Pg, Shape::RangeCheckpoint);
+/// The sabotage row `takeaway_select_revoked` on the source `kind`.
+fn a_run_whose_select_is_revoked_fails_loudly_and_recovers(kind: SourceType) {
+    let engine = sql(kind);
+    select_revoked(engine, Shape::RangeCheckpoint);
+}
+
+/// The sabotage row `refusal_state_chunk_checkpoint_gone` on the source `kind`.
+fn a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out(kind: SourceType) {
+    let engine = sql(kind);
+    chunk_checkpoint_gone(engine);
+}
+
+/// The sabotage row `refusal_state_run_in_progress` on the source `kind`.
+fn a_state_reset_beside_a_live_run_is_refused_and_walked_out(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            run_in_progress_sql(engine);
+        }
+        LiveSource::Mongo => {
+            run_in_progress_mongo();
+        }
+    }
+}
+
+/// The sabotage row `beside_run_incremental` on the source `kind`.
+fn a_second_incremental_run_beside_a_live_one_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    second_run_beside(engine, Shape::Incremental);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_run_whose_select_is_revoked_fails_loudly_and_recovers_mysql() {
-    select_revoked(SqlEngine::Mysql, Shape::RangeCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_run_whose_select_is_revoked_fails_loudly_and_recovers_mssql() {
-    select_revoked(SqlEngine::Mssql, Shape::RangeCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_postgres() {
-    chunk_checkpoint_gone(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_mysql() {
-    chunk_checkpoint_gone(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_mssql() {
-    chunk_checkpoint_gone(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_oracle() {
-    chunk_checkpoint_gone(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_state_reset_beside_a_live_run_is_refused_and_walked_out_postgres() {
-    run_in_progress_sql(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_state_reset_beside_a_live_run_is_refused_and_walked_out_mysql() {
-    run_in_progress_sql(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_state_reset_beside_a_live_run_is_refused_and_walked_out_mssql() {
-    run_in_progress_sql(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_state_reset_beside_a_live_run_is_refused_and_walked_out_mongo() {
-    run_in_progress_mongo();
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_state_reset_beside_a_live_run_is_refused_and_walked_out_oracle() {
-    run_in_progress_sql(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_second_incremental_run_beside_a_live_one_delivers_or_refuses_postgres() {
-    second_run_beside(SqlEngine::Pg, Shape::Incremental);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_second_incremental_run_beside_a_live_one_delivers_or_refuses_mysql() {
-    second_run_beside(SqlEngine::Mysql, Shape::Incremental);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_second_incremental_run_beside_a_live_one_delivers_or_refuses_mssql() {
-    second_run_beside(SqlEngine::Mssql, Shape::Incremental);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_second_incremental_run_beside_a_live_one_delivers_or_refuses_oracle() {
-    second_run_beside(SqlEngine::Oracle, Shape::Incremental);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn incremental_runs_started_together_each_declare_their_own_part_postgres() {
-    runs_at_one_instant(SqlEngine::Pg, Shape::Incremental);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn incremental_runs_started_together_each_declare_their_own_part_mysql() {
-    runs_at_one_instant(SqlEngine::Mysql, Shape::Incremental);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn incremental_runs_started_together_each_declare_their_own_part_mssql() {
-    runs_at_one_instant(SqlEngine::Mssql, Shape::Incremental);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn incremental_runs_started_together_each_declare_their_own_part_oracle() {
-    runs_at_one_instant(SqlEngine::Oracle, Shape::Incremental);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_parts_are_named_after_their_run_mongo() {
     parallel_parts_named_by_their_run_mongo();
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_second_range_run_beside_a_live_one_delivers_or_refuses_postgres() {
-    second_run_beside(SqlEngine::Pg, Shape::Range);
+/// The sabotage row `beside_run_range` on the source `kind`.
+fn a_second_range_run_beside_a_live_one_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    second_run_beside(engine, Shape::Range);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_second_range_run_beside_a_live_one_delivers_or_refuses_mysql() {
-    second_run_beside(SqlEngine::Mysql, Shape::Range);
+/// The sabotage row `beside_run_keyset` on the source `kind`.
+fn a_second_keyset_run_beside_a_live_one_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    second_run_beside(engine, Shape::Keyset);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_second_range_run_beside_a_live_one_delivers_or_refuses_mssql() {
-    second_run_beside(SqlEngine::Mssql, Shape::Range);
+/// The sabotage row `beside_run_keyset_checkpoint` on the source `kind`.
+fn a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    second_run_beside(engine, Shape::KeysetCheckpoint);
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_second_keyset_run_beside_a_live_one_delivers_or_refuses_postgres() {
-    second_run_beside(SqlEngine::Pg, Shape::Keyset);
+/// The sabotage row `beside_state_reset` on the source `kind`.
+fn a_state_reset_beside_a_live_incremental_run_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    state_reset_beside(engine);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_second_keyset_run_beside_a_live_one_delivers_or_refuses_mysql() {
-    second_run_beside(SqlEngine::Mysql, Shape::Keyset);
+/// The sabotage row `beside_lease_file_removed` on the source `kind`.
+fn a_deleted_lease_file_beside_a_live_run_delivers_or_refuses(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            lease_file_removed(|| live(engine, "sab_lease", Shape::RangeCheckpoint));
+        }
+        LiveSource::Mongo => {
+            lease_file_removed(|| mongo_live_export("sab_lease"));
+        }
+    }
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_second_keyset_run_beside_a_live_one_delivers_or_refuses_mssql() {
-    second_run_beside(SqlEngine::Mssql, Shape::Keyset);
+/// The sabotage row `beside_validate` on the source `kind`.
+fn validate_beside_a_live_run_delivers_or_fails_loudly(kind: SourceType) {
+    let engine = sql(kind);
+    command_beside(engine, "sab_validate", &["validate"]);
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_postgres() {
-    second_run_beside(SqlEngine::Pg, Shape::KeysetCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_mysql() {
-    second_run_beside(SqlEngine::Mysql, Shape::KeysetCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_mssql() {
-    second_run_beside(SqlEngine::Mssql, Shape::KeysetCheckpoint);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_state_reset_beside_a_live_incremental_run_delivers_or_refuses_postgres() {
-    state_reset_beside(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_state_reset_beside_a_live_incremental_run_delivers_or_refuses_mysql() {
-    state_reset_beside(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_state_reset_beside_a_live_incremental_run_delivers_or_refuses_mssql() {
-    state_reset_beside(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_state_reset_beside_a_live_incremental_run_delivers_or_refuses_oracle() {
-    state_reset_beside(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_deleted_lease_file_beside_a_live_run_delivers_or_refuses_postgres() {
-    lease_file_removed(|| live(SqlEngine::Pg, "sab_lease", Shape::RangeCheckpoint));
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_deleted_lease_file_beside_a_live_run_delivers_or_refuses_mysql() {
-    lease_file_removed(|| live(SqlEngine::Mysql, "sab_lease", Shape::RangeCheckpoint));
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_deleted_lease_file_beside_a_live_run_delivers_or_refuses_mssql() {
-    lease_file_removed(|| live(SqlEngine::Mssql, "sab_lease", Shape::RangeCheckpoint));
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_deleted_lease_file_beside_a_live_run_delivers_or_refuses_mongo() {
-    lease_file_removed(|| mongo_live_export("sab_lease"));
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_deleted_lease_file_beside_a_live_run_delivers_or_refuses_oracle() {
-    lease_file_removed(|| live(SqlEngine::Oracle, "sab_lease", Shape::RangeCheckpoint));
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn validate_beside_a_live_run_delivers_or_fails_loudly_postgres() {
-    command_beside(SqlEngine::Pg, "sab_validate", &["validate"]);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn validate_beside_a_live_run_delivers_or_fails_loudly_mysql() {
-    command_beside(SqlEngine::Mysql, "sab_validate", &["validate"]);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn validate_beside_a_live_run_delivers_or_fails_loudly_mssql() {
-    command_beside(SqlEngine::Mssql, "sab_validate", &["validate"]);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn validate_beside_a_live_run_delivers_or_fails_loudly_oracle() {
-    command_beside(SqlEngine::Oracle, "sab_validate", &["validate"]);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn reconcile_beside_a_live_run_delivers_or_fails_loudly_postgres() {
+/// The sabotage row `beside_reconcile` on the source `kind`.
+fn reconcile_beside_a_live_run_delivers_or_fails_loudly(kind: SourceType) {
+    let engine = sql(kind);
     command_beside(
-        SqlEngine::Pg,
+        engine,
         "sab_reconcile",
         &["reconcile", "--export", "{export}"],
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn reconcile_beside_a_live_run_delivers_or_fails_loudly_mysql() {
-    command_beside(
-        SqlEngine::Mysql,
-        "sab_reconcile",
-        &["reconcile", "--export", "{export}"],
-    );
+/// The sabotage row `beside_repair` on the source `kind`.
+fn repair_beside_a_live_run_delivers_or_fails_loudly(kind: SourceType) {
+    let engine = sql(kind);
+    repair_beside_a_live_run(engine);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn reconcile_beside_a_live_run_delivers_or_fails_loudly_mssql() {
-    command_beside(
-        SqlEngine::Mssql,
-        "sab_reconcile",
-        &["reconcile", "--export", "{export}"],
-    );
+/// The sabotage row `corrupt_chunk_task_marked_completed_resume` on the source `kind`.
+fn run_resume_over_a_task_marked_completed_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    task_marked_completed(engine, RESUME);
 }
 
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn reconcile_beside_a_live_run_delivers_or_fails_loudly_oracle() {
-    command_beside(
-        SqlEngine::Oracle,
-        "sab_reconcile",
-        &["reconcile", "--export", "{export}"],
-    );
+/// The sabotage row `corrupt_chunk_task_bounds_resume` on the source `kind`.
+fn run_resume_over_edited_task_bounds_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    task_bounds_edited(engine, RESUME);
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn repair_beside_a_live_run_delivers_or_fails_loudly_postgres() {
-    repair_beside_a_live_run(SqlEngine::Pg);
+/// The sabotage row `corrupt_chunk_tasks_deleted_resume` on the source `kind`.
+fn run_resume_over_deleted_tasks_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    tasks_deleted(engine, RESUME);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn repair_beside_a_live_run_delivers_or_fails_loudly_mysql() {
-    repair_beside_a_live_run(SqlEngine::Mysql);
+/// The sabotage row `corrupt_committed_part_truncated_resume` on the source `kind`.
+fn run_resume_over_a_truncated_committed_part_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    committed_part_truncated(engine, RESUME);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn repair_beside_a_live_run_delivers_or_fails_loudly_mssql() {
-    repair_beside_a_live_run(SqlEngine::Mssql);
+/// The sabotage row `corrupt_committed_part_replaced_resume` on the source `kind`.
+fn run_resume_over_a_replaced_committed_part_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    committed_part_replaced(engine, RESUME);
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn run_resume_over_a_task_marked_completed_delivers_or_refuses_postgres() {
-    task_marked_completed(SqlEngine::Pg, RESUME);
+/// The sabotage row `kill_full` on the source `kind`.
+fn a_full_run_killed_at_each_point_recovers(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            killed_at(
+                engine,
+                Shape::Full,
+                &[
+                    "after_source_read",
+                    "after_file_write",
+                    "after_manifest_update",
+                ],
+            );
+        }
+        LiveSource::Mongo => {
+            killed_at_mongo(&["after_file_write", "after_manifest_update"]);
+        }
+    }
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn run_resume_over_a_task_marked_completed_delivers_or_refuses_mysql() {
-    task_marked_completed(SqlEngine::Mysql, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn run_resume_over_a_task_marked_completed_delivers_or_refuses_mssql() {
-    task_marked_completed(SqlEngine::Mssql, RESUME);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn run_resume_over_a_task_marked_completed_delivers_or_refuses_oracle() {
-    task_marked_completed(SqlEngine::Oracle, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn run_resume_over_edited_task_bounds_delivers_or_refuses_postgres() {
-    task_bounds_edited(SqlEngine::Pg, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn run_resume_over_edited_task_bounds_delivers_or_refuses_mysql() {
-    task_bounds_edited(SqlEngine::Mysql, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn run_resume_over_edited_task_bounds_delivers_or_refuses_mssql() {
-    task_bounds_edited(SqlEngine::Mssql, RESUME);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn run_resume_over_edited_task_bounds_delivers_or_refuses_oracle() {
-    task_bounds_edited(SqlEngine::Oracle, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn run_resume_over_deleted_tasks_delivers_or_refuses_postgres() {
-    tasks_deleted(SqlEngine::Pg, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn run_resume_over_deleted_tasks_delivers_or_refuses_mysql() {
-    tasks_deleted(SqlEngine::Mysql, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn run_resume_over_deleted_tasks_delivers_or_refuses_mssql() {
-    tasks_deleted(SqlEngine::Mssql, RESUME);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn run_resume_over_deleted_tasks_delivers_or_refuses_oracle() {
-    tasks_deleted(SqlEngine::Oracle, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn run_resume_over_a_truncated_committed_part_delivers_or_refuses_postgres() {
-    committed_part_truncated(SqlEngine::Pg, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn run_resume_over_a_truncated_committed_part_delivers_or_refuses_mysql() {
-    committed_part_truncated(SqlEngine::Mysql, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn run_resume_over_a_truncated_committed_part_delivers_or_refuses_mssql() {
-    committed_part_truncated(SqlEngine::Mssql, RESUME);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn run_resume_over_a_truncated_committed_part_delivers_or_refuses_oracle() {
-    committed_part_truncated(SqlEngine::Oracle, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn run_resume_over_a_replaced_committed_part_delivers_or_refuses_postgres() {
-    committed_part_replaced(SqlEngine::Pg, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn run_resume_over_a_replaced_committed_part_delivers_or_refuses_mysql() {
-    committed_part_replaced(SqlEngine::Mysql, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn run_resume_over_a_replaced_committed_part_delivers_or_refuses_mssql() {
-    committed_part_replaced(SqlEngine::Mssql, RESUME);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn run_resume_over_a_replaced_committed_part_delivers_or_refuses_oracle() {
-    committed_part_replaced(SqlEngine::Oracle, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_full_run_killed_at_each_point_recovers_postgres() {
+/// The sabotage row `kill_incremental` on the source `kind`.
+fn a_incremental_run_killed_at_each_point_recovers(kind: SourceType) {
+    let engine = sql(kind);
     killed_at(
-        SqlEngine::Pg,
-        Shape::Full,
-        &[
-            "after_source_read",
-            "after_file_write",
-            "after_manifest_update",
-        ],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_full_run_killed_at_each_point_recovers_mysql() {
-    killed_at(
-        SqlEngine::Mysql,
-        Shape::Full,
-        &[
-            "after_source_read",
-            "after_file_write",
-            "after_manifest_update",
-        ],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_full_run_killed_at_each_point_recovers_mssql() {
-    killed_at(
-        SqlEngine::Mssql,
-        Shape::Full,
-        &[
-            "after_source_read",
-            "after_file_write",
-            "after_manifest_update",
-        ],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_full_run_killed_at_each_point_recovers_mongo() {
-    killed_at_mongo(&["after_file_write", "after_manifest_update"]);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_full_run_killed_at_each_point_recovers_oracle() {
-    killed_at(
-        SqlEngine::Oracle,
-        Shape::Full,
-        &[
-            "after_source_read",
-            "after_file_write",
-            "after_manifest_update",
-        ],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_incremental_run_killed_at_each_point_recovers_postgres() {
-    killed_at(
-        SqlEngine::Pg,
+        engine,
         Shape::Incremental,
         &[
             "after_source_read",
@@ -4684,98 +4254,21 @@ fn a_incremental_run_killed_at_each_point_recovers_postgres() {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_incremental_run_killed_at_each_point_recovers_mysql() {
+/// The sabotage row `kill_range` on the source `kind`.
+fn a_range_run_killed_at_each_point_recovers(kind: SourceType) {
+    let engine = sql(kind);
     killed_at(
-        SqlEngine::Mysql,
-        Shape::Incremental,
-        &[
-            "after_source_read",
-            "after_file_write",
-            "after_manifest_update",
-            "after_cursor_commit",
-        ],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_incremental_run_killed_at_each_point_recovers_mssql() {
-    killed_at(
-        SqlEngine::Mssql,
-        Shape::Incremental,
-        &[
-            "after_source_read",
-            "after_file_write",
-            "after_manifest_update",
-            "after_cursor_commit",
-        ],
-    );
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_incremental_run_killed_at_each_point_recovers_oracle() {
-    killed_at(
-        SqlEngine::Oracle,
-        Shape::Incremental,
-        &[
-            "after_source_read",
-            "after_file_write",
-            "after_manifest_update",
-            "after_cursor_commit",
-        ],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_range_run_killed_at_each_point_recovers_postgres() {
-    killed_at(
-        SqlEngine::Pg,
+        engine,
         Shape::Range,
         &["after_file_write", "after_manifest_update"],
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_range_run_killed_at_each_point_recovers_mysql() {
+/// The sabotage row `kill_range_checkpoint` on the source `kind`.
+fn a_range_checkpoint_run_killed_at_each_point_recovers(kind: SourceType) {
+    let engine = sql(kind);
     killed_at(
-        SqlEngine::Mysql,
-        Shape::Range,
-        &["after_file_write", "after_manifest_update"],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_range_run_killed_at_each_point_recovers_mssql() {
-    killed_at(
-        SqlEngine::Mssql,
-        Shape::Range,
-        &["after_file_write", "after_manifest_update"],
-    );
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_range_run_killed_at_each_point_recovers_oracle() {
-    killed_at(
-        SqlEngine::Oracle,
-        Shape::Range,
-        &["after_file_write", "after_manifest_update"],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_range_checkpoint_run_killed_at_each_point_recovers_postgres() {
-    killed_at(
-        SqlEngine::Pg,
+        engine,
         Shape::RangeCheckpoint,
         &[
             "after_chunk_file:2",
@@ -4786,98 +4279,21 @@ fn a_range_checkpoint_run_killed_at_each_point_recovers_postgres() {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_range_checkpoint_run_killed_at_each_point_recovers_mysql() {
+/// The sabotage row `kill_range_checkpoint_parallel` on the source `kind`.
+fn a_range_checkpoint_parallel_run_killed_at_each_point_recovers(kind: SourceType) {
+    let engine = sql(kind);
     killed_at(
-        SqlEngine::Mysql,
-        Shape::RangeCheckpoint,
-        &[
-            "after_chunk_file:2",
-            "after_chunk_complete:2",
-            "after_chunk_complete:9",
-            "after_manifest_update",
-        ],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_range_checkpoint_run_killed_at_each_point_recovers_mssql() {
-    killed_at(
-        SqlEngine::Mssql,
-        Shape::RangeCheckpoint,
-        &[
-            "after_chunk_file:2",
-            "after_chunk_complete:2",
-            "after_chunk_complete:9",
-            "after_manifest_update",
-        ],
-    );
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_range_checkpoint_run_killed_at_each_point_recovers_oracle() {
-    killed_at(
-        SqlEngine::Oracle,
-        Shape::RangeCheckpoint,
-        &[
-            "after_chunk_file:2",
-            "after_chunk_complete:2",
-            "after_chunk_complete:9",
-            "after_manifest_update",
-        ],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_range_checkpoint_parallel_run_killed_at_each_point_recovers_postgres() {
-    killed_at(
-        SqlEngine::Pg,
+        engine,
         Shape::RangeCheckpointParallel,
         &["after_chunk_file:2", "after_chunk_complete:2"],
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_range_checkpoint_parallel_run_killed_at_each_point_recovers_mysql() {
+/// The sabotage row `kill_keyset` on the source `kind`.
+fn a_keyset_run_killed_at_each_point_recovers(kind: SourceType) {
+    let engine = sql(kind);
     killed_at(
-        SqlEngine::Mysql,
-        Shape::RangeCheckpointParallel,
-        &["after_chunk_file:2", "after_chunk_complete:2"],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_range_checkpoint_parallel_run_killed_at_each_point_recovers_mssql() {
-    killed_at(
-        SqlEngine::Mssql,
-        Shape::RangeCheckpointParallel,
-        &["after_chunk_file:2", "after_chunk_complete:2"],
-    );
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_range_checkpoint_parallel_run_killed_at_each_point_recovers_oracle() {
-    killed_at(
-        SqlEngine::Oracle,
-        Shape::RangeCheckpointParallel,
-        &["after_chunk_file:2", "after_chunk_complete:2"],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_keyset_run_killed_at_each_point_recovers_postgres() {
-    killed_at(
-        SqlEngine::Pg,
+        engine,
         Shape::Keyset,
         &[
             "keyset_after_open_before_first_page",
@@ -4888,57 +4304,11 @@ fn a_keyset_run_killed_at_each_point_recovers_postgres() {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_keyset_run_killed_at_each_point_recovers_mysql() {
+/// The sabotage row `kill_keyset_checkpoint` on the source `kind`.
+fn a_keyset_checkpoint_run_killed_at_each_point_recovers(kind: SourceType) {
+    let engine = sql(kind);
     killed_at(
-        SqlEngine::Mysql,
-        Shape::Keyset,
-        &[
-            "keyset_after_open_before_first_page",
-            "after_keyset_page:2",
-            "keyset_after_data_complete",
-            "after_manifest_update",
-        ],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_keyset_run_killed_at_each_point_recovers_mssql() {
-    killed_at(
-        SqlEngine::Mssql,
-        Shape::Keyset,
-        &[
-            "keyset_after_open_before_first_page",
-            "after_keyset_page:2",
-            "keyset_after_data_complete",
-            "after_manifest_update",
-        ],
-    );
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_keyset_run_killed_at_each_point_recovers_oracle() {
-    killed_at(
-        SqlEngine::Oracle,
-        Shape::Keyset,
-        &[
-            "keyset_after_open_before_first_page",
-            "after_keyset_page:2",
-            "keyset_after_data_complete",
-            "after_manifest_update",
-        ],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_keyset_checkpoint_run_killed_at_each_point_recovers_postgres() {
-    killed_at(
-        SqlEngine::Pg,
+        engine,
         Shape::KeysetCheckpoint,
         &[
             "keyset_after_open_before_first_page",
@@ -4949,484 +4319,109 @@ fn a_keyset_checkpoint_run_killed_at_each_point_recovers_postgres() {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_keyset_checkpoint_run_killed_at_each_point_recovers_mysql() {
+/// The sabotage row `kill_keyset_checkpoint_parallel` on the source `kind`.
+fn a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers(kind: SourceType) {
+    let engine = sql(kind);
     killed_at(
-        SqlEngine::Mysql,
-        Shape::KeysetCheckpoint,
-        &[
-            "keyset_after_open_before_first_page",
-            "after_keyset_page:2",
-            "keyset_after_data_complete",
-            "after_manifest_update",
-        ],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_keyset_checkpoint_run_killed_at_each_point_recovers_mssql() {
-    killed_at(
-        SqlEngine::Mssql,
-        Shape::KeysetCheckpoint,
-        &[
-            "keyset_after_open_before_first_page",
-            "after_keyset_page:2",
-            "keyset_after_data_complete",
-            "after_manifest_update",
-        ],
-    );
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_keyset_checkpoint_run_killed_at_each_point_recovers_oracle() {
-    killed_at(
-        SqlEngine::Oracle,
-        Shape::KeysetCheckpoint,
-        &[
-            "keyset_after_open_before_first_page",
-            "after_keyset_page:2",
-            "keyset_after_data_complete",
-            "after_manifest_update",
-        ],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_postgres() {
-    killed_at(
-        SqlEngine::Pg,
+        engine,
         Shape::KeysetCheckpointParallel,
         &["keyset_parallel_range_committed:0"],
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_mysql() {
-    killed_at(
-        SqlEngine::Mysql,
-        Shape::KeysetCheckpointParallel,
-        &["keyset_parallel_range_committed:0"],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_mssql() {
-    killed_at(
-        SqlEngine::Mssql,
-        Shape::KeysetCheckpointParallel,
-        &["keyset_parallel_range_committed:0"],
-    );
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_oracle() {
-    killed_at(
-        SqlEngine::Oracle,
-        Shape::KeysetCheckpointParallel,
-        &["keyset_parallel_range_committed:0"],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_postgres() {
+/// The sabotage row `kill_then_source_grows_range_checkpoint` on the source `kind`.
+fn a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source(kind: SourceType) {
+    let engine = sql(kind);
     killed_then_source_grows(
-        SqlEngine::Pg,
+        engine,
         Shape::RangeCheckpoint,
         "after_chunk_complete:2",
         RERUN,
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_mysql() {
+/// The sabotage row `kill_then_source_grows_range_checkpoint_resume` on the source `kind`.
+fn a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source(
+    kind: SourceType,
+) {
+    let engine = sql(kind);
     killed_then_source_grows(
-        SqlEngine::Mysql,
-        Shape::RangeCheckpoint,
-        "after_chunk_complete:2",
-        RERUN,
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_mssql() {
-    killed_then_source_grows(
-        SqlEngine::Mssql,
-        Shape::RangeCheckpoint,
-        "after_chunk_complete:2",
-        RERUN,
-    );
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_oracle() {
-    killed_then_source_grows(
-        SqlEngine::Oracle,
-        Shape::RangeCheckpoint,
-        "after_chunk_complete:2",
-        RERUN,
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source_postgres() {
-    killed_then_source_grows(
-        SqlEngine::Pg,
+        engine,
         Shape::RangeCheckpoint,
         "after_chunk_complete:2",
         RESUME,
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source_mysql() {
+/// The sabotage row `kill_then_source_grows_range_checkpoint_parallel` on the source `kind`.
+fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source(
+    kind: SourceType,
+) {
+    let engine = sql(kind);
     killed_then_source_grows(
-        SqlEngine::Mysql,
-        Shape::RangeCheckpoint,
-        "after_chunk_complete:2",
-        RESUME,
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source_mssql() {
-    killed_then_source_grows(
-        SqlEngine::Mssql,
-        Shape::RangeCheckpoint,
-        "after_chunk_complete:2",
-        RESUME,
-    );
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source_oracle() {
-    killed_then_source_grows(
-        SqlEngine::Oracle,
-        Shape::RangeCheckpoint,
-        "after_chunk_complete:2",
-        RESUME,
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_postgres() {
-    killed_then_source_grows(
-        SqlEngine::Pg,
+        engine,
         Shape::RangeCheckpointParallel,
         "after_chunk_complete:2",
         RERUN,
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_mysql() {
+/// The sabotage row `kill_then_source_grows_range_checkpoint_parallel_resume` on the source `kind`.
+fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source(
+    kind: SourceType,
+) {
+    let engine = sql(kind);
     killed_then_source_grows(
-        SqlEngine::Mysql,
-        Shape::RangeCheckpointParallel,
-        "after_chunk_complete:2",
-        RERUN,
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_mssql() {
-    killed_then_source_grows(
-        SqlEngine::Mssql,
-        Shape::RangeCheckpointParallel,
-        "after_chunk_complete:2",
-        RERUN,
-    );
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_oracle() {
-    killed_then_source_grows(
-        SqlEngine::Oracle,
-        Shape::RangeCheckpointParallel,
-        "after_chunk_complete:2",
-        RERUN,
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source_postgres()
- {
-    killed_then_source_grows(
-        SqlEngine::Pg,
+        engine,
         Shape::RangeCheckpointParallel,
         "after_chunk_complete:2",
         RESUME,
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source_mysql() {
+/// The sabotage row `kill_then_source_grows_keyset_checkpoint` on the source `kind`.
+fn a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source(kind: SourceType) {
+    let engine = sql(kind);
     killed_then_source_grows(
-        SqlEngine::Mysql,
-        Shape::RangeCheckpointParallel,
-        "after_chunk_complete:2",
-        RESUME,
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source_mssql() {
-    killed_then_source_grows(
-        SqlEngine::Mssql,
-        Shape::RangeCheckpointParallel,
-        "after_chunk_complete:2",
-        RESUME,
-    );
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source_oracle()
-{
-    killed_then_source_grows(
-        SqlEngine::Oracle,
-        Shape::RangeCheckpointParallel,
-        "after_chunk_complete:2",
-        RESUME,
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source_postgres() {
-    killed_then_source_grows(
-        SqlEngine::Pg,
+        engine,
         Shape::KeysetCheckpoint,
         "after_keyset_page:2",
         RERUN,
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source_mysql() {
-    killed_then_source_grows(
-        SqlEngine::Mysql,
-        Shape::KeysetCheckpoint,
-        "after_keyset_page:2",
-        RERUN,
-    );
+/// The sabotage row `kill_then_source_grows_keyset_checkpoint_parallel` on the source `kind`.
+fn a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source(
+    kind: SourceType,
+) {
+    let engine = sql(kind);
+    killed_at_the_last_range_then_source_grows(engine);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source_mssql() {
-    killed_then_source_grows(
-        SqlEngine::Mssql,
-        Shape::KeysetCheckpoint,
-        "after_keyset_page:2",
-        RERUN,
-    );
+/// The sabotage row `kill_then_source_grows_keyset_checkpoint_parallel_no_recorded_top` on the source `kind`.
+fn a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source(
+    kind: SourceType,
+) {
+    let engine = sql(kind);
+    killed_with_no_recorded_top_then_source_grows(engine);
 }
 
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source_oracle() {
-    killed_then_source_grows(
-        SqlEngine::Oracle,
-        Shape::KeysetCheckpoint,
-        "after_keyset_page:2",
-        RERUN,
-    );
+/// The sabotage row `kill_then_source_fills_empty_range_checkpoint` on the source `kind`.
+fn a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source(kind: SourceType) {
+    let engine = sql(kind);
+    killed_over_an_empty_table_then_source_fills(engine, RERUN);
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_postgres() {
-    killed_at_the_last_range_then_source_grows(SqlEngine::Pg);
+/// The sabotage row `kill_then_source_fills_empty_range_checkpoint_resume` on the source `kind`.
+fn a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source(kind: SourceType) {
+    let engine = sql(kind);
+    killed_over_an_empty_table_then_source_fills(engine, RESUME);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_mysql() {
-    killed_at_the_last_range_then_source_grows(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_mssql() {
-    killed_at_the_last_range_then_source_grows(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_oracle() {
-    killed_at_the_last_range_then_source_grows(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source_postgres()
- {
-    killed_with_no_recorded_top_then_source_grows(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source_mysql()
- {
-    killed_with_no_recorded_top_then_source_grows(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source_mssql()
- {
-    killed_with_no_recorded_top_then_source_grows(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source_oracle()
- {
-    killed_with_no_recorded_top_then_source_grows(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_postgres() {
-    killed_over_an_empty_table_then_source_fills(SqlEngine::Pg, RERUN);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_mysql() {
-    killed_over_an_empty_table_then_source_fills(SqlEngine::Mysql, RERUN);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_mssql() {
-    killed_over_an_empty_table_then_source_fills(SqlEngine::Mssql, RERUN);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_oracle() {
-    killed_over_an_empty_table_then_source_fills(SqlEngine::Oracle, RERUN);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source_postgres() {
-    killed_over_an_empty_table_then_source_fills(SqlEngine::Pg, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source_mysql() {
-    killed_over_an_empty_table_then_source_fills(SqlEngine::Mysql, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source_mssql() {
-    killed_over_an_empty_table_then_source_fills(SqlEngine::Mssql, RESUME);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source_oracle() {
-    killed_over_an_empty_table_then_source_fills(SqlEngine::Oracle, RESUME);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers_postgres() {
-    chunk_run_open_fails(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers_mysql() {
-    chunk_run_open_fails(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers_mssql() {
-    chunk_run_open_fails(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers_oracle() {
-    chunk_run_open_fails(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_postgres() {
-    cursor_destination_mismatch(SqlEngine::Pg, ConfigEdit::DestinationPath);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mysql() {
-    cursor_destination_mismatch(SqlEngine::Mysql, ConfigEdit::DestinationPath);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mssql() {
-    cursor_destination_mismatch(SqlEngine::Mssql, ConfigEdit::DestinationPath);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_oracle() {
-    cursor_destination_mismatch(SqlEngine::Oracle, ConfigEdit::DestinationPath);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_resume_export_whose_destination_path_is_edited_is_refused_and_walked_out_mongo() {
-    cursor_destination_mismatch_mongo(ConfigEdit::DestinationPath);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_postgres() {
-    cursor_source_respelled(SqlEngine::Pg);
+/// The sabotage row `kill_chunk_run_open_fails` on the source `kind`.
+fn a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers(kind: SourceType) {
+    let engine = sql(kind);
+    chunk_run_open_fails(engine);
 }
 
 /// The sibling entry points read the same record: `rivet plan` and `rivet apply <plan>` under another host spelling are refused with RIVET_STATE_CURSOR_SOURCE_RESPELLED, and nothing is written by either.
@@ -5466,6 +4461,43 @@ fn plan_and_apply_under_another_host_spelling_are_refused_postgres() {
     );
 }
 
+/// The sibling entry points: `rivet plan` and `rivet apply` of a plan sealed before the old name ran are refused with RIVET_STATE_EXPORT_RENAMED under a new export name, write nothing, and a plan sealed after `state accept` applies.
+fn plan_and_apply_of_a_renamed_export_are_refused_until_the_progress_is_accepted(
+    engine: SqlEngine,
+) {
+    let (table, _guard) = seeded(engine, "sab_rename_plan");
+    let rig = Shape::Incremental
+        .staged(engine, engine.rig(&table))
+        .source_url_env("DATABASE_URL");
+    let env = [("DATABASE_URL", engine.url())];
+    let (old, plan) = (
+        rig.export_name().to_string(),
+        rig.out_dir().with_file_name("renamed-plan.json"),
+    );
+    let renamed = format!("{old}_v2");
+    let rig = rig.export_named(&renamed);
+    ok(rig.plan_json_env(&plan, &[], &env));
+    let rig = rig.export_named(&old);
+    ok(rig.run_args_env(&[], &env));
+    engine.insert(&table, N + 1..=N + 3, 170, Some(10));
+    let rig = rig.export_named(&renamed);
+    let parts = std::fs::read_dir(rig.out_dir()).unwrap().count();
+    let refused = Refused::by_code("RIVET_STATE_EXPORT_RENAMED", 5);
+    let late = plan.with_file_name("renamed-plan-2.json");
+    assert_refused(&rig.plan_json_env(&late, &[], &env), refused);
+    assert!(!late.exists(), "a refused plan writes no artifact");
+    assert_refused(&rig.apply_env(&plan, &[], &env), refused);
+    assert_eq!(
+        std::fs::read_dir(rig.out_dir()).unwrap().count(),
+        parts,
+        "neither refusal wrote a part"
+    );
+    ok(rig.cli_env(&["state", "accept", "--export", &renamed], &env));
+    ok(rig.plan_json_env(&late, &[], &env));
+    ok(rig.apply_env(&late, &[], &env));
+    ok(rig.run_args_env(&[], &env));
+}
+
 /// Upgrade: a cursor the previous release wrote under `127.0.0.1` is refused by this build under another loopback port of the same server, and `state accept` continues it; the cell skips without `RIVET_PREV_RELEASE_BIN`.
 #[test]
 #[ignore = "live: requires docker compose postgres and RIVET_PREV_RELEASE_BIN"]
@@ -5489,269 +4521,115 @@ fn a_cursor_written_by_the_previous_release_is_refused_under_another_host_spelli
     walks_out_of_a_respelled_source(&mut rig);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mysql() {
-    cursor_source_respelled(SqlEngine::Mysql);
+/// The sabotage row `edit_destination_path_unfinished_checkpoint` on the source `kind`.
+fn an_unfinished_run_whose_destination_path_is_edited_delivers_the_source(kind: SourceType) {
+    let engine = sql(kind);
+    edited_unfinished(engine, ConfigEdit::DestinationPath);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mssql() {
-    cursor_source_respelled(SqlEngine::Mssql);
+/// The sabotage row `edit_format_unfinished_checkpoint` on the source `kind`.
+fn an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out(kind: SourceType) {
+    let engine = sql(kind);
+    interrupted_run_format_mismatch(engine);
 }
 
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_oracle() {
-    cursor_source_respelled(SqlEngine::Oracle);
+/// The sabotage row `edit_compression_incremental` on the source `kind`.
+fn an_incremental_export_whose_compression_is_edited_delivers_the_source(kind: SourceType) {
+    let engine = sql(kind);
+    edited_incremental(engine, ConfigEdit::Compression);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_resume_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo() {
-    cursor_source_respelled_mongo();
+/// The sabotage row `edit_tuning_incremental` on the source `kind`.
+fn an_incremental_export_whose_tuning_is_edited_delivers_the_source(kind: SourceType) {
+    let engine = sql(kind);
+    edited_incremental(engine, ConfigEdit::Tuning);
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn an_unfinished_run_whose_destination_path_is_edited_delivers_the_source_postgres() {
-    edited_unfinished(SqlEngine::Pg, ConfigEdit::DestinationPath);
+/// The sabotage row `edit_export_added_then_removed` on the source `kind`.
+fn an_export_added_beside_an_incremental_one_and_removed_delivers_the_source(kind: SourceType) {
+    export_added_then_removed(sql(kind));
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn an_unfinished_run_whose_destination_path_is_edited_delivers_the_source_mysql() {
-    edited_unfinished(SqlEngine::Mysql, ConfigEdit::DestinationPath);
+/// The sabotage row `edit_query_column_added_then_removed_clickhouse` on the source `kind`.
+fn a_query_column_added_then_removed_loads_the_source_into_the_warehouse(kind: SourceType) {
+    query_column_added_then_removed(sql(kind));
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn an_unfinished_run_whose_destination_path_is_edited_delivers_the_source_mssql() {
-    edited_unfinished(SqlEngine::Mssql, ConfigEdit::DestinationPath);
+/// The sabotage row `source_column_widened_clickhouse` on the source `kind`.
+fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened(kind: SourceType) {
+    let e = sql(kind);
+    source_column_widened(e, logged_in_the_warehouse(e, e.int32(), BY_CURSOR));
 }
 
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_unfinished_run_whose_destination_path_is_edited_delivers_the_source_oracle() {
-    edited_unfinished(SqlEngine::Oracle, ConfigEdit::DestinationPath);
+/// The sabotage row `source_column_widened_before_the_log_clickhouse` on the source `kind`.
+fn a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched(
+    kind: SourceType,
+) {
+    let e = sql(kind);
+    source_column_widened(e, loaded_once(e, e.int32(), BY_CURSOR));
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_postgres() {
-    cursor_destination_mismatch(SqlEngine::Pg, ConfigEdit::Format);
+/// The sabotage row `source_column_widened_keyset_clickhouse` on the source `kind`.
+fn a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened(kind: SourceType) {
+    let e = sql(kind);
+    source_column_widened(e, logged_in_the_warehouse(e, e.int32(), BY_KEY_PAGES));
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_mysql() {
-    cursor_destination_mismatch(SqlEngine::Mysql, ConfigEdit::Format);
+/// The sabotage row `edit_destination_path_full` on the source `kind`.
+fn a_full_export_whose_destination_path_is_edited_delivers_the_source(kind: SourceType) {
+    edited_full(kind);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_mssql() {
-    cursor_destination_mismatch(SqlEngine::Mssql, ConfigEdit::Format);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_oracle() {
-    cursor_destination_mismatch(SqlEngine::Oracle, ConfigEdit::Format);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_resume_export_whose_format_is_edited_is_refused_and_walked_out_mongo() {
-    cursor_destination_mismatch_mongo(ConfigEdit::Format);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_postgres() {
-    interrupted_run_format_mismatch(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mysql() {
-    interrupted_run_format_mismatch(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mssql() {
-    interrupted_run_format_mismatch(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_oracle() {
-    interrupted_run_format_mismatch(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn an_incremental_export_whose_compression_is_edited_delivers_the_source_postgres() {
-    edited_incremental(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn an_incremental_export_whose_compression_is_edited_delivers_the_source_mysql() {
-    edited_incremental(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn an_incremental_export_whose_compression_is_edited_delivers_the_source_mssql() {
-    edited_incremental(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_incremental_export_whose_compression_is_edited_delivers_the_source_oracle() {
-    edited_incremental(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_postgres()
- {
-    cursor_stored_before_destinations_were_recorded(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_mysql()
- {
-    cursor_stored_before_destinations_were_recorded(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_mssql()
- {
-    cursor_stored_before_destinations_were_recorded(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_oracle()
- {
-    cursor_stored_before_destinations_were_recorded(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_mongo()
- {
-    cursor_stored_before_destinations_were_recorded_mongo();
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres + minio"]
-fn an_incremental_export_moved_to_another_store_is_refused_and_walked_out_postgres() {
-    cursor_destination_moved_to_another_store();
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn an_unfinished_run_whose_format_is_edited_is_refused_twice_postgres() {
-    interrupted_run_format_mismatch_is_refused_twice(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn an_unfinished_run_whose_format_is_edited_is_refused_twice_mysql() {
-    interrupted_run_format_mismatch_is_refused_twice(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn an_unfinished_run_whose_format_is_edited_is_refused_twice_mssql() {
-    interrupted_run_format_mismatch_is_refused_twice(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_unfinished_run_whose_format_is_edited_is_refused_twice_oracle() {
-    interrupted_run_format_mismatch_is_refused_twice(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn the_previous_release_after_this_build_delivers_or_refuses_postgres() {
-    new_then_old_sql(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn the_previous_release_after_this_build_delivers_or_refuses_mysql() {
-    new_then_old_sql(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn the_previous_release_after_this_build_delivers_or_refuses_mssql() {
-    new_then_old_sql(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn the_previous_release_after_this_build_delivers_or_refuses_oracle() {
-    new_then_old_sql(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn the_previous_release_after_this_build_delivers_or_refuses_mongo() {
-    {
-        let (rig, _guard) = mongo_rig("sab_downgrade");
-        new_then_old(rig, |_| ());
+/// The sabotage row `edit_destination_path_cursor_stored_before_destinations_were_recorded` on the source `kind`.
+fn a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination(
+    kind: SourceType,
+) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            cursor_stored_before_destinations_were_recorded(engine);
+        }
+        LiveSource::Mongo => {
+            cursor_stored_before_destinations_were_recorded_mongo();
+        }
     }
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
-fn the_two_releases_taking_turns_deliver_or_refuse_postgres() {
-    versions_alternate_sql(SqlEngine::Pg);
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_moved_to_another_store_is_refused_and_walked_out_postgres() {
+    let (_pg, _minio) = needs::<(Postgres, Minio)>();
+    cursor_destination_moved_to_another_store();
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn the_two_releases_taking_turns_deliver_or_refuse_mysql() {
-    versions_alternate_sql(SqlEngine::Mysql);
+/// The sabotage row `edit_format_unfinished_checkpoint_refused_twice` on the source `kind`.
+fn an_unfinished_run_whose_format_is_edited_is_refused_twice(kind: SourceType) {
+    let engine = sql(kind);
+    interrupted_run_format_mismatch_is_refused_twice(engine);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn the_two_releases_taking_turns_deliver_or_refuse_mssql() {
-    versions_alternate_sql(SqlEngine::Mssql);
+/// The sabotage row `versions_new_then_old` on the source `kind`.
+fn the_previous_release_after_this_build_delivers_or_refuses(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            new_then_old_sql(engine);
+        }
+        LiveSource::Mongo => {
+            let (rig, _guard) = mongo_rig("sab_downgrade");
+            new_then_old(rig, |_| ());
+        }
+    }
 }
 
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn the_two_releases_taking_turns_deliver_or_refuse_oracle() {
-    versions_alternate_sql(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn the_two_releases_taking_turns_deliver_or_refuse_mongo() {
-    {
-        let (rig, _guard) = mongo_rig("sab_rolling");
-        versions_alternate(rig, |_| ());
+/// The sabotage row `versions_take_turns` on the source `kind`.
+fn the_two_releases_taking_turns_deliver_or_refuse(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            versions_alternate_sql(engine);
+        }
+        LiveSource::Mongo => {
+            let (rig, _guard) = mongo_rig("sab_rolling");
+            versions_alternate(rig, |_| ());
+        }
     }
 }
 
@@ -5766,271 +4644,107 @@ fn the_previous_release_runs_again_after_this_build_was_refused_beside_it_on_sql
 #[ignore = "live: requires docker compose postgres + a PostgreSQL state server + RIVET_LEASE_CARRIER_BIN"]
 fn the_previous_release_runs_again_after_this_build_was_refused_beside_it_on_postgres_state_postgres()
  {
+    needs::<(Postgres, PostgresState)>();
     old_runs_again_after_this_build_was_refused_beside_it(SqlEngine::Pg, true);
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses_postgres() {
-    new_beside_a_live_old_run_sql(SqlEngine::Pg);
+/// The sabotage row `versions_new_beside_live_old` on the source `kind`.
+fn this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    new_beside_a_live_old_run_sql(engine);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses_mysql() {
-    new_beside_a_live_old_run_sql(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses_mssql() {
-    new_beside_a_live_old_run_sql(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses_oracle() {
-    new_beside_a_live_old_run_sql(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly_postgres() {
-    {
-        let (_table, rig, _guard) = live(SqlEngine::Pg, "sab_full", Shape::RangeCheckpoint);
-        destination_fills_up(rig, Rig::has_a_part);
-    }
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly_mysql() {
-    {
-        let (_table, rig, _guard) = live(SqlEngine::Mysql, "sab_full", Shape::RangeCheckpoint);
-        destination_fills_up(rig, Rig::has_a_part);
-    }
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly_mssql() {
-    {
-        let (_table, rig, _guard) = live(SqlEngine::Mssql, "sab_full", Shape::RangeCheckpoint);
-        destination_fills_up(rig, Rig::has_a_part);
-    }
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly_oracle() {
-    {
-        let (_table, rig, _guard) = live(SqlEngine::Oracle, "sab_full", Shape::RangeCheckpoint);
-        destination_fills_up(rig, Rig::has_a_part);
-    }
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly_mongo() {
-    {
-        let (rig, _m, _guard) = mongo_live("sab_full");
-        destination_fills_up(rig, Rig::has_a_part);
-    }
-}
-
-#[test]
-#[ignore = "live: docker compose postgres"]
-fn a_crashed_runs_rows_are_closed_by_the_next_postgres() {
-    a_crashed_runs_rows_are_closed_by_the_next(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: docker compose mysql"]
-fn a_crashed_runs_rows_are_closed_by_the_next_mysql() {
-    a_crashed_runs_rows_are_closed_by_the_next(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: docker compose mssql"]
-fn a_crashed_runs_rows_are_closed_by_the_next_mssql() {
-    a_crashed_runs_rows_are_closed_by_the_next(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: docker compose oracle"]
-fn a_crashed_runs_rows_are_closed_by_the_next_oracle() {
-    a_crashed_runs_rows_are_closed_by_the_next(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: docker compose mongo"]
-fn a_crashed_runs_rows_are_closed_by_the_next_mongo() {
-    let (rig, _m, _guard) = mongo_live("sab_dead");
-    crashed_runs_rows_closed_by_the_next(&rig.mongo("page_size: 20000"));
-}
-
-#[test]
-#[ignore = "live: docker compose postgres"]
-fn a_run_whose_state_volume_fills_up_delivers_or_fails_loudly_postgres() {
-    state_volume_fills_up_sql(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: docker compose mysql"]
-fn a_run_whose_state_volume_fills_up_delivers_or_fails_loudly_mysql() {
-    state_volume_fills_up_sql(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: docker compose mssql"]
-fn a_run_whose_state_volume_fills_up_delivers_or_fails_loudly_mssql() {
-    state_volume_fills_up_sql(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: docker compose oracle"]
-fn a_run_whose_state_volume_fills_up_delivers_or_fails_loudly_oracle() {
-    state_volume_fills_up_sql(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: docker compose mongo"]
-fn a_run_whose_state_volume_fills_up_delivers_or_fails_loudly_mongo() {
-    {
-        if not_sqlite_state("a SQLite state on a volume that fills up") {
-            return;
+/// The sabotage row `exhaust_destination_volume_full` on the source `kind`.
+fn a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (_table, rig, _guard) = live(engine, "sab_full", Shape::RangeCheckpoint);
+            destination_fills_up(rig, Rig::has_a_part);
         }
-        let (rig, _m, _guard) = mongo_live_leaving("sab_stateful", STATE_FULL);
-        state_volume_fills_up(rig, Rig::has_a_part);
+        LiveSource::Mongo => {
+            let (rig, _m, _guard) = mongo_live("sab_full");
+            destination_fills_up(rig, Rig::has_a_part);
+        }
+    }
+}
+
+/// The sabotage row `crash_running_rows_closed` on the source `kind`.
+fn a_crashed_runs_rows_are_closed_by_the_next(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            crashed_runs_rows_are_closed_by_the_next_sql(engine);
+        }
+        LiveSource::Mongo => {
+            let (rig, _m, _guard) = mongo_live("sab_dead");
+            crashed_runs_rows_closed_by_the_next(&rig.mongo("page_size: 20000"));
+        }
+    }
+}
+
+/// The sabotage row `exhaust_state_volume_full` on the source `kind`.
+fn a_run_whose_state_volume_fills_up_delivers_or_fails_loudly(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            state_volume_fills_up_sql(engine);
+        }
+        LiveSource::Mongo => {
+            if not_sqlite_state("a SQLite state on a volume that fills up") {
+                return;
+            }
+            let (rig, _m, _guard) = mongo_live_leaving("sab_stateful", STATE_FULL);
+            state_volume_fills_up(rig, Rig::has_a_part);
+        }
+    }
+}
+
+/// The sabotage row `exhaust_open_files` on the source `kind`.
+fn a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (_table, rig, _guard) = shaped(engine, "sab_fds", Shape::RangeCheckpoint);
+            out_of_file_descriptors(rig);
+        }
+        LiveSource::Mongo => {
+            let (rig, _guard) = mongo_rig("sab_fds");
+            out_of_file_descriptors(rig);
+        }
+    }
+}
+
+/// The sabotage row `ddl_column_dropped` on the source `kind`.
+fn a_column_dropped_under_a_live_run_delivers_or_fails_loudly(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => table_changed_under_it(engine, Ddl::DropColumn),
+        LiveSource::Mongo => documents_changed_under_it(mongodb::bson::doc! { "$unset": "v" }),
+    }
+}
+
+/// The sabotage row `ddl_column_retyped` on the source `kind`.
+fn a_column_retyped_under_a_live_run_delivers_or_fails_loudly(kind: SourceType) {
+    match LiveSource::of(kind) {
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => retype_refused_under_it(SqlEngine::Oracle),
+        LiveSource::Sql(engine) => table_changed_under_it(engine, Ddl::AlterColumnType),
+        LiveSource::Mongo => documents_changed_under_it(
+            mongodb::bson::doc! { "$set": { "v": { "$strLenCP": "$v" } } },
+        ),
+    }
+}
+
+/// The sabotage row `ddl_table_dropped` on the source `kind`.
+fn a_table_dropped_under_a_live_run_delivers_or_fails_loudly(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            table_changed_under_it(engine, Ddl::DropTable);
+        }
+        LiveSource::Mongo => {
+            collection_dropped_under_it();
+        }
     }
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers_postgres() {
-    {
-        let (_table, rig, _guard) = shaped(SqlEngine::Pg, "sab_fds", Shape::RangeCheckpoint);
-        out_of_file_descriptors(rig);
-    }
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers_mysql() {
-    {
-        let (_table, rig, _guard) = shaped(SqlEngine::Mysql, "sab_fds", Shape::RangeCheckpoint);
-        out_of_file_descriptors(rig);
-    }
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers_mssql() {
-    {
-        let (_table, rig, _guard) = shaped(SqlEngine::Mssql, "sab_fds", Shape::RangeCheckpoint);
-        out_of_file_descriptors(rig);
-    }
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers_oracle() {
-    {
-        let (_table, rig, _guard) = shaped(SqlEngine::Oracle, "sab_fds", Shape::RangeCheckpoint);
-        out_of_file_descriptors(rig);
-    }
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers_mongo() {
-    {
-        let (rig, _guard) = mongo_rig("sab_fds");
-        out_of_file_descriptors(rig);
-    }
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_column_dropped_under_a_live_run_delivers_or_fails_loudly_postgres() {
-    table_changed_under_it(SqlEngine::Pg, Ddl::DropColumn);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_column_dropped_under_a_live_run_delivers_or_fails_loudly_mysql() {
-    table_changed_under_it(SqlEngine::Mysql, Ddl::DropColumn);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_column_dropped_under_a_live_run_delivers_or_fails_loudly_mssql() {
-    table_changed_under_it(SqlEngine::Mssql, Ddl::DropColumn);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_column_dropped_under_a_live_run_delivers_or_fails_loudly_oracle() {
-    table_changed_under_it(SqlEngine::Oracle, Ddl::DropColumn);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_column_retyped_under_a_live_run_delivers_or_fails_loudly_postgres() {
-    table_changed_under_it(SqlEngine::Pg, Ddl::AlterColumnType);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_column_retyped_under_a_live_run_delivers_or_fails_loudly_mysql() {
-    table_changed_under_it(SqlEngine::Mysql, Ddl::AlterColumnType);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_column_retyped_under_a_live_run_delivers_or_fails_loudly_mssql() {
-    table_changed_under_it(SqlEngine::Mssql, Ddl::AlterColumnType);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_table_dropped_under_a_live_run_delivers_or_fails_loudly_postgres() {
-    table_changed_under_it(SqlEngine::Pg, Ddl::DropTable);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_table_dropped_under_a_live_run_delivers_or_fails_loudly_mysql() {
-    table_changed_under_it(SqlEngine::Mysql, Ddl::DropTable);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_table_dropped_under_a_live_run_delivers_or_fails_loudly_mssql() {
-    table_changed_under_it(SqlEngine::Mssql, Ddl::DropTable);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_table_dropped_under_a_live_run_delivers_or_fails_loudly_oracle() {
-    table_changed_under_it(SqlEngine::Oracle, Ddl::DropTable);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_table_dropped_under_a_live_run_delivers_or_fails_loudly_mongo() {
-    collection_dropped_under_it();
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_dropped_before_a_keyset_page_is_refused_by_code_mongo() {
     collection_changed_under_a_held_read(
         Some(KEYSET_RESUME),
@@ -6042,13 +4756,13 @@ fn a_collection_dropped_before_a_keyset_page_is_refused_by_code_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_dropped_before_a_full_scan_is_refused_by_code_mongo() {
     collection_changed_under_a_held_read(None, None, the_full_scan, 1, UnderHold::Dropped);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_dropped_before_an_id_range_read_is_refused_by_code_mongo() {
     collection_changed_under_a_held_read(
         Some("page_size: 1000"),
@@ -6060,7 +4774,7 @@ fn a_collection_dropped_before_an_id_range_read_is_refused_by_code_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_created_again_under_a_later_keyset_page_is_refused_by_code_mongo() {
     collection_changed_under_a_held_read(
         Some(KEYSET_RESUME),
@@ -6072,13 +4786,13 @@ fn a_collection_created_again_under_a_later_keyset_page_is_refused_by_code_mongo
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_created_again_with_other_ids_after_a_refused_resume_is_read_whole_mongo() {
     collection_created_again_with_other_ids_after_a_refused_resume();
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_created_again_under_a_full_scan_is_refused_by_code_mongo() {
     collection_changed_under_a_held_read(
         None,
@@ -6090,7 +4804,7 @@ fn a_collection_created_again_under_a_full_scan_is_refused_by_code_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_created_again_under_an_id_range_read_is_refused_by_code_mongo() {
     collection_changed_under_a_held_read(
         Some("page_size: 1000"),
@@ -6102,7 +4816,7 @@ fn a_collection_created_again_under_an_id_range_read_is_refused_by_code_mongo() 
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_created_again_before_the_workers_connect_is_refused_by_code_mongo() {
     collection_changed_under_a_held_read(
         Some("page_size: 1000"),
@@ -6114,289 +4828,3930 @@ fn a_collection_created_again_before_the_workers_connect_is_refused_by_code_mong
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_dropped_after_its_run_delivered_is_graded_against_it_put_back_mongo() {
     collection_dropped_after_the_run_ended();
 }
 
+/// The sabotage row `clock_state_ahead_incremental` on the source `kind`.
+fn an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    clock_back_incremental(engine);
+}
+
+/// The sabotage row `clock_state_ahead_unfinished` on the source `kind`.
+fn an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses(kind: SourceType) {
+    let engine = sql(kind);
+    clock_back_unfinished(engine);
+}
+
+/// The sabotage row `hostile_text` on the source `kind`.
+fn hostile_text_is_delivered_or_fails_loudly(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            hostile(engine, &hostile_text(engine));
+        }
+        LiveSource::Mongo => {
+            hostile_mongo(vec![
+                (
+                    "a string with a NUL",
+                    mongodb::bson::Bson::String("a\0b".into()),
+                ),
+                (
+                    "control characters",
+                    mongodb::bson::Bson::String("a\tb\nc\rd".into()),
+                ),
+                (
+                    "outside the basic plane",
+                    mongodb::bson::Bson::String("😀𝄞 שלום é".into()),
+                ),
+                (
+                    "the empty string",
+                    mongodb::bson::Bson::String(String::new()),
+                ),
+            ]);
+        }
+    }
+}
+
+/// The sabotage row `hostile_bytes` on the source `kind`.
+fn bytes_that_are_not_utf8_are_delivered_or_fail_loudly(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            hostile(engine, &hostile_bytes(engine));
+        }
+        LiveSource::Mongo => {
+            hostile_mongo(vec![(
+                "bytes that are not UTF-8",
+                mongodb::bson::Bson::Binary(mongodb::bson::Binary {
+                    subtype: mongodb::bson::spec::BinarySubtype::Generic,
+                    bytes: vec![0x00, 0xff, 0xfe, 0x80],
+                }),
+            )]);
+        }
+    }
+}
+
+/// The sabotage row `hostile_huge_cell` on the source `kind`.
+fn a_huge_cell_is_delivered_or_fails_loudly(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            hostile(engine, &hostile_huge(engine));
+        }
+        LiveSource::Mongo => {
+            hostile_mongo(vec![(
+                "a string of HUGE bytes",
+                mongodb::bson::Bson::String("x".repeat(HUGE)),
+            )]);
+        }
+    }
+}
+
+/// The sabotage row `hostile_numbers` on the source `kind`.
+fn the_ends_of_each_numeric_type_are_delivered_or_fail_loudly(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            hostile(engine, &hostile_numbers(engine));
+        }
+        LiveSource::Mongo => {
+            hostile_mongo(vec![
+                ("the least int64", mongodb::bson::Bson::Int64(i64::MIN)),
+                ("the greatest int64", mongodb::bson::Bson::Int64(i64::MAX)),
+                ("NaN", mongodb::bson::Bson::Double(f64::NAN)),
+                ("infinity", mongodb::bson::Bson::Double(f64::INFINITY)),
+                ("the greatest double", mongodb::bson::Bson::Double(f64::MAX)),
+            ]);
+        }
+    }
+}
+
+/// The sabotage row `hostile_dates` on the source `kind`.
+fn the_ends_of_each_date_type_are_delivered_or_fail_loudly(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            hostile(engine, &hostile_dates(engine));
+        }
+        LiveSource::Mongo => {
+            hostile_mongo(vec![
+                (
+                    "the first date",
+                    mongodb::bson::Bson::DateTime(mongodb::bson::DateTime::MIN),
+                ),
+                (
+                    "the last date",
+                    mongodb::bson::Bson::DateTime(mongodb::bson::DateTime::MAX),
+                ),
+                (
+                    "the year 1",
+                    mongodb::bson::Bson::DateTime(mongodb::bson::DateTime::from_millis(
+                        -62_135_596_800_000,
+                    )),
+                ),
+                (
+                    "the year 9999",
+                    mongodb::bson::Bson::DateTime(mongodb::bson::DateTime::from_millis(
+                        253_402_300_799_999,
+                    )),
+                ),
+            ]);
+        }
+    }
+}
+
+/// The sabotage row `refusal_state_lock_timeout` on the source `kind`.
+fn a_state_reset_waiting_beside_a_live_run_times_out_and_is_walked_out(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            lock_wait_times_out_sql(engine);
+        }
+        LiveSource::Mongo => {
+            lock_wait_times_out(|| mongo_live_export("sab_wait"));
+        }
+    }
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
 #[test]
-#[ignore = "live: requires docker compose postgres"]
-fn an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses_postgres() {
-    clock_back_incremental(SqlEngine::Pg);
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_cursor_column_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_changed_cursor_column_is_refused_and_walked_out(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
-fn an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses_mysql() {
-    clock_back_incremental(SqlEngine::Mysql);
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_cursor_column_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_changed_cursor_column_is_refused_and_walked_out(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
-fn an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses_mssql() {
-    clock_back_incremental(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses_oracle() {
-    clock_back_incremental(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses_postgres() {
-    clock_back_unfinished(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses_mysql() {
-    clock_back_unfinished(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses_mssql() {
-    clock_back_unfinished(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses_oracle() {
-    clock_back_unfinished(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn hostile_text_is_delivered_or_fails_loudly_postgres() {
-    hostile(SqlEngine::Pg, &hostile_text(SqlEngine::Pg));
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn hostile_text_is_delivered_or_fails_loudly_mysql() {
-    hostile(SqlEngine::Mysql, &hostile_text(SqlEngine::Mysql));
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn hostile_text_is_delivered_or_fails_loudly_mssql() {
-    hostile(SqlEngine::Mssql, &hostile_text(SqlEngine::Mssql));
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn hostile_text_is_delivered_or_fails_loudly_oracle() {
-    hostile(SqlEngine::Oracle, &hostile_text(SqlEngine::Oracle));
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn hostile_text_is_delivered_or_fails_loudly_mongo() {
-    hostile_mongo(vec![
-        (
-            "a string with a NUL",
-            mongodb::bson::Bson::String("a\0b".into()),
-        ),
-        (
-            "control characters",
-            mongodb::bson::Bson::String("a\tb\nc\rd".into()),
-        ),
-        (
-            "outside the basic plane",
-            mongodb::bson::Bson::String("😀𝄞 שלום é".into()),
-        ),
-        (
-            "the empty string",
-            mongodb::bson::Bson::String(String::new()),
-        ),
-    ]);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn bytes_that_are_not_utf8_are_delivered_or_fail_loudly_postgres() {
-    hostile(SqlEngine::Pg, &hostile_bytes(SqlEngine::Pg));
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn bytes_that_are_not_utf8_are_delivered_or_fail_loudly_mysql() {
-    hostile(SqlEngine::Mysql, &hostile_bytes(SqlEngine::Mysql));
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn bytes_that_are_not_utf8_are_delivered_or_fail_loudly_mssql() {
-    hostile(SqlEngine::Mssql, &hostile_bytes(SqlEngine::Mssql));
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn bytes_that_are_not_utf8_are_delivered_or_fail_loudly_oracle() {
-    hostile(SqlEngine::Oracle, &hostile_bytes(SqlEngine::Oracle));
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn bytes_that_are_not_utf8_are_delivered_or_fail_loudly_mongo() {
-    hostile_mongo(vec![(
-        "bytes that are not UTF-8",
-        mongodb::bson::Bson::Binary(mongodb::bson::Binary {
-            subtype: mongodb::bson::spec::BinarySubtype::Generic,
-            bytes: vec![0x00, 0xff, 0xfe, 0x80],
-        }),
-    )]);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_huge_cell_is_delivered_or_fails_loudly_postgres() {
-    hostile(SqlEngine::Pg, &hostile_huge(SqlEngine::Pg));
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_huge_cell_is_delivered_or_fails_loudly_mysql() {
-    hostile(SqlEngine::Mysql, &hostile_huge(SqlEngine::Mysql));
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_huge_cell_is_delivered_or_fails_loudly_mssql() {
-    hostile(SqlEngine::Mssql, &hostile_huge(SqlEngine::Mssql));
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_huge_cell_is_delivered_or_fails_loudly_mongo() {
-    hostile_mongo(vec![(
-        "a string of HUGE bytes",
-        mongodb::bson::Bson::String("x".repeat(HUGE)),
-    )]);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn the_ends_of_each_numeric_type_are_delivered_or_fail_loudly_postgres() {
-    hostile(SqlEngine::Pg, &hostile_numbers(SqlEngine::Pg));
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn the_ends_of_each_numeric_type_are_delivered_or_fail_loudly_mysql() {
-    hostile(SqlEngine::Mysql, &hostile_numbers(SqlEngine::Mysql));
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn the_ends_of_each_numeric_type_are_delivered_or_fail_loudly_mssql() {
-    hostile(SqlEngine::Mssql, &hostile_numbers(SqlEngine::Mssql));
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_cursor_column_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_changed_cursor_column_is_refused_and_walked_out(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
-fn the_ends_of_each_numeric_type_are_delivered_or_fail_loudly_oracle() {
-    hostile(SqlEngine::Oracle, &hostile_numbers(SqlEngine::Oracle));
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_cursor_column_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_changed_cursor_column_is_refused_and_walked_out(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
-fn the_ends_of_each_numeric_type_are_delivered_or_fail_loudly_mongo() {
-    hostile_mongo(vec![
-        ("the least int64", mongodb::bson::Bson::Int64(i64::MIN)),
-        ("the greatest int64", mongodb::bson::Bson::Int64(i64::MAX)),
-        ("NaN", mongodb::bson::Bson::Double(f64::NAN)),
-        ("infinity", mongodb::bson::Bson::Double(f64::INFINITY)),
-        ("the greatest double", mongodb::bson::Bson::Double(f64::MAX)),
-    ]);
+#[ignore = "live: requires docker compose stand"]
+fn a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
-fn the_ends_of_each_date_type_are_delivered_or_fail_loudly_postgres() {
-    hostile(SqlEngine::Pg, &hostile_dates(SqlEngine::Pg));
+#[ignore = "live: requires docker compose stand"]
+fn a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
-fn the_ends_of_each_date_type_are_delivered_or_fail_loudly_mysql() {
-    hostile(SqlEngine::Mysql, &hostile_dates(SqlEngine::Mysql));
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn the_ends_of_each_date_type_are_delivered_or_fail_loudly_mssql() {
-    hostile(SqlEngine::Mssql, &hostile_dates(SqlEngine::Mssql));
+#[ignore = "live: requires docker compose stand"]
+fn a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
-fn the_ends_of_each_date_type_are_delivered_or_fail_loudly_oracle() {
-    hostile(SqlEngine::Oracle, &hostile_dates(SqlEngine::Oracle));
+#[ignore = "live: requires docker compose stand"]
+fn a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
-fn the_ends_of_each_date_type_are_delivered_or_fail_loudly_mongo() {
-    hostile_mongo(vec![
-        (
-            "the first date",
-            mongodb::bson::Bson::DateTime(mongodb::bson::DateTime::MIN),
-        ),
-        (
-            "the last date",
-            mongodb::bson::Bson::DateTime(mongodb::bson::DateTime::MAX),
-        ),
-        (
-            "the year 1",
-            mongodb::bson::Bson::DateTime(mongodb::bson::DateTime::from_millis(
-                -62_135_596_800_000,
-            )),
-        ),
-        (
-            "the year 9999",
-            mongodb::bson::Bson::DateTime(mongodb::bson::DateTime::from_millis(
-                253_402_300_799_999,
-            )),
-        ),
-    ]);
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_past_the_manifest_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_cursor_past_the_manifest_is_refused_and_walked_out(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_past_the_manifest_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_cursor_past_the_manifest_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_past_the_manifest_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_cursor_past_the_manifest_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_past_the_manifest_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_cursor_past_the_manifest_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repointed_incremental_export_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_repointed_incremental_export_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repointed_incremental_export_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_repointed_incremental_export_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repointed_incremental_export_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_repointed_incremental_export_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repointed_incremental_export_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_repointed_incremental_export_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_chunk_plan_is_refused_on_resume_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_changed_chunk_plan_is_refused_on_resume_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_changed_chunk_plan_is_refused_on_resume_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_changed_chunk_plan_is_refused_on_resume_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_chunk_plan_is_refused_on_resume_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_changed_chunk_plan_is_refused_on_resume_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_run_shape_is_refused_on_resume_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_changed_run_shape_is_refused_on_resume_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_run_shape_is_refused_on_resume_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_changed_run_shape_is_refused_on_resume_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_run_shape_is_refused_on_resume_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_changed_run_shape_is_refused_on_resume_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_run_shape_is_refused_on_resume_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_changed_run_shape_is_refused_on_resume_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn broken_chunk_windows_are_refused_on_resume_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    broken_chunk_windows_are_refused_on_resume_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn broken_chunk_windows_are_refused_on_resume_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    broken_chunk_windows_are_refused_on_resume_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn broken_chunk_windows_are_refused_on_resume_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    broken_chunk_windows_are_refused_on_resume_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn broken_chunk_windows_are_refused_on_resume_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    broken_chunk_windows_are_refused_on_resume_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_newer_state_schema_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_newer_state_schema_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_newer_state_schema_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_newer_state_schema_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_newer_state_schema_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_newer_state_schema_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_newer_state_schema_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_newer_state_schema_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_newer_state_schema_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_newer_state_schema_is_refused_and_walked_out(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out(
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out(
+        SourceType::Mongo,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out(
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out(
+        SourceType::Mongo,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_renamed_export_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_renamed_export_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_renamed_export_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_renamed_export_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_renamed_export_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_renamed_export_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_renamed_export_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_renamed_export_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_renamed_export_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_renamed_export_is_refused_and_walked_out(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_whose_state_was_lost_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_export_whose_state_was_lost_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_whose_state_was_lost_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_export_whose_state_was_lost_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_whose_state_was_lost_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_export_whose_state_was_lost_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_whose_state_was_lost_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_export_whose_state_was_lost_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_whose_state_was_lost_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_export_whose_state_was_lost_is_refused_and_walked_out(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_truncated_manifest_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_sees_a_truncated_manifest(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_truncated_manifest_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_sees_a_truncated_manifest(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_truncated_manifest_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_sees_a_truncated_manifest(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_truncated_manifest_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_sees_a_truncated_manifest(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_truncated_manifest_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_sees_a_truncated_manifest(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_manifest_that_is_not_json_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_sees_a_manifest_that_is_not_json(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_manifest_that_is_not_json_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_sees_a_manifest_that_is_not_json(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_manifest_that_is_not_json_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_sees_a_manifest_that_is_not_json(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_manifest_that_is_not_json_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_sees_a_manifest_that_is_not_json(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_manifest_that_is_not_json_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_sees_a_manifest_that_is_not_json(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_manifest_that_drops_a_part_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_sees_a_manifest_that_drops_a_part(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_manifest_that_drops_a_part_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_sees_a_manifest_that_drops_a_part(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_manifest_that_drops_a_part_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_sees_a_manifest_that_drops_a_part(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_manifest_that_drops_a_part_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_sees_a_manifest_that_drops_a_part(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_manifest_that_drops_a_part_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_sees_a_manifest_that_drops_a_part(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_manifest_naming_a_part_that_is_not_there_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_sees_a_manifest_naming_a_part_that_is_not_there(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_manifest_naming_a_part_that_is_not_there_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_sees_a_manifest_naming_a_part_that_is_not_there(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_manifest_naming_a_part_that_is_not_there_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_sees_a_manifest_naming_a_part_that_is_not_there(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_manifest_naming_a_part_that_is_not_there_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_sees_a_manifest_naming_a_part_that_is_not_there(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_manifest_naming_a_part_that_is_not_there_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_sees_a_manifest_naming_a_part_that_is_not_there(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_fails_on_a_marker_without_a_manifest_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_fails_on_a_marker_without_a_manifest(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_fails_on_a_marker_without_a_manifest_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_fails_on_a_marker_without_a_manifest(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_fails_on_a_marker_without_a_manifest_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_fails_on_a_marker_without_a_manifest(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_fails_on_a_marker_without_a_manifest_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_fails_on_a_marker_without_a_manifest(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_fails_on_a_marker_without_a_manifest_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_fails_on_a_marker_without_a_manifest(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_restores_a_removed_success_marker_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_restores_a_removed_success_marker(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_restores_a_removed_success_marker_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_restores_a_removed_success_marker(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_restores_a_removed_success_marker_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_restores_a_removed_success_marker(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_restores_a_removed_success_marker_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_restores_a_removed_success_marker(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_restores_a_removed_success_marker_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_restores_a_removed_success_marker(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_truncated_part_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_sees_a_truncated_part(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_truncated_part_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_sees_a_truncated_part(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_truncated_part_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_sees_a_truncated_part(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_truncated_part_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_sees_a_truncated_part(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_truncated_part_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_sees_a_truncated_part(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_part_replaced_by_its_sibling_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_sees_a_part_replaced_by_its_sibling(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_part_replaced_by_its_sibling_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_sees_a_part_replaced_by_its_sibling(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_part_replaced_by_its_sibling_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_sees_a_part_replaced_by_its_sibling(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_part_replaced_by_its_sibling_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_sees_a_part_replaced_by_its_sibling(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_part_replaced_by_its_sibling_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_sees_a_part_replaced_by_its_sibling(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_removed_part_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_sees_a_removed_part(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_removed_part_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_sees_a_removed_part(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_removed_part_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_sees_a_removed_part(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_removed_part_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_sees_a_removed_part(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_sees_a_removed_part_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_sees_a_removed_part(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_fails_on_a_removed_prefix_of_a_recorded_delivery_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_fails_on_a_removed_prefix_of_a_recorded_delivery(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_fails_on_a_removed_prefix_of_a_recorded_delivery_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_fails_on_a_removed_prefix_of_a_recorded_delivery(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_fails_on_a_removed_prefix_of_a_recorded_delivery_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_fails_on_a_removed_prefix_of_a_recorded_delivery(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_fails_on_a_removed_prefix_of_a_recorded_delivery_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_fails_on_a_removed_prefix_of_a_recorded_delivery(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_fails_on_a_removed_prefix_of_a_recorded_delivery_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    validate_fails_on_a_removed_prefix_of_a_recorded_delivery(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_task_marked_completed_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_resume_over_a_task_marked_completed_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_task_marked_completed_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_resume_over_a_task_marked_completed_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_task_marked_completed_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_resume_over_a_task_marked_completed_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_task_marked_completed_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_resume_over_a_task_marked_completed_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_edited_task_bounds_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_resume_over_edited_task_bounds_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_edited_task_bounds_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_resume_over_edited_task_bounds_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_edited_task_bounds_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_resume_over_edited_task_bounds_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_edited_task_bounds_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_resume_over_edited_task_bounds_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_deleted_tasks_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_resume_over_deleted_tasks_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_deleted_tasks_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_resume_over_deleted_tasks_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_deleted_tasks_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_resume_over_deleted_tasks_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_deleted_tasks_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_resume_over_deleted_tasks_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_deleted_chunk_run_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_resume_over_a_deleted_chunk_run_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_deleted_chunk_run_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_resume_over_a_deleted_chunk_run_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_deleted_chunk_run_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_resume_over_a_deleted_chunk_run_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_deleted_chunk_run_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_resume_over_a_deleted_chunk_run_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_truncated_committed_part_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_resume_over_a_truncated_committed_part_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_truncated_committed_part_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_resume_over_a_truncated_committed_part_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_truncated_committed_part_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_resume_over_a_truncated_committed_part_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_truncated_committed_part_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_resume_over_a_truncated_committed_part_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_removed_committed_part_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_resume_over_a_removed_committed_part_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_removed_committed_part_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_resume_over_a_removed_committed_part_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_removed_committed_part_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_resume_over_a_removed_committed_part_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_removed_committed_part_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_resume_over_a_removed_committed_part_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_replaced_committed_part_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_resume_over_a_replaced_committed_part_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_replaced_committed_part_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_resume_over_a_replaced_committed_part_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_replaced_committed_part_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_resume_over_a_replaced_committed_part_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_over_a_replaced_committed_part_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_resume_over_a_replaced_committed_part_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_moved_back_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_cursor_moved_back_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_moved_back_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_cursor_moved_back_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_moved_back_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_cursor_moved_back_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_moved_back_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_cursor_moved_back_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly(
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly(
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly(
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly(
+        SourceType::Mongo,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_select_is_revoked_fails_loudly_and_recovers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_whose_select_is_revoked_fails_loudly_and_recovers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_select_is_revoked_fails_loudly_and_recovers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_whose_select_is_revoked_fails_loudly_and_recovers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_select_is_revoked_fails_loudly_and_recovers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_whose_select_is_revoked_fails_loudly_and_recovers(SourceType::Mssql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_reset_beside_a_live_run_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_state_reset_beside_a_live_run_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_reset_beside_a_live_run_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_state_reset_beside_a_live_run_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_reset_beside_a_live_run_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_state_reset_beside_a_live_run_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_reset_beside_a_live_run_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_state_reset_beside_a_live_run_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_reset_beside_a_live_run_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_state_reset_beside_a_live_run_is_refused_and_walked_out(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn a_state_reset_waiting_beside_a_live_run_times_out_and_is_walked_out_postgres() {
-    lock_wait_times_out_sql(SqlEngine::Pg);
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_state_reset_waiting_beside_a_live_run_times_out_and_is_walked_out(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_state_reset_waiting_beside_a_live_run_times_out_and_is_walked_out_mysql() {
-    lock_wait_times_out_sql(SqlEngine::Mysql);
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_state_reset_waiting_beside_a_live_run_times_out_and_is_walked_out(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_state_reset_waiting_beside_a_live_run_times_out_and_is_walked_out_mssql() {
-    lock_wait_times_out_sql(SqlEngine::Mssql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_state_reset_waiting_beside_a_live_run_times_out_and_is_walked_out_mongo() {
-    lock_wait_times_out(|| mongo_live_export("sab_wait"));
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_state_reset_waiting_beside_a_live_run_times_out_and_is_walked_out(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_state_reset_waiting_beside_a_live_run_times_out_and_is_walked_out_oracle() {
-    lock_wait_times_out_sql(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_state_reset_waiting_beside_a_live_run_times_out_and_is_walked_out(SourceType::Oracle)
 }
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_reset_waiting_beside_a_live_run_times_out_and_is_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_state_reset_waiting_beside_a_live_run_times_out_and_is_walked_out(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_incremental_run_beside_a_live_one_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_second_incremental_run_beside_a_live_one_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_incremental_run_beside_a_live_one_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_second_incremental_run_beside_a_live_one_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_incremental_run_beside_a_live_one_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_second_incremental_run_beside_a_live_one_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_incremental_run_beside_a_live_one_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_second_incremental_run_beside_a_live_one_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_range_run_beside_a_live_one_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_second_range_run_beside_a_live_one_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_range_run_beside_a_live_one_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_second_range_run_beside_a_live_one_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_range_run_beside_a_live_one_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_second_range_run_beside_a_live_one_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_keyset_run_beside_a_live_one_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_second_keyset_run_beside_a_live_one_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_keyset_run_beside_a_live_one_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_second_keyset_run_beside_a_live_one_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_keyset_run_beside_a_live_one_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_second_keyset_run_beside_a_live_one_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_runs_started_together_each_declare_their_own_part_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_runs_started_together_each_declare_their_own_part(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_runs_started_together_each_declare_their_own_part_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_runs_started_together_each_declare_their_own_part(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_runs_started_together_each_declare_their_own_part_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_runs_started_together_each_declare_their_own_part(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_runs_started_together_each_declare_their_own_part_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_runs_started_together_each_declare_their_own_part(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_reset_beside_a_live_incremental_run_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_state_reset_beside_a_live_incremental_run_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_reset_beside_a_live_incremental_run_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_state_reset_beside_a_live_incremental_run_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_reset_beside_a_live_incremental_run_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_state_reset_beside_a_live_incremental_run_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_reset_beside_a_live_incremental_run_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_state_reset_beside_a_live_incremental_run_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_deleted_lease_file_beside_a_live_run_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_deleted_lease_file_beside_a_live_run_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_deleted_lease_file_beside_a_live_run_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_deleted_lease_file_beside_a_live_run_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_deleted_lease_file_beside_a_live_run_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_deleted_lease_file_beside_a_live_run_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_deleted_lease_file_beside_a_live_run_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_deleted_lease_file_beside_a_live_run_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_deleted_lease_file_beside_a_live_run_delivers_or_refuses_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_deleted_lease_file_beside_a_live_run_delivers_or_refuses(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_beside_a_live_run_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_beside_a_live_run_delivers_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_beside_a_live_run_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_beside_a_live_run_delivers_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_beside_a_live_run_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_beside_a_live_run_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_beside_a_live_run_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_beside_a_live_run_delivers_or_fails_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn reconcile_beside_a_live_run_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    reconcile_beside_a_live_run_delivers_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn reconcile_beside_a_live_run_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    reconcile_beside_a_live_run_delivers_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn reconcile_beside_a_live_run_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    reconcile_beside_a_live_run_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn reconcile_beside_a_live_run_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    reconcile_beside_a_live_run_delivers_or_fails_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn repair_beside_a_live_run_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    repair_beside_a_live_run_delivers_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn repair_beside_a_live_run_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    repair_beside_a_live_run_delivers_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn repair_beside_a_live_run_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    repair_beside_a_live_run_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_a_task_marked_completed_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    run_resume_over_a_task_marked_completed_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_a_task_marked_completed_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    run_resume_over_a_task_marked_completed_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_a_task_marked_completed_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    run_resume_over_a_task_marked_completed_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_a_task_marked_completed_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    run_resume_over_a_task_marked_completed_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_edited_task_bounds_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    run_resume_over_edited_task_bounds_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_edited_task_bounds_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    run_resume_over_edited_task_bounds_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_edited_task_bounds_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    run_resume_over_edited_task_bounds_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_edited_task_bounds_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    run_resume_over_edited_task_bounds_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_deleted_tasks_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    run_resume_over_deleted_tasks_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_deleted_tasks_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    run_resume_over_deleted_tasks_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_deleted_tasks_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    run_resume_over_deleted_tasks_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_deleted_tasks_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    run_resume_over_deleted_tasks_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_a_truncated_committed_part_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    run_resume_over_a_truncated_committed_part_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_a_truncated_committed_part_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    run_resume_over_a_truncated_committed_part_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_a_truncated_committed_part_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    run_resume_over_a_truncated_committed_part_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_a_truncated_committed_part_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    run_resume_over_a_truncated_committed_part_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_a_replaced_committed_part_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    run_resume_over_a_replaced_committed_part_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_a_replaced_committed_part_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    run_resume_over_a_replaced_committed_part_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_a_replaced_committed_part_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    run_resume_over_a_replaced_committed_part_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn run_resume_over_a_replaced_committed_part_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    run_resume_over_a_replaced_committed_part_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_run_killed_at_each_point_recovers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_full_run_killed_at_each_point_recovers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_run_killed_at_each_point_recovers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_full_run_killed_at_each_point_recovers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_run_killed_at_each_point_recovers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_full_run_killed_at_each_point_recovers(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_run_killed_at_each_point_recovers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_full_run_killed_at_each_point_recovers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_run_killed_at_each_point_recovers_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_full_run_killed_at_each_point_recovers(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_incremental_run_killed_at_each_point_recovers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_incremental_run_killed_at_each_point_recovers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_incremental_run_killed_at_each_point_recovers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_incremental_run_killed_at_each_point_recovers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_incremental_run_killed_at_each_point_recovers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_incremental_run_killed_at_each_point_recovers(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_incremental_run_killed_at_each_point_recovers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_incremental_run_killed_at_each_point_recovers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_run_killed_at_each_point_recovers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_range_run_killed_at_each_point_recovers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_run_killed_at_each_point_recovers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_range_run_killed_at_each_point_recovers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_run_killed_at_each_point_recovers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_range_run_killed_at_each_point_recovers(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_run_killed_at_each_point_recovers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_range_run_killed_at_each_point_recovers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_killed_at_each_point_recovers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_range_checkpoint_run_killed_at_each_point_recovers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_killed_at_each_point_recovers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_range_checkpoint_run_killed_at_each_point_recovers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_killed_at_each_point_recovers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_range_checkpoint_run_killed_at_each_point_recovers(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_killed_at_each_point_recovers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_range_checkpoint_run_killed_at_each_point_recovers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_parallel_run_killed_at_each_point_recovers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_range_checkpoint_parallel_run_killed_at_each_point_recovers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_parallel_run_killed_at_each_point_recovers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_range_checkpoint_parallel_run_killed_at_each_point_recovers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_parallel_run_killed_at_each_point_recovers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_range_checkpoint_parallel_run_killed_at_each_point_recovers(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_parallel_run_killed_at_each_point_recovers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_range_checkpoint_parallel_run_killed_at_each_point_recovers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_run_killed_at_each_point_recovers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_keyset_run_killed_at_each_point_recovers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_run_killed_at_each_point_recovers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_keyset_run_killed_at_each_point_recovers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_run_killed_at_each_point_recovers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_keyset_run_killed_at_each_point_recovers(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_run_killed_at_each_point_recovers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_keyset_run_killed_at_each_point_recovers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_run_killed_at_each_point_recovers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_keyset_checkpoint_run_killed_at_each_point_recovers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_run_killed_at_each_point_recovers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_keyset_checkpoint_run_killed_at_each_point_recovers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_run_killed_at_each_point_recovers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_keyset_checkpoint_run_killed_at_each_point_recovers(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_run_killed_at_each_point_recovers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_keyset_checkpoint_run_killed_at_each_point_recovers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source(
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source(
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source_postgres()
+ {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source_oracle()
+{
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source(
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source(
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source_postgres()
+ {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source_mysql()
+ {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source_mssql()
+ {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source_oracle()
+ {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source(
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_postgres()
+ {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_mysql()
+ {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_mssql()
+ {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_oracle()
+ {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination(
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_mongo()
+ {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination(
+        SourceType::Mongo,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_destination_path_is_edited_delivers_the_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_unfinished_run_whose_destination_path_is_edited_delivers_the_source(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_destination_path_is_edited_delivers_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_unfinished_run_whose_destination_path_is_edited_delivers_the_source(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_destination_path_is_edited_delivers_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_unfinished_run_whose_destination_path_is_edited_delivers_the_source(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_destination_path_is_edited_delivers_the_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_unfinished_run_whose_destination_path_is_edited_delivers_the_source(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_incremental_export_whose_format_is_edited_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_incremental_export_whose_format_is_edited_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_incremental_export_whose_format_is_edited_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_incremental_export_whose_format_is_edited_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_incremental_export_whose_format_is_edited_is_refused_and_walked_out(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_format_is_edited_is_refused_twice_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_unfinished_run_whose_format_is_edited_is_refused_twice(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_format_is_edited_is_refused_twice_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_unfinished_run_whose_format_is_edited_is_refused_twice(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_format_is_edited_is_refused_twice_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_unfinished_run_whose_format_is_edited_is_refused_twice(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_format_is_edited_is_refused_twice_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_unfinished_run_whose_format_is_edited_is_refused_twice(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_compression_is_edited_delivers_the_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_incremental_export_whose_compression_is_edited_delivers_the_source(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_compression_is_edited_delivers_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_incremental_export_whose_compression_is_edited_delivers_the_source(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_compression_is_edited_delivers_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_incremental_export_whose_compression_is_edited_delivers_the_source(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_compression_is_edited_delivers_the_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_incremental_export_whose_compression_is_edited_delivers_the_source(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_tuning_is_edited_delivers_the_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_incremental_export_whose_tuning_is_edited_delivers_the_source(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_tuning_is_edited_delivers_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_incremental_export_whose_tuning_is_edited_delivers_the_source(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_tuning_is_edited_delivers_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_incremental_export_whose_tuning_is_edited_delivers_the_source(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_tuning_is_edited_delivers_the_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_incremental_export_whose_tuning_is_edited_delivers_the_source(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_export_whose_destination_path_is_edited_delivers_the_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_full_export_whose_destination_path_is_edited_delivers_the_source(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_export_whose_destination_path_is_edited_delivers_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_full_export_whose_destination_path_is_edited_delivers_the_source(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_export_whose_destination_path_is_edited_delivers_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_full_export_whose_destination_path_is_edited_delivers_the_source(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_export_whose_destination_path_is_edited_delivers_the_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_full_export_whose_destination_path_is_edited_delivers_the_source(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_export_whose_destination_path_is_edited_delivers_the_source_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_full_export_whose_destination_path_is_edited_delivers_the_source(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_added_beside_an_incremental_one_and_removed_delivers_the_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_export_added_beside_an_incremental_one_and_removed_delivers_the_source(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_added_beside_an_incremental_one_and_removed_delivers_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_export_added_beside_an_incremental_one_and_removed_delivers_the_source(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_added_beside_an_incremental_one_and_removed_delivers_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_export_added_beside_an_incremental_one_and_removed_delivers_the_source(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_added_beside_an_incremental_one_and_removed_delivers_the_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_export_added_beside_an_incremental_one_and_removed_delivers_the_source(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_column_added_then_removed_loads_the_source_into_the_warehouse_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_query_column_added_then_removed_loads_the_source_into_the_warehouse(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_column_added_then_removed_loads_the_source_into_the_warehouse_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_query_column_added_then_removed_loads_the_source_into_the_warehouse(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_column_added_then_removed_loads_the_source_into_the_warehouse_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_query_column_added_then_removed_loads_the_source_into_the_warehouse(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_column_added_then_removed_loads_the_source_into_the_warehouse_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_query_column_added_then_removed_loads_the_source_into_the_warehouse(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_widened_source_column_is_refused_by_the_first_append_with_its_table_untouched(
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_previous_release_after_this_build_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    the_previous_release_after_this_build_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_previous_release_after_this_build_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    the_previous_release_after_this_build_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_previous_release_after_this_build_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    the_previous_release_after_this_build_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_previous_release_after_this_build_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    the_previous_release_after_this_build_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_previous_release_after_this_build_delivers_or_refuses_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    the_previous_release_after_this_build_delivers_or_refuses(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_two_releases_taking_turns_deliver_or_refuse_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    the_two_releases_taking_turns_deliver_or_refuse(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_two_releases_taking_turns_deliver_or_refuse_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    the_two_releases_taking_turns_deliver_or_refuse(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_two_releases_taking_turns_deliver_or_refuse_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    the_two_releases_taking_turns_deliver_or_refuse(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_two_releases_taking_turns_deliver_or_refuse_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    the_two_releases_taking_turns_deliver_or_refuse(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_two_releases_taking_turns_deliver_or_refuse_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    the_two_releases_taking_turns_deliver_or_refuse(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_state_volume_fills_up_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_whose_state_volume_fills_up_delivers_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_state_volume_fills_up_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_whose_state_volume_fills_up_delivers_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_state_volume_fills_up_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_whose_state_volume_fills_up_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_state_volume_fills_up_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_whose_state_volume_fills_up_delivers_or_fails_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_state_volume_fills_up_delivers_or_fails_loudly_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_whose_state_volume_fills_up_delivers_or_fails_loudly(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_crashed_runs_rows_are_closed_by_the_next_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_crashed_runs_rows_are_closed_by_the_next(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_crashed_runs_rows_are_closed_by_the_next_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_crashed_runs_rows_are_closed_by_the_next(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_crashed_runs_rows_are_closed_by_the_next_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_crashed_runs_rows_are_closed_by_the_next(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_crashed_runs_rows_are_closed_by_the_next_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_crashed_runs_rows_are_closed_by_the_next(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_crashed_runs_rows_are_closed_by_the_next_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_crashed_runs_rows_are_closed_by_the_next(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_dropped_under_a_live_run_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_column_dropped_under_a_live_run_delivers_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_dropped_under_a_live_run_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_column_dropped_under_a_live_run_delivers_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_dropped_under_a_live_run_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_column_dropped_under_a_live_run_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_dropped_under_a_live_run_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_column_dropped_under_a_live_run_delivers_or_fails_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_dropped_under_a_live_run_delivers_or_fails_loudly_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_column_dropped_under_a_live_run_delivers_or_fails_loudly(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_under_a_live_run_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_column_retyped_under_a_live_run_delivers_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_under_a_live_run_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_column_retyped_under_a_live_run_delivers_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_under_a_live_run_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_column_retyped_under_a_live_run_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_under_a_live_run_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_column_retyped_under_a_live_run_delivers_or_fails_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_under_a_live_run_delivers_or_fails_loudly_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_column_retyped_under_a_live_run_delivers_or_fails_loudly(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_dropped_under_a_live_run_delivers_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_table_dropped_under_a_live_run_delivers_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_dropped_under_a_live_run_delivers_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_table_dropped_under_a_live_run_delivers_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_dropped_under_a_live_run_delivers_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_table_dropped_under_a_live_run_delivers_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_dropped_under_a_live_run_delivers_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_table_dropped_under_a_live_run_delivers_or_fails_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_dropped_under_a_live_run_delivers_or_fails_loudly_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_table_dropped_under_a_live_run_delivers_or_fails_loudly(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn hostile_text_is_delivered_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    hostile_text_is_delivered_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn hostile_text_is_delivered_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    hostile_text_is_delivered_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn hostile_text_is_delivered_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    hostile_text_is_delivered_or_fails_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn hostile_text_is_delivered_or_fails_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    hostile_text_is_delivered_or_fails_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn hostile_text_is_delivered_or_fails_loudly_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    hostile_text_is_delivered_or_fails_loudly(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn bytes_that_are_not_utf8_are_delivered_or_fail_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    bytes_that_are_not_utf8_are_delivered_or_fail_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn bytes_that_are_not_utf8_are_delivered_or_fail_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    bytes_that_are_not_utf8_are_delivered_or_fail_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn bytes_that_are_not_utf8_are_delivered_or_fail_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    bytes_that_are_not_utf8_are_delivered_or_fail_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn bytes_that_are_not_utf8_are_delivered_or_fail_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    bytes_that_are_not_utf8_are_delivered_or_fail_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn bytes_that_are_not_utf8_are_delivered_or_fail_loudly_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    bytes_that_are_not_utf8_are_delivered_or_fail_loudly(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_huge_cell_is_delivered_or_fails_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_huge_cell_is_delivered_or_fails_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_huge_cell_is_delivered_or_fails_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_huge_cell_is_delivered_or_fails_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_huge_cell_is_delivered_or_fails_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_huge_cell_is_delivered_or_fails_loudly(SourceType::Mssql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_huge_cell_is_delivered_or_fails_loudly_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_huge_cell_is_delivered_or_fails_loudly(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_ends_of_each_numeric_type_are_delivered_or_fail_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    the_ends_of_each_numeric_type_are_delivered_or_fail_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_ends_of_each_numeric_type_are_delivered_or_fail_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    the_ends_of_each_numeric_type_are_delivered_or_fail_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_ends_of_each_numeric_type_are_delivered_or_fail_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    the_ends_of_each_numeric_type_are_delivered_or_fail_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_ends_of_each_numeric_type_are_delivered_or_fail_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    the_ends_of_each_numeric_type_are_delivered_or_fail_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_ends_of_each_numeric_type_are_delivered_or_fail_loudly_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    the_ends_of_each_numeric_type_are_delivered_or_fail_loudly(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_ends_of_each_date_type_are_delivered_or_fail_loudly_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    the_ends_of_each_date_type_are_delivered_or_fail_loudly(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_ends_of_each_date_type_are_delivered_or_fail_loudly_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    the_ends_of_each_date_type_are_delivered_or_fail_loudly(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_ends_of_each_date_type_are_delivered_or_fail_loudly_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    the_ends_of_each_date_type_are_delivered_or_fail_loudly(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_ends_of_each_date_type_are_delivered_or_fail_loudly_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    the_ends_of_each_date_type_are_delivered_or_fail_loudly(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_ends_of_each_date_type_are_delivered_or_fail_loudly_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    the_ends_of_each_date_type_are_delivered_or_fail_loudly(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses(SourceType::Oracle)
+}
+
+// @generated end

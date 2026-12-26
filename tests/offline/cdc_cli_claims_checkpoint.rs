@@ -38,7 +38,7 @@ fn engines() -> Vec<Engine> {
         },
         Engine {
             ty: "mongo",
-            url: "mongodb://u@127.0.0.1:1/app?serverSelectionTimeoutMS=500",
+            url: "mongodb://u@127.0.0.1:1/app?serverSelectionTimeoutMS=100",
             table: "orders",
             capture_instance: None,
         },

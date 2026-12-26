@@ -2,11 +2,17 @@
 
 use std::path::Path;
 
+use crate::common::need::*;
 use crate::common::*;
+use rivet::config::SourceType;
 
 /// A `RIVET` table the capture user can read, logged with ALL columns (a whole row per change).
 pub(crate) fn cdc_table(prefix: &str, columns: &str) -> OracleTable {
-    let t = OracleTable::create(prefix, columns);
+    logged(OracleTable::create(prefix, columns))
+}
+
+/// `t`, logged with ALL columns and readable by the capture user.
+fn logged(t: OracleTable) -> OracleTable {
     ora_exec(&format!(
         "ALTER TABLE {} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS",
         t.name()
@@ -22,6 +28,22 @@ fn rig(t: &OracleTable, ckpt: &Path, out: &Path) -> Rig {
         .dest_path(out.to_path_buf())
 }
 
+/// A captured table of `cols` whose every clean run DuckDB compares with the source.
+fn graded(label: &str, cols: &str) -> CdcScenario {
+    CdcScenario::oracle_cols_with(label, cols, |rig, _| rig.duckdb_oracle())
+}
+
+/// Run `rig`, then require `ids` distinct ids over all its runs.
+fn run_and_assert_complete(rig: &Rig, ids: i64, why: &str) {
+    rig.run_ok();
+    rig.assert_complete("ID", ids, why);
+}
+
+/// Commit the row `(id, v)` into `table`.
+fn put(table: &str, id: i64, v: i64) {
+    ora_exec(&format!("INSERT INTO {table} VALUES ({id}, {v})"));
+}
+
 /// Run several statements in ONE transaction on one connection.
 fn ora_tx(stmts: &[String]) {
     let conn = ora_conn();
@@ -33,7 +55,7 @@ fn ora_tx(stmts: &[String]) {
 }
 
 /// Three `(id, v)` capture tables and their config spellings (`RIVET.<name>`).
-fn ora_trio(label: &str) -> (Vec<OracleTable>, [String; 3]) {
+pub(crate) fn ora_trio(label: &str) -> (Vec<OracleTable>, [String; 3]) {
     let tables: Vec<OracleTable> = ["a", "b", "c"]
         .iter()
         .map(|x| {
@@ -48,21 +70,9 @@ fn ora_trio(label: &str) -> (Vec<OracleTable>, [String; 3]) {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined() {
-    let _serial = cross_process_serial("oracle_cdc");
-    let (tables, t) = ora_trio("ora_rejoin");
-    a_table_put_back_is_refused_until_rebaselined(
-        Rig::oracle_cdc(tables[0].name()),
-        [&t[0], &t[1], &t[2]],
-        &mut |t, op| ora_exec(&op.sql(t)),
-    );
-}
-
-#[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues() {
-    let _serial = cross_process_serial("oracle_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
+    let _oracle = needs::<InTurn<Oracle>>();
     let (tables, t) = ora_trio("ora_switch");
     a_table_switched_over_a_baseline_is_refused_and_switched_back_continues(
         Rig::oracle_cdc(tables[0].name()),
@@ -78,9 +88,9 @@ fn ops(v: &[(i64, &str)]) -> Vec<(i64, String)> {
 
 /// An `int4` override on an integer NUMBER holding a value past int32 fails the CDC run by column, like batch.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_an_int_override_on_a_number_past_int32_fails_by_column_not_null() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cover", "id NUMBER(18) PRIMARY KEY, amount NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
@@ -115,9 +125,9 @@ fn oracle_cdc_an_int_override_on_a_number_past_int32_fails_by_column_not_null() 
 
 /// A `date` override on a DATE holding 13:14 refuses the flush by column instead of dropping the time, and never checkpoints.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_date_override_refuses_a_time_of_day_not_drops_it() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cdate", "id NUMBER(18) PRIMARY KEY, dt DATE");
     let ckpt = d.path().join("cdc.ckpt");
@@ -148,34 +158,51 @@ fn oracle_cdc_a_date_override_refuses_a_time_of_day_not_drops_it() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_lost_checkpoint_is_refused_not_reanchored() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let mut s = CdcScenario::oracle_with("ora_ckno", |r, _| r);
     assert_a_lost_checkpoint_is_refused_not_reanchored(&mut s, false);
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_state_reset_lifts_a_lost_checkpoint_refusal() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let mut s = CdcScenario::oracle_with("ora_ckrst", |r, _| r);
     assert_state_reset_lifts_a_lost_checkpoint_refusal(&mut s);
 }
 
+/// The checkpoint file as JSON.
+fn checkpoint(path: &std::path::Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_resume_captures_only_new_changes() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cres", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
+    let low_water = || {
+        checkpoint(&ckpt)["low_water"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
     rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
+    let anchored = low_water();
+    put(t.name(), 1, 10);
     ora_exec(&format!("INSERT INTO {} VALUES (2, 20)", t.name()));
     let out1 = d.path().join("out1");
     rig(&t, &ckpt, &out1).run_ok();
     assert_eq!(cdc_id_ops(&out1), ops(&[(1, "insert"), (2, "insert")]));
+    assert!(
+        low_water() > anchored,
+        "a run that delivered changes moves the redo it reads next forward"
+    );
 
     ora_exec(&format!("INSERT INTO {} VALUES (3, 30)", t.name()));
     ora_exec(&format!("UPDATE {} SET v = 11 WHERE id = 1", t.name()));
@@ -189,9 +216,9 @@ fn oracle_cdc_resume_captures_only_new_changes() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_idle_first_run_then_change_is_captured() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cidle", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
@@ -203,7 +230,7 @@ fn oracle_cdc_idle_first_run_then_change_is_captured() {
     );
     assert!(ckpt.exists(), "the idle first run leaves an anchor");
 
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
+    put(t.name(), 1, 10);
     let out2 = d.path().join("out2");
     rig(&t, &ckpt, &out2).run_ok();
     assert_eq!(
@@ -214,9 +241,9 @@ fn oracle_cdc_idle_first_run_then_change_is_captured() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_transaction_open_across_a_run_keeps_its_early_rows() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cspan", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
@@ -248,10 +275,10 @@ fn oracle_cdc_transaction_open_across_a_run_keeps_its_early_rows() {
 
 /// A steady-state Oracle CDC run opens at most two source connections.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_steady_state_run_opens_at_most_two_source_connections() {
-    let _serial = cross_process_serial("oracle_cdc");
-    let (forward, via) = respelled_source(ORACLE_CDC_URL);
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_steady_state_run_opens_no_extra_source_connection() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let (forward, via) = respelled_source(oracle_cdc_url());
     let mut scn = CdcScenario::oracle_with("conns_or", |r, _| r.source_url(&via));
     let opened = scn.steady_state_connections(&forward);
     assert!(
@@ -261,9 +288,9 @@ fn oracle_cdc_steady_state_run_opens_at_most_two_source_connections() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_intra_transaction_updates_get_distinct_seq() {
-    let _serial = cross_process_serial("oracle_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_orders_the_changes_of_one_transaction() {
+    let _oracle = needs::<InTurn<Oracle>>();
     const N: i64 = 50;
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cseq", "id NUMBER(18) PRIMARY KEY, counter NUMBER(18)");
@@ -282,9 +309,9 @@ fn oracle_cdc_intra_transaction_updates_get_distinct_seq() {
 
 /// A primary-key UPDATE is a delete of the old key then an insert of the new row (ADR-0030).
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_primary_key_update_is_a_delete_then_an_insert() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_pkmv", "v NUMBER(18), id NUMBER(18) PRIMARY KEY");
     let ckpt = d.path().join("cdc.ckpt");
@@ -324,17 +351,62 @@ fn oracle_cdc_a_primary_key_update_is_a_delete_then_an_insert() {
         })
         .collect();
     assert_eq!(
-        deduped_current_sum(keyed, CdcEngine::Oracle),
+        deduped_current_sum(keyed, SourceType::Oracle),
         source,
+        "deduped by (__pos, __seq), the capture holds exactly the source's rows"
+    );
+}
+
+/// NULL written over a trailing NULL: the redo names no row, and the change is delivered, alone and between two key moves of its row.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_an_update_that_changes_nothing_does_not_stop_the_stream() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded(
+        "ora_noop",
+        "id NUMBER(18) PRIMARY KEY, v NUMBER(18), bd BINARY_DOUBLE DEFAULT BINARY_DOUBLE_NAN, \
+         note NVARCHAR2(20)",
+    );
+    let name = s.table.clone();
+    (1..=3).for_each(|id| s.insert(id));
+    s.rig.run_ok();
+    s.sql(&format!("UPDATE {name} SET note = NULL WHERE id = 2"));
+    ora_exec(&format!(
+        "BEGIN UPDATE {name} SET id = id + 10; UPDATE {name} SET note = NULL WHERE id = 12; \
+         UPDATE {name} SET id = 23 - id; END;"
+    ));
+    s.rig.run_ok();
+    s.rig.assert_complete(
+        "(__pos, __seq)",
+        14,
+        "every change once: 2 updates that change nothing and 6 key moves of two rows each",
+    );
+    let changes = read_cdc_changes(&s.rig.out_dir());
+    let unmoved: Vec<_> = changes
+        .iter()
+        .filter(|c| c.op == "update")
+        .map(|c| (c.id, c.v))
+        .collect();
+    assert_eq!(unmoved, vec![(2, 2), (12, 2)], "{changes:?}");
+    let keyed: Vec<CdcChange> = changes
+        .into_iter()
+        .map(|c| CdcChange {
+            v: c.v * 1000 + c.id,
+            ..c
+        })
+        .collect();
+    assert_eq!(
+        deduped_current_sum(keyed, SourceType::Oracle),
+        1_012 + 2_011 + 3_010,
         "deduped by (__pos, __seq), the capture holds exactly the source's rows"
     );
 }
 
 /// Rows that differ ONLY in their key, renumbered by one statement.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_renumber_over_rows_with_equal_images_keeps_every_row() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_pkeq", "v NUMBER(18), id NUMBER(18) PRIMARY KEY");
     let ckpt = d.path().join("cdc.ckpt");
@@ -363,7 +435,7 @@ fn oracle_cdc_a_renumber_over_rows_with_equal_images_keeps_every_row() {
         })
         .collect();
     assert_eq!(
-        deduped_current_sum(keyed, CdcEngine::Oracle),
+        deduped_current_sum(keyed, SourceType::Oracle),
         source,
         "deduped by (__pos, __seq), the capture holds keys 2..=5, one row each"
     );
@@ -374,9 +446,9 @@ const WIDE_ROW_EVENTS: usize = 6;
 
 /// A heap row of more than 255 columns (stored as chained pieces) whose key moves.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_key_move_of_a_row_wider_than_255_columns_is_captured_not_refused() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let wide: String = (1..=278).map(|i| format!(", c{i} NUMBER(18)")).collect();
     for (prefix, cols, changes) in [(
         "ora_wide",
@@ -419,7 +491,7 @@ fn oracle_cdc_a_key_move_of_a_row_wider_than_255_columns_is_captured_not_refused
             })
             .collect();
         assert_eq!(
-            deduped_current_sum(keyed, CdcEngine::Oracle),
+            deduped_current_sum(keyed, SourceType::Oracle),
             source,
             "{prefix}: the deduped capture is the source"
         );
@@ -427,9 +499,9 @@ fn oracle_cdc_a_key_move_of_a_row_wider_than_255_columns_is_captured_not_refused
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_sum_reconciles_across_intra_txn_updates() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table(
         "ora_csum",
@@ -454,16 +526,16 @@ fn oracle_cdc_sum_reconciles_across_intra_txn_updates() {
         "the workload must touch one key several times per transaction"
     );
     assert_eq!(
-        deduped_current_sum(changes, CdcEngine::Oracle),
+        deduped_current_sum(changes, SourceType::Oracle),
         source_sum,
         "deduped by (__pos, __seq), the capture sums to the source"
     );
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_crash_after_flush_before_ack() {
-    let _serial = cross_process_serial("oracle_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_crash_before_the_ack_is_reread_on_resume() {
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_ccrash", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
@@ -489,9 +561,9 @@ fn oracle_cdc_crash_after_flush_before_ack() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_oracle_cdc_large_transaction_is_atomic_across_a_mid_flush_crash() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cbig", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
@@ -527,9 +599,9 @@ fn roast_oracle_cdc_large_transaction_is_atomic_across_a_mid_flush_crash() {
 
 /// An anchor pinned while other sessions commit records a real low-water SCN, never 0.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_anchor_under_concurrent_commits_never_records_low_water_zero() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_clw", "id NUMBER(18) PRIMARY KEY");
     let churn = OracleTable::create("ora_clw_churn", "id NUMBER(18)");
@@ -574,28 +646,36 @@ fn oracle_cdc_anchor_under_concurrent_commits_never_records_low_water_zero() {
 
 /// A checkpoint whose low-water is 0, as rivet 0.30 could write it, is refused as that defect.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_0_30_low_water_zero_checkpoint_is_refused_precisely_not_as_lost() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_clw0", "id NUMBER(18) PRIMARY KEY");
     let ckpt = d.path().join("cdc.ckpt");
     rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
-    let mut v: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&ckpt).unwrap()).unwrap();
-    v["low_water"] = "0".into();
-    std::fs::write(&ckpt, v.to_string()).unwrap();
+    rewrite_checkpoint(&ckpt, |v| v["low_water"] = "0".into());
     ora_exec(&format!("INSERT INTO {} VALUES (1)", t.name()));
-    let err = rig(&t, &ckpt, &d.path().join("out")).run_expect_fail();
+    let rig = rig(&t, &ckpt, &d.path().join("out"));
+    let doctor = rig.cli(&["doctor"]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&doctor.stdout),
+        String::from_utf8_lossy(&doctor.stderr)
+    );
+    assert!(
+        !doctor.status.success() && said.contains("records a low-water SCN of 0"),
+        "doctor names the unusable checkpoint before a run does: {said}"
+    );
+    let err = rig.run_expect_fail();
     assert!(err.contains("records a low-water SCN of 0"), "{err}");
     assert!(err.contains(REBASELINE_REMEDY), "{err}");
     assert!(!err.contains("LOST"), "{err}");
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_update_and_delete_carry_full_types() {
-    let _serial = cross_process_serial("oracle_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_update_and_delete_carry_the_row() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table(
         "ora_cupd",
@@ -632,7 +712,7 @@ fn oracle_cdc_update_and_delete_carry_full_types() {
 }
 
 /// The types the preview captures, with edge values.
-fn type_table() -> OracleTable {
+pub(crate) fn type_table() -> OracleTable {
     cdc_table(
         "ora_ctypes",
         "id NUMBER(10) PRIMARY KEY, n_bare NUMBER, n_dec NUMBER(38,10), n_int NUMBER(9), \
@@ -643,7 +723,7 @@ fn type_table() -> OracleTable {
     )
 }
 
-fn seed_types(table: &str) {
+pub(crate) fn seed_types(table: &str) {
     for row in [
         "1, 123.45, 1.5, 42, 9007199254740993, 1.5, 2.25, \
          TO_DATE('2024-02-29 13:14:15','YYYY-MM-DD HH24:MI:SS'), \
@@ -681,9 +761,9 @@ fn cells_sql(dir: &Path, cdc: bool) -> String {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_non_utc_session_matches_batch() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
     struct Trigger;
     impl Drop for Trigger {
         fn drop(&mut self) {
@@ -782,9 +862,9 @@ impl Drop for OraView {
 
 /// A VIEW exists and has columns, but no redo ever names it.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_refuses_a_view_before_the_first_ack() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let base = cdc_table("ora_cvb", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let view = OraView(format!("{}_V", base.name()));
@@ -815,9 +895,9 @@ fn oracle_cdc_refuses_a_view_before_the_first_ack() {
 
 /// A column added between two runs.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_picks_up_a_column_added_between_runs() {
-    let _serial = cross_process_serial("oracle_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_delivers_a_column_added_to_the_source() {
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cadd", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
@@ -850,9 +930,9 @@ fn oracle_cdc_picks_up_a_column_added_between_runs() {
 
 /// A change written before an ALTER and mined after it cannot be decoded by the online dictionary.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_change_older_than_an_alter_is_refused_by_code() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cmid", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
@@ -881,9 +961,9 @@ fn oracle_cdc_a_change_older_than_an_alter_is_refused_by_code() {
 
 /// Two tables in one export share one mining window and one checkpoint.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_two_tables_share_one_window_and_resume() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let (tables, names) = ora_trio("ora_cmux");
     let ckpt = d.path().join("cdc.ckpt");
@@ -933,11 +1013,43 @@ fn oracle_cdc_two_tables_share_one_window_and_resume() {
     );
 }
 
+/// One block that inserts row `id` and ends it with `commit`.
+fn committed_row(table: &str, id: &str, commit: &str) -> String {
+    format!("BEGIN INSERT INTO {table} VALUES ({id}, {id}); {commit}; END;")
+}
+
+/// Commits whose redo is still in the server's memory at a run's bound are delivered, not skipped; the trickle keeps the server from flushing it on its own.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_commits_not_yet_on_disk_at_the_bound_are_delivered() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded("ora_nowait", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    s.rig.run_ok();
+    let table = s.table.clone();
+    let mut writer = BgWriter::spawn(move |stop| {
+        let conn = ora_conn();
+        let mut id = 0;
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            id += 1;
+            let row = committed_row(&table, &id.to_string(), "COMMIT WRITE BATCH NOWAIT");
+            conn.execute(&row, &[]).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    });
+    for _ in 0..8 {
+        s.rig.run_ok();
+    }
+    writer.stop();
+    let committed = s.count();
+    assert!(committed > 100, "fixture: the writer committed");
+    run_and_assert_complete(&s.rig, committed, "every commit is delivered once");
+}
+
 /// A writer commits through run 1.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn roast_oracle_cdc_until_current_open_bound_two_runs_lose_nothing() {
-    let _serial = cross_process_serial("oracle_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_until_current_open_bound_two_runs_lose_nothing() {
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cob", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let (ckpt, out) = (d.path().join("cdc.ckpt"), d.path().join("out"));
@@ -951,9 +1063,8 @@ fn roast_oracle_cdc_until_current_open_bound_two_runs_lose_nothing() {
         let conn = ora_conn();
         let mut i = 10_000i64;
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-            conn.execute(&format!("INSERT INTO {table} VALUES ({i}, {i})"), &[])
+            conn.execute(&committed_row(&table, &i.to_string(), "COMMIT"), &[])
                 .unwrap();
-            conn.commit().unwrap();
             i += 1;
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -989,9 +1100,9 @@ fn roast_oracle_cdc_until_current_open_bound_two_runs_lose_nothing() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_initial_snapshot_covers_preexisting_rows() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
     let t = cdc_table("ora_csnap", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
     ora_exec(&format!("INSERT INTO {} VALUES (2, 20)", t.name()));
@@ -1015,9 +1126,9 @@ fn oracle_cdc_initial_snapshot_covers_preexisting_rows() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_mixed_transaction_ending_on_uncaptured_table() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let orders = cdc_table("ora_cmixo", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let audit = cdc_table("ora_cmixa", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
@@ -1060,9 +1171,9 @@ fn expect_truncate_refusal(rig: &Rig, out: &Path, table: &str, ctx: &str) {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_refuses_a_truncate_of_a_captured_table_on_every_rerun() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_ctr", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
@@ -1084,11 +1195,149 @@ fn oracle_cdc_refuses_a_truncate_of_a_captured_table_on_every_rerun() {
     );
 }
 
+/// Rows written past the buffer cache (`APPEND`) reach the stream as inserts, long and multi-table ones included.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_direct_path_insert_is_delivered() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded(
+        "ora_direct",
+        "id NUMBER(18) PRIMARY KEY, v NUMBER(18), note VARCHAR2(4000)",
+    );
+    let t = s.table.clone();
+    s.insert(1);
+    s.rig.run_ok();
+    for write in [
+        format!(
+            "INSERT /*+ APPEND */ INTO {t} SELECT 10 + level, 10 + level, 'd' FROM dual CONNECT BY level <= 5"
+        ),
+        format!("INSERT /*+ APPEND */ INTO {t} SELECT 20, 20, RPAD('d', 4000, 'd') FROM dual"),
+        format!(
+            "MERGE /*+ APPEND */ INTO {t} t USING (SELECT level + 14 id FROM dual CONNECT BY level <= 3) s \
+             ON (t.id = s.id) WHEN MATCHED THEN UPDATE SET v = 1500 \
+             WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.id, 'm')"
+        ),
+    ] {
+        ora_exec(&write);
+    }
+    s.insert(30);
+    s.rig.run_ok();
+    s.rig.assert_complete(
+        "(__pos, __seq)",
+        10,
+        "1 plain insert, 8 direct ones and the update of the merge",
+    );
+    let count = |op: &str| {
+        read_cdc_changes(&s.rig.out_dir())
+            .iter()
+            .filter(|c| c.op == op)
+            .count()
+    };
+    assert_eq!(
+        (count("insert"), count("update"), count("delete")),
+        (9, 1, 0)
+    );
+}
+
+/// Every DDL that takes rows out of a captured table, or swaps others in, without row changes stops the stream on every run.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    const COLS: &str = "id NUMBER(18) NOT NULL, v NUMBER(18) NOT NULL";
+    const PARTS: &str = "PARTITION BY RANGE (v) (PARTITION p1 VALUES LESS THAN (10), \
+                         PARTITION p2 VALUES LESS THAN (MAXVALUE))";
+    let plain = OracleTable::create("ora_rm_x", COLS);
+    let parted = OracleTable::create("ora_rm_p", COLS);
+    let parent = OracleTable::create("ora_rm_up", "id NUMBER(18) PRIMARY KEY");
+    ora_exec(&format!("ALTER TABLE {} MODIFY {PARTS}", parted.name()));
+    ora_exec(&format!("INSERT INTO {} VALUES (1)", parent.name()));
+    let (x, p, up) = (plain.name(), parted.name(), parent.name());
+    let cases: [(&str, bool, String); 7] = [
+        (
+            "rename and back",
+            false,
+            "ALTER TABLE {t} RENAME TO {t}_away; ALTER TABLE {t}_away RENAME TO {t}".into(),
+        ),
+        (
+            "drop partition",
+            true,
+            "ALTER TABLE {t} DROP PARTITION p1".into(),
+        ),
+        (
+            "exchange",
+            true,
+            format!("ALTER TABLE {{t}} EXCHANGE PARTITION p1 WITH TABLE {x}"),
+        ),
+        (
+            "exchange from the other side",
+            false,
+            format!("ALTER TABLE {p} EXCHANGE PARTITION p1 WITH TABLE {{t}}"),
+        ),
+        (
+            "move including rows",
+            false,
+            "ALTER TABLE {t} MOVE INCLUDING ROWS WHERE id > 1".into(),
+        ),
+        (
+            "truncate of a parent",
+            false,
+            format!("TRUNCATE TABLE {up} CASCADE"),
+        ),
+        ("drop and create", false, String::new()),
+    ];
+    for (what, partitioned, ddl) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let t = cdc_table("ora_rm", COLS);
+        let name = t.name().to_string();
+        if partitioned {
+            ora_exec(&format!("ALTER TABLE {name} MODIFY {PARTS}"));
+        }
+        if what == "truncate of a parent" {
+            ora_exec(&format!(
+                "ALTER TABLE {name} ADD FOREIGN KEY (id) REFERENCES {up} (id) ON DELETE CASCADE"
+            ));
+        }
+        let ckpt = d.path().join("cdc.ckpt");
+        rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
+        put(&name, 1, 1);
+        let out1 = d.path().join("out1");
+        let before = rig(&t, &ckpt, &out1).duckdb_oracle();
+        run_and_assert_complete(&before, 1, what);
+        let _guard = if ddl.is_empty() {
+            drop(t);
+            Some(logged(OracleTable::create_exact(&name, COLS)))
+        } else {
+            for one in ddl.replace("{t}", &name).split("; ") {
+                ora_exec(one);
+            }
+            Some(t)
+        };
+        let t = OracleTable::adopt(name.clone());
+        for run in ["run 2", "run 3"] {
+            let out = d.path().join(run);
+            let r = rig(&t, &ckpt, &out).run_args(&[]);
+            let err = String::from_utf8_lossy(&r.stderr);
+            assert_eq!(r.status.code(), Some(5), "{what}, {run}: {err}");
+            assert!(
+                err.contains("RIVET_SOURCE_CDC_TRUNCATED")
+                    && err.contains(&format!("oracle cdc: `RIVET.{name}`"))
+                    && err.contains(REBASELINE_REMEDY),
+                "{what}, {run}: {err}"
+            );
+            assert!(
+                cdc_id_ops(&out).is_empty(),
+                "{what}, {run}: nothing is delivered"
+            );
+        }
+    }
+}
+
 /// A truncate after its rows went out as change parts.
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites + the rivet-duckdb oracle"]
-fn oracle_cdc_truncate_refusal_remedy_leaves_no_removed_row_live_in_the_prefix() {
-    let _serial = cross_process_serial("oracle_cdc");
+fn oracle_cdc_rebaseline_remedy_recovers_the_lost_rows() {
+    let _oracle = needs::<InTurn<Oracle>>();
     let t = cdc_table("ora_ctrr", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let mut rig = Rig::oracle_cdc(t.name());
     rig.run_ok();
@@ -1112,9 +1361,9 @@ fn oracle_cdc_truncate_refusal_remedy_leaves_no_removed_row_live_in_the_prefix()
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_truncate_refusal_delivers_the_rows_before_it_once() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table(
         "ora_ctp",
@@ -1171,9 +1420,9 @@ fn oracle_cdc_truncate_refusal_delivers_the_rows_before_it_once() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_truncate_of_an_uncaptured_table_does_not_refuse() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let orders = cdc_table("ora_ctuo", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let other = cdc_table("ora_ctuu", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
@@ -1189,9 +1438,9 @@ fn oracle_cdc_a_truncate_of_an_uncaptured_table_does_not_refuse() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_schema_qualified_table_config_captures_events() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cq", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
@@ -1205,9 +1454,9 @@ fn oracle_cdc_schema_qualified_table_config_captures_events() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cbad", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
@@ -1223,9 +1472,9 @@ fn oracle_cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
 
 /// The checkpoint with `edit` applied to its JSON.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_resume_past_log_retention_fails_loudly() {
-    let _serial = cross_process_serial("oracle_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_log_gone_before_the_first_changes_run_is_refused() {
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cgone", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
@@ -1246,9 +1495,9 @@ fn oracle_cdc_resume_past_log_retention_fails_loudly() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_checkpoint_from_another_database_is_refused() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cdbid", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
@@ -1258,10 +1507,40 @@ fn oracle_cdc_checkpoint_from_another_database_is_refused() {
     assert!(err.contains("written against another database"), "{err}");
 }
 
+/// The capture account reads the PDB's incarnation, as doctor reports, and a checkpoint from an earlier one is refused.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_checkpoint_from_before_a_pdb_rewind_is_refused() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded("ora_rewind", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    s.rig.run_ok();
+    let doctor = s.rig.cli(&["doctor"]);
+    let said = String::from_utf8_lossy(&doctor.stdout);
+    for line in [
+        "[OK]  CDC tables — 1 table(s) capturable",
+        "[OK]  CDC supplemental logging — ALL COLUMNS logging on every captured table",
+        "[OK]  CDC redo mining — ARCHIVELOG + minimal supplemental logging (DBID ",
+    ] {
+        assert!(said.contains(line), "{line}\n{said}");
+    }
+    assert!(!said.contains("cannot see a flashback"), "{said}");
+    s.insert(1);
+    s.rig.run_ok();
+    s.insert(2);
+    rewrite_checkpoint(&s.rig.checkpoint(), |v| {
+        let at: u64 = v["pdb_incarnation"].as_str().unwrap().parse().unwrap();
+        v["pdb_incarnation"] = (at + 1).to_string().into();
+    });
+    let err = s.rig.run_expect_fail();
+    assert!(err.contains("was rewound"), "{err}");
+    s.rig
+        .assert_complete("ID", 1, "the refused run delivers nothing");
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_table_without_all_column_logging_is_refused() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = OracleTable::create("ora_cnolog", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", t.name()));
@@ -1274,9 +1553,9 @@ fn oracle_cdc_table_without_all_column_logging_is_refused() {
 
 /// Under `initial: snapshot` the logging refusal comes before the anchor and the snapshot leg write anything.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_initial_snapshot_is_refused_before_any_write() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = OracleTable::create("ora_csnaplog", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", t.name()));
@@ -1289,127 +1568,52 @@ fn oracle_cdc_initial_snapshot_is_refused_before_any_write() {
     assert_refused_before_any_write(&out, &ckpt);
 }
 
+/// A NUMBER infinity in the stream stops the run by code and names its column, on a retry too.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_number_infinity_is_refused_by_code() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded(
+        "ora_inf",
+        "id NUMBER(18) PRIMARY KEY, v NUMBER(18), f FLOAT",
+    );
+    s.rig.run_ok();
+    s.insert(1);
+    s.rig.run_ok();
+    let (t, infinity) = (s.table.clone(), "UTL_RAW.CAST_TO_NUMBER('FF65')");
+    s.sql(&format!("UPDATE {t} SET f = {infinity} WHERE id = 1"));
+    for _ in 0..2 {
+        let err = s.rig.run_expect_fail();
+        assert!(
+            err.contains("RIVET_SOURCE_VALUE_UNREPRESENTABLE") && err.contains("`.F holds"),
+            "{err}"
+        );
+    }
+    s.rig
+        .assert_complete("ID", 1, "only the finite row is delivered");
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_lob_column_is_refused_by_name() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_clob", "id NUMBER(18) PRIMARY KEY, body CLOB");
-    let err = rig(&t, &d.path().join("cdc.ckpt"), &d.path().join("out")).run_expect_fail();
+    let rig = rig(&t, &d.path().join("cdc.ckpt"), &d.path().join("out"));
+    let checked = rig.cli(&["check"]);
+    let said = String::from_utf8_lossy(&checked.stderr);
+    assert!(
+        !checked.status.success() && said.contains("BODY CLOB"),
+        "check names the column before a run does: {said}"
+    );
+    let err = rig.run_expect_fail();
     assert!(err.contains("BODY CLOB"), "{err}");
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_cli_resolves_the_source_from_env_and_file_alike() {
-    let _serial = cross_process_serial("oracle_cdc");
-    let t = cdc_table("ora_ccli", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    let table = format!("RIVET.{}", t.name());
-    let d = tempfile::tempdir().unwrap();
-    let url_file = d.path().join("url.txt");
-    std::fs::write(&url_file, ORACLE_CDC_URL).unwrap();
-    let capture = |form: &[&str], envs: &[(&str, &str)], id: i64| {
-        let ck = d.path().join(format!("ck_{id}"));
-        let ck = ck.to_str().unwrap().to_string();
-        let mut args: Vec<&str> = vec!["cdc"];
-        args.extend_from_slice(form);
-        args.extend_from_slice(&["--table", &table, "--checkpoint", &ck]);
-        let anchor = run_rivet_args_bounded_env(&args, envs, std::time::Duration::from_secs(90));
-        assert!(anchor.is_some(), "the anchoring run did not terminate");
-        ora_exec(&format!("INSERT INTO {} VALUES ({id}, {id})", t.name()));
-        let out = run_rivet_args_bounded_env(&args, envs, std::time::Duration::from_secs(90))
-            .unwrap_or_else(|| panic!("`rivet cdc {}` did not terminate", form.join(" ")));
-        ndjson_after_ids(&out, t.name())
-    };
-    let inline = capture(&["--source", ORACLE_CDC_URL], &[], 1);
-    assert_eq!(inline, [1].into(), "the inline form captures its change");
-    let from_env = capture(
-        &["--source-env", "RIVET_TEST_ORA_CDC_URL"],
-        &[("RIVET_TEST_ORA_CDC_URL", ORACLE_CDC_URL)],
-        2,
-    );
-    assert_eq!(
-        from_env,
-        [2].into(),
-        "`--source-env` resolves to the same source"
-    );
-    let from_file = capture(&["--source-file", url_file.to_str().unwrap()], &[], 3);
-    assert_eq!(
-        from_file,
-        [3].into(),
-        "`--source-file` resolves to the same source"
-    );
-}
-
-#[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_cli_writes_csv_parts_and_stops_at_the_cap_on_a_commit() {
-    let _serial = cross_process_serial("oracle_cdc");
-    let t = cdc_table("ora_cclicsv", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    let table = format!("RIVET.{}", t.name());
-    let d = tempfile::tempdir().unwrap();
-    let ck = d.path().join("ck").to_str().unwrap().to_string();
-    let (host, container) = duckdb_shared_workdir(&unique_name("ora_cclicsv_out"));
-    let out = host.to_str().unwrap().to_string();
-    let args = |extra: &[&'static str]| {
-        let mut a: Vec<String> = ["cdc", "--source", ORACLE_CDC_URL, "--table", &table]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        a.extend(["--checkpoint", &ck, "--output", &out, "--format", "csv"].map(String::from));
-        a.extend(extra.iter().map(|s| s.to_string()));
-        a
-    };
-    let run = |extra: &[&'static str]| {
-        let a = args(extra);
-        let refs: Vec<&str> = a.iter().map(String::as_str).collect();
-        run_rivet_args_bounded_env(&refs, &[], std::time::Duration::from_secs(90))
-    };
-    assert!(run(&[]).is_some(), "the anchoring run did not terminate");
-    for id in 1..=3 {
-        ora_exec(&format!("INSERT INTO {} VALUES ({id}, {id})", t.name()));
-    }
-    let a = args(&["--stream"]);
-    let refs: Vec<&str> = a.iter().map(String::as_str).collect();
-    let refused = run_rivet(&refs);
-    let err = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        !refused.status.success() && err.contains("Oracle CDC is always a bounded drain"),
-        "--stream on Oracle must refuse, not run a bounded drain it did not ask for: {err}"
-    );
-    assert!(
-        run(&["--max-events", "2", "--rollover", "1"]).is_some(),
-        "a capped run did not terminate"
-    );
-    let ids = |_: ()| -> Vec<i64> {
-        let v = duckdb_run_sql_json(&format!(
-            "SELECT DISTINCT CAST(ID AS BIGINT) FROM read_csv_auto('{container}/**/*.csv', \
-             header=true) ORDER BY 1"
-        ));
-        v["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| r[0].as_str().unwrap().parse().unwrap())
-            .collect()
-    };
-    assert_eq!(ids(()), vec![1, 2], "the cap stops after two commits");
-    assert!(
-        files_with_extension(&host, "csv").len() >= 2,
-        "--rollover 1 cuts a part per commit"
-    );
-    assert!(run(&[]).is_some(), "the resuming run did not terminate");
-    assert_eq!(
-        ids(()),
-        vec![1, 2, 3],
-        "the capped-off commit arrives on the next run"
-    );
-}
-
-#[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_refuses_a_table_it_cannot_resolve_before_the_first_ack() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_ctypo", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
@@ -1427,9 +1631,9 @@ fn oracle_cdc_refuses_a_table_it_cannot_resolve_before_the_first_ack() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_byte_cap_counts_the_first_row_and_defers_not_drops() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_ccap", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
@@ -1458,10 +1662,10 @@ fn oracle_cdc_byte_cap_counts_the_first_row_and_defers_not_drops() {
 
 /// Runs whose LogMiner session has every online redo group reused under it deliver every row exactly once.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
+    let oracle = needs::<InTurn<Oracle>>();
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-    let _serial = cross_process_serial("oracle_cdc");
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cswitch", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
@@ -1474,7 +1678,8 @@ fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
                            ON q.sql_id IN (s.sql_id, s.prev_sql_id) \
                            WHERE s.username = 'C##RIVETCDC' \
                            AND q.sql_fulltext LIKE '%FROM V$LOGMNR_CONTENTS%'";
-    let root = ORACLE_URL
+    let root = oracle
+        .url()
         .replace("rivet:rivet@", "system:rivet@")
         .replace("/FREEPDB1", "/FREE");
     let groups: usize = ora_text_rows_on(&root, "SELECT TO_CHAR(COUNT(*)) FROM v$log")[0][0]
@@ -1506,7 +1711,7 @@ fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
     let mut unmet = Vec::new();
     let out = d.path().join("out");
     for n in 0..RUNS {
-        let base = FILL_BASE + n as i64 * FILL;
+        let base = FILL_BASE + i64::try_from(n).unwrap() * FILL;
         ora_exec(&format!(
             "INSERT INTO {} SELECT {base} + LEVEL, LEVEL FROM dual CONNECT BY LEVEL <= {FILL}",
             t.name()
@@ -1559,7 +1764,7 @@ fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
         failures.len()
     );
     let want: Vec<(i64, String)> = (1..=written)
-        .chain(FILL_BASE + 1..=FILL_BASE + RUNS as i64 * FILL)
+        .chain(FILL_BASE + 1..=FILL_BASE + i64::try_from(RUNS).unwrap() * FILL)
         .map(|i| (i, "insert".to_string()))
         .collect();
     assert_eq!(
@@ -1571,6 +1776,81 @@ fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
         unmet.is_empty(),
         "runs (index, (read seen, switched)) that met no changed log set, so they proved \
          nothing: {unmet:?}"
+    );
+}
+
+/// A stream whose rows were all read before its online logs were reused mines them again, delivers each row once, and names the columns it was granted.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_read() {
+    use rivet::source::cdc::{CdcConfig, CdcOpts, DrainMode, PeekBound, create_change_stream};
+    use rivet_core::facade::test_stub::warn_log::{
+        captured_warnings_mentioning, install_warn_capture,
+    };
+    install_warn_capture();
+    let (oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let d = tempfile::tempdir().unwrap();
+    let s = graded("ora_reused", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    s.rig.run_ok();
+    let ckpt = d.path().join("cdc.ckpt");
+    std::fs::copy(s.rig.checkpoint(), &ckpt).unwrap();
+    for id in 1..=3 {
+        put(&s.table, id, id);
+    }
+    let name = format!("RIVET.{}", s.table);
+    let engine = rivet::engines::of(SourceType::Oracle);
+    let url = oracle_cdc_url().to_string();
+    let mut opts = CdcOpts::of(SourceType::Oracle, vec![name.clone()]);
+    let granted = engine
+        .resolve_column_grants(
+            &url,
+            None,
+            std::slice::from_ref(&name),
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+    opts.resolved_grants = Some(granted);
+    let cfg = CdcConfig {
+        config_dir: d.path().to_path_buf(),
+        url: url.into(),
+        checkpoint: Some(ckpt),
+        drain: DrainMode::BoundedAtOpen,
+        tls: None,
+        opts,
+    };
+    let mut stream = create_change_stream(engine, &cfg, PeekBound::Unbounded).unwrap();
+    assert_eq!(stream.retention_warnings(), Vec::<String>::new());
+    let readable = stream.readable_columns(&name).expect("the resolved grants");
+    assert_eq!(readable.columns, ["ID", "V"]);
+    let first = stream.next_change().expect("the first row").unwrap();
+    let root = oracle
+        .url()
+        .replace("rivet:rivet@", "system:rivet@")
+        .replace("/FREEPDB1", "/FREE");
+    let groups = ora_text_rows_on(&root, "SELECT TO_CHAR(group#) FROM v$log").len();
+    for _ in 0..groups {
+        ora_exec_on(&root, "ALTER SYSTEM SWITCH LOGFILE");
+    }
+    let mut seen = vec![format!("{:?}", first.after)];
+    while let Some(change) = stream.next_change() {
+        seen.push(format!("{:?}", change.unwrap().after));
+    }
+    assert_eq!(seen.len(), 3, "each row once: {seen:?}");
+    assert_eq!(
+        seen.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        3,
+        "{seen:?}"
+    );
+    let said = captured_warnings_mentioning("was reused while LogMiner read");
+    assert!(
+        !said.is_empty() && said.iter().all(|l| l.contains("re-planning the redo logs")),
+        "the reused logs were not mined again: {said:?}"
+    );
+    run_and_assert_complete(
+        &s.rig,
+        3,
+        "a run from the same checkpoint delivers the same rows",
     );
 }
 
@@ -1620,7 +1900,8 @@ fn stamp_legs(
     seed: &[&str],
     changes: &[&str],
 ) -> StampLegs {
-    let verdict = |run: &std::process::Output, dir: &Path| run_cells(run, dir, "ID", cols);
+    let verdict =
+        |run: &std::process::Output, side: Side, dir: &Path| run_cells(run, side, dir, "ID", cols);
     let t = cdc_table("ora_ts9", ddl);
     for row in seed {
         ora_exec(&format!("INSERT INTO {} VALUES ({row})", t.name()));
@@ -1639,13 +1920,13 @@ fn stamp_legs(
     let batch_leg = || {
         let r = with(Rig::oracle_batch(t.name()));
         let run = r.run();
-        verdict(&run, &r.out_dir())
+        verdict(&run, Side::Batch, &r.out_dir())
     };
     let batch = batch_leg();
     let ckpt = d.path().join("cdc.ckpt");
     let (snap, stream) = (d.path().join("snap"), d.path().join("stream"));
     let snap_run = with(rig(&t, &ckpt, &snap).cdc("initial: snapshot")).run();
-    let snapshot = verdict(&snap_run, &snap.join("snapshot"));
+    let snapshot = verdict(&snap_run, Side::Stream, &snap.join("snapshot"));
     for change in changes {
         ora_exec(&change.replace("{t}", t.name()));
     }
@@ -1653,7 +1934,7 @@ fn stamp_legs(
     StampLegs {
         batch,
         snapshot,
-        stream: verdict(&stream_run, &stream),
+        stream: verdict(&stream_run, Side::Stream, &stream),
         batch_after: batch_leg(),
     }
 }
@@ -1699,9 +1980,9 @@ fn assert_stream_is_batch(
 
 /// Under every declaration that delivers a TIMESTAMP(9) column the change stream carries the digits the batch export carries.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_timestamp9_is_delivered_as_batch_delivers_it() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     for declared in [
         "columns: {T9: timestamp_ns, Z9: timestamp_tz_ns, L9: timestamp_tz_ns}",
         "columns: {T9: text, Z9: text, L9: text}",
@@ -1726,9 +2007,9 @@ fn oracle_cdc_timestamp9_is_delivered_as_batch_delivers_it() {
 
 /// An undeclared TIMESTAMP(9) column is delivered as nanosecond text by the batch export, the CDC snapshot and the change stream alike, in years outside 1677..2262 too.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_timestamp9_undeclared_is_nanosecond_text_on_batch_and_cdc() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let mut seed = TS9_SEED.to_vec();
     seed.push("5, TIMESTAMP '1500-03-04 05:06:07.123456789', TIMESTAMP '1500-03-04 05:06:07.123456789 +00:00', TIMESTAMP '1500-03-04 05:06:07.123456789 +00:00'");
     let mut changes = TS9_CHANGES.to_vec();
@@ -1769,25 +2050,25 @@ fn oracle_timestamp9_undeclared_is_nanosecond_text_on_batch_and_cdc() {
 
 /// A TIMESTAMP(9) value past the nanosecond range under `timestamp_ns` is refused by one code on batch and CDC.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_timestamp9_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let far = "INSERT INTO {t} VALUES (5, TIMESTAMP '9999-12-31 23:59:59.999999999', TIMESTAMP '9999-12-31 23:59:59.999999999 +00:00', TIMESTAMP '9999-12-31 23:59:59.999999999 +00:00')";
     let legs = ts9_legs(
         "columns: {T9: timestamp_ns, Z9: timestamp_tz_ns, L9: timestamp_tz_ns}",
         &TS9_SEED,
         &[far],
     );
-    let want = Err("refused[RIVET_SOURCE_VALUE_UNREPRESENTABLE exit 5]".to_string());
-    assert_eq!(legs.batch_after, want);
-    assert_eq!(legs.stream, want);
+    let want = |side: Side| Err(side.refused(Some("RIVET_SOURCE_VALUE_UNREPRESENTABLE"), Some(5)));
+    assert_eq!(legs.batch_after, want(Side::Batch));
+    assert_eq!(legs.stream, want(Side::Stream));
 }
 
 /// A TIMESTAMP WITH LOCAL TIME ZONE value Oracle stored outside its range stops the batch export and the CDC snapshot with RIVET_SOURCE_VALUE_UNREPRESENTABLE and the change stream with RIVET_SOURCE_CDC_UNDECODABLE, never a delivery.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_an_ltz_value_outside_the_range_is_refused_by_code_on_batch_snapshot_and_stream() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let t = cdc_table(
         "ora_ltzcdc",
         "id NUMBER(10) PRIMARY KEY, l TIMESTAMP(6) WITH LOCAL TIME ZONE",
@@ -1806,7 +2087,13 @@ fn oracle_cdc_an_ltz_value_outside_the_range_is_refused_by_code_on_batch_snapsho
     let (snap, stream) = (d.path().join("snap"), d.path().join("stream"));
     let snap_run = rig(&t, &ckpt, &snap).cdc("initial: snapshot").run();
     assert_eq!(
-        run_cells(&snap_run, &snap.join("snapshot"), "ID", &["L"]),
+        run_cells(
+            &snap_run,
+            Side::Stream,
+            &snap.join("snapshot"),
+            "ID",
+            &["L"]
+        ),
         Ok(std::collections::BTreeMap::from([(
             ":1".to_string(),
             "Microsecond:1709200800000000".to_string()
@@ -1819,22 +2106,28 @@ fn oracle_cdc_an_ltz_value_outside_the_range_is_refused_by_code_on_batch_snapsho
         2,
         "TIMESTAMP '9999-12-31 10:00:00 +00:00'",
     );
-    let want = |code: &str| Err(format!("refused[{code} exit 5]"));
+    let want = |side: Side, code: &str| Err(side.refused(Some(code), Some(5)));
     let stream_run = ungraded(rig(&t, &ckpt, &stream)).run();
     assert_eq!(
-        run_cells(&stream_run, &stream, "ID", &["L"]),
-        want("RIVET_SOURCE_CDC_UNDECODABLE")
+        run_cells(&stream_run, Side::Stream, &stream, "ID", &["L"]),
+        want(Side::Stream, "RIVET_SOURCE_CDC_UNDECODABLE")
     );
     let batch = Rig::oracle_batch(t.name());
     assert_eq!(
-        run_cells(&batch.run(), &batch.out_dir(), "ID", &["L"]),
-        want("RIVET_SOURCE_VALUE_UNREPRESENTABLE")
+        run_cells(&batch.run(), Side::Batch, &batch.out_dir(), "ID", &["L"]),
+        want(Side::Batch, "RIVET_SOURCE_VALUE_UNREPRESENTABLE")
     );
     let (again, again_out) = (d.path().join("again.ckpt"), d.path().join("again"));
     let again_run = ungraded(rig(&t, &again, &again_out).cdc("initial: snapshot")).run();
     assert_eq!(
-        run_cells(&again_run, &again_out.join("snapshot"), "ID", &["L"]),
-        want("RIVET_SOURCE_VALUE_UNREPRESENTABLE")
+        run_cells(
+            &again_run,
+            Side::Stream,
+            &again_out.join("snapshot"),
+            "ID",
+            &["L"]
+        ),
+        want(Side::Stream, "RIVET_SOURCE_VALUE_UNREPRESENTABLE")
     );
 }
 
@@ -1856,9 +2149,9 @@ const DATE_CHANGES: [&str; 4] = [
 
 /// An Oracle DATE declared `text` carries the digits the batch export carries on the CDC snapshot and change stream.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_date_declared_text_is_the_batch_text() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let legs = stamp_legs(
         DATE_DDL,
         &["D0"],
@@ -1875,12 +2168,11 @@ fn oracle_cdc_date_declared_text_is_the_batch_text() {
     );
 }
 
-/// A Julian-only DATE (1500-02-29) declared `text` is delivered by the change stream as the batch export delivers it. Open defect: the stream refuses it by SOURCE_CDC_CELL_UNSUPPORTED.
+/// A Julian-only DATE (1500-02-29) declared `text` is delivered by the change stream as the batch export delivers it.
 #[test]
-#[ignore = "live+gate-only: requires the oracle service with LogMiner prerequisites"]
-fn open_defect_an_oracle_julian_date_declared_text_is_delivered_by_the_stream_as_batch_delivers_it()
-{
-    let _serial = cross_process_serial("oracle_cdc");
+#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+fn an_oracle_julian_date_declared_text_is_delivered_by_the_stream_as_batch_delivers_it() {
+    let _oracle = needs::<InTurn<Oracle>>();
     let julian = "INSERT INTO {t} VALUES (20, TO_DATE('1500-02-29', 'YYYY-MM-DD'))";
     let legs = stamp_legs(
         DATE_DDL,
@@ -1896,9 +2188,9 @@ fn open_defect_an_oracle_julian_date_declared_text_is_delivered_by_the_stream_as
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_first_snapshot_that_failed_validate_is_taken_again() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let (tables, t) = ora_trio("ora_vfirst");
     crate::live_operator_contract::failed_validate_first_snapshot_is_taken_again(
         Rig::oracle_cdc(tables[0].name()),
@@ -1908,9 +2200,9 @@ fn oracle_cdc_first_snapshot_that_failed_validate_is_taken_again() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let (tables, t) = ora_trio("ora_vadd");
     crate::live_operator_contract::failed_validate_added_table_snapshot_is_taken_again(
         Rig::oracle_cdc(tables[0].name()),

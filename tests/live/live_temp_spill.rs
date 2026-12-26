@@ -1,4 +1,4 @@
-//! Live regression: chunked min/max/COUNT do not materialise a wrapped subquery.
+//! Live regression: a chunked run writes no temp files on PostgreSQL, neither for min/max/COUNT nor for a FETCH.
 //!
 //! Lives in its own test binary so other live-test files in the suite don't
 //! pollute `pg_stat_database.temp_bytes` during the measurement window — cargo
@@ -8,29 +8,16 @@
 //!
 //! Requires `docker compose up -d` (Postgres).
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
+/// 1000-character rows sit just past a power of two, the width whose FETCH outgrew `work_mem`; the budget is a tenth of the heap.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
-fn chunked_min_max_count_do_not_materialise_wrapped_subquery() {
-    require_alive(LiveService::Postgres);
+#[ignore = "live: requires docker compose stand"]
+fn a_chunked_run_writes_no_temp_files_on_the_source() {
+    let _pg = needs::<Postgres>();
 
-    // Wide-row fixture (~600-char payload × 30k rows ≈ 18 MB heap). Before the
-    // fast-path patch, three `SELECT <agg> FROM (SELECT * FROM <tbl>) AS _rivet`
-    // probes (min, max, COUNT) each materialised the full inner result —
-    // three table-size temp writes per export, scaling linearly with the table
-    // (3.2 GB on content_items).
-    //
-    // The patched path emits `SELECT min(id) / max(id) / COUNT(*) FROM <tbl>`
-    // directly. PG satisfies them with index-only / heap scans and writes no
-    // temp file at all. Remaining spill is per-FETCH cursor buffering — PG's
-    // own behaviour with `DECLARE … CURSOR FOR SELECT *` on wide rows, ~3 MB
-    // per chunk × N chunks — and is independent of this patch.
-    //
-    // Budget: 1.5 × heap_bytes. A pre-patch min/max wrap alone would already
-    // breach it on this fixture, so the assertion cleanly fails if the wrap
-    // returns.
-    let tbl = seed_pg_wide_table(30_000, 600);
+    let tbl = seed_pg_wide_table(30_000, 1_000);
     let mut c = pg_connect();
     c.batch_execute(&format!("ANALYZE {}", tbl.name()))
         .expect("analyze");
@@ -77,12 +64,10 @@ fn chunked_min_max_count_do_not_materialise_wrapped_subquery() {
         .expect("temp_bytes post")
         .get(0);
     let delta = temp_bytes_after.saturating_sub(temp_bytes_before);
-    let budget = heap_bytes + heap_bytes / 2; // 1.5 × heap
+    let budget = heap_bytes / 10;
     assert!(
         delta < budget,
-        "chunked min/max/COUNT wrap regressed: temp_bytes delta = {delta} \
-         vs budget {budget} (1.5 × heap_bytes {heap_bytes}). \
-         If this fails, check that \
-         `crate::pipeline::chunked::strip_select_star_from` still gates the wrap."
+        "the run wrote {delta} B of temp files on the source, budget {budget} (heap {heap_bytes} B): \
+         either a FETCH outgrew `work_mem`, or `crate::sql::strip_select_star_from` no longer gates the wrap"
     );
 }

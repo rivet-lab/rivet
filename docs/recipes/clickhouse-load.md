@@ -1,10 +1,9 @@
-# Loading rivet Parquet into ClickHouse (preview)
+# Loading rivet Parquet into ClickHouse
 
-> **Status: Preview.** Live-tested against ClickHouse 24.8, 25.8, 26.3, 26.8 and 26.10
-> (the stand's `clickhouse` compose service, 24.8 by default; `dev/clickhouse/version_matrix.py`
-> runs the gate's ClickHouse cells on each version, but only when started by hand: the release
-> gate runs 24.8 alone). See [Known limits](#known-limits) and
-> [engine maturity](../engine-maturity.md) for what is still open before GA.
+> **Status: GA.** Tested live against ClickHouse 24.8, 25.8, 26.3, 26.8 and 26.10, on one
+> server and on two replicas. The release gate runs 24.8; the other versions run by hand.
+> The ClickHouse Cloud service has not been tested. See [Known limits](#known-limits) and
+> [engine maturity](../engine-maturity.md) for the evidence.
 
 `rivet load` writes an export's Parquet into ClickHouse over the HTTP interface
 ([ADR-0035](../adr/0035-clickhouse-load-target.md)). The export may land in GCS, S3
@@ -70,11 +69,11 @@ to merge" (and a full-load table with "a full load overwrites its table"). A del
 |---|---|
 | `full`, `chunked`, `time_window` | `<table>`, a `MergeTree` replaced whole by every load (filled beside it, then swapped in). Not a run that continues past its last key (`keyset_incremental`, Mongo `source.mongo.resume`): it holds only new keys and loads like `incremental` |
 | `cdc` | `<table>__changes`, a `ReplacingMergeTree` keyed on the primary key, and the view `<table>` |
-| `incremental` | the first run lands `<table>` as a `MergeTree`; the first delta renames it to `<table>__changes` and `<table>` becomes a view picking the latest cursor per key. A continued-key export never lands `<table>` as a table: its first run already goes to `<table>__changes` behind the view |
+| `incremental` | the first run lands `<table>` as a `MergeTree`; the first delta, once every check of it has passed, renames it to `<table>__changes` and `<table>` becomes a view picking the latest cursor per key, and at an equal cursor value the row loaded last: the rows of a run that read the whole table again are appended with a `__seq` that ranks them over the ones the log holds. A continued-key export never lands `<table>` as a table: its first run already goes to `<table>__changes` behind the view |
 
 For a CDC table the engine keeps one version per key: the highest version, computed
 from the change's source position (PostgreSQL LSN, MySQL binlog file number + offset,
-SQL Server LSN, MongoDB clusterTime and the event's ordinal within it) and its order
+SQL Server LSN, Oracle commit SCN, MongoDB clusterTime and the event's ordinal within it) and its order
 within the transaction. Insert order does not matter as
 long as the source's positions only grow. A MySQL checkpoint that would resume into a
 binlog renumbered by `RESET MASTER` or on another server is refused, and its remedy
@@ -212,6 +211,17 @@ works the same way: name it in `named_collection:`.
   `RENAME` that swap a table in, are not: the load fails and the next `rivet load`
   starts that table over (a full load keeps serving the old table until its swap).
   ADR-0035 CH13 lists every statement.
+- **ClickHouse Cloud is not tested.** Every check ran on self-managed servers.
+- **Replicas.** In a database with `ENGINE = Replicated` rivet creates replicated tables
+  (`ReplicatedMergeTree`, `ReplicatedReplacingMergeTree`), so every replica serves the rows.
+  In any other database it creates plain `MergeTree` tables, which ClickHouse Cloud turns
+  into shared ones itself. A change log an earlier release created as a plain table in a
+  `Replicated` database is refused before anything is written, with the way to start it over;
+  a `mode: full` load replaces its table by swap and needs no step. A load counts its rows
+  right after it inserts them: when `url:` is a balancer in front of the replicas, give the
+  load's user `insert_quorum = 'auto'` and `insert_quorum_parallel = 0`, or name one replica.
+  Without them the count can reach a replica that lags, and the load stops with
+  `RIVET_LOAD_COUNT_MISMATCH` and the table untouched.
 - **MySQL binlog renumbering.** The version orders MySQL changes by binlog file number,
   then offset, so it only holds while positions grow. A checkpoint is refused on another
   server and in a binlog that `RESET MASTER` renumbered back to its file name
@@ -248,9 +258,6 @@ works the same way: name it in `named_collection:`.
 
 ## Not supported
 
-- **An Oracle CDC stream** under any `load:`: refused when the config is read, on every
-  warehouse. The Oracle CDC preview captures to files only (ADR-0037); an Oracle batch
-  export loads.
 - **`rivet compact`** and **`layout: base_buffer`**: the engine collapses the log
   itself, so there is nothing to merge.
 - **A CDC stream over a table from an earlier full load**: refused; drop or

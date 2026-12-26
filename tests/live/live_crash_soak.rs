@@ -15,6 +15,7 @@
 //! Run: `docker compose up -d postgres && \
 //!       cargo test --test live_suite -- --ignored`
 
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 
 const N: i64 = 300; // seed_pg_numeric_table → ids 0..299
@@ -87,9 +88,9 @@ fn run_soak_case(fault: &str) {
         "[{fault}] DATA LOSS after resume: {} source id(s) absent from the destination \
          (first 20: {:?})",
         missing.len(),
-        &missing.iter().take(20).collect::<Vec<_>>()
+        missing.iter().take(20).collect::<Vec<_>>()
     );
-    let physical = duckdb_total_parquet_rows(out.path()) as i64;
+    let physical = i64::try_from(duckdb_total_parquet_rows(out.path())).unwrap();
     assert!(
         physical >= N,
         "[{fault}] at-least-once: physical destination rows ({physical}) must be >= source ({N})"
@@ -97,9 +98,9 @@ fn run_soak_case(fault: &str) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn crash_at_every_fault_point_recovers_complete_destination() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     for fault in FAULTS {
         run_soak_case(fault);
     }

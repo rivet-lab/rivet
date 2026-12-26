@@ -92,7 +92,7 @@ R_SF_CLOUD = ("no secret, check-versus-load or debris cell drives a Snowflake lo
               "by no_silent_null_load_cloud, read back by DuckDB's Snowflake client")
 R_NO_RECORDING = "no recording: one real run against the store has never been made because no test bucket and credential exist"
 R_NO_CREDS = "no cloud credentials: the store has no test bucket or credential in the registry"
-R_SECRET_MANAGER = "the Secret Manager success path has no endpoint override (const ENDPOINT in src/config/gcp_secret.rs) and no test secret exists in the project"
+R_SECRET_MANAGER = "the Secret Manager success path has no endpoint override (const ENDPOINT in crates/rivet-config/src/config/gcp_secret.rs) and no test secret exists in the project"
 WAREHOUSES = {
     "bigquery": Leg("warehouse", store="gcs"),
     "snowflake": Leg("warehouse", store="gcs", offline=R_SF_ENDPOINT, cloud=R_SF_CLOUD),
@@ -115,8 +115,8 @@ SECRET_MANAGER_CELL = ("no_secret_in_output_cloud", "gcp_secret/resolved-value-n
 
 def axes() -> dict:
     """The warehouses and stores read from the product enums; a variant with no leg entry is an error."""
-    wh = nsn._enum_variants("src/config/load.rs", "LoadTarget")
-    st = nsn._enum_variants("src/config/destination.rs", "DestinationType")
+    wh = nsn._enum_variants("crates/rivet-config/src/config/load.rs", "LoadTarget")
+    st = nsn._enum_variants("crates/rivet-config/src/config/destination.rs", "DestinationType")
     for found, table, what in ((wh, WAREHOUSES, "LoadTarget"), (st, STORES, "DestinationType")):
         if set(found) != set(table):
             raise AssertionError(f"{what} variants {sorted(found)} differ from the cloud legs {sorted(table)}: a new variant needs a leg entry")
@@ -279,10 +279,12 @@ def staged_rows(staged: dict[str, bytes]) -> list[dict]:
 
 
 def grade_columns(cell: str, bq: list[dict], staged: dict[str, bytes]) -> Result:
-    """The load statement's column list and part list against the parquet footers the store holds."""
-    jobs = job_inserts(bq)
-    if len(jobs) != 1:
-        return red(cell, COLUMN_DROPPED, f"{len(jobs)} job inserts, expected the one LOAD DATA")
+    """The column list and part list of the load that replaces the target against the parquet footers the store holds."""
+    sql = lambda j: json.loads(j["body"])["configuration"]["query"]["query"]
+    jobs = [j for j in job_inserts(bq) if sql(j).startswith("LOAD DATA")]
+    cloned = [j for j in job_inserts(bq) if re.search(r"`([^`]+)` CLONE `\1__rivet_staging`;", sql(j))]
+    if (len(jobs), len(cloned)) != (1, 1):
+        return red(cell, COLUMN_DROPPED, f"{len(jobs)} LOAD DATA jobs and {len(cloned)} clones over the target, expected one of each")
     declared, uris = sql_columns(jobs[0]["body"]), sql_uris(jobs[0]["body"])
     parts = parts_of(staged)
     if not parts:
@@ -739,6 +741,8 @@ def self_test() -> None:
     job = {"method": "POST", "path": "/bigquery/v2/projects/p/jobs", "body": json.dumps({"configuration": {"query": {"query": "LOAD DATA OVERWRITE `p.d.t` (\n  `id` INT64,\n  `s` STRING\n)\nFROM FILES (\n  uris = [\n    'gs://b/t/p.parquet'\n  ]\n);"}}})}
     assert sql_columns(job["body"]) == {"id": "INT64", "s": "STRING"} and sql_uris(job["body"]) == ["gs://b/t/p.parquet"]
     assert len(job_inserts([job, {"method": "GET", "path": "/jobs/x"}])) == 1
+    clone = {**job, "body": json.dumps({"configuration": {"query": {"query": "`p.d.t` CLONE `p.d.t__rivet_staging`;"}}})}
+    assert grade_columns("c", [job], {}).klass == COLUMN_DROPPED and grade_columns("c", [job, clone], {}).klass == nsn.EMPTY
     refused = Leg_run(proc(1), [{"method": "GET", "path": "/t"}, job], [{"method": "GET", "path": "/o"}])
     assert grade_refused("c", refused, ["a"], ["a"], []).klass == ""
     assert grade_refused("c", refused, ["a"], ["a", "tmp"], []).klass == DEBRIS

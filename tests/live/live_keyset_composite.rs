@@ -1,5 +1,6 @@
 //! Keyset paging over a composite primary key `(id, kind)` on every SQL engine: one id spans several pages, parallel workers split the key by its lead column, and a crash resumes to an exact destination.
 
+use crate::common::need::DuckDb;
 use crate::common::*;
 
 const PAGE: usize = 20;
@@ -56,7 +57,7 @@ const ROWS_ONCE: &str = "CASE WHEN count(*) = count(DISTINCT (id, kind)) THEN co
 
 /// A chunked export keyed by `[id, kind]` pages the whole table, the wide id across pages, every row once.
 fn composite_key_pages_every_row_once(e: SqlEngine) {
-    e.alive();
+    e.alive_with::<DuckDb>();
     let (table, _guard, rows) = composite_table(e, "ck_pages");
     let rig = e.staged(
         e.rig(&table),
@@ -70,14 +71,14 @@ fn composite_key_pages_every_row_once(e: SqlEngine) {
     );
     assert_eq!(
         duckdb_declared_dir_scalar(&rig.out_dir(), ROWS_ONCE),
-        rows as i64,
+        i64::try_from(rows).unwrap(),
         "every seeded row once in the destination"
     );
 }
 
 /// A checkpointed composite-key export that crashes after its second page resumes to every row once.
 fn composite_key_resume_after_a_crash_is_exact(e: SqlEngine) {
-    e.alive();
+    e.alive_with::<DuckDb>();
     let (table, _guard, rows) = composite_table(e, "ck_resume");
     let rig = e.staged(
         e.rig(&table),
@@ -97,7 +98,7 @@ fn composite_key_resume_after_a_crash_is_exact(e: SqlEngine) {
     rig.run_ok();
     assert_eq!(
         duckdb_declared_dir_scalar(&rig.out_dir(), ROWS_ONCE),
-        rows as i64,
+        i64::try_from(rows).unwrap(),
         "every seeded row once in the destination after the resume"
     );
 }
@@ -121,7 +122,7 @@ fn worker_ranges(dir: &std::path::Path) -> usize {
 
 /// Four workers over `[id, kind]` split the table by `id`, the wide id whole in one range, every row once.
 fn composite_key_parallel_reads_every_row_once(e: SqlEngine) {
-    e.alive();
+    e.alive_with::<DuckDb>();
     let (table, _guard, rows) = composite_table(e, "ck_par");
     let rig = e.staged(
         e.rig(&table),
@@ -139,14 +140,14 @@ fn composite_key_parallel_reads_every_row_once(e: SqlEngine) {
     );
     assert_eq!(
         duckdb_declared_dir_scalar(&rig.out_dir(), ROWS_ONCE),
-        rows as i64,
+        i64::try_from(rows).unwrap(),
         "every seeded row once across the parallel ranges"
     );
 }
 
 /// A checkpointed parallel composite-key export that crashes after its first range commits resumes to every row once.
 fn composite_key_parallel_resume_after_a_crash_is_exact(e: SqlEngine) {
-    e.alive();
+    e.alive_with::<DuckDb>();
     let (table, _guard, rows) = composite_table(e, "ck_parres");
     let rig = e.staged(
         e.rig(&table),
@@ -170,7 +171,7 @@ fn composite_key_parallel_resume_after_a_crash_is_exact(e: SqlEngine) {
     rig.run_ok();
     assert_eq!(
         duckdb_declared_dir_scalar(&rig.out_dir(), ROWS_ONCE),
-        rows as i64,
+        i64::try_from(rows).unwrap(),
         "every seeded row once in the destination after the parallel resume"
     );
 }

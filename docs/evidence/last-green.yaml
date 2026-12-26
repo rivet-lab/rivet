@@ -28,6 +28,22 @@ cells:
   cdc_into_snowflake_three_cycles_mysql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
   cdc_into_snowflake_three_cycles_oracle: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
   cdc_into_snowflake_three_cycles_postgres: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
+  chunked_into_bigquery_three_cycles_mssql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
+  chunked_into_bigquery_three_cycles_mysql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
+  chunked_into_bigquery_three_cycles_oracle: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
+  chunked_into_bigquery_three_cycles_postgres: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
+  chunked_into_clickhouse_three_cycles_mssql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
+  chunked_into_clickhouse_three_cycles_mysql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
+  chunked_into_clickhouse_three_cycles_oracle: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
+  chunked_into_clickhouse_three_cycles_postgres: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
+  chunked_into_duckdb_three_cycles_mssql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
+  chunked_into_duckdb_three_cycles_mysql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
+  chunked_into_duckdb_three_cycles_oracle: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
+  chunked_into_duckdb_three_cycles_postgres: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
+  chunked_into_snowflake_three_cycles_mssql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
+  chunked_into_snowflake_three_cycles_mysql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
+  chunked_into_snowflake_three_cycles_oracle: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
+  chunked_into_snowflake_three_cycles_postgres: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
   full_into_bigquery_three_cycles_mongo: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
   full_into_bigquery_three_cycles_mssql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
   full_into_bigquery_three_cycles_mysql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
@@ -64,19 +80,3 @@ cells:
   incremental_into_snowflake_three_cycles_mysql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
   incremental_into_snowflake_three_cycles_oracle: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
   incremental_into_snowflake_three_cycles_postgres: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
-  keyset_incremental_into_bigquery_three_cycles_mssql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
-  keyset_incremental_into_bigquery_three_cycles_mysql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
-  keyset_incremental_into_bigquery_three_cycles_oracle: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
-  keyset_incremental_into_bigquery_three_cycles_postgres: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
-  keyset_incremental_into_clickhouse_three_cycles_mssql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
-  keyset_incremental_into_clickhouse_three_cycles_mysql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
-  keyset_incremental_into_clickhouse_three_cycles_oracle: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
-  keyset_incremental_into_clickhouse_three_cycles_postgres: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
-  keyset_incremental_into_duckdb_three_cycles_mssql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
-  keyset_incremental_into_duckdb_three_cycles_mysql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
-  keyset_incremental_into_duckdb_three_cycles_oracle: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
-  keyset_incremental_into_duckdb_three_cycles_postgres: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
-  keyset_incremental_into_snowflake_three_cycles_mssql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
-  keyset_incremental_into_snowflake_three_cycles_mysql: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
-  keyset_incremental_into_snowflake_three_cycles_oracle: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }
-  keyset_incremental_into_snowflake_three_cycles_postgres: { green: '2026-10-14', by: local, at: 621fcaa2, in: live_three_cycles }

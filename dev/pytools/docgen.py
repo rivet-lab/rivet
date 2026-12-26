@@ -79,7 +79,7 @@ def generators(rivet: str) -> tuple[Generated, ...]:
         ),
         # CLI reference — from the clap `Cli` derive, the same source as `--help`.
         Generated(out="docs/reference/cli-reference.md", argv=(rivet, "schema", "cli")),
-        # Error codes — from the code registry (`codes::ALL` in src/error.rs).
+        # Error codes — from the code registry (`codes::ALL` in crates/rivet-core/src/error.rs).
         Generated(out="docs/reference/errors.md", argv=(rivet, "schema", "errors")),
         Generated(out="docs/type-delivery-table.md", argv=(PY, str(TYPE_DELIVERY_TABLE))),
     )

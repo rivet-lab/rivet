@@ -26,7 +26,10 @@ use arrow::datatypes::DataType;
 use postgres::Client as PgClient;
 use postgres::NoTls;
 
+use crate::common::need::*;
 use crate::common::*;
+
+use super::edge_bodies::*;
 
 /// Creates a PG table from inline DDL and runs a parquet export of it; returns the container-side glob and the raw `Output`, success not asserted.
 fn pg_edge_export(
@@ -100,76 +103,21 @@ fn pg_edge_export_ok(setup_sql: &str, query: &str, label: &str, overrides_yaml: 
 // ─── Decimal boundaries ────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_edge_decimal_boundaries_round_trip() {
-    let glob = pg_edge_export_ok(
-        "CREATE TABLE {table_name} (
-            id INT PRIMARY KEY,
-            d38_0 NUMERIC(38, 0),
-            d50_10 NUMERIC(50, 10)
-         );
-         INSERT INTO {table_name} VALUES
-            (1, 99999999999999999999999999999999999999, -- 38 nines, Decimal128 max
-                1234567890123456789012345678901234567890.0123456789)",
-        "SELECT id, d38_0, d50_10 FROM {table_name} ORDER BY id",
+    let (_postgres, _duckdb) = needs::<(Postgres, DuckDb)>();
+    decimal_boundaries_round_trip(
+        pg_edge_export_ok,
         "pg_edge_dec",
-        // Ad-hoc SELECT queries do not let the driver reach numeric
-        // precision/scale through the catalog; column overrides are the
-        // documented escape hatch (roadmap §12).
         "    columns:\n      d38_0: decimal(38,0)\n      d50_10: decimal(50,10)\n",
-    );
-
-    // Schema-level: precision 38 stays Decimal128, precision 50 escalates.
-    let described = duckdb_run_sql_json(&format!("DESCRIBE SELECT * FROM read_parquet('{glob}')"));
-    let actual = duckdb_parse_describe(&described);
-    assert_eq!(actual["d38_0"], "DECIMAL(38,0)", "Decimal128 boundary");
-    // Known DuckDB limitation: DuckDB's `DECIMAL` only supports precision
-    // 1..=38 (it's backed by HUGEINT — 128 bits). For Parquet columns with
-    // precision > 38 DuckDB silently downgrades to DOUBLE and loses
-    // precision past 2^53. Our Parquet file still carries the correct
-    // `LogicalType::Decimal(39, 10)` — pyarrow reads it as Decimal256.
-    // See `parquet_schema.rs` for the physical-type contract.
-    assert_eq!(
-        actual["d50_10"], "DOUBLE",
-        "DuckDB downgrades precision-39 DECIMAL to DOUBLE; \
-         if this ever becomes DECIMAL(...), DuckDB grew Decimal256 support — \
-         update the test"
-    );
-
-    // Values: max-precision integer round-trips exactly through DuckDB
-    // because 10^38 - 1 fits in DECIMAL(38,0) → HUGEINT.
-    let v = duckdb_run_sql_json(&format!(
-        "SELECT d38_0::VARCHAR FROM read_parquet('{glob}') WHERE id = 1"
-    ));
-    assert_eq!(
-        v["rows"][0][0].as_str().unwrap(),
-        "99999999999999999999999999999999999999",
-        "Decimal128 max precision value"
-    );
-
-    // Cross-check d50_10 round-trip through pyarrow (the reference reader
-    // that handles Decimal256 properly). The seed value rendered as a
-    // string with 10 fractional digits is `1234567890123456789012345678901234567890.0123456789`.
-    let stdout = duckdb_run_python(&format!(
-        r#"
-import pyarrow.parquet as pq, glob
-paths = sorted(glob.glob('{glob}'))
-t = pq.read_table(paths[0])
-print(str(t.column('d50_10').to_pylist()[0]))
-"#,
-    ));
-    assert_eq!(
-        stdout.trim(),
-        "1234567890123456789012345678901234567890.0123456789",
-        "Decimal256 value must round-trip exactly through pyarrow"
     );
 }
 
 /// A `numeric(5,-2)` column declared `decimal(5,-2)` is refused by the override table, by code, naming the column and the declared type.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_edge_decimal_negative_scale_override_is_refused_by_the_override_table() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let (_glob, out) = pg_edge_export(
         "CREATE TABLE {table_name} (id INT, d NUMERIC(5, -2));
@@ -194,7 +142,7 @@ fn pg_edge_decimal_negative_scale_override_is_refused_by_the_override_table() {
 #[test]
 #[ignore = "live: requires docker compose postgres + duckdb"]
 fn pg_edge_decimal_negative_scale_without_override_is_delivered_as_the_servers_text() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let (host_dir, _glob, out) = pg_edge_export_at(
         "CREATE TABLE {table_name} (id INT, d NUMERIC(5, -2));
@@ -233,93 +181,36 @@ fn pg_edge_decimal_negative_scale_without_override_is_delivered_as_the_servers_t
 // ─── Timestamps: pre-epoch + far future + non-UTC normalisation ────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_edge_timestamp_boundaries_round_trip() {
-    let glob = pg_edge_export_ok(
-        "CREATE TABLE {table_name} (
-            id INT PRIMARY KEY,
-            t_pre TIMESTAMPTZ,
-            t_far TIMESTAMPTZ,
-            t_offset TIMESTAMPTZ
-         );
-         INSERT INTO {table_name} VALUES
-            (1, TIMESTAMPTZ '1700-01-01 12:00:00+00',
-                TIMESTAMPTZ '9999-12-31 23:59:59.999999+00',
-                TIMESTAMPTZ '2024-06-15 12:00:00+05')",
-        "SELECT id, t_pre, t_far, t_offset FROM {table_name} ORDER BY id",
+    let (_postgres, _duckdb) = needs::<(Postgres, DuckDb)>();
+    instants_round_trip(
+        pg_edge_export_ok,
         "pg_edge_ts",
-        "",
-    );
-    let row = duckdb_run_sql_json(&format!(
-        "SELECT strftime(t_pre AT TIME ZONE 'UTC', '%Y-%m-%d %H:%M:%S.%f') AS p,
-                strftime(t_far AT TIME ZONE 'UTC', '%Y-%m-%d %H:%M:%S.%f') AS f,
-                strftime(t_offset AT TIME ZONE 'UTC', '%Y-%m-%d %H:%M:%S.%f') AS o
-         FROM read_parquet('{glob}') WHERE id = 1"
-    ));
-    let r = row["rows"][0].as_array().unwrap();
-    assert_eq!(
-        r[0].as_str().unwrap(),
-        "1700-01-01 12:00:00.000000",
-        "pre-epoch tz timestamp"
-    );
-    assert_eq!(
-        r[1].as_str().unwrap(),
-        "9999-12-31 23:59:59.999999",
-        "far-future tz timestamp"
-    );
-    // +05 wall clock 12:00 normalises to 07:00 UTC.
-    assert_eq!(
-        r[2].as_str().unwrap(),
-        "2024-06-15 07:00:00.000000",
-        "non-UTC offset normalised to UTC"
+        ["TIMESTAMPTZ"; 3],
+        [
+            "1700-01-01 12:00:00+00",
+            "9999-12-31 23:59:59.999999+00",
+            "2024-06-15 12:00:00+05",
+        ],
     );
 }
 
 // ─── JSON edge content (deep nesting, unicode keys, i64 edge numbers) ──────
 
 #[test]
-#[ignore = "live: requires docker compose postgres + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_edge_json_content_round_trip() {
-    let glob = pg_edge_export_ok(
-        "CREATE TABLE {table_name} (
-            id INT PRIMARY KEY,
-            j_deep JSONB,
-            j_unicode JSONB,
-            j_bignum JSONB,
-            j_mixed JSONB
-         );
-         INSERT INTO {table_name} VALUES
-            (1, '{\"a\":{\"b\":{\"c\":{\"d\":{\"e\":\"deep\"}}}}}'::jsonb,
-                '{\"日本\":\"value\",\"emoji\":\"🚀\"}'::jsonb,
-                '{\"n\":9223372036854775807}'::jsonb,
-                '[1,2,\"three\",true,null,{\"k\":\"v\"}]'::jsonb)",
-        "SELECT id, j_deep, j_unicode, j_bignum, j_mixed FROM {table_name} ORDER BY id",
-        "pg_edge_json",
-        "",
-    );
-    let r = duckdb_run_sql_json(&format!(
-        "SELECT json_extract_string(j_deep::JSON, '$.a.b.c.d.e') AS deep,
-                json_extract_string(j_unicode::JSON, '$.\"日本\"') AS uni,
-                json_extract_string(j_bignum::JSON, '$.n') AS bignum,
-                json_array_length(j_mixed::JSON) AS arrlen
-         FROM read_parquet('{glob}') WHERE id = 1"
-    ));
-    let row = r["rows"][0].as_array().unwrap();
-    assert_eq!(row[0].as_str().unwrap(), "deep");
-    assert_eq!(row[1].as_str().unwrap(), "value", "JSON with unicode key");
-    assert_eq!(
-        row[2].as_str().unwrap(),
-        "9223372036854775807",
-        "i64 max in JSON"
-    );
-    assert_eq!(row[3].as_str().unwrap(), "6", "mixed-type array length");
+    let (_postgres, _duckdb) = needs::<(Postgres, DuckDb)>();
+    json_content_round_trips(pg_edge_export_ok, "pg_edge_json", "JSONB");
 }
 
 // ─── Arrays: empty, single, with NULL element ──────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_edge_array_edge_shapes_round_trip() {
+    let (_postgres, _duckdb) = needs::<(Postgres, DuckDb)>();
     let glob = pg_edge_export_ok(
         "CREATE TABLE {table_name} (
             id INT PRIMARY KEY,
@@ -369,8 +260,9 @@ fn pg_edge_array_edge_shapes_round_trip() {
 // a silent whole-cell NULL — silent data loss the value-checksum can't catch. It
 // must now FAIL LOUD, naming the column and the declared-text remedy.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_edge_multidim_array_fails_loud_not_silent_null() {
+    let _postgres = needs::<Postgres>();
     let (_glob, out) = pg_edge_export(
         "CREATE TABLE {table_name} (id INT PRIMARY KEY, grid INT[]);
          INSERT INTO {table_name} VALUES (1, ARRAY[ARRAY[1,2],ARRAY[3,4]])",
@@ -396,39 +288,8 @@ fn pg_edge_multidim_array_fails_loud_not_silent_null() {
 // ─── String edge cases: empty, whitespace, large single cell ───────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_edge_string_extremes_round_trip() {
-    let glob = pg_edge_export_ok(
-        "CREATE TABLE {table_name} (
-            id INT PRIMARY KEY,
-            s_empty TEXT,
-            s_ws TEXT,
-            s_huge TEXT
-         );
-         INSERT INTO {table_name} VALUES
-            (1, '', '   \t\n   ', repeat('X', 100000))",
-        "SELECT id, s_empty, s_ws, s_huge FROM {table_name} ORDER BY id",
-        "pg_edge_str",
-        "",
-    );
-    let r = duckdb_run_sql_json(&format!(
-        "SELECT length(s_empty) AS le,
-                length(s_ws) AS lw,
-                length(s_huge) AS lh,
-                substr(s_huge, 1, 1) AS first_char
-         FROM read_parquet('{glob}') WHERE id = 1"
-    ));
-    let row = r["rows"][0].as_array().unwrap();
-    assert_eq!(row[0].as_str().unwrap(), "0", "empty string length");
-    assert_eq!(
-        row[1].as_str().unwrap(),
-        "8",
-        "whitespace string length (3+1+1+3)"
-    );
-    assert_eq!(
-        row[2].as_str().unwrap(),
-        "100000",
-        "100k-char string preserved"
-    );
-    assert_eq!(row[3].as_str().unwrap(), "X");
+    let (_postgres, _duckdb) = needs::<(Postgres, DuckDb)>();
+    string_extremes_round_trip(pg_edge_export_ok, "pg_edge_str", "TEXT");
 }

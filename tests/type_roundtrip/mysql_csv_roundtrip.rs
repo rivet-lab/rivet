@@ -1,5 +1,6 @@
 //! MySQL → CSV serialization contract (live).
 
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 
 use super::helpers::{MATRIX_COLUMN_OVERRIDES_YAML, MysqlCleanup, setup_mysql_matrix_table};
@@ -7,7 +8,7 @@ use super::helpers::{MATRIX_COLUMN_OVERRIDES_YAML, MysqlCleanup, setup_mysql_mat
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn mysql_type_matrix_csv_decimal_text_preserved() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
 
     let table_name = unique_name("type_rt_my_csv");
     setup_mysql_matrix_table(&table_name);
@@ -20,7 +21,7 @@ fn mysql_type_matrix_csv_decimal_text_preserved() {
         r#"
 source:
   type: mysql
-  url: "{MYSQL_URL}"
+  url: "{mysql_url}"
 exports:
   - name: {export_name}
     query: "SELECT id, amount, fee, price, c_int_u FROM {table_name} ORDER BY id"
@@ -31,7 +32,8 @@ exports:
       type: local
       path: {out_dir}
 "#,
-        out_dir = out_dir.path().display()
+        out_dir = out_dir.path().display(),
+        mysql_url = mysql.url(),
     );
     let cfg_path = write_config(&cfg_dir, &yaml);
     let out = run_rivet_export(&cfg_path, &export_name);

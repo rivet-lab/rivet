@@ -4,8 +4,10 @@
 //! that the stream's own admission never sees; `check` and `doctor` admit that leg too while it is pending.
 
 use crate::check_override_wire::check_and_run_refuse_alike_by;
+use crate::common::need::*;
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
+use rivet::config::SourceType;
 use std::collections::BTreeSet;
 
 const WIRE: Refused<'static> = Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
@@ -13,6 +15,15 @@ const WIRE: Refused<'static> = Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISM
 fn declare(rig: Rig, column: &str, declared: &str) -> Rig {
     rig.export_line("columns:")
         .export_line(&format!("  {column}: \"{declared}\""))
+}
+
+/// `rig` with `column` declared int64 over an initial snapshot when `snap`, else as it is.
+fn int64_on_the_baseline(rig: Rig, column: &str, snap: bool) -> Rig {
+    if snap {
+        declare(rig.cdc_line("initial: snapshot"), column, "int64")
+    } else {
+        rig
+    }
 }
 
 fn as_csv(rig: Rig, column: &str) -> Rig {
@@ -82,8 +93,9 @@ fn a_stream_only_export_is_not_admitted_as_a_batch(mut scn: CdcScenario) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_pending_baseline_wire_mismatch_is_refused_by_check_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     pending_baseline_is_refused_by_check_like_the_run(
         CdcScenario::pg_with(
             "cdcw_wire_pg",
@@ -95,8 +107,9 @@ fn a_pending_baseline_wire_mismatch_is_refused_by_check_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_pending_baseline_csv_decimal256_is_accepted_by_check_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     a_pending_baseline_over_columns_the_run_writes_is_accepted(CdcScenario::pg_with(
         "cdcw_csv_pg",
         "id BIGINT PRIMARY KEY, v NUMERIC(10,2)",
@@ -105,8 +118,9 @@ fn a_pending_baseline_csv_decimal256_is_accepted_by_check_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_done_baseline_is_not_admitted_again_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     a_done_baseline_is_not_admitted_again(
         CdcScenario::pg_with("cdcw_done_pg", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
             r.cdc_line("initial: snapshot")
@@ -116,8 +130,9 @@ fn a_done_baseline_is_not_admitted_again_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_stream_only_export_is_not_admitted_as_a_batch_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     a_stream_only_export_is_not_admitted_as_a_batch(CdcScenario::pg_with(
         "cdcw_only_pg",
         "id BIGINT PRIMARY KEY, v BIGINT",
@@ -126,8 +141,9 @@ fn a_stream_only_export_is_not_admitted_as_a_batch_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_pending_baseline_wire_mismatch_is_refused_by_check_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     pending_baseline_is_refused_by_check_like_the_run(
         CdcScenario::mysql_with(
             "cdcw_wire_my",
@@ -139,8 +155,9 @@ fn a_pending_baseline_wire_mismatch_is_refused_by_check_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_pending_baseline_csv_decimal256_is_accepted_by_check_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_pending_baseline_over_columns_the_run_writes_is_accepted(CdcScenario::mysql_with(
         "cdcw_csv_my",
         "id BIGINT PRIMARY KEY, v DECIMAL(10,2)",
@@ -149,8 +166,9 @@ fn a_pending_baseline_csv_decimal256_is_accepted_by_check_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_done_baseline_is_not_admitted_again_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_done_baseline_is_not_admitted_again(
         CdcScenario::mysql_with("cdcw_done_my", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
             r.cdc_line("initial: snapshot")
@@ -160,8 +178,9 @@ fn a_done_baseline_is_not_admitted_again_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_stream_only_export_is_not_admitted_as_a_batch_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_stream_only_export_is_not_admitted_as_a_batch(CdcScenario::mysql_with(
         "cdcw_only_my",
         "id BIGINT PRIMARY KEY, v BIGINT",
@@ -199,6 +218,30 @@ fn prerequisite_refused_alike(rig: &Rig, name: &str) -> String {
     String::from_utf8_lossy(&run.stderr).into_owned()
 }
 
+/// `check`, `doctor` and the anchor run all accept the stream of `rig`.
+fn admitted_by_check_doctor_and_run(rig: &Rig) {
+    both_check_spellings_accept(rig, rig.export_name());
+    assert_eq!(
+        doctor_all_ok(rig),
+        true,
+        "doctor refused what the run reads"
+    );
+    rig.run_ok();
+}
+
+/// A replica-set collection `t` holding `{_id: 1, v: "1", kept: 7}`, its change-stream rig, handle and drop guard.
+pub(crate) fn kept_document(label: &str) -> (Rig, MongoTest, MongoDbGuard) {
+    let (port, db) = (mongo_rs_port(), unique_name(label));
+    let m = MongoTest::connect(port, &db);
+    let guard = MongoDbGuard {
+        port,
+        db: db.clone(),
+    };
+    m.upsert_fields("t", 1, mongodb::bson::doc! { "v": "1", "kept": 7 });
+    let rig = Rig::mongo_cdc("t").source_url(&MongoTest::url(port, &db));
+    (rig, m, guard)
+}
+
 fn a_capture_instance_over_part_of_the_table(label: &str) -> (Rig, MssqlCdcTable) {
     let table = unique_name(label);
     let ci = format!("dbo_{table}");
@@ -217,16 +260,81 @@ fn a_capture_instance_over_part_of_the_table(label: &str) -> (Rig, MssqlCdcTable
     (rig, guard)
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
-fn a_partial_capture_instance_is_refused_by_check_doctor_and_run_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
-    let (rig, _table) = a_capture_instance_over_part_of_the_table("cdcw_part_ms");
-    let rig = rig.cdc_line("initial: snapshot");
-    let name = rig.export_name().to_string();
-    let said = prerequisite_refused_alike(&rig, &name);
-    assert!(said.contains("2 of 3 columns"), "{said}");
-    assert_doctor_refuses_and_nothing_was_delivered(&rig);
+/// The operator-contract row `check_doctor_run_refuse_a_partial_cdc_row_image` on the source `kind`.
+fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => {
+            let _postgres_cdc = needs::<PostgresCdc>();
+            let cols = "id BIGINT PRIMARY KEY, v BIGINT, kept BIGINT DEFAULT 7";
+            let mut scn = CdcScenario::pg_with("cdcw_image_pg", cols, |r, _| r);
+            admitted_by_check_doctor_and_run(&scn.rig);
+            scn.insert(1);
+            scn.rig.run_ok();
+            scn.update(1);
+            scn.rig.run_ok();
+            let read = |col| {
+                let mut values = dir_parquet_i64(&scn.rig.out_dir(), col);
+                values.sort_unstable();
+                values
+            };
+            assert_eq!(read("v"), [1, 99], "the inserted and the updated value");
+            assert_eq!(read("kept"), [7, 7], "the column the update left alone");
+        }
+        LiveSource::Sql(SqlEngine::Mysql) => {
+            let mysql = needs::<Alone<Mysql>>();
+            let (root_url, _c, t) = crate::live_cdc::row_metadata_fixture("cdcw_image_my");
+            let _names = crate::live_cdc::RowMetadata::set(&mysql, &root_url, "FULL");
+            let _image = crate::live_cdc::RowMetadata::set_variable(
+                &mysql,
+                &root_url,
+                "binlog_row_image",
+                "MINIMAL",
+            );
+            let rig = Rig::mysql_cdc(&t.1)
+                .source_url(&root_url)
+                .cdc_line("initial: snapshot");
+            let name = rig.export_name().to_string();
+            let said = prerequisite_refused_alike(&rig, &name);
+            assert!(said.contains("binlog_row_image = MINIMAL"), "{said}");
+            assert_doctor_refuses_and_nothing_was_delivered(&rig);
+        }
+        LiveSource::Sql(SqlEngine::Mssql) => {
+            let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+            let (rig, _table) = a_capture_instance_over_part_of_the_table("cdcw_part_ms");
+            let rig = rig.cdc_line("initial: snapshot");
+            let name = rig.export_name().to_string();
+            let said = prerequisite_refused_alike(&rig, &name);
+            assert!(said.contains("2 of 3 columns"), "{said}");
+            assert_doctor_refuses_and_nothing_was_delivered(&rig);
+        }
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            needs_stream::<()>(kind);
+            let t = OracleTable::create("cdcw_img", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+            ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", t.name()));
+            let rig = Rig::oracle_cdc(t.name()).cdc_line("initial: snapshot");
+            let name = rig.export_name().to_string();
+            let said = prerequisite_refused_alike(&rig, &name);
+            assert!(
+                said.contains("SUPPLEMENTAL LOG DATA (ALL) COLUMNS"),
+                "{said}"
+            );
+            assert_doctor_refuses_and_nothing_was_delivered(&rig);
+        }
+        LiveSource::Mongo => {
+            needs_stream::<()>(kind);
+            let (rig, m, _guard) = kept_document("cdcw_image_mo");
+            admitted_by_check_doctor_and_run(&rig);
+            m.upsert_set("t", 1, "v", "99");
+            rig.run_ok();
+            let update = dir_parquet_display(&rig.out_dir(), "document");
+            assert_eq!(update.len(), 1, "{update:?}");
+            let document = update[0].as_deref().expect("a document");
+            let document: serde_json::Value = serde_json::from_str(document).expect("JSON");
+            assert_eq!(document["v"], "99", "the updated field: {document}");
+            assert_eq!(document["kept"], 7, "the field it left alone: {document}");
+        }
+    }
 }
 
 fn a_full_capture_instance_then_altered(label: &str, alter: &[&str]) -> (Rig, MssqlCdcTable) {
@@ -303,10 +411,10 @@ fn doctor_calls_an_instance_in_no_catalog_missing_at_once(table: &str) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
-    let _stalled = stall_capture_job();
+    let mssql_cdc = needs::<Alone<MssqlCdc>>();
+    let _stalled = stall_capture_job(&mssql_cdc);
     let scn = CdcScenario::mssql_with(
         "cdcw_floor_ms",
         "id BIGINT PRIMARY KEY, v BIGINT",
@@ -335,9 +443,9 @@ fn doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reache
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let (rig, _table) = a_full_capture_instance_then_altered(
         "cdcw_swap_ms",
         &["DROP COLUMN gone", "ADD fresh BIGINT NULL"],
@@ -350,34 +458,17 @@ fn a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_m
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_dropped_after_the_instance_was_created_is_accepted_by_check_and_doctor_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let (rig, _table) = a_full_capture_instance_then_altered("cdcw_drop_ms", &["DROP COLUMN gone"]);
     a_dropped_column_is_accepted_by_check_doctor_and_run(&rig.cdc_line("initial: snapshot"));
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql (:3306, log_bin=ON)"]
-fn a_server_at_a_partial_row_image_is_refused_by_check_doctor_and_run_mysql() {
-    let _quiet = quiet_window_guard();
-    let (root_url, _c, t) = crate::live_cdc::row_metadata_fixture("cdcw_image_my");
-    let _names = crate::live_cdc::RowMetadata::set(&root_url, "FULL");
-    let _image =
-        crate::live_cdc::RowMetadata::set_variable(&root_url, "binlog_row_image", "MINIMAL");
-    let rig = Rig::mysql_cdc(&t.1)
-        .source_url(&root_url)
-        .cdc_line("initial: snapshot");
-    let name = rig.export_name().to_string();
-    let said = prerequisite_refused_alike(&rig, &name);
-    assert!(said.contains("binlog_row_image = MINIMAL"), "{said}");
-    assert_doctor_refuses_and_nothing_was_delivered(&rig);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_pending_baseline_wire_mismatch_is_refused_by_check_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     pending_baseline_is_refused_by_check_like_the_run(
         CdcScenario::mssql_with("cdcw_wire_ms", "id BIGINT PRIMARY KEY, v FLOAT", |r, t| {
             declare(
@@ -391,9 +482,9 @@ fn a_pending_baseline_wire_mismatch_is_refused_by_check_mssql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_done_baseline_is_not_admitted_again_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_done_baseline_is_not_admitted_again(
         CdcScenario::mssql_with("cdcw_done_ms", "id BIGINT PRIMARY KEY, v BIGINT", |r, t| {
             r.repoint(&format!("dbo.{t}")).cdc_line("initial: snapshot")
@@ -403,9 +494,9 @@ fn a_done_baseline_is_not_admitted_again_mssql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_stream_only_export_is_not_admitted_as_a_batch_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_stream_only_export_is_not_admitted_as_a_batch(CdcScenario::mssql_with(
         "cdcw_only_ms",
         "id BIGINT PRIMARY KEY, v BIGINT",
@@ -415,9 +506,9 @@ fn a_stream_only_export_is_not_admitted_as_a_batch_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle (LogMiner)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_pending_baseline_wire_mismatch_is_refused_by_check_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     pending_baseline_is_refused_by_check_like_the_run(
         CdcScenario::oracle_with("cdcw_wire_or", |r, _| {
             declare(r.cdc_line("initial: snapshot"), "V", "decimal(50,2)")
@@ -428,9 +519,9 @@ fn a_pending_baseline_wire_mismatch_is_refused_by_check_oracle() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle (LogMiner)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_done_baseline_is_not_admitted_again_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     a_done_baseline_is_not_admitted_again(
         CdcScenario::oracle_with("cdcw_done_or", |r, _| r.cdc_line("initial: snapshot")),
         "V",
@@ -439,9 +530,9 @@ fn a_done_baseline_is_not_admitted_again_oracle() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle (LogMiner)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_stream_only_export_is_not_admitted_as_a_batch_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     a_stream_only_export_is_not_admitted_as_a_batch(CdcScenario::oracle_with(
         "cdcw_only_or",
         |r, _| declare(r, "V", "string"),
@@ -449,8 +540,9 @@ fn a_stream_only_export_is_not_admitted_as_a_batch_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_pending_baseline_over_columns_the_run_writes_is_accepted_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     a_pending_baseline_over_columns_the_run_writes_is_accepted(CdcScenario::pg_with(
         "cdcw_ok_pg",
         "id BIGINT PRIMARY KEY, v BIGINT",
@@ -459,8 +551,9 @@ fn a_pending_baseline_over_columns_the_run_writes_is_accepted_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_pending_baseline_over_columns_the_run_writes_is_accepted_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_pending_baseline_over_columns_the_run_writes_is_accepted(CdcScenario::mysql_with(
         "cdcw_ok_my",
         "id BIGINT PRIMARY KEY, v BIGINT",
@@ -469,9 +562,9 @@ fn a_pending_baseline_over_columns_the_run_writes_is_accepted_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_pending_baseline_over_columns_the_run_writes_is_accepted_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_pending_baseline_over_columns_the_run_writes_is_accepted(CdcScenario::mssql_with(
         "cdcw_ok_ms",
         "id BIGINT PRIMARY KEY, v BIGINT",
@@ -480,8 +573,9 @@ fn a_pending_baseline_over_columns_the_run_writes_is_accepted_mssql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo (replica set)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_pending_baseline_over_columns_the_run_writes_is_accepted_mongo() {
+    let _mongo_rs = needs::<MongoRs>();
     a_pending_baseline_over_columns_the_run_writes_is_accepted(CdcScenario::mongo_with(
         "cdcw_ok_mo",
         |r, _| r.cdc_line("initial: snapshot"),
@@ -490,9 +584,9 @@ fn a_pending_baseline_over_columns_the_run_writes_is_accepted_mongo() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle (LogMiner)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_pending_baseline_over_columns_the_run_writes_is_accepted_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     a_pending_baseline_over_columns_the_run_writes_is_accepted(CdcScenario::oracle_with(
         "cdcw_ok_or",
         |r, _| r.cdc_line("initial: snapshot"),
@@ -545,20 +639,15 @@ fn numeric_scenarios(
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     numeric_scenarios(
         |tag, snap| {
             CdcScenario::pg_with(
                 &format!("cdcn_{tag}_pg"),
                 "id BIGINT PRIMARY KEY, v NUMERIC(10,2)",
-                move |r, _| {
-                    if snap {
-                        declare(r.cdc_line("initial: snapshot"), "v", "int64")
-                    } else {
-                        r
-                    }
-                },
+                move |r, _| int64_on_the_baseline(r, "v", snap),
             )
         },
         "v",
@@ -568,20 +657,15 @@ fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_postgres() 
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_text_under_an_integer_override_is_refused_alike_on_every_leg_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     numeric_scenarios(
         |tag, snap| {
             CdcScenario::pg_with(
                 &format!("cdct_{tag}_pg"),
                 "id BIGINT PRIMARY KEY, v TEXT",
-                move |r, _| {
-                    if snap {
-                        declare(r.cdc_line("initial: snapshot"), "v", "int64")
-                    } else {
-                        r
-                    }
-                },
+                move |r, _| int64_on_the_baseline(r, "v", snap),
             )
         },
         "v",
@@ -591,20 +675,15 @@ fn a_text_under_an_integer_override_is_refused_alike_on_every_leg_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     numeric_scenarios(
         |tag, snap| {
             CdcScenario::mysql_with(
                 &format!("cdcn_{tag}_my"),
                 "id BIGINT PRIMARY KEY, v DECIMAL(10,2)",
-                move |r, _| {
-                    if snap {
-                        declare(r.cdc_line("initial: snapshot"), "v", "int64")
-                    } else {
-                        r
-                    }
-                },
+                move |r, _| int64_on_the_baseline(r, "v", snap),
             )
         },
         "v",
@@ -614,9 +693,9 @@ fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     numeric_scenarios(
         |tag, snap| {
             CdcScenario::mssql_with(
@@ -624,11 +703,7 @@ fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_mssql() {
                 "id BIGINT PRIMARY KEY, v NUMERIC(10,2)",
                 move |r, t| {
                     let r = r.repoint(&format!("dbo.{t}"));
-                    if snap {
-                        declare(r.cdc_line("initial: snapshot"), "v", "int64")
-                    } else {
-                        r
-                    }
+                    int64_on_the_baseline(r, "v", snap)
                 },
             )
         },
@@ -639,9 +714,9 @@ fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_mssql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_text_under_an_integer_override_is_refused_alike_on_every_leg_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     numeric_scenarios(
         |tag, snap| {
             CdcScenario::mssql_with(
@@ -649,11 +724,7 @@ fn a_text_under_an_integer_override_is_refused_alike_on_every_leg_mssql() {
                 "id BIGINT PRIMARY KEY, v VARCHAR(20)",
                 move |r, t| {
                     let r = r.repoint(&format!("dbo.{t}"));
-                    if snap {
-                        declare(r.cdc_line("initial: snapshot"), "v", "int64")
-                    } else {
-                        r
-                    }
+                    int64_on_the_baseline(r, "v", snap)
                 },
             )
         },
@@ -665,21 +736,15 @@ fn a_text_under_an_integer_override_is_refused_alike_on_every_leg_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle (LogMiner)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     numeric_scenarios(
         |tag, snap| {
             CdcScenario::oracle_cols_with(
                 &format!("cdcn_{tag}_or"),
                 "id NUMBER(18) PRIMARY KEY, v NUMBER(10,2)",
-                move |r, _| {
-                    if snap {
-                        declare(r.cdc_line("initial: snapshot"), "V", "int64")
-                    } else {
-                        r
-                    }
-                },
+                move |r, _| int64_on_the_baseline(r, "V", snap),
             )
         },
         "V",
@@ -690,21 +755,15 @@ fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_oracle() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle (LogMiner)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_text_under_an_integer_override_is_refused_alike_on_every_leg_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     numeric_scenarios(
         |tag, snap| {
             CdcScenario::oracle_cols_with(
                 &format!("cdct_{tag}_or"),
                 "id NUMBER(18) PRIMARY KEY, v VARCHAR2(20)",
-                move |r, _| {
-                    if snap {
-                        declare(r.cdc_line("initial: snapshot"), "V", "int64")
-                    } else {
-                        r
-                    }
-                },
+                move |r, _| int64_on_the_baseline(r, "V", snap),
             )
         },
         "V",
@@ -798,9 +857,9 @@ fn apply_the_remedy(rig: &mut Rig, column: &str, text: bool) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let make = |tag: &str, ty: &str, snap: bool| {
         CdcScenario::mssql_with(
             &format!("cdcj_{tag}_ms"),
@@ -819,12 +878,12 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql(
         make,
         "v",
         &[
-            ("DATETIME2", "'1999-01-02 03:04:05'", "1999-01-02", false),
+            ("DATETIME2", "'1999-01-02 03:04:05'", "1999-01-02", true),
             (
                 "DATETIMEOFFSET",
                 "'1999-01-02 03:04:05 +00:00'",
                 "1999-01-02",
-                false,
+                true,
             ),
             ("DATE", "'1999-01-02'", "1999-01-02", false),
             (
@@ -865,8 +924,9 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql(
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
         |tag, ty, snap| {
             CdcScenario::mysql_with(
@@ -892,8 +952,8 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mysql(
                 true,
             ),
             ("TIME", "'03:04:05'", "03:04:05", false),
-            ("BIT(1)", "b'1'", "true", false),
-            ("BIT(8)", "b'00000101'", "5", false),
+            ("BIT(1)", "b'1'", "\u{1}", true),
+            ("BIT(8)", "b'00000101'", "\u{5}", true),
             ("BINARY(4)", "X'01020304'", "\u{1}\u{2}\u{3}\u{4}", true),
             ("VARBINARY(8)", "X'01020304'", "\u{1}\u{2}\u{3}\u{4}", true),
             ("BLOB", "X'01020304'", "\u{1}\u{2}\u{3}\u{4}", true),
@@ -904,8 +964,9 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mysql(
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let pair = unique_name("cdcj_pair");
     let _pair = CdcPgType::create(&pair);
     let row = format!("ROW(1, 'x')::{pair}");
@@ -925,14 +986,14 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_postgr
         },
         "v",
         &[
-            ("DATE", "'1999-01-02'", "1999-01-02", false),
-            ("TIME", "'03:04:05'", "03:04:05", false),
-            ("TIMESTAMP", "'1999-01-02 03:04:05'", "1999-01-02", false),
+            ("DATE", "'1999-01-02'", "1999-01-02", true),
+            ("TIME", "'03:04:05'", "03:04:05", true),
+            ("TIMESTAMP", "'1999-01-02 03:04:05'", "1999-01-02", true),
             (
                 "TIMESTAMPTZ",
                 "'1999-01-02 03:04:05+00'",
                 "1999-01-02",
-                false,
+                true,
             ),
             (
                 "UUID",
@@ -957,7 +1018,7 @@ struct CdcPgType(String);
 
 impl CdcPgType {
     fn create(name: &str) -> Self {
-        let mut pg = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+        let mut pg = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
             .expect("connect the cdc stand");
         pg.batch_execute(&format!("CREATE TYPE {name} AS (a INT, b TEXT)"))
             .expect("create the composite");
@@ -967,7 +1028,7 @@ impl CdcPgType {
 
 impl Drop for CdcPgType {
     fn drop(&mut self) {
-        if let Ok(mut pg) = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls) {
+        if let Ok(mut pg) = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls) {
             let _ = pg.batch_execute(&format!("DROP TYPE IF EXISTS {} CASCADE", self.0));
         }
     }
@@ -975,9 +1036,9 @@ impl Drop for CdcPgType {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle (LogMiner)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
         |tag, ty, snap| {
             CdcScenario::oracle_cols_with(
@@ -1001,7 +1062,7 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle
                 "1999-01-02",
                 true,
             ),
-            ("RAW(8)", "HEXTORAW('0102')", "0102", false),
+            ("RAW(8)", "HEXTORAW('0102')", "0102", true),
         ],
         true,
         str::to_string,
@@ -1091,3 +1152,43 @@ fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable() {
     let left = left_parts.into_inner();
     assert!(left.is_empty(), "a refused run left parts: {left:?}");
 }
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(SourceType::Mongo)
+}
+
+// @generated end

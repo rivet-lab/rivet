@@ -1,5 +1,6 @@
 //! A SQL Server value a `timestamp_ns` override cannot hold is refused by code, never written as NULL.
 
+use crate::common::need::*;
 use crate::common::*;
 
 /// One column type under its override: the in-range values, and the values past the nanosecond range.
@@ -62,9 +63,9 @@ fn rig_for(table: &str, ovr: &str) -> Rig {
 
 /// A value past 1677-09-21..2262-04-11 under the override is refused by code before any part is written; each remedy the text names delivers the source and a wrong one is walked.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null() {
-    require_alive(LiveService::Mssql);
+#[ignore = "live: requires docker compose stand"]
+fn a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql() {
+    let _mssql = needs::<Mssql>();
     for case in CASES {
         for past in case.past {
             let (table, _guard) = table_of(case.ty, &[case.plain, past]);
@@ -124,9 +125,9 @@ fn a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null() {
 
 /// A `datetimeoffset` past the nanosecond range is refused with the datetimeoffset wording, and the batch remedies the text names deliver.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_datetimeoffset_past_the_nanosecond_range_is_refused_with_the_datetimeoffset_wording() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let (table, _guard) = table_of(
         "DATETIMEOFFSET(7)",
         &[
@@ -175,9 +176,9 @@ fn a_datetimeoffset_past_the_nanosecond_range_is_refused_with_the_datetimeoffset
 
 /// A table of in-range values and a NULL delivers every value at its 100 ns tick and the NULL as NULL.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn in_range_values_under_the_override_keep_every_digit_and_null_stays_null() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     for case in CASES {
         let (table, _guard) = table_of(case.ty, case.in_range);
         let rig = rig_for(&table, case.ovr);
@@ -251,9 +252,9 @@ const TEXT_CASES: &[TextCase] = &[
 
 /// A temporal column declared `text` delivers the server's own `CONVERT(varchar, v, style)` text (style 121, and 120 for SMALLDATETIME, whose precision is the minute) for every value, the year 0001 and 9999 included, and NULL as NULL.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_temporal_column_declared_text_is_delivered_as_the_servers_text() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     for case in TEXT_CASES {
         let (table, _guard) = table_of(case.ty, case.values);
         let rig = Rig::mssql_batch(&table).export_line("columns: {v: text}");
@@ -285,9 +286,9 @@ fn a_temporal_column_declared_text_is_delivered_as_the_servers_text() {
 
 /// An integer, decimal or money column declared `text` on a batch export delivers the server's own `CONVERT` text for every value, and NULL as NULL.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_numeric_column_declared_text_is_delivered_as_the_servers_text() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     for (ty, values, oracle) in CDC_TYPED_TEXT {
         let (table, _guard) = table_of(ty, values);
         let rig = Rig::mssql_batch(&table).export_line("columns: {v: text}");
@@ -306,7 +307,6 @@ fn a_numeric_column_declared_text_is_delivered_as_the_servers_text() {
 
 /// A temporal column declared `text` loads into `kind` and a second client reads back the server's own text, years 0001 and 9999 included.
 fn text_loads_into(kind: WarehouseKind, case: &TextCase) {
-    require_alive(LiveService::Mssql);
     let Some(mut w) = Warehouse::of(kind, "mssqltxt") else {
         return;
     };
@@ -344,51 +344,27 @@ fn text_loads_every_case_into(kind: WarehouseKind) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql + clickhouse + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_temporal_declared_text_loads_into_clickhouse_as_the_servers_text() {
+    let (_mssql, _clickhouse, _gcs) = needs::<(Mssql, ClickHouse, FakeGcs)>();
     text_loads_every_case_into(WarehouseKind::ClickHouse);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql + BigQuery creds"]
 fn a_temporal_declared_text_loads_into_bigquery_as_the_servers_text() {
+    let _mssql = needs::<Mssql>();
     text_loads_every_case_into(WarehouseKind::BigQuery);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql + Snowflake creds"]
 fn a_temporal_declared_text_loads_into_snowflake_as_the_servers_text() {
+    let _mssql = needs::<Mssql>();
     text_loads_every_case_into(WarehouseKind::Snowflake);
 }
 
 const WIRE: Refused<'static> = Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
-
-const CDC_TEXT_TYPES: &[(&str, &str, &str, &str)] = &[
-    (
-        "DATETIME2(7)",
-        "datetime2",
-        "'2300-01-01 00:00:00.000001'",
-        "timestamp",
-    ),
-    (
-        "DATETIMEOFFSET(7)",
-        "datetimeoffset",
-        "'2300-01-01 00:00:00.000001 +02:00'",
-        "timestamp_tz",
-    ),
-    (
-        "DATETIME",
-        "datetime or smalldatetime",
-        "'2000-01-01 00:00:00.003'",
-        "",
-    ),
-    (
-        "SMALLDATETIME",
-        "datetime or smalldatetime",
-        "'2024-02-29 12:34'",
-        "",
-    ),
-];
 
 fn cdc_scenario(
     label: &str,
@@ -441,7 +417,7 @@ fn admitted_alike(rig: &Rig, name: &str) {
     }
 }
 
-/// Where a refused text declaration over a date-time is raised: the baseline leg of a CDC export, or a stream-only export.
+/// Where a refused text declaration is raised: the baseline leg of a CDC export, or a stream-only export.
 #[derive(Clone, Copy)]
 enum Leg {
     Baseline,
@@ -463,107 +439,12 @@ impl Leg {
         }
     }
 
-    fn who(self) -> &'static str {
-        match self {
-            Leg::Baseline => "which the baseline leg would deliver",
-            Leg::StreamOnly => "which a batch export delivers",
-        }
-    }
-
     fn delivered(self, rig: &Rig) -> std::path::PathBuf {
         match self {
             Leg::Baseline => rig.out_dir().join("snapshot"),
             Leg::StreamOnly => rig.out_dir(),
         }
     }
-}
-
-/// A date-time declared `text` on `leg` is refused by the run, `doctor` and both `check` spellings, naming the column, the type and the remedy, and the remedy delivers.
-fn a_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers(leg: Leg) {
-    for (ty, native, literal, remedy) in CDC_TEXT_TYPES {
-        let mut scn = cdc_scenario("cdctxt_ms", ty, literal, |r| leg.shape(r));
-        let name = scn.rig.export_name().to_string();
-        let said = refused_alike(&scn.rig, &name);
-        assert!(
-            said.contains(&format!(
-                "column 'v' is declared text over a `{native}` column, {} as the server's own text while the change stream renders the same cell in its own form",
-                leg.who()
-            )),
-            "{ty}: {said}"
-        );
-        assert!(
-            said.contains("no row was delivered. Remove `v` from `columns:` and the baseline and the stream both deliver the"),
-            "{ty}: {said}"
-        );
-        if remedy.is_empty() {
-            assert!(!said.contains("1677-09-21"), "{ty}: {said}");
-        } else {
-            assert!(
-                said.contains(&format!(
-                    "if the column holds a value outside 1677-09-21..2262-04-11, declare `v: {remedy}` instead, which delivers the full range at microseconds on both"
-                )),
-                "{ty}: {said}"
-            );
-        }
-        assert_eq!(
-            files_with_extension(&scn.rig.out_dir(), "parquet").len(),
-            0,
-            "{ty}: a refused declaration delivered a part"
-        );
-        if remedy.is_empty() {
-            scn.rig.replace_export_line("columns:", "");
-            scn.rig.replace_export_line("  v:", "");
-        } else {
-            scn.rig
-                .replace_export_line("  v:", &format!("  v: \"{remedy}\""));
-        }
-        admitted_alike(&scn.rig, &name);
-        scn.rig.run_ok();
-        assert_eq!(
-            dir_parquet_display(&leg.delivered(&scn.rig), "id").len(),
-            1,
-            "{ty}: the declaration after the remedy"
-        );
-        if let Some((past, want)) = cdc_stream_past(ty) {
-            scn.sql(&format!(
-                "INSERT INTO dbo.{} (id, v) VALUES (2, {past})",
-                scn.table
-            ));
-            scn.settle();
-            scn.rig.run_ok();
-            let got = dir_parquet_display(&scn.rig.out_dir(), "v");
-            match leg {
-                Leg::Baseline => assert_eq!(
-                    got,
-                    vec![Some(want.to_string())],
-                    "{ty}: a change past the nanosecond range after the remedy"
-                ),
-                Leg::StreamOnly => {
-                    assert_eq!(got.len(), 2, "{ty}: both rows after the remedy: {got:?}");
-                    assert!(
-                        got.contains(&Some(want.to_string())),
-                        "{ty}: a change past the nanosecond range after the remedy: {got:?}"
-                    );
-                }
-            }
-        }
-    }
-}
-
-/// A CDC baseline leg declared `text` over a date-time is refused by the run, `doctor` and both `check` spellings, and the remedy delivers the baseline and the stream.
-#[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
-fn a_cdc_baseline_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers() {
-    let _serial = cross_process_serial("mssql_cdc");
-    a_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers(Leg::Baseline);
-}
-
-/// A stream-only export declared `text` over a date-time is refused as the baseline leg is, by the same code and the same range remedy, and the remedy delivers.
-#[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
-fn a_stream_only_export_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers() {
-    let _serial = cross_process_serial("mssql_cdc");
-    a_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers(Leg::StreamOnly);
 }
 
 const CDC_TEXT_UNREAD: &[(&str, &str, &str)] = &[
@@ -605,22 +486,52 @@ fn a_declared_text_over_a_date_or_a_guid_is_refused_on_every_cdc_leg(leg: Leg) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_baseline_declared_text_over_a_date_or_a_guid_is_refused_and_its_remedy_delivers() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_declared_text_over_a_date_or_a_guid_is_refused_on_every_cdc_leg(Leg::Baseline);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_stream_only_export_declared_text_over_a_date_or_a_guid_is_refused_and_its_remedy_delivers() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_declared_text_over_a_date_or_a_guid_is_refused_on_every_cdc_leg(Leg::StreamOnly);
 }
 
 const SERVER_TEXT: &str = "CONVERT(NVARCHAR(4000), v)";
 
+/// The date-time text the batch export delivers, every fraction digit of the type.
+const DATE_TIME_TEXT: &str = "CONVERT(NVARCHAR(4000), v, 121)";
+
 const CDC_TYPED_TEXT: &[(&str, &[&str], &str)] = &[
+    (
+        "DATETIME2(7)",
+        &[
+            "'0001-01-01'",
+            "'2024-02-29 13:14:15.1234567'",
+            "'9999-12-31 23:59:59.9999999'",
+        ],
+        DATE_TIME_TEXT,
+    ),
+    (
+        "DATETIMEOFFSET(7)",
+        &[
+            "'2024-02-29 13:14:15.1234567 +02:00'",
+            "'9999-12-31 23:59:59 +00:00'",
+        ],
+        DATE_TIME_TEXT,
+    ),
+    (
+        "DATETIME",
+        &["'1753-01-01'", "'2024-02-29 13:14:15.003'"],
+        DATE_TIME_TEXT,
+    ),
+    (
+        "SMALLDATETIME",
+        &["'2024-02-29 13:14'"],
+        "CONVERT(NVARCHAR(4000), v, 120)",
+    ),
     (
         "BIGINT",
         &["-9223372036854775808", "0", "9223372036854775807"],
@@ -663,10 +574,10 @@ const CDC_TYPED_TEXT_REFUSED: &[(&str, &str, &str)] = &[
 
 /// Declared `text` over each admitted typed column on a CDC export with a baseline: both legs deliver every value as the server's own text.
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column() {
-    let _serial = cross_process_serial("mssql_cdc");
-    for (ty, values, oracle) in CDC_TYPED_TEXT {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    for (ty, values, server_text) in CDC_TYPED_TEXT {
         let label = ty.split('(').next().unwrap_or(ty).to_lowercase();
         let mut scn = CdcScenario::mssql_with(
             &format!("cdctyp_{label}"),
@@ -691,7 +602,7 @@ fn a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column() 
         scn.settle();
         scn.rig.run_ok();
         let want: std::collections::BTreeSet<String> =
-            mssql_cdc_query_strings(&format!("SELECT DISTINCT {oracle} FROM dbo.{t}"))
+            mssql_cdc_query_strings(&format!("SELECT DISTINCT {server_text} FROM dbo.{t}"))
                 .into_iter()
                 .collect();
         let delivered = |col: &str| -> Vec<Option<String>> {
@@ -713,9 +624,9 @@ fn a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column() 
 
 /// Declared `text` over a typed column the stream spells otherwise is refused on the baseline by the run, `doctor` and both `check` spellings.
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_declared_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on_the_baseline() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     for (ty, literal, read) in CDC_TYPED_TEXT_REFUSED {
         let label = ty.split('(').next().unwrap_or(ty).to_lowercase();
         let scn = cdc_scenario(&format!("cdctyr_{label}"), ty, literal, |r| {
@@ -732,23 +643,11 @@ fn a_declared_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on
     }
 }
 
-/// The change inserted after a remedy that declares a microsecond timestamp, and the value the stream delivers for it.
-fn cdc_stream_past(ty: &str) -> Option<(&'static str, &'static str)> {
-    match ty {
-        "DATETIME2(7)" => Some(("'9999-12-31 23:59:59.999999'", "9999-12-31T23:59:59.999999")),
-        "DATETIMEOFFSET(7)" => Some((
-            "'9999-12-31 23:59:59.999999 +00:00'",
-            "9999-12-31T23:59:59.999999Z",
-        )),
-        _ => None,
-    }
-}
-
 /// What a batch export delivers for a `datetimeoffset(7)` with a 100 ns digit: `text` keeps the server's text, `timestamp_tz` drops the digit.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_datetimeoffset_keeps_its_100_ns_digit_only_as_text() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let (table, _guard) = table_of(
         "DATETIMEOFFSET(7)",
         &["'2300-01-01 00:00:00.0000001 +02:00'"],
@@ -770,11 +669,11 @@ fn a_batch_datetimeoffset_keeps_its_100_ns_digit_only_as_text() {
     }
 }
 
-/// What a stream-only export delivers for a `datetimeoffset(7)` past the nanosecond range: the default is refused, `text` is refused as the baseline refuses it, and `timestamp_tz` delivers the instant.
+/// What a stream-only export delivers for a `datetimeoffset(7)` past the nanosecond range: the default is refused, `text` delivers the server's own text as the batch export does, and `timestamp_tz` delivers the instant.
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
-fn a_stream_only_datetimeoffset_past_the_nanosecond_range_is_delivered_only_as_timestamp_tz() {
-    let _serial = cross_process_serial("mssql_cdc");
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_only_datetimeoffset_past_the_nanosecond_range_is_delivered_as_text_or_timestamp_tz() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let literal = "'2300-01-01 00:00:00.0000001 +02:00'";
     let scn = cdc_scenario("cdcoff_ms", "DATETIMEOFFSET(7)", literal, |r| r);
     assert_refused(
@@ -782,11 +681,11 @@ fn a_stream_only_datetimeoffset_past_the_nanosecond_range_is_delivered_only_as_t
         Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
     );
     let scn = cdc_scenario("cdcoff_ms", "DATETIMEOFFSET(7)", literal, declared_text);
-    assert_refused(&scn.rig.run(), WIRE);
+    scn.rig.run_ok();
     assert_eq!(
-        files_with_extension(&scn.rig.out_dir(), "parquet").len(),
-        0,
-        "a refused declaration delivered a part"
+        dir_parquet_display(&scn.rig.out_dir(), "v"),
+        vec![Some(literal.trim_matches('\'').to_string())],
+        "text"
     );
     let scn = cdc_scenario("cdcoff_ms", "DATETIMEOFFSET(7)", literal, |r| {
         r.export_line("columns:")
@@ -803,9 +702,9 @@ fn a_stream_only_datetimeoffset_past_the_nanosecond_range_is_delivered_only_as_t
 
 /// A CDC baseline leg declared `text` over a text column, or `timestamp_ns` over a `datetime2(7)`, is delivered as before.
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_baseline_declared_over_a_text_column_or_a_nanosecond_timestamp_is_delivered() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     for (ty, literal, declared, want) in [
         ("NVARCHAR(40)", "N'abc'", "text", "abc"),
         (
@@ -831,9 +730,9 @@ fn a_cdc_baseline_declared_over_a_text_column_or_a_nanosecond_timestamp_is_deliv
 
 /// A CDC baseline leg declared `text` over a `date` is still refused by the batch table's own message, not the baseline guard's.
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_baseline_declared_text_over_a_date_keeps_the_batch_tables_refusal() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let scn = cdc_scenario("cdcdate_ms", "DATE", "'2024-02-29'", |r| {
         declared_text(r.cdc_line("initial: snapshot"))
     });

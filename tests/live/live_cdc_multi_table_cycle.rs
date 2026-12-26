@@ -13,6 +13,7 @@
 //! Needs the CDC stand and the warehouse env (`BIGQUERY_TEST_PROJECT`,
 //! `RIVET_TEST_GCS_BUCKET`, optional `RIVET_TEST_BQ_DATASET`); SKIPS without it.
 
+use crate::common::need::*;
 use crate::common::*;
 
 /// A source the cycle can write to and count — one impl per engine.
@@ -98,7 +99,9 @@ fn buffered(bq: &BqLive, table: &str) -> i64 {
 /// a row, and a fan-out that lands table A's events under table B's prefix shows
 /// up in `SUM(id)` (every count would still agree).
 fn ids(k: usize, from: i64, to: i64) -> Vec<i64> {
-    (from..=to).map(|i| (k as i64) * 100 + i).collect()
+    (from..=to)
+        .map(|i| i64::try_from(k).unwrap() * 100 + i)
+        .collect()
 }
 
 /// The LIVE state of one table's base (after `compact`) equals its source — row
@@ -263,6 +266,7 @@ fn partner_shape_three_tables_one_stream_mysql() {
     let Some(bq) = BqLive::from_env("multi_my") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut conn = cdc_conn();
     let tables: Vec<String> = (0..3)
         .map(|i| unique_name(&format!("multi_my{i}")))
@@ -288,8 +292,9 @@ fn partner_shape_three_tables_one_stream_postgres() {
     let Some(bq) = BqLive::from_env("multi_pg") else {
         return;
     };
-    let mut client =
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect postgres-cdc");
+    let _postgres_cdc = needs::<PostgresCdc>();
+    let mut client = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect postgres-cdc");
     let tables: Vec<String> = (0..3)
         .map(|i| unique_name(&format!("multi_pg{i}")))
         .collect();
@@ -298,7 +303,7 @@ fn partner_shape_three_tables_one_stream_postgres() {
         client.exec(&format!(
             "DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id BIGINT PRIMARY KEY, v INT)"
         ));
-        guards.push(Box::new(PgTable::adopt_on(POSTGRES_CDC_URL, t.clone())));
+        guards.push(Box::new(PgTable::adopt_on(postgres_cdc_url(), t.clone())));
     }
     // The product creates the slot at the first run's anchor step (after the seed,
     // so the baseline — not the stream — carries the seed); the guard drops it.
@@ -398,7 +403,6 @@ fn empty_at_baseline_cycle(rig: Rig, tables: Vec<String>, bq: BqLive, src: &mut 
     // A mixed outcome: one base is dropped by hand, the other table's cycle is ordinary.
     // The command fails, names the table it refused, and still compacts the other.
     let fqtn = |t: &str| format!("{}.{}.{t}", bq.project, bq.dataset);
-    bq.exec(&format!("DROP TABLE `{}`", fqtn(full)));
     src.exec(&format!(
         "INSERT INTO {full} (id, v) VALUES ({}, 5)",
         ids(0, 5, 5)[0]
@@ -409,6 +413,7 @@ fn empty_at_baseline_cycle(rig: Rig, tables: Vec<String>, bq: BqLive, src: &mut 
     ));
     rig.run_ok();
     load_ok(&rig);
+    bq.exec(&format!("DROP TABLE `{}`", fqtn(full)));
     let out = rig.cli(&["compact"]);
     let said = format!(
         "{}{}",
@@ -451,6 +456,7 @@ fn a_table_empty_at_baseline_takes_its_first_changes_mysql() {
     let Some(bq) = BqLive::from_env("empty_my") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut conn = cdc_conn();
     let tables: Vec<String> = (0..2)
         .map(|i| unique_name(&format!("empty_my{i}")))
@@ -475,8 +481,9 @@ fn a_table_empty_at_baseline_takes_its_first_changes_postgres() {
     let Some(bq) = BqLive::from_env("empty_pg") else {
         return;
     };
-    let mut client =
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect postgres-cdc");
+    let _postgres_cdc = needs::<PostgresCdc>();
+    let mut client = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect postgres-cdc");
     let tables: Vec<String> = (0..2)
         .map(|i| unique_name(&format!("empty_pg{i}")))
         .collect();
@@ -485,7 +492,7 @@ fn a_table_empty_at_baseline_takes_its_first_changes_postgres() {
         client.exec(&format!(
             "DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id BIGINT PRIMARY KEY, v INT)"
         ));
-        guards.push(Box::new(PgTable::adopt_on(POSTGRES_CDC_URL, t.clone())));
+        guards.push(Box::new(PgTable::adopt_on(postgres_cdc_url(), t.clone())));
     }
     let slot = unique_name("empty_pg_slot");
     guards.push(Box::new(Slot::new(slot.clone())));

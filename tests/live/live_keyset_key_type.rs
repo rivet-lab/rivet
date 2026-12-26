@@ -5,6 +5,7 @@
 //! Oracles: the exit and `Error:` line of the real binary, the parts under the destination, and the
 //! ids the destination holds against the ids the source holds.
 
+use crate::common::need::*;
 use crate::common::*;
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::{DataType, Decimal128Type, Int32Type, Int64Type};
@@ -40,7 +41,7 @@ const MYSQL_ENUM: &str =
 
 /// The member of `ENUM_MEMBERS` that row `i` holds, quoted.
 fn enum_member(i: i64) -> String {
-    format!("'{}'", ENUM_MEMBERS[(i - 1) as usize])
+    format!("'{}'", ENUM_MEMBERS[usize::try_from(i - 1).unwrap()])
 }
 
 const MYSQL_BINARY16: Case = Case {
@@ -373,23 +374,29 @@ fn delivered_ids(dir: &std::path::Path) -> Vec<i64> {
             .position(|f| f.name().eq_ignore_ascii_case("id"))
             .expect("an id column");
         let column = batch.column(at);
-        match column.data_type() {
-            DataType::Int32 => ids.extend(
-                column
-                    .as_primitive::<Int32Type>()
-                    .iter()
-                    .flatten()
-                    .map(i64::from),
-            ),
-            DataType::Int64 => ids.extend(column.as_primitive::<Int64Type>().iter().flatten()),
-            DataType::Decimal128(_, 0) => ids.extend(
-                column
-                    .as_primitive::<Decimal128Type>()
-                    .iter()
-                    .flatten()
-                    .map(|v| v as i64),
-            ),
-            other => panic!("the id column is {other:?}"),
+        {
+            let other = column.data_type();
+            if let DataType::Int32 = other {
+                ids.extend(
+                    column
+                        .as_primitive::<Int32Type>()
+                        .iter()
+                        .flatten()
+                        .map(i64::from),
+                )
+            } else if let DataType::Int64 = other {
+                ids.extend(column.as_primitive::<Int64Type>().iter().flatten())
+            } else if let DataType::Decimal128(_, 0) = other {
+                ids.extend(
+                    column
+                        .as_primitive::<Decimal128Type>()
+                        .iter()
+                        .flatten()
+                        .map(|v| i64::try_from(v).unwrap()),
+                )
+            } else {
+                panic!("the id column is {other:?}")
+            }
         }
     }
     ids.sort();
@@ -414,7 +421,9 @@ impl AliasType {
                 format!("DROP DOMAIN IF EXISTS {name}"),
                 format!("CREATE DOMAIN {name} AS {base}"),
             ),
-            _ => panic!("this engine has no column type alias"),
+            SqlEngine::Mysql => panic!("this engine has no column type alias"),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => panic!("this engine has no column type alias"),
         };
         engine.exec(&drop_sql);
         engine.exec(&create_sql);
@@ -648,29 +657,33 @@ fn keyset_key_is_refused_on_a_one_chunk_table_mssql_datetime2_7_key() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_key_is_refused_mssql_alias_type_over_datetime2_7() {
+    let _mssql = needs::<Mssql>();
     let _alias = AliasType::create(SqlEngine::Mssql, "rivet_ks_ts7_pages", "DATETIME2(7)");
     refused_over_several_pages(SqlEngine::Mssql, alias_dt2_7("dbo.rivet_ks_ts7_pages"));
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_key_is_refused_on_a_one_chunk_table_mssql_alias_type_over_datetime2_7() {
+    let _mssql = needs::<Mssql>();
     let _alias = AliasType::create(SqlEngine::Mssql, "rivet_ks_ts7_one", "DATETIME2(7)");
     refused_on_a_table_that_fits_one_chunk(SqlEngine::Mssql, alias_dt2_7("dbo.rivet_ks_ts7_one"));
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_key_is_refused_postgres_domain_over_bytea() {
+    let _postgres = needs::<Postgres>();
     let _alias = AliasType::create(SqlEngine::Pg, "rivet_ks_bytea", "BYTEA");
     refused_over_several_pages(SqlEngine::Pg, PG_DOMAIN_BYTEA);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn an_alias_type_over_datetime2_6_keyset_key_delivers_the_seeded_ids_once_mssql() {
+    let _mssql = needs::<Mssql>();
     let _alias = AliasType::create(SqlEngine::Mssql, "rivet_ks_ts6", "DATETIME2(6)");
     key_types_the_cursor_reads_deliver_the_seeded_ids(
         SqlEngine::Mssql,
@@ -683,8 +696,9 @@ fn an_alias_type_over_datetime2_6_keyset_key_delivers_the_seeded_ids_once_mssql(
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_domain_over_text_keyset_key_delivers_the_seeded_ids_once_postgres() {
+    let _postgres = needs::<Postgres>();
     let _alias = AliasType::create(SqlEngine::Pg, "rivet_ks_text", "TEXT");
     key_types_the_cursor_reads_deliver_the_seeded_ids(
         SqlEngine::Pg,
@@ -793,8 +807,9 @@ fn init_scaffolds_a_keyset_key_for_a_datetime2_6_primary_key_mssql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn init_scaffolds_a_keyset_key_for_an_alias_type_over_datetime2_7_primary_key_mssql() {
+    let _mssql = needs::<Mssql>();
     let _alias = AliasType::create(SqlEngine::Mssql, "rivet_ks_ts7_init", "DATETIME2(7)");
     init_scaffolds_a_keyset_key_exactly_when_the_planner_admits_it(
         SqlEngine::Mssql,
@@ -943,17 +958,18 @@ fn the_delivered_bc_keys_are_the_sources(table: &str, dir: &std::path::Path) {
         let ids = batch.column(at("id")).as_primitive::<Int64Type>();
         let keys = batch.column(at("k"));
         for row in 0..batch.num_rows() {
-            let micros = match keys.data_type() {
-                DataType::Date32 => {
+            let micros = {
+                let other = keys.data_type();
+                if let DataType::Date32 = other {
                     i64::from(
                         keys.as_primitive::<arrow::datatypes::Date32Type>()
                             .value(row),
                     ) * 86_400_000_000
-                }
-                DataType::Timestamp(..) => {
+                } else if let DataType::Timestamp(..) = other {
                     keys.as_primitive::<TimestampMicrosecondType>().value(row)
+                } else {
+                    panic!("the key column is {other:?}")
                 }
-                other => panic!("the key column is {other:?}"),
             };
             delivered.insert(ids.value(row), micros);
         }
@@ -1299,8 +1315,9 @@ fn a_datetime2_7_key_delivers_the_seeded_ids_once_at_its_own_precision_mssql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn an_alias_type_over_datetime2_7_keyset_key_delivers_the_seeded_ids_once_mssql() {
+    let _mssql = needs::<Mssql>();
     let _alias = AliasType::create(SqlEngine::Mssql, "rivet_ks_ts7_dflt", "DATETIME2(7)");
     a_fine_key_delivers_the_seeded_ids_once(Case {
         overrides: None,

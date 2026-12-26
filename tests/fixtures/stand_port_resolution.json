@@ -1,0 +1,21 @@
+{
+  "about": "Rows both stand readers are graded by: tests/offline/stand_registry_guard.rs (Rust) and dev/pytools/registry.py --self-test (Python). `dotenv` is the .env beside docker-compose.yaml, `env` the process environment, `port` the host port the service resolves to; null means the stand refuses it.",
+  "rows": [
+    {"why": "no .env: the compose default", "service": "mysql-cdc", "dotenv": "", "env": {}, "port": 3307},
+    {"why": "a double-quoted value", "service": "postgres-cdc", "dotenv": "RIVET_POSTGRES_CDC_PORT=\"29991\"\n", "env": {}, "port": 29991},
+    {"why": "a single-quoted value", "service": "mysql-cdc", "dotenv": "RIVET_MYSQL_CDC_PORT='29993'\n", "env": {}, "port": 29993},
+    {"why": "an export prefix", "service": "mongo-rs", "dotenv": "export MONGO_RS_HOST_PORT=29999\n", "env": {}, "port": 29999},
+    {"why": "a trailing comment", "service": "mysql-cdc", "dotenv": "RIVET_MYSQL_CDC_PORT=29992 # moved\n", "env": {}, "port": 29992},
+    {"why": "spaces around the equals sign", "service": "mysql-cdc", "dotenv": "RIVET_MYSQL_CDC_PORT = 29990\n", "env": {}, "port": 29990},
+    {"why": "a commented-out line", "service": "mysql-cdc", "dotenv": "# RIVET_MYSQL_CDC_PORT=29994\n", "env": {}, "port": 3307},
+    {"why": "the process environment over the .env", "service": "mysql-cdc", "dotenv": "RIVET_MYSQL_CDC_PORT=29995\n", "env": {"RIVET_MYSQL_CDC_PORT": "29996"}, "port": 29996},
+    {"why": "an empty process value is unset under `:-`, so the compose default wins over the .env", "service": "mysql-cdc", "dotenv": "RIVET_MYSQL_CDC_PORT=29995\n", "env": {"RIVET_MYSQL_CDC_PORT": ""}, "port": 3307},
+    {"why": "port_env over the compose variable", "service": "mongo-rs", "dotenv": "MONGO_RS_HOST_PORT=29999\n", "env": {"RIVET_TEST_MONGO_RS_PORT": "29997", "MONGO_RS_HOST_PORT": "29998"}, "port": 29997},
+    {"why": "an empty port_env is unset", "service": "mongo-rs", "dotenv": "MONGO_RS_HOST_PORT=29999\n", "env": {"RIVET_TEST_MONGO_RS_PORT": ""}, "port": 29999},
+    {"why": "a non-numeric .env port is refused", "service": "mysql-cdc", "dotenv": "RIVET_MYSQL_CDC_PORT=abc\n", "env": {}, "port": null},
+    {"why": "a .env port above 65535 is refused", "service": "mysql-cdc", "dotenv": "RIVET_MYSQL_CDC_PORT=70000\n", "env": {}, "port": null},
+    {"why": "a non-numeric process port is refused", "service": "postgres-cdc", "dotenv": "", "env": {"RIVET_POSTGRES_CDC_PORT": "5434x"}, "port": null},
+    {"why": "a non-numeric port_env is refused", "service": "mongo-rs", "dotenv": "", "env": {"RIVET_TEST_MONGO_RS_PORT": "abc"}, "port": null},
+    {"why": "a .env name that is not a variable name is refused", "service": "mysql-cdc", "dotenv": "RIVET-MYSQL-CDC-PORT=29992\n", "env": {}, "port": null}
+  ]
+}

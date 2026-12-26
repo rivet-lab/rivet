@@ -1,0 +1,18 @@
+id: rust-option-of-string
+language: rust
+rule:
+  kind: generic_type
+  has:
+    field: type
+    any:
+      - kind: type_identifier
+        regex: '^Option$'
+      - kind: scoped_type_identifier
+        has:
+          field: name
+          regex: '^Option$'
+  all:
+    - has:
+        field: type_arguments
+        has:
+          matches: rust-string-type

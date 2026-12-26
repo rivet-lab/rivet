@@ -3,6 +3,7 @@
 //! language reads dates day-first. The dev stand is UTC/ISO/us_english everywhere, so a
 //! value rendered to text and re-injected as a literal is only graded here.
 
+use crate::common::need::*;
 use crate::common::*;
 
 const PW: &str = "Rivet_Passw0rd!";
@@ -102,9 +103,9 @@ fn pg_ts_table(prefix: &str, n: i64) -> (String, PgTable) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_check_reports_a_timestamptz_cursor_range_in_iso_utc_for_any_session() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (t, _g) = pg_ts_table("ss_check", 10);
     let role = OddPgRole::create(&[&format!("public.{t}")]);
     let rig = Rig::pg_batch(&format!("public.{t}"))
@@ -126,9 +127,9 @@ fn pg_check_reports_a_timestamptz_cursor_range_in_iso_utc_for_any_session() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_incremental_on_a_timestamptz_cursor_reads_each_row_once_across_runs_in_an_odd_session() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let (t, _g) = pg_ts_table("ss_inc", 300);
     let role = OddPgRole::create(&[&format!("public.{t}")]);
     let rig = Rig::pg_batch(&format!("public.{t}"))
@@ -148,9 +149,9 @@ fn pg_incremental_on_a_timestamptz_cursor_reads_each_row_once_across_runs_in_an_
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_date_window_chunks_read_each_row_once_in_an_odd_session() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let (t, _g) = pg_ts_table("ss_days", 400);
     let role = OddPgRole::create(&[&format!("public.{t}")]);
     let rig = Rig::pg_batch(&format!("public.{t}"))
@@ -163,9 +164,9 @@ fn pg_date_window_chunks_read_each_row_once_in_an_odd_session() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_parallel_keyset_incremental_on_a_timestamptz_key_reads_each_row_once_in_an_odd_session() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let (t, _g) = pg_ts_table("ss_ks", 1000);
     pg_connect()
         .batch_execute(&format!(
@@ -215,8 +216,9 @@ fn mssql_dt_table(prefix: &str, n: i64) -> (String, MssqlTable) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_incremental_on_a_datetime_cursor_reads_each_row_once_for_a_day_first_login() {
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let (t, _g) = mssql_dt_table("ss_minc", 200);
     let login = DayFirstLogin::create();
     let rig = Rig::mssql_batch(&t)
@@ -233,8 +235,9 @@ fn mssql_incremental_on_a_datetime_cursor_reads_each_row_once_for_a_day_first_lo
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_date_window_chunks_read_each_row_once_for_a_day_first_login() {
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let (t, _g) = mssql_dt_table("ss_mdays", 300);
     let login = DayFirstLogin::create();
     let rig = Rig::mssql_batch(&t)
@@ -250,9 +253,9 @@ fn mssql_date_window_chunks_read_each_row_once_for_a_day_first_login() {
 /// export alike: the 239 rows before UTC midnight are in Tokyo's next day, and a probe reading
 /// in the role's zone bounds the chunks past them.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_chunks_on_a_day_the_query_computes_read_each_row_once_in_an_odd_session() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let t = unique_name("ss_qday");
     pg_connect()
         .batch_execute(&format!(
@@ -278,9 +281,9 @@ fn pg_chunks_on_a_day_the_query_computes_read_each_row_once_in_an_odd_session() 
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_exported_instants_and_dates_equal_the_source_in_an_odd_session() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let (t, _g) = pg_ts_table("ss_vals", 200);
     let role = OddPgRole::create(&[&format!("public.{t}")]);
     let rig = Rig::pg_batch(&format!("public.{t}"))
@@ -324,11 +327,10 @@ fn mysql_ts_rows(t: &str, ids: std::ops::RangeInclusive<i64>) {
 /// cursor reads each row once across runs. The rig's default oracle grades every exported
 /// instant against the source (RED without the session's UTC pin: each shifts by 9 h).
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_incremental_on_a_timestamp_cursor_reads_each_row_once_under_a_tokyo_server_zone() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
-    let _quiet = quiet_window_guard();
+    let (mysql, _duckdb) = needs::<(Alone<Mysql>, DuckDb)>();
     let t = unique_name("ss_my");
     mysql_connect()
         .query_drop(format!(
@@ -337,7 +339,7 @@ fn mysql_incremental_on_a_timestamp_cursor_reads_each_row_once_under_a_tokyo_ser
         .expect("create");
     let _g = MysqlTable::adopt(t.clone());
     mysql_ts_rows(&t, 1..=300);
-    let _tz = MysqlGlobal::set("time_zone", "+09:00");
+    let _tz = MysqlGlobal::set(&mysql, "time_zone", "+09:00");
     assert_eq!(
         MysqlGlobal::current("time_zone"),
         "+09:00",
@@ -382,9 +384,9 @@ fn oracle_ts_rows(t: &str, lo: i64, hi: i64) {
 /// An Oracle login in Asia/Tokyo with day-first NLS masks: an incremental TIMESTAMP WITH TIME
 /// ZONE cursor reads each row once across runs; the rig's default oracle grades the values.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_incremental_on_a_tstz_cursor_reads_each_row_once_for_a_tokyo_day_first_login() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = OracleTable::create(
         "ss_ora",
         "id NUMBER(10) PRIMARY KEY, ts TIMESTAMP(6) WITH TIME ZONE NOT NULL",

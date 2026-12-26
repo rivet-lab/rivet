@@ -20,15 +20,16 @@
 //!
 //! Run with: `cargo test --test audit_column_validation -- --ignored`
 
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 
 // ─── #31: missing cursor column must be flagged by `check` ────────────────────
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 // AUDIT-RED column-applicability: `cursor_column: does_not_exist` — `check` exits 0 (DEGRADED), only `run` hits "column does not exist". Asserts CORRECT behavior; expected to FAIL until fixed.
 fn audit_check_flags_missing_cursor_column() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let export_name = unique_name("audit_missing_cursor");
     let out = tempfile::tempdir().unwrap();
@@ -73,10 +74,10 @@ fn audit_check_flags_missing_cursor_column() {
 // ─── #33: quality gate on a nonexistent column must not silently pass ─────────
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 // AUDIT-RED column-applicability: quality `unique_columns:[nonexistent_col]` is a silent no-op (run exits 0, quality: pass) — the gate vanishes. Asserts CORRECT behavior; expected to FAIL until fixed.
 fn audit_run_rejects_quality_on_nonexistent_column() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let export_name = unique_name("audit_quality_ghost_col");
     let out = tempfile::tempdir().unwrap();
@@ -122,9 +123,9 @@ fn audit_run_rejects_quality_on_nonexistent_column() {
 
 /// `check --type-report` labels a scale-reducing override `lossy` when the value the check reads fits it.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_type_report_flags_lossy_scale_reduction() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(2);
     let export_name = unique_name("audit_lossy_scale");
@@ -171,7 +172,7 @@ fn audit_type_report_flags_lossy_scale_reduction() {
 /// `decimal_str_to_scaled_i128` refuses a lossy down-scale by returning `None`
 /// so the caller fails loudly — its own comment says the guard exists "rather
 /// than silently truncating financial digits". But the scale-0 arm
-/// short-circuits before ever reaching it (src/types/decimal.rs:95, and the
+/// short-circuits before ever reaching it (crates/rivet-core/src/types/decimal.rs:95, and the
 /// i256 twin at :161 identically):
 ///
 ///   ("123.45",   0) -> Some(123)    the cents are gone
@@ -192,12 +193,13 @@ fn audit_type_report_flags_lossy_scale_reduction() {
 /// target scale is 0.
 // AUDIT-RED decimal-scale0: a scale-0 `columns:` override silently truncates cents while every other scale fails loudly. Asserts CORRECT behavior; expected to FAIL until fixed.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_scale_zero_override_must_not_silently_truncate() {
-    require_alive(LiveService::Postgres);
+    let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
+    let pg_url = pg.url();
 
     let table = unique_name("audit_scale0");
-    let mut c = postgres::Client::connect(POSTGRES_URL, postgres::NoTls).expect("connect");
+    let mut c = postgres::Client::connect(pg_url.as_str(), postgres::NoTls).expect("connect");
     c.batch_execute(&format!(
         "CREATE TABLE {table} (id int PRIMARY KEY, amount numeric(10,2));
          INSERT INTO {table} VALUES (1, 123.45), (2, -99.99), (3, 1000.01), (4, 5.50);"
@@ -245,7 +247,7 @@ fn audit_scale_zero_override_must_not_silently_truncate() {
          and the run exited 0 with no warning: {:?}\n\n\
          The same override one scale over refuses: `numeric(18,6)` -> `decimal(20,2)` fails the \
          run with `cannot parse DECIMAL \"1.234567\" as decimal(scale=2)`. The loss is identical \
-         in kind; only the target scale differs. src/types/decimal.rs short-circuits scale 0 \
+         in kind; only the target scale differs. crates/rivet-core/src/types/decimal.rs short-circuits scale 0 \
          (line 95, and the i256 twin at 161) before the lossy-down-scale guard whose own comment \
          says it exists \"rather than silently truncating financial digits\".",
         truncated.len(),

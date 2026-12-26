@@ -1,0 +1,10 @@
+id: rust-string-type
+language: rust
+rule:
+  any:
+    - kind: type_identifier
+      regex: '^String$'
+    - kind: scoped_type_identifier
+      has:
+        field: name
+        regex: '^String$'

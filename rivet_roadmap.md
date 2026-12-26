@@ -450,8 +450,8 @@ Add a narrow, compatibility-aware path from extracted files into selected wareho
 - ✅ **native Parquet logical types (v0.7.8)** — UUID → `FixedSizeBinary(16) + LogicalType::Uuid` via `arrow.uuid` extension; JSON → `LogicalType::Json` via `arrow.json` extension. Downstream engines (DuckDB, ClickHouse 25.x+, pyarrow) recognise UUID/JSON natively without a cast; BigQuery autoload promotes UUID→BYTES exact (one documented gap: BQ does not lift `LogicalType::Json` to native `JSON` without an explicit `--schema=attrs:JSON`)
 - ✅ **MySQL driver fidelity fixes (v0.7.8)** — PG arrays preserve NULL elements; MySQL `ENUM`/`SET` flag detection so `rivet.logical_type=enum` survives; `native_type` distinguishes UNSIGNED, `TINYINT(1)`, `BIT(1)`, CHAR vs VARCHAR, BINARY vs VARBINARY
 - ✅ **direct load path** — `rivet load` (BigQuery free `LOAD DATA` + Snowflake `COPY`), config-driven from the top-level `load:` block; partition/cluster honored; source cleanup; per-job cost-attribution labels (`src/load/{bigquery,snowflake}.rs`)
-- ✅ **CDC → warehouse** — `rivet load --cdc` appends the change log into `<table>__changes` and (re)builds the per-engine current-state dedup view ordered by (`__pos`, `__seq`) (`src/load/cdc.rs`)
-- ✅ **end-to-end integrity** — the run manifests' summed `row_count` gates the warehouse `COUNT(*)` before any source cleanup (`src/load/reconcile.rs`)
+- ✅ **CDC → warehouse** — `rivet load --cdc` appends the change log into `<table>__changes` and (re)builds the per-engine current-state dedup view ordered by (`__pos`, `__seq`) (`crates/rivet-load/src/load/cdc.rs`)
+- ✅ **end-to-end integrity** — the run manifests' summed `row_count` gates the warehouse `COUNT(*)` before any source cleanup (`crates/rivet-load/src/load/reconcile.rs`)
 
 ### Why this matters
 Useful, but this opens a new product layer and should follow extraction trust.
@@ -1218,7 +1218,7 @@ list of P2/P3 friction worth addressing while polishing for v0.7.9 /
 v0.8.0. Each line is one focused change; pick off in order or interleave
 with verify-layer work as bandwidth allows.
 
-**Fixed in v0.7.8 session** (evidence in [`src/preflight/{postgres,mysql,analysis}.rs`](src/preflight/), [`src/config/source.rs`](src/config/source.rs), [`src/pipeline/cli.rs`](src/pipeline/cli.rs), [`src/pipeline/chunked/{sequential,parallel}_checkpoint.rs`](src/pipeline/chunked/)):
+**Fixed in v0.7.8 session** (evidence in [`src/preflight/{postgres,mysql,analysis}.rs`](src/preflight/), [`crates/rivet-config/src/config/source.rs`](crates/rivet-config/src/config/source.rs), [`src/pipeline/cli.rs`](crates/rivet-pipeline/src/pipeline/cli.rs), [`src/pipeline/chunked/{sequential,parallel}_checkpoint.rs`](crates/rivet-pipeline/src/pipeline/chunked/)):
 
 - ✅ `rivet check` no longer reports "No index detected" for indexed `chunk_column` / `cursor_column` — catalog-based btree probe overrides the EXPLAIN-of-base-query heuristic; verdict thresholds relaxed so indexed > 10 M rows is ACCEPTABLE not DEGRADED.
 - ✅ `WARN: source URL contains plaintext password` no longer fires when the user already chose `url_env:` / `url_file:` — only inline `url:` (the misconfig case) triggers it.
@@ -1228,7 +1228,7 @@ with verify-layer work as bandwidth allows.
 **P2 — friction, not bugs** (tackle before v0.7.9 release if time permits):
 
 - ✅ **`check` verdict pessimism vs actual run — FIXED.** `compute_verdict` now feeds the catalog `avg_row_bytes` + `parallel` into the bench-validated peak-RSS model (`tuning::memory::estimate_peak_rss_mb`, single-sourced with the scaffold) and downgrades UNSAFE→DEGRADED for an unindexed large scan whose predicted peak fits the 2 GB budget; it stays UNSAFE only when the width is unknown (e.g. MySQL) or the prediction breaches the budget. The 117 MB / 10 M-row case is now DEGRADED, not UNSAFE.
-- ✅ **`destination is not retry-safe` WARN does NOT fire for local — DONE.** `src/destination/local.rs:119` reports `retry_safe: true` (temp-then-rename leaves nothing at the final key on failure), so the gate `!retry_safe && max_retries > 0` (`destination/mod.rs:214`) is false for `local` *and* `cloud`. The WARN fires only for `stdout` (`retry_safe: false`), whose stream genuinely can't be reverted — which is correct, not spam.
+- ✅ **`destination is not retry-safe` WARN does NOT fire for local — DONE.** `crates/rivet-delivery/src/destination/local.rs:119` reports `retry_safe: true` (temp-then-rename leaves nothing at the final key on failure), so the gate `!retry_safe && max_retries > 0` (`destination/mod.rs:214`) is false for `local` *and* `cloud`. The WARN fires only for `stdout` (`retry_safe: false`), whose stream genuinely can't be reverted — which is correct, not spam.
 - ✅ **TLS warning now surfaces in `doctor`/`check`** (v0.7.8) — preflight calls `warn_if_tls_disabled` ([src/preflight/doctor.rs](src/preflight/doctor.rs), [src/preflight/mod.rs](src/preflight/mod.rs)), so the missing-`tls:` warning fires before a real extract, not only in `run`.
 - ✅ **`rivet init --schema X` test-table filtering — DONE.** Repeatable `--include` / `--exclude '<glob>'` flags (`*`/`?` globs; `--exclude` wins over `--include`) — `TableFilter` + an in-tree `glob_match` (`src/init/mod.rs`), wired in `src/cli/dispatch.rs:474`, 4 passing unit tests (`table_filter_*`). Whole-schema init now drops `bench_*` / `tmp_*` / `*_temp` on demand.
 
@@ -1237,7 +1237,7 @@ with verify-layer work as bandwidth allows.
 - ✅ **`rivet init` explains *why* it picked a mode — DONE.** `src/init/yaml_scaffold.rs:333` renders `# {mode_rationale}` above `mode:`; `TableInfo::mode_rationale` (`init/mod.rs:85`) emits e.g. "auto: ~Nk rows ≥ 100K threshold and chunk column 'id' available. NOTE: chunked re-reads the whole table — for scheduled re-runs use `mode: incremental` on '<cursor>'".
 - ✅ **`rivet journal` shows retry events — DONE.** `RunEvent::RetryAttempted` is journaled and the command prints `retries: N` (`src/pipeline/cli.rs:517`); `RunJournal::retries()` exposes the entries for post-mortem.
 - ✅ **100 files per 10 M-row chunked export — FIXED.** `rivet init` now scales `chunk_size` by the row estimate (`TableInfo::suggest_chunk_size` → `src/init/yaml_scaffold.rs:340`); a 10 M-row export that used to render 100 files now lands at ~10. Operators override the rendered line for different geometry.
-- ✅ **`status: skipped` now names the cursor** (v0.7.8) — shows `(no new rows since cursor '<col>')` ([src/pipeline/single.rs](src/pipeline/single.rs)) so the operator doesn't have to guess.
+- ✅ **`status: skipped` now names the cursor** (v0.7.8) — shows `(no new rows since cursor '<col>')` ([src/pipeline/single.rs](crates/rivet-pipeline/src/pipeline/single.rs)) so the operator doesn't have to guess.
 - ✅ **Doc note added: re-running `chunked` re-extracts everything** — [`docs/modes/chunked.md`](docs/modes/chunked.md) § "Clean re-runs are NOT idempotent" spells out that `--resume` only skips completed chunks after a crash.
 - ✅ **Doc note added: `time_window` re-runs duplicate output.** `docs/modes/time-window.md` documents that rolling-window mode does not persist "this window already done", so frequent re-runs duplicate files.
 - ✅ **Retry / I3 (Write Before Cursor) at-least-once dupe scenario — COVERED** (2026-06-29 re-check, verified live). `crash_after_file_write_leaves_file_but_no_manifest_or_cursor` (`tests/live/live_crash_recovery.rs`, with per-engine `mysql_…`/`mssql_…` siblings) injects `RIVET_TEST_PANIC_AT=after_file_write` (file durable on disk, manifest = 0, cursor = None), re-runs without the injection, and asserts the dupe end-to-end: **≥ 2 files** (orphaned pre-crash file + recovery file), **every source id present** (re-reads the Parquet, not the state DB — a missing id would be row LOSS), and **physical rows ≥ source** (the at-least-once surplus). Passed live on PostgreSQL + MySQL at re-check (MSSQL sibling present but env-blocked — `mssql` service not up on :1433). The original "SIGKILL-between-write-and-commit" wording is satisfied by the panic injection: for I3 the panic-vs-SIGKILL distinction is immaterial — neither writes the cursor, and the file is already durable (temp→rename) *before* that boundary, so the post-crash state and the dupe outcome are identical. The SIGKILL *commit-window* atomicity (no committed file mid-rename) is separately proven by OPT-6's `sigkill_in_commit_window_leaves_no_committed_file`. The "not yet covered" note was stale.
@@ -1288,7 +1288,7 @@ OPT-2 is the most differentiating new capability.
 The audit also confirmed what is *already sound* and should not be re-litigated:
 the I1–I8 invariant model + failure-point map (ADR-0001), SQLite `WAL` +
 `busy_timeout` (`src/state/mod.rs:537-549`), the single-held-runtime async bridge
-for OpenDAL destinations (`src/destination/gcs.rs:51-76`, no `block_on`-per-call),
+for OpenDAL destinations (`crates/rivet-delivery/src/destination/gcs.rs:51-76`, no `block_on`-per-call),
 and the two-engine separation with explicit revisit triggers (ADR-0010).
 
 ## 10.1 Findings summary

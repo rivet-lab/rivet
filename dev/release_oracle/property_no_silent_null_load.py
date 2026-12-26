@@ -71,7 +71,7 @@ MISSING = object()
 
 def load_targets() -> list[str]:
     """The warehouses `rivet load` writes, from `LoadTarget`; each is graded here as a stand or a cloud target."""
-    found = nsn._enum_variants("src/config/load.rs", "LoadTarget")
+    found = nsn._enum_variants("crates/rivet-config/src/config/load.rs", "LoadTarget")
     if set(found) != {*STAND_TARGETS, *CLOUD_TARGETS} - {"duck"}:
         raise AssertionError(f"LoadTarget variants {found}: a target is in neither STAND_TARGETS nor CLOUD_TARGETS")
     return found

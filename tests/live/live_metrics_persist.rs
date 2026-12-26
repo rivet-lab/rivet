@@ -26,6 +26,7 @@
 //! it happens, so `longest_chunk_ms` is derivable (the parallel runner batches
 //! completions post-scope and yields `None`).
 
+use crate::common::need::{Mssql, Mysql, Postgres, needs};
 use crate::common::*;
 
 /// The complete set of harm counters each engine's probe reads. The probe
@@ -87,9 +88,9 @@ pub(crate) fn assert_harm_contract(db: &StateDb, run_id: &str, expected: &[&str]
 // ── run path: chunked + reconcile PG export ────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_chunked_run_persists_extended_metric_columns() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     const ROWS: i64 = 200;
     const CHUNK: i64 = 50;
@@ -177,9 +178,10 @@ fn pg_chunked_run_persists_extended_metric_columns() {
 // ── apply path: plan → apply round-trip persists a metric row ───────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_apply_persists_metric_row() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     // The apply path uses a *different* build_metric_row call site than `run`.
     // `apply` rejects an inline-url plan (creds redact to REDACTED@…), so the
@@ -192,14 +194,14 @@ fn pg_apply_persists_metric_row() {
         .export_line("compression: none");
     let plan_path = rig.config_path().with_file_name("plan.json");
 
-    let plan = rig.plan_json_env(&plan_path, &[], &[("DATABASE_URL", POSTGRES_URL)]);
+    let plan = rig.plan_json_env(&plan_path, &[], &[("DATABASE_URL", pg_url.as_str())]);
     assert!(
         plan.status.success(),
         "rivet plan must exit 0; stderr:\n{}",
         String::from_utf8_lossy(&plan.stderr)
     );
 
-    let apply = rig.apply_env(&plan_path, &[], &[("DATABASE_URL", POSTGRES_URL)]);
+    let apply = rig.apply_env(&plan_path, &[], &[("DATABASE_URL", pg_url.as_str())]);
     assert!(
         apply.status.success(),
         "rivet apply must exit 0; stderr:\n{}",
@@ -232,9 +234,9 @@ fn pg_apply_persists_metric_row() {
 // ── harm path: per-engine source-harm rows ─────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_run_persists_source_harm_rows() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(200);
     let export = unique_name("metrics_harm_pg");
@@ -252,9 +254,9 @@ fn pg_run_persists_source_harm_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_run_persists_source_harm_rows() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let table = seed_mysql_numeric_table(200);
     let export = unique_name("metrics_harm_mysql");
@@ -272,9 +274,9 @@ fn mysql_run_persists_source_harm_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_run_persists_source_harm_rows() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let table = seed_mssql_numeric_table(200);
     let export = unique_name("metrics_harm_mssql");
@@ -304,9 +306,9 @@ fn mssql_run_persists_source_harm_rows() {
 /// with its own traffic; this pins that rivet's OWN keyset pages add none: ten
 /// pages over a quiet stand, the delta stays at the probe's own footprint.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_keyset_pages_create_no_tmp_disk_tables() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let table = seed_mysql_numeric_table(5000);
     let export = unique_name("metrics_tmp_mysql");

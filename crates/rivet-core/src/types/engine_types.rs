@@ -1,0 +1,148 @@
+//! What the override table asks of one source engine (ADR-0042): each engine answers in its own crate.
+
+use super::RivetType;
+use super::kind::CommonKind;
+use super::override_table::Kind;
+use crate::engine::SourceType;
+
+/// What one source engine knows about its own column types.
+pub trait EngineTypes: Sync {
+    /// The engine's name as a refusal prints it.
+    fn engine_name(&self) -> &dyn std::fmt::Debug;
+
+    /// The common kinds some column of this engine is read as, in declaration order.
+    fn common_kinds(&self) -> Vec<CommonKind>;
+
+    /// The names of the native types this engine delivers by default, as a mapping reports them; empty for an engine with no typed column.
+    fn native_types(&self) -> Vec<String>;
+
+    /// The common kinds a column the change stream captures is read as; every kind of the engine unless its stream refuses some column types.
+    fn cdc_common_kinds(&self) -> Vec<CommonKind>;
+
+    /// Whether the batch converter turns a column of kind `src`, declared `native`, into kind `tgt`.
+    fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool;
+
+    /// Whether a column declared `native` that no Rivet type covers is read under any override.
+    fn reads_unmapped(&self, native: &str) -> bool;
+
+    /// Whether a time override over a time column is refused whatever the units.
+    fn refuses_time_over_time(&self) -> bool;
+
+    /// The widest decimal precision the converter builds; `None` when it has no ceiling.
+    fn decimal_ceiling(&self) -> Option<u8>;
+
+    /// Whether a column read as `t` under `native` is delivered as raw bytes or a bit pattern, never JSON text.
+    fn is_never_json_bytes(&self, native: &str, t: &RivetType) -> bool;
+
+    /// Whether a column declared `native` is an XML document.
+    fn is_xml_document(&self, native: &str) -> bool;
+
+    /// The consequence and the remedy a refusal states when the engine's own replace the shared ones.
+    fn own_refusal(
+        &self,
+        native: &str,
+        detected: &RivetType,
+        target: &RivetType,
+    ) -> Option<(&'static str, &'static str)>;
+
+    /// The name the native type `native` has in a refusal.
+    fn native_label<'a>(&self, native: &'a str) -> &'a str;
+
+    /// Whether the change stream itself raises the override table's refusal of text over a column autodetected as `src`, a pair the shared CDC builder would write.
+    fn stream_refuses_unread_text(&self, src: &RivetType) -> bool;
+
+    /// The test of a column whose declared text does not sort in its value order; `None` when the engine has no such column.
+    fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool>;
+}
+
+/// The type facts of an engine whose reader this build or test does not hold: no pair is read.
+pub struct UnreadTypes(pub SourceType);
+
+impl EngineTypes for UnreadTypes {
+    fn engine_name(&self) -> &dyn std::fmt::Debug {
+        &self.0
+    }
+
+    fn common_kinds(&self) -> Vec<CommonKind> {
+        Vec::new()
+    }
+
+    fn native_types(&self) -> Vec<String> {
+        vec![]
+    }
+
+    fn cdc_common_kinds(&self) -> Vec<CommonKind> {
+        vec![]
+    }
+
+    fn reads(&self, _native: &str, _src: Kind, _tgt: Kind) -> bool {
+        false
+    }
+
+    fn reads_unmapped(&self, _native: &str) -> bool {
+        false
+    }
+
+    fn refuses_time_over_time(&self) -> bool {
+        false
+    }
+
+    fn decimal_ceiling(&self) -> Option<u8> {
+        None
+    }
+
+    fn is_never_json_bytes(&self, _native: &str, _t: &RivetType) -> bool {
+        false
+    }
+
+    fn is_xml_document(&self, _native: &str) -> bool {
+        false
+    }
+
+    fn own_refusal(
+        &self,
+        _native: &str,
+        _detected: &RivetType,
+        _target: &RivetType,
+    ) -> Option<(&'static str, &'static str)> {
+        None
+    }
+
+    fn native_label<'a>(&self, native: &'a str) -> &'a str {
+        native
+    }
+
+    fn stream_refuses_unread_text(&self, _src: &RivetType) -> bool {
+        false
+    }
+
+    fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An unread engine reads no pair, claims no engine fact and labels a native type as it is written.
+    #[test]
+    fn an_unread_engine_reads_nothing_and_claims_nothing() {
+        let types = UnreadTypes(SourceType::Oracle);
+        assert_eq!(format!("{:?}", types.engine_name()), "Oracle");
+        assert_eq!(types.native_types(), Vec::<String>::new());
+        assert!(!types.reads("number", Kind::I32, Kind::I64));
+        assert!(!types.reads_unmapped("x"));
+        assert!(!types.refuses_time_over_time());
+        assert_eq!(types.decimal_ceiling(), None);
+        assert!(!types.is_never_json_bytes("raw", &RivetType::Binary));
+        assert!(!types.is_xml_document("xml"));
+        assert_eq!(
+            types.own_refusal("time", &RivetType::Date, &RivetType::Json),
+            None
+        );
+        assert_eq!(types.native_label("datetimen"), "datetimen");
+        assert!(!types.stream_refuses_unread_text(&RivetType::Uuid));
+        assert!(types.unordered_text_cursor().is_none());
+    }
+}

@@ -1,89 +1,74 @@
 //! Shrink-only ceilings for the sites that read a credential out of its `Secret`.
 
-use std::path::Path;
+use super::module_layer_guard::Toks;
+use super::seam_bypass_guard::{
+    Product, pattern_sites, pattern_tokens, product_files, src_product,
+};
 
 // Ceilings frozen at 2026-11-10 (fix/secret-newtype): each is a connect or request site that sends the credential. A raise names the new site in its PR body.
-// ratchet-pin: secret-expose-sites (review 2027-02-01) count src/ \.expose\(\)
+// ratchet-pin: secret-expose-sites (review 2027-02-01) sum
 const CEILINGS: &[(&str, usize)] = &[
     ("src/bin/rivet-mcp.rs", 2),
-    ("src/cli/dispatch.rs", 1),
-    ("src/config/gcp_secret.rs", 1),
-    ("src/config/source.rs", 9),
+    // 2026-12-21 1 to 3: two sites were hidden after a cfg(test) module; no new exposure.
+    ("src/cli/dispatch.rs", 3),
+    ("crates/rivet-config/src/config/gcp_secret.rs", 1),
+    ("crates/rivet-config/src/config/source.rs", 9),
     // 2026-11-11 raise 0 to 1: the plaintext gate reads a Secret URL host once (fix/plaintext-refusal-every-sink); shrinks if the gate takes the host from the Secret.
-    ("src/config/url.rs", 1),
-    ("src/destination/azure.rs", 2),
-    ("src/destination/s3.rs", 3),
-    ("src/gcp_auth.rs", 10),
+    ("crates/rivet-config/src/config/url.rs", 1),
+    ("crates/rivet-delivery/src/destination/azure.rs", 2),
+    ("crates/rivet-delivery/src/destination/s3.rs", 3),
+    ("crates/rivet-core/src/gcp_auth.rs", 10),
     ("src/init/yaml_scaffold.rs", 1),
-    ("src/load/bq_rest.rs", 1),
-    ("src/load/clickhouse.rs", 3),
-    ("src/load/mod.rs", 1),
-    ("src/load/snowflake_rest.rs", 4),
-    ("src/notify.rs", 1),
-    ("src/pipeline/apply_cmd.rs", 1),
-    ("src/pipeline/cdc/mod.rs", 1),
-    ("src/pipeline/cdc_job.rs", 6),
-    ("src/pipeline/cdc_release.rs", 2),
-    ("src/pipeline/incarnation.rs", 1),
-    ("src/pipeline/mongo_parallel.rs", 2),
-    ("src/plan/build.rs", 2),
+    ("crates/rivet-load-bigquery/src/bq_rest.rs", 1),
+    // 2026-12-17 raise 3 to 4: the url expose moved from crates/rivet-load/src/load/mod.rs (ceiling 1, deleted) into the ClickHouse target, no new exposure; closes when the loader takes the Secret and exposes only at the request.
+    ("crates/rivet-load-clickhouse/src/clickhouse.rs", 4),
+    ("crates/rivet-load-snowflake/src/snowflake_rest.rs", 4),
+    ("crates/rivet-pipeline/src/notify.rs", 1),
+    ("crates/rivet-pipeline/src/pipeline/apply_cmd.rs", 1),
+    ("crates/rivet-pipeline/src/pipeline/cdc/mod.rs", 1),
+    ("crates/rivet-pipeline/src/pipeline/cdc_job.rs", 5),
+    ("crates/rivet-pipeline/src/pipeline/cdc_release.rs", 2),
+    ("crates/rivet-pipeline/src/pipeline/incarnation.rs", 1),
+    ("crates/rivet-pipeline/src/pipeline/mongo_parallel.rs", 2),
+    ("crates/rivet-plan/src/plan/build.rs", 2),
+    // 2026-12-22: the two sites of src/preflight/mod.rs became this one; no new exposure.
+    ("crates/rivet-plan/src/plan/preflight.rs", 1),
+    // 2026-12-22: the load capture's site moved here from src/preflight/type_report.rs (3 to 2); no new exposure.
+    ("crates/rivet-plan/src/plan/type_probe.rs", 1),
     ("src/preflight/cdc_health.rs", 1),
-    ("src/preflight/mod.rs", 2),
-    ("src/preflight/type_report.rs", 3),
-    ("src/source/cdc/mod.rs", 1),
-    ("src/source/mssql/mod.rs", 1),
-    ("src/source/oracle/mod.rs", 1),
-    ("src/state/copy.rs", 5),
-    ("src/state/load_lease.rs", 1),
-    ("src/state/mod.rs", 5),
-];
+    // 2026-12-21 0 to 3: three sites were hidden after a cfg(test) module; no new exposure.
+    ("src/preflight/doctor.rs", 2),
+    ("src/preflight/type_report.rs", 2),
+    // 2026-12-21 0 to 2: two sites were hidden after a cfg(test) module or declaration; no new exposure.
+    ("crates/rivet-source/src/source/mod.rs", 2),
+    ("crates/rivet-source/src/source/cdc/mod.rs", 1),
+    ("crates/rivet-source-mssql/src/mssql/mod.rs", 1),
+    ("crates/rivet-source-oracle/src/source/oracle/mod.rs", 1),
+    ("crates/rivet-state/src/state/copy.rs", 5),
+    ("crates/rivet-state/src/state/load_lease.rs", 1),
+    ("crates/rivet-state/src/state/mod.rs", 5),
+]; // ratchet-pin: end
 
-fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    for entry in std::fs::read_dir(dir).expect("read src dir") {
-        let path = entry.expect("dir entry").path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
-
-/// The `.expose()` and `Secret::expose` sites of `path` outside its test module.
-fn expose_sites(path: &Path) -> usize {
-    let text = std::fs::read_to_string(path).expect("read source file");
-    let code = [
-        "\n#[cfg(test)]\nmod ",
-        "\n#[cfg(test)]\npub mod ",
-        "\n#[cfg(test)]\npub(crate) mod ",
-    ]
-    .iter()
-    .filter_map(|marker| text.find(marker))
-    .min()
-    .map_or(text.as_str(), |end| &text[..end]);
-    code.matches(".expose()").count() + code.matches("Secret::expose").count()
+/// The `.expose()` calls and `Secret::expose` paths in `t`.
+fn expose_sites(t: &Toks) -> usize {
+    let call = pattern_tokens(". expose ( )");
+    let path = pattern_tokens("Secret :: expose");
+    pattern_sites(&call, t).len() + pattern_sites(&path, t).len()
 }
 
 #[test]
 fn a_secret_is_read_out_only_at_the_listed_sites() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    rust_files(&root.join("src"), &mut files);
+    let files = src_product();
     let mut over = Vec::new();
-    for file in files {
-        let rel = file
-            .strip_prefix(root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        if rel == "src/secret.rs" || rel.contains("/tests/") || rel.ends_with("/tests.rs") {
+    for Product { rel, toks } in &files {
+        if rel == "crates/rivet-core/src/secret.rs" {
             continue;
         }
         let ceiling = CEILINGS
             .iter()
-            .find(|(p, _)| *p == rel)
+            .find(|(p, _)| p == rel)
             .map_or(0, |(_, n)| *n);
-        let found = expose_sites(&file);
+        let found = expose_sites(toks);
         if found > ceiling {
             over.push(format!("{rel}: {found} .expose() sites, ceiling {ceiling}"));
         }
@@ -96,23 +81,9 @@ fn a_secret_is_read_out_only_at_the_listed_sites() {
 }
 
 #[test]
-fn a_zeroized_text_credential_is_a_secret_everywhere_outside_its_module() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    rust_files(&root.join("src"), &mut files);
-    let raw: Vec<String> = files
-        .iter()
-        .filter(|f| !f.ends_with("src/secret.rs"))
-        .filter(|f| {
-            let text = std::fs::read_to_string(f).expect("read source file");
-            text.lines()
-                .any(|l| !l.trim_start().starts_with("//") && l.contains("Zeroizing<String>"))
-        })
-        .map(|f| f.strip_prefix(root).unwrap().display().to_string())
-        .collect();
-    assert_eq!(
-        raw,
-        Vec::<String>::new(),
-        "a text credential is held as Zeroizing<String> instead of a Secret"
-    );
+fn a_site_after_a_test_module_that_holds_a_lone_brace_is_counted() {
+    let text = "#[cfg(test)]\nmod tests { const OPEN: char = '{'; fn t(s: &Secret) { s.expose(); } }\nfn after(s: &Secret) { s.expose(); s.map(Secret::expose); }\n// s.expose()\n";
+    let files = product_files(&[("src/a.rs".to_string(), text.to_string())]);
+    let sites: Vec<usize> = files.iter().map(|f| expose_sites(&f.toks)).collect();
+    assert_eq!(sites, [2]);
 }

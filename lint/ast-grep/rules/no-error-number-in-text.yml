@@ -1,0 +1,26 @@
+id: no-error-number-in-text
+language: rust
+severity: error
+message: "a server's error number searched in text: ask the driver's typed number (absent_object, rule_of, the driver's own code)"
+files:
+  - "src/**"
+  - "crates/**"
+rule:
+  kind: string_literal
+  regex: '(?:ORA-\d|\bERROR \d{4}\b|\bcode: \d|\bSQLSTATE\b)'
+  inside:
+    kind: arguments
+    follows:
+      kind: field_expression
+      has:
+        field: field
+        regex: '^(?:contains|starts_with|ends_with|find|rfind|matches|match_indices|split_once|strip_prefix)$'
+  not:
+    inside:
+      any:
+        - kind: macro_invocation
+        - kind: mod_item
+          has:
+            field: name
+            regex: 'tests?$'
+      stopBy: end

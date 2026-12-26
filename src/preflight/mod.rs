@@ -1,21 +1,12 @@
-mod analysis;
-pub(crate) use analysis::overlay_measured_rows;
-#[allow(unused_imports)]
-pub(crate) use postgres::table_from_simple_query;
+use crate::plan::analysis;
 pub(crate) mod cdc_health;
-pub(crate) mod cursor_expr;
 mod doctor;
-pub mod key_admission;
-mod mongo;
-mod mssql;
-mod mysql;
-#[cfg(feature = "oracle")]
-mod oracle;
-mod postgres;
-mod schema_error;
+pub use rivet_load::facade::key_admission;
 pub mod type_report;
+pub use rivet_load::facade::type_report::load_type_reports;
 
-pub(crate) use analysis::chunk_sparsity_from_counts;
+pub(crate) use crate::plan::diagnostic::ExportDiagnostic;
+pub use crate::plan::diagnostic::HealthVerdict;
 #[cfg(test)]
 use analysis::{
     build_suggestion, check_connection_limit, check_dense_surrogate_cost,
@@ -24,165 +15,11 @@ use analysis::{
 };
 #[allow(unused_imports)]
 pub use doctor::{RunPlanProbe, doctor};
-// Reused at the run-time connect seam (src/pipeline/single.rs) so a failed
-// `rivet run` carries the same category + remediation hint `rivet doctor` gives.
-pub(crate) use doctor::{categorize_source_error, source_error_hint};
-#[cfg(test)]
-use postgres::{extract_scan_type, parse_pg_row_estimate};
 
-use serde::Serialize;
-
-use crate::config::{Config, ExportConfig, SourceType};
+use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::types::policy::TypePolicy;
 use crate::types::target::{ExportTarget, TargetStatus};
-
-/// Serializes lowercase ("efficient"/"acceptable"/"degraded"/"unsafe") so `rivet check --json` consumers (CI gates, orchestrators) match on a stable, case-insensitive token rather than the SHOUTING `Display` form used in the human-readable table.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum HealthVerdict {
-    Efficient,
-    Acceptable,
-    Degraded,
-    Unsafe,
-}
-
-impl std::fmt::Display for HealthVerdict {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Efficient => write!(f, "EFFICIENT"),
-            Self::Acceptable => write!(f, "ACCEPTABLE"),
-            Self::Degraded => write!(f, "DEGRADED"),
-            Self::Unsafe => write!(f, "UNSAFE"),
-        }
-    }
-}
-
-pub(crate) struct ExportDiagnostic {
-    pub export_name: String,
-    pub strategy: String,
-    pub mode: String,
-    pub cursor_column: Option<String>,
-    pub row_estimate: Option<i64>,
-    /// WHERE the row figure came from (#149): `measured YYYY-MM-DD` when the state store's freshest successful actual replaced the catalog, else `catalog estimate` (with the set-aside said when a stale divergent actual was skipped).
-    pub row_source: Option<String>,
-    /// Average bytes per row from catalog/plan stats (PG EXPLAIN `width`, MSSQL `dm_db_partition_stats` pages/row).
-    pub avg_row_bytes: Option<i64>,
-    pub cursor_min: Option<String>,
-    pub cursor_max: Option<String>,
-    pub scan_type: Option<String>,
-    pub uses_index: bool,
-    pub verdict: HealthVerdict,
-    pub recommended_profile: &'static str,
-    pub recommended_parallel: (u32, &'static str),
-    pub warnings: Vec<analysis::Warning>,
-    pub suggestion: Option<String>,
-    /// The three `collect_warnings` inputs NOT otherwise on the diagnostic.
-    pub chunk_min: Option<String>,
-    pub chunk_max: Option<String>,
-    pub db_max_connections: Option<u32>,
-}
-
-impl Serialize for ExportDiagnostic {
-    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        use serde::ser::SerializeMap;
-
-        #[derive(Serialize)]
-        struct RecommendedParallel {
-            level: u32,
-            reason: &'static str,
-        }
-        #[derive(Serialize)]
-        struct Capabilities {
-            uses_index: bool,
-            has_cursor: bool,
-            can_parallel: bool,
-        }
-
-        let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("export_name", &self.export_name)?;
-        map.serialize_entry("strategy", &self.strategy)?;
-        map.serialize_entry("mode", &self.mode)?;
-        if let Some(v) = &self.cursor_column {
-            map.serialize_entry("cursor_column", v)?;
-        }
-        if let Some(v) = &self.row_estimate {
-            map.serialize_entry("row_estimate", v)?;
-            if let Some(src) = &self.row_source {
-                map.serialize_entry("row_source", src)?;
-            }
-        }
-        if let Some(v) = &self.avg_row_bytes {
-            map.serialize_entry("avg_row_bytes", v)?;
-        }
-        if let Some(v) = &self.cursor_min {
-            map.serialize_entry("cursor_min", v)?;
-        }
-        if let Some(v) = &self.cursor_max {
-            map.serialize_entry("cursor_max", v)?;
-        }
-        if let Some(v) = &self.scan_type {
-            map.serialize_entry("scan_type", v)?;
-        }
-        map.serialize_entry("uses_index", &self.uses_index)?;
-        map.serialize_entry("verdict", &self.verdict)?;
-        map.serialize_entry("recommended_profile", &self.recommended_profile)?;
-        map.serialize_entry(
-            "recommended_parallel",
-            &RecommendedParallel {
-                level: self.recommended_parallel.0,
-                reason: self.recommended_parallel.1,
-            },
-        )?;
-        map.serialize_entry("warnings", &self.warnings)?;
-        if let Some(v) = &self.suggestion {
-            map.serialize_entry("suggestion", v)?;
-        }
-        map.serialize_entry(
-            "capabilities",
-            &Capabilities {
-                uses_index: self.uses_index,
-                has_cursor: self.cursor_column.is_some(),
-                can_parallel: self.recommended_parallel.0 > 1,
-            },
-        )?;
-        map.end()
-    }
-}
-
-/// Return the diagnostic for a single export without printing anything.
-pub(crate) fn get_export_diagnostic(
-    config: &Config,
-    export: &ExportConfig,
-) -> Result<ExportDiagnostic> {
-    let url = config.source.resolve_url()?;
-    let url = url.expose();
-    let tls = config.source.tls.as_ref();
-    crate::source::warn_if_tls_disabled(&config.source);
-    match config.source.source_type {
-        SourceType::Postgres => {
-            postgres::diagnose_export_pg(url, tls, export, config.source.columns_from_grants())
-        }
-        SourceType::Mysql => {
-            mysql::diagnose_export_mysql(url, tls, export, config.source.columns_from_grants())
-        }
-        SourceType::Mssql => {
-            mssql::diagnose_export_mssql(url, tls, export, config.source.columns_from_grants())
-        }
-        #[cfg(feature = "oracle")]
-        SourceType::Oracle => {
-            oracle::diagnose_export_oracle(url, tls, export, config.source.columns_from_grants())
-        }
-        #[cfg(not(feature = "oracle"))]
-        SourceType::Oracle => Err(crate::source::oracle_feature_missing()),
-        SourceType::Mongo => {
-            mongo::diagnose_export_mongo(url, tls, export, config.source.mongo.as_ref())
-        }
-    }
-}
 
 /// Dedup identity for a destination, shared by `check`'s credential probe and `doctor`'s write probe.
 fn destination_identity(d: &crate::config::DestinationConfig) -> String {
@@ -267,17 +104,6 @@ impl TargetFailTally {
     }
 }
 
-/// Build one [`ExportDiagnostic`] per export via `diagnose`, collecting them (or short-circuiting on the first error).
-pub(super) fn collect_diagnostics<F>(
-    exports: &[&ExportConfig],
-    mut diagnose: F,
-) -> Result<Vec<ExportDiagnostic>>
-where
-    F: FnMut(&ExportConfig) -> Result<ExportDiagnostic>,
-{
-    exports.iter().map(|&e| diagnose(e)).collect()
-}
-
 /// The exports in this config the PLANNER would refuse, each with its reason.
 pub(crate) fn unplannable_exports(exports: &[&ExportConfig]) -> Vec<String> {
     exports
@@ -323,7 +149,7 @@ fn one_pass_note(
 
 /// Whether the plan `check` ran already admitted this batch export, its `columns:` first-row probe included.
 fn admitted_by_plan(export: &ExportConfig, strategies: &PlannedStrategies) -> bool {
-    !type_report::is_stream(export)
+    !crate::plan::type_probe::is_stream(export)
         && seeded!(
             "check-reprobes-an-admitted-override",
             false,
@@ -402,27 +228,10 @@ pub fn check(
         );
     }
 
-    let url = config.source.resolve_url()?;
-
-    let url = url.expose();
-    let tls = config.source.tls.as_ref();
-    crate::source::warn_if_tls_disabled(&config.source);
     let planned = exports_as_planned(&exports, strategies);
     let described: Vec<&ExportConfig> = planned.iter().collect();
-    let grants = config.source.columns_from_grants();
-    let diagnostics: Vec<ExportDiagnostic> = match config.source.source_type {
-        SourceType::Postgres => postgres::check_postgres(url, tls, &described, grants)?,
-        SourceType::Mysql => mysql::check_mysql(url, tls, &described, grants)?,
-        SourceType::Mssql => mssql::check_mssql(url, tls, &described, grants)?,
-        #[cfg(feature = "oracle")]
-        SourceType::Oracle => oracle::check_oracle(url, tls, &described, grants)?,
-        #[cfg(not(feature = "oracle"))]
-        SourceType::Oracle => return Err(crate::source::oracle_feature_missing()),
-        SourceType::Mongo => {
-            mongo::check_mongo(url, tls, &described, config.source.mongo.as_ref())?
-        }
-    };
-    let mut diagnostics = diagnostics;
+    let mut diagnostics =
+        crate::plan::preflight::diagnose_exports(crate::engines::ENGINES, &config, &described)?;
     if let Ok(state) = crate::state::StateStore::open(config_path) {
         for d in &mut diagnostics {
             if let Some(e) = described.iter().find(|e| e.name == d.export_name) {
@@ -445,7 +254,7 @@ pub fn check(
                 seeded!(
                     "column-grants-boundary-unsaid",
                     "",
-                    crate::source::columns_from_grants_boundary(config.source.source_type)
+                    crate::engines::of(config.source.source_type).columns_from_grants_boundary()
                 )
             );
         }
@@ -640,7 +449,7 @@ fn warn_unbuilt_report(
     }
     log::warn!("type report for '{name}' failed: {err:#}");
     *failed += 1;
-    write_unbuilt_diagnostic(&mut std::io::stdout(), by_export, name)
+    write_unbuilt_diagnostic(&mut rivet_core::facade::console::stdout(), by_export, name)
 }
 
 /// Whether a type report's failure is the catalog verdict that the change stream cannot capture the table, which check stops on as the run does; every other failure stays a warning.
@@ -651,93 +460,6 @@ fn stream_table_refused(err: &anyhow::Error) -> bool {
 /// `--strict` fails when any export's type report could not be built.
 fn strict_fails_on_unbuilt_reports(strict: bool, reports_failed: usize) -> bool {
     strict && reports_failed > 0
-}
-
-/// One type report per export unit against `target`, typed from the load spec `rivet run` recorded in the state DB, so `rivet load` never reads the source.
-pub fn load_type_reports(
-    config: &Config,
-    state: &crate::state::StateStore,
-    target: ExportTarget,
-    keep: &dyn Fn(&crate::config::ExportConfig, Option<&str>) -> bool,
-) -> Result<(
-    Vec<type_report::ExportTypeReport>,
-    crate::plan::load_settings::RecordedKeys,
-)> {
-    let policy = TypePolicy::warn_only();
-    let declared = crate::config::declared_exports(config, None)?;
-    let mut out = Vec::with_capacity(config.exports.len());
-    let mut keys = crate::plan::load_settings::RecordedKeys::new();
-    let mut failures: Vec<String> = Vec::new();
-    for export in &declared {
-        let units: Vec<Option<String>> = match export.multiplex_tables() {
-            Some(tables) => tables.iter().cloned().map(Some).collect(),
-            None => vec![None],
-        };
-        for unit in units.into_iter().filter(|u| keep(export, u.as_deref())) {
-            let source = state.spec_source(
-                config.source.try_state_key().ok(),
-                &export.name,
-                unit.as_deref(),
-            )?;
-            match state.load_spec(&export.name, unit.as_deref(), &source) {
-                Ok(Some(spec)) if !spec.columns.is_empty() => {
-                    let mappings = spec.columns.iter().map(|c| c.to_mapping()).collect();
-                    let finer = spec.finer_than_microsecond_columns();
-                    if let Some(pk) = spec.primary_key {
-                        keys.insert((export.name.clone(), unit.clone()), pk);
-                    }
-                    out.push(type_report::report_from_mappings(
-                        export,
-                        unit,
-                        mappings,
-                        &policy,
-                        Some(target),
-                        &finer,
-                    ));
-                }
-                Ok(_) => failures.push(format!(
-                    "export '{}'{}: no column types recorded in the state DB — run \
-                     `rivet run` for this export first",
-                    export.name,
-                    unit.as_deref()
-                        .map(|t| format!(" table '{t}'"))
-                        .unwrap_or_default()
-                )),
-                Err(e) if seeded!("load-refusal-not-journaled", true, false) => {
-                    failures.push(format!(
-                        "export '{}': reading its load spec from the state DB: {e:#}",
-                        export.name
-                    ))
-                }
-                Err(e) => {
-                    return Err(crate::error::recoded(
-                        &e,
-                        crate::error::codes::STATE_BACKEND_FAILED,
-                        format!(
-                            "export '{}': reading its load spec from the state DB: {e:#}",
-                            export.name
-                        ),
-                    ));
-                }
-            }
-        }
-    }
-    if !failures.is_empty() {
-        let message = format!(
-            "{} export(s) could not be typed for the {} load, and a table that cannot \
-                 be typed must not silently not-load:\n  - {}",
-            failures.len(),
-            target.label(),
-            failures.join("\n  - ")
-        );
-        if seeded!("load-refusal-not-journaled", true, false) {
-            crate::rivet_bail!(crate::error::codes::LOAD_SPEC_MISSING, "{message}");
-        }
-        return Err(anyhow::Error::new(crate::error::Refused(
-            crate::error::coded(crate::error::codes::LOAD_SPEC_MISSING, message),
-        )));
-    }
-    Ok((out, keys))
 }
 
 /// Emit one export's `--json` line: the type report (`export`/`columns`/ `violations`/…) with the per-export DIAGNOSTIC verdict attached under a new `"diagnostic"` key.
@@ -830,7 +552,7 @@ mod tests {
         ] {
             assert!(settle(coded(other, "other")).is_ok(), "{}", other.id);
         }
-        assert!(settle(anyhow::anyhow!("plain")).is_ok());
+        assert!(settle(test_anyhow!("plain")).is_ok());
         assert_eq!(failed, 3, "the refusal is not counted, each warning is");
     }
 
@@ -900,10 +622,12 @@ mod tests {
         );
     }
     use super::*;
-    use crate::config::{DestinationConfig, DestinationType, ExportConfig, ExportMode, FormatType};
-    use doctor::{
-        categorize_dest_error, categorize_source_error, destination_error_hint, source_error_hint,
+    use crate::config::capability::EngineCapabilities as _;
+    use crate::config::{
+        DestinationConfig, DestinationType, ExportConfig, ExportMode, FormatType, SourceType,
     };
+    use crate::error::{categorize_source_error, source_error_hint};
+    use doctor::{categorize_dest_error, destination_error_hint};
     use serde_json::Value;
 
     fn make_export(name: &str, mode: ExportMode, cursor: Option<&str>) -> ExportConfig {
@@ -939,8 +663,14 @@ mod tests {
             recommended_profile: "safe",
             recommended_parallel: (4, "large indexed dataset"),
             warnings: vec![
-                analysis::Warning::new(analysis::Severity::Medium, "Sparse key range".to_string()),
-                analysis::Warning::new(analysis::Severity::High, "memory risk".to_string()),
+                crate::plan::diagnostic::Warning::new(
+                    crate::plan::diagnostic::Severity::Medium,
+                    "Sparse key range".to_string(),
+                ),
+                crate::plan::diagnostic::Warning::new(
+                    crate::plan::diagnostic::Severity::High,
+                    "memory risk".to_string(),
+                ),
             ],
             suggestion: Some("create an index".to_string()),
             chunk_min: None,
@@ -1240,7 +970,7 @@ mod tests {
             .expect("no spec recorded");
         crate::error::assert_coded(&missing, "RIVET_LOAD_SPEC_MISSING", 5);
         assert!(
-            missing.is::<crate::load::Refused>(),
+            missing.is::<crate::error::Refused>(),
             "a missing spec is the load's own stop: {missing:#}"
         );
 
@@ -1250,7 +980,7 @@ mod tests {
             .expect("the spec table is gone");
         crate::error::assert_coded(&fault, "RIVET_STATE_BACKEND_FAILED", 1);
         assert!(
-            !fault.is::<crate::load::Refused>(),
+            !fault.is::<crate::error::Refused>(),
             "a state fault is not a refusal: {fault:#}"
         );
         assert!(
@@ -1331,33 +1061,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_pg_row_estimate_from_sort_plan() {
-        let plan = "Sort  (cost=12345.67..12456.78 rows=1000455 width=50)\n  ->  Seq Scan on orders  (cost=0.00..8765.43 rows=1000455 width=50)";
-        assert_eq!(parse_pg_row_estimate(plan), Some(1_000_455));
-    }
-
-    #[test]
-    fn parse_pg_row_estimate_from_index_scan() {
-        let plan =
-            "Index Scan using idx_updated on orders  (cost=0.42..81676.36 rows=500000 width=50)";
-        assert_eq!(parse_pg_row_estimate(plan), Some(500_000));
-    }
-
-    #[test]
-    fn extract_scan_type_detects_seq_scan() {
-        let plan = "Sort  (cost=...)\n  ->  Seq Scan on users  (cost=...)";
-        let st = extract_scan_type(plan);
-        assert!(st.contains("Seq Scan"), "expected Seq Scan, got: {st}");
-    }
-
-    #[test]
-    fn extract_scan_type_detects_index_scan() {
-        let plan = "Index Scan using users_pkey on users  (cost=0.42..123.45 rows=100 width=50)";
-        let st = extract_scan_type(plan);
-        assert!(st.contains("Index Scan"), "expected Index Scan, got: {st}");
-    }
-
-    #[test]
     fn suggestion_for_efficient_verdict_is_none() {
         let e = make_export("t", ExportMode::Full, None);
         let s = build_suggestion(&HealthVerdict::Efficient, Some(1000), true, &e);
@@ -1379,7 +1082,7 @@ mod tests {
     }
 
     fn src_err(msg: &str) -> &'static str {
-        categorize_source_error(&anyhow::anyhow!("{}", msg))
+        categorize_source_error(&test_anyhow!("{}", msg))
     }
 
     #[test]
@@ -1420,7 +1123,7 @@ mod tests {
     fn source_dns_translate_host_is_connectivity() {
         let seen = crate::connect::describe_connect_error(
             "postgresql://u:p@db.bad:5432/db",
-            anyhow::anyhow!("could not translate host name \"db.bad\" to address"),
+            test_anyhow!("could not translate host name \"db.bad\" to address"),
         );
         assert_eq!(categorize_source_error(&seen), "connectivity error");
     }
@@ -1429,7 +1132,7 @@ mod tests {
     fn source_name_not_known_is_connectivity() {
         let seen = crate::connect::describe_connect_error(
             "postgresql://u:p@db.bad:5432/db",
-            anyhow::anyhow!("Name or service not known"),
+            test_anyhow!("Name or service not known"),
         );
         assert_eq!(categorize_source_error(&seen), "connectivity error");
     }
@@ -1449,7 +1152,7 @@ mod tests {
 
     fn dest_err(msg: &str, dtype: DestinationType) -> &'static str {
         let cfg = dest_config(dtype);
-        categorize_dest_error(&anyhow::anyhow!("{}", msg), &cfg)
+        categorize_dest_error(&test_anyhow!("{}", msg), &cfg)
     }
 
     fn local_dest(path: &str) -> DestinationConfig {
@@ -1950,13 +1653,13 @@ mod tests {
     }
 
     fn src_hint(msg: &str, st: SourceType) -> Option<&'static str> {
-        let err = anyhow::anyhow!("{}", msg);
+        let err = test_anyhow!("{}", msg);
         let cat = categorize_source_error(&err);
-        source_error_hint(cat, &err, &st)
+        source_error_hint(cat, &err, st.connect_hints())
     }
 
     fn dest_hint(msg: &str, dt: DestinationType) -> Option<&'static str> {
-        let err = anyhow::anyhow!("{}", msg);
+        let err = test_anyhow!("{}", msg);
         let dest = DestinationConfig {
             destination_type: dt,
             bucket: Some("b".into()),
@@ -2026,7 +1729,7 @@ mod tests {
 
     #[test]
     fn categorize_dest_error_sas_expired_message_returns_sas_expired_category() {
-        let err = anyhow::anyhow!(
+        let err = test_anyhow!(
             "Azure SAS token already expired (se=2024-01-01T00:00:00Z). Generate a new SAS and re-export."
         );
         let dest = DestinationConfig {

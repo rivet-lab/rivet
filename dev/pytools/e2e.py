@@ -39,7 +39,7 @@ WHAT THE BASH GOT WRONG (each marked `DEVIATION:` at its site)
    exactly that for MySQL. Replaced by the PG doctrine: a TCP connect to the
    address rivet dials, plus a real `mysqladmin ping` at that address when the
    client is on `$PATH`.
-3. **`grep -q "MATCH"` also matches "MISMATCH".** `src/pipeline/summary.rs:695`
+3. **`grep -q "MATCH"` also matches "MISMATCH".** `crates/rivet-pipeline/src/pipeline/summary.rs:695`
    prints `MATCH (n/m)` or `MISMATCH (exported X vs source Y)`, so the three
    `reconcile … MATCH` cells passed on a genuine reconcile MISMATCH — the exact
    failure they exist to catch. Now `(?<!MIS)MATCH`.
@@ -70,7 +70,7 @@ WHAT THE BASH GOT WRONG (each marked `DEVIATION:` at its site)
    `finally`, which is what bash's heredoc was standing in for; the four cells now
    run the invocation form the assertions assume.
 8. **`sleep 1` between the two `recovery_full` runs** was there so the two runs'
-   parts got distinct filenames — but `src/pipeline/single.rs:386` stamps parts
+   parts got distinct filenames — but `crates/rivet-pipeline/src/pipeline/single.rs:386` stamps parts
    `%Y%m%d_%H%M%S_%3f`, i.e. milliseconds, so the sleep only guaranteed the cell
    can no longer catch a regression back to second granularity (the inverted-sleep
    class in the process rules, which cost this repo 3-of-6 lost incremental deltas). Gone.
@@ -598,14 +598,15 @@ exports:
 """
 
 
-def _conn_yaml(source_type: str, url_env: str, name: str, parallel: int) -> str:
+def _conn_yaml(source_type: str, url_env: str, name: str, parallel: int,
+               query: str = "SELECT id FROM users") -> str:
     """The four section-14 heredocs, which differ only in engine and `parallel`."""
     return f"""source:
   type: {source_type}
   url_env: {url_env}
 exports:
   - name: {name}
-    query: "SELECT id FROM users"
+    query: "{query}"
     mode: chunked
     chunk_column: id
     chunk_size: 100000
@@ -742,7 +743,7 @@ def phase_4_pg_options(ctx: Ctx) -> None:
     assert_file_exists(t, f"{OUT}/pg_users_zstd_*.parquet", "PG zstd file")
 
     # csv + compression is a silent no-op the manifest would lie about, so the
-    # config loader rejects it (src/config/mod.rs::check_csv_compression). Assert
+    # config loader rejects it (crates/rivet-config/src/config/mod.rs::check_csv_compression). Assert
     # the loud rejection on a standalone bad config — it can't live in
     # pg_e2e.yaml or the whole config would fail to parse and poison every other
     # PG export.
@@ -866,7 +867,7 @@ def phase_10_params(ctx: Ctx) -> None:
 
 # DEVIATION (docstring #3): `grep -q "MATCH"` matches "MISMATCH" as a substring,
 # so the cell that exists to catch a reconcile mismatch passed on one.
-# src/pipeline/summary.rs:695 prints exactly `MATCH (n/m)` / `MISMATCH (…)`.
+# crates/rivet-pipeline/src/pipeline/summary.rs:695 prints exactly `MATCH (n/m)` / `MISMATCH (…)`.
 _MATCH = re.compile(r"(?<!MIS)MATCH")
 
 
@@ -891,7 +892,7 @@ def phase_11_reconcile(ctx: Ctx) -> None:
             t.ok(label)
         else:
             t.bad(label)
-            _why(p)  # a genuine MISMATCH exits 3 (src/pipeline/job.rs:458)
+            _why(p)  # a genuine MISMATCH exits 3 (crates/rivet-pipeline/src/pipeline/job.rs:458)
 
     # Incremental should skip reconciliation (no MATCH/MISMATCH in output).
     #
@@ -917,7 +918,7 @@ def phase_12_recovery(ctx: Ctx) -> None:
              "--reconcile")
     count1 = len(matches(f"{OUT}/recovery_full_*.parquet"))
     # DEVIATION (docstring #8): the bash slept 1s here so the two runs' parts got
-    # distinct names. src/pipeline/single.rs:386 stamps `%Y%m%d_%H%M%S_%3f`, so the
+    # distinct names. crates/rivet-pipeline/src/pipeline/single.rs:386 stamps `%Y%m%d_%H%M%S_%3f`, so the
     # sleep bought nothing except immunity to a regression back to second
     # granularity — the shape that already cost this repo 3-of-6 deltas.
     ctx.cell("recovery full run2", "run", "--config", cfg, "--export", "recovery_full",
@@ -973,7 +974,7 @@ def phase_12_recovery(ctx: Ctx) -> None:
     # one waits on ANOTHER PROCESS's durability, not on a filename stamp.)
     time.sleep(0.5)
     p = ctx.run("metrics", "--config", cfg, "--export", "recovery_full", "--last", "10")
-    # An empty history prints "No metrics recorded yet." (src/pipeline/cli.rs:343),
+    # An empty history prints "No metrics recorded yet." (crates/rivet-pipeline/src/pipeline/cli.rs:343),
     # which does not contain the export name — so the needle really is a data row.
     # Exit status added: a `metrics` that errored out proves nothing either way.
     if p.ok and "recovery_full" in p.out:
@@ -989,7 +990,7 @@ def phase_13_config_validation(ctx: Ctx) -> None:
     with inline_config(MISPLACED_FIELD_YAML, "misplaced_field") as cfg_path:
         out = ctx.run("run", "--config", cfg_path).out
     # `grep -q "source.tuning"` — the `.` was an unescaped wildcard; the real
-    # message (src/config/mod.rs:343) contains the literal `'source.tuning:'`, so
+    # message (crates/rivet-config/src/config/mod.rs:343) contains the literal `'source.tuning:'`, so
     # a substring test is the same verdict, strictly stricter.
     if "source.tuning" in out:
         ctx.t.ok("misplaced field detection")
@@ -1000,9 +1001,43 @@ def phase_13_config_validation(ctx: Ctx) -> None:
 _CONN_WARNING = re.compile(r"meets or exceeds|check skipped", re.I)
 
 
+_SMALL_LIMIT = 50
+_SMALL_PORT = {"postgres": 5498, "mysql": 3398}
+_SMALL_RUN = {
+    "postgres": (5432, ["-e", "POSTGRES_USER=rivet", "-e", "POSTGRES_PASSWORD=rivet"],
+                 ["-c", f"max_connections={_SMALL_LIMIT}"], ["pg_isready", "-h", "127.0.0.1", "-U", "rivet"]),
+    "mysql": (3306, ["-e", "MYSQL_ROOT_PASSWORD=rivet", "-e", "MYSQL_DATABASE=rivet",
+                     "-e", "MYSQL_USER=rivet", "-e", "MYSQL_PASSWORD=rivet"],
+              ["--default-authentication-plugin=mysql_native_password", f"--max-connections={_SMALL_LIMIT}"],
+              ["mysqladmin", "ping", "-h", "127.0.0.1", "-urivet", "-privet"]),
+}
+
+
+@contextmanager
+def _small_server(service: str) -> Iterator[str]:
+    """The URL of a throwaway `service` that admits `_SMALL_LIMIT` connections, below the most `parallel` takes."""
+    inner, env, args, ready = _SMALL_RUN[service]
+    port, name = _SMALL_PORT[service], f"rivet-e2e-small-{service}"
+    image = shell.compose("config", "--images", service).check(f"image of {service}").stdout.split()[0]
+    shell.docker("rm", "-f", "-v", name)
+    try:
+        shell.docker("run", "-d", "--name", name, *env, *shell.loopback_publish(port, inner), image,
+                     *args).check(f"docker run {image}")
+        deadline = time.monotonic() + 120
+        while not shell.docker("exec", name, *ready).ok:
+            if time.monotonic() > deadline:
+                raise shell.Fail(f"{name} did not answer in 120 s")
+            time.sleep(1)
+        yield f"{'postgresql' if service == 'postgres' else service}://rivet:rivet@127.0.0.1:{port}/rivet"
+    finally:
+        shell.docker("rm", "-f", "-v", name)
+
+
 def _conn_limit_cells(ctx: Ctx, engine: str, source_type: str, url_env: str,
                       safe_name: str, high_name: str) -> None:
-    """The parallel=2 (no warning) / parallel=999 (warning + numbers) triple.
+    """The parallel=2 (no warning) / parallel=64 (warning + numbers) triple.
+
+    64 is the most `parallel` takes, so the warning is read against a server that admits fewer (`_small_server`).
 
     The PG and MySQL blocks in the bash are the same six labels with a different
     prefix, so `engine` derives all of them instead of duplicating the strings.
@@ -1024,13 +1059,15 @@ def _conn_limit_cells(ctx: Ctx, engine: str, source_type: str, url_env: str,
     else:
         t.ok(f"{engine} check: no connection warning at parallel=2")
 
-    with inline_config(_conn_yaml(source_type, url_env, high_name, 999), high_name) as cfg_path:
-        out = ctx.run("check", "--config", cfg_path).out
+    with _small_server(source_type) as os.environ["RIVET_E2E_SMALL_URL"]:
+        small = _conn_yaml(source_type, "RIVET_E2E_SMALL_URL", high_name, 64, "SELECT 1 AS id")
+        with inline_config(small, high_name) as cfg_path:
+            out = ctx.run("check", "--config", cfg_path).out
     if re.search(r"meets or exceeds", out, re.I):
-        t.ok(f"{engine} check: connection limit warning at parallel=999")
+        t.ok(f"{engine} check: connection limit warning at parallel=64")
     else:
-        t.bad(f"{engine} check: expected 'meets or exceeds' warning at parallel=999")
-    if re.search(r"max_connections", out, re.I):
+        t.bad(f"{engine} check: expected 'meets or exceeds' warning at parallel=64")
+    if f"max_connections={_SMALL_LIMIT}" in out:
         t.ok(f"{engine} check: max_connections value present in warning")
     else:
         t.bad(f"{engine} check: max_connections value missing from warning")
@@ -1040,7 +1077,7 @@ def phase_14_conn_limits(ctx: Ctx) -> None:
     section("14. Preflight — connection limit warnings")
 
     # PG: parallel well below max_connections (default 100) — no warning expected;
-    # then parallel >= max_connections (999 >> 100) — must warn with exact numbers.
+    # then parallel=64 on a server that admits 50 — must warn with exact numbers.
     _conn_limit_cells(ctx, "PG", "postgres", "RIVET_PG_URL",
                       "check_conn_safe", "check_conn_high")
 
@@ -1048,10 +1085,10 @@ def phase_14_conn_limits(ctx: Ctx) -> None:
         ctx.t.skip("MySQL check: connection limit warning (MySQL not running)")
         ctx.t.skip("MySQL check: max_connections value present")
         ctx.t.skip("MySQL check: no connection warning at parallel=2")
-        ctx.t.skip("MySQL check: max_connections value at parallel=999")
+        ctx.t.skip("MySQL check: max_connections value at parallel=64")
         return
 
-    # MySQL: below max_connections (default 151), then 999 >> 151 — must warn.
+    # MySQL: below max_connections (default 151), then 64 on a server that admits 50 — must warn.
     _conn_limit_cells(ctx, "MySQL", "mysql", "RIVET_MYSQL_URL",
                       "mysql_check_conn_safe", "mysql_check_conn_high")
 

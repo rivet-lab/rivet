@@ -13,7 +13,7 @@
 //!
 //! Measured on the tree that shipped it (2026-08-14): 18,670 mutants without
 //! the entry, 102 with it — 99.5% of the corpus gone, including EVERY mutant in
-//! `src/pipeline/run.rs`, `pool.rs`, `governor.rs` and `src/tuning/adaptive.rs`.
+//! `crates/rivet-pipeline/src/pipeline/run.rs`, `pool.rs`, `governor.rs` and `crates/rivet-config/src/tuning/adaptive.rs`.
 //! The PR gate ran `cargo mutants --in-diff` against a 2,265-line diff, printed
 //! `INFO No mutants to filter`, and exited 0 in 23 seconds on all eight CI runs
 //! of #227/#229/#230. It is `continue-on-error: true`, so it could not have
@@ -32,8 +32,8 @@
 //!   triage claim — it says "this mutant is equivalent, ignore it" about
 //!   nothing, and the mutant it meant to triage is still graded);
 //! * does an entry match mutants at more than one SITE — `(file, function)`,
-//!   not the bare name (`density_probe` is defined in both src/init/mysql.rs
-//!   and src/init/postgres.rs, so a name-keyed answer says "one function" for
+//!   not the bare name (`density_probe` is defined in both crates/rivet-source-mysql/src/mysql/init.rs
+//!   and crates/rivet-source-pg/src/source/postgres/init.rs, so a name-keyed answer says "one function" for
 //!   an entry reaching two modules)? Entries that legitimately span files are
 //!   declared in that script's `MULTI_SITE_OK`, which NAMES THE FILES the entry
 //!   may reach along with the reason one triage argument covers them: a bare
@@ -251,27 +251,27 @@ fn exclude_patterns_are_not_over_broad() {
     const UNRELATED: &[&str] = &[
         // Operator mutants whose function name merely SHARES A PREFIX with an
         // excluded one: `in check` must not mean `in check_*`.
-        "src/resource.rs:103:21: replace == with != in check_memory",
+        "crates/rivet-core/src/resource.rs:103:21: replace == with != in check_memory",
         "src/cli/dispatch.rs:35:45: replace == with != in check_export_selection",
-        "src/preflight/analysis.rs:410:13: replace == with != in check_sparse_range",
-        "src/pipeline/run.rs:642:14: replace == with != in run_waves",
+        "crates/rivet-plan/src/plan/analysis.rs:410:13: replace == with != in check_sparse_range",
+        "crates/rivet-pipeline/src/pipeline/run.rs:642:14: replace == with != in run_waves",
         // Other operator shapes: a bare `replace && with `, `replace < with <=`
         // or `replace || with &&` fragment matches these.
-        "src/plan/waves.rs:109:38: replace && with || in pack",
-        "src/manifest.rs:119:52: replace && with || in identity_family",
-        "src/pipeline/run.rs:651:33: replace || with && in run_waves",
-        "src/tuning/adaptive.rs:251:31: replace < with <= in GovernorState::observe",
-        "src/plan/waves.rs:112:21: replace += with *= in pack",
+        "crates/rivet-plan/src/plan/waves.rs:109:38: replace && with || in pack",
+        "crates/rivet-delivery/src/manifest.rs:119:52: replace && with || in identity_family",
+        "crates/rivet-pipeline/src/pipeline/run.rs:651:33: replace || with && in run_waves",
+        "crates/rivet-config/src/tuning/adaptive.rs:251:31: replace < with <= in GovernorState::observe",
+        "crates/rivet-plan/src/plan/waves.rs:112:21: replace += with *= in pack",
         // Delete-expression and delete-match-arm shapes.
-        "src/manifest.rs:114:8: delete ! in identity_family",
-        "src/plan/waves.rs:109:20: delete ! in pack",
+        "crates/rivet-delivery/src/manifest.rs:114:8: delete ! in identity_family",
+        "crates/rivet-plan/src/plan/waves.rs:109:20: delete ! in pack",
         "src/bin/tool/insert.rs:693:9: delete match arm \"page_view\" in gen_event_payload",
         // Function-stub shapes.
-        "src/pipeline/run.rs:100:1: replace next_eligible -> Option<usize> with None",
-        "src/pipeline/pool.rs:100:1: replace predict_secs -> PredictedFrom with Default::default()",
-        "src/tuning/adaptive.rs:100:1: replace GovernorState::observe -> Option<usize> with None",
-        "src/pipeline/governor.rs:100:1: replace blind_signal_warning -> Option<String> with None",
-        "src/types/target.rs:100:1: replace decimal -> Resolved with Default::default()",
+        "crates/rivet-pipeline/src/pipeline/run.rs:100:1: replace next_eligible -> Option<usize> with None",
+        "crates/rivet-pipeline/src/pipeline/pool.rs:100:1: replace predict_secs -> PredictedFrom with Default::default()",
+        "crates/rivet-config/src/tuning/adaptive.rs:100:1: replace GovernorState::observe -> Option<usize> with None",
+        "crates/rivet-pipeline/src/pipeline/governor.rs:100:1: replace blind_signal_warning -> Option<String> with None",
+        "crates/rivet-core/src/types/target.rs:100:1: replace decimal -> Resolved with Default::default()",
     ];
 
     let mut offenders = Vec::new();

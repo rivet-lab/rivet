@@ -1,6 +1,7 @@
 //! Incremental settle window (`exports[].settle`).
 
 use crate::common::*;
+use rivet::config::SourceType;
 use std::path::Path;
 
 fn settled_rig(engine: SqlEngine, table: &str, out: &Path, lines: &[&str]) -> Rig {
@@ -113,24 +114,6 @@ fn settle_holds_back_young_rows_until_they_age_mssql() {
     settle_holds_back_young_rows_until_they_age(SqlEngine::Mssql);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn settle_on_another_column_never_skips_an_out_of_order_row_mysql() {
-    settle_on_another_column_never_skips_an_out_of_order_row(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn settle_on_another_column_never_skips_an_out_of_order_row_postgres() {
-    settle_on_another_column_never_skips_an_out_of_order_row(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn settle_on_another_column_never_skips_an_out_of_order_row_mssql() {
-    settle_on_another_column_never_skips_an_out_of_order_row(SqlEngine::Mssql);
-}
-
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
@@ -138,9 +121,35 @@ fn settle_holds_back_young_rows_until_they_age_oracle() {
     settle_holds_back_young_rows_until_they_age(SqlEngine::Oracle);
 }
 
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn settle_on_another_column_never_skips_an_out_of_order_row_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    settle_on_another_column_never_skips_an_out_of_order_row(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn settle_on_another_column_never_skips_an_out_of_order_row_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    settle_on_another_column_never_skips_an_out_of_order_row(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn settle_on_another_column_never_skips_an_out_of_order_row_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    settle_on_another_column_never_skips_an_out_of_order_row(sql(SourceType::Mssql))
+}
+
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn settle_on_another_column_never_skips_an_out_of_order_row_oracle() {
-    settle_on_another_column_never_skips_an_out_of_order_row(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    settle_on_another_column_never_skips_an_out_of_order_row(sql(SourceType::Oracle))
 }
+
+// @generated end

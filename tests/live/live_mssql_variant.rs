@@ -7,6 +7,7 @@
 //! `hierarchyid` / `geometry` / `geography`. Also pins the one tiberius 0.13 default
 //! rivet overrides: no 30 s bound on a server round-trip.
 
+use crate::common::need::*;
 use crate::common::*;
 use crate::live_value_refusal_text_remedy_load::{ChDb, clickhouse_rows_json, json_text};
 
@@ -69,9 +70,9 @@ fn delivered(dir: &std::path::Path) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_export_delivers_sql_variant_and_udt_columns_as_the_source_renders_them() {
-    require_alive(LiveService::Mssql);
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let table = unique_name("mssql_variant");
     mssql_exec(&format!("CREATE TABLE dbo.{table} ({COLS})"));
     let _guard = MssqlTable::adopt(table.clone());
@@ -91,8 +92,9 @@ fn a_batch_export_delivers_sql_variant_and_udt_columns_as_the_source_renders_the
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_capture_delivers_sql_variant_and_udt_columns_as_the_source_renders_them() {
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let mut sc = CdcScenario::mssql_with("mssql_cdc_variant", COLS, |r, _| variant_oracle_off(r));
     sc.rig.run_ok(); // pin
     let table = sc.table.clone();
@@ -245,9 +247,9 @@ fn assert_hex_bytes_labelled(dir: &std::path::Path, col: &str) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_export_labels_geometry_and_geography_hex_bytes_and_keeps_the_clr_hex_of_every_value() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("mssql_geo");
     mssql_exec(&format!("CREATE TABLE dbo.{table} ({GEO_COLS})"));
     let _guard = MssqlTable::adopt(table.clone());
@@ -266,8 +268,9 @@ fn a_batch_export_labels_geometry_and_geography_hex_bytes_and_keeps_the_clr_hex_
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_capture_labels_geometry_and_geography_hex_bytes_and_keeps_the_clr_hex_of_every_value() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut sc = CdcScenario::mssql_with("mssql_cdc_geo", GEO_COLS, |r, _| r);
     sc.rig.run_ok();
     let table = sc.table.clone();
@@ -285,9 +288,9 @@ fn a_cdc_capture_labels_geometry_and_geography_hex_bytes_and_keeps_the_clr_hex_o
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_query_with_stasbinary_and_stsrid_delivers_wkb_and_the_srid_not_the_clr_hex() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("mssql_geo_wkb");
     mssql_exec(&format!("CREATE TABLE dbo.{table} ({GEO_COLS})"));
     let _guard = MssqlTable::adopt(table.clone());
@@ -317,9 +320,9 @@ fn a_query_with_stasbinary_and_stsrid_delivers_wkb_and_the_srid_not_the_clr_hex(
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_export_labels_hierarchyid_hex_bytes_and_keeps_the_clr_hex_of_every_value() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("mssql_hier");
     mssql_exec(&format!(
         "CREATE TABLE dbo.{table} (id INT PRIMARY KEY, h hierarchyid, hh hierarchyid)"
@@ -344,7 +347,7 @@ fn a_batch_export_labels_hierarchyid_hex_bytes_and_keeps_the_clr_hex_of_every_va
 
 /// Runs a chunked export keyed on a hierarchyid PK of `rows` rows and asserts the refusal: exit 1, its code, its text, no part written.
 fn assert_hierarchyid_key_refused(rows: usize, chunk_size: Option<usize>) {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("mssql_hier_key");
     mssql_exec(&format!(
         "CREATE TABLE dbo.{table} (h hierarchyid NOT NULL PRIMARY KEY, v INT NOT NULL)"
@@ -406,9 +409,9 @@ fn a_hierarchyid_primary_key_on_a_table_smaller_than_chunk_size_is_refused_too()
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_columns_text_declaration_on_a_geometry_column_still_delivers_the_clr_hex_unlabelled() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("mssql_geo_decl");
     mssql_exec(&format!("CREATE TABLE dbo.{table} ({GEO_COLS})"));
     let _guard = MssqlTable::adopt(table.clone());
@@ -426,7 +429,7 @@ fn a_columns_text_declaration_on_a_geometry_column_still_delivers_the_clr_hex_un
 #[test]
 #[ignore = "live: requires docker compose mssql + RIVET_PREV_RELEASE_BIN"]
 fn a_geometry_column_a_previous_release_wrote_is_not_drift_under_fail_and_keeps_its_values() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("mssql_geo_up");
     mssql_exec(&format!("CREATE TABLE dbo.{table} ({GEO_COLS})"));
     let _guard = MssqlTable::adopt(table.clone());
@@ -486,23 +489,18 @@ fn id_pipe(rows: &[Vec<Option<String>>]) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_labelled_geometry_column_loads_into_clickhouse_and_unhex_recovers_the_clr_bytes() {
-    require_alive(LiveService::Mssql);
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_mssql, clickhouse, gcs) = needs::<(Mssql, ClickHouse, FakeGcs)>();
+    let clickhouse_url = clickhouse.url();
     ensure_gcs_bucket(GEO_WAREHOUSE_BUCKET);
     let (table, _guard) = geo_table();
     let want = geo_source("rivet-mssql-1", &table, &clr_hex("g"), &clr_hex("gg"));
     let db = ChDb::new();
     let rig = Rig::mssql_batch(&table)
-        .dest_gcs(
-            GEO_WAREHOUSE_BUCKET,
-            &unique_name("geoch"),
-            FAKE_GCS_ENDPOINT,
-        )
+        .dest_gcs(GEO_WAREHOUSE_BUCKET, &unique_name("geoch"), &gcs.url())
         .top_line(&format!(
-            "load: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTP_URL}\", database: {}, \
+            "load: {{ target: clickhouse, url: \"{clickhouse_url}\", database: {}, \
              user: {CLICKHOUSE_USER}, password_env: {GEO_CH_PASSWORD_ENV}, pk: [id] }}",
             db.0
         ));
@@ -528,7 +526,7 @@ fn a_labelled_geometry_column_loads_into_bigquery_and_from_hex_recovers_the_clr_
     let Some(bq) = BqLive::from_env("geo_bq") else {
         return;
     };
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let (table, _guard) = geo_table();
     let want = geo_source("rivet-mssql-1", &table, &clr_hex("g"), &clr_hex("gg"));
     let _cleanup = bq.cleanup(&[&table]);
@@ -563,7 +561,7 @@ fn a_labelled_geometry_column_loads_into_bigquery_and_from_hex_recovers_the_clr_
 #[test]
 #[ignore = "live+gate-only: requires docker compose mssql; quarantined from CI, where the reader was not blocked on 3 of 4 runs (cause open)"]
 fn a_read_blocked_longer_than_thirty_seconds_still_completes() {
-    require_alive(LiveService::Mssql);
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let table = format!("rivet.dbo.{}", unique_name("mssql_slow"));
     mssql_exec(&format!(
         "CREATE TABLE {table} (id BIGINT PRIMARY KEY, v BIGINT NOT NULL);\nINSERT INTO {table} VALUES (1,1);"
@@ -839,9 +837,9 @@ fn assert_rerun_is_silent(rig: &Rig) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_export_labels_sql_variant_server_text_and_keeps_the_text_of_every_base_type() {
-    require_alive(LiveService::Mssql);
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let table = unique_name("mssql_variant_lbl");
     mssql_exec(&format!("CREATE TABLE dbo.{table} ({VARIANT_COLS})"));
     let _guard = MssqlTable::adopt(table.clone());
@@ -857,8 +855,9 @@ fn a_batch_export_labels_sql_variant_server_text_and_keeps_the_text_of_every_bas
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_capture_labels_sql_variant_server_text_and_keeps_the_text_of_every_base_type() {
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let mut sc = CdcScenario::mssql_with("mssql_cdc_variant_lbl", VARIANT_COLS, |r, _| {
         variant_oracle_off(r)
     });
@@ -876,8 +875,9 @@ fn a_cdc_capture_labels_sql_variant_server_text_and_keeps_the_text_of_every_base
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_snapshot_of_rows_present_before_the_first_run_labels_sql_variant_on_both_legs() {
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let mut sc = CdcScenario::mssql_with("mssql_cdc_variant_snap", VARIANT_COLS, |r, _| {
         variant_oracle_off(r)
     });
@@ -908,9 +908,9 @@ fn a_cdc_snapshot_of_rows_present_before_the_first_run_labels_sql_variant_on_bot
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_columns_text_declaration_on_a_sql_variant_column_still_delivers_the_text_unlabelled() {
-    require_alive(LiveService::Mssql);
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let table = unique_name("mssql_variant_decl");
     mssql_exec(&format!("CREATE TABLE dbo.{table} ({VARIANT_COLS})"));
     let _guard = MssqlTable::adopt(table.clone());
@@ -924,10 +924,12 @@ fn a_columns_text_declaration_on_a_sql_variant_column_still_delivers_the_text_un
     assert_eq!(text_forms(&dir, "v"), vec![None]);
 }
 
+const SQL_VARIANT_LABELLED_FROM: [u64; 3] = [0, 34, 0];
+
 #[test]
 #[ignore = "live: requires docker compose mssql + RIVET_PREV_RELEASE_BIN"]
 fn a_sql_variant_column_a_previous_release_wrote_is_not_drift_under_fail_and_keeps_its_text() {
-    require_alive(LiveService::Mssql);
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let table = unique_name("mssql_variant_up");
     mssql_exec(&format!("CREATE TABLE dbo.{table} ({VARIANT_COLS})"));
     let _guard = MssqlTable::adopt(table.clone());
@@ -947,7 +949,12 @@ fn a_sql_variant_column_a_previous_release_wrote_is_not_drift_under_fail_and_kee
     );
     let dir = rig.out_dir();
     assert_variant_values("rivet-mssql-1", &table, &dir);
-    assert_eq!(text_forms(&dir, "v"), vec![None]);
+    let labelled = old.is_release_from(SQL_VARIANT_LABELLED_FROM);
+    assert_eq!(
+        text_forms(&dir, "v"),
+        vec![labelled.then(|| "server_text".to_string())],
+        "the previous release's label on a sql_variant column"
+    );
     for part in files_under(&dir) {
         std::fs::remove_file(part).expect("clear the previous release's parts");
     }
@@ -985,12 +992,11 @@ fn variant_expected() -> Vec<(String, Option<String>)> {
 }
 
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_labelled_sql_variant_column_loads_into_clickhouse_with_the_delivered_text_of_every_base_type()
 {
-    require_alive(LiveService::Mssql);
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_mssql, clickhouse, gcs) = needs::<(Mssql, ClickHouse, FakeGcs)>();
+    let clickhouse_url = clickhouse.url();
     ensure_gcs_bucket(VARIANT_WAREHOUSE_BUCKET);
     let (table, _guard) = variant_table();
     let db = ChDb::new();
@@ -998,10 +1004,10 @@ fn a_labelled_sql_variant_column_loads_into_clickhouse_with_the_delivered_text_o
         .dest_gcs(
             VARIANT_WAREHOUSE_BUCKET,
             &unique_name("variantch"),
-            FAKE_GCS_ENDPOINT,
+            &gcs.url(),
         )
         .top_line(&format!(
-            "load: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTP_URL}\", database: {}, \
+            "load: {{ target: clickhouse, url: \"{clickhouse_url}\", database: {}, \
              user: {CLICKHOUSE_USER}, password_env: {VARIANT_CH_PASSWORD_ENV}, pk: [id] }}",
             db.0
         ));
@@ -1024,7 +1030,7 @@ fn a_labelled_sql_variant_column_loads_into_bigquery_with_the_delivered_text_of_
     let Some(bq) = BqLive::from_env("variant_bq") else {
         return;
     };
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let (table, _guard) = variant_table();
     let _cleanup = bq.cleanup(&[&table]);
     let rig = variant_rig(&table)

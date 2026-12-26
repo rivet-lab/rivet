@@ -1,6 +1,6 @@
 //! Live Parquet validation via Snowflake (ADR-0014 §4 + §6 — Snowflake resolver row).
 //!
-//! The CI guardian for `ExportTarget::Snowflake` in `src/types/target.rs`. The
+//! The CI guardian for `ExportTarget::Snowflake` in `crates/rivet-core/src/types/target.rs`. The
 //! unit tests there assert the *shape* of the autoload/cast claims; this harness
 //! asserts they are *true* against a real Snowflake — the same role
 //! [`bigquery_load`] plays for BigQuery. The Parquet is the contract; Snowflake
@@ -29,9 +29,13 @@
 //!   SNOWFLAKE_TEST_DATABASE     — optional, overrides the connection default
 //!   SNOWFLAKE_TEST_SCHEMA       — optional, overrides the connection default
 
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
+use rivet::types::target::ExportTarget;
+
 use super::helpers::{PgCleanup, run_pg_matrix_export, setup_pg_matrix_table};
+use super::kind_load::assert_every_kind_is_read_as_reported;
 
 use std::path::Path;
 use std::process::Command;
@@ -47,37 +51,6 @@ struct SfConfig {
 
 /// Read Snowflake configuration from env. Returns `None` if the connection name
 /// is missing or `snow` is not on PATH — tests skip rather than fail.
-/// The `RIVET-SKIP` marker, local to this suite (see tests/common/mod.rs for why
-/// one token: a lane cannot grep for four different spellings).
-fn skip_live(why: &str) {
-    let who = std::thread::current()
-        .name()
-        .unwrap_or("<unnamed test>")
-        .to_string();
-    let line = format!("RIVET-SKIP {who} — {why}");
-    eprintln!("{line}");
-    // To a FILE as well: libtest captures and discards a PASSING test's stderr, and
-    // a skip IS a pass — so the eprintln alone is invisible without `--nocapture`,
-    // which no workflow passes. See tests/common/mod.rs for the measurement.
-    let path = std::env::var("RIVET_SKIP_LOG").unwrap_or_else(|_| {
-        format!(
-            "{}/rivet-skips.log",
-            std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".into())
-        )
-    });
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    use std::io::Write as _;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        let _ = writeln!(f, "{line}");
-    }
-}
-
 fn sf_config() -> Option<SfConfig> {
     let connection = std::env::var("SNOWFLAKE_TEST_CONNECTION").ok()?;
     if Command::new("snow").arg("--version").output().is_err() {
@@ -202,7 +175,7 @@ fn infer_type<'a>(rows: &'a serde_json::Value, col: &str) -> &'a str {
 #[test]
 #[ignore = "live: requires SNOWFLAKE_TEST_CONNECTION env + snow CLI"]
 fn snowflake_validates_postgres_type_matrix_parquet() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let Some(cfg) = sf_config() else {
         skip_live("SNOWFLAKE_TEST_CONNECTION not set");
         return;
@@ -272,6 +245,12 @@ fn snowflake_validates_postgres_type_matrix_parquet() {
     starts("created_at_tz", "TIMESTAMP_NTZ"); // tz timestamp lands NTZ holding the UTC instant
     starts("tags", "VARIANT"); // list degrades to VARIANT (the JSON array), not native ARRAY
     starts("nums", "VARIANT");
+    let read = inferred.as_array().expect("INFER_SCHEMA returns an array");
+    let read = read.iter().map(|row| {
+        let text = |key: &str| row[key].as_str().expect(key).to_string();
+        (text("COLUMN_NAME"), text("TYPE"))
+    });
+    assert_every_kind_is_read_as_reported(&pg_table, ExportTarget::Snowflake, &read.collect());
 
     // 4) Materialise the staging table and recover native values via the exact
     //    `cast_sql` expressions the resolver emits (INFER_SCHEMA names are
@@ -323,7 +302,8 @@ fn snowflake_validates_postgres_type_matrix_parquet() {
 #[ignore = "live: requires SNOWFLAKE_TEST_CONNECTION env + snow CLI + docker mysql"]
 fn snowflake_validates_mysql_uint64_overflow_survives_via_decimal_override() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
+    let mysql_url = mysql.url();
     let Some(cfg) = sf_config() else {
         skip_live("SNOWFLAKE_TEST_CONNECTION not set");
         return;
@@ -349,7 +329,7 @@ fn snowflake_validates_mysql_uint64_overflow_survives_via_decimal_override() {
     let out_dir = tempfile::tempdir().unwrap();
     let d = tempfile::tempdir().unwrap();
     let yaml = format!(
-        r#"source: {{ type: mysql, url: "{MYSQL_URL}" }}
+        r#"source: {{ type: mysql, url: "{mysql_url}" }}
 exports:
   - name: {tbl}
     query: "SELECT id, c_bigint_u FROM {tbl}"

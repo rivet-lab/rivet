@@ -1,3 +1,6 @@
+#![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
+#![deny(clippy::disallowed_methods, clippy::print_stdout, clippy::print_stderr)]
+
 #[cfg(feature = "jemalloc")]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
@@ -5,6 +8,10 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 /// jemalloc takes freed pages back after 250 ms, not its 10 s default, so a paged read's freed buffers do not stay resident.
 #[cfg(feature = "jemalloc")]
 #[allow(non_upper_case_globals)]
+#[expect(
+    unsafe_code,
+    reason = "jemalloc reads its config from this exported symbol"
+)]
 #[unsafe(export_name = "_rjem_malloc_conf")]
 pub static malloc_conf: &[u8] = b"dirty_decay_ms:250\0";
 
@@ -25,7 +32,7 @@ mod tests {
     /// The installed process logger sends an error line through the route it was given, its password redacted.
     #[test]
     fn the_installed_logger_sends_a_redacted_line_through_its_route() {
-        rivet::redact::install_logger(keep);
+        rivet_core::facade::redact::install_logger(keep);
         log::error!("dial postgresql://u:hunter2@h/db failed");
         let routed = ROUTED.lock().unwrap();
         assert_eq!(routed.len(), 1, "one line through the route: {routed:?}");

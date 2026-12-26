@@ -1,6 +1,6 @@
 //! Wiring pin for `memory_threshold_mb` — the RSS throttle exists ONLY in the
 //! chunked runner family, with three deliberately different semantics
-//! (sequential: pause-5s-once; plain-parallel: block-until-below;
+//! (sequential: pause-5s-once; plain-parallel: hold back while another chunk runs;
 //! checkpoint variants: pause-once), and `docs/reference/tuning.md` documents
 //! exactly that. Round-4 found the claim guarded by NOTHING: the next edit to
 //! any runner could silently un-wire the throttle (or wire it into a runner the
@@ -23,22 +23,22 @@ const CALL: &str = "check_memory(plan.tuning.memory_threshold_mb)";
 #[test]
 fn the_memory_throttle_is_wired_into_every_chunked_variant() {
     // exec.rs holds BOTH plain runners: sequential (pause-once) and parallel
-    // (block-until-below, two call sites of its poll loop).
-    let exec = src("src/pipeline/chunked/exec.rs");
+    // (hold back while another chunk runs); each hands its check to a closure seam.
+    let exec = src("crates/rivet-pipeline/src/pipeline/chunked/exec.rs");
     assert!(
-        exec.matches(CALL).count() >= 3,
+        exec.matches(CALL).count() >= 2,
         "chunked exec.rs must throttle in both plain runners (sequential pause + \
          parallel poll loop) — wire check_memory back or update \
          docs/runner-coverage-matrix.yaml's memory_throttle row"
     );
     assert!(
-        src("src/pipeline/chunked/sequential_checkpoint.rs").contains(CALL),
+        src("crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs").contains(CALL),
         "sequential_checkpoint.rs lost its memory throttle — wire check_memory back or \
          update the matrix row"
     );
     // The worker clones the plan, so the receiver is `plan_w` there.
     assert!(
-        src("src/pipeline/chunked/parallel_checkpoint.rs")
+        src("crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs")
             .contains("check_memory(plan_w.tuning.memory_threshold_mb)"),
         "parallel_checkpoint.rs lost its memory throttle — wire check_memory back or \
          update the matrix row"
@@ -52,10 +52,10 @@ fn the_memory_throttle_stays_out_of_the_runners_the_doc_says_lack_it() {
     // but then this pin, the doc, and the matrix row must all move together,
     // or the ledger silently drifts from the code again.
     for f in [
-        "src/pipeline/single.rs",
-        "src/pipeline/unit_driver.rs",
-        "src/pipeline/keyset.rs",
-        "src/source/mongo/mod.rs",
+        "crates/rivet-pipeline/src/pipeline/single.rs",
+        "crates/rivet-pipeline/src/pipeline/unit_driver.rs",
+        "crates/rivet-pipeline/src/pipeline/keyset.rs",
+        "crates/rivet-source-mongo/src/source/mongo/mod.rs",
     ] {
         assert!(
             !src(f).contains("check_memory("),

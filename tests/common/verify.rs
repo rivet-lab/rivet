@@ -240,6 +240,44 @@ pub(crate) fn begin(argv: &[String], envs: &[(&str, &str)], cwd: Option<&Path>) 
     Some(case)
 }
 
+/// The destinations, checkpoints and state of a config at one moment, to hold a command that only reads to it.
+pub struct Watch {
+    scope: refusal::Scope,
+    before: refusal::Snapshot,
+}
+
+impl Watch {
+    /// Fingerprint what the config at `cfg` names, for a command run with `envs`.
+    pub fn over(cfg: &Path, envs: &[(&str, &str)]) -> Watch {
+        let argv = ["run", "--config", &cfg.display().to_string()].map(String::from);
+        let scope = parse(&argv, envs, cfg.parent())
+            .expect("the walk's config parses")
+            .scope(envs);
+        let before = refusal::Snapshot::take(&scope);
+        Watch { scope, before }
+    }
+
+    /// Everything that is not as it was, one line each; what could not be compared is a line too.
+    pub fn changed(&self) -> Vec<String> {
+        let after = refusal::Snapshot::take(&self.scope);
+        let (found, blind) = refusal::diff(&self.scope, &self.before, &after);
+        let found = found
+            .into_iter()
+            .map(|f| format!("{:?}: {}", f.kind, f.what));
+        let blind = blind
+            .into_iter()
+            .filter(|b| !b.starts_with("shared Postgres state"));
+        found.chain(blind).collect()
+    }
+
+    /// The same watch over the destinations and checkpoints alone, for a command that writes state.
+    pub fn without_state(mut self) -> Watch {
+        self.scope.state = None;
+        self.before = refusal::Snapshot::take(&self.scope);
+        self
+    }
+}
+
 /// Grade a finished invocation by how it exited: exit 0, or a one-export failure whose `stderr` names its rows delivered ([`refusal::names_its_delivery`]), against its source ([`finish`]); anything else against the snapshot taken before it. Returns whether a known defect disagreed as marked.
 pub(crate) fn settle(
     case: Case,
@@ -292,7 +330,11 @@ fn grade_exit(
         && case.exports.len() == 1
         && case.verb == "run"
         && refusal::names_its_delivery(&String::from_utf8_lossy(stderr));
-    if status.success() || delivered_unrecorded {
+    let unmarked = !status.success()
+        && case.exports.len() == 1
+        && case.verb == "run"
+        && refusal::names_its_missing_marker(&String::from_utf8_lossy(stderr));
+    if status.success() || delivered_unrecorded || unmarked {
         if delivered_unrecorded {
             case.unrecorded = Some(format!(
                 "exit {}: the run says its rows are delivered and its state was not stored, and its ledger holds no success row, so rivet's ledger (export_metrics, file_log) was not compared",
@@ -577,18 +619,11 @@ fn image_exists(base: &Path) -> bool {
 }
 
 impl Case {
-    /// Where this invocation keeps its state: the run's `RIVET_STATE_URL` or the backend under test when Postgres, else SQLite beside the config; `rivet cdc` keeps none (src/cli/dispatch.rs).
-    fn state_at(&self, envs: &[(&str, &str)]) -> Option<refusal::StateAt> {
-        if self.cli.is_some() {
-            return None;
-        }
-        if let Some(file) = super::state::sqlite_state_for(envs, &self.config_dir) {
-            return Some(refusal::StateAt::Sqlite(file));
-        }
-        Some(super::state::state_url_for(envs).map_or_else(
-            || refusal::StateAt::Sqlite(self.config_dir.join(".rivet_state.db")),
-            refusal::StateAt::Postgres,
-        ))
+    /// Where this invocation keeps its state; `rivet cdc` keeps none (src/cli/dispatch.rs).
+    fn state_at(&self, envs: &[(&str, &str)]) -> Option<super::state_db::StateAt> {
+        self.cli
+            .is_none()
+            .then(|| super::state_db::StateAt::resolve(envs, &self.config_dir))
     }
 
     /// What the refusal grade fingerprints: each export's destination tree (a cloud prefix only around a `run` the oracle can pull), the checkpoint files, the state.
@@ -793,11 +828,14 @@ impl Case {
                     let [seen, _] = before.as_ref().ok()?;
                     let [now, _] = self.manifests_of(e, &out);
                     Some(
-                        now.difference(seen)
-                            .filter_map(|m| std::fs::read_to_string(out.join(m)).ok())
-                            .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                            .filter_map(|d| d["row_count"].as_u64())
-                            .sum::<u64>() as usize,
+                        usize::try_from(
+                            now.difference(seen)
+                                .filter_map(|m| std::fs::read_to_string(out.join(m)).ok())
+                                .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                                .filter_map(|d| d["row_count"].as_u64())
+                                .sum::<u64>(),
+                        )
+                        .unwrap(),
                     )
                 })
                 .sum()
@@ -860,7 +898,7 @@ impl Case {
                 "snapshot_manifests": graded(&now_snap, &seen_snap),
                 "new_snapshot_manifests": fresh(&now_snap, &seen_snap),
                 "snapshot": self.declares_snapshot(e),
-                "resume": self.resume,
+                "standing": if self.resume && nothing_new && !cumulative { now.iter().cloned().collect() } else { Vec::new() },
                 "replay": self.replay.as_array().is_some_and(|r| !r.is_empty()),
                 "ranges": self.replay,
                 "plan_applied": if nothing_new && !cumulative { self.plan_delivery(e, &now) } else { Vec::new() },
@@ -975,8 +1013,10 @@ impl Case {
         let url = source_url(&raw);
         let db = self.config_dir.join(".rivet_state.db");
         let state = match self.state_at(envs) {
-            Some(refusal::StateAt::Postgres(url)) => Some(url),
-            Some(refusal::StateAt::Sqlite(db)) if db.is_file() => Some(db.display().to_string()),
+            Some(super::state_db::StateAt::Postgres(url)) => Some(url),
+            Some(super::state_db::StateAt::Sqlite(db)) if db.is_file() => {
+                Some(db.display().to_string())
+            }
             _ => None,
         };
         // A run with no findable state is graded PARTIAL, never a silent PASS of a ledger leg that was not compared.
@@ -1021,6 +1061,33 @@ impl Case {
             "state_missing": state_missing,
             "ledger_unrecorded": self.unrecorded,
             "capture_instance": e.get("cdc").and_then(|c| s(c, "capture_instance")),
+            "window": self.window(e)?,
+        }))
+    }
+
+    /// The rows a `time_window` export owes, `null` for any other mode: its column and the UTC day its window opens (docs/modes/time-window.md), counted from the harness's clock.
+    fn window(&self, e: &Value) -> Result<serde_json::Value, String> {
+        if s(e, "mode") != Some("time_window") {
+            return Ok(serde_json::Value::Null);
+        }
+        let column = s(e, "time_column").ok_or("time_window: no `time_column`")?;
+        let days = e
+            .get("days_window")
+            .and_then(Value::as_u64)
+            .ok_or("time_window: no `days_window`")?;
+        let day = &self.began[..10];
+        if chrono::Utc::now().format("%Y-%m-%d").to_string() != day {
+            return Err("time_window: UTC midnight passed during the run, so the day its window opened is not known".into());
+        }
+        let since = day
+            .parse::<chrono::NaiveDate>()
+            .ok()
+            .and_then(|d| d.checked_sub_days(chrono::Days::new(days)))
+            .ok_or("time_window: the window opens before the calendar does")?;
+        Ok(serde_json::json!({
+            "column": column,
+            "since": since.format("%Y-%m-%d").to_string(),
+            "unix": s(e, "time_column_type") == Some("unix"),
         }))
     }
 
@@ -1049,12 +1116,6 @@ impl Case {
                     other.unwrap_or("?")
                 ));
             }
-        }
-        if s(e, "mode") == Some("time_window") {
-            return Err(
-                "time_window: the window is relative to the run's clock and no manifest records it"
-                    .into(),
-            );
         }
         Ok(())
     }
@@ -1312,13 +1373,8 @@ impl Case {
             }
             Some("gcs") => match s(dest, "endpoint") {
                 Some(ep) => {
-                    super::storage::gcs_pull_prefix(
-                        &ep.replace(":14443", ":4443"),
-                        bucket,
-                        &root,
-                        None,
-                        &into,
-                    );
+                    let ep = super::forward::behind(&unproxied(ep));
+                    super::storage::gcs_pull_prefix(&ep, bucket, &root, None, &into);
                 }
                 None => {
                     let vars = "real GCS destination: no host ADC (`gcloud auth application-default login`)";
@@ -1340,6 +1396,7 @@ impl Case {
             },
             Some("azure") => {
                 let ep = s(dest, "endpoint").unwrap_or(super::env::AZURITE_ENDPOINT);
+                let ep = super::forward::behind(ep);
                 super::storage::azure_pull_prefix(ep.trim_end_matches('/'), bucket, &root, &into);
             }
             other => {
@@ -1468,7 +1525,7 @@ fn columns_of(cfg: &Value, e: &Value) -> Result<Vec<(String, Option<String>)>, S
         mine.columns.clear();
         let recipes = rivet::config::effective_columns(&mine, &exports);
         out.extend(
-            rivet::types::overrides_for_unit(&recipes, Some(table))
+            rivet_core::facade::types::overrides_for_unit(&recipes, Some(table))
                 .into_iter()
                 .map(|(k, v)| (k, Some(v))),
         );
@@ -1544,7 +1601,7 @@ fn with_ext(base: &Path, ext: &str) -> PathBuf {
     PathBuf::from(format!("{}.{ext}", base.display()))
 }
 
-/// `${VAR}` in `text` resolved the way rivet resolves a config (src/config/resolve.rs): `--param` first, then the run's env; an unresolved one stays.
+/// `${VAR}` in `text` resolved the way rivet resolves a config (crates/rivet-config/src/config/resolve.rs): `--param` first, then the run's env; an unresolved one stays.
 fn resolve_vars(text: &str, params: &[(String, String)], envs: &[(&str, &str)]) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -1728,10 +1785,23 @@ pub(crate) fn oracle_python() -> &'static str {
     })
 }
 
+/// The exit status the rig oracle ends with when its own transport failed on every try (`stand_health.UNAVAILABLE_EXIT`).
+const ORACLE_UNAVAILABLE_EXIT: i32 = 75;
+
+/// The panic head of an oracle that did not answer: `oracle error` (UNREADABLE) when it timed out, was killed by a signal or its transport was unavailable, `oracle crashed` (a harness defect, FAIL) when it exited with any other status.
+fn oracle_failure_class(timed_out: bool, code: Option<i32>) -> &'static str {
+    if timed_out || code.is_none_or(|c| c == ORACLE_UNAVAILABLE_EXIT) {
+        "oracle error: dev/release_oracle/rig_oracle.py"
+    } else {
+        "oracle crashed: dev/release_oracle/rig_oracle.py"
+    }
+}
+
 /// Whether an oracle that ended with `status` died in native code: a reader's crash, which graded nothing.
 fn reader_crashed(status: &std::process::ExitStatus) -> bool {
+    use rustix::process::Signal;
     use std::os::unix::process::ExitStatusExt as _;
-    matches!(status.signal(), Some(libc::SIGSEGV | libc::SIGBUS))
+    matches!(status.signal(), Some(s) if s == Signal::SEGV.as_raw() || s == Signal::BUS.as_raw())
 }
 
 /// `(key, value)` integer pairs, sorted, over the parts the Success manifests under `dir` declare, read by the rig oracle's DuckDB: every run's, or the newest run's alone (`latest`).
@@ -1791,7 +1861,6 @@ fn run_rig_oracle_once(
     let stdout = drain(Box::new(child.stdout.take().expect("oracle stdout")));
     let stderr = drain(Box::new(child.stderr.take().expect("oracle stderr")));
     let started = std::time::Instant::now();
-    let group = child.id() as i32;
     let mut timed_out = false;
     let status = loop {
         if let Some(st) = child.try_wait().expect("poll the rig oracle") {
@@ -1800,9 +1869,9 @@ fn run_rig_oracle_once(
         if !timed_out && started.elapsed().as_secs() >= TIMEOUT_SECS {
             // SIGABRT first: Python's faulthandler prints every thread's stack, then the group dies.
             timed_out = true;
-            unsafe { libc::kill(-group, libc::SIGABRT) };
+            let _ = crate::common::signal::signal_group(child.id(), rustix::process::Signal::ABORT);
             std::thread::sleep(std::time::Duration::from_secs(2));
-            unsafe { libc::kill(-group, libc::SIGKILL) };
+            let _ = crate::common::signal::signal_group(child.id(), rustix::process::Signal::KILL);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
@@ -1833,9 +1902,11 @@ fn run_rig_oracle_once(
                 err.lines().last().unwrap_or("<empty stderr>")
             ),
         );
+        let class = oracle_failure_class(timed_out, status.code());
         panic!(
-            "oracle error: dev/release_oracle/rig_oracle.py {verb} {why} (an oracle bug, never a verdict)\n\
+            "{class} {verb} {why}: {} (a harness defect when the stand answers, never a verdict)\n\
              stderr:\n{err}\nstdout:\n{}\nspec: {spec}",
+            err.lines().last().unwrap_or("<empty stderr>"),
             String::from_utf8_lossy(&out)
         );
     }
@@ -1889,20 +1960,26 @@ fn success_manifests(dir: &Path) -> BTreeSet<String> {
         .collect()
 }
 
-/// The source URL the oracle reads through: a toxiproxy or pgBouncer front replaced by its upstream (a toxic left active cannot skew the read-back; the pooler refuses the reader's startup options), the LogMiner user by the table owner.
+/// `url` with a Toxiproxy port of the stand replaced by the port of the entry behind it.
+fn unproxied(url: &str) -> String {
+    super::stand::stand()
+        .fronted_ports()
+        .iter()
+        .fold(url.to_string(), |u, (front, own)| {
+            match u.strip_suffix(&format!(":{front}")) {
+                Some(rest) => format!("{rest}:{own}"),
+                None => u.replace(&format!(":{front}/"), &format!(":{own}/")),
+            }
+        })
+}
+
+/// The source URL the oracle reads through: a toxiproxy, pgBouncer or `TcpForward` front replaced by its upstream (a toxic left active cannot skew the read-back, nor the reader's own connections exhaust the forwarder; the pooler refuses the reader's startup options), the LogMiner user by the table owner.
 fn source_url(url: &str) -> String {
-    if url == super::env::ORACLE_CDC_URL {
+    let url = super::forward::behind(url);
+    if url == super::env::oracle_cdc_url() {
         return super::env::ORACLE_URL.to_string();
     }
-    [
-        (":15432/", ":5432/"),
-        (":6432/", ":5432/"),
-        (":13306/", ":3306/"),
-        (":13307/", ":3307/"),
-        (":27019/", ":27017/"),
-    ]
-    .iter()
-    .fold(url.to_string(), |u, (from, to)| u.replace(from, to))
+    unproxied(&url).replace(":6432/", ":5432/")
 }
 
 #[test]
@@ -1932,6 +2009,19 @@ fn a_grade_that_panics_keeps_rivets_exit_and_stderr() {
         !said.contains("rivet line 60\n"),
         "more than the last 40 lines:\n{said}"
     );
+}
+
+#[test]
+fn an_oracle_that_crashed_is_not_an_oracle_that_was_unavailable() {
+    assert!(oracle_failure_class(false, Some(1)).starts_with("oracle crashed:"));
+    assert!(
+        oracle_failure_class(false, None).starts_with("oracle error:"),
+        "an oracle killed by a signal graded nothing"
+    );
+    assert!(
+        oracle_failure_class(false, Some(ORACLE_UNAVAILABLE_EXIT)).starts_with("oracle error:")
+    );
+    assert!(oracle_failure_class(true, None).starts_with("oracle error:"));
 }
 
 #[test]

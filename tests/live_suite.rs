@@ -17,6 +17,9 @@
 //!
 //! NOT consolidated (still their own targets, named individually by CI via `--test`):
 //! `live_differential` and `live_type_golden`.
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, expect(clippy::disallowed_macros, clippy::disallowed_methods))]
 
 mod common;
 
@@ -66,6 +69,8 @@ mod gremlin;
 mod gremlin_cdc;
 #[path = "live/journal_manifest_gap.rs"]
 mod journal_manifest_gap;
+#[path = "live/journeys.rs"]
+mod journeys;
 #[path = "live/live_audit_suspects.rs"]
 mod live_audit_suspects;
 #[path = "live/live_azure_multipart.rs"]
@@ -80,6 +85,8 @@ mod live_catalog_hints;
 mod live_cdc;
 #[path = "live/live_cdc_backfill.rs"]
 mod live_cdc_backfill;
+#[path = "live/live_cdc_batch_values.rs"]
+mod live_cdc_batch_values;
 #[path = "live/live_cdc_cli_surface.rs"]
 mod live_cdc_cli_surface;
 #[path = "live/live_cdc_column_grants.rs"]
@@ -152,8 +159,13 @@ mod live_content_load;
 mod live_continued_key_load;
 #[path = "live/live_crash_recovery.rs"]
 mod live_crash_recovery;
+
+#[path = "live/live_bare_table_name.rs"]
+mod live_bare_table_name;
 #[path = "live/live_crash_soak.rs"]
 mod live_crash_soak;
+#[path = "live/live_cross_config.rs"]
+mod live_cross_config;
 #[path = "live/live_cross_db_parity.rs"]
 mod live_cross_db_parity;
 #[path = "live/live_cursor_admission.rs"]
@@ -204,8 +216,14 @@ mod live_keyset_parallel;
 mod live_load_key_admission;
 #[path = "live/live_load_lease_keeper.rs"]
 mod live_load_lease_keeper;
+#[path = "live/live_load_missing_part.rs"]
+mod live_load_missing_part;
+#[path = "live/live_load_missing_table.rs"]
+mod live_load_missing_table;
 #[path = "live/live_load_partition_batches.rs"]
 mod live_load_partition_batches;
+#[path = "live/live_load_replicated_database.rs"]
+mod live_load_replicated_database;
 #[path = "live/live_load_spec.rs"]
 mod live_load_spec;
 #[path = "live/live_load_spec_pin.rs"]
@@ -232,8 +250,6 @@ mod live_mssql_catalog_hints_once;
 mod live_mssql_chunked;
 #[path = "live/live_mssql_chunked_recovery.rs"]
 mod live_mssql_chunked_recovery;
-#[path = "live/live_mssql_crash_recovery.rs"]
-mod live_mssql_crash_recovery;
 #[path = "live/live_mssql_harm_permission.rs"]
 mod live_mssql_harm_permission;
 #[path = "live/live_mssql_incremental_isolation.rs"]
@@ -250,12 +266,8 @@ mod live_mssql_resume;
 mod live_mssql_variant;
 #[path = "live/live_mssql_xml.rs"]
 mod live_mssql_xml;
-#[path = "live/live_mysql_chunked.rs"]
-mod live_mysql_chunked;
 #[path = "live/live_mysql_chunked_recovery.rs"]
 mod live_mysql_chunked_recovery;
-#[path = "live/live_mysql_crash_recovery.rs"]
-mod live_mysql_crash_recovery;
 #[path = "live/live_mysql_reconcile_repair.rs"]
 mod live_mysql_reconcile_repair;
 #[path = "live/live_mysql_resume.rs"]
@@ -353,6 +365,8 @@ mod live_state_backend_parity;
 mod live_temp_spill;
 #[path = "live/live_three_cycles.rs"]
 mod live_three_cycles;
+#[path = "live/live_type_fidelity.rs"]
+mod live_type_fidelity;
 #[path = "live/live_type_policy.rs"]
 mod live_type_policy;
 #[path = "live/live_validate_source.rs"]
@@ -386,6 +400,8 @@ mod property_no_debris_after_stop_published;
 mod property_no_debris_after_stop_stops;
 #[path = "live/quality_live.rs"]
 mod quality_live;
+#[path = "live/resilience_batch_crash.rs"]
+mod resilience_batch_crash;
 #[path = "live/roast_metric_validated_ordering.rs"]
 mod roast_metric_validated_ordering;
 #[path = "live/roast_mssql_decimal_scale.rs"]

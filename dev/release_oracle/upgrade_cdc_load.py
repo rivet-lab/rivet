@@ -20,6 +20,7 @@ import os
 import re
 from pathlib import Path
 
+from ..pytools import registry
 from .core import Ledger, SkipCause, Proc, mysql_client, rivet_bin, run, run_lanes, server_of
 from .upgrade_matrix import UNIT_ENGINES, UNIT_REMEDY, settle_unit
 
@@ -58,7 +59,7 @@ class Src:
         self.rivet_url, self.slot, self.attach, self.env = url, None, {}, {}
 
     def name(self, k: int) -> str:
-        return f"upg_cdcw_{self.tag}_{k}"
+        return f"upg_cdcw_{k}_{self.tag}"
 
     def bq_table(self, t: str) -> str:
         """The warehouse table the load names for source table `t`."""
@@ -436,7 +437,7 @@ def cdc_load_leg(led: Ledger, prev: Path, root: Path, engine: str, url: str, tz:
                     "/ BQ_ORACLE_BUCKET", "no bigquery", cause=SkipCause.ENV)
         return
     proj = target[0]
-    tag = f"{engine[:2]}{'tz' if tz else ''}{'n' if init_this else ''}{'e' if empty else ''}_{os.getpid()}"
+    tag = registry.mint(f"{engine[:2]}{'tz' if tz else ''}{'n' if init_this else ''}{'e' if empty else ''}")
     initer = rivet_bin() if init_this else prev
     # 0.30.0's init writes no baseline for a per-table stream; this tree's always does.
     anchor_first = CDC_LOAD_ENGINES[engine][0].anchor_first and not init_this

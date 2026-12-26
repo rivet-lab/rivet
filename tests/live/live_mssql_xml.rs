@@ -1,5 +1,6 @@
 //! SQL Server `xml` columns are delivered as the server's own text, batch and CDC.
 
+use crate::common::need::*;
 use crate::common::*;
 
 const COLS: &str = "id INT PRIMARY KEY, doc XML";
@@ -109,9 +110,9 @@ fn delivered(dir: &std::path::Path) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_export_delivers_xml_columns_as_the_source_renders_them() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("mssql_xml");
     mssql_exec(&format!("CREATE TABLE dbo.{table} ({COLS})"));
     let _guard = MssqlTable::adopt(table.clone());
@@ -126,8 +127,9 @@ fn a_batch_export_delivers_xml_columns_as_the_source_renders_them() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_baseline_and_stream_deliver_the_same_xml_text_as_the_source_renders() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut sc = CdcScenario::mssql_with("mssql_cdc_xml", COLS, |r, _| r.cdc("initial: snapshot"));
     let table = sc.table.clone();
     for sql in inserts(&table, 1..=6) {
@@ -150,8 +152,9 @@ fn a_cdc_baseline_and_stream_deliver_the_same_xml_text_as_the_source_renders() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_stream_without_a_baseline_delivers_xml_text_as_the_source_renders() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut sc = CdcScenario::mssql_with("mssql_cdc_xml_s", COLS, |r, _| r);
     sc.rig.run_ok();
     let table = sc.table.clone();
@@ -166,9 +169,9 @@ fn a_cdc_stream_without_a_baseline_delivers_xml_text_as_the_source_renders() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_declared_text_column_over_xml_delivers_the_same_text_as_the_undeclared_one() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("mssql_xml_decl");
     mssql_exec(&format!("CREATE TABLE dbo.{table} ({COLS})"));
     let _guard = MssqlTable::adopt(table.clone());

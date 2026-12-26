@@ -1,0 +1,56 @@
+id: no-trait-object-alias
+valid:
+  - 'type F = Box<dyn Fn(u8) -> u8>;'
+  - 'type F = &dyn FnMut();'
+  - "type F<'a> = &'a mut dyn FnOnce(&str) -> u8;"
+  - "type F = Box<dyn Fn() + Send + Sync + 'static>;"
+  - 'type F = Box<dyn Send + Fn()>;'
+  - 'type F = Arc<Pin<Box<dyn FnMut(u8) + Send>>>;'
+  - 'type F = Box::<dyn Fn(u8) -> u8 + Send>;'
+  - 'type ConnectFn = Box<dyn FnOnce(&SourceConfig) -> Result<Box<dyn Source>>>;'
+  - "type Keep<'a> = Option<&'a dyn Fn(&str) -> Option<&'a [String]>>;"
+  - 'type Many = Vec<Box<dyn Source>>;'
+  - 'type Plain = Box<Source>;'
+  - 'type Name = ZzDyn;'
+  - 'impl ZzHas for ZzK { type T = Box<dyn Fn(u8)>; }'
+  - 'trait ZzHas { type T: ?Sized; }'
+  - 'impl ZzFoo for Box<dyn Fn(u8)> { fn zz(&self) {} }'
+  - '#[cfg(test)] type F = Box<dyn Source>;'
+  - '#[cfg(test)] #[allow(dead_code)] type F = dyn Source;'
+  - '#[cfg(test)] mod tests { type F = Box<dyn Source>; impl ZzHas for ZzK { type T = dyn Source; } }'
+  - '#[cfg(test)] impl ZzHas for ZzK { type T = dyn Source; }'
+  - 'fn f() { let _: Box<dyn Source>; }'
+invalid:
+  - 'type ZzDyn = dyn Source;'
+  - 'type ZzDyn = dyn Source + Send;'
+  - 'type ZzDyn = dyn (Source);'
+  - "type ZzDyn<'a> = dyn Source + 'a;"
+  - 'type ZzDyn = Box<dyn Source + Send>;'
+  - 'type ZzDyn = Arc<dyn Source>;'
+  - 'type ZzDyn = Rc<dyn BatchSink>;'
+  - 'type ZzDyn = Pin<Box<dyn Source>>;'
+  - 'type ZzDyn = std::pin::Pin<std::boxed::Box<dyn Source + Send>>;'
+  - 'type ZzDyn = Box::<dyn Source>;'
+  - 'type ZzDyn = Pin::<Box::<dyn Source>>;'
+  - 'type ZzDyn = &dyn Source;'
+  - "type ZzDyn<'a> = &'a mut (dyn Source + Send);"
+  - "type ZzDyn<'a> = &'a Box<dyn Catalog>;"
+  - 'type ZzDyn = Box<dyn Send + Source>;'
+  - 'type ZzDyn = Box<dyn Source, Global>;'
+  - 'type ZzDyn = Box<dyn crate::source::Source>;'
+  - 'type ZzDyn = Box<dyn Iterator<Item = u8>>;'
+  - 'pub(crate) type ZzDyn = dyn Source;'
+  - 'type ZzDyn = Box<dyn Source>; impl ZzFoo for ZzDyn { fn zz(&self) {} }'
+  - 'type ZzDyn = dyn Source; impl ZzFoo for Box<ZzDyn> { fn zz(&self) {} }'
+  - 'type ZzDyn = dyn Source; impl ZzDyn { pub fn zz(&self) {} }'
+  - "type ZzDyn<'a> = dyn Source + 'a; impl<'a> ZzFoo for &'a ZzDyn<'a> { fn zz(&self) {} }"
+  - 'impl ZzHas for ZzK { type T = dyn Source; }'
+  - 'impl ZzHas for ZzK { type T = Box<dyn Source + Send>; }'
+  - 'impl ZzHas for ZzK { type T = dyn Source; } impl ZzFoo for Box<<ZzK as ZzHas>::T> { fn zz(&self) {} }'
+  - 'trait ZzHas { type T: ?Sized = dyn Source; }'
+  - 'trait ZzHas { type T = Box<dyn Source>; }'
+  - 'mod a { mod b { type ZzDyn = dyn Source; } }'
+  - 'fn f() { type ZzDyn = dyn Source; }'
+  - '#[cfg(not(test))] type ZzDyn = dyn Source;'
+  - '#[cfg(test)] mod tests {} type ZzDyn = dyn Source;'
+  - '#[cfg(test)] type Fine = dyn Source; type ZzDyn = dyn Source;'

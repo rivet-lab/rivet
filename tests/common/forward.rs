@@ -4,6 +4,24 @@ use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketA
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
+/// (own address, upstream) of every forwarder this process started.
+static STARTED: Mutex<Vec<(SocketAddr, SocketAddr)>> = Mutex::new(Vec::new());
+
+/// `url` with a forwarder of this process replaced by its upstream: a reader that is not under test goes to the server itself.
+pub fn behind(url: &str) -> String {
+    let started = STARTED.lock().expect("the started forwarders");
+    let front = |spelled: &str, addr: &SocketAddr| {
+        spelled.split_once("://").is_some_and(|(_, rest)| {
+            let authority = rest.split(['/', '?']).next().unwrap_or(rest);
+            authority.rsplit('@').next() == Some(addr.to_string().as_str())
+        })
+    };
+    match started.iter().rev().find(|(addr, _)| front(url, addr)) {
+        Some((addr, upstream)) => url.replacen(&addr.to_string(), &upstream.to_string(), 1),
+        None => url.to_string(),
+    }
+}
+
 /// Relays every connection accepted on `addr()` to the upstream until dropped.
 pub struct TcpForward {
     addr: SocketAddr,
@@ -28,6 +46,10 @@ impl TcpForward {
     pub fn start(upstream: SocketAddr) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind the forwarder");
         let addr = listener.local_addr().expect("forwarder address");
+        STARTED
+            .lock()
+            .expect("the started forwarders")
+            .push((addr, upstream));
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let accepted = Arc::new(AtomicUsize::new(0));
@@ -130,4 +152,121 @@ pub fn respelled_source(url: &str) -> (TcpForward, String) {
     let forward = TcpForward::start(upstream);
     let respelled = forward.respell(url);
     (forward, respelled)
+}
+
+/// A forwarder's URL reads back as its server's, path kept; any other URL stays.
+#[test]
+fn a_url_through_a_forwarder_leads_back_to_its_server() {
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("scheme://{}/db?a=b", server.local_addr().unwrap());
+    let (_forward, through) = respelled_source(&url);
+    assert_ne!(through, url);
+    assert_eq!(behind(&through), url);
+    assert_eq!(behind(&url), url);
+}
+
+/// A front of an object store that takes every write and, once an object named by `object` is written, answers a read of it with 403 until [`StoreFront::allow_reads`].
+pub struct StoreFront {
+    addr: SocketAddr,
+    denies: Arc<AtomicBool>,
+    refused: Arc<AtomicUsize>,
+}
+
+impl StoreFront {
+    /// Listen on a free loopback port in front of the store at `endpoint`, withholding the objects whose name holds `object`.
+    pub fn start(endpoint: &str, object: &'static str) -> Self {
+        let (_, rest) = endpoint.split_once("://").expect("an endpoint URL");
+        let upstream: SocketAddr = rest
+            .split('/')
+            .next()
+            .and_then(|at| at.parse().ok())
+            .expect("a loopback ip:port");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind the front");
+        let front = StoreFront {
+            addr: listener.local_addr().expect("the front's address"),
+            denies: Arc::new(AtomicBool::new(true)),
+            refused: Arc::default(),
+        };
+        STARTED
+            .lock()
+            .expect("the started forwarders")
+            .push((front.addr, upstream));
+        let (denies, refused) = (front.denies.clone(), front.refused.clone());
+        let written = Arc::new(AtomicBool::new(false));
+        std::thread::spawn(move || {
+            for client in listener.incoming().flatten() {
+                let Ok(server) = TcpStream::connect(upstream) else {
+                    continue;
+                };
+                relay(
+                    server.try_clone().expect("clone"),
+                    client.try_clone().expect("clone"),
+                    None,
+                );
+                let (denies, refused, written) = (denies.clone(), refused.clone(), written.clone());
+                std::thread::spawn(move || {
+                    pass_requests(client, server, (object, &written), || {
+                        let deny = denies.load(SeqCst);
+                        refused.fetch_add(usize::from(deny), SeqCst);
+                        deny
+                    });
+                });
+            }
+        });
+        front
+    }
+
+    /// `endpoint` with its `host:port` replaced by this front's address.
+    pub fn respell(&self, endpoint: &str) -> String {
+        let (scheme, rest) = endpoint.split_once("://").expect("an endpoint URL");
+        let path = rest.find('/').map_or("", |at| &rest[at..]);
+        format!("{scheme}://{}{path}", self.addr)
+    }
+
+    /// The store refuses the reads again.
+    pub fn withhold_reads(&self) {
+        self.denies.store(true, SeqCst);
+    }
+
+    /// The store answers every read from now on.
+    pub fn allow_reads(&self) {
+        self.denies.store(false, SeqCst);
+    }
+
+    /// How many reads of a withheld object were refused.
+    pub fn refused(&self) -> usize {
+        self.refused.load(SeqCst)
+    }
+}
+
+/// Copy the requests of `client` to `server`; a read of a written `object` that `deny` refuses is answered 403 instead.
+fn pass_requests(
+    mut client: TcpStream,
+    mut server: TcpStream,
+    (object, written): (&str, &AtomicBool),
+    deny: impl Fn() -> bool,
+) {
+    let mut buf = [0u8; 65536];
+    while let Ok(n) = std::io::Read::read(&mut client, &mut buf) {
+        let line = buf[..n].split(|b| *b == b'\r').next().unwrap_or_default();
+        let line = String::from_utf8_lossy(line);
+        if line.contains(object) {
+            if line.starts_with("PUT ") || line.starts_with("POST ") {
+                written.store(true, SeqCst);
+            } else if (line.starts_with("GET ") || line.starts_with("HEAD "))
+                && written.load(SeqCst)
+                && deny()
+            {
+                let no =
+                    b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                let _ = std::io::Write::write_all(&mut client, no);
+                break;
+            }
+        }
+        if n == 0 || std::io::Write::write_all(&mut server, &buf[..n]).is_err() {
+            break;
+        }
+    }
+    let _ = client.shutdown(Shutdown::Both);
+    let _ = server.shutdown(Shutdown::Both);
 }

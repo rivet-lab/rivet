@@ -1,0 +1,15 @@
+source chunk_run.source *
+source export_load_spec.source *
+source export_state.prefix *
+source run_status.source *
+store export_state.destination e_snap
+uri run_status.prefix e_cdc
+uri run_status.prefix e_chunk
+uri run_status.prefix e_full
+uri run_status.prefix e_inc
+uri run_status.prefix e_keyset
+uri run_status.prefix e_part__2026-01-01
+uri run_status.prefix e_part__2026-01-02
+uri run_status.prefix e_part__2026-01-03
+uri run_status.prefix e_snap
+uri run_status.prefix e_snap__snapshot_orders

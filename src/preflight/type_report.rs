@@ -1,101 +1,18 @@
 //! `rivet check --type-report` — tabular and JSON output.
 
-use serde::Serialize;
-
-use crate::config::{Config, ExportConfig, FormatType, SourceType};
-use crate::error::Result;
-use crate::source;
-use crate::types::narrowing::downgrade_narrowing_overrides;
-use crate::types::{
-    ColumnOverrides, TypeFidelity,
-    policy::{PolicyAction, PolicyViolation, TypePolicy},
-    target::{ExportTarget, TargetInput, TargetStatus, TargetType},
+pub use rivet_load::facade::type_report::{
+    ExportTypeReport, TypeReportRow, print_table, report_from_mappings,
 };
 
-/// One row in the type report (and the JSON output — roadmap §9).
-#[derive(Serialize)]
-pub struct TypeReportRow {
-    pub column: String,
-    pub source_type: String,
-    pub rivet_type: String,
-    pub arrow_type: String,
-    pub fidelity: TypeFidelity,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<String>,
-    /// Present when `--target` is set.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_type: Option<TargetType>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_status: Option<TargetStatus>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_note: Option<String>,
-    /// Type a generic Parquet reader infers without a declared schema, surfaced only when it diverges from `target_type` (e.g.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub autoload_type: Option<TargetType>,
-    /// Materialization / load-schema hint (L5) to recover the native type.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cast_sql: Option<String>,
-    /// How the column lands against what a load key or order needs of it.
-    #[serde(skip)]
-    pub key_landing: crate::preflight::key_admission::KeyLanding,
-}
+pub use crate::plan::type_probe::OnUnresolvedCapture;
 
-/// One export's type-report data — or, for a multiplex `tables:` CDC export, ONE TABLE'S (see [`collect_reports`]).
-#[derive(Serialize)]
-pub struct ExportTypeReport {
-    pub export: String,
-    /// The source table this report describes.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub table: Option<String>,
-    pub columns: Vec<TypeReportRow>,
-    pub violations: Vec<PolicyViolation>,
-    /// True when any column failed target-compatibility.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub target_failures: bool,
-    /// Target-native recovery SQL (ADR-0014 L5): a post-load transform that recovers types bare autoload degrades.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub recovery_sql: Option<String>,
-}
-
-impl ExportTypeReport {
-    pub fn has_fatal(&self) -> bool {
-        self.violations.iter().any(|v| v.fatal)
-    }
-
-    pub fn has_refused(&self) -> bool {
-        self.violations.iter().any(|v| v.refused)
-    }
-
-    pub fn has_target_fail(&self) -> bool {
-        self.target_failures
-    }
-
-    /// How this report addresses itself in operator-facing output.
-    pub fn display_name(&self) -> String {
-        match &self.table {
-            Some(t) => format!("{}/{}", self.export, t),
-            None => self.export.clone(),
-        }
-    }
-}
-
-/// The `(table, query)` units one export resolves to for type resolution.
-fn report_units(
-    export: &ExportConfig,
-    config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
-) -> Result<Vec<(Option<String>, String)>> {
-    match export.multiplex_tables() {
-        Some(tables) => tables
-            .iter()
-            .map(|t| {
-                crate::source::cdc::validate_table_ident(t)?;
-                Ok((Some(t.clone()), format!("SELECT * FROM {t}")))
-            })
-            .collect(),
-        None => Ok(vec![(None, export.resolve_query(config_dir, params)?)]),
-    }
-}
+use crate::config::{Config, ExportConfig};
+use crate::error::Result;
+use crate::plan::type_probe::{
+    CapturedUnit, ReadAs, ReportUnit, SourceReach, capture_load_units, connect_source, is_stream,
+    probe_mappings, refuse_override_wire_mismatch_on, resolved_units, unit_overrides,
+};
+use crate::types::{ColumnOverrides, policy::TypePolicy, target::ExportTarget};
 
 /// Refuses an export whose `columns:` overrides the run's converter refuses on the first row of a unit, on a connection it opens.
 pub(crate) fn refuse_override_wire_mismatch(
@@ -110,7 +27,14 @@ pub(crate) fn refuse_override_wire_mismatch(
     }
     let url = config.source.resolve_url()?;
     let url = url.expose();
-    let mut src = connect_source(config, url, config.source.tls.as_ref())?;
+    let mut src = connect_source(
+        SourceReach {
+            engines: crate::engines::of,
+            url,
+            tls: config.source.tls.as_ref(),
+        },
+        config,
+    )?;
     refuse_override_wire_mismatch_on(
         src.as_mut(),
         config,
@@ -121,86 +45,12 @@ pub(crate) fn refuse_override_wire_mismatch(
     )
 }
 
-/// [`refuse_override_wire_mismatch`] on the caller's open source connection.
-pub(crate) fn refuse_override_wire_mismatch_on(
-    src: &mut dyn source::Source,
-    config: &Config,
-    export: &ExportConfig,
-    column_overrides: &ColumnOverrides,
-    config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
-) -> Result<()> {
-    if column_overrides.is_empty() {
-        return Ok(());
-    }
-    for (table, query) in report_units(export, config_dir, params)? {
-        let overrides = unit_overrides(export, table.as_deref(), column_overrides);
-        if is_stream(export) {
-            source::cdc::stream_override_refusal(
-                config.source.source_type.into(),
-                src,
-                &query,
-                &overrides,
-            )?;
-            continue;
-        }
-        source::refuse_override_wire_mismatch(src, config.source.source_type, &query, &overrides)?;
-    }
-    Ok(())
-}
-
-/// Whether the export's types are the CDC change-event builder's, not the batch reader's.
-pub(crate) fn is_stream(export: &ExportConfig) -> bool {
-    export.mode == crate::config::ExportMode::Cdc
-}
-
-/// The `columns:` overrides that apply to ONE resolver unit.
-fn unit_overrides(
-    export: &ExportConfig,
-    table: Option<&str>,
-    all: &ColumnOverrides,
-) -> ColumnOverrides {
-    crate::types::overrides_for_unit(all, table.or(export.table.as_deref()))
-}
-
-/// What to do when a CDC capture instance cannot be resolved to its relation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OnUnresolvedCapture {
-    /// Type the configured relation and warn — the preflight's stance.
-    Degrade,
-    /// Refuse: a wrong warehouse schema is worse than no answer.
-    Fail,
-}
-
 /// Where a report is being collected FROM, and on whose behalf.
 pub struct ReportContext<'a> {
     pub target: Option<ExportTarget>,
     pub config_dir: &'a std::path::Path,
     pub params: Option<&'a std::collections::HashMap<String, String>>,
     pub on_unresolved: OnUnresolvedCapture,
-}
-
-/// Why a capture instance did not resolve — the input to WHICH repair to name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Unresolved {
-    Resolved,
-    /// The catalog was readable and holds no row for this instance.
-    NoRow,
-    /// The catalog itself could not be read.
-    Unreadable,
-}
-
-/// Can the configured `table:` name its relation WITHOUT the catalog?
-pub(crate) fn degrade_is_unambiguous(configured: Option<&str>) -> bool {
-    configured.is_some_and(|t| t.contains('.'))
-}
-
-/// Must an unresolvable capture instance REFUSE, rather than degrade?
-pub(crate) fn unresolved_capture_is_fatal(
-    on_unresolved: OnUnresolvedCapture,
-    configured: Option<&str>,
-) -> bool {
-    on_unresolved == OnUnresolvedCapture::Fail && !degrade_is_unambiguous(configured)
 }
 
 /// Collect type mappings for one export from a live connection.
@@ -220,8 +70,13 @@ pub fn collect_reports(
     let url = config.source.resolve_url()?;
     let url = url.expose();
     let tls = config.source.tls.as_ref();
-    let units = resolved_units(config, export, url, tls, config_dir, params, on_unresolved)?;
-    let mut src = connect_source(config, url, tls)?;
+    let reach = SourceReach {
+        engines: crate::engines::of,
+        url,
+        tls,
+    };
+    let units = resolved_units(reach, config, export, config_dir, params, on_unresolved)?;
+    let mut src = connect_source(reach, config)?;
     reports_through(
         src.as_mut(),
         export,
@@ -247,7 +102,7 @@ fn reports_through(
         .map(|unit| {
             let overrides = unit_overrides(export, unit.table.as_deref(), column_overrides);
             refuse_unstreamable_unit(src, stream, &unit)?;
-            let mappings = probe_mappings(src, stream, &unit.query, &overrides)?;
+            let mappings = probe_mappings(src, ReadAs::of(export), &unit.query, &overrides)?;
             Ok(report_from_mappings(
                 export,
                 unit.table,
@@ -267,260 +122,11 @@ fn refuse_unstreamable_unit(
     unit: &ReportUnit,
 ) -> Result<()> {
     match unit.relation.as_deref() {
-        Some(relation) if stream => src.refuse_unstreamable(relation),
+        Some(relation) if stream => {
+            src.refuse_unstreamable(crate::sql::TableName::written(relation))
+        }
         _ => Ok(()),
     }
-}
-
-/// One resolver unit: the report's table, its probe query, and the relation that holds its primary key.
-struct ReportUnit {
-    table: Option<String>,
-    query: String,
-    relation: Option<String>,
-}
-
-/// The readable columns of each named table, as the source's own `readable_columns` answers them.
-fn readable_through_source(
-    src: &mut dyn crate::source::Source,
-    tables: &[String],
-) -> Result<std::collections::HashMap<String, crate::source::cdc::ReadableColumns>> {
-    let mut by_table = std::collections::HashMap::new();
-    for t in tables {
-        if let Some(r) = src.readable_columns(t)? {
-            by_table.insert(t.clone(), r);
-        }
-    }
-    Ok(by_table)
-}
-
-/// The readable columns of each named table for a `columns_from: grants` source.
-fn readable_by_table(
-    source_type: SourceType,
-    url: &str,
-    tls: Option<&crate::config::TlsConfig>,
-    tables: &[String],
-) -> Result<std::collections::HashMap<String, crate::source::cdc::ReadableColumns>> {
-    match source_type {
-        SourceType::Mysql => {
-            crate::source::mysql::cdc::MysqlChangeStream::readable_columns_at(url, tls, tables)
-        }
-        SourceType::Mssql => {
-            let mut src = crate::source::mssql::MssqlSource::connect_with_tls(url, tls)?;
-            readable_through_source(&mut src, tables)
-        }
-        #[cfg(feature = "oracle")]
-        SourceType::Oracle => {
-            let mut src = crate::source::oracle::OracleSource::connect_with_tls(url, tls)?;
-            readable_through_source(&mut src, tables)
-        }
-        SourceType::Postgres => {
-            let mut client = crate::source::postgres::connect_client(url, tls)?;
-            crate::source::postgres::column_grants::readable_columns_of(&mut client, tables)
-        }
-        _ => Ok(std::collections::HashMap::new()),
-    }
-}
-
-/// The export's resolver units, a SQL Server capture instance resolved to the relation it captures.
-fn resolved_units(
-    config: &Config,
-    export: &ExportConfig,
-    url: &str,
-    tls: Option<&crate::config::TlsConfig>,
-    config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
-    on_unresolved: OnUnresolvedCapture,
-) -> Result<Vec<ReportUnit>> {
-    let mut units: Vec<ReportUnit> = report_units(export, config_dir, params)?
-        .into_iter()
-        .map(|(table, query)| ReportUnit {
-            relation: table.clone().or_else(|| export.table.clone()),
-            table,
-            query,
-        })
-        .collect();
-
-    if config.source.source_type == SourceType::Mssql
-        && let Some(cdc) = &export.cdc
-        && let Some(ci) = &cdc.capture_instance
-    {
-        let resolved = crate::source::mssql::cdc::source_object_of_capture_instance(url, ci, tls);
-        let resolved_kind = match &resolved {
-            Ok(Some(_)) => Unresolved::Resolved,
-            Ok(None) => Unresolved::NoRow,
-            Err(_) => Unresolved::Unreadable,
-        };
-        let why = match &resolved {
-            Ok(Some(_)) => None,
-            Ok(None) => Some(format!(
-                "capture instance '{ci}' is not in cdc.change_tables (CDC not enabled \
-                 yet, disabled since, or a typo)"
-            )),
-            Err(e) => Some(format!(
-                "could not read cdc.change_tables for '{ci}': {e:#}"
-            )),
-        };
-        match (resolved, why) {
-            (Ok(Some((schema, table))), _) => {
-                for unit in units.iter_mut().filter(|u| u.table.is_none()) {
-                    unit.query = format!("SELECT * FROM {schema}.{table}");
-                    unit.relation = Some(format!("{schema}.{table}"));
-                }
-            }
-            (_, Some(why)) => {
-                let configured = export.table.as_deref();
-                if unresolved_capture_is_fatal(on_unresolved, configured) {
-                    let remedy = if matches!(resolved_kind, Unresolved::NoRow) {
-                        "Enable capture on the table (`sys.sp_cdc_enable_table`) or \
-                         correct `capture_instance:`"
-                    } else {
-                        "Restore this login's SELECT on the cdc schema"
-                    };
-                    crate::rivet_bail!(
-                        crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
-                        "mssql: {why}, and `table: {}` is a BARE name — which relation it \
-                         means depends on the connection's default schema, so rivet cannot \
-                         say what these artifacts hold. The warehouse schema is planned \
-                         from this report, so guessing would create the load table with \
-                         one relation's columns and feed it another's parquet, with every \
-                         name matching and every count agreeing. {remedy}. Qualifying \
-                         `table:` as `schema.table` also works, but change it knowingly: \
-                         the warehouse table name is derived from it (a dot folds to an \
-                         underscore), so the load would start writing to a DIFFERENT, \
-                         empty table and leave the current one behind.",
-                        configured.unwrap_or("<none>")
-                    );
-                }
-                log::warn!(
-                    "mssql: {why} — typing `{}` as the connection resolves it. {}",
-                    configured.unwrap_or("the export"),
-                    if degrade_is_unambiguous(configured) {
-                        "The name is schema-qualified, so it means one relation on any \
-                         connection — but rivet could not confirm it is the one the \
-                         capture instance emits; `rivet run` checks that against the \
-                         catalog and will refuse if they disagree."
-                    } else {
-                        "The name is BARE, so this is whatever the connection's default \
-                         schema resolves it to — qualify it as `schema.table` if the \
-                         captured relation lives elsewhere (note that changes the \
-                         warehouse table name, which is derived from it)."
-                    }
-                );
-            }
-            (Err(_), None) | (Ok(None), None) => unreachable!("every non-resolution has a reason"),
-        }
-    }
-    if config.source.columns_from_grants() {
-        let tables: Vec<String> = units.iter().filter_map(|u| u.relation.clone()).collect();
-        let readable = readable_by_table(config.source.source_type, url, tls, &tables)?;
-        for unit in &mut units {
-            if let Some(r) = unit.relation.as_ref().and_then(|t| readable.get(t)) {
-                unit.query = r.select.clone();
-            }
-        }
-    }
-    Ok(units)
-}
-
-/// Open the configured source for scan-free probes.
-pub(crate) fn connect_source(
-    config: &Config,
-    url: &str,
-    tls: Option<&crate::config::TlsConfig>,
-) -> Result<Box<dyn source::Source>> {
-    source::connect(
-        config.source.source_type,
-        url,
-        tls,
-        config.source.mongo.as_ref(),
-    )
-}
-
-/// The columns the source declares finer than a microsecond: of `relation` by the catalog, of `query` by its description when there is no relation.
-pub(crate) fn finer_than_microsecond_of(
-    src: &mut dyn source::Source,
-    relation: Option<&str>,
-    query: &str,
-    export: &str,
-) -> Vec<String> {
-    let (read, what) = match relation {
-        Some(relation) => (src.finer_than_microsecond_columns(relation), relation),
-        None => (
-            seeded!(
-                "load-key-query-finer-unread",
-                Ok(Vec::new()),
-                src.finer_than_microsecond_in_query(query)
-            ),
-            "the export query",
-        ),
-    };
-    read.unwrap_or_else(|e| {
-        log::warn!(
-            "export '{export}': could not read the sub-microsecond columns of `{what}`: {e:#}"
-        );
-        Vec::new()
-    })
-}
-
-/// What a successful run records for the load about one unit.
-pub struct CapturedUnit {
-    pub table: Option<String>,
-    pub mappings: Vec<crate::types::TypeMapping>,
-    pub primary_key: Option<Vec<String>>,
-    pub finer_than_microsecond: Vec<String>,
-}
-
-/// Capture from the source, at run time, everything `rivet load` later plans from without it.
-pub fn capture_load_units(
-    config: &Config,
-    export: &ExportConfig,
-    column_overrides: &ColumnOverrides,
-    config_dir: &std::path::Path,
-    params: Option<&std::collections::HashMap<String, String>>,
-) -> Result<Vec<CapturedUnit>> {
-    let url = config.source.resolve_url()?;
-    let url = url.expose();
-    let tls = config.source.tls.as_ref();
-    let units = resolved_units(
-        config,
-        export,
-        url,
-        tls,
-        config_dir,
-        params,
-        OnUnresolvedCapture::Fail,
-    )?;
-    let mut src = connect_source(config, url, tls)?;
-    let stream = is_stream(export);
-    units
-        .into_iter()
-        .map(|unit| {
-            let overrides = unit_overrides(export, unit.table.as_deref(), column_overrides);
-            let mappings = probe_mappings(src.as_mut(), stream, &unit.query, &overrides)?;
-            let primary_key = match unit.relation.as_deref() {
-                Some(relation) => src.primary_key(relation).unwrap_or_else(|e| {
-                    log::warn!(
-                        "export '{}': could not read the primary key of `{relation}`: {e:#}",
-                        export.name
-                    );
-                    None
-                }),
-                None => None,
-            };
-            let finer_than_microsecond = finer_than_microsecond_of(
-                src.as_mut(),
-                unit.relation.as_deref(),
-                &unit.query,
-                &export.name,
-            );
-            Ok(CapturedUnit {
-                table: unit.table,
-                mappings,
-                primary_key,
-                finer_than_microsecond,
-            })
-        })
-        .collect()
 }
 
 /// Refuses an incremental export whose load orders or keys by a column that lands inexactly, from what the source resolves now.
@@ -535,7 +141,14 @@ pub(crate) fn refuse_inexact_load_keys(
         refuse_captured_units(
             config,
             export,
-            &capture_load_units(config, export, column_overrides, config_dir, params)?,
+            &capture_load_units(
+                crate::engines::of,
+                config,
+                export,
+                column_overrides,
+                config_dir,
+                params,
+            )?,
         )
     } else {
         Ok(())
@@ -562,8 +175,7 @@ fn refuse_captured_units(
 ) -> Result<()> {
     let mode = crate::plan::load_settings::load_mode_of(config, export);
     for unit in units {
-        let Some(load) =
-            crate::plan::load_settings::effective_load(config, export, unit.table.as_deref())
+        let Some(load) = crate::config::load::effective_load(config, export, unit.table.as_deref())
         else {
             continue;
         };
@@ -572,458 +184,62 @@ fn refuse_captured_units(
             crate::config::load::KeyColumns::Auto => unit.primary_key.clone().unwrap_or_default(),
             crate::config::load::KeyColumns::None => Vec::new(),
         };
+        let landings: Vec<crate::preflight::key_admission::ColumnLanding> =
+            crate::preflight::key_admission::landings_of_mappings(
+                &unit.mappings,
+                &unit.finer_than_microsecond,
+            );
         crate::preflight::key_admission::admit_load_keys(
             &export.name,
             mode,
             crate::plan::build::continued_key(config, export).or(export.cursor_column.as_deref()),
             &pk,
-            &crate::preflight::key_admission::landings_of_mappings(
-                &unit.mappings,
-                &unit.finer_than_microsecond,
-            ),
+            &landings,
         )?;
     }
     Ok(())
 }
 
-/// One unit's resolved mappings, with overrides that narrow the source type downgraded to lossy.
-pub(crate) fn probe_mappings(
-    src: &mut dyn source::Source,
-    stream: bool,
-    query: &str,
-    column_overrides: &ColumnOverrides,
-) -> Result<Vec<crate::types::TypeMapping>> {
-    let mut mappings = if stream {
-        let detected = src.type_mappings(query, &ColumnOverrides::new())?;
-        source::cdc::refuse_by_override_table(src, query, &detected, column_overrides)?;
-        detected
-            .into_iter()
-            .map(|m| source::cdc::retype_for_stream(m, column_overrides))
-            .collect::<Result<Vec<_>>>()?
-    } else {
-        src.type_mappings(query, column_overrides)?
-    };
-
-    let src = std::cell::RefCell::new(src);
-    downgrade_narrowing_overrides(
-        &mut mappings,
-        column_overrides,
-        || {
-            src.borrow_mut()
-                .type_mappings(query, &ColumnOverrides::new())
-        },
-        || src.borrow_mut().finer_than_microsecond_in_query(query),
-    )?;
-    if !stream && seeded!("check-run-refusal-split", false, true) {
-        mappings = mappings.into_iter().map(refuse_unmapped).collect();
-    }
-    Ok(mappings)
-}
-
-/// A batch column no Arrow type carries is refused, under every policy, with the reason its mapping names.
-fn refuse_unmapped(m: crate::types::TypeMapping) -> crate::types::TypeMapping {
-    if m.arrow_type.is_some() || m.refusal.is_some() {
-        return m;
-    }
-    let reason = match &m.rivet_type {
-        crate::types::RivetType::Unsupported { reason, .. } => reason.clone(),
-        _ => "no Rivet mapping for this source type".to_string(),
-    };
-    m.with_refusal(reason)
-}
-
-/// One unit's report from already-resolved mappings, with no source connection.
-pub fn report_from_mappings(
-    export: &ExportConfig,
-    table: Option<String>,
-    mappings: Vec<crate::types::TypeMapping>,
-    policy: &TypePolicy,
-    target: Option<ExportTarget>,
-    finer_than_microsecond: &[String],
-) -> ExportTypeReport {
-    let mut violations = policy.validate(&mappings);
-
-    if export.format == FormatType::Csv {
-        let fatal = policy.on_unsupported_type == PolicyAction::Fail;
-        for m in &mappings {
-            if let Some(dt) = m.arrow_type.as_ref()
-                && !crate::format::csv::csv_serializable(dt)
-            {
-                violations.push(PolicyViolation {
-                    column_name: m.column_name.clone(),
-                    fidelity: TypeFidelity::Unsupported,
-                    message: format!(
-                        "column '{}' (Arrow {dt:?}) cannot be serialized to CSV — \
-                         use `format: parquet` or drop it from the query",
-                        m.column_name
-                    ),
-                    fatal,
-                    refused: false,
-                });
-            }
-        }
-    }
-
-    let mut target_failures = false;
-    let rows = mappings
-        .iter()
-        .map(|m| {
-            let (target_type, target_status, target_note, autoload_type, cast_sql) =
-                if let Some(tgt) = target {
-                    let spec = tgt.resolve_column(TargetInput::from(m));
-                    if spec.status == TargetStatus::Fail {
-                        target_failures = true;
-                    }
-                    let autoload =
-                        (spec.autoload_type != spec.target_type).then_some(spec.autoload_type);
-                    (
-                        Some(spec.target_type),
-                        Some(spec.status),
-                        spec.note,
-                        autoload,
-                        spec.cast_sql,
-                    )
-                } else {
-                    (None, None, None, None, None)
-                };
-            TypeReportRow {
-                column: m.column_name.clone(),
-                source_type: m.source_native_type.clone(),
-                rivet_type: rivet_type_label(&m.rivet_type),
-                arrow_type: m
-                    .arrow_type
-                    .as_ref()
-                    .map(|t| format!("{t:?}"))
-                    .unwrap_or_else(|| "-".into()),
-                fidelity: m.fidelity,
-                warnings: m.warnings.clone(),
-                target_type,
-                target_status,
-                target_note,
-                autoload_type,
-                cast_sql,
-                key_landing: crate::preflight::key_admission::KeyLanding::of(
-                    m,
-                    finer_than_microsecond.contains(&m.column_name),
-                ),
-            }
-        })
-        .collect();
-
-    let sql_table = table.as_deref().unwrap_or(&export.name);
-    let recovery_sql = target.and_then(|t| t.recovery_sql(&t.resolve_table(&mappings), sql_table));
-
-    ExportTypeReport {
-        export: export.name.clone(),
-        table,
-        columns: rows,
-        violations,
-        target_failures,
-        recovery_sql,
-    }
-}
-
-/// Print the report as a human-readable table to stdout.
-pub fn print_table(report: &ExportTypeReport, target: Option<ExportTarget>) {
-    print!("{}", render_table(report, target));
-}
-
-/// The report as the human-readable table [`print_table`] prints.
-fn render_table(report: &ExportTypeReport, target: Option<ExportTarget>) -> String {
-    let mut out = String::new();
-    macro_rules! ln {
-        ($($arg:tt)*) => {{
-            out.push_str(&format!($($arg)*));
-            out.push('\n');
-        }};
-    }
-    let col_w = col_width(&report.columns, |r| r.column.len());
-    let src_w = col_width(&report.columns, |r| r.source_type.len()).max("Source type".len());
-    let rv_w = col_width(&report.columns, |r| r.rivet_type.len()).max("Rivet type".len());
-    let arr_w = col_width(&report.columns, |r| r.arrow_type.len()).max("Arrow type".len());
-    let fid_w = "logical_string".len();
-
-    ln!("");
-    if let Some(tgt) = target {
-        ln!(
-            "Export: {}  [target: {}]",
-            report.display_name(),
-            tgt.label()
-        );
-    } else {
-        ln!("Export: {}", report.display_name());
-    }
-
-    if target.is_some() {
-        let tgt_w = col_width(&report.columns, |r| {
-            r.target_type
-                .as_ref()
-                .map_or_else(|| "-".to_string(), ToString::to_string)
-                .len()
-        })
-        .max("Target type".len());
-        let sta_w = "Status".len();
-
-        ln!(
-            "  {:<col_w$}  {:<src_w$}  {:<rv_w$}  {:<arr_w$}  {:<fid_w$}  {:<tgt_w$}  {:<sta_w$}",
-            "Column",
-            "Source type",
-            "Rivet type",
-            "Arrow type",
-            "Fidelity",
-            "Target type",
-            "Status"
-        );
-        ln!(
-            "  {:-<col_w$}  {:-<src_w$}  {:-<rv_w$}  {:-<arr_w$}  {:-<fid_w$}  {:-<tgt_w$}  {:-<sta_w$}",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            ""
-        );
-        for row in &report.columns {
-            let status_label = row.target_status.as_ref().map(|s| s.label()).unwrap_or("-");
-            let tgt_type = row
-                .target_type
-                .as_ref()
-                .map_or_else(|| "-".to_string(), ToString::to_string);
-            let status_marker = match &row.target_status {
-                Some(TargetStatus::Fail) => " ✗",
-                Some(TargetStatus::Warn) => " ~",
-                _ => "",
-            };
-            ln!(
-                "  {:<col_w$}  {:<src_w$}  {:<rv_w$}  {:<arr_w$}  {}{:<rest$}  {:<tgt_w$}  {}{}",
-                row.column,
-                row.source_type,
-                row.rivet_type,
-                row.arrow_type,
-                row.fidelity.label(),
-                "",
-                tgt_type,
-                status_label,
-                status_marker,
-                rest = fid_w - row.fidelity.label().len(),
-            );
-            if let Some(autoload) = &row.autoload_type {
-                ln!("  {:<col_w$}    autoload: {}", "", autoload);
-            }
-            if let Some(note) = &row.target_note {
-                ln!("  {:<col_w$}    note: {}", "", note);
-            }
-            if let Some(cast) = &row.cast_sql {
-                ln!("  {:<col_w$}    recover: {}", "", cast);
-            }
-            for w in &row.warnings {
-                ln!("  {:<col_w$}    warning: {}", "", w);
-            }
-        }
-    } else {
-        ln!(
-            "  {:<col_w$}  {:<src_w$}  {:<rv_w$}  {:<arr_w$}  {:<fid_w$}",
-            "Column",
-            "Source type",
-            "Rivet type",
-            "Arrow type",
-            "Fidelity"
-        );
-        ln!(
-            "  {:-<col_w$}  {:-<src_w$}  {:-<rv_w$}  {:-<arr_w$}  {:-<fid_w$}",
-            "",
-            "",
-            "",
-            "",
-            ""
-        );
-        for row in &report.columns {
-            ln!(
-                "  {:<col_w$}  {:<src_w$}  {:<rv_w$}  {:<arr_w$}  {}{}",
-                row.column,
-                row.source_type,
-                row.rivet_type,
-                row.arrow_type,
-                row.fidelity.label(),
-                fidelity_marker(row.fidelity),
-            );
-            for w in &row.warnings {
-                ln!("  {:<col_w$}    warning: {}", "", w);
-            }
-        }
-    }
-
-    if !report.violations.is_empty() {
-        ln!("");
-        for v in &report.violations {
-            let prefix = if v.fatal { "  FAIL" } else { "  WARN" };
-            ln!("{}: {}", prefix, v.message);
-        }
-    }
-
-    if let Some(sql) = &report.recovery_sql {
-        ln!("");
-        let label = target.map(|t| t.label()).unwrap_or("target");
-        if target == Some(ExportTarget::BigQuery) {
-            ln!("  {label} type recovery — bare autoload degrades JSON/UUID→BYTES, naive");
-            ln!("  timestamp→TIMESTAMP, array→RECORD; load with --autodetect then run:");
-        } else {
-            ln!("  {label} type recovery for Parquet loaded without `rivet load` (which declares");
-            ln!("  these types itself):");
-        }
-        for line in sql.lines() {
-            ln!("    {line}");
-        }
-    }
-    out
-}
-
-fn col_width(rows: &[TypeReportRow], f: impl Fn(&TypeReportRow) -> usize) -> usize {
-    rows.iter().map(f).max().unwrap_or(8).max(8)
-}
-
-fn fidelity_marker(f: TypeFidelity) -> &'static str {
-    match f {
-        TypeFidelity::Lossy | TypeFidelity::Unsupported => " ✗",
-        TypeFidelity::LogicalString => " ~",
-        _ => "",
-    }
-}
-
-fn rivet_type_label(t: &crate::types::RivetType) -> String {
-    use crate::types::RivetType::*;
-    match t {
-        Bool => "bool".into(),
-        Int16 => "int2".into(),
-        Int32 => "int4".into(),
-        Int64 => "int8".into(),
-        UInt64 => "uint8".into(),
-        Float32 => "float4".into(),
-        Float64 => "float8".into(),
-        Decimal { precision, scale } => format!("decimal({precision},{scale})"),
-        Date => "date".into(),
-        Time { .. } => "time".into(),
-        Timestamp {
-            timezone: Some(_), ..
-        } => "timestamp_tz".into(),
-        Timestamp { timezone: None, .. } => "timestamp".into(),
-        String => "text".into(),
-        Text => "text".into(),
-        Binary => "binary".into(),
-        Json => "json".into(),
-        Uuid => "uuid".into(),
-        Enum => "enum".into(),
-        Interval => "interval".into(),
-        List { inner } => format!("list<{}>", rivet_type_label(inner)),
-        Unsupported { native_type, .. } => format!("unsupported({native_type})"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-
-    /// A batch column with no Arrow type is refused under every policy, with its reason; the rest is untouched.
-    #[test]
-    fn an_unmapped_batch_column_is_refused_under_every_policy_and_nothing_else_is() {
-        use crate::types::policy::TypePolicy;
-        use crate::types::{RivetType, SourceColumn, TypeMapping};
-        let col = |name: &str, t: RivetType| {
-            TypeMapping::from_source(&SourceColumn::simple(name, "native", true), t)
-        };
-        let unmapped = col(
-            "net",
-            RivetType::Unsupported {
-                native_type: "cidr".into(),
-                reason: "no arrow type".into(),
-            },
-        );
-        let refused = super::refuse_unmapped(unmapped);
-        assert_eq!(refused.refusal.as_deref(), Some("no arrow type"));
-        for policy in [TypePolicy::warn_only(), TypePolicy::strict()] {
-            let v = policy.validate(std::slice::from_ref(&refused));
-            assert!(v.len() == 1 && v[0].fatal && v[0].refused, "{v:?}");
-        }
-        let mapped = col("id", RivetType::Int64);
-        assert_eq!(super::refuse_unmapped(mapped.clone()).refusal, None);
-        let own = col(
-            "x",
-            RivetType::Unsupported {
-                native_type: "t".into(),
-                reason: "r".into(),
-            },
-        )
-        .with_refusal("own remedy");
-        assert_eq!(
-            super::refuse_unmapped(own).refusal.as_deref(),
-            Some("own remedy")
-        );
-    }
+    use crate::config::SourceType;
+    use crate::plan::type_probe::report_units;
+    use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
 
     /// A column no Arrow type carries is refused on the batch probe and kept as it is on the stream probe.
     #[test]
     fn the_probe_refuses_an_unmapped_column_for_batch_and_not_for_a_stream() {
         use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
-        struct Unmapped;
-        impl crate::source::Source for Unmapped {
-            fn export(
-                &mut self,
-                _request: &crate::source::ExportRequest<'_>,
-                _sink: &mut dyn crate::source::BatchSink,
-            ) -> anyhow::Result<()> {
-                Ok(())
-            }
-            fn query_scalar(&mut self, _sql: &str) -> anyhow::Result<Option<String>> {
-                Ok(None)
-            }
-            fn type_mappings(
-                &mut self,
-                _query: &str,
-                _overrides: &ColumnOverrides,
-            ) -> anyhow::Result<Vec<TypeMapping>> {
-                Ok(vec![TypeMapping::from_source(
+        let unmapped = || {
+            ScriptedSource::over(ScriptedCatalog::default().mapping(vec![
+                TypeMapping::from_source(
                     &SourceColumn::simple("net", "cidr", true),
                     RivetType::Unsupported {
                         native_type: "cidr".into(),
                         reason: "no arrow type".into(),
                     },
-                )])
-            }
-        }
+                ),
+            ]))
+            .exports_nothing()
+        };
         let overrides = ColumnOverrides::new();
-        let batch = super::probe_mappings(&mut Unmapped, false, "q", &overrides).unwrap();
+        let batch =
+            super::probe_mappings(&mut unmapped(), ReadAs::Derived, "q", &overrides).unwrap();
         assert_eq!(batch[0].refusal.as_deref(), Some("no arrow type"));
-        let stream = super::probe_mappings(&mut Unmapped, true, "q", &overrides).unwrap();
+        let stream =
+            super::probe_mappings(&mut unmapped(), ReadAs::Stream, "q", &overrides).unwrap();
         assert_eq!(stream[0].refusal, None);
     }
 
     /// A CDC unit asks the source whether its change stream captures the table; a batch unit never does.
     #[test]
     fn only_a_stream_unit_is_asked_whether_the_source_captures_its_table() {
-        use crate::types::{ColumnOverrides, TypeMapping};
-        struct Refuses;
-        impl crate::source::Source for Refuses {
-            fn export(
-                &mut self,
-                _request: &crate::source::ExportRequest<'_>,
-                _sink: &mut dyn crate::source::BatchSink,
-            ) -> anyhow::Result<()> {
-                Ok(())
-            }
-            fn query_scalar(&mut self, _sql: &str) -> anyhow::Result<Option<String>> {
-                Ok(None)
-            }
-            fn type_mappings(
-                &mut self,
-                _query: &str,
-                _overrides: &ColumnOverrides,
-            ) -> anyhow::Result<Vec<TypeMapping>> {
-                Ok(Vec::new())
-            }
-            fn refuse_unstreamable(&mut self, table: &str) -> anyhow::Result<()> {
-                anyhow::bail!("{table} is not capturable")
-            }
-        }
+        use crate::types::ColumnOverrides;
+        let refuses = || {
+            ScriptedSource::default()
+                .exports_nothing()
+                .unstreamable_with(|table| test_bail!("{table} is not capturable"))
+        };
         let units = |relation: Option<&str>| {
             vec![super::ReportUnit {
                 table: None,
@@ -1034,7 +250,7 @@ mod tests {
         let config = cfg_from(OVERRIDE_PROBE_CFG);
         let read = |export: &ExportConfig, relation: Option<&str>| {
             super::reports_through(
-                &mut Refuses,
+                &mut refuses(),
                 export,
                 units(relation),
                 &ColumnOverrides::new(),
@@ -1054,23 +270,8 @@ mod tests {
     #[test]
     fn the_stream_probe_refuses_an_integer_override_over_a_numeric_by_the_batch_table() {
         use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
-        struct Table;
-        impl crate::source::Source for Table {
-            fn export(
-                &mut self,
-                _request: &crate::source::ExportRequest<'_>,
-                _sink: &mut dyn crate::source::BatchSink,
-            ) -> anyhow::Result<()> {
-                Ok(())
-            }
-            fn query_scalar(&mut self, _sql: &str) -> anyhow::Result<Option<String>> {
-                Ok(None)
-            }
-            fn type_mappings(
-                &mut self,
-                _query: &str,
-                overrides: &ColumnOverrides,
-            ) -> anyhow::Result<Vec<TypeMapping>> {
+        let table = || {
+            ScriptedSource::over(ScriptedCatalog::default().mapping_with(|_, overrides| {
                 if !overrides.is_empty() {
                     crate::rivet_bail!(
                         crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
@@ -1084,38 +285,29 @@ mod tests {
                         scale: 2,
                     },
                 )])
-            }
-        }
-        let declared = |t| ColumnOverrides::from([("v".to_string(), t)]);
-        let err =
-            super::probe_mappings(&mut Table, true, "q", &declared(RivetType::Int64)).unwrap_err();
-        crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
-        super::probe_mappings(&mut Table, true, "q", &declared(RivetType::String))
-            .expect("a string override is not the batch table's pair");
-    }
-
-    /// The two callers must DIVERGE, and only where divergence is warranted.
-    #[test]
-    fn only_a_bare_name_makes_an_unresolvable_capture_fatal_and_only_for_the_load() {
-        use super::{
-            OnUnresolvedCapture as On, degrade_is_unambiguous, unresolved_capture_is_fatal,
+            }))
+            .exports_nothing()
         };
-
-        assert!(unresolved_capture_is_fatal(On::Fail, Some("orders")));
-        assert!(!unresolved_capture_is_fatal(On::Fail, Some("dbo.orders")));
-
-        assert!(!unresolved_capture_is_fatal(On::Degrade, Some("orders")));
-        assert!(!unresolved_capture_is_fatal(
-            On::Degrade,
-            Some("dbo.orders")
-        ));
-
-        assert!(unresolved_capture_is_fatal(On::Fail, None));
-        assert!(!degrade_is_unambiguous(None));
+        let declared = |t| ColumnOverrides::from([("v".to_string(), t)]);
+        let err = super::probe_mappings(
+            &mut table(),
+            ReadAs::Stream,
+            "q",
+            &declared(RivetType::Int64),
+        )
+        .unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
+        super::probe_mappings(
+            &mut table(),
+            ReadAs::Stream,
+            "q",
+            &declared(RivetType::String),
+        )
+        .expect("a string override is not the batch table's pair");
     }
 
     use super::*;
-    use crate::types::narrowing::override_narrows;
+    use crate::types::narrowing::{downgrade_narrowing_overrides, override_narrows};
     use crate::types::{RivetType, TypeFidelity};
 
     fn mapping(column: &str, native: &str, t: RivetType) -> crate::types::TypeMapping {
@@ -1285,6 +477,22 @@ exports:
         assert!(super::is_stream(&config.exports[1]));
     }
 
+    /// An incremental export with a load reads the source for its load keys, so an unreachable source refuses it.
+    #[test]
+    fn the_load_key_check_of_an_incremental_load_reads_the_source() {
+        let config = cfg_from(
+            "source:\n  type: postgres\n  url: \"postgresql://u:p@127.0.0.1:1/db\"\n  tuning: { max_retries: 0 }\nexports:\n  - name: orders\n    table: orders\n    mode: incremental\n    cursor_column: id\n    format: parquet\n    destination: { type: gcs, bucket: b, prefix: p/ }\nload: { target: bigquery, project: p, dataset: d }\n",
+        );
+        let got = refuse_inexact_load_keys(
+            &config,
+            &config.exports[0],
+            &ColumnOverrides::new(),
+            std::path::Path::new("."),
+            None,
+        );
+        assert!(got.is_err(), "an unreachable source admits no load key");
+    }
+
     /// A report whose source cannot be reached is the error of the connect, never an empty report.
     #[test]
     fn a_report_of_an_unreachable_source_is_refused_not_empty() {
@@ -1324,36 +532,22 @@ exports:
     /// The probe on a held connection returns the refusal the source gives and nothing else.
     #[test]
     fn the_override_probe_on_a_held_connection_returns_the_sources_refusal() {
-        struct Source(bool);
-        impl crate::source::Source for Source {
-            fn export(
-                &mut self,
-                _request: &crate::source::ExportRequest<'_>,
-                _sink: &mut dyn crate::source::BatchSink,
-            ) -> Result<()> {
-                Ok(())
-            }
-            fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-                Ok(None)
-            }
-            fn type_mappings(
-                &mut self,
-                _query: &str,
-                _overrides: &ColumnOverrides,
-            ) -> Result<Vec<crate::types::TypeMapping>> {
-                match self.0 {
+        let source = |refuses: bool| {
+            ScriptedSource::over(ScriptedCatalog::default().mapping_with(
+                move |_, _| match refuses {
                     true => Err(crate::error::coded(
                         crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
                         "pg: column `a` is declared string",
                     )),
                     false => Ok(vec![]),
-                }
-            }
-        }
+                },
+            ))
+            .exports_nothing()
+        };
         let config = cfg_from(OVERRIDE_PROBE_CFG);
         let with =
             crate::plan::parse_column_overrides_pub(&config.exports[0].columns, "batch").unwrap();
-        let on = |src: &mut Source, overrides: &ColumnOverrides| {
+        let on = |src: &mut ScriptedSource, overrides: &ColumnOverrides| {
             refuse_override_wire_mismatch_on(
                 src,
                 &config,
@@ -1363,14 +557,14 @@ exports:
                 None,
             )
         };
-        let refused = on(&mut Source(true), &with).unwrap_err();
+        let refused = on(&mut source(true), &with).unwrap_err();
         assert_eq!(
             crate::error::code_of(&refused).map(|c| c.id),
             Some(crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id),
             "{refused:#}"
         );
-        assert!(on(&mut Source(false), &with).is_ok());
-        assert!(on(&mut Source(true), &ColumnOverrides::new()).is_ok());
+        assert!(on(&mut source(false), &with).is_ok());
+        assert!(on(&mut source(true), &ColumnOverrides::new()).is_ok());
     }
 
     /// A multiplex `tables:` CDC export must resolve ONE unit per captured table.
@@ -1512,25 +706,6 @@ exports:
         );
     }
 
-    /// `display_name` is what an operator reads in the type-report header, and it must distinguish the N documents a multiplex export now emits.
-    #[test]
-    fn display_name_addresses_a_multiplex_unit_by_export_and_table() {
-        let base = ExportTypeReport {
-            export: "cdc".into(),
-            table: None,
-            columns: vec![],
-            violations: vec![],
-            target_failures: false,
-            recovery_sql: None,
-        };
-        assert_eq!(base.display_name(), "cdc");
-        let unit = ExportTypeReport {
-            table: Some("orders".into()),
-            ..base
-        };
-        assert_eq!(unit.display_name(), "cdc/orders");
-    }
-
     fn dec(precision: u8, scale: i8) -> RivetType {
         RivetType::Decimal { precision, scale }
     }
@@ -1615,202 +790,6 @@ exports:
         assert!(override_narrows(&RivetType::Int64, &RivetType::String, false).is_none());
     }
 
-    #[test]
-    fn fidelity_marker_lossy_is_cross() {
-        assert_eq!(fidelity_marker(TypeFidelity::Lossy), " ✗");
-    }
-
-    #[test]
-    fn fidelity_marker_unsupported_is_cross() {
-        assert_eq!(fidelity_marker(TypeFidelity::Unsupported), " ✗");
-    }
-
-    #[test]
-    fn fidelity_marker_logical_string_is_tilde() {
-        assert_eq!(fidelity_marker(TypeFidelity::LogicalString), " ~");
-    }
-
-    #[test]
-    fn fidelity_marker_exact_is_empty() {
-        assert_eq!(fidelity_marker(TypeFidelity::Exact), "");
-    }
-
-    #[test]
-    fn fidelity_marker_compatible_is_empty() {
-        assert_eq!(fidelity_marker(TypeFidelity::Compatible), "");
-    }
-
-    #[test]
-    fn label_bool() {
-        assert_eq!(rivet_type_label(&RivetType::Bool), "bool");
-    }
-
-    #[test]
-    fn label_int64() {
-        assert_eq!(rivet_type_label(&RivetType::Int64), "int8");
-    }
-
-    #[test]
-    fn label_float64() {
-        assert_eq!(rivet_type_label(&RivetType::Float64), "float8");
-    }
-
-    #[test]
-    fn label_decimal_with_precision_and_scale() {
-        assert_eq!(
-            rivet_type_label(&RivetType::Decimal {
-                precision: 18,
-                scale: 2
-            }),
-            "decimal(18,2)"
-        );
-    }
-
-    #[test]
-    fn label_text() {
-        assert_eq!(rivet_type_label(&RivetType::Text), "text");
-    }
-
-    #[test]
-    fn label_uuid() {
-        assert_eq!(rivet_type_label(&RivetType::Uuid), "uuid");
-    }
-
-    #[test]
-    fn label_list_of_int64() {
-        let t = RivetType::List {
-            inner: Box::new(RivetType::Int64),
-        };
-        assert_eq!(rivet_type_label(&t), "list<int8>");
-    }
-
-    #[test]
-    fn label_unsupported_native_type() {
-        let t = RivetType::Unsupported {
-            native_type: "tsvector".into(),
-            reason: "not supported".into(),
-        };
-        assert_eq!(rivet_type_label(&t), "unsupported(tsvector)");
-    }
-
-    #[test]
-    fn col_width_empty_returns_minimum_8() {
-        let rows: Vec<TypeReportRow> = vec![];
-        assert_eq!(col_width(&rows, |_r| 0), 8);
-    }
-
-    #[test]
-    fn col_width_short_values_returns_minimum_8() {
-        let row = TypeReportRow {
-            key_landing: Default::default(),
-            column: "a".into(),
-            source_type: "b".into(),
-            rivet_type: "c".into(),
-            arrow_type: "d".into(),
-            fidelity: TypeFidelity::Exact,
-            warnings: vec![],
-            target_type: None,
-            target_status: None,
-            target_note: None,
-            autoload_type: None,
-            cast_sql: None,
-        };
-        assert_eq!(col_width(&[row], |r| r.column.len()), 8);
-    }
-
-    /// With a target, the table shows each column's typed target type, its autoload and its recovery cast.
-    #[test]
-    fn the_target_table_renders_the_typed_target_and_autoload() {
-        use crate::types::target::BqType;
-        let row = TypeReportRow {
-            key_landing: Default::default(),
-            column: "payload".into(),
-            source_type: "jsonb".into(),
-            rivet_type: "json".into(),
-            arrow_type: "Utf8".into(),
-            fidelity: TypeFidelity::Exact,
-            warnings: vec![],
-            target_type: Some(BqType::Json.into()),
-            target_status: Some(TargetStatus::Warn),
-            target_note: None,
-            autoload_type: Some(BqType::Bytes.into()),
-            cast_sql: Some("PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING(payload))".into()),
-        };
-        let report = ExportTypeReport {
-            export: "e".into(),
-            table: None,
-            columns: vec![row],
-            violations: vec![PolicyViolation {
-                column_name: "payload".into(),
-                fidelity: TypeFidelity::Lossy,
-                message: "payload is lossy".into(),
-                fatal: false,
-                refused: false,
-            }],
-            target_failures: false,
-            recovery_sql: None,
-        };
-        let text = render_table(&report, Some(ExportTarget::BigQuery));
-        assert!(text.ends_with("\n  WARN: payload is lossy\n"), "{text}");
-        assert!(text.contains("Export: e  [target: bigquery]"), "{text}");
-        assert!(
-            text.contains("  exact           JSON         warn ~"),
-            "{text}"
-        );
-        assert!(text.contains("    autoload: BYTES"), "{text}");
-        assert!(
-            text.contains("    recover: PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING(payload))"),
-            "{text}"
-        );
-    }
-
-    /// The recovery header names BigQuery's autoload degradations only for BigQuery.
-    #[test]
-    fn the_recovery_header_speaks_for_its_own_target() {
-        let report = ExportTypeReport {
-            export: "e".into(),
-            table: None,
-            columns: vec![],
-            violations: vec![],
-            target_failures: false,
-            recovery_sql: Some("SELECT 1".into()),
-        };
-        let bq = render_table(&report, Some(ExportTarget::BigQuery));
-        assert!(
-            bq.contains("bigquery type recovery — bare autoload degrades"),
-            "{bq}"
-        );
-        assert!(bq.contains("    SELECT 1\n"), "{bq}");
-        let ch = render_table(&report, Some(ExportTarget::ClickHouse));
-        assert!(
-            ch.contains("type recovery for Parquet loaded without `rivet load`"),
-            "{ch}"
-        );
-        assert!(
-            !ch.contains("BYTES") && !ch.contains("--autodetect"),
-            "{ch}"
-        );
-    }
-
-    #[test]
-    fn col_width_long_value_returns_that_length() {
-        let row = TypeReportRow {
-            key_landing: Default::default(),
-            column: "a_very_long_column_name".into(),
-            source_type: "int8".into(),
-            rivet_type: "int8".into(),
-            arrow_type: "Int64".into(),
-            fidelity: TypeFidelity::Exact,
-            warnings: vec![],
-            target_type: None,
-            target_status: None,
-            target_note: None,
-            autoload_type: None,
-            cast_sql: None,
-        };
-        let w = col_width(&[row], |r| r.column.len());
-        assert_eq!(w, "a_very_long_column_name".len());
-    }
     fn keyed_cfg(mode: &str, load: bool, pk: &str) -> Config {
         let load = if load {
             format!(
@@ -1933,11 +912,15 @@ exports:
     type UnitRow = (Option<String>, String, Option<String>);
 
     fn units_of(config: &Config, url: &str) -> Result<Vec<UnitRow>> {
+        let reach = SourceReach {
+            engines: crate::engines::of,
+            url,
+            tls: None,
+        };
         let units = resolved_units(
+            reach,
             config,
             &config.exports[0],
-            url,
-            None,
             std::path::Path::new("."),
             None,
             OnUnresolvedCapture::Degrade,
@@ -1981,7 +964,8 @@ exports:
     #[test]
     fn the_grants_of_a_report_are_read_by_the_engine_that_enforces_them() {
         let tables = vec!["orders".to_string()];
-        let read = |t: SourceType, url: &str| readable_by_table(t, url, None, &tables);
+        let read =
+            |t: SourceType, url: &str| crate::engines::of(t).readable_columns(url, None, &tables);
         read(SourceType::Mysql, DEAD_MYSQL).expect_err("mysql reads its server");
         #[cfg(feature = "oracle")]
         read(SourceType::Oracle, DEAD_ORACLE).expect_err("oracle reads its server");
@@ -1994,60 +978,49 @@ exports:
     }
 
     /// A source whose result columns are the given `(name, native type, default type)` and whose describe names the ones typed finer than a microsecond.
-    struct Described {
-        columns: Vec<(&'static str, &'static str, RivetType)>,
-        finer: Vec<String>,
-        describe_fails: bool,
-        describes: usize,
-    }
+    struct Described;
 
     impl Described {
-        fn of(columns: &[(&'static str, &'static str, RivetType)], finer: &[&str]) -> Self {
-            Described {
-                columns: columns.to_vec(),
-                finer: finer.iter().map(|c| c.to_string()).collect(),
-                describe_fails: false,
-                describes: 0,
-            }
+        fn of(
+            columns: &[(&'static str, &'static str, RivetType)],
+            finer: &[&str],
+        ) -> ScriptedSource {
+            Self::with(columns, ScriptedCatalog::default().finer_in_query(finer))
         }
-    }
 
-    impl crate::source::Source for Described {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> anyhow::Result<()> {
-            Ok(())
+        /// The same source, whose describe is refused.
+        fn failing(
+            columns: &[(&'static str, &'static str, RivetType)],
+            finer: &[&str],
+        ) -> ScriptedSource {
+            Self::with(
+                columns,
+                ScriptedCatalog::default()
+                    .finer_in_query(finer)
+                    .finer_in_query_fails("describe refused"),
+            )
         }
-        fn query_scalar(&mut self, _sql: &str) -> anyhow::Result<Option<String>> {
-            Ok(None)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            overrides: &ColumnOverrides,
-        ) -> anyhow::Result<Vec<crate::types::TypeMapping>> {
-            Ok(self
-                .columns
-                .iter()
-                .map(|(name, native, default)| {
-                    crate::types::TypeMapping::from_source(
-                        &crate::types::SourceColumn::simple(*name, *native, true),
-                        overrides
-                            .get(*name)
-                            .cloned()
-                            .unwrap_or_else(|| default.clone()),
-                    )
-                })
-                .collect())
-        }
-        fn finer_than_microsecond_in_query(&mut self, _query: &str) -> anyhow::Result<Vec<String>> {
-            self.describes += 1;
-            if self.describe_fails {
-                anyhow::bail!("describe refused");
-            }
-            Ok(self.finer.clone())
+
+        fn with(
+            columns: &[(&'static str, &'static str, RivetType)],
+            catalog: ScriptedCatalog,
+        ) -> ScriptedSource {
+            let columns = columns.to_vec();
+            ScriptedSource::over(catalog.mapping_with(move |_, overrides| {
+                Ok(columns
+                    .iter()
+                    .map(|(name, native, default)| {
+                        crate::types::TypeMapping::from_source(
+                            &crate::types::SourceColumn::simple(*name, *native, true),
+                            overrides
+                                .get(*name)
+                                .cloned()
+                                .unwrap_or_else(|| default.clone()),
+                        )
+                    })
+                    .collect())
+            }))
+            .exports_nothing()
         }
     }
 
@@ -2063,14 +1036,21 @@ exports:
     fn a_time_override_narrowing_a_result_column_is_lossy_on_batch_and_stream() {
         use crate::types::TimeUnit::{Microsecond, Millisecond, Nanosecond};
         let ns = || timestamp(Nanosecond, false);
-        let verdict = |source: &mut Described, stream: bool, ov: &[(&str, RivetType)]| {
+        let verdict = |source: &mut ScriptedSource, stream: bool, ov: &[(&str, RivetType)]| {
             let overrides: ColumnOverrides =
                 ov.iter().map(|(c, t)| (c.to_string(), t.clone())).collect();
-            probe_mappings(source, stream, "q", &overrides)
-                .unwrap()
-                .into_iter()
-                .map(|m| (m.column_name, m.fidelity, m.warnings))
-                .collect::<Vec<_>>()
+            {
+                let read = if stream {
+                    ReadAs::Stream
+                } else {
+                    ReadAs::Derived
+                };
+                probe_mappings(source, read, "q", &overrides)
+            }
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.column_name, m.fidelity, m.warnings))
+            .collect::<Vec<_>>()
         };
         for stream in [false, true] {
             let mut aliased = Described::of(&[("x", "datetime2", ns())], &["x"]);
@@ -2167,34 +1147,41 @@ exports:
     fn the_describe_is_read_only_for_a_time_override_and_its_failure_grades_lossy() {
         use crate::types::TimeUnit::{Microsecond, Nanosecond};
         let ns = || timestamp(Nanosecond, false);
-        let probe = |source: &mut Described, ov: &[(&str, RivetType)]| {
+        let probe = |source: &mut ScriptedSource, ov: &[(&str, RivetType)]| {
             let overrides: ColumnOverrides =
                 ov.iter().map(|(c, t)| (c.to_string(), t.clone())).collect();
-            probe_mappings(source, false, "q", &overrides).unwrap()
+            probe_mappings(source, ReadAs::Derived, "q", &overrides).unwrap()
         };
-        let mut asked = Described::of(&[("d", "datetime2", ns())], &["d"]);
-        asked.describe_fails = true;
+        let mut asked = Described::failing(&[("d", "datetime2", ns())], &["d"]);
         for ov in [("d", RivetType::String), ("d", ns())] {
             let got = probe(&mut asked, &[ov]);
             assert!(got[0].warnings.is_empty(), "{:?}", got[0].warnings);
             assert_eq!(got[0].fidelity, TypeFidelity::Exact);
         }
-        assert_eq!(asked.describes, 0, "no truncating override, no describe");
+        assert_eq!(
+            asked.catalog.finer_in_query_reads, 0,
+            "no truncating override, no describe"
+        );
         let mut dated = Described::of(&[("t", "date", RivetType::Date)], &[]);
         let got = probe(&mut dated, &[("t", RivetType::Date)]);
         assert!(got[0].warnings.is_empty(), "{:?}", got[0].warnings);
-        assert_eq!(dated.describes, 0, "a date over a date column asks nothing");
+        assert_eq!(
+            dated.catalog.finer_in_query_reads, 0,
+            "a date over a date column asks nothing"
+        );
 
-        let mut two = Described::of(
+        let mut two = Described::failing(
             &[("d", "datetime2", ns()), ("e", "datetime2", ns())],
             &["d", "e"],
         );
-        two.describe_fails = true;
         let got = probe(
             &mut two,
             &[("d", timestamp(Microsecond, false)), ("e", ns())],
         );
-        assert_eq!(two.describes, 1, "one describe for the whole query");
+        assert_eq!(
+            two.catalog.finer_in_query_reads, 1,
+            "one describe for the whole query"
+        );
         assert_eq!(got[0].fidelity, TypeFidelity::Lossy);
         assert_eq!(got[0].warnings.len(), 1, "{:?}", got[0].warnings);
         assert!(got[0].warnings[0].contains("describe refused"));
@@ -2206,12 +1193,11 @@ exports:
         assert_eq!(got[1].fidelity, TypeFidelity::Exact);
         assert!(got[1].warnings.is_empty(), "{:?}", got[1].warnings);
 
-        let mut stream = Described::of(&[("d", "datetime2", ns())], &["d"]);
-        stream.describe_fails = true;
+        let mut stream = Described::failing(&[("d", "datetime2", ns())], &["d"]);
         let overrides: ColumnOverrides = [("d".to_string(), timestamp(Microsecond, false))]
             .into_iter()
             .collect();
-        let got = probe_mappings(&mut stream, true, "q", &overrides).unwrap();
+        let got = probe_mappings(&mut stream, ReadAs::Stream, "q", &overrides).unwrap();
         assert_eq!(got[0].fidelity, TypeFidelity::Lossy, "stream");
         assert!(
             got[0].warnings[0].contains("To keep every digit, drop the override on SQL Server"),
@@ -2234,10 +1220,10 @@ exports:
         let overrides: ColumnOverrides = [("cut".to_string(), timestamp(Microsecond, false))]
             .into_iter()
             .collect();
-        let got = probe_mappings(&mut source, false, "q", &overrides).unwrap();
+        let got = probe_mappings(&mut source, ReadAs::Derived, "q", &overrides).unwrap();
         assert_eq!(got[0].fidelity, TypeFidelity::Exact, "{:?}", got[0]);
         assert!(got[0].warnings.is_empty(), "{:?}", got[0].warnings);
         assert_eq!(got[1].fidelity, TypeFidelity::Lossy);
-        assert_eq!(source.describes, 1);
+        assert_eq!(source.catalog.finer_in_query_reads, 1);
     }
 }

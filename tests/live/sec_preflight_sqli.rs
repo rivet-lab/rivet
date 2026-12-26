@@ -4,12 +4,12 @@
 //! config-author-controlled `chunk_column` / `cursor_column` RAW into a
 //! `SELECT min(COL), max(COL) FROM …` query with no `quote_ident`:
 //!
-//! - Postgres — `src/preflight/postgres.rs:242` (`get_cursor_range_pg`):
+//! - Postgres — `crates/rivet-source-pg/src/source/postgres/preflight.rs:242` (`get_cursor_range_pg`):
 //!   `format!("SELECT min({cursor_col})::text, max({cursor_col})::text FROM {tbl}")`
-//! - MySQL — `src/preflight/mysql.rs:137`:
+//! - MySQL — `crates/rivet-source-mysql/src/mysql/preflight.rs:137`:
 //!   `format!("SELECT CAST(min({col}) AS CHAR), CAST(max({col}) AS CHAR) FROM ({base}) AS _rivet")`
 //!
-//! The MSSQL sibling (`src/preflight/mssql.rs:137`) is already fixed — it passes
+//! The MSSQL sibling (`crates/rivet-source-mssql/src/mssql/preflight.rs:137`) is already fixed — it passes
 //! `crate::sql::quote_ident(SourceType::Mssql, col)` as the expression, so ANY
 //! `chunk_column` value is treated as a single identifier. That is the SECURE
 //! reference these tests assert PG/MySQL must match.
@@ -44,6 +44,7 @@
 //!   MySQL payload `id) AS CHAR), CAST(min(id`   → prints `Cursor range: … .. …`
 //! Both should print NO cursor-range line once the column is quoted.
 
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
 /// Seeded benchmark table the live stack ships with: `orders`, 2500 rows,
@@ -90,11 +91,11 @@ fn rig_with_chunk_column(base: Rig, name: &str, payload: &str, out_dir: &std::pa
 
 // ── V0 (Postgres) ──────────────────────────────────────────────────────────
 
-// SEC-RED V0: preflight raw-interpolates chunk_column into the PG range probe (src/preflight/postgres.rs:242) — SQL injection. Asserts SECURE behavior (column treated as one identifier, no injected range); expected to FAIL until quote_ident is applied.
+// SEC-RED V0: preflight raw-interpolates chunk_column into the PG range probe (crates/rivet-source-pg/src/source/postgres/preflight.rs:242) — SQL injection. Asserts SECURE behavior (column treated as one identifier, no injected range); expected to FAIL until quote_ident is applied.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn sec_pg_chunk_column_quoted_not_injected() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let out_dir = tempfile::tempdir().unwrap();
 
@@ -128,11 +129,11 @@ fn sec_pg_chunk_column_quoted_not_injected() {
 
 // ── V1 (MySQL) ───────────────────────────────────────────────────────────────
 
-// SEC-RED V1: preflight raw-interpolates chunk_column into the MySQL range probe (src/preflight/mysql.rs:137) — SQL injection. Asserts SECURE behavior (column treated as one identifier, no injected range); expected to FAIL until quote_ident is applied.
+// SEC-RED V1: preflight raw-interpolates chunk_column into the MySQL range probe (crates/rivet-source-mysql/src/mysql/preflight.rs:137) — SQL injection. Asserts SECURE behavior (column treated as one identifier, no injected range); expected to FAIL until quote_ident is applied.
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn sec_mysql_chunk_column_quoted_not_injected() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let out_dir = tempfile::tempdir().unwrap();
 

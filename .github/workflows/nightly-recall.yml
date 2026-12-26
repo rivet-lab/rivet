@@ -14,6 +14,10 @@ on:
         required: false
         default: ""
 
+concurrency:
+  group: recall-${{ github.ref == 'refs/heads/main' && github.run_id || format('{0}-{1}', github.ref, inputs.seeds) }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -26,6 +30,9 @@ jobs:
     name: Resolve the commit and deal the seeds
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
       shards: ${{ steps.deal.outputs.shards }}
@@ -54,9 +61,18 @@ jobs:
           WANT: ${{ steps.resolve.outputs.sha }}
         run: test "$(git rev-parse HEAD)" = "$WANT"
 
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: uv
+
+      - name: Read the seconds of the last green recalls (without them the deal is by cell counts)
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          uv sync --frozen
+          uv run python -m dev.seeded.recall_seconds fetch recall-seconds.json
 
       - id: deal
         env:
@@ -64,7 +80,7 @@ jobs:
         run: |
           set -eu
           uv sync --frozen
-          uv run python -m dev.seeded.shards --seeds "$SEEDS" | tee plan.txt
+          uv run python -m dev.seeded.shards --seeds "$SEEDS" --seconds recall-seconds.json | tee plan.txt
           grep -E '^(shards|expected)=' plan.txt >> "$GITHUB_OUTPUT"
           echo "count=$(sed -n 's/^shards=//p' plan.txt | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))')" >> "$GITHUB_OUTPUT"
 
@@ -159,7 +175,7 @@ jobs:
           grep -E "^[a-z0-9-]+ +\|" out/recall.txt > out/verdict/table.txt
           peak=$(awk 'NR==1||$2>m{m=$2} END{print m+0}' out/mem.log)
           low=$(awk 'NR==1||$3<l{l=$3} END{print l+0}' out/mem.log)
-          { echo "### Recall shard $INDEX (exit $rc, stack $STACK)"; echo "memory used peak ${peak} MB, available low ${low} MB"; echo '```'; cat out/verdict/table.txt; echo '```'; grep -E "took|MISSED|NOT GRADED|STALE" out/recall.txt | head -40; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### Recall shard $INDEX (exit $rc, stack $STACK)"; echo "memory used peak ${peak} MB, available low ${low} MB"; echo '```'; cat out/verdict/table.txt; echo '```'; grep -E "✗|took|MISSED|NOT GRADED|STALE" out/recall.txt | head -40; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -201,7 +217,7 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
 
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: uv
 
@@ -223,7 +239,7 @@ jobs:
           uv sync --frozen
           uv run python -m dev.seeded.verdict --dir shards --sha "$SHA" --shards "$COUNT" --expected "$EXPECTED" --plan "$PLAN" --record out/recall-runs.jsonl 2>&1 | tee out/verdict.txt
           rc=${PIPESTATUS[0]}
-          { echo "### Nightly recall of ${SHA:0:12}"; echo '```'; cat shards/*/table.txt 2>/dev/null; cat out/verdict.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### Nightly recall of ${SHA:0:12}"; echo '```'; find shards -name table.txt -exec cat {} +; cat out/verdict.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

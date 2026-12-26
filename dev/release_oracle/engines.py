@@ -6,14 +6,27 @@ parse credentials from the URL and route to the container that serves it.
 
 from __future__ import annotations
 
+import dataclasses
 import re
+from collections.abc import Callable
+from urllib.parse import urlsplit
 
-from .core import Proc
+from .core import ROOT, Proc
+from .red_axes import SourceEngine
+
+MAINTENANCE_DATABASE = {"mssql": "master"}
+
+
+def in_maintenance_database(engine: str, url: str, statement: str) -> Proc | None:
+    """Run `statement` in the database the engine's first boot runs its non-seed init files in, before the seeded database exists; None when the engine has none."""
+    if engine not in MAINTENANCE_DATABASE:
+        return None
+    return sql(engine, urlsplit(url)._replace(path=f"/{MAINTENANCE_DATABASE[engine]}").geturl(), statement)
 
 
 def sql(engine: str, url: str, statement: str) -> Proc:
-    """Run `statement` on the SQL engine behind `url`."""
-    from .cdc import _mysql, _psql, _sqlcmd
+    """Run `statement` on the engine behind `url`: SQL, or a mongosh script on Mongo."""
+    from .cdc import _mongosh, _mysql, _psql, _sqlcmd
 
     if engine == "oracle":
         return _oracle(url, statement)
@@ -21,11 +34,74 @@ def sql(engine: str, url: str, statement: str) -> Proc:
         return _psql(url, sql=statement)
     if engine == "mysql":
         return _mysql(url, statement)
+    if engine == "mongo":
+        return _mongosh(url, statement)
     return _sqlcmd(url, q=statement)
 
 
+TEXT_MARK = "RIVET_SEED_CELL"
+
+
+@dataclasses.dataclass(frozen=True)
+class TextRead:
+    """How one engine prints the bytes of a text it holds: the codec its hex literal is in, a text from that hex, the hex of a text, a text cast to a declared column type, and the statement head."""
+
+    codec: str
+    from_hex: Callable[[str], str]
+    hex_of: Callable[[str], str]
+    as_declared: Callable[[str, str], str]
+    head: str = ""
+
+
+class TextReads:
+    """Each `SourceEngine` member's text read, one attribute per member by its key name; None where the engine has no SQL text read."""
+
+    postgres = TextRead(
+        "utf-8",
+        lambda h: f"convert_from(decode('{h}', 'hex'), 'UTF8')",
+        lambda x: f"encode(convert_to(CAST({x} AS text), 'UTF8'), 'hex')",
+        lambda x, t: f"CAST({x} AS {t})",
+    )
+    mysql = TextRead(
+        "utf-8",
+        lambda h: f"CONVERT(UNHEX('{h}') USING utf8mb4)",
+        lambda x: f"HEX(CONVERT({x} USING utf8mb4))",
+        lambda x, t: f"CAST({x} AS JSON)" if t.split()[0].lower() == "json" else x,
+    )
+    mssql = TextRead(
+        "utf-16-le",
+        lambda h: f"CAST(0x{h} AS nvarchar(max))",
+        lambda x: f"CONVERT(varchar(max), CONVERT(varbinary(max), CAST({x} AS nvarchar(max))), 2)",
+        lambda x, t: f"CAST({x} AS {t})",
+        "SET NOCOUNT ON;\n",
+    )
+    oracle = TextRead(
+        "utf-8",
+        lambda h: f"UTL_I18N.RAW_TO_CHAR(HEXTORAW('{h}'), 'AL32UTF8')",
+        lambda x: f"RAWTOHEX(UTL_RAW.CAST_TO_RAW(TO_CHAR({x})))",
+        lambda x, t: f"CAST({x} AS {t})",
+    )
+    mongo = None
+
+
+TEXT_READS: dict[SourceEngine, TextRead | None] = {e: getattr(TextReads, e.value) for e in SourceEngine}
+
+
+def stored_text_read(engine: str, cells: list) -> str | None:
+    """For each seeded text cell, a SELECT of the hex of the bytes the server holds in it and one of the hex of the seed text cast to the cell's declared type, both rendered by the server and tagged `TEXT_MARK:i:held|seed:`; None on an engine with no SQL text read."""
+    form = TEXT_READS[SourceEngine(engine)]
+    if form is None:
+        return None
+    out = [form.head]
+    for i, c in enumerate(cells):
+        seed = form.as_declared(form.from_hex(c.text.encode(form.codec).hex()), c.declared)
+        for side, expr in (("held", c.column), ("seed", seed)):
+            out.append(f"SELECT CONCAT(CONCAT('{TEXT_MARK}:{i}:{side}:', {form.hex_of(expr)}), ':END') FROM {c.table} WHERE {c.key_column} = {c.key_value};\n")
+    return "".join(out)
+
+
 def rows(engine: str, url: str, table: str) -> int | None:
-    """`table`'s row count, read by the engine's own client; None when it could not be read."""
+    """`table`'s row count, read by the engine's own client; None when it could not be read, with the client's refusal printed."""
     from .cdc import _mongosh, _mysql, _psql, _sqlcmd
 
     if engine == "oracle":
@@ -33,31 +109,74 @@ def rows(engine: str, url: str, table: str) -> int | None:
 
         try:
             return int(oracle_rows(url, f"SELECT COUNT(*) AS n FROM {table}")[0]["N"])
-        except Exception:
+        except Exception as e:
+            print(f"{engine}: {table}: count refused: {type(e).__name__}: {str(e)[:400]}")
             return None
     if engine == "postgres":
         p = _psql(url, "-Atc", f"SELECT count(*) FROM {table}")
     elif engine == "mysql":
         p = _mysql(url, f"SELECT COUNT(*) FROM {table};")
     elif engine == "mssql":
-        p = _sqlcmd(url, q=f"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.{table}")
+        p = _sqlcmd(url, q=f"SET NOCOUNT ON; SELECT COUNT(*) FROM {table if "." in table else f"dbo.{table}"}")
     else:
         p = _mongosh(url, f"db.{table}.countDocuments({{}})")
     nums = re.findall(r"\d+", p.stdout or "") if p.ok else []
+    if not nums:
+        print(f"{engine}: {table}: count refused: exit {p.returncode}: {(p.stderr or p.stdout or '').strip()[:400]}")
     return int(nums[-1]) if nums else None
 
 
+QUOTE_CLOSE = {"[": "]", "{": "}", "(": ")", "<": ">"}
+
+
+def _token_end(text: str, i: int) -> int:
+    """The end of the quoted token (`'...'`, `"..."`, `q'[...]'`) that opens at `i`, or -1 when none opens there; an unterminated one runs to the end."""
+    n, c = len(text), text[i]
+    if c in "qQ" and text[i + 1 : i + 2] == "'" and i + 2 < n and not text[i + 2].isspace():
+        j = i - 1 - (i > 0 and text[i - 1] in "nN")
+        if j < 0 or not (text[j].isalnum() or text[j] in "_$#\"'"):
+            end = text.find(QUOTE_CLOSE.get(text[i + 2], text[i + 2]) + "'", i + 3)
+            return n if end < 0 else end + 2
+    if c == '"':
+        end = text.find('"', i + 1)
+        return n if end < 0 else end + 1
+    if c == "'":
+        j = i + 1
+        while True:
+            end = text.find("'", j)
+            if end < 0:
+                return n
+            if text[end + 1 : end + 2] != "'":
+                return end + 1
+            j = end + 2
+    return -1
+
+
 def split_statements(text: str) -> list[str]:
-    """`text` cut at every `;` outside a single-quoted literal, each part stripped, empty parts dropped."""
-    out, cur, quote = [], "", False
-    for c in text:
-        quote ^= c == "'"
-        if c == ";" and not quote:
-            out.append(cur)
-            cur = ""
+    """`text` cut at every `;` outside a quoted token, with its `--` and `/* */` comments replaced by a space and its `/*+ */` hints kept, each part stripped, empty parts dropped."""
+    out, cur, i, n = [], [], 0, len(text)
+    while i < n:
+        c = text[i]
+        end = _token_end(text, i)
+        if end >= 0:
+            cur.append(text[i:end])
+            i = end
+        elif c == ";":
+            out.append("".join(cur))
+            cur, i = [], i + 1
+        elif text.startswith("--", i):
+            nl = text.find("\n", i)
+            cur.append(" ")
+            i = n if nl < 0 else nl
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            cur.append(text[i:end] if text.startswith("/*+", i) else " ")
+            i = end
         else:
-            cur += c
-    return [s for s in (x.strip() for x in [*out, cur]) if s]
+            cur.append(c)
+            i += 1
+    return [x for x in (y.strip() for y in [*out, "".join(cur)]) if x]
 
 
 def _oracle(url: str, statement: str) -> Proc:
@@ -71,9 +190,11 @@ def _oracle(url: str, statement: str) -> Proc:
         with oracledb.connect(user=unquote(u.username or ""), password=unquote(u.password or ""),
                               dsn=f"{u.hostname}:{u.port or 1521}/{u.path.lstrip('/')}") as con:
             cur = con.cursor()
+            shown = []
             for s in split_statements(statement):
                 cur.execute(s)
+                shown += [str(r[0]) for r in cur.fetchall()] if cur.description else []
             con.commit()
-        return Proc(("oracledb",), 0, "", "")
+        return Proc(("oracledb",), 0, "\n".join(shown), "")
     except oracledb.DatabaseError as e:
         return Proc(("oracledb",), 1, "", str(e))

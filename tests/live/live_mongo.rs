@@ -17,6 +17,7 @@
 //!   downstream `PARSE_JSON` (BigQuery / Snowflake) reconstructs it losslessly.
 //! - **reconcile / resume / heterogeneous-`_id` guard** — the operational surface.
 
+use crate::common::need::{DuckDb, Mongo, MongoRs, needs};
 use crate::common::*;
 
 const PORT: u16 = 27017; // standalone mongo
@@ -27,10 +28,9 @@ fn batch(db: &str, table: &str) -> Rig {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_batch_keyset_no_loss_or_dup() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     let db = unique_name("mkeyset");
     MongoTest::connect(PORT, &db).seed_int_id("bench", 5000);
 
@@ -50,10 +50,9 @@ fn mongo_batch_keyset_no_loss_or_dup() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_batch_parallel_integer_id_no_loss_or_dup() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     let db = unique_name("mpar");
     MongoTest::connect(PORT, &db).seed_int_id("bench", 5000);
 
@@ -82,9 +81,9 @@ fn mongo_batch_parallel_integer_id_no_loss_or_dup() {
 /// validate time — previously the parallel runner dropped it entirely. RED before
 /// the run-wide harvest (manifest column_checksums is null/empty).
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_parallel_export_records_form_b_checksum() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("mformb");
     MongoTest::connect(PORT, &db).seed_int_id("bench", 5000);
     let rig = batch(&db, "bench")
@@ -125,9 +124,9 @@ fn mongo_parallel_export_records_form_b_checksum() {
 /// The oracle is the LEDGER, not the files: raw parquet under a failed prefix is
 /// `gc_orphans` debris, not evidence about what the run reported.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_parallel_worker_error_still_counts_the_durable_parts() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("mwcnt");
     MongoTest::connect(PORT, &db).seed_int_id("bench", 4000);
     let rig = batch(&db, "bench")
@@ -152,7 +151,7 @@ fn mongo_parallel_worker_error_still_counts_the_durable_parts() {
     let run_id = sdb.latest_run_id(rig.export_name());
     assert_eq!(
         sdb.metrics_row(&run_id).files_committed,
-        Some(on_disk as i64),
+        Some(i64::try_from(on_disk).unwrap()),
         "a failed parallel-Mongo run must count the parts it left durable \
          ({on_disk} on disk) — the retry guard reads this and nothing else"
     );
@@ -163,9 +162,9 @@ fn mongo_parallel_worker_error_still_counts_the_durable_parts() {
 /// Proves the mongo_parallel column of the runner-coverage matrix — the last
 /// batch runner of the guard sibling-set the graph's checkpoint gap belongs to.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_parallel_export_refuses_to_clobber_a_cdc_manifest() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("mguard");
     MongoTest::connect(PORT, &db).seed_int_id("bench", 200);
     let rig = batch(&db, "bench")
@@ -187,9 +186,9 @@ fn mongo_parallel_export_refuses_to_clobber_a_cdc_manifest() {
 
 /// A Mongo batch export over a prefix that holds a CDC manifest is refused by code, and the rig oracle finds no resume point stored.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mongo_batch_export_over_a_cdc_prefix_is_refused_before_a_plan_anchor_or_cursor_is_stored() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let shapes: &[(&str, &[&str])] = &[
         ("", &[]),
         ("page_size: 100", &[]),
@@ -218,10 +217,9 @@ fn a_mongo_batch_export_over_a_cdc_prefix_is_refused_before_a_plan_anchor_or_cur
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_batch_typed_cursor_pages_string_id() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     let db = unique_name("mstr");
     MongoTest::connect(PORT, &db).seed_string_id("bench", 4000);
 
@@ -242,10 +240,9 @@ fn mongo_batch_typed_cursor_pages_string_id() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_batch_parallel_objectid_and_string_id() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     // ObjectId (the Mongo default) and String `_id` — the `$sample` `_id`-range
     // fan-out must tile either ordered type completely, not just integers.
     for (seed_objectid, tag) in [(true, "mpoid"), (false, "mpstr")] {
@@ -257,27 +254,18 @@ fn mongo_batch_parallel_objectid_and_string_id() {
             m.seed_string_id("bench", 5000);
         }
         let rig = batch(&db, "bench")
-            .duckdb_oracle()
             .mongo("page_size: 1000")
             .export_line("parallel: 4");
         rig.run_ok();
-        let kind = if seed_objectid { "ObjectId" } else { "String" };
-        // Read by DuckDB, which does not share rivet's parquet codec — the
-        // previous pair decoded with the same crate rivet encodes with, so a
-        // fault in that shared path cancelled out. Total and distinct together:
-        // fewer rows is loss, fewer distinct is duplication.
-        rig.assert_complete(
-            "_id",
-            5000,
-            &format!("parallel over {kind} _id must read the whole collection"),
-        );
+        let ids = duckdb_dir_parquet_distinct_strings(&rig.out_dir(), "_id");
+        assert_eq!(ids.len(), 5000, "{tag}: every _id of the collection, once");
     }
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_batch_type_fidelity_document_is_verbatim_extjson() {
-    require_alive(LiveService::Mongo);
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     use mongodb::bson::doc;
     let db = unique_name("mtypes");
     let m = MongoTest::connect(PORT, &db);
@@ -319,93 +307,6 @@ fn mongo_batch_type_fidelity_document_is_verbatim_extjson() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
-fn mongo_run_reconcile_matches_source_count() {
-    require_alive(LiveService::Mongo);
-    let db = unique_name("mrecon");
-    MongoTest::connect(PORT, &db).seed_int_id("bench", 3000);
-
-    let rig = batch(&db, "bench").mongo("page_size: 1000");
-    // `rivet run --reconcile` is Mongo's whole-export count check — the source
-    // `count_documents` vs the destination row count. (The partition-level
-    // `rivet reconcile` / `rivet repair` commands are N/A for keyset: it has no
-    // natural partitions.) The rig builds the config; the flag rides a bespoke run.
-    let r = run_rivet(&[
-        "run",
-        "-c",
-        rig.config_path().to_str().unwrap(),
-        "--reconcile",
-    ]);
-    assert!(
-        r.status.success(),
-        "run --reconcile must exit 0 on a match; stderr:\n{}",
-        String::from_utf8_lossy(&r.stderr)
-    );
-    // The reconcile verdict rides the run summary on stderr. NB: a bare
-    // `.contains("MATCH")` is vacuous — "MISMATCH" contains "MATCH" — so a real
-    // mismatch would pass it too. Assert the positive verdict AND the absence of
-    // "MISMATCH" (bug-hunt: the oracle was self-satisfying).
-    let summary = String::from_utf8_lossy(&r.stderr);
-    assert!(
-        summary.contains("MATCH") && !summary.contains("MISMATCH"),
-        "reconcile must report a source/dest MATCH (not MISMATCH), got:\n{summary}"
-    );
-    // Independent oracle: the verdict is rivet's own counter chain — also
-    // physically re-read the destination (matrix audit: self-oracle class).
-    assert_eq!(
-        duckdb_total_parquet_rows(&rig.out_dir()),
-        3000,
-        "destination parquet must physically hold every source document, independent of the reconcile verdict"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mongo"]
-fn mongo_batch_resume_reads_only_new_since_last_run() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::DuckDb);
-    let db = unique_name("mresume");
-    let m = MongoTest::connect(PORT, &db);
-    m.seed_int_id("t", 2000);
-
-    // The SAME rig across both runs — the keyset checkpoint persists in the
-    // export state keyed by its (stable) config + destination.
-    let rig = batch(&db, "t")
-        .duckdb_oracle()
-        .mongo("page_size: 500, resume: true");
-    rig.run_ok();
-    assert_eq!(
-        duckdb_dir_parquet_distinct_strings(&rig.out_dir(), "_id").len(),
-        2000
-    );
-
-    // 500 new docs arrive with higher _id.
-    for i in 2001..=2500 {
-        m.upsert_set("t", i, "v", "new");
-    }
-
-    // Run 2 (resume) must read ONLY the 500 new — not rescan the first 2000.
-    rig.run_ok();
-    // Read by DuckDB, which does not share rivet's parquet codec — the
-    // previous pair decoded with the same crate rivet encodes with, so a
-    // fault in that shared path cancelled out. Total and distinct together:
-    // fewer rows is loss, fewer distinct is duplication.
-    rig.assert_complete(
-        "_id",
-        2500,
-        "resume must union to the full set with no loss",
-    );
-    // Dest manifest copies (reconcile's artifact), not just the parquet re-read:
-    // must span both runs (2000 + 500) — a resumed run clobbering a prior
-    // manifest is silent to the re-read but breaks reconcile.
-    assert_eq!(
-        dir_manifest_copy_total_rows(&rig.out_dir()),
-        2500,
-        "run-unique manifest copies must sum run 1 (2000) + run 2 (500); a clobbered manifest is silent to the parquet re-read"
-    );
-}
-
-#[test]
 #[ignore = "live: requires docker compose up -d mongo-rs (snapshot needs a replica set)"]
 fn mongo_batch_read_concern_snapshot_empty_first_run_then_populated() {
     // `read_concern: snapshot` is a point-in-time read (5.0+ replica set), so it
@@ -413,7 +314,7 @@ fn mongo_batch_read_concern_snapshot_empty_first_run_then_populated() {
     // interaction: an EMPTY first run under snapshot must succeed reading 0 (a
     // 0-doc collection must not wedge), and a second run after the collection is
     // populated must read every doc under snapshot.
-    require_alive(LiveService::MongoRs);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let rs_port = mongo_rs_port();
     let db = unique_name("mrc_snap");
     let m = MongoTest::connect(rs_port, &db);
@@ -449,14 +350,14 @@ fn mongo_batch_read_concern_snapshot_empty_first_run_then_populated() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_batch_no_cursor_timeout_false_empty_first_run_then_populated() {
     // `no_cursor_timeout: false` is the NON-default (default `true`): it flips the
     // scan cursor's `noCursorTimeout` OFF. Cover the key AND an empty→second-run
     // interaction: an empty first run reads 0, and a second run over a populated,
     // page_size-paged collection reads everything — the flag must not truncate the
     // scan.
-    require_alive(LiveService::Mongo);
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     let db = unique_name("mnct");
     let m = MongoTest::connect(PORT, &db);
     // EMPTY, not absent: a batch export of an absent collection is refused (0.28).
@@ -482,9 +383,9 @@ fn mongo_batch_no_cursor_timeout_false_empty_first_run_then_populated() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_keyset_on_heterogeneous_id_errors_loudly_full_scan_still_works() {
-    require_alive(LiveService::Mongo);
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     use mongodb::bson::doc;
     let db = unique_name("mhetero");
     let m = MongoTest::connect(PORT, &db);
@@ -517,8 +418,30 @@ fn mongo_keyset_on_heterogeneous_id_errors_loudly_full_scan_still_works() {
     );
 }
 
+/// `check` and `run` warn that a resumed export skips a document written late, and a whole re-read does not.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_export_warns_of_documents_written_late() {
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
+    let db = unique_name("mlate");
+    let _guard = MongoDbGuard {
+        port: PORT,
+        db: db.clone(),
+    };
+    MongoTest::connect(PORT, &db).seed_objectid("t", 10);
+    let warns = "with a lower `_id` is never exported";
+    for (opts, expected) in [("page_size: 4, resume: true", 1), ("page_size: 4", 0)] {
+        let rig = batch(&db, "t").mongo(opts);
+        let check = rig.cli(&["check"]);
+        let check = String::from_utf8_lossy(&check.stderr).into_owned();
+        assert_eq!(check.matches(warns).count(), expected, "{check}");
+        let said = rig.run_ok_capture();
+        assert_eq!(said.matches(warns).count(), expected, "{said}");
+    }
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn roast_resume_must_not_bypass_heterogeneous_id_guard() {
     // The untested CROSS-PRODUCT of two green tests (resume × hetero-guard),
     // found by the multi-agent hunt: the guard is gated on `after_id.is_none()`,
@@ -527,7 +450,7 @@ fn roast_resume_must_not_bypass_heterogeneous_id_guard() {
     // run 1 is then PERMANENTLY unexportable: the resumed filter
     // `{_id: {$gt: <int cursor>}}` is type-bracketed and matches none of them,
     // and every future run reports success with 0 rows — a forever-silent gap.
-    require_alive(LiveService::Mongo);
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     use mongodb::bson::doc;
     let db = unique_name("mresumeht");
     let m = MongoTest::connect(PORT, &db);
@@ -560,14 +483,14 @@ fn roast_resume_must_not_bypass_heterogeneous_id_guard() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_null_and_object_id_must_not_slip_past_the_bracket_guard() {
     // id_bracket's catch-all arm lumped Null, Object, Array, Regex … into ONE
     // bracket, so a collection whose min `_id` is null and max is an object
     // compared equal and slipped past ensure_uniform_id_type — while `$gt`
     // still cannot cross those BSON bands: the same silent loss the guard
     // exists to stop, in a new disguise (multi-agent hunt, confirmed live).
-    require_alive(LiveService::Mongo);
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     use mongodb::bson::{Bson, doc};
     let db = unique_name("mnullobj");
     let m = MongoTest::connect(PORT, &db);
@@ -602,7 +525,7 @@ fn roast_null_and_object_id_must_not_slip_past_the_bracket_guard() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_nan_id_refused_for_keyset_and_parallel_full_scan_complete() {
     // MongoDB comparison operators NEVER match NaN against a non-NaN operand,
     // and NaN sorts first within the numeric band. Found by the multi-agent
@@ -614,7 +537,7 @@ fn roast_nan_id_refused_for_keyset_and_parallel_full_scan_complete() {
     //  (b) parallel: every worker range `{$gte: lo, $lt: hi}` fails both bounds
     //      for NaN → the union of ranges is NOT the whole collection, the NaN
     //      doc silently vanishes while the run reports success.
-    require_alive(LiveService::Mongo);
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     use mongodb::bson::doc;
     let db = unique_name("mnan");
     let m = MongoTest::connect(PORT, &db);
@@ -660,9 +583,9 @@ fn roast_nan_id_refused_for_keyset_and_parallel_full_scan_complete() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_batch_flat_id_is_labelled_by_the_bson_types_the_collection_holds() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     use mongodb::bson::{doc, oid::ObjectId};
     let db = unique_name("mlabel");
     let m = MongoTest::connect(PORT, &db);

@@ -27,7 +27,7 @@ pub use invoke::Spawned;
 mod materialize;
 mod oracle;
 mod remedy;
-pub use remedy::{Refused, Remedy, Then, Walk, assert_refused};
+pub use remedy::{Refused, Remedy, Then, Walk, assert_names_the_columns_left_out, assert_refused};
 mod sabotage;
 pub use sabotage::{Damage, Stopped, Survived};
 mod stop;
@@ -57,6 +57,7 @@ enum CloudDest {
     Azure {
         container: String,
         prefix: String,
+        endpoint: String,
     },
     GcsLive {
         bucket: String,
@@ -113,7 +114,9 @@ pub struct Rig {
     bin: Option<PathBuf>,
     /// The most files an invocation of this rig may hold open (`RLIMIT_NOFILE`).
     open_files: Option<u64>,
-    /// The Postgres state this rig's invocations use instead of the backend under test (see `Rig::on_postgres_state`).
+    /// The reports of this rig's invocations run under `time` (see `Rig::measure_peak_memory`).
+    peak_memory: Option<std::sync::Arc<crate::common::child_process::PeakMemory>>,
+    /// The state this rig's invocations use instead of the backend under test (see `Rig::on_state`).
     state: Option<String>,
     oracle_off: Option<String>,
     /// A product defect the oracle must keep catching (see `Rig::oracle_known_defect`).
@@ -171,6 +174,7 @@ fn process_unique(table: &str) -> String {
 
 impl Rig {
     fn new(source_type: &'static str, url: &str, table: &str) -> Self {
+        super::drove_key(source_type);
         Self {
             source_type,
             source_url: url.to_string(),
@@ -195,6 +199,7 @@ impl Rig {
             census_key: None,
             bin: None,
             open_files: None,
+            peak_memory: None,
             state: None,
             oracle_off: None,
             oracle_xfail: None,
@@ -210,7 +215,7 @@ impl Rig {
     }
 
     pub fn mysql_cdc(table: &str) -> Self {
-        let mut r = Self::new("mysql", super::env::MYSQL_CDC_URL, table);
+        let mut r = Self::new("mysql", super::env::mysql_cdc_url(), table);
         r.mode = "cdc".to_string();
         r.cdc_lines.push("until_current: true".into());
         r.cdc_lines.push("__CKPT__".into()); // resolved at render time
@@ -220,7 +225,7 @@ impl Rig {
     }
 
     pub fn mssql_cdc(table: &str, capture_instance: &str) -> Self {
-        let mut r = Self::new("mssql", super::env::MSSQL_CDC_URL, table);
+        let mut r = Self::new("mssql", super::env::mssql_cdc_url(), table);
         r.mode = "cdc".to_string();
         r.cdc_lines
             .push(format!("capture_instance: {capture_instance}"));
@@ -229,7 +234,7 @@ impl Rig {
     }
 
     pub fn pg_cdc(table: &str, slot: &str) -> Self {
-        let mut r = Self::new("postgres", super::env::POSTGRES_CDC_URL, table);
+        let mut r = Self::new("postgres", super::env::postgres_cdc_url(), table);
         r.mode = "cdc".to_string();
         r.cdc_lines.push("until_current: true".into());
         r.cdc_lines.push(format!("slot: {slot}"));
@@ -281,7 +286,7 @@ impl Rig {
 
     /// Oracle CDC (LogMiner) as the common capture user, over `RIVET.<table>` (the export is named `table`).
     pub fn oracle_cdc(table: &str) -> Self {
-        let mut r = Self::new("oracle", super::env::ORACLE_CDC_URL, table);
+        let mut r = Self::new("oracle", super::env::oracle_cdc_url(), table);
         r.tables = vec![format!("RIVET.{table}")];
         r.mode = "cdc".to_string();
         r.cdc_lines.push("until_current: true".into());
@@ -374,6 +379,7 @@ impl Rig {
     }
 
     pub fn source_url(mut self, url: &str) -> Self {
+        super::drove_url(url);
         self.source_url = url.to_string();
         self
     }
@@ -469,14 +475,26 @@ impl Rig {
         self
     }
 
-    /// Delete every object under the fake-gcs destination of the primary export; returns how many went.
-    pub fn empty_fake_gcs_destination(&self) -> usize {
+    /// The bucket and prefix of the primary export's fake-gcs destination.
+    pub fn fake_gcs_destination(&self) -> (&str, String) {
         match &self.cloud_dest {
             Some(CloudDest::Gcs { bucket, prefix, .. }) => {
-                crate::common::fake_gcs_delete_prefix(bucket, &format!("{prefix}/{}/", self.name))
+                (bucket, format!("{prefix}/{}/", self.name))
             }
-            _ => panic!("empty_fake_gcs_destination: the rig has no fake-gcs destination"),
+            _ => panic!("fake_gcs_destination: the rig has no fake-gcs destination"),
         }
+    }
+
+    /// Delete every object under the fake-gcs destination of the primary export; returns how many went.
+    pub fn empty_fake_gcs_destination(&self) -> usize {
+        let (bucket, prefix) = self.fake_gcs_destination();
+        crate::common::fake_gcs_delete_prefix(bucket, &prefix)
+    }
+
+    /// The object names under the fake-gcs destination of the primary export; empty when none.
+    pub fn fake_gcs_destination_names(&self) -> Vec<String> {
+        let (bucket, prefix) = self.fake_gcs_destination();
+        crate::common::fake_gcs_names(bucket, &prefix)
     }
 
     /// The [`Rig::dest_s3`] destination naming `aws_profile: <profile>`, beside its env keys when `keys` is set.
@@ -509,10 +527,16 @@ impl Rig {
 
     /// The azurite sibling: the well-known dev account via
     /// `RIVET_TEST_AZURITE_KEY` (pass it in the run env), same layout.
-    pub fn dest_azure(mut self, container: &str, prefix: &str) -> Self {
+    pub fn dest_azure(self, container: &str, prefix: &str) -> Self {
+        self.dest_azure_at(container, prefix, crate::common::env::AZURITE_ENDPOINT)
+    }
+
+    /// The [`Rig::dest_azure`] destination reached at `endpoint`.
+    pub fn dest_azure_at(mut self, container: &str, prefix: &str, endpoint: &str) -> Self {
         self.cloud_dest = Some(CloudDest::Azure {
             container: container.to_string(),
             prefix: prefix.to_string(),
+            endpoint: endpoint.to_string(),
         });
         self
     }
@@ -523,10 +547,31 @@ impl Rig {
         self
     }
 
-    /// Keep this rig's state in the Postgres database at `url` whatever backend the gate grades: for a cell whose subject exists only on a Postgres state.
-    pub fn on_postgres_state(mut self, url: String) -> Self {
+    /// Run each invocation of this rig under `time`, so its peak resident memory can be read back.
+    pub fn measure_peak_memory(mut self) -> Self {
+        self.peak_memory = Some(std::sync::Arc::new(
+            crate::common::child_process::PeakMemory::new(),
+        ));
+        self
+    }
+
+    /// The largest resident bytes any invocation of this rig held, with every process it reaped; panics when the rig was not asked to measure or never ran.
+    pub fn peak_child_rss_bytes(&self) -> u64 {
+        self.peak_memory
+            .as_ref()
+            .expect("this rig was not built with measure_peak_memory")
+            .peak_bytes()
+    }
+
+    /// Keep this rig's state at `url` (empty pins SQLite beside the config) whatever backend the gate grades: one cell, one state.
+    pub fn on_state(mut self, url: String) -> Self {
         self.state = Some(url);
         self
+    }
+
+    /// The reader of the state an invocation of this rig with `envs` uses.
+    pub fn state_db(&self, envs: &[(&str, &str)]) -> crate::common::StateDb {
+        crate::common::StateDb::for_run(&self.config_path(), &self.with_state(envs))
     }
 
     /// `envs` behind this rig's own state URL, so the child, its grade and the rig's state reads name one backend.
@@ -658,6 +703,12 @@ impl Rig {
             lines: Vec::new(),
             dest_suffix: None,
         });
+        self
+    }
+
+    /// Drop every export added beside the first, as an operator who deletes them from the config.
+    pub fn without_other_exports(mut self) -> Self {
+        self.extra_exports.clear();
         self
     }
 
@@ -806,10 +857,10 @@ impl Rig {
     }
 
     /// The container-visible destination path, for a bespoke DuckDB query.
-    pub fn oracle_dir(&self) -> &str {
+    pub fn duckdb_dir(&self) -> &str {
         self.oracle_container_dir
             .as_deref()
-            .expect("oracle_dir needs Rig::duckdb_oracle() at construction")
+            .expect("duckdb_dir needs Rig::duckdb_oracle() at construction")
     }
 }
 
@@ -945,10 +996,22 @@ pub fn read_one_batch(dir: &Path) -> arrow::record_batch::RecordBatch {
         .unwrap()
 }
 
+/// The first row's value of the string column `col`.
+fn first_string(batch: &arrow::record_batch::RecordBatch, col: &str) -> String {
+    let idx = batch.schema().index_of(col).expect("column present");
+    batch
+        .column(idx)
+        .as_any()
+        .downcast_ref::<arrow::array::StringArray>()
+        .expect("string column")
+        .value(0)
+        .to_string()
+}
+
 /// A connection to the mysql-cdc instance (the boilerplate 18 call sites
 /// hand-rolled).
 pub fn cdc_conn() -> mysql::PooledConn {
-    mysql::Pool::new(super::env::MYSQL_CDC_URL)
+    mysql::Pool::new(super::env::mysql_cdc_url())
         .expect("pool")
         .get_conn()
         .expect("conn")
@@ -963,6 +1026,11 @@ pub struct CdcScenario {
     pub table: String,
     exec: ScnExec,
     _guards: Vec<Box<dyn std::any::Any>>,
+}
+
+/// The statement that writes the row `values` into the columns `cols` of `table`.
+pub fn insert_into(table: &str, cols: &str, values: &str) -> String {
+    format!("INSERT INTO {table} ({cols}) VALUES ({values})")
 }
 
 /// Engine-specific executors for [`CdcScenario`].
@@ -982,6 +1050,10 @@ enum ScnExec {
     #[cfg(feature = "oracle")]
     Oracle,
 }
+
+/// The columns of an Oracle `(id, v)` table.
+#[cfg(feature = "oracle")]
+const ORACLE_ID_V: &str = "id NUMBER(18) PRIMARY KEY, v NUMBER(18)";
 
 /// Drops a SQL Server capture instance + table on teardown (a CDC-tracked
 /// table can't just be dropped — the change table would orphan).
@@ -1035,6 +1107,37 @@ impl Drop for MssqlCdcTable {
 }
 
 impl CdcScenario {
+    /// `kind`'s scenario over `(id, v)` shaped by `shape`, with `1..=rows` at the source before anything is anchored; a warehouse table gets a name of its own.
+    pub fn seeded(
+        kind: rivet::config::SourceType,
+        label: &str,
+        rows: i64,
+        shape: &dyn Fn(Rig, &str) -> Rig,
+    ) -> Self {
+        const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
+        let by_id = |rig: Rig, _: &str| shape(rig, "id");
+        let mut scn = match super::LiveSource::of(kind) {
+            super::LiveSource::Sql(super::SqlEngine::Pg) => {
+                return Self::pg_seeded_with(label, COLS, 1..=rows, by_id);
+            }
+            super::LiveSource::Sql(super::SqlEngine::Mysql) => Self::mysql_with(label, COLS, by_id),
+            super::LiveSource::Sql(super::SqlEngine::Mssql) => Self::mssql_with(label, COLS, by_id),
+            #[cfg(feature = "oracle")]
+            super::LiveSource::Sql(super::SqlEngine::Oracle) => {
+                Self::oracle_with(label, |rig, _| shape(rig, "ID"))
+            }
+            super::LiveSource::Mongo => {
+                let collection = super::unique_name(label);
+                Self::mongo_collection_with(label, &collection, |rig, _| shape(rig, "_id"))
+            }
+        };
+        for id in 1..=rows {
+            scn.insert(id);
+        }
+        scn.settle();
+        scn
+    }
+
     /// `cols` is the column spec, e.g. `"id INT PRIMARY KEY, v BIGINT"`.
     pub fn mysql(label: &str, cols: &str) -> Self {
         let s = Self::mysql_with(label, cols, |r, _| r);
@@ -1049,8 +1152,6 @@ impl CdcScenario {
         use mysql::prelude::Queryable as _;
         let table = super::unique_name(label);
         let mut conn = cdc_conn();
-        conn.query_drop(format!("DROP TABLE IF EXISTS {table}"))
-            .unwrap();
         conn.query_drop(format!("CREATE TABLE {table} ({cols})"))
             .unwrap();
         let guard = super::mysql::MysqlCdcTable(table.clone());
@@ -1071,29 +1172,8 @@ impl CdcScenario {
 
     /// [`Self::pg`] shaped before the first run, unpinned — see [`Self::mysql_with`].
     pub fn pg_with(label: &str, cols: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
-        let table = super::unique_name(label);
-        let slot = super::unique_name(&format!("{label}_slot"));
-        let sguard = super::pg::Slot::new(slot.clone());
-        let mut client = postgres::Client::connect(super::env::POSTGRES_CDC_URL, postgres::NoTls)
-            .expect("connect postgres-cdc");
-        client
-            .batch_execute(&format!(
-                "DROP TABLE IF EXISTS {table}; CREATE TABLE {table} ({cols})"
-            ))
-            .unwrap();
-        let tguard = super::pg::PgTable::adopt_on(super::env::POSTGRES_CDC_URL, table.clone());
-        client
-            .execute(
-                "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-                &[&slot],
-            )
-            .unwrap();
-        Self {
-            rig: shape(Rig::pg_cdc(&table, &slot), &table),
-            table,
-            exec: ScnExec::Pg(Box::new(client)),
-            _guards: vec![Box::new(tguard), Box::new(sguard)],
-        }
+        #[expect(clippy::reversed_empty_ranges, reason = "no row before the slot")]
+        Self::pg_seeded_with(label, cols, 1..=0, shape)
     }
 
     /// [`Self::pg_with`] with `(id, v)` rows `ids` inserted BEFORE the slot exists, so the first run's snapshot is the only delivery of them (a slot made first replays them from the WAL as well).
@@ -1106,33 +1186,35 @@ impl CdcScenario {
         let table = super::unique_name(label);
         let slot = super::unique_name(&format!("{label}_slot"));
         let sguard = super::pg::Slot::new(slot.clone());
-        let mut client = postgres::Client::connect(super::env::POSTGRES_CDC_URL, postgres::NoTls)
+        let mut client = postgres::Client::connect(super::env::postgres_cdc_url(), postgres::NoTls)
             .expect("connect postgres-cdc");
-        client
-            .batch_execute(&format!(
-                "DROP TABLE IF EXISTS {table}; CREATE TABLE {table} ({cols})"
-            ))
-            .unwrap();
-        let tguard = super::pg::PgTable::adopt_on(super::env::POSTGRES_CDC_URL, table.clone());
+        let tguard = super::pg::pg_table_on(super::env::postgres_cdc_url(), &table, cols);
         let rows: Vec<String> = ids.map(|i| format!("({i}, {i})")).collect();
-        client
-            .batch_execute(&format!(
-                "INSERT INTO {table} (id, v) VALUES {}",
-                rows.join(", ")
-            ))
-            .unwrap();
-        client
-            .execute(
-                "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-                &[&slot],
-            )
-            .unwrap();
+        if !rows.is_empty() {
+            let values = rows.join(", ");
+            client
+                .batch_execute(&format!("INSERT INTO {table} (id, v) VALUES {values}"))
+                .unwrap();
+        }
+        super::pg::anchor_slot(&mut client, &slot, &[&table]);
         Self {
             rig: shape(Rig::pg_cdc(&table, &slot), &table),
             table,
             exec: ScnExec::Pg(Box::new(client)),
             _guards: vec![Box::new(tguard), Box::new(sguard)],
         }
+    }
+
+    /// The PostgreSQL scenario with its slot made again as a `test_decoding` one, which rivet reads with its text parser.
+    pub fn on_text_slot(mut self) -> Self {
+        let argv = self.rig.cdc_cli_argv(false);
+        let at = argv.iter().position(|a| a == "--slot").expect("--slot");
+        let ScnExec::Pg(client) = &mut self.exec else {
+            panic!("only a PostgreSQL scenario has a slot")
+        };
+        drop(super::pg::Slot::new(argv[at + 1].clone()));
+        super::pg::text_slot(client, &argv[at + 1]);
+        self
     }
 
     /// MongoDB (replica set :27018): a fresh database, one uniquely named collection, unpinned and
@@ -1182,7 +1264,7 @@ impl CdcScenario {
     /// Oracle: a `RIVET` `(id, v)` table logged with all columns and readable by the capture user, unpinned and shaped.
     #[cfg(feature = "oracle")]
     pub fn oracle_with(label: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
-        Self::oracle_cols_with(label, "id NUMBER(18) PRIMARY KEY, v NUMBER(18)", shape)
+        Self::oracle_cols_with(label, ORACLE_ID_V, shape)
     }
 
     /// [`Self::oracle_with`] over the columns `cols`.
@@ -1190,16 +1272,22 @@ impl CdcScenario {
     pub fn oracle_cols_with(label: &str, cols: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
         let t = super::OracleTable::create(label, cols);
         let table = t.name().to_string();
-        super::ora_exec(&format!(
-            "ALTER TABLE {table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS"
-        ));
-        super::ora_exec(&format!("GRANT SELECT ON {table} TO c##rivetcdc"));
+        Self::log_to_the_capture_user(&table);
         Self {
             rig: shape(Rig::oracle_cdc(&table), &table),
             table,
             exec: ScnExec::Oracle,
             _guards: vec![Box::new(t)],
         }
+    }
+
+    /// Log every column of `table` and let the capture user read it.
+    #[cfg(feature = "oracle")]
+    fn log_to_the_capture_user(table: &str) {
+        super::ora_exec(&format!(
+            "ALTER TABLE {table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS"
+        ));
+        super::ora_exec(&format!("GRANT SELECT ON {table} TO c##rivetcdc"));
     }
 
     /// SQL Server: table + capture instance (guarded) + pin at max LSN.
@@ -1252,11 +1340,92 @@ impl CdcScenario {
 
     /// Empty the captured relation the way the engine's log records as a truncate (MongoDB: drop the collection).
     pub fn truncate(&mut self) {
+        self.churn(
+            |m, table| m.drop_collection(table),
+            |t| format!("TRUNCATE TABLE {t}"),
+        );
+    }
+
+    /// Put another table, holding only row `id`, under the captured name: swapped in by a rename, or created after the old one was dropped.
+    pub fn replace_table(&mut self, id: i64, recreated: bool) {
+        let (table, next) = (self.table.clone(), format!("{}_n", self.table));
+        let old = format!("{table}_o");
         match &mut self.exec {
-            ScnExec::Mongo(m) => m.drop_collection(&self.table),
-            _ => {
-                let t = self.qualified();
-                self.sql(&format!("TRUNCATE TABLE {t}"))
+            ScnExec::Mongo(m) => {
+                use mongodb::bson::doc;
+                if recreated {
+                    m.drop_collection(&table);
+                    return m.append_int_id(&table, id, 1);
+                }
+                m.append_int_id(&next, id, 1);
+                let db = m.name();
+                let swap = doc! {
+                    "renameCollection": format!("{db}.{next}"),
+                    "to": format!("{db}.{table}"), "dropTarget": true,
+                };
+                m.run_command_on("admin", swap).expect("swap a collection");
+            }
+            ScnExec::Mssql { ci, .. } => {
+                let ci = ci.clone();
+                self._guards.push(Box::new(MssqlCdcTable {
+                    table: old.clone(),
+                    ci,
+                }));
+                super::mssql::mssql_cdc_exec(&format!(
+                    "SELECT * INTO dbo.{next} FROM dbo.{table} WHERE 1 = 0; \
+                     EXEC sp_rename 'dbo.{table}', '{old}'; EXEC sp_rename 'dbo.{next}', '{table}'"
+                ));
+            }
+            ScnExec::MySql(_) | ScnExec::Pg(_) => {
+                let pg = matches!(self.exec, ScnExec::Pg(_));
+                let keys = if pg { " INCLUDING INDEXES" } else { "" };
+                self.sql(&format!("CREATE TABLE {next} (LIKE {table}{keys})"));
+                self.swap_in(&next, &old, id, recreated);
+            }
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => {
+                let made = super::OracleTable::create("oc_next", ORACLE_ID_V);
+                let next = made.name().to_string();
+                Self::log_to_the_capture_user(&next);
+                self._guards.push(Box::new(made));
+                self.swap_in(&next, &old, id, recreated);
+            }
+        }
+    }
+
+    /// Give `next`, holding row `id`, the captured name after the captured table was renamed to `old` and dropped, or dropped at once.
+    fn swap_in(&mut self, next: &str, old: &str, id: i64, dropped_first: bool) {
+        let table = std::mem::replace(&mut self.table, next.to_string());
+        self.insert(id);
+        self.table = table.clone();
+        let rename = |from: &str, to: &str| format!("ALTER TABLE {from} RENAME TO {to}");
+        let gone = if dropped_first { &table } else { old };
+        if !dropped_first {
+            self.sql(&rename(&table, old));
+            self.sql(&rename(next, &table));
+        }
+        self.sql(&format!("DROP TABLE {gone}"));
+        if dropped_first {
+            self.sql(&rename(next, &table));
+        }
+    }
+
+    /// Run `mongo` against the collection, or the statement `stmt` builds for the qualified table on every SQL engine.
+    fn churn(
+        &mut self,
+        mongo: impl FnOnce(&super::mongo::MongoTest, &str),
+        stmt: impl FnOnce(&str) -> String,
+    ) {
+        match &mut self.exec {
+            ScnExec::Mongo(m) => mongo(m, &self.table),
+            ScnExec::MySql(_) | ScnExec::Pg(_) | ScnExec::Mssql { .. } => {
+                let q = stmt(&self.qualified());
+                self.sql(&q)
+            }
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => {
+                let q = stmt(&self.qualified());
+                self.sql(&q)
             }
         }
     }
@@ -1265,7 +1434,9 @@ impl CdcScenario {
     fn qualified(&self) -> String {
         match self.exec {
             ScnExec::Mssql { .. } => format!("dbo.{}", self.table),
-            _ => self.table.clone(),
+            ScnExec::MySql(_) | ScnExec::Pg(_) | ScnExec::Mongo(_) => self.table.clone(),
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => self.table.clone(),
         }
     }
 
@@ -1273,7 +1444,23 @@ impl CdcScenario {
     pub fn pk(&self) -> &'static str {
         match self.exec {
             ScnExec::Mongo(_) => "_id",
-            _ => "id",
+            ScnExec::MySql(_) | ScnExec::Pg(_) | ScnExec::Mssql { .. } => "id",
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => "ID",
+        }
+    }
+
+    /// The value column as the warehouse holds it: Oracle folds a bare name up, the key's as well.
+    pub fn value(&self) -> &'static str {
+        if self.pk() == "ID" { "V" } else { "v" }
+    }
+
+    /// The table `rivet load` writes: the captured name, on Oracle with the schema its config spells joined on.
+    pub fn landed(&self) -> String {
+        if self.pk() == "ID" {
+            format!("RIVET_{}", self.table)
+        } else {
+            self.table.clone()
         }
     }
 
@@ -1282,42 +1469,56 @@ impl CdcScenario {
     // MSSQL change counter stays exact.
 
     pub fn insert(&mut self, id: i64) {
-        match &mut self.exec {
-            ScnExec::Mongo(m) => m.insert_many(
-                &self.table,
-                vec![mongodb::bson::doc! { "_id": id, "v": id }],
-            ),
-            _ => {
-                let t = self.qualified();
-                self.sql(&format!("INSERT INTO {t} (id, v) VALUES ({id}, {id})"))
-            }
+        self.churn(
+            |m, table| m.insert_many(table, vec![mongodb::bson::doc! { "_id": id, "v": id }]),
+            |t| insert_into(t, "id, v", &format!("{id}, {id}")),
+        );
+    }
+
+    /// Rows `ids`, each `(id, id)`, inserted in one transaction.
+    pub fn insert_together(&mut self, ids: &[i64]) {
+        let dual = if self.pk() == "ID" { " FROM DUAL" } else { "" };
+        let rows: Vec<String> = ids
+            .iter()
+            .map(|id| format!("SELECT {id}, {id}{dual}"))
+            .collect();
+        let values: Vec<String> = ids.iter().map(i64::to_string).collect();
+        self.churn(
+            |m, table| {
+                let ops = ids
+                    .iter()
+                    .zip(&values)
+                    .map(|(id, v)| (*id, "v", v.as_str()));
+                m.txn_updates(table, &ops.collect::<Vec<_>>());
+            },
+            |t| format!("INSERT INTO {t} (id, v) {}", rows.join(" UNION ALL ")),
+        );
+        if let ScnExec::Mssql { changes, .. } = &mut self.exec {
+            ids.iter().skip(1).for_each(|_| *changes += 1);
         }
     }
 
+    /// SQL Server's change table holds an UPDATE as two rows, so the count `settle` waits for rises by one more.
     pub fn update(&mut self, id: i64) {
-        match &mut self.exec {
-            ScnExec::Mongo(m) => m.upsert_set(&self.table, id, "v", "99"),
-            _ => {
-                let t = self.qualified();
-                self.sql(&format!("UPDATE {t} SET v = 99 WHERE id = {id}"));
-                // SQL Server's change table holds an UPDATE as TWO rows (the
-                // before and the after image), so `settle` must wait for both —
-                // counting one let a later insert slip past the wait unseen.
-                if let ScnExec::Mssql { changes, .. } = &mut self.exec {
-                    *changes += 1;
-                }
-            }
+        self.churn(
+            |m, table| m.upsert_set(table, id, "v", "99"),
+            |t| format!("UPDATE {t} SET v = 99 WHERE id = {id}"),
+        );
+        self.count_before_image();
+    }
+
+    /// Count the second change row SQL Server writes for one UPDATE statement.
+    fn count_before_image(&mut self) {
+        if let ScnExec::Mssql { changes, .. } = &mut self.exec {
+            *changes += 1;
         }
     }
 
     pub fn delete(&mut self, id: i64) {
-        match &mut self.exec {
-            ScnExec::Mongo(m) => m.delete_one(&self.table, id),
-            _ => {
-                let t = self.qualified();
-                self.sql(&format!("DELETE FROM {t} WHERE id = {id}"))
-            }
-        }
+        self.churn(
+            |m, table| m.delete_one(table, id),
+            |t| format!("DELETE FROM {t} WHERE id = {id}"),
+        );
     }
 
     /// The `(id, v)` pairs of the source table, sorted by id — the re-query oracle for values.
@@ -1384,7 +1585,7 @@ impl CdcScenario {
             ScnExec::Mssql { .. } => {
                 super::mssql::mssql_cdc_query_i64(&format!("SELECT COUNT(*) FROM {t}"))
             }
-            ScnExec::Mongo(m) => m.count(&self.table) as i64,
+            ScnExec::Mongo(m) => i64::try_from(m.count(&self.table)).unwrap(),
             #[cfg(feature = "oracle")]
             ScnExec::Oracle => super::ora_text_rows(&format!("SELECT TO_CHAR(COUNT(*)) FROM {t}"))
                 [0][0]
@@ -1401,6 +1602,56 @@ impl CdcScenario {
         if let ScnExec::Mssql { ci, changes } = &self.exec {
             super::mssql::wait_for_capture(ci, *changes);
         }
+    }
+
+    /// Row `id=1` inserted, updated and deleted, one drain each: the update equals `batch`'s export of the row, the delete's `id` column equals `key`.
+    pub fn run_and_assert_update_and_delete(
+        mut self,
+        values: &str,
+        set: &str,
+        key: impl arrow::array::Array,
+        batch: impl FnOnce(&str, &Path) -> Rig,
+    ) {
+        let t = self.qualified();
+        let d = tempfile::tempdir().unwrap();
+        let [out, upd_out, batch_out, del_out] =
+            ["out", "upd", "batch", "del"].map(|leg| d.path().join(leg));
+
+        self.sql(&format!("INSERT INTO {t} VALUES ({values})"));
+        self.settle();
+        self.rig = self.rig.dest_path(out);
+        self.rig.run_ok();
+
+        self.sql(&format!("UPDATE {t} SET {set} WHERE id=1"));
+        self.count_before_image();
+        self.settle();
+        self.rig = self.rig.dest_path(upd_out.clone());
+        self.rig.run_ok();
+        batch(&self.table, &batch_out).run_ok();
+        let upd = read_one_batch(&upd_out);
+        assert_eq!(upd.num_rows(), 1, "exactly the update event");
+        assert_eq!(first_string(&upd, "__op"), "update");
+        let batch = read_one_batch(&batch_out);
+        for field in batch.schema().fields() {
+            let bi = batch.schema().index_of(field.name()).unwrap();
+            let ui = upd.schema().index_of(field.name()).unwrap();
+            assert_eq!(
+                batch.column(bi).to_data(),
+                upd.column(ui).to_data(),
+                "update after-image column {}: differs from post-update batch",
+                field.name()
+            );
+        }
+
+        self.sql(&format!("DELETE FROM {t} WHERE id=1"));
+        self.settle();
+        self.rig = self.rig.dest_path(del_out.clone());
+        self.rig.run_ok();
+        let del = read_one_batch(&del_out);
+        assert_eq!(del.num_rows(), 1);
+        assert_eq!(first_string(&del, "__op"), "delete");
+        let id = del.column(del.schema().index_of("id").unwrap());
+        assert_eq!(id.to_data(), key.to_data(), "typed PK in the delete image");
     }
 
     /// Source connections the second run of this stream opens through `forward`, after an anchoring run and two inserts.
@@ -1444,7 +1695,7 @@ mod rig_render_goldens {
             [
                 "cdc",
                 "--source",
-                crate::common::env::POSTGRES_CDC_URL,
+                crate::common::env::postgres_cdc_url(),
                 "--table",
                 "t",
                 "--slot",

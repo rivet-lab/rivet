@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[2]
 GIT = "/usr/bin/git"
 CARGO = str(Path.home() / ".cargo" / "bin" / "cargo")
 GATE_WAIT = 'until ! /bin/ps -axo command | /usr/bin/grep -E "[d]ev\\.release_oracle( |$)" | /usr/bin/grep -qv -- "--self-test"; do sleep 60; done'
-RULES_PATH = Path.home() / ".claude" / "rivet-process-rules.md"
+RULES_PATH = ROOT / "docs" / "dev" / "process-rules.md"
 SCRATCH_ROOT = Path("/private/tmp/claude-501/-Users-andriipanchenko-rivet")
 STEPS = ("choose", "plan", "plan-check", "implement", "runner", "seed", "review", "close")
 RUN_STEPS = ("plan", "plan-check", "implement", "runner", "seed", "review", "rework")
@@ -265,7 +265,7 @@ def tokens(records: list[dict]) -> dict:
 def settings(kind: str, wt: Path, out: Path, scratch: Path, hunt: Path) -> dict:
     """The permission settings of one class: `write` agents edit only their worktree, handoff and scratch; `read` agents edit nothing."""
     a = lambda p: f"/{p}"
-    allow = [f"Read({a(p)}/**)" for p in (wt, out, scratch, hunt)] + ["Read(~/.claude/rivet-*.md)", "Read(~/.claude/agents/rivet-*.md)"]
+    allow = [f"Read({a(p)}/**)" for p in (wt, out, scratch, hunt)]
     allow += [f"{t}({a(p)}/**)" for t in ("Edit", "Write") for p in ((wt, out, scratch) if kind == "write" else (out, scratch))]
     allow += [f"Bash({g} {s}*)" for g in (GIT, "git") for s in ("", "-C ")]
     allow += [f"Bash({c} *)" for c in (CARGO, "cargo", "/usr/bin/make", "make", "uv", "pytest", "python3 -m dev.", "python -m dev.")]
@@ -524,7 +524,7 @@ class Fix:
         """The fixed head of every brief: class, step, paths and the rules of a headless fix run."""
         p = self.paths(cid)
         return (f"FIX-CLASS: {cid}\nFIX-STEP: {step}\nFIX-HANDOFF: {p['out']}\nFIX-BRANCH: {p['branch']}\n{extra}\n"
-                f"You were started headless by dev/pytools/fix.py (FIX round of hunt {self.hunt.name}). Read ~/.claude/rivet-agents-base.md and your role file first; they bind you.\n"
+                f"You were started headless by dev/pytools/fix.py (FIX round of hunt {self.hunt.name}). Read {p['wt']}/docs/dev/agents-base.md and your role file {p['wt']}/.claude/agents/ first; they bind you.\n"
                 "- English only in every file, commit, PR, comment and reply; no Cyrillic (run the base file's Cyrillic grep before every commit and PR).\n"
                 "- Never write fix/fixes/fixed/close(s/d)/resolve(s/d) directly before #N; write `see #N`.\n"
                 "- No subagents (the Agent tool is denied). Never merge a PR. Never push to main, never force-push, never rebase a pushed branch. GitHub only through the github MCP tools, never `gh`.\n"
@@ -957,6 +957,9 @@ def self_test() -> int:
         assert {"Agent", "WebFetch", "WebSearch", "Bash(gh *)"} <= set(deny) and "Edit(//w/wt/**)" in allow if kind == "write" else "Edit(//w/wt/**)" not in allow
         assert not any(x.startswith(("Bash(rm", "Bash(bash", "Edit(", "Write(")) and "/w/wt" not in x and "/s" not in x and "/w/out" not in x for x in allow), allow
         assert any(x.startswith(f"Bash({GIT} push --force") for x in deny) and any(" main" in x and "push" in x for x in deny)
+    assert RULES_PATH.is_file() and RULES_PATH == ROOT / "docs" / "dev" / "process-rules.md", f"the process rules are not in the checkout: {RULES_PATH}"
+    assert len(parse_rules(RULES_PATH.read_text())) == len(re.findall(r"^## ", RULES_PATH.read_text(), flags=re.M)) > 0, "the checkout rules file parses to no rules"
+    assert not any("~/.claude/rivet-" in x or "~/.claude/agents" in x for x in settings("read", Path("/w"), Path("/o"), Path("/s"), Path("/h"))["permissions"]["allow"])
     assert "mcp__github__create_pull_request" not in settings("read", Path("/w"), Path("/o"), Path("/s"), Path("/h"))["permissions"]["allow"]
 
     with tempfile.TemporaryDirectory() as tmp:

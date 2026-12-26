@@ -43,7 +43,6 @@ import time
 import shutil
 import sys
 import tempfile
-import urllib.parse
 from pathlib import Path
 from tempfile import mkdtemp
 
@@ -52,7 +51,7 @@ try:  # importable both as a package module and as a plain sibling file
                        keep_failure_log, mysql_client, nextest_filter, nextest_outcomes, nextest_panics, nextest_passed, nextest_started, port_of, release_bin_env,
                        rivet, rivet_bin, run, sqlcmd, test_passed)
     from ..pytools.duckcli import ARGV as DUCKDB
-    from . import stand_health, state_lib
+    from . import readiness, stand_health, state_lib
 except ImportError:  # pragma: no cover - depends on how the driver is invoked
     from core import (  # type: ignore
         HERE,
@@ -85,6 +84,7 @@ except ImportError:  # pragma: no cover - depends on how the driver is invoked
         test_passed,
     )
     DUCKDB = [sys.executable, str(Path(__file__).resolve().parents[1] / "pytools" / "duckcli.py")]
+    import readiness  # type: ignore
     import stand_health  # type: ignore
     import state_lib  # type: ignore
 
@@ -257,11 +257,6 @@ def matrix_reader_self_test() -> None:
     finally:
         MATRIX = real
     print("self-test ok: matrix.yaml versions rows are read in any key order and an unreadable row stops the run")
-
-
-def _tcp_open(host: str, port: int) -> bool:
-    """Does host:port accept a connection within the readiness deadline (`stand_health.ready`)."""
-    return stand_health.reach_tcp(host, port)
 
 
 def _first_match(text: str, pattern: str) -> str:
@@ -533,10 +528,8 @@ def store_probe_self_test() -> None:
     media = "/download/storage/v1/b/b/o/p%2Fa.parquet"
     one = _json.dumps({"items": [{"name": "p/a.parquet"}]}).encode()
     kw = {"timeout": 0.5, "attempts": 3, "pause": 0.0}
-    with socket.socket() as s0:
-        s0.bind(("127.0.0.1", 0))
-        closed = s0.getsockname()[1]
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory() as d, socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
         with Fake({listing: [(1.2, 200, one), (0, 200, one)], media: [(0, 500, b""), (0, 200, b"PAR1")]}) as f:
             assert gp.pull(f.url, "b", "p/", d, **kw) == 1, "a list slower than the timeout is retried and delivers"
             assert (Path(d) / "part_0.parquet").read_bytes() == b"PAR1", "a download that failed once is retried"
@@ -562,7 +555,7 @@ def store_probe_self_test() -> None:
         with Fake(pages) as f:
             assert gp.pull(f.url, "b", "p/", d, **kw) == 2, "every page of the list is read"
         try:
-            gcs_pull("b", "p/", Path(d), endpoint=f"http://127.0.0.1:{closed}")
+            gcs_pull("b", "p/", Path(d), endpoint=f"http://127.0.0.1:{silent.getsockname()[1]}")
         except StoreReadError:
             pass
         else:
@@ -627,10 +620,10 @@ STORE_HEALTH = {
 }
 
 
-def store_up(store: str, deadline: float = stand_health.HTTP_DEADLINE) -> bool:
+def store_up(store: str, deadline: float = readiness.HTTP_DEADLINE) -> bool:
     """Is the object store's emulator ready within `deadline`; an unknown store is not up."""
     url = STORE_HEALTH.get(store)
-    return url is not None and stand_health.reach_http(store, url, deadline)
+    return url is not None and readiness.reach_http(store, url, deadline)
 
 
 def store_readback(store: str, bucket: str, prefix: str, work: Path) -> str:
@@ -1074,13 +1067,10 @@ def sc_integrity_types(led: Ledger, engine: str, tag: str, url: str) -> None:
     else:
         fails += "users-export-failed "
 
-    # (2) the type + fidelity matrix (SQL engines only — Mongo has no
-    #     rivet_type_matrix). ONE comprehensive matrix per engine now: the
-    #     canonical full type set, a port of
-    #     tests/type_roundtrip/fixtures/<eng>_schema.sql.
-    if engine != "mongo":
-        # Oracle adds the gate's TIMESTAMP WITH TIME ZONE probe (dev/release-oracle/oracle_tz_probe.sql).
-        for tmt in ("rivet_type_matrix", "rivet_tz_probe") if engine == "oracle" else ("rivet_type_matrix",):
+    from . import typed_seed
+
+    if engine in typed_seed.ENGINES:
+        for tmt in typed_seed.export_tables(engine):
             if _export_local(engine, url, tmt, out / tmt, "full").ok:
                 psrc = _declared_read(out / tmt, ".parquet")
                 if not psrc:
@@ -1110,11 +1100,6 @@ def sc_integrity_types(led: Ledger, engine: str, tag: str, url: str) -> None:
             # bash 3.2 has no globstar, so its `**/*.csv` was really one level
             # deep — mirrored here rather than an unbounded rglob.
             has_csv = bool(list(csv_dir.glob("*/*.csv")) or list(csv_dir.glob("*.csv")))
-            # rivet's INTENDED refusal exits non-zero with a specific message
-            # (src/format/csv.rs: "CSV cannot serialize column ..."). Only THAT is the
-            # golden refusal; any other non-zero exit is a real export FAILURE and must
-            # not read as the refusal sentinel (the old elif conflated the two, so a
-            # broken csv export on postgres — whose golden IS the refusal — passed green).
             refused = (not pc.ok) and re.search(r"cannot serialize|unrepresentable", pc.out, re.IGNORECASE)
             if pc.ok and has_csv:
                 # `has_csv` still asks the DISK, because it distinguishes the
@@ -1219,7 +1204,7 @@ def sc_keyset_parallel(led: Ledger, engine: str, tag: str, url: str) -> None:
 def sc_load(led: Ledger, engine: str, tag: str, url: str, store: str) -> None:
     if not store_up(store):
         _skipped(led, engine, tag, "load", store, f"{store} emulator down", "emulator down", cause=SkipCause.ENV,
-                 target=stand_health.store_target(store))
+                 target=readiness.store_target(store))
         return
     # A run-UNIQUE prefix (this run's mktemp token). Part names are run-unique by
     # design, so they never clobber a prior run's — which means a STABLE prefix
@@ -1465,7 +1450,8 @@ def verify_state_migrations(led: Ledger) -> None:
     the Postgres run → the parity assert fails → NOT RELEASABLE.
 
     Needs a Postgres STATE db (RIVET_TEST_STATE_URL), the source Postgres on
-    :5432, and cargo; SKIP — never a silent pass — when any is absent.
+    :5432, and cargo; SKIP with no state URL or cargo, refused before the first cell
+    when a server is down.
     """
     state_url = os.environ.get("RIVET_TEST_STATE_URL", "")
     if not state_url:
@@ -1487,30 +1473,8 @@ def verify_state_migrations(led: Ledger) -> None:
             cause=SkipCause.ENV,
         )
         return
-    # The docstring promises a SKIP when the state db is absent, but a URL string
-    # is not a reachable server: without this probe a stopped stand turns the
-    # documented SKIP into a hard gate FAIL, and "the stand is down" reads as
-    # "the release is broken". Probe what the URL actually points at.
-    _su = urllib.parse.urlsplit(state_url)
-    if not _tcp_open(_su.hostname or "127.0.0.1", _su.port or 5432):
-        _skipped(
-            led, "state", "migrations", "parity", "-",
-            f"state-migration parity: state Postgres {_su.hostname or '127.0.0.1'}:"
-            f"{_su.port or 5432} unreachable (is the dev stand up?)",
-            "state pg down",
-            cause=SkipCause.ENV, target=stand_health.tcp_target(_su.hostname or "127.0.0.1", _su.port or 5432),
-        )
-        return
     if not have("cargo"):
         _skipped(led, "state", "migrations", "parity", "-", "state-migration parity: cargo absent", "no cargo", cause=SkipCause.ENV)
-        return
-    # The parity fixtures seed a source table on :5432.
-    if not _tcp_open("127.0.0.1", 5432):
-        _skipped(
-            led, "state", "migrations", "parity", "-",
-            "state-migration parity: source Postgres :5432 down", "no source pg",
-            cause=SkipCause.ENV, target=stand_health.tcp_target("127.0.0.1", 5432),
-        )
         return
     led.phase("State-migration parity (SQLite vs Postgres state, RED-proven, release binary)")
     # The test binary itself is debug (fast to build) and only ORCHESTRATES — the
@@ -1638,17 +1602,9 @@ def verify_network_faults(led: Ledger) -> None:
     dead proxy is refused by the recorded cause, a Postgres connection reset mid-stream is
     retried to an exact result, a MongoDB scan cut before its first part is retried to an
     exact result, and the CDC binlog cut fails loud then recovers without a gap, end-to-end
-    through the release binary. MySQL mid-stream retry is not in this row. SKIP (never silent) when toxiproxy's admin port is down."""
+    through the release binary. MySQL mid-stream retry is not in this row."""
     if not have("cargo"):
         _skipped(led, "infra", "network", "faults", "-", "network-faults: cargo absent", "no cargo", cause=SkipCause.ENV)
-        return
-    if not _tcp_open("127.0.0.1", 8474):
-        _skipped(
-            led, "infra", "network", "faults", "-",
-            "network-faults: toxiproxy admin :8474 unreachable (docker compose up -d toxiproxy)",
-            "toxiproxy down",
-            cause=SkipCause.ENV, target=stand_health.tcp_target("127.0.0.1", 8474),
-        )
         return
     _drive_live_tests(
         led, "infra", "network", "faults",
@@ -1682,11 +1638,6 @@ def verify_tls_required(led: Ledger) -> None:
     if not have("cargo"):
         _skipped(led, "infra", "tls", "policy", "-", "tls-policy: cargo absent", "no cargo", cause=SkipCause.ENV)
         return
-    if not _tcp_open("127.0.0.1", 5432):
-        _skipped(led, "infra", "tls", "policy", "-",
-                 "tls-policy: source Postgres :5432 down", "no source pg", cause=SkipCause.ENV,
-                 target=stand_health.tcp_target("127.0.0.1", 5432))
-        return
     _drive_live_tests(
         led, "infra", "tls", "policy",
         "TLS policy (remote plaintext loud, loopback allowed, enforced not overridden)",
@@ -1707,17 +1658,6 @@ def verify_auth(led: Ledger) -> None:
     zero parquet written. x509 cert auth stays the named residual."""
     if not have("cargo"):
         _skipped(led, "infra", "mongo", "auth", "-", "mongo-auth: cargo absent", "no cargo", cause=SkipCause.ENV)
-        return
-    from ..pytools import registry
-
-    port = urllib.parse.urlparse(registry.gate_profiles()["mongo-auth"]["url"]).port
-    if not _tcp_open("127.0.0.1", port):
-        _skipped(
-            led, "infra", "mongo", "auth", "-",
-            f"mongo-auth: :{port} unreachable (docker compose up -d mongo-auth)",
-            "mongo-auth down",
-            cause=SkipCause.ENV, target=stand_health.tcp_target("127.0.0.1", port),
-        )
         return
     _drive_live_tests(
         led, "infra", "mongo", "auth",
@@ -1742,7 +1682,7 @@ def verify_cdc_standby(led: Ledger) -> None:
         _skipped(led, "infra", "pg", "cdc-standby", "-", "cdc-standby: cargo absent", "no cargo", cause=SkipCause.ENV)
         return
     RAN_LIVE_TESTS.add(CDC_STANDBY_TEST)
-    if not _tcp_open("127.0.0.1", 5436):
+    if not readiness.reach_tcp("127.0.0.1", 5436):
         _replica_down(led, "cdc-standby", ":5436 unreachable", "python3 -m dev.pytools.cdc_stand standby", 5436)
         return
     _drive_live_tests(
@@ -1903,7 +1843,7 @@ def verify_replica_read(led: Ledger) -> None:
     # Registered up front, whatever the ports say: these rows are the verdict on their
     # tests, so the derived live-modules cell must not run them a second time.
     RAN_LIVE_TESTS.update([REPLICA_READ_TEST, *(test for _, _, test, _ in REPLICA_CELLS)])
-    if not _tcp_open("127.0.0.1", 3309):
+    if not readiness.reach_tcp("127.0.0.1", 3309):
         _replica_down(led, "read", "no mysql-replica :3309",
                       "docker compose --profile replica up -d mysql-primary mysql-replica", 3309)
         return
@@ -1938,7 +1878,7 @@ def verify_replica_read(led: Ledger) -> None:
     # The other replica topologies, one row each: a missing service FAILS its own row
     # (or SKIPs it by name under the escape) and never hides the rows after it.
     for label, ports, test, hint in REPLICA_CELLS:
-        down = [port for port in ports if not _tcp_open("127.0.0.1", port)]
+        down = [port for port in ports if not readiness.reach_tcp("127.0.0.1", port)]
         if down:
             _replica_down(led, label, "port(s) " + ", ".join(f":{p}" for p in down) + " closed", hint, down[0])
             continue
@@ -1986,7 +1926,7 @@ def set_without_replica_topologies(on: bool) -> None:
 
 def _replica_down(led: Ledger, label: str, what: str, hint: str, port: int = 0) -> None:
     """A replica topology that is down FAILS its row (INFRA when its port answered earlier in this run) — SKIP only under the named escape."""
-    if port and led.incident("replica", label, "-", "-", f"replica {label}: {what}", "replica stand down", stand_health.tcp_target("127.0.0.1", port)):
+    if port and led.incident("replica", label, "-", "-", f"replica {label}: {what}", "replica stand down", readiness.tcp_target("127.0.0.1", port)):
         return
     if without_replica_topologies():
         _skipped(led, "replica", label, "-", "-",
@@ -2068,18 +2008,10 @@ def verify_pool_e2e(led: Ledger) -> None:
     splitting one ~0.25 MB/s tunnel), so this is the honest shape to gate the
     LPT model in — not an uncontended localhost.
 
-    Needs toxiproxy (:8474) and the main postgres (:5432); SKIP when down.
+    Needs toxiproxy (:8474) and the main postgres (:5432).
     """
     if not have("cargo"):
         _skipped(led, "pool", "e2e", "-", "-", "pool e2e: cargo absent", "no cargo", cause=SkipCause.ENV)
-        return
-    if not _tcp_open("127.0.0.1", 8474):
-        _skipped(
-            led, "pool", "e2e", "-", "-",
-            "pool e2e: no toxiproxy :8474 (docker compose up -d toxiproxy)",
-            "no toxiproxy",
-            cause=SkipCause.ENV, target=stand_health.tcp_target("127.0.0.1", 8474),
-        )
         return
     _run_pool_module(
         led,
@@ -2095,11 +2027,9 @@ def verify_batch_resume(led: Ledger) -> None:
     """`rivet run --resume` after a crash, per runner and engine: the live_chunked_recovery
     and live_resume modules, each case a ledger row. The blessed chain applies a sealed
     plan, where `--resume` is ignored, so this cell is the gate's only real resume."""
-    # These modules read the SQLite `.rivet_state.db` beside each config, so they run on
-    # SQLite even when the gate grades the Postgres backend (release-oracle-full does).
     _run_live_modules(led, "resume", "batch resume",
                       "`rivet run --resume` after a crash (live_chunked_recovery + live_resume)",
-                      ["live_chunked_recovery", "live_resume"], env={"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""})
+                      ["live_chunked_recovery", "live_resume"])
 
 
 def verify_audit_suspects(led: Ledger) -> None:
@@ -2246,17 +2176,11 @@ def verify_pool_split(led: Ledger) -> None:
 
     Separate from `verify_pool_e2e` so the split coverage is a NAMED matrix cell,
     not bundled invisibly into the pool cell. Needs toxiproxy (:8474) + postgres
-    (:5432); SKIP when down.
+    (:5432).
     """
     if not have("cargo"):
         _skipped(led, "pool", "split", "-", "-", "pool split: cargo absent", "no cargo", cause=SkipCause.ENV)
         return
-    for port, what in ((8474, "toxiproxy"), (5432, "source postgres")):
-        if not _tcp_open("127.0.0.1", port):
-            _skipped(led, "pool", "split", "-", "-",
-                     f"pool split: no {what} :{port} (docker compose up -d)", f"no {what}", cause=SkipCause.ENV,
-                     target=stand_health.tcp_target("127.0.0.1", port))
-            return
     _run_pool_module(
         led,
         test_filter="live_pool_toxiproxy::pool_split",
@@ -2325,7 +2249,7 @@ def _run_pool_module(
 # live_pool_safety.rs, which CI already runs nightly (nightly-live.yml brings up
 # `--profile pool` for it). Re-running a CI-owned correctness suite here adds no
 # coverage AND is a noise source: it reddens on a missing pool backend
-# (`require_alive(Mysql)` panics when the compose `mysql` :3306 is down), drowning
+# (`needs::<Mysql>()` panics when the compose `mysql` :3306 is down), drowning
 # the real go/no-go signal. This gate's job is the SHIPPING-ARTIFACT checks CI
 # cannot do — the release build path, regression against the previous release,
 # flat RSS at scale — plus the independent-oracle scenarios above.

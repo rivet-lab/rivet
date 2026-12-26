@@ -9,7 +9,7 @@
 //! that much is a gate, not a script; this is the sweep, permanent.
 //!
 //! The exemptions are judgments, not coverage — each carries WHY, and the guard
-//! fails if an exempt flag disappears from args.rs (a stale exemption is a list
+//! fails if an exempt flag disappears from the clap tree (a stale exemption is a list
 //! drifting in the other direction).
 
 use std::collections::BTreeSet;
@@ -27,42 +27,12 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
 ];
 
-/// Every long flag `src/cli/args.rs` declares: `long = "name"` when named,
-/// else the kebab-cased field under a bare `long`.
+/// Every long flag the clap tree declares, without its `--`, from the shared `cli_reference` reader.
 fn declared_long_flags() -> BTreeSet<String> {
-    let src = super::nonvacuity::subject_text("src/cli/args.rs");
-    let mut flags = BTreeSet::new();
-    for (start, _) in src.match_indices("#[arg(") {
-        let Some(close) = src[start..].find(")]") else {
-            continue;
-        };
-        let attrs = &src[start..start + close];
-        if !attrs.contains("long") {
-            continue;
-        }
-        let after = &src[start + close..];
-        let name = if let Some(named) = attrs.split("long = \"").nth(1) {
-            named.split('"').next().unwrap_or_default().to_string()
-        } else {
-            // The field name is the first `ident:` after the attribute.
-            after
-                .lines()
-                .map(str::trim)
-                .find_map(|l| {
-                    let l = l.strip_prefix("pub ").unwrap_or(l);
-                    let (ident, _) = l.split_once(':')?;
-                    ident
-                        .chars()
-                        .all(|c| c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit())
-                        .then(|| ident.replace('_', "-"))
-                })
-                .unwrap_or_default()
-        };
-        if !name.is_empty() {
-            flags.insert(name);
-        }
-    }
-    flags
+    super::cli_reference::all_flags()
+        .into_iter()
+        .map(|f| f.trim_start_matches("--").to_string())
+        .collect()
 }
 
 /// Does `--flag` occur, with a boundary, anywhere under `tests/`? Boundary
@@ -114,8 +84,8 @@ fn every_declared_long_flag_is_tested_or_exempted_with_a_reason() {
     let flags = declared_long_flags();
     assert!(
         flags.len() >= 40,
-        "parsed only {} long flags from args.rs — the sweep below is grading a truncated \
-         list: {flags:?}",
+        "read only {} long flags from the cli reference — the sweep below is grading a \
+         truncated list: {flags:?}",
         flags.len()
     );
     let tests = test_tree_text();
@@ -137,6 +107,6 @@ fn every_declared_long_flag_is_tested_or_exempted_with_a_reason() {
     let stale: Vec<&&str> = exempt.iter().filter(|f| !flags.contains(**f)).collect();
     assert!(
         stale.is_empty(),
-        "EXEMPT names flags args.rs no longer declares: {stale:?} — delete the entries"
+        "EXEMPT names flags the clap tree no longer declares: {stale:?} — delete the entries"
     );
 }

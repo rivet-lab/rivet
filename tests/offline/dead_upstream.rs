@@ -64,6 +64,7 @@ fn every_dead_mongo_url_in_the_tests_and_the_source_refuses_in_300_ms() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = vec![];
     rust_files(&root.join("src"), &mut files);
+    rust_files(&root.join("crates"), &mut files);
     rust_files(&root.join("tests"), &mut files);
     assert!(files.len() > 200, "the scan reads {} files", files.len());
     let mut slow = vec![];

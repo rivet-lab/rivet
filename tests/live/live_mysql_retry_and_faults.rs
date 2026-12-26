@@ -19,28 +19,20 @@
 
 use std::time::Duration;
 
+use crate::common::need::{Alone, DuckDb, Mysql, Toxiproxy, needs};
 use crate::common::*;
 
-/// Idempotent setup: register the `mysql` toxi proxy (listen on 13306 →
-/// `mysql:3306`) and wipe any leftover toxics.
-fn reset_mysql_proxy() {
-    ensure_toxi_proxy("mysql", 13306, "mysql:3306");
-    toxi_reset_toxics("mysql");
-}
-
 #[test]
-#[ignore = "live: requires docker compose mysql + toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_clean_via_toxi_works_as_a_baseline_and_exports_successfully() {
-    let _g = toxiproxy_guard();
-    require_alive(LiveService::Mysql);
-    require_alive(LiveService::Toxiproxy);
-    reset_mysql_proxy();
+    let (mysql, toxi) = needs::<(Mysql, Alone<Toxiproxy>)>();
+    let front = ensure_toxi_front(&toxi, &mysql);
 
     let table = seed_mysql_numeric_table(5);
     let export_name = unique_name("qa41my_baseline");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::mysql_batch(&export_name)
-        .source_url(MYSQL_TOXI_URL)
+        .source_url(front.url())
         .query(&format!(
             r#"SELECT id FROM {table_name}"#,
             table_name = table.name()
@@ -56,20 +48,18 @@ fn mysql_clean_via_toxi_works_as_a_baseline_and_exports_successfully() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql + toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_export_survives_transient_latency_added_via_toxiproxy() {
-    let _g = toxiproxy_guard();
-    require_alive(LiveService::Mysql);
-    require_alive(LiveService::Toxiproxy);
-    reset_mysql_proxy();
+    let (mysql, toxi) = needs::<(Mysql, Alone<Toxiproxy>)>();
+    let front = ensure_toxi_front(&toxi, &mysql);
 
-    let toxic = toxi_add_latency("mysql", 50);
+    let toxic = toxi_add_latency(&front, 50);
 
     let table = seed_mysql_numeric_table(5);
     let export_name = unique_name("qa41my_latency");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::mysql_batch(&export_name)
-        .source_url(MYSQL_TOXI_URL)
+        .source_url(front.url())
         .query(&format!(
             r#"SELECT id FROM {table_name}"#,
             table_name = table.name()
@@ -81,7 +71,7 @@ fn mysql_export_survives_transient_latency_added_via_toxiproxy() {
     let out_run = rig.run_args(&["--export", &export_name]);
 
     let _ = toxic;
-    toxi_reset_toxics("mysql");
+    toxi_reset_toxics(&front);
 
     assert!(
         out_run.status.success(),
@@ -91,19 +81,17 @@ fn mysql_export_survives_transient_latency_added_via_toxiproxy() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql + toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_export_fails_cleanly_when_toxiproxy_is_disabled_before_run() {
-    let _g = toxiproxy_guard();
-    require_alive(LiveService::Mysql);
-    require_alive(LiveService::Toxiproxy);
-    reset_mysql_proxy();
+    let (mysql, toxi) = needs::<(Mysql, Alone<Toxiproxy>)>();
+    let front = ensure_toxi_front(&toxi, &mysql);
 
-    toxi_disable("mysql");
+    toxi_disable(&front);
 
     let export_name = unique_name("qa42my_disabled");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::mysql_batch(&export_name)
-        .source_url(MYSQL_TOXI_URL)
+        .source_url(front.url())
         .query("SELECT 1 AS n")
         .mode("full")
         .export_line("tuning:")
@@ -111,7 +99,7 @@ fn mysql_export_fails_cleanly_when_toxiproxy_is_disabled_before_run() {
         .dest_path(out.path().to_path_buf());
     let out_run = rig.run_args(&["--export", &export_name]);
 
-    toxi_enable("mysql");
+    toxi_enable(&front);
 
     assert!(
         !out_run.status.success(),
@@ -125,13 +113,10 @@ fn mysql_export_fails_cleanly_when_toxiproxy_is_disabled_before_run() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql + toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_export_recovers_after_mid_stream_proxy_disable_then_enable_with_retries() {
-    let _g = toxiproxy_guard();
-    require_alive(LiveService::Mysql);
-    require_alive(LiveService::DuckDb);
-    require_alive(LiveService::Toxiproxy);
-    reset_mysql_proxy();
+    let (mysql, _duckdb, toxi) = needs::<(Mysql, DuckDb, Alone<Toxiproxy>)>();
+    let front = ensure_toxi_front(&toxi, &mysql);
 
     let table = seed_mysql_numeric_table(50);
     let export_name = unique_name("qa42my_midstream");
@@ -139,7 +124,7 @@ fn mysql_export_recovers_after_mid_stream_proxy_disable_then_enable_with_retries
     // it — the oracle below must not share rivet's own parquet codec.
     let (out_host, out_container) = duckdb_shared_workdir("qa42my_midstream_oracle");
     let rig = Rig::mysql_batch(&export_name)
-        .source_url(MYSQL_TOXI_URL)
+        .source_url(front.url())
         .query(&format!(
             r#"SELECT id FROM {table_name}"#,
             table_name = table.name()
@@ -150,11 +135,12 @@ fn mysql_export_recovers_after_mid_stream_proxy_disable_then_enable_with_retries
         .export_line("  retry_backoff_ms: 200")
         .dest_path(out_host.clone());
 
-    let bg = std::thread::spawn(|| {
+    let outage = front.clone();
+    let bg = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(50));
-        toxi_disable("mysql");
+        toxi_disable(&outage);
         std::thread::sleep(Duration::from_millis(500));
-        toxi_enable("mysql");
+        toxi_enable(&outage);
     });
 
     let out_run = rig.run_args(&["--export", &export_name]);
@@ -187,9 +173,9 @@ fn mysql_export_recovers_after_mid_stream_proxy_disable_then_enable_with_retries
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_permanent_sql_error_fails_fast_without_exhausting_retries() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let export_name = unique_name("qa43my_permerr");
     let out = tempfile::tempdir().unwrap();
@@ -225,8 +211,8 @@ fn mysql_permanent_sql_error_fails_fast_without_exhausting_retries() {
 }
 
 const CUT_ROWS: i64 = 100;
-const CUT_PAD_BYTES: usize = 60_000;
-const CUT_AFTER_BYTES: u64 = 5 * CUT_PAD_BYTES as u64 + (CUT_PAD_BYTES / 2) as u64;
+const CUT_PAD_BYTES: u64 = 60_000;
+const CUT_AFTER_BYTES: u64 = 5 * CUT_PAD_BYTES + CUT_PAD_BYTES / 2;
 
 /// A table of `rows` rows, each holding `pad_bytes` of text, so one result row is one large packet.
 fn seed_mysql_padded_table(rows: i64, pad_bytes: usize) -> MysqlTable {
@@ -249,19 +235,16 @@ fn seed_mysql_padded_table(rows: i64, pad_bytes: usize) -> MysqlTable {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql + toxiproxy + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once() {
-    let _g = toxiproxy_guard();
-    require_alive(LiveService::Mysql);
-    require_alive(LiveService::DuckDb);
-    require_alive(LiveService::Toxiproxy);
-    reset_mysql_proxy();
+    let (mysql, _duckdb, toxi) = needs::<(Mysql, DuckDb, Alone<Toxiproxy>)>();
+    let front = ensure_toxi_front(&toxi, &mysql);
 
-    let table = seed_mysql_padded_table(CUT_ROWS, CUT_PAD_BYTES);
+    let table = seed_mysql_padded_table(CUT_ROWS, usize::try_from(CUT_PAD_BYTES).unwrap());
     let export_name = unique_name("my_cut_midrow");
     let (out_host, out_container) = duckdb_shared_workdir("my_cut_midrow_oracle");
     let rig = Rig::mysql_batch(&export_name)
-        .source_url(MYSQL_TOXI_URL)
+        .source_url(front.url())
         .query(&format!("SELECT id, pad FROM {}", table.name()))
         .mode("full")
         .export_line("tuning:")
@@ -272,10 +255,10 @@ fn mysql_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exa
     assert_midrow_cut_retried_and_delivered_exactly_once(
         &rig,
         &export_name,
-        "mysql",
+        &front,
         CUT_AFTER_BYTES,
         CUT_ROWS,
-        CUT_PAD_BYTES,
+        usize::try_from(CUT_PAD_BYTES).unwrap(),
         &out_container,
     );
 }

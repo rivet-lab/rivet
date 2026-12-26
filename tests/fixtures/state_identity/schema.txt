@@ -1,0 +1,283 @@
+table cdc_snapshot
+  column export_name TEXT notnull=1 default=None pk=1
+  column table_name TEXT notnull=1 default=None pk=2
+  column prefix TEXT notnull=1 default='' pk=3
+  column run_id TEXT notnull=1 default=None pk=0
+  column completed_at TEXT notnull=1 default=None pk=0
+  sql CREATE TABLE cdc_snapshot ( export_name TEXT NOT NULL, table_name TEXT NOT NULL, prefix TEXT NOT NULL DEFAULT '', run_id TEXT NOT NULL, completed_at TEXT NOT NULL, PRIMARY KEY (export_name, table_name, prefix) )
+  index <auto pk> unique=1 partial=0 on (export_name,table_name,prefix) sql -
+table chunk_run
+  column run_id TEXT notnull=0 default=None pk=1
+  column export_name TEXT notnull=1 default=None pk=0
+  column plan_hash TEXT notnull=1 default=None pk=0
+  column status TEXT notnull=1 default=None pk=0
+  column max_chunk_attempts INTEGER notnull=1 default=3 pk=0
+  column created_at TEXT notnull=1 default=None pk=0
+  column updated_at TEXT notnull=1 default=None pk=0
+  column source TEXT notnull=0 default=None pk=0
+  sql CREATE TABLE chunk_run ( run_id TEXT PRIMARY KEY, export_name TEXT NOT NULL, plan_hash TEXT NOT NULL, status TEXT NOT NULL, max_chunk_attempts INTEGER NOT NULL DEFAULT 3, created_at TEXT NOT NULL, updated_at TEXT NOT NULL , source TEXT)
+  index idx_chunk_run_export_status unique=0 partial=0 on (export_name,status) sql CREATE INDEX idx_chunk_run_export_status ON chunk_run(export_name, status)
+  index idx_chunk_run_one_inprogress unique=1 partial=1 on (export_name,<expr>) sql CREATE UNIQUE INDEX idx_chunk_run_one_inprogress ON chunk_run(export_name, COALESCE(source, '')) WHERE status='in_progress'
+  index <auto pk> unique=1 partial=0 on (run_id) sql -
+table chunk_task
+  column id INTEGER notnull=0 default=None pk=1
+  column run_id TEXT notnull=1 default=None pk=0
+  column chunk_index INTEGER notnull=1 default=None pk=0
+  column start_key TEXT notnull=1 default=None pk=0
+  column end_key TEXT notnull=1 default=None pk=0
+  column status TEXT notnull=1 default=None pk=0
+  column attempts INTEGER notnull=1 default=0 pk=0
+  column last_error TEXT notnull=0 default=None pk=0
+  column rows_written INTEGER notnull=0 default=None pk=0
+  column file_name TEXT notnull=0 default=None pk=0
+  column updated_at TEXT notnull=1 default=None pk=0
+  sql CREATE TABLE chunk_task ( id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, start_key TEXT NOT NULL, end_key TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, rows_written INTEGER, file_name TEXT, updated_at TEXT NOT NULL, UNIQUE(run_id, chunk_index) )
+  index idx_chunk_task_run_status unique=0 partial=0 on (run_id,status) sql CREATE INDEX idx_chunk_task_run_status ON chunk_task(run_id, status)
+  index <auto u> unique=1 partial=0 on (run_id,chunk_index) sql -
+table export_harm
+  column id INTEGER notnull=0 default=None pk=1
+  column run_id TEXT notnull=1 default=None pk=0
+  column export_name TEXT notnull=1 default=None pk=0
+  column metric TEXT notnull=1 default=None pk=0
+  column delta INTEGER notnull=1 default=None pk=0
+  column recorded_at TEXT notnull=1 default=None pk=0
+  sql CREATE TABLE export_harm ( id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, export_name TEXT NOT NULL, metric TEXT NOT NULL, delta INTEGER NOT NULL, recorded_at TEXT NOT NULL )
+  index idx_export_harm_run unique=0 partial=0 on (run_id) sql CREATE INDEX idx_export_harm_run ON export_harm(run_id)
+table export_load_spec
+  column export_name TEXT notnull=1 default=None pk=1
+  column unit TEXT notnull=1 default='' pk=2
+  column source TEXT notnull=1 default='' pk=3
+  column columns_json TEXT notnull=0 default=None pk=0
+  column primary_key_json TEXT notnull=0 default=None pk=0
+  column key_origin TEXT notnull=0 default=None pk=0
+  column run_id TEXT notnull=0 default=None pk=0
+  column origin TEXT notnull=1 default=None pk=0
+  column captured_at TEXT notnull=1 default=None pk=0
+  sql CREATE TABLE export_load_spec ( export_name TEXT NOT NULL, unit TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', columns_json TEXT, primary_key_json TEXT, key_origin TEXT, run_id TEXT, origin TEXT NOT NULL, captured_at TEXT NOT NULL, PRIMARY KEY (export_name, unit, source) )
+  index <auto pk> unique=1 partial=0 on (export_name,unit,source) sql -
+table export_load_spec_run
+  column export_name TEXT notnull=1 default=None pk=1
+  column unit TEXT notnull=1 default='' pk=2
+  column run_id TEXT notnull=1 default=None pk=3
+  column spec_id INTEGER notnull=1 default=None pk=0
+  column captured_at TEXT notnull=1 default=None pk=0
+  sql CREATE TABLE export_load_spec_run ( export_name TEXT NOT NULL, unit TEXT NOT NULL DEFAULT '', run_id TEXT NOT NULL, spec_id INTEGER NOT NULL, captured_at TEXT NOT NULL, PRIMARY KEY (export_name, unit, run_id) )
+  index <auto pk> unique=1 partial=0 on (export_name,unit,run_id) sql -
+table export_metrics
+  column id INTEGER notnull=0 default=None pk=1
+  column export_name TEXT notnull=1 default=None pk=0
+  column run_at TEXT notnull=1 default=None pk=0
+  column duration_ms INTEGER notnull=1 default=None pk=0
+  column total_rows INTEGER notnull=1 default=None pk=0
+  column peak_rss_mb INTEGER notnull=0 default=None pk=0
+  column status TEXT notnull=1 default=None pk=0
+  column error_message TEXT notnull=0 default=None pk=0
+  column tuning_profile TEXT notnull=0 default=None pk=0
+  column format TEXT notnull=0 default=None pk=0
+  column mode TEXT notnull=0 default=None pk=0
+  column files_produced INTEGER notnull=0 default=0 pk=0
+  column bytes_written INTEGER notnull=0 default=0 pk=0
+  column retries INTEGER notnull=0 default=0 pk=0
+  column validated INTEGER notnull=0 default=None pk=0
+  column schema_changed INTEGER notnull=0 default=None pk=0
+  column run_id TEXT notnull=0 default=None pk=0
+  column files_committed INTEGER notnull=0 default=None pk=0
+  column reconciled INTEGER notnull=0 default=None pk=0
+  column source_count INTEGER notnull=0 default=None pk=0
+  column quality_passed INTEGER notnull=0 default=None pk=0
+  column pg_temp_bytes_delta INTEGER notnull=0 default=None pk=0
+  column batch_size INTEGER notnull=0 default=None pk=0
+  column batch_size_memory_mb INTEGER notnull=0 default=None pk=0
+  column skip_reason TEXT notnull=0 default=None pk=0
+  column schema_fingerprint TEXT notnull=0 default=None pk=0
+  column chunk_size INTEGER notnull=0 default=None pk=0
+  column parallel INTEGER notnull=0 default=None pk=0
+  column source_type TEXT notnull=0 default=None pk=0
+  column destination_type TEXT notnull=0 default=None pk=0
+  column rivet_version TEXT notnull=0 default=None pk=0
+  column longest_chunk_ms INTEGER notnull=0 default=None pk=0
+  column chunk_key TEXT notnull=0 default=None pk=0
+  column error_class TEXT notnull=0 default=None pk=0
+  column cursor_min TEXT notnull=0 default=None pk=0
+  column cursor_max TEXT notnull=0 default=None pk=0
+  column key_descriptor_json TEXT notnull=0 default=None pk=0
+  column offending_value TEXT notnull=0 default=None pk=0
+  column server_context_json TEXT notnull=0 default=None pk=0
+  column bytes_read INTEGER notnull=0 default=None pk=0
+  sql CREATE TABLE export_metrics ( id INTEGER PRIMARY KEY AUTOINCREMENT, export_name TEXT NOT NULL, run_at TEXT NOT NULL, duration_ms INTEGER NOT NULL, total_rows INTEGER NOT NULL, peak_rss_mb INTEGER, status TEXT NOT NULL, error_message TEXT, tuning_profile TEXT, format TEXT, mode TEXT, files_produced INTEGER DEFAULT 0, bytes_written INTEGER DEFAULT 0, retries INTEGER DEFAULT 0, validated INTEGER, schema_changed INTEGER, run_id TEXT , files_committed INTEGER, reconciled INTEGER, source_count INTEGER, quality_passed INTEGER, pg_temp_bytes_delta INTEGER, batch_size INTEGER, batch_size_memory_mb INTEGER, skip_reason TEXT, schema_fingerprint TEXT, chunk_size INTEGER, parallel INTEGER, source_type TEXT, destination_type TEXT, rivet_version TEXT, longest_chunk_ms INTEGER, chunk_key TEXT, error_class TEXT, cursor_min TEXT, cursor_max TEXT, key_descriptor_json TEXT, offending_value TEXT, server_context_json TEXT, bytes_read INTEGER)
+  index export_metrics_one_running_per_run unique=1 partial=1 on (run_id) sql CREATE UNIQUE INDEX export_metrics_one_running_per_run ON export_metrics(run_id) WHERE status = 'running'
+  index idx_export_metrics_export unique=0 partial=0 on (export_name,id) sql CREATE INDEX idx_export_metrics_export ON export_metrics(export_name, id DESC)
+table export_progression
+  column export_name TEXT notnull=0 default=None pk=1
+  column last_committed_strategy TEXT notnull=0 default=None pk=0
+  column last_committed_cursor TEXT notnull=0 default=None pk=0
+  column last_committed_chunk_index INTEGER notnull=0 default=None pk=0
+  column last_committed_run_id TEXT notnull=0 default=None pk=0
+  column last_committed_at TEXT notnull=0 default=None pk=0
+  column last_verified_strategy TEXT notnull=0 default=None pk=0
+  column last_verified_cursor TEXT notnull=0 default=None pk=0
+  column last_verified_chunk_index INTEGER notnull=0 default=None pk=0
+  column last_verified_run_id TEXT notnull=0 default=None pk=0
+  column last_verified_at TEXT notnull=0 default=None pk=0
+  sql CREATE TABLE export_progression ( export_name TEXT PRIMARY KEY, last_committed_strategy TEXT, last_committed_cursor TEXT, last_committed_chunk_index INTEGER, last_committed_run_id TEXT, last_committed_at TEXT, last_verified_strategy TEXT, last_verified_cursor TEXT, last_verified_chunk_index INTEGER, last_verified_run_id TEXT, last_verified_at TEXT )
+  index <auto pk> unique=1 partial=0 on (export_name) sql -
+table export_schema
+  column export_name TEXT notnull=0 default=None pk=1
+  column columns_json TEXT notnull=1 default=None pk=0
+  column updated_at TEXT notnull=1 default=None pk=0
+  sql CREATE TABLE export_schema ( export_name TEXT PRIMARY KEY, columns_json TEXT NOT NULL, updated_at TEXT NOT NULL )
+  index <auto pk> unique=1 partial=0 on (export_name) sql -
+table export_shape
+  column export_name TEXT notnull=1 default=None pk=1
+  column column_name TEXT notnull=1 default=None pk=2
+  column max_byte_len INTEGER notnull=1 default=None pk=0
+  column updated_at TEXT notnull=1 default=None pk=0
+  sql CREATE TABLE export_shape ( export_name TEXT NOT NULL, column_name TEXT NOT NULL, max_byte_len INTEGER NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (export_name, column_name) )
+  index <auto pk> unique=1 partial=0 on (export_name,column_name) sql -
+table export_state
+  column export_name TEXT notnull=1 default=None pk=1
+  column prefix TEXT notnull=1 default='' pk=2
+  column last_cursor_value TEXT notnull=0 default=None pk=0
+  column last_run_at TEXT notnull=0 default=None pk=0
+  column resume_run_id TEXT notnull=0 default=None pk=0
+  column cursor_column TEXT notnull=0 default=None pk=0
+  column stream TEXT notnull=0 default=None pk=0
+  column resume_owner TEXT notnull=0 default=None pk=0
+  column source_schema TEXT notnull=0 default=None pk=0
+  column population TEXT notnull=0 default=None pk=0
+  column destination TEXT notnull=0 default=None pk=0
+  sql CREATE TABLE export_state ( export_name TEXT NOT NULL, prefix TEXT NOT NULL DEFAULT '', last_cursor_value TEXT, last_run_at TEXT, resume_run_id TEXT, cursor_column TEXT, stream TEXT, resume_owner TEXT, source_schema TEXT, population TEXT, destination TEXT, PRIMARY KEY (export_name, prefix) )
+  index <auto pk> unique=1 partial=0 on (export_name,prefix) sql -
+table file_log
+  column id INTEGER notnull=0 default=None pk=1
+  column run_id TEXT notnull=1 default=None pk=0
+  column export_name TEXT notnull=1 default=None pk=0
+  column file_name TEXT notnull=1 default=None pk=0
+  column row_count INTEGER notnull=1 default=None pk=0
+  column bytes INTEGER notnull=1 default=None pk=0
+  column format TEXT notnull=1 default=None pk=0
+  column compression TEXT notnull=0 default=None pk=0
+  column created_at TEXT notnull=1 default=None pk=0
+  column cursor_high TEXT notnull=0 default=None pk=0
+  sql CREATE TABLE "file_log" ( id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, export_name TEXT NOT NULL, file_name TEXT NOT NULL, row_count INTEGER NOT NULL, bytes INTEGER NOT NULL, format TEXT NOT NULL, compression TEXT, created_at TEXT NOT NULL , cursor_high TEXT)
+  index idx_file_log_export unique=0 partial=0 on (export_name,id) sql CREATE INDEX idx_file_log_export ON file_log(export_name, id DESC)
+  index idx_file_log_run unique=0 partial=0 on (run_id,file_name) sql CREATE INDEX idx_file_log_run ON file_log(run_id, file_name)
+table keyset_range
+  column export_name TEXT notnull=1 default=None pk=0
+  column source TEXT notnull=0 default=None pk=0
+  column run_id TEXT notnull=1 default=None pk=0
+  column range_index INTEGER notnull=1 default=None pk=0
+  column lo TEXT notnull=0 default=None pk=0
+  column hi TEXT notnull=0 default=None pk=0
+  column done INTEGER notnull=1 default=0 pk=0
+  column updated_at TEXT notnull=1 default=None pk=0
+  column key_column TEXT notnull=0 default=None pk=0
+  column max_key TEXT notnull=0 default=None pk=0
+  sql CREATE TABLE keyset_range ( export_name TEXT NOT NULL, source TEXT, run_id TEXT NOT NULL, range_index INTEGER NOT NULL, lo TEXT, hi TEXT, done INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, key_column TEXT , max_key TEXT)
+  index idx_keyset_range_stream unique=1 partial=0 on (export_name,<expr>,range_index) sql CREATE UNIQUE INDEX idx_keyset_range_stream ON keyset_range(export_name, COALESCE(source, ''), range_index)
+table load_run
+  column load_id TEXT notnull=0 default=None pk=1
+  column export_name TEXT notnull=1 default=None pk=0
+  column target_table TEXT notnull=1 default=None pk=0
+  column warehouse TEXT notnull=1 default=None pk=0
+  column mode TEXT notnull=1 default=None pk=0
+  column source_run_ids TEXT notnull=1 default=None pk=0
+  column rows_loaded INTEGER notnull=1 default=None pk=0
+  column status TEXT notnull=1 default=None pk=0
+  column finished_at TEXT notnull=1 default=None pk=0
+  sql CREATE TABLE load_run ( load_id TEXT PRIMARY KEY, export_name TEXT NOT NULL, target_table TEXT NOT NULL, warehouse TEXT NOT NULL, mode TEXT NOT NULL, source_run_ids TEXT NOT NULL, rows_loaded INTEGER NOT NULL, status TEXT NOT NULL, finished_at TEXT NOT NULL )
+  index idx_load_run_target unique=0 partial=0 on (target_table,finished_at) sql CREATE INDEX idx_load_run_target ON load_run(target_table, finished_at DESC)
+  index <auto pk> unique=1 partial=0 on (load_id) sql -
+table load_spec_version
+  column spec_id INTEGER notnull=0 default=None pk=1
+  column export_name TEXT notnull=1 default=None pk=0
+  column unit TEXT notnull=1 default='' pk=0
+  column columns_json TEXT notnull=1 default=None pk=0
+  column primary_key_json TEXT notnull=0 default=None pk=0
+  column captured_at TEXT notnull=1 default=None pk=0
+  sql CREATE TABLE load_spec_version ( spec_id INTEGER PRIMARY KEY AUTOINCREMENT, export_name TEXT NOT NULL, unit TEXT NOT NULL DEFAULT '', columns_json TEXT NOT NULL, primary_key_json TEXT, captured_at TEXT NOT NULL )
+  index idx_load_spec_version_unit unique=0 partial=0 on (export_name,unit) sql CREATE INDEX idx_load_spec_version_unit ON load_spec_version(export_name, unit)
+table loaded_source_run
+  column target_table TEXT notnull=1 default=None pk=1
+  column source_run_id TEXT notnull=1 default=None pk=2
+  column load_id TEXT notnull=1 default=None pk=0
+  column loaded_at TEXT notnull=1 default=None pk=0
+  column source_ident TEXT notnull=0 default=None pk=0
+  sql CREATE TABLE loaded_source_run ( target_table TEXT NOT NULL, source_run_id TEXT NOT NULL, load_id TEXT NOT NULL, loaded_at TEXT NOT NULL, source_ident TEXT, PRIMARY KEY (target_table, source_run_id) )
+  index <auto pk> unique=1 partial=0 on (target_table,source_run_id) sql -
+table run_aggregate
+  column run_aggregate_id TEXT notnull=0 default=None pk=1
+  column started_at TEXT notnull=1 default=None pk=0
+  column finished_at TEXT notnull=1 default=None pk=0
+  column duration_ms INTEGER notnull=1 default=None pk=0
+  column config_path TEXT notnull=0 default=None pk=0
+  column parallel_mode TEXT notnull=1 default=None pk=0
+  column total_exports INTEGER notnull=1 default=None pk=0
+  column success_count INTEGER notnull=1 default=None pk=0
+  column failed_count INTEGER notnull=1 default=None pk=0
+  column skipped_count INTEGER notnull=1 default=None pk=0
+  column total_rows INTEGER notnull=1 default=None pk=0
+  column total_files INTEGER notnull=1 default=None pk=0
+  column total_bytes INTEGER notnull=1 default=None pk=0
+  column details_json TEXT notnull=1 default=None pk=0
+  sql CREATE TABLE run_aggregate ( run_aggregate_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, finished_at TEXT NOT NULL, duration_ms INTEGER NOT NULL, config_path TEXT, parallel_mode TEXT NOT NULL, total_exports INTEGER NOT NULL, success_count INTEGER NOT NULL, failed_count INTEGER NOT NULL, skipped_count INTEGER NOT NULL, total_rows INTEGER NOT NULL, total_files INTEGER NOT NULL, total_bytes INTEGER NOT NULL, details_json TEXT NOT NULL )
+  index idx_run_aggregate_finished unique=0 partial=0 on (finished_at) sql CREATE INDEX idx_run_aggregate_finished ON run_aggregate(finished_at DESC)
+  index <auto pk> unique=1 partial=0 on (run_aggregate_id) sql -
+table run_journal
+  column run_id TEXT notnull=0 default=None pk=1
+  column export_name TEXT notnull=1 default=None pk=0
+  column finished_at TEXT notnull=1 default=None pk=0
+  column journal_json TEXT notnull=1 default=None pk=0
+  sql CREATE TABLE run_journal ( run_id TEXT PRIMARY KEY, export_name TEXT NOT NULL, finished_at TEXT NOT NULL, journal_json TEXT NOT NULL )
+  index idx_run_journal_export unique=0 partial=0 on (export_name,finished_at) sql CREATE INDEX idx_run_journal_export ON run_journal(export_name, finished_at DESC)
+  index <auto pk> unique=1 partial=0 on (run_id) sql -
+table run_shape
+  column run_id TEXT notnull=0 default=None pk=1
+  column shape_json TEXT notnull=1 default=None pk=0
+  column recorded_at TEXT notnull=1 default=None pk=0
+  sql CREATE TABLE run_shape ( run_id TEXT PRIMARY KEY, shape_json TEXT NOT NULL, recorded_at TEXT NOT NULL )
+  index <auto pk> unique=1 partial=0 on (run_id) sql -
+table run_status
+  column run_id TEXT notnull=0 default=None pk=1
+  column export_name TEXT notnull=1 default=None pk=0
+  column prefix TEXT notnull=1 default=None pk=0
+  column status TEXT notnull=1 default=None pk=0
+  column started_at TEXT notnull=1 default=None pk=0
+  column finished_at TEXT notnull=0 default=None pk=0
+  column source TEXT notnull=0 default=None pk=0
+  column plan_id TEXT notnull=0 default=None pk=0
+  column stops_on_lost_lease INTEGER notnull=0 default=None pk=0
+  sql CREATE TABLE run_status ( run_id TEXT PRIMARY KEY, export_name TEXT NOT NULL, prefix TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT , source TEXT, plan_id TEXT, stops_on_lost_lease INTEGER)
+  index idx_run_status_prefix unique=0 partial=0 on (prefix) sql CREATE INDEX idx_run_status_prefix ON run_status(prefix)
+  index <auto pk> unique=1 partial=0 on (run_id) sql -
+table schema_version
+  column version INTEGER notnull=1 default=None pk=0
+  sql CREATE TABLE schema_version ( version INTEGER NOT NULL )
+table state_lease
+  column lease_key TEXT notnull=0 default=None pk=1
+  column holder TEXT notnull=1 default=None pk=0
+  column expires_at TEXT notnull=1 default=None pk=0
+  sql CREATE TABLE state_lease ( lease_key TEXT PRIMARY KEY, holder TEXT NOT NULL, expires_at TEXT NOT NULL )
+  index <auto pk> unique=1 partial=0 on (lease_key) sql -
+table strategy_snapshot
+  column id INTEGER notnull=0 default=None pk=1
+  column export_name TEXT notnull=1 default=None pk=0
+  column source_schema TEXT notnull=0 default=None pk=0
+  column source_table TEXT notnull=1 default=None pk=0
+  column row_estimate BIGINT notnull=0 default=None pk=0
+  column total_bytes BIGINT notnull=0 default=None pk=0
+  column avg_row_bytes BIGINT notnull=0 default=None pk=0
+  column chosen_mode TEXT notnull=1 default=None pk=0
+  column strategy_kind TEXT notnull=0 default=None pk=0
+  column key_column TEXT notnull=0 default=None pk=0
+  column chunk_size BIGINT notnull=0 default=None pk=0
+  column rivet_version TEXT notnull=1 default=None pk=0
+  column captured_at TEXT notnull=1 default=None pk=0
+  column catalog_rows INTEGER notnull=0 default=None pk=0
+  column density REAL notnull=0 default=None pk=0
+  column estimate_method TEXT notnull=0 default=None pk=0
+  column probe_k INTEGER notnull=0 default=None pk=0
+  column probe_w INTEGER notnull=0 default=None pk=0
+  sql CREATE TABLE strategy_snapshot ( id INTEGER PRIMARY KEY AUTOINCREMENT, export_name TEXT NOT NULL, source_schema TEXT, source_table TEXT NOT NULL, row_estimate BIGINT, total_bytes BIGINT, avg_row_bytes BIGINT, chosen_mode TEXT NOT NULL, strategy_kind TEXT, key_column TEXT, chunk_size BIGINT, rivet_version TEXT NOT NULL, captured_at TEXT NOT NULL , catalog_rows INTEGER, density REAL, estimate_method TEXT, probe_k INTEGER, probe_w INTEGER)
+  index idx_strategy_snapshot_export unique=0 partial=0 on (export_name,id) sql CREATE INDEX idx_strategy_snapshot_export ON strategy_snapshot(export_name, id DESC)
+schema_version 40

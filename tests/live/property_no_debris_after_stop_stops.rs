@@ -30,6 +30,7 @@ fn debris_stop_keys(name: &str) -> Vec<String> {
 
 /// The [`DEBRIS_STOPS`] cells of `engine`, each of which must exist, be graded, and be free of debris.
 fn debris_stops(src: Src, name: &str) {
+    src.alive();
     let keys = debris_stop_keys(name);
     let all = axes::cells(Path::new(env!("CARGO_MANIFEST_DIR")), &[name.to_string()]);
     for key in &keys {

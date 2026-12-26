@@ -1,8 +1,10 @@
 //! Live matrix: a run stopped at every hook, then run again, leaves no debris and delivers what an uninterrupted run does.
 
+use crate::common::need::*;
 use crate::common::*;
 use crate::live_sabotage::{N, mongo_rig, seeded};
 use crate::property_no_debris_after_stop_axes as axes;
+use rivet::config::SourceType;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -60,11 +62,21 @@ pub(crate) enum Src {
 }
 
 impl Src {
-    /// Fail fast when the source's service is down.
+    /// Declare the source alone as the cell's need.
     pub(crate) fn alive(self) {
+        needs_source::<()>(self.kind());
+    }
+
+    /// Declare the source and every store, warehouse and state server the matrix turns to as the cell's needs.
+    pub(crate) fn needs_all(self) {
+        needs_source::<((ClickHouse, FakeGcs, Minio), (Azurite, PostgresState))>(self.kind());
+    }
+
+    /// The product's name of the source's engine.
+    pub(crate) fn kind(self) -> SourceType {
         match self {
-            Src::Sql(engine) => engine.alive(),
-            Src::Mongo => require_alive(LiveService::Mongo),
+            Src::Sql(engine) => engine.source_type(),
+            Src::Mongo => SourceType::Mongo,
         }
     }
 
@@ -238,7 +250,13 @@ fn parked_and_signalled(
     envs.push((hook.kind.env(), &armed));
     match hook.kind {
         axes::Kind::PauseAt => envs.push(("RIVET_TEST_PAUSE_MARKER", &marker_text)),
-        _ => envs.push(("RIVET_TEST_BLOCK_MS", PARK_MS)),
+        axes::Kind::PanicAt
+        | axes::Kind::PanicAtChunk
+        | axes::Kind::ExitAtIndex
+        | axes::Kind::FailAt
+        | axes::Kind::ErrorAtIndex
+        | axes::Kind::TransientOnce
+        | axes::Kind::BlockAt => envs.push(("RIVET_TEST_BLOCK_MS", PARK_MS)),
     }
     let mut run = rig.spawn_args_env(&[], &envs);
     let t0 = std::time::Instant::now();
@@ -249,7 +267,13 @@ fn parked_and_signalled(
         }
         let ready = match hook.kind {
             axes::Kind::PauseAt => marker.exists(),
-            _ => {
+            axes::Kind::PanicAt
+            | axes::Kind::PanicAtChunk
+            | axes::Kind::ExitAtIndex
+            | axes::Kind::FailAt
+            | axes::Kind::ErrorAtIndex
+            | axes::Kind::TransientOnce
+            | axes::Kind::BlockAt => {
                 let seen = format!(
                     "{:?}/{}/{}",
                     files_under(&rig.out_dir()),
@@ -292,15 +316,14 @@ fn parked_and_signalled(
         ));
     }
     let sig = match how {
-        axes::Stop::Kill => libc::SIGKILL,
-        axes::Stop::Term => libc::SIGTERM,
+        axes::Stop::Kill => rustix::process::Signal::KILL,
+        axes::Stop::Term => rustix::process::Signal::TERM,
         axes::Stop::Fault | axes::Stop::HostCrash | axes::Stop::SourceEvent => {
             unreachable!("only a parked run takes a signal")
         }
     };
-    let rc = unsafe { libc::kill(run.id() as i32, sig) };
-    if rc != 0 {
-        return Err("the signal was not delivered".into());
+    if let Err(e) = crate::common::signal::signal_pid(run.id(), sig) {
+        return Err(format!("the signal was not delivered: {e}"));
     }
     run.wait().map(|_| note).map_err(|e| format!("reap: {e}"))
 }
@@ -338,8 +361,6 @@ impl Drop for ChDb {
 
 /// A load cell: export to the fake-gcs stage, load into ClickHouse armed at the hook, load again, grade what ClickHouse holds.
 fn grade_load(src: Src, cell: &axes::Cell) -> (axes::Verdict, String, Option<axes::Left>) {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
     ensure_gcs_bucket(LOAD_BUCKET);
     let (base, _table, source, _guard) = src.seed();
     let db = ChDb::new();
@@ -486,11 +507,58 @@ fn mutate(engine: SqlEngine, table: &str, value: &str) {
         "add_column" => engine.exec(&format!("ALTER TABLE {table} ADD extra_col INT")),
         "truncate" => engine.exec(&format!("TRUNCATE TABLE {table}")),
         "drop_recreate" => {
-            engine.exec(&format!("DROP TABLE {table}"));
+            engine.drop_table(table);
             engine.range_table_again(table);
             engine.insert(table, 1..=N, 180, Some(10));
         }
         other => panic!("no statement for the mutation {other}"),
+    }
+}
+
+/// Whether a re-run of `shape` over a table created again must be refused: a checkpointed read on an engine whose catalog numbers a table.
+fn refuses_a_new_table(src: Src, shape: axes::Shape) -> bool {
+    matches!(src, Src::Sql(engine) if engine.numbers_a_new_table())
+        && matches!(shape, axes::Shape::Range | axes::Shape::Keyset)
+}
+
+/// The interrupted run of `rig` is refused twice over a table created again with the destination unchanged, then abandoned by the command the refusal prints; the exits of the refused runs, or what went another way.
+fn refused_until_abandoned(
+    rig: &Rig,
+    envs: &[(&str, &str)],
+    look: &dyn Fn() -> Value,
+) -> Result<Vec<Option<i32>>, String> {
+    let mut exits = vec![];
+    let mut printed = String::new();
+    let seen = look();
+    for _ in 0..2 {
+        let out = rig.run_args_env(&["--resume"], envs);
+        let said = String::from_utf8_lossy(&out.stderr);
+        let coded = said.contains("RIVET_STATE_RUN_SHAPE_CHANGED")
+            && said.contains("was dropped and created again");
+        let same = seen["files"] == look()["files"];
+        if out.status.code() != Some(5) || !coded || !same {
+            return Err(format!(
+                "a re-run over the new table exited {:?}, refusal named: {coded}, destination unchanged: {same}: {}",
+                out.status.code(),
+                said.lines().last().unwrap_or("")
+            ));
+        }
+        exits.push(exit_of(&out));
+        printed = said.into_owned();
+    }
+    let verb = printed
+        .split("Hint: `rivet state ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .ok_or_else(|| format!("the refusal names no command: {printed}"))?;
+    let out = rig.cli_env(&["state", verb, "--export", rig.export_name()], envs);
+    match out.status.success() {
+        true => Ok(exits),
+        false => Err(format!(
+            "`rivet state {verb}` exited {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        )),
     }
 }
 
@@ -519,7 +587,13 @@ fn grade_variant(
             axes::Verdict::NotGraded,
             "only the ClickHouse leg of a load is on the stand".into(),
         ),
-        _ => {
+        axes::Axis::Mutation
+        | axes::Axis::Refusal
+        | axes::Axis::RunEnd
+        | axes::Axis::Entry
+        | axes::Axis::State
+        | axes::Axis::Parallel
+        | axes::Axis::Destination => {
             let (verdict, evidence, _) = grade(src, &v.base, Some((v.axis, &v.value)), clean);
             (verdict, evidence)
         }
@@ -572,7 +646,6 @@ fn grade(
             let export = rig.export_name().to_string();
             match value {
                 "s3" => {
-                    require_alive(LiveService::Minio);
                     ensure_minio_bucket(STORE_BUCKET);
                     rig = rig.dest_s3(STORE_BUCKET, &prefix, MINIO_ENDPOINT);
                     owned_envs.push(("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY.into()));
@@ -580,13 +653,11 @@ fn grade(
                     remote = Some(Remote::S3(format!("{prefix}/{export}/")));
                 }
                 "gcs" => {
-                    require_alive(LiveService::FakeGcs);
                     ensure_gcs_bucket(STORE_BUCKET);
                     rig = rig.dest_gcs(STORE_BUCKET, &prefix, FAKE_GCS_ENDPOINT);
                     remote = Some(Remote::Gcs(format!("{prefix}/{export}/")));
                 }
                 "azure" => {
-                    require_alive(LiveService::Azurite);
                     ensure_azure_container(STORE_BUCKET);
                     rig = rig.dest_azure(STORE_BUCKET, &prefix);
                     owned_envs.push(("RIVET_TEST_AZURITE_KEY", AZURITE_KEY.into()));
@@ -597,7 +668,7 @@ fn grade(
         }
         Some(Axis::State) if value == "postgres" => {
             let db = ScratchStateDb::new("pm_nodebris_state");
-            rig = rig.on_postgres_state(db.url());
+            rig = rig.on_state(db.url());
             keep.push(Box::new(db));
         }
         Some(Axis::Entry) if value == "apply" => {
@@ -798,8 +869,22 @@ fn grade(
 
     let mut again = String::new();
     let mut tail = String::new();
-    if rerun {
+    let new_table = axis == Some(Axis::Mutation)
+        && value == "drop_recreate"
+        && refuses_a_new_table(src, cell.shape);
+    if new_table {
+        match refused_until_abandoned(&rig, &envs, &|| look(&base)) {
+            Ok(refused) => {
+                exits.extend(refused);
+                tail =
+                    "refused twice over the new table, then abandoned as the refusal says; ".into();
+            }
+            Err(why) => again = format!("extra stop: {why}"),
+        }
+    }
+    if rerun && again.is_empty() {
         let resume: &[&str] = if rerun_rig.is_none()
+            && !new_table
             && matches!(cell.shape, axes::Shape::Range | axes::Shape::Keyset)
         {
             &["--resume"]
@@ -921,6 +1006,7 @@ fn panic_text(p: &Box<dyn std::any::Any + Send>) -> String {
 
 /// Every cell of `engine`: one line each, the SIGTERM-versus-SIGKILL comparison, a summary; any RED fails the test.
 fn matrix(src: Src, name: &str) {
+    src.needs_all();
     let only = std::env::var("RIVET_NO_DEBRIS_AFTER_STOP_CELLS").ok();
     run_cells(src, name, only.is_none(), &|key| {
         only.as_deref().is_none_or(|o| key.contains(o))
@@ -929,7 +1015,6 @@ fn matrix(src: Src, name: &str) {
 
 /// The cells of `engine` that `selected` names; `whole` when the run covers the engine's whole matrix, so no known-red entry may go unmet.
 pub(crate) fn run_cells(src: Src, name: &str, whole: bool, selected: &dyn Fn(&str) -> bool) {
-    src.alive();
     let all = axes::cells(Path::new(env!("CARGO_MANIFEST_DIR")), &[name.to_string()]);
     let mut verdicts = vec![];
     let mut reds: Vec<(String, String)> = vec![];
@@ -937,6 +1022,7 @@ pub(crate) fn run_cells(src: Src, name: &str, whole: bool, selected: &dyn Fn(&st
     let mut pairs: BTreeMap<String, (Option<axes::Left>, Option<axes::Left>)> = BTreeMap::new();
     let mut exit_classes: BTreeMap<String, BTreeMap<&str, String>> = BTreeMap::new();
     for cell in all.iter().filter(|c| selected(&c.key())) {
+        between_steps();
         let (verdict, evidence, left) = match cell.not_graded() {
             Some(why) => (axes::Verdict::NotGraded, why, None),
             None => catch_unwind(AssertUnwindSafe(|| grade_cell(src, cell, &mut clean)))
@@ -1019,6 +1105,7 @@ pub(crate) fn run_cells(src: Src, name: &str, whole: bool, selected: &dyn Fn(&st
         .iter()
         .filter(|v| selected(&v.key()))
     {
+        between_steps();
         let (verdict, evidence) = match v.not_graded() {
             Some(why) => (axes::Verdict::NotGraded, why),
             None => catch_unwind(AssertUnwindSafe(|| grade_variant(src, v, &mut clean)))

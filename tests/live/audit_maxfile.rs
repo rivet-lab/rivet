@@ -5,7 +5,7 @@
 //!
 //! ## Finding #6/#29 — parquet `max_file_size` silently inert
 //!
-//! `ExportSink::maybe_split` (src/pipeline/sink/mod.rs) rotates on
+//! `ExportSink::maybe_split` (crates/rivet-pipeline/src/pipeline/sink/mod.rs) rotates on
 //! `writer.bytes_written()`, which for parquet counts only *flushed* bytes.
 //! The default row group is ~1,048,576 rows, so any table that fits inside one
 //! row group never flushes until `finish()`, `bytes_written()` stays ~0, and
@@ -20,7 +20,7 @@
 //!
 //! ## Finding #20 — `validate --prefix <empty>` exits 0
 //!
-//! `verify_at_destination` (src/pipeline/validate_manifest.rs) maps an absent
+//! `verify_at_destination` (crates/rivet-pipeline/src/pipeline/validate_manifest.rs) maps an absent
 //! manifest (`head` → `Ok(None)`) to `ManifestVerification::legacy()` with
 //! `legacy_run: true`, and the exit gate (`verdict_fails_exit`) keeps legacy
 //! runs at exit 0. So `rivet validate --prefix <never-written-dir>` exits 0,
@@ -33,6 +33,7 @@
 //!
 //! Run: `docker compose up -d postgres && cargo test --test audit_maxfile -- --ignored`
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Self-seed a wide content table (`id, title, body, raw_html, metadata jsonb`)
@@ -73,9 +74,9 @@ fn seed_wide_content(rows: i64) -> (String, PgTable) {
 // one oversized file with no warning.
 // Asserts CORRECT behavior; expected to FAIL until fixed.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_maxfilesize_parquet_warns_when_inert() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // Self-seed a wide content fixture (text + jsonb) so the test is independent
     // of the seed-binary `content_items` table — that one is NOT provisioned in
@@ -143,7 +144,7 @@ fn audit_maxfilesize_parquet_warns_when_inert() {
          for this parquet config.\nstderr:\n{}",
         parts.len(),
         max_part_bytes,
-        max_part_bytes as f64 / (64.0 * 1024.0),
+        f64_of(max_part_bytes) / (64.0 * 1024.0),
         stderr,
     );
 }
@@ -157,9 +158,9 @@ fn audit_maxfilesize_parquet_warns_when_inert() {
 // `--require-manifest` flag). Asserts CORRECT behavior; expected to FAIL until
 // fixed (no such seam exists today, so this exit stays 0).
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_validate_absent_prefix_can_fail() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // A minimal config with a local destination. We never run `rivet run`, so
     // no manifest is ever written at the prefix below.

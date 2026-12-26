@@ -56,62 +56,93 @@ const LONG_FUNCTION_LINES: usize = 150;
 
 /// Product functions over `LONG_FUNCTION_LINES`, as (`file::fn#occurrence`, ceiling). Every row: 2026-11-13, first measurement; closes when the function is split and the row is deleted.
 const LONG_FUNCTIONS: &[(&str, usize)] = &[
-    ("src/cli/dispatch.rs::dispatch#1", 195),
-    ("src/error/retry.rs::classify_error#1", 187),
-    ("src/init/yaml_scaffold.rs::export_block_lines#1", 243),
-    ("src/load/orchestrate.rs::load_incremental_job#1", 163),
-    ("src/load/orchestrate.rs::load_one_cdc_base#1", 155),
-    ("src/load/orchestrate.rs::run_loads#1", 159),
-    ("src/load/plan.rs::build_plans_keyed#1", 178),
-    ("src/pipeline/apply_cmd.rs::run_apply_command#1", 252),
-    ("src/pipeline/cdc/sink.rs::run_to_files#1", 210),
+    // ratchet-pin: long-function-line-sum (review 2027-02-01) sum
+    // ratchet-pin: long-function-count (review 2027-02-01) strings
+    // 2026-12-14: sum 6527 and count 32 first measured on main 2e48728, ADR-0042 amendment item 5.
+    ("src/cli/dispatch.rs::dispatch#1", 192),
     (
-        "src/pipeline/chunked/detect.rs::detect_and_generate_chunks#1",
-        159,
+        "crates/rivet-core/src/error/retry.rs::classify_error#1",
+        187,
     ),
-    ("src/pipeline/chunked/exec.rs::run_chunked_parallel#1", 188),
+    ("src/init/yaml_scaffold.rs::export_block_lines#1", 242),
     (
-        "src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
-        329,
+        "crates/rivet-load/src/load/plan.rs::build_plans_keyed#1",
+        157,
     ),
     (
-        "src/pipeline/chunked/resume_m8.rs::apply_m8_resume_decisions#1",
+        "crates/rivet-pipeline/src/pipeline/apply_cmd.rs::run_apply_command#1",
+        238,
+    ),
+    (
+        "crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
+        272,
+    ),
+    (
+        "crates/rivet-pipeline/src/pipeline/chunked/resume_m8.rs::apply_m8_resume_decisions#1",
         228,
     ),
     (
-        "src/pipeline/chunked/sequential_checkpoint.rs::run_chunked_sequential_checkpoint#1",
-        196,
+        "crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs::run_chunked_sequential_checkpoint#1",
+        168,
     ),
-    ("src/pipeline/cli.rs::show_journal#1", 156),
-    ("src/pipeline/finalize.rs::write_run_manifest#1", 174),
-    ("src/pipeline/job.rs::execute_resolved_plan#1", 228),
-    ("src/pipeline/job.rs::run_export_job_inner#1", 204),
-    ("src/pipeline/keyset.rs::run_keyset#1", 200),
-    ("src/pipeline/keyset.rs::run_keyset_parallel#1", 330),
     (
-        "src/pipeline/parallel_children.rs::run_exports_as_child_processes#1",
+        "crates/rivet-pipeline/src/pipeline/cli.rs::show_journal#1",
+        156,
+    ),
+    (
+        "crates/rivet-pipeline/src/pipeline/job.rs::execute_resolved_plan#1",
+        186,
+    ),
+    (
+        "crates/rivet-pipeline/src/pipeline/job.rs::run_export_job_inner#1",
+        176,
+    ),
+    (
+        "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset#1",
+        165,
+    ),
+    (
+        "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset_parallel#1",
+        306,
+    ),
+    (
+        "crates/rivet-pipeline/src/pipeline/parallel_children.rs::run_exports_as_child_processes#1",
         310,
     ),
-    ("src/pipeline/report.rs::render_markdown#1", 172),
-    ("src/pipeline/run.rs::run#1", 224),
-    ("src/pipeline/run.rs::run_waves#1", 171),
     (
-        "src/pipeline/validate_manifest.rs::verify_unredacted#1",
-        222,
+        "crates/rivet-pipeline/src/pipeline/report.rs::render_markdown#1",
+        172,
     ),
-    ("src/plan/build.rs::build_plan_on#1", 173),
+    ("crates/rivet-pipeline/src/pipeline/run.rs::run#1", 219),
     (
-        "src/plan/build.rs::chunked_strategy_from_introspection#1",
+        "crates/rivet-pipeline/src/pipeline/run.rs::run_waves#1",
+        164,
+    ),
+    (
+        "crates/rivet-pipeline/src/pipeline/validate_manifest.rs::verify_unredacted#1",
+        188,
+    ),
+    ("crates/rivet-plan/src/plan/build.rs::build_plan_on#1", 151),
+    (
+        "crates/rivet-plan/src/plan/build.rs::chunked_strategy_from_introspection#1",
         154,
     ),
     // 2026-11-17: 257 -> 238, the run-plan and named-check emitters left doctor (see #1041).
-    ("src/preflight/doctor.rs::doctor#1", 238),
-    ("src/preflight/mod.rs::check#1", 203),
-    ("src/source/mssql/arrow_convert.rs::build_array#1", 220),
-    ("src/source/mysql/arrow_convert.rs::build_array#1", 290),
-    ("src/source/mysql/cdc.rs::fill#1", 235),
-    ("src/source/oracle/arrow_convert.rs::build_column#1", 155),
-];
+    ("src/preflight/doctor.rs::doctor#1", 235),
+    ("src/preflight/mod.rs::check#1", 186),
+    (
+        "crates/rivet-source-mssql/src/mssql/arrow_convert.rs::build_array#1",
+        220,
+    ),
+    (
+        "crates/rivet-source-mysql/src/mysql/arrow_convert.rs::build_array#1",
+        290,
+    ),
+    (
+        "crates/rivet-source-oracle/src/source/oracle/arrow_convert.rs::build_column#1",
+        155,
+    ),
+]; // ratchet-pin: end
 
 /// Every text file under `dir` that may hold a reference, as (repo-relative path, text).
 fn corpus(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
@@ -201,11 +232,12 @@ fn python_orphans(files: &[(String, String)]) -> Vec<String> {
         let path_ref = format!("{parent}/{name}.py");
         let dotted_ref = format!("{parent}.{name}");
         let by_import = Regex::new(&format!(r"\b{}\b", regex::escape(name))).unwrap();
-        let referenced = files.iter().any(|(other, other_text)| {
-            other != rel && (other_text.contains(&path_ref) || other_text.contains(&dotted_ref))
-        }) || import_lines
+        let referenced = import_lines
             .iter()
-            .any(|(other, lines)| *other != rel && by_import.is_match(lines));
+            .any(|(other, lines)| *other != rel && by_import.is_match(lines))
+            || files.iter().any(|(other, other_text)| {
+                other != rel && (other_text.contains(&path_ref) || other_text.contains(&dotted_ref))
+            });
         if !referenced {
             orphans.push(rel.clone());
         }
@@ -297,11 +329,22 @@ fn long_functions(files: &[Product], min: usize) -> Vec<(String, usize)> {
     out
 }
 
+/// `text` without its one-line `#[expect(clippy::...)]` attribute lines, which are lint bookkeeping and not function size.
+fn without_clippy_expects(text: &str) -> String {
+    text.lines()
+        .filter(|l| {
+            let t = l.trim();
+            !(t.starts_with("#[expect(clippy::") && t.ends_with(")]"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The product files of src/.
 fn src_products() -> Vec<Product> {
     let raw: Vec<(String, String)> = src_files()
         .into_iter()
-        .map(|(rel, text)| (format!("src/{rel}"), text))
+        .map(|(rel, text)| (rel, without_clippy_expects(&text)))
         .collect();
     product_files(&raw)
 }
@@ -337,10 +380,7 @@ fn python_orphans_never_grow() {
 
 #[test]
 fn blanket_dead_code_allows_in_src_never_grow() {
-    let raw: Vec<(String, String)> = src_files()
-        .into_iter()
-        .map(|(rel, text)| (format!("src/{rel}"), text))
-        .collect();
+    let raw = src_files();
     super::nonvacuity::require_enumerated(raw.len(), 100, "src files", "src/ moved");
     let found = blanket_dead_code_allows(&raw);
     assert!(
@@ -531,4 +571,13 @@ fn a_body_differing_in_one_literal_is_not_a_duplicate() {
     };
     let files = product_files(&tree(&[("src/a.rs", &mk(1)), ("src/b.rs", &mk(9))]));
     assert!(duplicate_bodies(&files, 8).is_empty());
+}
+
+#[test]
+fn a_clippy_expect_line_is_not_function_size_and_another_attribute_is() {
+    let text = "fn f() {\n    #[expect(clippy::as_conversions)]\n    let a = 1 as u8;\n    #[allow(dead_code)]\n    let b = 2;\n}\n";
+    assert_eq!(
+        without_clippy_expects(text),
+        "fn f() {\n    let a = 1 as u8;\n    #[allow(dead_code)]\n    let b = 2;\n}"
+    );
 }

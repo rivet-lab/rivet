@@ -10,7 +10,7 @@ Rivet's test suite is organised into two tiers, selected by the standard
 | **Offline** | `cargo test` | none | Unit tests, pure-function property/fuzz smoke, state-layer contracts, format round-trip, CLI help snapshots, invariants I1–I7, F1–F5 crash-boundary F-matrix, validation regressions |
 | **Live** | `cargo test -- --ignored` | `docker compose up -d` | Full rivet binary against real Postgres/MySQL/SQL Server/MongoDB, MinIO (S3), fake-gcs, Toxiproxy; Parquet round-trip E2E; **type/trust golden** DB → rivet → Parquet → Arrow read-back (postgres + mysql); cross-database parity; destination parity; resume; retry and mid-stream faults; schema drift; performance smoke; crash-point recovery matrix |
 
-The offline tier runs in CI (`.github/workflows/ci.yml`) in the `test` job on every push and PR. The live tier does not run per PR: it runs nightly (`.github/workflows/nightly-live.yml`, 03:30 UTC, or by manual dispatch), and a red nightly names the merges since the last green one in its job summary:
+The offline tier runs in CI (`.github/workflows/ci.yml`) in the `test` job on every PR and merge queue entry; a push to main runs it only when no green queue run tested the same tree. The live tier does not run per PR: it runs nightly (`.github/workflows/nightly-live.yml`, 03:30 UTC, or by manual dispatch), and a red nightly names the merges since the last green one in its job summary:
 
 - Live suite runs in the nightly workflow:
   - **`e2e`** — four legs (`pre`, then three count partitions of the live sweep) on the full stack (Postgres, MySQL, SQL Server, MinIO, fake-gcs, Azurite, Toxiproxy, plus DuckDB/ClickHouse targets and the `cdc` / `replica` / `pool` compose profiles); seeds databases, builds a **debug** binary (deliberately — the e2e layer checks correctness, not throughput; the release profile is exercised by the separate release-build job), runs `python3 -m dev.pytools.e2e`, then runs all remaining `--ignored` tests **except the MongoDB suites** (`live_mongo*` / `live_cdc_mongo`), which run in the dedicated nightly `mongo-versions` matrix (4.4 → 8.0, `nightly-live.yml`).
@@ -25,7 +25,7 @@ cargo test
 # → example: cargo test: ~1360 passed, ~60 ignored (~32 suites, ~3s) — counts drift; check your local footer
 ```
 
-Each integration file under `tests/` maps to one domain:
+Each integration file under `tests/` or `crates/*/tests/` maps to one domain:
 
 | File | Domain | QA backlog task |
 |------|--------|-----------------|
@@ -59,7 +59,7 @@ Runs the full pipeline against the docker-compose stack.  Every test carries
 `#[ignore = "live: ..."]` so the default offline run ignores them; invoking
 with `--ignored` activates them.  If any service is unreachable, live tests
 fail with an actionable message naming the missing container and port
-(`require_alive` helper in `tests/common/mod.rs`).
+(the `needs` declaration of `tests/common/need.rs`).
 
 ```bash
 docker compose up -d
@@ -73,7 +73,7 @@ cargo test -- --ignored
 | [`type_roundtrip`](https://github.com/rivet-lab/rivet/tree/main/tests/type_roundtrip) (`make test-types` / `make test-types-live`) | 0.18.0 type matrix: offline YAML contracts + live PG/MySQL × Parquet/CSV | [`docs/type-mapping.md`](../type-mapping.md) |
 | [`live_type_golden.rs`](#trust-milestone-type-golden-round-trip) | Trust & reproducibility: **paired** Postgres *and* MySQL golden pipelines | Trust milestone §1 (“Golden E2E for type safety”); complements `live_parquet_roundtrip.rs` |
 | `live_parquet_roundtrip.rs` | Postgres → rivet → Parquet → reader; schema/row-count/nullability/unicode/empty-dataset contracts; `--validate` flag | Task 2.2 |
-| `live_cross_db_parity.rs` | Same dataset via Postgres vs MySQL under full and chunked modes; row-count and id-set equivalence | Task 3.3 |
+| `live_cross_db_parity.rs` | One seed via PostgreSQL, MySQL, SQL Server and Oracle under full and chunked modes; every engine delivers the same rows | Task 3.3 |
 | `live_destination_parity.rs` | Local vs S3 (MinIO) vs GCS (fake-gcs); per-backend file materialisation + parity row-count | Task 6.3 |
 | `live_resume.rs` | Full-mode file accumulation across runs; incremental cursor round-trip; `--resume` gate message | Task 1.2 |
 | `live_retry_and_faults.rs` | Baseline via Toxiproxy; latency toxic tolerated; proxy disable → clean non-zero exit; mid-stream proxy disable/enable → recovery via retries; permanent-error short-circuit | Task 4.1, 4.2 |
@@ -81,7 +81,7 @@ cargo test -- --ignored
 | `live_check_warehouse_target.rs` | `rivet check` over a `load:` block: a BigQuery dataset against a loopback warehouse (404 refuses `RIVET_LOAD_WAREHOUSE_REJECTED`, 200 passes, 403 warns and exits 0, no `load:` block asks nothing); a ClickHouse database and a Snowflake database or schema on the stand (missing refuses with the code `rivet load` stops with, held passes, unreachable warns); a ClickHouse database a created user holds no grant on refuses with the code the server's answer to a load statement gets and a grant remedy, and the grant it prints, run verbatim, makes `check` pass and a `rivet load` deliver the rows and sum read back (the cell needs `access_management` from `dev/clickhouse/rivet_user.xml`) | – |
 | `live_schema_drift.rs` | Added column / removed column / stable schema — detection flag in `export_metrics.schema_changed` | Task 7.1, 7.2 |
 | `live_performance_smoke.rs` | 5 000-row + 200B payload finishes within 30 s; split-by-size produces multiple files with no row loss; parallel-4 chunked export materialises every id exactly once | Task 9.1, 9.2 |
-| `live_crash_recovery.rs` | Four fault points (`after_source_read`, `after_file_write`, `after_manifest_update`, `after_cursor_commit`) × expected post-crash state × recovery run | Task 1.1 |
+| `resilience_batch_crash.rs` | Every `UnitPhase` fault point (`after_source_read`, `after_file_write`, `after_manifest_update`, `after_cursor_commit`) × every runner (single, chunked sequential, chunked parallel, per engine) × expected post-crash state × recovery run | Task 1.1 |
 | `live_mongo*.rs` | MongoDB batch (JSON-blob `_id` + `document`): distinct-`_id` set vs source, verbatim document round-trip, crash recovery, retry/faults, permission-harm | – |
 | `live_mssql_*.rs` | SQL Server batch: chunked (range + keyset), resume, crash recovery, reconcile/repair — twins of the Postgres/MySQL suites | – |
 | `live_cdc*.rs` | CDC capture/resume for all five engines (`live_cdc.rs`, `live_cdc_mongo.rs`, `live_cdc_mssql.rs`, `live_cdc_oracledb.rs`, plus golden/oracle/property/MBT) — at-least-once, no gap/dup | – |
@@ -111,7 +111,7 @@ cargo test --test live_type_golden -- --ignored
 
 ## Test-only fault injection
 
-A small env-var-driven hook in `src/test_hook.rs` lets the crash-matrix tests
+A small env-var-driven hook in `crates/rivet-core/src/test_hook.rs` lets the crash-matrix tests
 panic at precise pipeline boundaries without any cargo feature flag:
 
 ```bash
@@ -119,7 +119,7 @@ RIVET_TEST_PANIC_AT=after_file_write rivet run --config ... --export ...
 # → process panics between dest.write() and record_file()
 ```
 
-Valid point names are listed in `src/pipeline/single.rs` inline comments;
+Valid point names are listed in `crates/rivet-pipeline/src/pipeline/single.rs` inline comments;
 see also `dev/CRASH_MATRIX.md` and [ADR-0001](../adr/0001-state-update-invariants.md).
 Cost when the env var is unset: one relaxed atomic load per call, roughly
 a nanosecond.
@@ -128,13 +128,13 @@ a nanosecond.
 
 | Helper | Purpose |
 |--------|---------|
-| `require_alive(service)` | Fast reachability probe; clear message if the service is down |
+| `needs::<(A, B)>()` / `needs_source::<N>(engine)` / `needs_stream::<N>(engine)` | The cell's one declaration of the stand entries it reaches; returns their handles, or a clear message when one is down |
 | `unique_name(prefix)` | PID + atomic counter → race-free table / export / prefix names for parallel test-threads |
 | `pg_connect` / `seed_pg_numeric_table` / `PgTable` | Postgres client + seeded table + RAII `DROP TABLE` on scope exit |
 | `mysql_connect` / `seed_mysql_numeric_table` / `MysqlTable` | MySQL analogue |
 | `write_config` / `run_rivet` / `run_rivet_export` | Spawn the freshly-built `rivet` binary (`CARGO_BIN_EXE_rivet`) with a temp YAML config |
-| `ensure_toxi_proxy` / `toxi_add_latency` / `toxi_disable` / `toxi_enable` / `toxi_reset_toxics` | Minimal Toxiproxy admin client over raw `TcpStream` (no `reqwest` blocking runtime) |
-| `toxiproxy_guard` | Cross-process `flock(2)` lock on `$TMPDIR/rivet_qa_toxiproxy.lock` — serialises Toxiproxy mutations across cargo's parallel integration test binaries |
+| `ensure_toxi_front` / `toxi_add_latency` / `toxi_disable` / `toxi_enable` / `toxi_reset_toxics` | Minimal Toxiproxy admin client over raw `TcpStream` (no `reqwest` blocking runtime) |
+| `Alone<Toxiproxy>` | A cell declares it in `needs`; no other cell uses Toxiproxy until it ends, and `ensure_toxi_front` takes only its handle, so a toxic cannot be added without it |
 | `ensure_minio_bucket` / `ensure_gcs_bucket` | Idempotent bucket creation via `docker compose exec minio mc` and fake-gcs HTTP API |
 | `files_with_extension` | Enumerate files produced by rivet under a test's tempdir |
 
@@ -198,7 +198,7 @@ hard rules over the live CDC suite's SOURCES:
 
 ## Mutation testing (per PR)
 
-`ci.yml` runs `cargo-mutants` on the lines a PR changes: `mutants-plan` lists the
+`mutants.yml` runs `cargo-mutants` on the lines a PR changes: `mutants-plan` lists the
 mutants of the diff, `mutants-shard` runs them against the offline suite, and
 `mutants-in-diff` (`Mutants (grade)`) grades their outcomes. A surviving mutant is a named test blind
 spot — the meta-gate that finds holes in the gates above.
@@ -217,7 +217,7 @@ Moving a PR to this flow:
 
 - A check that was green before the change still lets a PR into the merge queue, but `merge_group` refuses it with `no mutants verdict is recorded on the PR head` until the head has a verdict. Add the `ready` label and let a fresh run grade it.
 - "Re-run failed jobs" replays the original event, so it does not see a label added after that run started. Re-run after labelling is not enough; push, or remove the label and add it again.
-- Any `labeled` event, whatever the label, cancels the in-flight run, shards included, and starts a new one. Add `ready` last, when no other label is about to change. Removing a label starts no run.
+- Any `labeled` event, whatever the label, cancels the in-flight `Mutants` run, shards included, and starts a new one; the tests in `ci.yml` keep running. Add `ready` last, when no other label is about to change. Removing a label starts no run.
 - The key of the recorded verdict is the diff of Rust, tests, Cargo files and `mutants.toml` against the base, binary files included.
 
 The nightly rotation
@@ -235,11 +235,11 @@ enters review with its interaction tests or not at all.
 
 ## Module layers (offline guard)
 
-`tests/offline/module_layer_guard.rs` holds the top-level modules of `src/` in one
+`tests/offline/module_layer_guard.rs` holds the top-level modules of `src/` and of every `crates/*/src/` (one module tree: the `rivet` root re-exports each module of `rivet-core`, `rivet-config`, `rivet-state` and `rivet-source` under its own name) in one
 bottom-to-top order (`LAYERS`, one line per module saying what the layer is for). A
 module may reference only the modules below it:
 
-`error < test_hook < seeded < test_budget < test_stub < scalar < resource < workers < url_text < unreachable < redact < secret < tuning < types < gcp_auth < config < connect < format < sql < enrich < quality < journal < destination < manifest < state < plan < source < preflight < init < load < notify < pipeline < cli < mcp < fuzz < lib < main < bin`
+`engine < host_env < error < seeded < console < test_hook < skip_log < object_name < test_num < test_budget < test_arrow < test_stub < scalar < resource < workers < runner < url_text < unreachable < redact < secret < change_order < sql < tuning < types < http < gcp_auth < config < enrich < quality < journal < state < connect < source < mssql < mysql < engines < format < destination < manifest < load_settings < rollover < type_report < key_admission < plan < preflight < init < load < bq_rest < bigquery < snowflake_rest < snowflake < clickhouse < targets < load_tests < notify < pipeline < pipeline_tests < cli < mcp < fuzz < lib < main < bin`
 
 A reference is a path written in product code that resolves to another top-level
 module: `crate::m::…` anywhere (a type, a call, an attribute argument, a serde
@@ -257,11 +257,79 @@ fails on an upward reference that is not listed, on a listed one that is gone, o
 top-level module that `LAYERS` does not place, and on a `use` tree or a `cfg` shape it
 cannot read.
 
+Inside `crates/rivet-source/src/`, the same scan grades the engine modules
+(`source::<engine>`, one per `SourceType` variant): a path, code or test, from shared
+source code into an engine module, or from one engine module into another, fails
+`no_shared_source_code_or_other_engine_names_an_engine_module`, with no pin list.
+Shared code asks the engine through `source::engine_interface::EngineInterface`, which
+the engine assembly `src/engines.rs` hands out; a path written with a leading `::`
+names an external crate, not a module of the tree.
+
 To remove an exception, move the item below its user or pass it in from above, then
 delete its line: the stale-entry check makes both one change. A new module goes into
 `LAYERS` above everything it references. `LAYERS` may be reordered only when the
 exception list does not grow; the test prints the reference count of every module
 pair (`--no-capture`) for that.
+
+### The rivet-core boundary
+
+`module_layer_guard.rs` reads the modules ADR-0044 step 1 moves into the `rivet-core`
+crate from the ADR-0044 placement table, which must place every module of `LAYERS`
+exactly once. That a crate names no crate above it is not a test of this guard: rustc
+refuses a path to a crate with no manifest edge, `cargo deny check` refuses a manifest
+edge the `[bans]` wrappers do not list, and the `Check (macOS)` job of `ci.yml`
+(`cargo check --workspace --all-targets --locked`) compiles the `cfg(target_os = "macos")`
+code that the Linux jobs never build.
+A module outside a crate (`rivet-core` and every crate above it)
+that names a test-gated item or module of it fails unless that item is gated
+`#[cfg(any(test, feature = "testkit"))]`: the crate's `testkit` feature declares it, so no
+list pins it. The names read are the item's own path, the path a `pub use` (named or
+glob) of it gives, and a method that takes `self` (a `.name(` call, unless the crate
+also declares a function of that name outside a gate). A method gated on its own inside
+a testkit-gated `impl` counts as `#[cfg(test)]`. That gate is the only shape read:
+a `cfg` that names `testkit` in any other form (`all(test, feature = "testkit")`,
+`feature = "testkit"` alone) is an unread shape and fails. No `testkit` feature is on
+in any build of a product dependency (see *The release build never turns `testkit` on*
+below).
+
+### The crates above rivet-core
+
+Each crate under `crates/` holds exactly the modules the ADR-0044 placement table puts
+in it, and `src/` holds none of them. A module of `rivet-config`, `rivet-state` or
+`rivet-source` may reference only its own crate's modules and those of the crates its
+manifest's `[dependencies]` name (code and test alike); the compiler and `cargo deny
+check` hold that, not this guard. A crate with a facade (`unreachable_pub = "deny"` in its manifest and a `lib.rs` whose
+only `pub mod` is `facade`, ADR-0044 *Crate facades*) holds its modules private and lists what other crates and tests name in
+its `facade` module; the compiler rejects an unlisted `pub` item, and the layer guard reads
+`facade::<module>::Item` as `<module>::Item`.
+
+### The release build never turns `testkit` on
+
+The `testkit` feature of a crate gates the `#[cfg(test)]` items that tests of a crate above it use. It is
+enabled only through `features = ["testkit"]` on a `[dev-dependencies]` line and through
+`"<crate>/testkit"` in another crate's own `testkit` feature. `tests/offline/testkit_release_guard.rs`
+reads `cargo tree --offline --locked -e no-dev` (the whole workspace, and the `rivet-cli` package with
+`--all-features`) and fails, with the chain of packages and the `file:line` of each manifest line
+that names `testkit` outside a `[dev-dependencies]` table and outside the crate's own `testkit`
+feature, when any `rivet-*` package has `testkit` among its resolved features. Another test reads
+the manifests alone and fails on any such line, even one no resolved build reaches. A test reads the
+same listing with dev-dependencies and fails when it shows no `testkit`, so the reader cannot go blind.
+
+### Module cycles
+
+Two top-level modules that reference each other form a cycle. The same scan finds them,
+and `CYCLES` in that file pins the exact set under the shrink-only pin `module-cycles` (three strings a row):
+one row per pair (`a` sorts before `b`) with its kind and a dated reason. A `Code` pair
+has a reference in each direction from product code; a `TestOnly` pair needs a
+reference from `#[cfg(test)]` code to close it, and the verdict marks that reference
+`(test)`. The guard fails on a pair that is not pinned (naming one `file:line` per
+direction), on a pinned pair that is gone, and on a pair whose kind changed: a `Code`
+pair that became `TestOnly` is lowered in the same diff, and a `TestOnly` pair that
+became `Code` is a new product cycle. The count of cyclic pairs is the measure
+ADR-0044 sizes its steps with. A macro defined in a `#[macro_use] mod` belongs to that module, like an
+`#[macro_export]` one; a `#[path]` on a `mod`, a `cfg`, `cfg_attr`, `macro_use` or `macro_export` inside `cfg_attr`, an inline `#[macro_use] mod`, an attribute inside a generic parameter list (read whole, over balanced `<>`, `()`, `[]` and `{}`) and any attribute not in the `KNOWN_ATTRIBUTES` list of `module_layer_guard.rs` are shapes the scan cannot place, so each is an error. A raw identifier (`r#let`) is a name, never a keyword, and an attribute name reads the same raw or plain; `spelling_every_name_raw_changes_no_verdict_on_the_tree` re-reads `src/` with every name written raw and requires the same verdict.
+
+Trust boundary. The guard reads Rust text with its own lexer and scanner, not the compiler, so it reads only the positions it can bound and refuses the rest. A `#![cfg(test)]` counts as the first thing in a file; a `#[cfg(test)]` counts directly before an item, statement, field or variant that follows `{`, `;`, `}` or the start of the tokens, and the decision is the token before the first attribute of the chain. Anywhere else (inside a macro call or a `macro_rules!` body, after `,`, `(` or `|` as on a field, variant, element or parameter that is not first, after an expression, an inner `#![cfg(test)]` that is not first) it is an error, as is an attribute that is a macro variable (`#[$m]`) and a `$` path segment after `crate::`, `super::` or `self::`. The guard never decides what a `|` means. Paths are followed through `use`, `use crate as x` and `extern crate self as x`, through any length of `use a as b` chain, and a name bound to two different modules in one file is an error. Every string value in an attribute other than `doc` is lexed as Rust and every path in it is read like a path in code (`default = "super::f"`, `with = "Option<crate::t::T>"`, `bound = "T: crate::t::Tr"`); a `doc` string is prose and names no path, but prose in another attribute string (`note = "see crate::a::b"`) reads as a path and can show an edge that is not there, which fails loud and is fixed by rewording. `include!` is an error, also through a `use` that names the std macro (`use std::include as inc;`): the guard does not follow it; a name `include` that is not called as a macro is no error. The guard is for honest code: it stops a path or a gate that an honest change leaves in a shape the scan misreads, and does not claim to stop code written to fool it (a path rebuilt in a macro that the scan cannot expand, a module placed by a build script, a string path that a derive macro builds from pieces).
 
 ## CDC gremlins (real faults)
 
@@ -276,7 +344,7 @@ compose stack; each case is a row in the conformance matrix.
 
 ### Known-equivalent mutants (decimal canon)
 
-The six surviving mutants in `src/types/decimal.rs` are all `<` → `<=` on
+The six surviving mutants in `crates/rivet-core/src/types/decimal.rs` are all `<` → `<=` on
 branch guards where BOTH branches compute identical values at the boundary
 (e.g. `scale < 0` vs `scale <= 0`: at scale 0 the negative-scale arm divides
 by 10⁰ = 1 — the same result as the plain path; `frac.len() < scale` vs `<=`:

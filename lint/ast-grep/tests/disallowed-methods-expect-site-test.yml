@@ -1,0 +1,11 @@
+id: disallowed-methods-expect-site
+valid:
+  - '#![deny(clippy::disallowed_methods)]'
+  - '#[expect(clippy::unwrap_used)] fn f() {}'
+  - '#[doc = "expect(clippy::disallowed_methods)"] fn f() {}'
+invalid:
+  - '#[expect(clippy::disallowed_methods, reason = "r")] fn f() {}'
+  - "fn f() {\n    #[expect(clippy::disallowed_methods)]\n    let r = std::panic::catch_unwind(body);\n}"
+  - '#[cfg_attr(test, expect(clippy::disallowed_methods))] fn f() {}'
+  - '#[expect(clippy /* c */ :: disallowed_methods)] fn f() {}'
+  - 'macro_rules! m { () => { #[expect(clippy::disallowed_methods)] fn g() {} } }'

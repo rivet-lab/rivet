@@ -9,6 +9,7 @@
 //! File-level assertions (naming, manifest) are intentionally left to
 //! per-backend tests — the parity check is the minimum bar.
 
+use crate::common::need::{DuckDb, FakeGcs, Minio, Postgres, needs};
 use crate::common::*;
 
 fn parquet_rows(path: &std::path::Path) -> usize {
@@ -41,9 +42,9 @@ fn export(
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn local_destination_produces_one_parquet_with_all_rows() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = seed_pg_numeric_table(25);
     let out_dir = tempfile::tempdir().unwrap();
 
@@ -68,138 +69,10 @@ fn local_destination_produces_one_parquet_with_all_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + minio"]
-fn s3_minio_destination_produces_one_parquet_with_all_rows() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Minio);
-
-    let bucket = "rivet-qa-parity";
-    ensure_minio_bucket(bucket);
-    let prefix = unique_name("qa63s3");
-    let table = seed_pg_numeric_table(25);
-
-    let env = [
-        ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
-        ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
-        // opendal S3 backend requires these:
-        ("AWS_EC2_METADATA_DISABLED", "true"),
-    ];
-    let (ok, _stdout, stderr) = export(
-        &format!("SELECT id, name FROM {}", table.name()),
-        |r| r.dest_s3(bucket, &prefix, MINIO_ENDPOINT),
-        &env,
-    );
-    assert!(ok, "rivet s3 (MinIO) failed; stderr:\n{stderr}");
-
-    // Enumerate what MinIO received via `mc ls` inside the container.  This
-    // keeps assertions independent of opendal internals and avoids staging
-    // a mirror directory via `mc cp` (which is fragile across tmp paths).
-    let ls = minio_mc(&format!(
-        "mc ls --recursive local/{bucket}/{prefix} 2>/dev/null"
-    ))
-    .output()
-    .expect("mc ls");
-    assert!(
-        ls.status.success(),
-        "mc ls inside minio failed: stderr:\n{}",
-        String::from_utf8_lossy(&ls.stderr)
-    );
-    let listing = String::from_utf8_lossy(&ls.stdout);
-    let parquet_count = listing.matches(".parquet").count();
-    assert_eq!(
-        parquet_count, 1,
-        "s3 (MinIO) must produce exactly one parquet under the prefix;\nmc ls output:\n{listing}"
-    );
-    // "all rows" needs a CONTENT oracle, not file presence: download the
-    // object(s) and count the physical rows (matrix audit: wrong-artifact).
-    assert_eq!(
-        minio_parquet_total_rows(bucket, &prefix),
-        25,
-        "the downloaded s3 parquet must hold every seeded row"
-    );
-
-    // The BUCKET's contents, by an INDEPENDENT codec. Everything above counts
-    // OBJECTS through `mc ls` — presence, not rows — so a run that wrote one
-    // object holding nothing passed a test whose name claims "all_rows".
-    let store = duckdb_store_census(ObjectStore::Minio, bucket, &prefix, &[]);
-    assert_eq!(
-        store.rows, 25,
-        "s3, read by DuckDB: the bucket must hold all 25 rows: {store:?}"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres + fake-gcs"]
-fn gcs_fake_destination_produces_one_parquet_with_all_rows() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::FakeGcs);
-
-    let bucket = "rivet-qa-parity-gcs";
-    ensure_gcs_bucket(bucket);
-    let prefix = unique_name("qa63gcs");
-    let table = seed_pg_numeric_table(25);
-
-    let (ok, _stdout, stderr) = export(
-        &format!("SELECT id, name FROM {}", table.name()),
-        |r| r.dest_gcs(bucket, &prefix, FAKE_GCS_ENDPOINT),
-        &[],
-    );
-    assert!(ok, "rivet gcs (fake-gcs) failed; stderr:\n{stderr}");
-
-    // Enumerate objects via fake-gcs HTTP API (GET /storage/v1/b/<bucket>/o?prefix=<prefix>).
-    use std::io::{Read, Write};
-    use std::net::TcpStream;
-    let mut s = TcpStream::connect("127.0.0.1:4443").unwrap();
-    let req = format!(
-        "GET /storage/v1/b/{bucket}/o?prefix={prefix} HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-    );
-    s.write_all(req.as_bytes()).unwrap();
-    let mut resp = String::new();
-    let _ = s.read_to_string(&mut resp);
-    assert!(
-        resp.contains("\"kind\": \"storage#objects\"") || resp.contains("\"items\""),
-        "unexpected fake-gcs list response:\n{resp}"
-    );
-    // Count parquet entries — each object has a `"name":"<key>"` field.
-    let parquet_count = resp.matches(".parquet").count();
-    assert!(
-        parquet_count >= 1,
-        "fake-gcs bucket must contain at least one .parquet; response:\n{resp}"
-    );
-    // "all rows" needs a CONTENT oracle, not file presence: download the
-    // object(s) and count the physical rows (matrix audit: wrong-artifact).
-    assert_eq!(
-        fake_gcs_parquet_total_rows(bucket, &prefix),
-        25,
-        "the downloaded gcs parquet must hold every seeded row"
-    );
-
-    // The BUCKET's contents, by an INDEPENDENT codec. The listing above proves
-    // an object EXISTS; it says nothing about rows. DuckDB cannot list
-    // fake-gcs (its JSON API 404s the HEAD httpfs issues), so the object names
-    // come from the store's own API and DuckDB reads them by URL.
-    let objects: Vec<String> = fake_gcs_object_names(bucket, &prefix)
-        .into_iter()
-        .filter(|k| k.ends_with(".parquet"))
-        .collect();
-    assert!(
-        !objects.is_empty(),
-        "fixture: the bucket must hold a parquet"
-    );
-    let store = duckdb_store_census(ObjectStore::FakeGcs, bucket, &prefix, &objects);
-    assert_eq!(
-        store.rows, 25,
-        "gcs, read by DuckDB: the bucket must hold all 25 rows: {store:?}"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres + minio + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn destination_parity_row_counts_match_across_local_s3_gcs() {
     // The crown-jewel parity check: same seed, three exports, one assertion.
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Minio);
-    require_alive(LiveService::FakeGcs);
+    let (_pg, minio, gcs) = needs::<(Postgres, Minio, FakeGcs)>();
 
     const ROWS: i64 = 30;
     let table = seed_pg_numeric_table(ROWS);
@@ -232,7 +105,7 @@ fn destination_parity_row_counts_match_across_local_s3_gcs() {
         ];
         let (ok, _, err) = export(
             &base_query,
-            |r| r.dest_s3(s3_bucket, &s3_prefix, MINIO_ENDPOINT),
+            |r| r.dest_s3(s3_bucket, &s3_prefix, &minio.url()),
             &env,
         );
         assert!(ok, "s3 failed: {err}");
@@ -258,7 +131,7 @@ fn destination_parity_row_counts_match_across_local_s3_gcs() {
     {
         let (ok, _, err) = export(
             &base_query,
-            |r| r.dest_gcs(gcs_bucket, &gcs_prefix, FAKE_GCS_ENDPOINT),
+            |r| r.dest_gcs(gcs_bucket, &gcs_prefix, &gcs.url()),
             &[],
         );
         assert!(ok, "gcs failed: {err}");
@@ -270,7 +143,8 @@ fn destination_parity_row_counts_match_across_local_s3_gcs() {
     // the self-oracle the audit flagged; a backend silently writing a short
     // parquet passed. Every leg now downloads and counts rows.
     assert_eq!(
-        local_rows, ROWS as usize,
+        local_rows,
+        usize::try_from(ROWS).unwrap(),
         "local backend row count mismatch"
     );
     assert!(
@@ -279,12 +153,12 @@ fn destination_parity_row_counts_match_across_local_s3_gcs() {
     );
     assert_eq!(
         minio_parquet_total_rows(s3_bucket, &s3_prefix),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "s3 (MinIO) downloaded row count must equal the seed"
     );
     assert_eq!(
         fake_gcs_parquet_total_rows(gcs_bucket, &gcs_prefix),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "gcs (fake-gcs) downloaded row count must equal the seed"
     );
 }

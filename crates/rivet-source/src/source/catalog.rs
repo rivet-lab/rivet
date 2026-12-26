@@ -1,0 +1,180 @@
+use super::cdc::ReadableColumns;
+use super::cursor_plan::IncrementalCursorPlan;
+use crate::error::Result;
+use crate::sql::{FoundRelation, NamePart, TableName};
+use crate::types::{ColumnOverrides, TypeMapping};
+
+/// The questions check, plan and run put to a source's catalog; every engine answers each one and none has a default.
+pub trait Catalog {
+    /// The `TypeMapping` of every column of `query`, without fetching rows.
+    fn type_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<TypeMapping>>;
+
+    /// The `TypeMapping` of every column of a run that sends `query` itself; [`Catalog::type_mappings`] answers for one that reads it as a derived table.
+    fn statement_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<TypeMapping>>;
+
+    /// The primary key columns of `table` in key order.
+    fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>>;
+
+    /// The columns of `table` this account may read and the `SELECT` naming only them.
+    fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>>;
+
+    /// Whether `column` of `query` may hold NULL, as the server describes the statement.
+    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>>;
+
+    /// The `datetime2` / `datetimeoffset` / `TIMESTAMP` columns of `table` the catalog declares finer than a microsecond.
+    fn finer_than_microsecond_columns(&mut self, table: TableName<'_>) -> Result<Vec<String>>;
+
+    /// The `timestamp` columns of the result of `query` the engine describes finer than a microsecond.
+    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>>;
+
+    /// The refusal a read of `query`, incremental by `cursor` when there is one, meets over the form of the statement or the type of its cursor column.
+    fn refuse_read(&mut self, query: &str, cursor: Option<&IncrementalCursorPlan>) -> Result<()>;
+
+    /// `(column, full native type)` for `table` where the wire metadata lacks widths and labels.
+    fn native_column_types(&mut self, table: TableName<'_>) -> Result<Vec<(String, String)>>;
+
+    /// The relation each name of a CDC stream stands for now, in their order and named for [`Catalog::schemas_of`], `None` for a name that finds none; an engine whose log or capture tells that another table took the name answers with an empty list.
+    fn captured_relations(&mut self, captured: &[String]) -> Result<Vec<Option<Vec<NamePart>>>>;
+
+    /// The schema the server finds each name of `relations` (one part or two) in for this login and the number its catalog gives a table, in their order, `None` for a name that finds no relation; an engine whose URL already names what a bare name means answers with an empty list.
+    fn schemas_of(&mut self, relations: &[Vec<NamePart>]) -> Result<Vec<Option<FoundRelation>>>;
+}
+
+/// The primary key of `relation` for a record of the run, or `None` when the table has none, the engine does not say, or the read failed (the failure is logged).
+pub fn primary_key_of(
+    catalog: &mut dyn Catalog,
+    export_name: &str,
+    relation: TableName<'_>,
+) -> Option<Vec<String>> {
+    match catalog.primary_key(relation) {
+        Ok(key) => key,
+        Err(e) => {
+            log::warn!(target: "rivet::source::catalog",
+                "export '{export_name}': could not read the primary key of `{relation}`: {e:#}"
+            );
+            None
+        }
+    }
+}
+
+/// The primary key of `table` in key order for a read that must not guess: empty when the table has none or the engine does not say, and a failed read stays the read's error.
+pub fn primary_key_or_empty(
+    catalog: &mut dyn Catalog,
+    table: TableName<'_>,
+) -> Result<Vec<String>> {
+    catalog.primary_key(table).map(Option::unwrap_or_default)
+}
+
+/// The answers of a scriptable catalog: the one fake the offline tests hand a `Source`.
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) mod scripted;
+
+#[cfg(test)]
+mod tests {
+    use super::scripted::ScriptedCatalog;
+    use super::*;
+    use crate::error::codes;
+
+    fn refusal() -> anyhow::Error {
+        anyhow::Error::new(crate::error::CodedError::new(
+            codes::SOURCE_SESSION_TIME_ZONE_NOT_APPLIED,
+            "refused by the server".to_string(),
+        ))
+    }
+
+    fn plain_failure() -> anyhow::Error {
+        test_anyhow!("connection reset")
+    }
+
+    #[test]
+    fn the_primary_key_judge_gives_the_key_and_none_for_everything_else() {
+        let mut keyed = ScriptedCatalog::default().key_with(|_| Ok(Some(vec!["id".to_string()])));
+        assert_eq!(
+            primary_key_of(&mut keyed, "e", TableName::written("t")),
+            Some(vec!["id".to_string()])
+        );
+        let mut unknown = ScriptedCatalog::default().key_with(|_| Ok(None));
+        assert_eq!(
+            primary_key_of(&mut unknown, "e", TableName::written("t")),
+            None
+        );
+        let mut refused = ScriptedCatalog::default().key_with(|_| Err(refusal()));
+        assert_eq!(
+            primary_key_of(&mut refused, "e", TableName::written("t")),
+            None
+        );
+        let mut failing = ScriptedCatalog::default().key_with(|_| Err(plain_failure()));
+        assert_eq!(
+            primary_key_of(&mut failing, "e", TableName::written("t")),
+            None
+        );
+    }
+
+    #[test]
+    fn the_stopping_key_read_gives_the_key_an_empty_key_and_the_reads_own_error() {
+        let mut keyed =
+            ScriptedCatalog::default().key_with(|_| Ok(Some(vec!["a".into(), "b".into()])));
+        assert_eq!(
+            primary_key_or_empty(&mut keyed, TableName::written("t")).unwrap(),
+            ["a", "b"]
+        );
+        let mut unknown = ScriptedCatalog::default().key_with(|_| Ok(None));
+        assert!(
+            primary_key_or_empty(&mut unknown, TableName::written("t"))
+                .unwrap()
+                .is_empty()
+        );
+        let mut refused = ScriptedCatalog::default().key_with(|_| Err(refusal()));
+        let err = primary_key_or_empty(&mut refused, TableName::written("t"))
+            .expect_err("a refusal stops");
+        assert_eq!(
+            crate::error::code_of(&err),
+            Some(codes::SOURCE_SESSION_TIME_ZONE_NOT_APPLIED)
+        );
+        let mut failing = ScriptedCatalog::default().key_with(|_| Err(plain_failure()));
+        let err = primary_key_or_empty(&mut failing, TableName::written("t"))
+            .expect_err("a failed read stops");
+        assert_eq!(format!("{err:#}"), "connection reset");
+    }
+
+    #[test]
+    fn an_unset_scripted_catalog_answers_what_its_docstring_says() {
+        let mut c = ScriptedCatalog::default();
+        let no_overrides = ColumnOverrides::default();
+        assert!(
+            c.type_mappings("select 1", &no_overrides)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(c.primary_key(TableName::written("t")).unwrap(), None);
+        assert!(
+            c.readable_columns(TableName::written("t"))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(c.column_nullable("select 1", "a").unwrap(), None);
+        assert!(
+            c.finer_than_microsecond_columns(TableName::written("t"))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            c.finer_than_microsecond_in_query("select 1")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            c.native_column_types(TableName::written("t"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

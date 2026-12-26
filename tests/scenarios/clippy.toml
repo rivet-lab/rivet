@@ -1,0 +1,12 @@
+disallowed-methods = [
+    { path = "std::fs::read_dir", reason = "a body reads the destination through Destination, never the file system" },
+    { path = "std::fs::read", reason = "a body reads the destination through Destination, never the file system" },
+    { path = "std::fs::read_to_string", reason = "a body reads the destination through Destination, never the file system" },
+    { path = "std::fs::metadata", reason = "a body reads the destination through Destination, never the file system" },
+    { path = "std::fs::File::open", reason = "a body reads the destination through Destination, never the file system" },
+    { path = "std::process::Command::new", reason = "a body reads the destination through Destination, never a second client of its own" },
+]
+disallowed-types = [
+    { path = "std::fs::File", reason = "a body reads the destination through Destination, never the file system" },
+    { path = "std::process::Command", reason = "a body reads the destination through Destination, never a second client of its own" },
+]

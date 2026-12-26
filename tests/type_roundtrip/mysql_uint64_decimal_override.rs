@@ -1,18 +1,6 @@
-//! Regression: MySQL `BIGINT UNSIGNED` with a `decimal(p,s)` column override
-//! must materialize the source values, not silently NULL them.
-//!
-//! Pre-fix, [src/source/mysql/arrow_convert.rs] had a `mysql_decimal_to_*`
-//! helper that only handled `Value::Bytes` (text-protocol DECIMAL); when the
-//! source column came back as `Value::UInt(u64)` the row fell into a default
-//! `_ => append_null()` arm. The user-facing symptom: a YAML override like
-//! `c_bigint_u: decimal(20,0)` produced an all-NULL Parquet column, with no
-//! error or warning. This test pins the fix and is the canonical workaround
-//! for Snowflake / BigQuery Parquet readers that reject raw UINT64 > 2^63-1
-//! (see `docs/snowflake-load.md`).
-//!
-//! Discovered during the v0.7.8 type-roundtrip → Snowflake landing exercise.
-//! Auto-memory: `rivet-mysql-uint64-decimal-override-bug`.
+//! Regression: MySQL `BIGINT UNSIGNED` with a `decimal(p,s)` column override materializes the source values, not NULL.
 
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 
 use super::helpers::{MysqlCleanup, read_parquet_batches, setup_mysql_matrix_table};
@@ -23,7 +11,7 @@ use arrow::datatypes::DataType;
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn mysql_uint64_with_decimal_override_preserves_values() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
 
     let table_name = unique_name("type_rt_my_u64dec");
     setup_mysql_matrix_table(&table_name);
@@ -36,7 +24,7 @@ fn mysql_uint64_with_decimal_override_preserves_values() {
         r#"
 source:
   type: mysql
-  url: "{MYSQL_URL}"
+  url: "{mysql_url}"
 exports:
   - name: {export_name}
     query: >-
@@ -50,7 +38,8 @@ exports:
       type: local
       path: {path}
 "#,
-        path = out_dir.path().display()
+        path = out_dir.path().display(),
+        mysql_url = mysql.url(),
     );
     let cfg_path = write_config(&cfg_dir, &yaml);
 

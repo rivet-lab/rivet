@@ -15,6 +15,7 @@
 //!   appears in stderr (tested with RUST_LOG=warn).
 //! - `null_ratio_max` gate: export fails when null ratio exceeds threshold.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 fn cfg(rig: &Rig) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -26,9 +27,9 @@ fn cfg(rig: &Rig) -> (tempfile::TempDir, std::path::PathBuf) {
 // ─── §3.4 — unique_columns ───────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn unique_column_on_clean_data_passes() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(20);
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("ql_uniq_ok");
@@ -55,12 +56,12 @@ fn unique_column_on_clean_data_passes() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn unique_column_on_duplicate_data_fails_export() {
     // Insert deliberate duplicates in the id column by UNION ALL.
     // The query wraps the table twice so id values appear twice.
     // rivet should detect duplicates and exit non-zero.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("ql_uniq_dup");
@@ -98,12 +99,12 @@ fn unique_column_on_duplicate_data_fails_export() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn unique_columns_without_cap_emits_plan_warning() {
     // When unique_columns is configured without unique_max_entries, the plan
     // validator emits a quality-unique-no-cap Warning via log::warn!.
     // Verified with RUST_LOG=warn so the warning appears in stderr.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("ql_uniq_no_cap");
@@ -142,9 +143,9 @@ fn unique_columns_without_cap_emits_plan_warning() {
 // ─── row_count gates ─────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn row_count_min_gate_fails_when_below_threshold() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(5); // only 5 rows
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("ql_rowmin");
@@ -182,9 +183,9 @@ fn row_count_min_gate_fails_when_below_threshold() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn row_count_max_gate_fails_when_above_threshold() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(50); // 50 rows
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("ql_rowmax");
@@ -224,10 +225,10 @@ fn row_count_max_gate_fails_when_above_threshold() {
 // ─── null_ratio_max gate ─────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn null_ratio_max_gate_fails_when_exceeded() {
     // Seed a table with a nullable column where most rows are NULL.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table_name = unique_name("ql_null");
     let mut c = pg_connect();

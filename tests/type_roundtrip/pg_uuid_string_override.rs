@@ -1,14 +1,6 @@
-//! Regression: a PostgreSQL `uuid` column with a `columns: { uid: string }`
-//! override must materialize as canonical hyphenated Utf8 text, not stay
-//! `FixedSizeBinary(16)` (which would disagree with the resolved schema and
-//! make `rows_to_record_batch_typed` bail).
-//!
-//! Pins the target-aware UUID arm in [src/source/postgres/arrow_convert.rs]:
-//! the value dispatch follows the resolved `target_type` (like the NUMERIC
-//! arm), so retyping `uuid -> string` renders text instead of bytes. Before
-//! the fix the override produced a FixedSizeBinary array against a Utf8 field
-//! and failed at batch construction.
+//! Regression: a PostgreSQL `uuid` column with a `columns: { uid: string }` override materializes as canonical hyphenated Utf8 text.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 use super::helpers::{PgCleanup, read_parquet_batches, setup_pg_matrix_table};
@@ -17,9 +9,10 @@ use arrow::array::{Array, StringArray};
 use arrow::datatypes::DataType;
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_uuid_with_string_override_renders_canonical_text() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table_name = unique_name("type_rt_pg_uuidstr");
     let enum_type = setup_pg_matrix_table(&table_name);
@@ -35,7 +28,7 @@ fn pg_uuid_with_string_override_renders_canonical_text() {
         r#"
 source:
   type: postgres
-  url: "{POSTGRES_URL}"
+  url: "{pg_url}"
 exports:
   - name: {export_name}
     query: >-

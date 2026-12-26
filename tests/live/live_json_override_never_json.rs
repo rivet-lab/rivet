@@ -1,5 +1,6 @@
 //! A column declared `json` over a source type whose text is never JSON is refused at `check` and `run` by code before any write, on every engine, and a type that can hold JSON is delivered as before.
 
+use crate::common::need::{self, needs};
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
@@ -16,7 +17,6 @@ pub(crate) enum Eng {
 pub(crate) enum Expect {
     NeverJson,
     NeverJsonThenTextDelivers(&'static str),
-    NeverJsonCdcSplit,
     Refused,
     RefusedByType,
     Json,
@@ -59,22 +59,22 @@ pub(crate) const CASES: &[Case] = &[
         NeverJson,
     ),
     c(Postgres, "interval", "INTERVAL", "'1 day'", NeverJson),
-    c(Postgres, "date", "DATE", "'1999-01-02'", NeverJsonCdcSplit),
+    c(Postgres, "date", "DATE", "'1999-01-02'", NeverJson),
     c(
         Postgres,
         "timestamp",
         "TIMESTAMP",
         "'1999-01-02 03:04:05'",
-        NeverJsonCdcSplit,
+        NeverJson,
     ),
     c(
         Postgres,
         "timestamptz",
         "TIMESTAMPTZ",
         "'1999-01-02 03:04:05+00'",
-        NeverJsonCdcSplit,
+        NeverJson,
     ),
-    c(Postgres, "time", "TIME", "'03:04:05'", NeverJsonCdcSplit),
+    c(Postgres, "time", "TIME", "'03:04:05'", NeverJson),
     c(Postgres, "inet", "INET", "'10.0.0.1'", NeverJson),
     c(Postgres, "cidr", "CIDR", "'10.0.0.0/8'", NeverJson),
     c(
@@ -178,9 +178,9 @@ pub(crate) const CASES: &[Case] = &[
     c(Mysql, "char", "CHAR(8)", "'abc'", ValueRefused),
     c(Mysql, "char json", "CHAR(8)", "'[1]'", Json),
     c(Mysql, "year", "YEAR", "1999", Json),
-    c(Mysql, "bit1", "BIT(1)", "b'1'", NeverJsonCdcSplit),
-    c(Mysql, "bit8", "BIT(8)", "b'00000101'", NeverJsonCdcSplit),
-    c(Mysql, "bit64", "BIT(64)", "b'101'", NeverJsonCdcSplit),
+    c(Mysql, "bit1", "BIT(1)", "b'1'", NeverJson),
+    c(Mysql, "bit8", "BIT(8)", "b'00000101'", NeverJson),
+    c(Mysql, "bit64", "BIT(64)", "b'101'", NeverJson),
     c(Mysql, "binary", "BINARY(4)", "X'01020304'", NeverJson),
     c(Mysql, "varbinary", "VARBINARY(8)", "X'01020304'", NeverJson),
     c(Mysql, "tinyblob", "TINYBLOB", "X'01020304'", NeverJson),
@@ -207,7 +207,7 @@ pub(crate) const CASES: &[Case] = &[
         "datetime2",
         "DATETIME2",
         "'1999-01-02 03:04:05'",
-        NeverJsonCdcSplit,
+        NeverJson,
     ),
     c(Mssql, "date", "DATE", "'1999-01-02'", Refused),
     c(Mssql, "time", "TIME", "'03:04:05'", Refused),
@@ -270,14 +270,14 @@ pub(crate) const CASES: &[Case] = &[
         "datetimeoffset",
         "DATETIMEOFFSET",
         "'1999-01-02 03:04:05 +00:00'",
-        NeverJsonCdcSplit,
+        NeverJson,
     ),
     c(
         Mssql,
         "datetime",
         "DATETIME",
         "'1999-01-02 03:04:05'",
-        NeverJsonCdcSplit,
+        NeverJson,
     ),
     c(Mssql, "bigint", "BIGINT", "7", Refused),
     c(Mssql, "tinyint", "TINYINT", "7", Refused),
@@ -323,13 +323,7 @@ pub(crate) const CASES: &[Case] = &[
     c(Oracle, "number", "NUMBER(10,2)", "12.5", Json),
     c(Oracle, "integer", "NUMBER(10)", "7", Json),
     c(Oracle, "binary_double", "BINARY_DOUBLE", "1.5", Json),
-    c(
-        Oracle,
-        "raw",
-        "RAW(8)",
-        "HEXTORAW('0102')",
-        NeverJsonCdcSplit,
-    ),
+    c(Oracle, "raw", "RAW(8)", "HEXTORAW('0102')", NeverJson),
     c(
         Oracle,
         "blob",
@@ -351,19 +345,7 @@ impl Drop for PgType {
 
 impl Eng {
     fn col(self) -> &'static str {
-        match self {
-            Eng::Oracle => "V",
-            _ => "v",
-        }
-    }
-
-    fn live(self) -> LiveService {
-        match self {
-            Eng::Mysql => LiveService::Mysql,
-            Eng::Postgres => LiveService::Postgres,
-            Eng::Mssql => LiveService::Mssql,
-            Eng::Oracle => LiveService::Oracle,
-        }
+        if self == Eng::Oracle { "V" } else { "v" }
     }
 
     fn rig(self, table: &str) -> Rig {
@@ -416,7 +398,7 @@ impl Eng {
                 c.batch_execute(&dml).map_err(|e| e.to_string())?;
                 Box::new((g, kept))
             }
-            _ => {
+            Eng::Mssql | Eng::Oracle => {
                 mssql_exec_once(&ddl)?;
                 let g = MssqlTable::adopt(table.clone());
                 mssql_exec_once(&dml)?;
@@ -509,7 +491,6 @@ const VALUE_REFUSED: &str = "check ok; run refused RIVET_SOURCE_VALUE_UNREPRESEN
 
 /// Every pair of `eng` against its expectation: the lines that differ from it.
 pub(crate) fn matrix(eng: Eng) -> Vec<String> {
-    require_alive(eng.live());
     let mut bad = Vec::new();
     for case in CASES.iter().filter(|c| c.eng == eng) {
         let (line, said) = outcome(case);
@@ -521,19 +502,20 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
         let want = match case.expect {
             Json => DELIVERED.to_string(),
             ValueRefused => VALUE_REFUSED.to_string(),
-            _ => REFUSED.to_string(),
+            NeverJson | NeverJsonThenTextDelivers(_) | Refused | RefusedByType => {
+                REFUSED.to_string()
+            }
         };
         let remedy_ok = match case.expect {
             NeverJson | NeverJsonThenTextDelivers(_) => {
                 said.contains(&remedy) && said.contains("its text is never JSON")
             }
-            NeverJsonCdcSplit => !said.contains(&remedy) && said.contains("its text is never JSON"),
             Refused | RefusedByType => !said.contains(&remedy),
             Json | ValueRefused => true,
         };
         let undelivered = match case.expect {
             NeverJsonThenTextDelivers(doc) => the_text_remedy_delivers(case, doc).err(),
-            _ => None,
+            NeverJson | Refused | RefusedByType | Json | ValueRefused => None,
         };
         if line != want || !remedy_ok || undelivered.is_some() {
             bad.push(format!(
@@ -601,27 +583,31 @@ fn the_text_remedy_delivers(case: &Case, doc: &str) -> Result<(), String> {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres() {
+    let _pg = needs::<need::Postgres>();
     assert_eq!(matrix(Eng::Postgres), Vec::<String>::new());
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mysql() {
+    let _mysql = needs::<need::Mysql>();
     assert_eq!(matrix(Eng::Mysql), Vec::<String>::new());
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mssql() {
+    let _mssql = needs::<need::Mssql>();
     assert_eq!(matrix(Eng::Mssql), Vec::<String>::new());
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle() {
+    let _oracle = needs::<need::Oracle>();
     assert_eq!(matrix(Eng::Oracle), Vec::<String>::new());
 }
 
@@ -630,7 +616,7 @@ struct CdcMysqlTable(String);
 impl Drop for CdcMysqlTable {
     fn drop(&mut self) {
         use mysql::prelude::Queryable;
-        if let Ok(pool) = mysql::Pool::new(MYSQL_CDC_URL)
+        if let Ok(pool) = mysql::Pool::new(mysql_cdc_url())
             && let Ok(mut c) = pool.get_conn()
         {
             let _ = c.query_drop(format!("DROP TABLE IF EXISTS {}", self.0));
@@ -654,10 +640,10 @@ fn stream_outcome(case: &Case) -> (String, String) {
     match case.eng {
         Eng::Postgres => {
             let slot = unique_name("jon_slot");
-            let mut pg = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+            let mut pg = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
                 .expect("connect the cdc stand");
             pg.batch_execute(&ddl).expect("create");
-            let _table = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+            let _table = PgTable::adopt_on(postgres_cdc_url(), table.clone());
             let _slot = Slot::new(slot.clone());
             let mut rig = readback_only(Rig::pg_cdc(&table, &slot));
             rig.run_ok();
@@ -665,8 +651,11 @@ fn stream_outcome(case: &Case) -> (String, String) {
             rig.amend_export_lines(&["columns:", &format!("  {}: \"json\"", case.eng.col())]);
             stream_line(case.eng, &rig)
         }
-        _ => {
-            let mut c = mysql::Pool::new(MYSQL_CDC_URL).unwrap().get_conn().unwrap();
+        Eng::Mysql | Eng::Mssql | Eng::Oracle => {
+            let mut c = mysql::Pool::new(mysql_cdc_url())
+                .unwrap()
+                .get_conn()
+                .unwrap();
             c.query_drop(ddl).expect("create");
             let _table = CdcMysqlTable(table.clone());
             let rig = readback_only(Rig::mysql_cdc(&table)).export_line(&over);
@@ -686,7 +675,6 @@ fn stream_line(eng: Eng, rig: &Rig) -> (String, String) {
 
 /// Every pair of `eng` the stream grades like the batch does, against its expectation: the lines that differ from it.
 fn stream_matrix(eng: Eng) -> Vec<String> {
-    require_alive(eng.live());
     let mut bad = Vec::new();
     for case in CASES
         .iter()
@@ -698,7 +686,7 @@ fn stream_matrix(eng: Eng) -> Vec<String> {
             Json => (DELIVERED.to_string(), true),
             ValueRefused => (VALUE_REFUSED.to_string(), true),
             RefusedByType => (REFUSED.to_string(), !said.contains("never JSON")),
-            NeverJson | NeverJsonThenTextDelivers(_) | NeverJsonCdcSplit => {
+            NeverJson | NeverJsonThenTextDelivers(_) => {
                 (REFUSED.to_string(), said.contains("its text is never JSON"))
             }
             Refused if eng == Eng::Mysql => (
@@ -717,11 +705,13 @@ fn stream_matrix(eng: Eng) -> Vec<String> {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
 fn a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres() {
+    let _stand = needs::<(need::Postgres, need::PostgresCdc)>();
     assert_eq!(stream_matrix(Eng::Postgres), Vec::<String>::new());
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
 fn a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_mysql() {
+    let _stand = needs::<(need::Mysql, need::MysqlCdc)>();
     assert_eq!(stream_matrix(Eng::Mysql), Vec::<String>::new());
 }

@@ -49,7 +49,7 @@ pg_apply_no_arg         stderr + the following required arguments were not provi
 
 # ── Run: pin the actionable WARNs ─────────────────────────────────────────
 pg_run_force_no_resume stderr + --force without --resume is a no-op
-pg_run_resume_no_chk   stderr + --resume has no effect unless strategy is chunked
+pg_run_resume_no_chk   stderr + [resume-no-checkpoint]
 pg_run_resume_no_chk   stderr + destination prefix already has _SUCCESS
 
 # ── Init / doctor: env-unset path ─────────────────────────────────────────

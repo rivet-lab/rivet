@@ -1,5 +1,6 @@
 //! SQL Server reads each relation's catalog hints once per connection, not once per chunk or page.
 
+use crate::common::need::{Mssql, needs};
 use crate::common::*;
 
 const PORT: u16 = 1433;
@@ -73,15 +74,16 @@ impl StatementLog {
             session: host_unique_name("hints_xe"),
             bare: table.trim_start_matches("dbo.").to_string(),
         };
-        let (session, named) = (&log.session, log.named());
+        let session = &log.session;
+        let (statement, batch) = (log.names("statement"), log.names("batch_text"));
         mssql_exec_on(
             PORT,
             &format!(
                 "CREATE EVENT SESSION {session} ON SERVER \
                  ADD EVENT sqlserver.rpc_completed (SET collect_statement = 1 \
-                   WHERE ([sqlserver].[like_i_sql_unicode_string]([statement], N'{named}'))), \
+                   WHERE ({statement})), \
                  ADD EVENT sqlserver.sql_batch_completed \
-                   (WHERE ([sqlserver].[like_i_sql_unicode_string]([batch_text], N'{named}'))) \
+                   (WHERE ({batch})) \
                  ADD TARGET package0.ring_buffer (SET max_memory = 4096) \
                  WITH (MAX_DISPATCH_LATENCY = 1 SECONDS, MEMORY_PARTITION_MODE = NONE, \
                        EVENT_RETENTION_MODE = NO_EVENT_LOSS, STARTUP_STATE = OFF);\n\
@@ -91,9 +93,16 @@ impl StatementLog {
         log
     }
 
-    /// The LIKE pattern of a request that names this table, whether its quotes are doubled or not.
-    fn named(&self) -> String {
-        format!("%{}''%", self.bare)
+    /// The event predicate of a request whose `field` holds this table's name before a quote, bracketed or not.
+    fn names(&self, field: &str) -> String {
+        ["", "]"]
+            .map(|close| {
+                format!(
+                    "[sqlserver].[like_i_sql_unicode_string]([{field}], N'%{}{close}''%')",
+                    self.bare
+                )
+            })
+            .join(" OR ")
     }
 
     /// The ring buffer's row of this session: the `FROM` clause every read of it shares.
@@ -201,7 +210,11 @@ fn run_and_count(table: &MssqlTable, url: &str, name: &str, mode: &str, lines: &
     }
     rig.run_ok();
     let rows: usize = read_all_parts(&out_dir).iter().map(|b| b.num_rows()).sum();
-    assert_eq!(rows as i64, ROWS, "{name}: every row is delivered");
+    assert_eq!(
+        i64::try_from(rows).unwrap(),
+        ROWS,
+        "{name}: every row is delivered"
+    );
     log.reads()
 }
 
@@ -296,23 +309,23 @@ impl Drop for DeniedTypesLogin {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_catalog_hints_are_read_once_however_many_chunks() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     assert_flat(&["chunk_column: id"], "chunk");
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_catalog_hints_are_read_once_however_many_keyset_pages() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     assert_flat(&["chunk_by_key: id"], "page");
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_a_failed_catalog_lookup_is_retried_by_every_chunk() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let login = DeniedTypesLogin::create();
     let (_, counts) = whole_and_split_counts(&login.url(), &["chunk_column: id"]);
     let totals = counts.map(|c| c.hints.iter().sum::<i64>());

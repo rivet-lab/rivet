@@ -1,7 +1,7 @@
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -202,7 +202,6 @@ futures-util = "0.3"
- mysql_common = { version = "0.37", default-features = false, features = ["binlog"] }
+@@ -181,7 +181,6 @@ futures-util = "0.3"
+ rustix = { version = "1.1", default-features = false, features = ["std", "process", "system", "time"] }
  
  [patch.crates-io]
 -mysql_common = { git = "https://github.com/rivet-lab/rust_mysql_common", rev = "a660b506c230efe91a31d0421e11c7f373533df9" }
@@ -10,7 +10,7 @@
  opentls = { git = "https://github.com/rivet-lab/opentls", rev = "b7c9d874d51a37f5d0fc8757db3a59dcf374375a" }
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -2755,7 +2755,8 @@
+@@ -2778,7 +2778,8 @@
  [[package]]
  name = "mysql_common"
  version = "0.37.3"
@@ -19,4 +19,4 @@
 +checksum = "0f27695f286b461da077b8c2f72f47feaa04ce3c3f9c0976257410e90e21208a"
  dependencies = [
   "base64 0.22.1",
-  "bitflags 2.13.2",
+  "bitflags",

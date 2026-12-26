@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Build the read-scale availability group mssql-ag-primary -> mssql-ag-secondary (idempotent).
 set -euo pipefail
-P=rivet-mssql-ag-primary-1
-S=rivet-mssql-ag-secondary-1
+PROJECT=${RIVET_AG_PROJECT:-rivet}
+P=$PROJECT-mssql-ag-primary-1
+S=$PROJECT-mssql-ag-secondary-1
 PW='Rivet_Passw0rd!'
 sql() { docker exec "$1" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$PW" -C -b -Q "$2"; }
 
 for c in "$P" "$S"; do
-  n=${c#rivet-}; n=${n%-1}
+  n=${c#"$PROJECT"-}; n=${n%-1}
   sql "$c" "IF NOT EXISTS (SELECT 1 FROM sys.symmetric_keys WHERE name = '##MS_DatabaseMasterKey##') CREATE MASTER KEY ENCRYPTION BY PASSWORD = '$PW';
             IF NOT EXISTS (SELECT 1 FROM sys.certificates WHERE name = '${n//-/_}_cert') CREATE CERTIFICATE ${n//-/_}_cert WITH SUBJECT = '$n';"
   docker exec "$c" rm -f "/tmp/${n}.cer" "/tmp/${n}.pvk"
@@ -46,15 +47,23 @@ sql "$P" "IF NOT EXISTS (SELECT 1 FROM sys.availability_groups WHERE name = 'ag1
 sql "$S" "IF NOT EXISTS (SELECT 1 FROM sys.availability_groups WHERE name = 'ag1')
             BEGIN ALTER AVAILABILITY GROUP ag1 JOIN WITH (CLUSTER_TYPE = NONE); ALTER AVAILABILITY GROUP ag1 GRANT CREATE ANY DATABASE; END"
 
-sql "$P" "IF DB_ID('rivet') IS NULL BEGIN CREATE DATABASE rivet; END"
+docker cp "$(dirname "$0")/../mssql/stand-init.sql" "$P:/tmp/stand-init.sql"
+docker exec "$P" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$PW" -C -b -d master -i /tmp/stand-init.sql
+if ! docker exec "$P" test -f /var/opt/mssql/.rivet-seeded; then
+  docker cp "${RIVET_AG_SEED:-$(dirname "$0")/../../seeds/mssql.sql}" "$P:/tmp/seed.sql"
+  docker exec "$P" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$PW" -C -b -d master -i /tmp/seed.sql
+fi
 sql "$P" "ALTER DATABASE rivet SET RECOVERY FULL; BACKUP DATABASE rivet TO DISK = N'/var/opt/mssql/data/rivet.bak' WITH INIT;
           IF NOT EXISTS (SELECT 1 FROM sys.dm_hadr_database_replica_states s JOIN sys.databases d ON d.database_id = s.database_id WHERE d.name = 'rivet')
             ALTER AVAILABILITY GROUP ag1 ADD DATABASE rivet;"
 sql "$P" "USE rivet; IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = 'rivet') = 0 EXEC sys.sp_cdc_enable_db;"
+ready=
 for i in $(seq 1 60); do
   if sql "$S" "SET NOCOUNT ON; IF DB_ID('rivet') IS NULL OR DATABASEPROPERTYEX('rivet','Updateability') IS NULL RAISERROR('wait',16,1);" >/dev/null 2>&1; then
-    echo "availability group ag1 ready: rivet readable on mssql-ag-secondary"; exit 0
+    ready=1; break
   fi
   sleep 2
 done
-echo "rivet never reached the secondary" >&2; exit 1
+[ -n "$ready" ] || { echo "rivet never reached the secondary" >&2; exit 1; }
+echo "availability group ag1 ready: rivet readable on mssql-ag-secondary"
+for c in "$P" "$S"; do docker exec "$c" touch /var/opt/mssql/.rivet-seeded; done

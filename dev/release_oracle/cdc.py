@@ -196,7 +196,12 @@ def _mysql(url: str, sql: str) -> Proc:
     c = _container_for(url)
     if c is None:
         return _no_container(url)
-    return docker_exec(c, *mysql_client("rivet"), stdin=sql)
+    u = urllib.parse.urlsplit(url)
+    user = urllib.parse.unquote(u.username or "rivet")
+    if user == "rivet":
+        return docker_exec(c, *mysql_client("rivet"), stdin=sql)
+    db = u.path.lstrip("/")
+    return docker_exec(c, *mysql_client(*([db] if db else []), user=user, password=urllib.parse.unquote(u.password or "")), stdin=sql)
 
 
 def _sqlcmd(url: str, *, q: str | None = None, sql: str | None = None) -> Proc:
@@ -454,6 +459,8 @@ class _Engine:
 
 
 # Insertion order IS the gate's engine order (the bash `for eng in …` loop).
+#: The engines the differential compares with Debezium.
+DIFFERENTIAL_ENGINES = ("postgres", "mysql", "mssql", "mongo")
 _ENGINES: dict[str, _Engine] = {
     "postgres": _Engine(
         "postgres", "id", _cdc_postgres, _cdc_postgres_changes, _cdc_postgres_crashdelta, _cdc_postgres_cleanup
@@ -1122,8 +1129,12 @@ def _cdc_state_parity(led: Ledger) -> None:
     rivet("run", "-c", str(cap1.yaml), env=sqlite_only)
     _cdc_postgres_changes(url)
     rivet("run", "-c", str(cap1.yaml), env=sqlite_only)
+    captured: list[str] = []
     try:
         snap_sqlite = _cdc_state_snapshot_sqlite(w1 / ".rivet_state.db")
+        with open_state_db(w1 / ".rivet_state.db") as con:
+            kept = [row[0] for row in con.execute(_CAPTURED_SQL)]
+        captured += _captured_fault("sqlite", kept, url)
     except (sqlite3.Error, OSError) as e:
         # An unreadable state db is a SKIP, never a divergence: reporting
         # "sqlite!=golden" here would state something about the run's state that
@@ -1155,6 +1166,7 @@ def _cdc_state_parity(led: Ledger) -> None:
             rivet("run", "-c", str(cap2.yaml), env={"RIVET_STATE_URL": surl})
             try:
                 snap_pg = _cdc_state_snapshot_pg(surl)
+                captured += _captured_fault("postgres", _pg_state(surl)(_CAPTURED_SQL).splitlines(), url)
             except OSError as e:
                 # Symmetry with the SQLite leg above: a state db the reader cannot
                 # REACH says nothing about parity. Reporting `postgres!=golden`
@@ -1176,7 +1188,7 @@ def _cdc_state_parity(led: Ledger) -> None:
     except scenarios.GoldenUnreadable as e:
         led.failed("postgres", "cdc", "state-parity", "-", f"cdc state-parity: {e} (bless first)", "golden unreadable")
         return
-    reasons: list[str] = []
+    reasons = captured
     if snap_sqlite != want:
         reasons.append(f"sqlite!=golden{_snapshot_diff(want, snap_sqlite)}")
     if surl and snap_pg != want:
@@ -1193,6 +1205,24 @@ def _cdc_state_parity(led: Ledger) -> None:
     else:
         fails = "".join(f"{r} " for r in reasons)
         led.failed("postgres", "cdc", "state-parity", "-", f"cdc state parity: {fails}", fails)
+
+
+#: What each CDC stream of a state db recorded about its tables: the JSON list of captured names, and the JSON object of name to catalog number.
+_CAPTURED_SQL = "SELECT '[' || coalesce(stream, 'null') || ', ' || coalesce(population, 'null') || ']' FROM export_state"
+
+
+def _captured_fault(backend: str, stored: list[str], url: str) -> list[str]:
+    """What differs between the tables a state db holds as captured and the one the config names, under the `oid` the source's own catalog gives it."""
+    table = "orc_cdc_probe"
+    p = _psql(url, "-tAc", f"SELECT '{table}'::regclass::oid")
+    if not p.ok:
+        raise OSError(f"the source gives no oid of {table}: {(p.stderr or p.stdout).strip()}")
+    want = [[[table], {table: p.stdout.strip()}]]
+    try:
+        got = [json.loads(row) for row in stored]
+    except ValueError:
+        got = stored
+    return [] if got == want else [f"{backend} captured tables {got}, the source has {want}"]
 
 
 def _snapshot_diff(want: dict, got: dict) -> str:
@@ -1318,6 +1348,18 @@ def _cdc_state_snapshot_pg(surl: str) -> dict[str, str]:
     outcomes means rivet did something wrong. So a query failure RAISES here and
     the caller turns it into a skip.
     """
+    q = _pg_state(surl)
+    snap: dict[str, str] = {}
+    for t in _STATE_TABLES:
+        n = q(f"SELECT count(*) FROM {t}") or "0"
+        snap[t] = "populated" if n.isdigit() and int(n) > 0 else "empty"
+    r = q("SELECT count(*)||' '||COALESCE(sum((status='success')::int),0) FROM run_status").split()
+    snap["run_status_all_success"] = "yes" if len(r) == 2 and r[0] != "0" and r[0] == r[1] else "no"
+    return snap
+
+
+def _pg_state(surl: str) -> Callable[[str], str]:
+    """A query on the Postgres state db at `surl`; a failed one raises, never reads as empty."""
     c = _container_for(surl)
     db = _db_name(surl)
     if c is None:
@@ -1332,13 +1374,7 @@ def _cdc_state_snapshot_pg(surl: str) -> dict[str, str]:
             )
         return p.stdout.strip()
 
-    snap: dict[str, str] = {}
-    for t in _STATE_TABLES:
-        n = q(f"SELECT count(*) FROM {t}") or "0"
-        snap[t] = "populated" if n.isdigit() and int(n) > 0 else "empty"
-    r = q("SELECT count(*)||' '||COALESCE(sum((status='success')::int),0) FROM run_status").split()
-    snap["run_status_all_success"] = "yes" if len(r) == 2 and r[0] != "0" and r[0] == r[1] else "no"
-    return snap
+    return q
 
 
 # ── the differential oracle: rivet vs Debezium over the SAME window ──────────
@@ -1383,7 +1419,7 @@ def verify_cdc_differential(led: "Ledger") -> None:
         return
 
     led.phase("CDC differential [rivet vs Debezium] (same window, compared in DuckDB)")
-    engines = ("postgres", "mysql", "mssql", "mongo")
+    engines = DIFFERENTIAL_ENGINES
     # Engines in parallel, scenarios in order within one: each engine has its own
     # source server and its own table name, so the reference containers never collide.
     children = {eng: led.buffered_child() for eng in engines}

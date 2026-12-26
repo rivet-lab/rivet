@@ -40,8 +40,8 @@ class PostgresReader:
     """The WAL insert position and the slot's `confirmed_flush_lsn`."""
 
     def head(self, ora, spec: dict) -> dict:
-        """`pg_current_wal_insert_lsn()`."""
-        sql = "SELECT pg_current_wal_insert_lsn()::text"
+        """`pg_current_wal_insert_lsn()`, or on a standby, which has no insert position, the last replayed one."""
+        sql = "SELECT (CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn() ELSE pg_current_wal_insert_lsn() END)::text"
         return {"lsn": ora.scalar(f"SELECT * FROM postgres_query('pg', {_lit(sql)})")}
 
     def refusals(self, ora, spec: dict, ckpt: dict, order) -> list[str]:

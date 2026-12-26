@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::Command;
 
-use rivet::error::{ExitClass, classify_exit, codes};
+use rivet_core::facade::error::{ExitClass, classify_exit, codes};
 use serde_json::{Value, json};
 
 const ADR: &str = "docs/adr/0039-scheduler-contract.md";
@@ -46,7 +46,7 @@ const COMPACT_SKIP: &[&str] = &[
     "warehouse_never_compacts",
 ];
 
-/// Each compact skip reason and a fragment of the text `src/load/compact.rs` prints for it.
+/// Each compact skip reason and a fragment of the text `crates/rivet-load/src/load/compact.rs` prints for it.
 const COMPACT_SKIP_TEXT: &[(&str, &str)] = &[
     ("no_buffer", "COMPACT SKIP [{}]: no `{}__changes` buffer"),
     ("full_load", "\"a full load overwrites its table;"),
@@ -260,10 +260,12 @@ fn check_error(e: &Value, at: &str, message: bool, extra: &[Field]) -> Check {
             || format!("{at}: crashed is exit_code null, retryable true, uncoded"),
         )?;
     } else {
-        let exit = e["exit_code"]
-            .as_i64()
-            .ok_or_else(|| format!("{at}: only `crashed` has no exit_code"))?
-            as i32;
+        let exit = i32::try_from(
+            e["exit_code"]
+                .as_i64()
+                .ok_or_else(|| format!("{at}: only `crashed` has no exit_code"))?,
+        )
+        .unwrap();
         let class = ExitClass::from_code(exit).ok_or_else(|| format!("{at}: exit {exit}"))?;
         let name = CLASS_NAMES.iter().find(|(c, _)| *c == exit).map(|c| c.1);
         require(e["class"].as_str() == name, || {
@@ -354,7 +356,7 @@ fn check_run_entry(v: &Value, at: &str) -> Check {
 
 /// How stop-worthy a failure is; `None` for a killed unit, which has no exit code.
 fn stop_rank(f: &Value) -> Option<u8> {
-    let class = ExitClass::from_code(f["exit_code"].as_i64()? as i32)?;
+    let class = ExitClass::from_code(i32::try_from(f["exit_code"].as_i64()?).unwrap())?;
     Some(class.stop_rank())
 }
 
@@ -393,7 +395,7 @@ fn folded_text(failures: &[Value], primary: usize, exit_class: i64, fold: Fold) 
         Fold::Loads => {
             format!("{n} load(s) failed; representative error follows (also: {others}): {primary}")
         }
-        _ => format!(
+        Fold::Exports | Fold::Children => format!(
             "{n} export(s) failed; representative error follows (also: {others}): \
              exit class {exit_class}: {primary}"
         ),
@@ -586,7 +588,7 @@ fn check_xcom(v: &Value, at: &str) -> Check {
 fn class_without_object(exit_status: Option<i64>) -> (&'static str, Option<i64>) {
     match exit_status {
         None => ("crashed", None),
-        Some(c @ (1 | 3..=6)) => (CLASS_NAMES[c as usize - 1].1, Some(c)),
+        Some(c @ (1 | 3..=6)) => (CLASS_NAMES[usize::try_from(c).unwrap() - 1].1, Some(c)),
         Some(101) => ("internal", Some(6)),
         Some(129..=255) => ("crashed", None),
         Some(_) => ("generic", Some(1)),
@@ -659,7 +661,7 @@ fn no_retired_word(v: &Value, at: &str) -> Check {
             clean(k)?;
             no_retired_word(child, at)
         }),
-        _ => Ok(()),
+        Value::Null | Value::Bool(_) | Value::Number(_) => Ok(()),
     }
 }
 
@@ -682,7 +684,7 @@ fn values_of(v: &Value, key: &str, out: &mut BTreeSet<String>) {
             }
         }
         Value::Array(a) => a.iter().for_each(|child| values_of(child, key, out)),
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 
@@ -852,7 +854,11 @@ fn a_wrong_type_an_unknown_word_or_a_moved_key_is_refused() {
             .unwrap_or_else(|| panic!("{name}{parent}"));
         match slot {
             Value::Array(a) => a[key.parse::<usize>().unwrap()] = bad.clone(),
-            other => other[key] = bad.clone(),
+            other @ (Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Object(_)) => other[key] = bad.clone(),
         }
         assert!(
             holds(name, &v).is_err(),
@@ -966,7 +972,7 @@ fn the_adr_and_the_fixtures_spell_every_vocabulary_word() {
 
 #[test]
 fn a_killed_childs_entry_is_the_target_shape_until_the_parent_fills_it() {
-    let aggregate = source("src/pipeline/aggregate.rs");
+    let aggregate = source("crates/rivet-pipeline/src/pipeline/aggregate.rs");
     let fallback = aggregate
         .split("out.push(entry.unwrap_or_else(")
         .nth(1)
@@ -1104,21 +1110,21 @@ fn the_binary_prints_the_integer_exit_class_and_only_contract_keys() {
 
 #[test]
 fn the_fixture_texts_are_the_products_own() {
-    let run = source("src/pipeline/run.rs");
+    let run = source("crates/rivet-pipeline/src/pipeline/run.rs");
     assert!(
         run.contains(r#""{} export(s) failed{}; representative error follows (also: {others})""#),
         "fold_failures changed its text: update json_errors.json and folded_text"
     );
-    let load = source("src/load/orchestrate.rs");
+    let load = source("crates/rivet-load/src/load/orchestrate.rs");
     assert!(
         load.contains(r#""{} load(s) failed; representative error follows (also: {others})""#),
         "aggregate_load_failures changed its text: update json_errors_load.json and folded_text"
     );
     assert!(
-        source("src/error.rs").contains(r#"write!(f, "exit class {}", self.0)"#),
+        source("crates/rivet-core/src/error.rs").contains(r#"write!(f, "exit class {}", self.0)"#),
         "the preclassified-exit context changed its text"
     );
-    let children = source("src/pipeline/parallel_children.rs");
+    let children = source("crates/rivet-pipeline/src/pipeline/parallel_children.rs");
     assert!(
         children.contains(r#"unwrap_or_else(|| "signal".to_string())"#)
             && children.contains(r#"format!("export '{name}' {msg}")"#)
@@ -1133,7 +1139,7 @@ fn the_fixture_texts_are_the_products_own() {
         "exited with status signal",
         "the entry keeps the text the parent stores, which has no export prefix"
     );
-    let compact = source("src/load/compact.rs");
+    let compact = source("crates/rivet-load/src/load/compact.rs");
     let predicate = compact
         .split("fn compact_skip_reason(")
         .nth(1)

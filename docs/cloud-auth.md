@@ -97,17 +97,16 @@ Caveats:
 
 ### Path C — `aws_profile` (only for static-key profiles)
 
-Rivet has a `aws_profile: <name>` config option that uses reqsign's
-`AwsDefaultLoader` to read credentials from `~/.aws/config` +
-`~/.aws/credentials`.
+Rivet has a `aws_profile: <name>` config option that reads
+credentials from `~/.aws/config` + `~/.aws/credentials`.
 
 **This works only when the named profile carries plain static
 `aws_access_key_id` + `aws_secret_access_key` lines** (the format AWS
 CLI v1 wrote, and AWS CLI v2's "IAM user" mode still writes).
 
 It does **not** work for AWS Login / SSO profiles that store
-short-lived sessions in `~/.aws/login/cache/` — reqsign 0.16's loader
-doesn't read that format. Rivet stops at start-up with
+short-lived sessions in `~/.aws/login/cache/`: a named profile is read for its
+static keys or its web identity role only. Rivet stops at start-up with
 `RIVET_DEST_CREDENTIALS_INVALID` naming the profile, before any request.
 
 If you have an AWS Login profile, use **Path B** instead.
@@ -165,7 +164,7 @@ destination:
 ```
 
 No `credentials_file:` needed.  See `gcp_auth::try_authorized_user_loader`
-in `src/gcp_auth.rs` for the detection.
+in `crates/rivet-core/src/gcp_auth.rs` for the detection.
 
 ### Path B — Service account JSON
 
@@ -198,7 +197,7 @@ field to use those.
 Rivet reads that key file itself and mints the access token **in process** —
 the RFC 7523 `jwt-bearer` grant (a claim set signed RS256 with the file's own
 `private_key`, exchanged at `https://oauth2.googleapis.com/token`). The same
-`credentials_file:` signs the GCS write and a `rivet load --target bigquery`
+`credentials_file:` signs the GCS write and the `rivet load` into BigQuery
 that follows, so both legs run as the SAME identity: the service account, not
 whatever human `gcloud` happens to be logged in as. The BigQuery leg mints a
 token in process only from a `service_account` key; an `impersonated_service_account`

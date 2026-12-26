@@ -82,7 +82,7 @@ exports:
   # --- Compression variants ---
   # NOTE: `format: csv` + `compression:` is rejected at config-load (the CSV
   # writer has no compression encoder, so the codec would be a silent no-op the
-  # manifest then lies about — see src/config/mod.rs::check_csv_compression).
+  # manifest then lies about — see crates/rivet-config/src/config/mod.rs::check_csv_compression).
   # The rejection is asserted as a negative test in dev/pytools/e2e.py ("PG csv+gzip
   # rejected"); it MUST NOT live as an export here, or the whole config fails to
   # parse and every PG operation in the suite dies before touching the database.

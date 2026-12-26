@@ -20,21 +20,24 @@
 //! * Binary values arriving as the same bytes (BLOB equality).
 //! * List columns surviving the row-group reader, including the empty list.
 
+use crate::common::need::{DuckDb, Mssql, Mysql, Postgres, needs};
 use crate::common::*;
+
+use rivet::types::target::ExportTarget;
 
 use super::helpers::{
     MssqlCleanup, MysqlCleanup, PgCleanup, run_mssql_matrix_export, run_mysql_matrix_export,
     run_pg_matrix_export, setup_mssql_matrix_table, setup_mysql_matrix_table,
     setup_pg_matrix_table,
 };
+use super::kind_load::assert_every_kind_is_read_as_reported;
 
 // ─── PostgreSQL matrix → Parquet → DuckDB ──────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn duckdb_validates_postgres_type_matrix_parquet() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let table_name = unique_name("dd_pg");
     let enum_type = setup_pg_matrix_table(&table_name);
@@ -54,6 +57,7 @@ fn duckdb_validates_postgres_type_matrix_parquet() {
     // through to VARCHAR but everything else must land natively.
     let described = q("DESCRIBE SELECT * FROM read_parquet('{f}')");
     let actual = duckdb_parse_describe(&described);
+    assert_every_kind_is_read_as_reported(&table_name, ExportTarget::DuckDb, &actual);
     let expected = [
         ("id", "BIGINT"),
         ("c_smallint", "SMALLINT"),
@@ -165,10 +169,9 @@ fn duckdb_validates_postgres_type_matrix_parquet() {
 // ─── MySQL matrix → Parquet → DuckDB ───────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mysql + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn duckdb_validates_mysql_type_matrix_parquet() {
-    require_alive(LiveService::Mysql);
-    require_alive(LiveService::DuckDb);
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
 
     let table_name = unique_name("dd_my");
     setup_mysql_matrix_table(&table_name);
@@ -272,10 +275,9 @@ fn duckdb_validates_mysql_type_matrix_parquet() {
 // ─── SQL Server matrix → Parquet → DuckDB ──────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mssql + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn duckdb_validates_mssql_type_matrix_parquet() {
-    require_alive(LiveService::Mssql);
-    require_alive(LiveService::DuckDb);
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
 
     let table_name = unique_name("dd_ms");
     setup_mssql_matrix_table(&table_name);
@@ -395,10 +397,9 @@ fn dd_scalar_i64(res: &serde_json::Value) -> i64 {
 /// SNAPSHOT path — the headline, most-used export — whose only prior oracle was
 /// count/manifest parity.
 #[test]
-#[ignore = "live: requires docker compose postgres + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn duckdb_pg_matrix_per_column_null_profile_matches_source() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let table_name = unique_name("dd_pg_np");
     let enum_type = setup_pg_matrix_table(&table_name);
@@ -516,11 +517,10 @@ fn assert_dest_matches_null_profile(glob: &str, profile: &[(String, i64, Option<
 
 /// MySQL sibling of `duckdb_pg_matrix_per_column_null_profile_matches_source`.
 #[test]
-#[ignore = "live: requires docker compose mysql + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn duckdb_mysql_matrix_per_column_null_profile_matches_source() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
-    require_alive(LiveService::DuckDb);
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
 
     let table_name = unique_name("dd_my_np");
     setup_mysql_matrix_table(&table_name);
@@ -562,10 +562,9 @@ fn duckdb_mysql_matrix_per_column_null_profile_matches_source() {
 
 /// MSSQL sibling of `duckdb_pg_matrix_per_column_null_profile_matches_source`.
 #[test]
-#[ignore = "live: requires docker compose mssql + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn duckdb_mssql_matrix_per_column_null_profile_matches_source() {
-    require_alive(LiveService::Mssql);
-    require_alive(LiveService::DuckDb);
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
 
     let table_name = unique_name("dd_ms_np");
     setup_mssql_matrix_table(&table_name);

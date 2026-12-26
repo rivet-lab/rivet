@@ -1,0 +1,93 @@
+id: no-disallowed-lint-escape
+language: rust
+severity: error
+message: "an allow, warn or expect that lowers a clippy::disallowed_* lint: only an outer expect of disallowed_methods on an item that declares no nested item may stand, at a coded site"
+files:
+  - "**/*.rs"
+  - "**/src/**"
+  - "tests/**"
+  - "benches/**"
+  - "examples/**"
+  - "fuzz/**"
+ignores:
+  - "tests/*.rs"
+  - "examples/*.rs"
+  - "benches/*.rs"
+utils:
+  trivia:
+    any:
+      - kind: line_comment
+      - kind: block_comment
+  tree:
+    any:
+      - kind: token_tree
+      - kind: token_tree_pattern
+  level-tree:
+    matches: tree
+    follows:
+      kind: identifier
+      regex: '^(?:r#)?(?:allow|expect|warn)$'
+      stopBy:
+        not:
+          matches: trivia
+  lowered-lint:
+    kind: identifier
+    any:
+      - regex: '^(?:r#)?(?:disallowed_\w*|warnings)$'
+      - regex: '^(?:r#)?(?:all|style)$'
+        follows:
+          regex: '^::$'
+          stopBy:
+            not:
+              matches: trivia
+      - regex: '^(?:r#)?clippy$'
+        not:
+          precedes:
+            regex: '^::$'
+            stopBy:
+              not:
+                matches: trivia
+  nested-item:
+    any:
+      - kind: mod_item
+      - kind: function_item
+      - kind: impl_item
+      - kind: trait_item
+      - kind: const_item
+      - kind: static_item
+      - kind: foreign_mod_item
+  coded-expect:
+    regex: '^(?:r#)?disallowed_methods$'
+    inside:
+      kind: token_tree
+      stopBy: neighbor
+      inside:
+        kind: attribute
+        stopBy: neighbor
+        has:
+          kind: identifier
+          regex: '^(?:r#)?expect$'
+          stopBy: neighbor
+        inside:
+          kind: attribute_item
+          stopBy: neighbor
+          precedes:
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - matches: trivia
+            not:
+              any:
+                - kind: attribute_item
+                - matches: trivia
+                - has:
+                    matches: nested-item
+                    stopBy: end
+rule:
+  matches: lowered-lint
+  inside:
+    matches: level-tree
+    stopBy: neighbor
+  not:
+    matches: coded-expect

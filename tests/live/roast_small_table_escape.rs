@@ -21,6 +21,7 @@
 //! because of the ESCAPE, not because of missing stats), run the real
 //! `rivet plan` binary, and assert the resolved strategy in the plan artifact.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Chunked-mode rig using the `table:` shortcut with NO `chunk_column:` so
@@ -63,9 +64,9 @@ fn run_plan(cfg_dir: &tempfile::TempDir, rig: &Rig) -> serde_json::Value {
 // ─── explicit chunk_count must survive the small-table escape ────────────────
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_small_table_escape_respects_explicit_chunk_count() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // 500 rows is far below the static default chunk_size (100k), so the
     // small-table escape fires today — even though `chunk_count: 5` means
@@ -96,9 +97,9 @@ fn roast_small_table_escape_respects_explicit_chunk_count() {
 // ─── explicit chunk_checkpoint must survive the small-table escape ───────────
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_small_table_escape_respects_explicit_chunk_checkpoint() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_small_analyzed_table(500);
     let out_dir = tempfile::tempdir().unwrap();

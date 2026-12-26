@@ -14,6 +14,7 @@
 //! Needs mysql + postgres + BigQuery creds + `RIVET_TEST_STATE_URL` (a Postgres
 //! state DB — the race needs a SHARED state); SKIPS without them.
 
+use crate::common::need::{Postgres, PostgresState};
 use crate::common::*;
 
 #[test]
@@ -27,8 +28,7 @@ fn a_load_is_typed_from_its_own_run_not_from_the_last_writer_of_its_name() {
     };
     let my = SqlEngine::Mysql;
     let pg = SqlEngine::Pg;
-    my.alive();
-    pg.alive();
+    my.alive_with::<(Postgres, PostgresState)>();
     let (t_my, _g_my) = my.create("pin_my", "id BIGINT PRIMARY KEY, v INT");
     let (t_pg, _g_pg) = pg.create("pin_pg", "_id BIGINT PRIMARY KEY, w INT");
     my.exec(&format!(

@@ -20,6 +20,7 @@ use std::collections::BTreeSet;
 
 use arrow::array::{Array, Int64Array};
 
+use crate::common::need::{Postgres, PostgresState, needs};
 use crate::common::*;
 
 /// Read the BIGINT `id` column across every parquet part: (row count, distinct ids).
@@ -115,8 +116,8 @@ fn parallel_checkpoint(rig: Rig) -> Rig {
 #[test]
 #[ignore = "live: requires docker postgres + RIVET_TEST_STATE_URL (postgres state db)"]
 fn state_parity_parallel_keyset_checkpoint() {
-    require_alive(LiveService::Postgres);
     let Some(pg) = pg_state_url() else { return };
+    needs::<(Postgres, PostgresState)>();
     let table = unique_name("sp_ckpt");
     seed_source(&table, N);
     let t = format!("public.{table}");
@@ -140,8 +141,8 @@ fn incremental(rig: Rig) -> Rig {
 #[test]
 #[ignore = "live: requires docker postgres + RIVET_TEST_STATE_URL (postgres state db)"]
 fn state_parity_incremental_cursor() {
-    require_alive(LiveService::Postgres);
     let Some(pg) = pg_state_url() else { return };
+    needs::<(Postgres, PostgresState)>();
     let table = unique_name("sp_incr");
     seed_source(&table, N);
     let t = format!("public.{table}");
@@ -195,8 +196,8 @@ fn state_parity_incremental_cursor() {
 #[test]
 #[ignore = "live: requires docker postgres + RIVET_TEST_STATE_URL (postgres state db)"]
 fn state_parity_parallel_keyset_crash_resume() {
-    require_alive(LiveService::Postgres);
     let Some(pg) = pg_state_url() else { return };
+    needs::<(Postgres, PostgresState)>();
     let table = unique_name("sp_crash");
     seed_source(&table, N);
     let t = format!("public.{table}");

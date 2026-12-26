@@ -28,6 +28,7 @@
 //! Needs postgres + BigQuery creds throughout, plus postgres-state + toxiproxy
 //! for the two proxied tests; each SKIPS without what it needs.
 
+use crate::common::need::{Alone, Postgres, PostgresState, Toxiproxy, needs};
 use crate::common::*;
 
 /// Six tables at pool 6: enough that every worker slot is occupied and the
@@ -61,15 +62,10 @@ fn a_pooled_load_through_a_throttled_ledger_loses_no_table() {
     let Some(bq) = BqLive::from_env("pool_ledger") else {
         return;
     };
-    let _lock = toxiproxy_guard();
-    ensure_toxi_proxy("postgres_state", 15433, "postgres-state:5432");
-    toxi_reset_toxics("postgres_state");
-    // A neighbour that panics between its toxi_disable and toxi_enable leaves the proxy off.
-    toxi_enable("postgres_state");
-    require_alive(LiveService::PostgresStateToxi);
+    let (state, toxi, _pg) = needs::<(PostgresState, Alone<Toxiproxy>, Postgres)>();
+    let front = ensure_toxi_front(&toxi, &state);
 
     let pg = SqlEngine::Pg;
-    pg.alive();
     let (t, _guard) = pg.create("pool_led", "id BIGINT PRIMARY KEY, v TEXT");
     pg.exec(&format!(
         "INSERT INTO {t} (id, v) SELECT g, md5(g::text) FROM generate_series(1, {ROWS}) g"
@@ -93,7 +89,7 @@ fn a_pooled_load_through_a_throttled_ledger_loses_no_table() {
     let _cleanup = bq.cleanup(&tables);
 
     // Extract at full speed: the toxic belongs to the load leg only.
-    let toxi_url = postgres_state_toxi_url();
+    let toxi_url = postgres_state_toxi_url(&front);
     let env = [("RIVET_STATE_URL", toxi_url.as_str())];
     let out = rig.run_args_env(&[], &env);
     assert!(
@@ -103,7 +99,7 @@ fn a_pooled_load_through_a_throttled_ledger_loses_no_table() {
     );
 
     // Now throttle the ledger and load every table at once.
-    let _lat = toxi_add_latency("postgres_state", LEDGER_LATENCY_MS);
+    let _lat = toxi_add_latency(&front, LEDGER_LATENCY_MS);
     rig.load_ok(&["--pool", &TABLES.to_string()], &env);
 
     // BigQuery is the oracle: a worker that lost its table would not say so.
@@ -142,14 +138,10 @@ fn a_ledger_cut_mid_load_fails_loudly_and_the_next_run_finishes_the_job() {
     let Some(bq) = BqLive::from_env("pool_topup") else {
         return;
     };
-    let _lock = toxiproxy_guard();
-    ensure_toxi_proxy("postgres_state", 15433, "postgres-state:5432");
-    toxi_reset_toxics("postgres_state");
-    toxi_enable("postgres_state");
-    require_alive(LiveService::PostgresStateToxi);
+    let (state, toxi, _pg) = needs::<(PostgresState, Alone<Toxiproxy>, Postgres)>();
+    let front = ensure_toxi_front(&toxi, &state);
 
     let pg = SqlEngine::Pg;
-    pg.alive();
     let (t, _guard) = pg.create("pool_top", "id BIGINT PRIMARY KEY, v TEXT");
     pg.exec(&format!(
         "INSERT INTO {t} (id, v) SELECT g, md5(g::text) FROM generate_series(1, {ROWS}) g"
@@ -167,7 +159,7 @@ fn a_ledger_cut_mid_load_fails_loudly_and_the_next_run_finishes_the_job() {
     tables.extend(secondaries.iter().map(|s| s.as_str()));
     let _cleanup = bq.cleanup(&tables);
 
-    let toxi_url = postgres_state_toxi_url();
+    let toxi_url = postgres_state_toxi_url(&front);
     let env = [("RIVET_STATE_URL", toxi_url.as_str())];
     let out = rig.run_args_env(&[], &env);
     assert!(
@@ -190,7 +182,8 @@ fn a_ledger_cut_mid_load_fails_loudly_and_the_next_run_finishes_the_job() {
 
     let pool = TABLES.to_string();
     let watch = format!("%{t}%");
-    let direct = postgres_state_toxi_url().replace(":15433/", ":5433/");
+    let direct = postgres_state_toxi_url(&front).replace(front.addr(), &state.addr());
+    let cut = front.clone();
     let killer = std::thread::spawn(move || {
         let mut c =
             postgres::Client::connect(&direct, postgres::NoTls).expect("the ledger, directly");
@@ -204,7 +197,7 @@ fn a_ledger_cut_mid_load_fails_loudly_and_the_next_run_finishes_the_job() {
                 .map(|r| r.get(0))
                 .unwrap_or(0);
             if n > 0 {
-                toxi_disable("postgres_state");
+                toxi_disable(&cut);
                 return true;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -227,8 +220,8 @@ fn a_ledger_cut_mid_load_fails_loudly_and_the_next_run_finishes_the_job() {
         String::from_utf8_lossy(&crashed.stderr)
     );
 
-    toxi_enable("postgres_state");
-    toxi_reset_toxics("postgres_state");
+    toxi_enable(&front);
+    toxi_reset_toxics(&front);
     let after_crash = existing_tables(&bq, &tables);
     eprintln!(
         "--- after the crash: {} of {} tables exist: {after_crash:?}",

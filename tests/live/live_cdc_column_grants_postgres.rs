@@ -2,12 +2,14 @@
 
 use std::path::Path;
 
+use crate::common::need::*;
 use crate::common::*;
 
 const SECRET: &str = "SECRET-";
 
 fn root() -> postgres::Client {
-    postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect as the superuser")
+    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect as the superuser")
 }
 
 /// A replication role that may SELECT only `columns` of `table`; dropped with the guard.
@@ -37,7 +39,7 @@ impl GrantRole {
     }
 
     fn url(&self) -> String {
-        POSTGRES_CDC_URL.replace("rivet:rivet@", &format!("{}:pw@", self.0))
+        postgres_cdc_url().replace("rivet:rivet@", &format!("{}:pw@", self.0))
     }
 }
 
@@ -60,7 +62,7 @@ fn seeded(label: &str, identity: &str) -> (String, PgTable) {
              INSERT INTO {table} VALUES (1, 'ann', '{SECRET}1'), (2, 'bob', '{SECRET}2'), (3, 'cid', '{SECRET}3')"
         ))
         .unwrap();
-    let guard = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+    let guard = PgTable::adopt_on(postgres_cdc_url(), table.clone());
     (table, guard)
 }
 
@@ -159,8 +161,13 @@ fn said_by(out: &std::process::Output) -> String {
     )
 }
 
-/// A snapshot-then-stream rig on `role` with `columns_from: grants`; graded by the cell, since the oracle reads the source with this account.
-fn grant_rig(table: &str, slot: &str, role: &GrantRole) -> Rig {
+/// A snapshot-then-stream rig on `role` with `columns_from: grants`, over a publication the table's owner made, or a `test_decoding` slot when `text`; graded by the cell, since the oracle reads the source with this account.
+fn grant_rig(table: &str, slot: &str, role: &GrantRole, text: bool) -> Rig {
+    if text {
+        text_slot(&mut root(), slot);
+    } else {
+        publish_tables(&mut root(), slot, &[table]);
+    }
     Rig::pg_cdc(table, slot)
         .source_url(&role.url())
         .cdc("initial: snapshot")
@@ -170,46 +177,50 @@ fn grant_rig(table: &str, slot: &str, role: &GrantRole) -> Rig {
 
 type Change = (String, i64, String);
 
-/// A run under a column grant on `identity`: the snapshot and the changes are delivered without the hidden column, and the changes are `expected`.
+/// A run under a column grant on `identity`: the snapshot and the changes are delivered without the hidden column and the one added later, each run names them once, and the changes are `expected`.
 fn a_column_grant_role_delivers_only_what_it_may_read(identity: &str, expected: Vec<Change>) {
-    let (table, _table) = seeded("cg_pg", identity);
-    let slot = unique_name("cg_pg_slot");
-    let _slot = Slot::new(slot.clone());
-    let role = GrantRole::new(&table, "id, name");
-    let rig = grant_rig(&table, &slot, &role);
-    let check = rig.cli(&["check"]);
-    assert!(
-        check.status.success(),
-        "check under a column grant:\n{}",
-        said_by(&check)
-    );
-    let checked = said_by(&check);
-    assert!(
-        checked.contains("Verdict:") && checked.contains("client-side projection"),
-        "check reads the export and says the boundary:
+    for text in [false, true] {
+        let (table, _table) = seeded("cg_pg", identity);
+        let slot = unique_name("cg_pg_slot");
+        let _slot = Slot::new(slot.clone());
+        let role = GrantRole::new(&table, "id, name");
+        let rig = grant_rig(&table, &slot, &role, text);
+        let check = rig.cli(&["check"]);
+        assert!(
+            check.status.success(),
+            "check under a column grant:\n{}",
+            said_by(&check)
+        );
+        assert_names_the_columns_left_out(&check, &table, "`pass`");
+        let checked = said_by(&check);
+        assert!(
+            checked.contains("Verdict:") && checked.contains("client-side projection"),
+            "check reads the export and says the boundary:
 {checked}"
-    );
-    rig.run_ok();
-    let mut c = root();
-    for sql in [
-        format!("UPDATE {table} SET pass = '{SECRET}a' WHERE id = 1"),
-        format!("UPDATE {table} SET pass = '{SECRET}b', name = 'ann2' WHERE id = 1"),
-        format!("INSERT INTO {table} VALUES (4, 'dee', '{SECRET}ins')"),
-        format!("DELETE FROM {table} WHERE id = 2"),
-    ] {
-        c.batch_execute(&sql).unwrap();
-    }
-    rig.run_ok();
+        );
+        assert_names_the_columns_left_out(&rig.run_args(&[]), &table, "`pass`");
+        let mut c = root();
+        for sql in [
+            format!("ALTER TABLE {table} ADD COLUMN note TEXT"),
+            format!("UPDATE {table} SET pass = '{SECRET}a' WHERE id = 1"),
+            format!("UPDATE {table} SET note = '{SECRET}b', name = 'ann2' WHERE id = 1"),
+            format!("INSERT INTO {table} VALUES (4, 'dee', '{SECRET}ins', '{SECRET}new')"),
+            format!("DELETE FROM {table} WHERE id = 2"),
+        ] {
+            c.batch_execute(&sql).unwrap();
+        }
+        assert_names_the_columns_left_out(&rig.run_args(&[]), &table, "`pass`, `note`");
 
-    let parts = parts_under(&rig.out_dir());
-    let cells = assert_no_hidden(&parts, "cdc");
-    assert!(
-        ["ann", "bob", "cid", "ann2", "dee"]
-            .iter()
-            .all(|n| cells.iter().any(|v| v == n)),
-        "the snapshot and the change parts were both read: {cells:?}"
-    );
-    assert_eq!(changes(&parts), expected);
+        let parts = parts_under(&rig.out_dir());
+        let cells = assert_no_hidden(&parts, "cdc");
+        assert!(
+            ["ann", "bob", "cid", "ann2", "dee"]
+                .iter()
+                .all(|n| cells.iter().any(|v| v == n)),
+            "the snapshot and the change parts were both read: {cells:?}"
+        );
+        assert_eq!(changes(&parts), expected, "test_decoding: {text}");
+    }
 }
 
 fn change(op: &str, id: i64, name: &str) -> Change {
@@ -217,8 +228,9 @@ fn change(op: &str, id: i64, name: &str) -> Change {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
-fn a_column_grant_role_delivers_no_hidden_column_by_name_or_value_in_cdc_postgres() {
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_run_under_column_grants_delivers_no_hidden_value_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     a_column_grant_role_delivers_only_what_it_may_read(
         "DEFAULT",
         vec![
@@ -231,8 +243,9 @@ fn a_column_grant_role_delivers_no_hidden_column_by_name_or_value_in_cdc_postgre
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn an_update_of_hidden_columns_only_is_not_delivered_under_a_full_row_image_in_cdc_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     a_column_grant_role_delivers_only_what_it_may_read(
         "FULL",
         vec![
@@ -291,61 +304,65 @@ fn run_parked_after_open(rig: &Rig, during: impl FnOnce()) -> std::process::Outp
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_revoke_during_a_run_is_refused_by_code_and_the_next_run_delivers_the_row_without_the_column_in_cdc_postgres()
  {
-    let (table, _table) = seeded("cg_pg_rv", "DEFAULT");
-    let slot = unique_name("cg_pg_rv_slot");
-    let _slot = Slot::new(slot.clone());
-    let role = GrantRole::new(&table, "id, name");
-    let rig = grant_rig(&table, &slot, &role);
-    rig.run_ok();
-    let before = wal_position();
-    root()
-        .batch_execute(&format!(
-            "INSERT INTO {table} VALUES (4, 'dee', '{SECRET}ins')"
-        ))
-        .unwrap();
-    let out = run_parked_after_open(&rig, || {
+    let _postgres_cdc = needs::<PostgresCdc>();
+    for text in [false, true] {
+        let (table, _table) = seeded("cg_pg_rv", "DEFAULT");
+        let slot = unique_name("cg_pg_rv_slot");
+        let _slot = Slot::new(slot.clone());
+        let role = GrantRole::new(&table, "id, name");
+        let rig = grant_rig(&table, &slot, &role, text);
+        rig.run_ok();
+        let before = wal_position();
         root()
-            .batch_execute(&format!("REVOKE SELECT (name) ON {table} FROM {}", role.0))
+            .batch_execute(&format!(
+                "INSERT INTO {table} VALUES (4, 'dee', '{SECRET}ins')"
+            ))
             .unwrap();
-    });
-    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_GRANTS_CHANGED", 2));
-    assert!(
-        said_by(&out).contains("lost `name`"),
-        "the refusal names the lost column:\n{}",
-        said_by(&out)
-    );
-    let parts = parts_under(&rig.out_dir());
-    assert_no_hidden(&parts, "after the refusal");
-    assert!(
-        op_ids(&parts).is_empty(),
-        "nothing of the refused batch was delivered: {:?}",
-        op_ids(&parts)
-    );
-    rig.run_ok();
-    let parts = parts_under(&rig.out_dir());
-    let cells = assert_no_hidden(&parts, "after the re-run");
-    assert!(
-        confirmed_flush_lsn_moved_past(&slot, &before),
-        "the re-run consumed the refused batch"
-    );
-    assert_eq!(op_ids(&parts), [("insert".to_string(), 4)]);
-    assert!(
-        !cells.iter().any(|v| v == "dee"),
-        "the revoked column is not delivered by the re-run: {cells:?}"
-    );
+        let out = run_parked_after_open(&rig, || {
+            root()
+                .batch_execute(&format!("REVOKE SELECT (name) ON {table} FROM {}", role.0))
+                .unwrap();
+        });
+        assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_GRANTS_CHANGED", 2));
+        assert!(
+            said_by(&out).contains("lost `name`"),
+            "the refusal names the lost column:\n{}",
+            said_by(&out)
+        );
+        let parts = parts_under(&rig.out_dir());
+        assert_no_hidden(&parts, "after the refusal");
+        assert!(
+            op_ids(&parts).is_empty(),
+            "nothing of the refused batch was delivered: {:?}",
+            op_ids(&parts)
+        );
+        rig.run_ok();
+        let parts = parts_under(&rig.out_dir());
+        let cells = assert_no_hidden(&parts, "after the re-run");
+        assert!(
+            confirmed_flush_lsn_moved_past(&slot, &before),
+            "the re-run consumed the refused batch"
+        );
+        assert_eq!(op_ids(&parts), [("insert".to_string(), 4)]);
+        assert!(
+            !cells.iter().any(|v| v == "dee"),
+            "the revoked column is not delivered by the re-run: {cells:?}"
+        );
+    }
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_key_the_role_cannot_read_is_refused_by_code_before_anything_is_written_in_cdc_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let (table, _table) = seeded("cg_pg_key", "DEFAULT");
     let slot = unique_name("cg_pg_key_slot");
     let _slot = Slot::new(slot.clone());
     let role = GrantRole::new(&table, "name, pass");
-    let rig = grant_rig(&table, &slot, &role);
+    let rig = grant_rig(&table, &slot, &role, false);
     let out = rig.run_with_envs(&[]);
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_COLUMNS_UNREADABLE", 1));
     assert!(
@@ -366,14 +383,16 @@ fn a_key_the_role_cannot_read_is_refused_by_code_before_anything_is_written_in_c
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_role_that_may_read_every_column_delivers_what_the_run_without_the_policy_does_in_cdc_postgres()
 {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let delivered = |policy: bool| {
         let (table, _table) = seeded("cg_pg_all", "FULL");
         let slot = unique_name("cg_pg_all_slot");
         let _slot = Slot::new(slot.clone());
         let role = GrantRole::on_the_table(&table);
+        publish_tables(&mut root(), &slot, &[&table]);
         let mut rig = Rig::pg_cdc(&table, &slot)
             .source_url(&role.url())
             .cdc("initial: snapshot");
@@ -428,103 +447,118 @@ fn a_role_that_may_read_every_column_delivers_what_the_run_without_the_policy_do
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_spilled_transaction_delivers_no_hidden_column_in_cdc_postgres() {
-    let (table, _table) = seeded("cg_pg_sp", "DEFAULT");
-    let slot = unique_name("cg_pg_sp_slot");
-    let _slot = Slot::new(slot.clone());
-    let role = GrantRole::new(&table, "id, name");
-    let rig = grant_rig(&table, &slot, &role);
-    rig.run_ok();
-    let before = wal_position();
-    root()
+    let _postgres_cdc = needs::<PostgresCdc>();
+    for text in [false, true] {
+        let (table, _table) = seeded("cg_pg_sp", "DEFAULT");
+        let slot = unique_name("cg_pg_sp_slot");
+        let _slot = Slot::new(slot.clone());
+        let role = GrantRole::new(&table, "id, name");
+        let rig = grant_rig(&table, &slot, &role, text);
+        rig.run_ok();
+        let before = wal_position();
+        root()
         .batch_execute(&format!(
             "INSERT INTO {table} SELECT g, 'n' || g, '{SECRET}' || g FROM generate_series(10, 21) g"
         ))
         .unwrap();
-    let out = rig.run_with_envs(&[("RIVET_CDC_MAX_TX_ROWS", "4"), ("RIVET_CDC_SPILL_DIR", "1")]);
-    assert!(out.status.success(), "the run:\n{}", said_by(&out));
-    assert!(
-        said_by(&out).contains(" from disk ("),
-        "the transaction was spilled and replayed:\n{}",
-        said_by(&out)
-    );
-    let parts = parts_under(&rig.out_dir());
-    let cells = assert_no_hidden(&parts, "spill");
-    let ids: Vec<i64> = op_ids(&parts).into_iter().map(|(_, id)| id).collect();
-    assert_eq!(ids, (10..=21).collect::<Vec<i64>>());
-    assert!(cells.iter().any(|v| v == "n15"), "{cells:?}");
-    assert!(
-        confirmed_flush_lsn_moved_past(&slot, &before),
-        "the spilled transaction was consumed"
-    );
+        let out =
+            rig.run_with_envs(&[("RIVET_CDC_MAX_TX_ROWS", "4"), ("RIVET_CDC_SPILL_DIR", "1")]);
+        assert!(out.status.success(), "the run:\n{}", said_by(&out));
+        assert!(
+            said_by(&out).contains(" from disk ("),
+            "the transaction was spilled and replayed:\n{}",
+            said_by(&out)
+        );
+        let parts = parts_under(&rig.out_dir());
+        let cells = assert_no_hidden(&parts, "spill");
+        let ids: Vec<i64> = op_ids(&parts).into_iter().map(|(_, id)| id).collect();
+        assert_eq!(ids, (10..=21).collect::<Vec<i64>>());
+        assert!(cells.iter().any(|v| v == "n15"), "{cells:?}");
+        assert!(
+            confirmed_flush_lsn_moved_past(&slot, &before),
+            "the spilled transaction was consumed"
+        );
+    }
 }
 
+/// The order that left the slot short is forced: a foreign change, a logical message, then the transaction with no row.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn an_update_of_hidden_columns_only_advances_the_slot_in_cdc_postgres() {
-    let (table, _table) = seeded("cg_pg_adv", "FULL");
-    let slot = unique_name("cg_pg_adv_slot");
-    let _slot = Slot::new(slot.clone());
-    let role = GrantRole::new(&table, "id, name");
-    let rig = grant_rig(&table, &slot, &role);
-    rig.run_ok();
-    let mut c = root();
-    let before: String = c
-        .query_one("SELECT pg_current_wal_lsn()::text", &[])
-        .unwrap()
-        .get(0);
-    c.batch_execute(&format!(
-        "UPDATE {table} SET pass = '{SECRET}x' WHERE id = 1"
-    ))
-    .unwrap();
-    rig.run_ok();
-    let moved: bool = c
+    let _postgres_cdc = needs::<PostgresCdc>();
+    for text in [false, true] {
+        let (table, _table) = seeded("cg_pg_adv", "FULL");
+        let slot = unique_name("cg_pg_adv_slot");
+        let _slot = Slot::new(slot.clone());
+        let role = GrantRole::new(&table, "id, name");
+        let rig = grant_rig(&table, &slot, &role, text);
+        rig.run_ok();
+        let mut c = root();
+        let (_foreign_change, _other) = seeded("cg_pg_adv_other", "FULL");
+        c.batch_execute("SELECT pg_logical_emit_message(false, 'app', 'note'), txid_current()")
+            .unwrap();
+        let before: String = c
+            .query_one("SELECT pg_current_wal_lsn()::text", &[])
+            .unwrap()
+            .get(0);
+        c.batch_execute(&format!(
+            "UPDATE {table} SET pass = '{SECRET}x' WHERE id = 1"
+        ))
+        .unwrap();
+        rig.run_ok();
+        let moved: bool = c
         .query_one(
             "SELECT confirmed_flush_lsn > $1::text::pg_lsn FROM pg_replication_slots WHERE slot_name = $2",
             &[&before, &slot],
         )
         .unwrap()
         .get(0);
-    assert!(moved, "the slot moved past the update of a hidden column");
-    assert!(op_ids(&parts_under(&rig.out_dir())).is_empty());
+        assert!(moved, "the slot moved past the update of a hidden column");
+        assert!(op_ids(&parts_under(&rig.out_dir())).is_empty());
+    }
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn an_unchanged_toast_hidden_column_poisons_nothing_in_cdc_postgres() {
-    let table = unique_name("cg_pg_toast");
-    root()
-        .batch_execute(&format!(
-            "CREATE TABLE {table} (id INT PRIMARY KEY, name TEXT, pass TEXT); \
+    let postgres_cdc = needs::<PostgresCdc>();
+    for text in [false, true] {
+        let table = unique_name("cg_pg_toast");
+        root()
+            .batch_execute(&format!(
+                "CREATE TABLE {table} (id INT PRIMARY KEY, name TEXT, pass TEXT); \
              ALTER TABLE {table} ALTER COLUMN pass SET STORAGE EXTERNAL; \
              INSERT INTO {table} VALUES (1, 'ann', '{SECRET}' || repeat(md5(random()::text), 200))"
-        ))
-        .unwrap();
-    let _table = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
-    let slot = unique_name("cg_pg_slot");
-    let _slot = Slot::new(slot.clone());
-    let role = GrantRole::new(&table, "id, name");
-    let rig = grant_rig(&table, &slot, &role);
-    rig.run_ok();
-    let before = wal_position();
-    root()
-        .batch_execute(&format!("UPDATE {table} SET name = 'ann2' WHERE id = 1"))
-        .unwrap();
-    rig.run_ok();
-    assert!(
-        confirmed_flush_lsn_moved_past(&slot, &before),
-        "the update was consumed"
-    );
-    let parts = parts_under(&rig.out_dir());
-    assert_no_hidden(&parts, "cdc");
-    assert_eq!(changes(&parts), vec![change("update", 1, "ann2")]);
+            ))
+            .unwrap();
+        let _table = PgTable::adopt_on(&postgres_cdc.url(), table.clone());
+        let slot = unique_name("cg_pg_slot");
+        let _slot = Slot::new(slot.clone());
+        let role = GrantRole::new(&table, "id, name");
+        let rig = grant_rig(&table, &slot, &role, text);
+        rig.run_ok();
+        let before = wal_position();
+        root()
+            .batch_execute(&format!("UPDATE {table} SET name = 'ann2' WHERE id = 1"))
+            .unwrap();
+        rig.run_ok();
+        assert!(
+            confirmed_flush_lsn_moved_past(&slot, &before),
+            "the update was consumed"
+        );
+        let parts = parts_under(&rig.out_dir());
+        assert_no_hidden(&parts, "cdc");
+        assert_eq!(changes(&parts), vec![change("update", 1, "ann2")]);
+    }
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remedy_in_batch_postgres()
  {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let (table, _table) = seeded("cg_pg_plan", "DEFAULT");
     let role = GrantRole::new(&table, "id, name, pass");
     let url_var = "RIVET_CG_PG_PLAN_URL";
@@ -560,8 +594,9 @@ fn a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remed
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_bit_column_is_delivered_when_the_role_reads_it_and_absent_when_it_may_not_in_cdc_postgres() {
+    let postgres_cdc = needs::<PostgresCdc>();
     for (label, columns, delivered) in [
         ("cg_pg_bit_hid", "id, name", false),
         ("cg_pg_bit_see", "id, flags", true),
@@ -573,11 +608,11 @@ fn a_bit_column_is_delivered_when_the_role_reads_it_and_absent_when_it_may_not_i
                  INSERT INTO {table} VALUES (1, 'ann', B'110')"
             ))
             .unwrap();
-        let _table = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+        let _table = PgTable::adopt_on(&postgres_cdc.url(), table.clone());
         let slot = unique_name("cg_pg_bit_slot");
         let _slot = Slot::new(slot.clone());
         let role = GrantRole::new(&table, columns);
-        let rig = grant_rig(&table, &slot, &role);
+        let rig = grant_rig(&table, &slot, &role, false);
         rig.run_ok();
         let batches = parts_under(&rig.out_dir());
         let (names, cells) = names_and_cells(&batches);

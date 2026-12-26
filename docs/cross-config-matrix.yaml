@@ -1,127 +1,188 @@
-# Cross config × database coverage matrix — cross-cutting config options /
-# behaviours, is each proven per engine? Same shape + drift-guard as the other
-# matrices. Cell = { test } | { gap } | { na }.
+# Cross-config matrix: a config option or an entry point, and the test that grades it on each engine.
+# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
+# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).
 #
-# Many gaps here are honest holes (cloud destinations, codec parity, csv, tuning
-# profile) on the non-PostgreSQL engines — PG has the deepest coverage, the others
-# ride the shared matrix/differential harness for the happy path. The ratchet makes
-# the holes visible and un-growable; fill them by writing the per-engine test.
+# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`.
+# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.
+# `mode:` values are graded by docs/chunking-matrix.yaml (incremental_cursor), docs/cli-flag-matrix.yaml (time_window) and docs/cdc-matrix.yaml; `parallel:` over a MongoDB `_id` by docs/chunking-matrix.yaml; the types a Parquet file holds by docs/type-fidelity-matrix.yaml.
+# A row per leaf field of the config schema is ADR-0042's target and still owed.
 
-engines: [postgres, mysql, mssql, mongo, oracle]
+axis: SourceType
+engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
-  # ── destinations ──────────────────────────────────────────────────────────
-  - id: dest_local
-    what: "destination: local — one/many parquet parts with all rows"
-    postgres: { test: local_destination_produces_one_parquet_with_all_rows }
-    mysql:    { test: mysql_full_mode_repeated_run_accumulates_manifest_entries }
-    mssql:    { test: mssql_full_mode_repeated_run_accumulates_manifest_entries }
-    mongo:    { test: mongo_batch_keyset_no_loss_or_dup }
-    oracle:   { test: every_seeded_oracle_table_exports_every_row }
+  - id: keyset_parallel_fanout
+    what: "`chunk_by_key` with `parallel:` delivers every key exactly once and fans out to at least two range workers."
+    needs: [mode_chunked]
+    postgres: { test: keyset_parallel_fanout_postgres }
+    mysql: { test: keyset_parallel_fanout_mysql }
+    mssql: { test: keyset_parallel_fanout_mssql }
+    oracle: { test: keyset_parallel_fanout_oracle }
+
+  - id: snapshot_full
+    what: "`mode: full` run twice into one prefix: the second run adds its own files beside the first's, both hold every key and the manifest copies sum both runs."
+    needs: [mode_full]
+    postgres: { test: snapshot_full_postgres }
+    mysql: { test: snapshot_full_mysql }
+    mssql: { test: snapshot_full_mssql }
+    oracle: { test: snapshot_full_oracle }
+    mongo: { test: snapshot_full_mongo }
+
+  - id: dest_local_one_file
+    what: "`destination: local` over a PostgreSQL query: one Parquet file with every row, counted by rivet's reader and by DuckDB"
+    varies: none
+    cell: { test: local_destination_produces_one_parquet_with_all_rows }
 
   - id: dest_gcs
-    what: "destination: gcs — fake-GCS round-trip, all rows"
-    postgres: { test: gcs_fake_destination_produces_one_parquet_with_all_rows }
-    mysql:    { test: stand_dest_gcs_mysql }
-    mssql:    { test: stand_dest_gcs_mssql }
-    mongo:    { test: stand_dest_gcs_mongo }
-    oracle:   { test: stand_dest_gcs_oracle }
+    what: "`destination: gcs` (fake-gcs-server): the bucket holds every source row, counted by rivet's reader and by DuckDB; a SQL engine writes one part"
+    postgres: { test: stand_dest_gcs_postgres }
+    mysql: { test: stand_dest_gcs_mysql }
+    mssql: { test: stand_dest_gcs_mssql }
+    oracle: { test: stand_dest_gcs_oracle }
+    mongo: { test: stand_dest_gcs_mongo }
 
   - id: dest_s3
-    what: "destination: s3 — MinIO round-trip, all rows"
-    postgres: { test: s3_minio_destination_produces_one_parquet_with_all_rows }
-    mysql:    { test: stand_dest_s3_mysql }
-    mssql:    { test: stand_dest_s3_mssql }
-    mongo:    { test: stand_dest_s3_mongo }
-    oracle:   { test: stand_dest_s3_oracle }
+    what: "`destination: s3` (MinIO): the bucket holds every source row, counted by rivet's reader and by DuckDB; a SQL engine writes one part"
+    postgres: { test: stand_dest_s3_postgres }
+    mysql: { test: stand_dest_s3_mysql }
+    mssql: { test: stand_dest_s3_mssql }
+    oracle: { test: stand_dest_s3_oracle }
+    mongo: { test: stand_dest_s3_mongo }
 
-  # ── format / compression ──────────────────────────────────────────────────
-  - id: format_parquet
-    what: "format: parquet — the default, exercised by every matrix export"
-    postgres: { test: pg_golden_full_type_matrix_schema_coverage }
-    mysql:    { test: mysql_golden_full_type_matrix_schema_coverage }
-    mssql:    { test: duckdb_validates_mssql_type_matrix_parquet }
-    mongo:    { test: mongo_batch_keyset_no_loss_or_dup }
-    oracle:   { test: oracle_full_export_matches_the_databases_own_rendering_for_every_type }
+  - id: format_parquet_types_pg
+    what: "`format: parquet` over the PostgreSQL type matrix: each column has its Arrow type, and the anchor values read back"
+    varies: none
+    cell: { test: pg_golden_full_type_matrix_schema_coverage }
+
+  - id: format_parquet_types_mysql
+    what: "`format: parquet` over the MySQL type matrix: each column has its Arrow type, and the anchor values read back"
+    varies: none
+    cell: { test: mysql_golden_full_type_matrix_schema_coverage }
 
   - id: format_csv
-    what: "format: csv — decimal-as-text, unicode/newline escaping"
-    postgres: { test: postgres_type_matrix_csv_decimal_and_row_count }
-    mysql:    { test: mysql_type_matrix_csv_decimal_text_preserved }
-    mssql:    { test: stand_format_csv_mssql }
-    mongo:    { test: stand_format_csv_mongo }
-    oracle:   { test: stand_format_csv_oracle }
+    what: "`format: csv`: the run writes CSV files alone and they hold each key once"
+    postgres: { test: stand_format_csv_postgres }
+    mysql: { test: stand_format_csv_mysql }
+    mssql: { test: stand_format_csv_mssql }
+    oracle: { test: stand_format_csv_oracle }
+    mongo: { test: stand_format_csv_mongo }
+
+  - id: format_csv_decimals_postgres
+    what: "`format: csv` over the PostgreSQL type matrix: four rows under a header, decimals as text at their scale"
+    varies: none
+    cell: { test: postgres_type_matrix_csv_decimal_and_row_count }
+
+  - id: format_csv_decimals_mysql
+    what: "`format: csv` over the MySQL type matrix: decimals as text at their scale"
+    varies: none
+    cell: { test: mysql_type_matrix_csv_decimal_text_preserved }
 
   - id: compression_codecs
-    what: "compression: full codec matrix (zstd/snappy/gzip/none) reads back correctly"
-    postgres: { test: duckdb_validates_postgres_parquet_compression_codecs }
-    mysql:    { test: stand_compression_codecs_mysql }
-    mssql:    { test: stand_compression_codecs_mssql }
-    mongo:    { test: stand_compression_codecs_mongo }
-    oracle:   { test: stand_compression_codecs_oracle }
+    what: "`compression:` zstd, snappy, gzip and none: every column chunk is stored under that codec and DuckDB reads each key once"
+    postgres: { test: stand_compression_codecs_postgres }
+    mysql: { test: stand_compression_codecs_mysql }
+    mssql: { test: stand_compression_codecs_mssql }
+    oracle: { test: stand_compression_codecs_oracle }
+    mongo: { test: stand_compression_codecs_mongo }
 
-  # ── enrichment / verification / tuning ────────────────────────────────────
+  - id: compression_codecs_values_postgres
+    what: "each codec over the PostgreSQL type matrix: DuckDB reads the same decimal sums and row count"
+    varies: none
+    cell: { test: duckdb_validates_postgres_parquet_compression_codecs }
+
   - id: meta_columns
-    what: "meta_columns — _rivet_exported_at + _rivet_row_hash land in the output"
+    what: "`meta_columns:` adds `_rivet_exported_at` and a `_rivet_row_hash` that differs on every row; a SQL engine exports its type matrix, which holds a timestamp with a time zone"
     postgres: { test: stand_meta_columns_postgres }
-    mysql:    { na: "engine-agnostic post-read enrichment (src/enrich.rs); one e2e test covers every engine" }
-    mssql:    { na: "engine-agnostic — see the postgres cell" }
-    mongo:    { na: "engine-agnostic — see the postgres cell" }
-    oracle:   { na: "engine-agnostic — see the postgres cell" }
+    mysql: { test: stand_meta_columns_mysql }
+    mssql: { test: stand_meta_columns_mssql }
+    oracle: { test: stand_meta_columns_oracle }
+    mongo: { test: stand_meta_columns_mongo }
 
   - id: reconcile
-    what: "--reconcile — destination count matches source (exit 0), mismatch exits nonzero"
-    postgres: { test: reconcile_all_match_exits_zero_with_pretty_output }
-    mysql:    { test: mysql_reconcile_all_match_exits_zero_with_pretty_output }
-    mssql:    { test: mssql_reconcile_all_match_exits_zero_with_pretty_output }
-    mongo:    { test: mongo_run_reconcile_matches_source_count }
-    oracle:   { test: reconcile_counts_the_source_on_both_paths }
+    what: "`run --reconcile` reports a match and exits 0; on a SQL engine `rivet reconcile` matches every chunk window and its report names what it compared (MongoDB records no windows)"
+    postgres: { test: reconcile_agrees_with_the_source_postgres }
+    mysql: { test: reconcile_agrees_with_the_source_mysql }
+    mssql: { test: reconcile_agrees_with_the_source_mssql }
+    oracle: { test: reconcile_agrees_with_the_source_oracle }
+    mongo: { test: reconcile_agrees_with_the_source_mongo }
 
-  - id: parallel_n
-    what: "parallel: N — concurrent workers, no loss or dup"
-    postgres: { test: task_9_2_chunked_parallelism_exports_all_rows_without_duplicates }
-    mysql:    { test: mysql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates }
-    mssql:    { test: mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates }
-    mongo:    { test: mongo_batch_parallel_integer_id_no_loss_or_dup }
-    oracle:   { test: parallel_keyset_reads_every_row_once }
+  - id: parallel_range_postgres
+    what: "`parallel: 4` over a PostgreSQL range export: each id lands exactly once"
+    varies: none
+    cell: { test: task_9_2_chunked_parallelism_exports_all_rows_without_duplicates }
 
   - id: environment_tuning_profile
-    what: "source.environment → tuning profile default (local → fast)"
-    postgres: { test: source_environment_local_runs_fast_profile_by_default }
-    mysql:    { test: stand_environment_profile_mysql }
-    mssql:    { test: stand_environment_profile_mssql }
-    mongo:    { na: "the profile-DEFAULT label this scenario checks is computed engine-agnostically in plan::build (config.source.environment.map(default_profile), src/plan/build.rs:49-59) BEFORE any engine dispatch, and carried into RunSummary — a shared SourceConfig→summary path, identical for Mongo (same as the meta_columns `engine-agnostic — see postgres` na's). (The SQL-only Log-Flush-Waits RUNTIME governor is a different mechanism and not what this row tests.)" }
-    oracle:   { na: "the profile-DEFAULT label is computed engine-agnostically in plan::build before engine dispatch — see the mongo cell" }
+    what: "`source.environment: local` with no profile: the run picks `fast` and its summary says the environment chose it"
+    postgres: { test: stand_environment_profile_postgres }
+    mysql: { test: stand_environment_profile_mysql }
+    mssql: { test: stand_environment_profile_mssql }
+    oracle: { test: stand_environment_profile_oracle }
+    mongo: { test: stand_environment_profile_mongo }
 
   - id: cross_db_parity
-    what: "same seed on two engines → equal row count + equal PK id-set + identical empty-export behaviour"
-    postgres: { test: pg_and_mysql_full_exports_agree_on_row_count_and_id_set }
-    mysql:    { test: pg_and_mysql_chunked_exports_agree_on_row_count_and_id_set }
-    mssql:    { test: pg_and_mssql_full_exports_agree_on_row_count_and_id_set }
-    mongo:    { na: "Mongo's JSON-blob model has no row-for-row SQL parity to compare against" }
-    oracle:   { test: oracle_and_mysql_exports_agree_on_every_row }
+    what: "one seed exports to the same rows from every SQL engine, in `mode: full` and `mode: chunked`; an empty table writes no part."
+    needs: [mode_chunked]
+    postgres: { test: one_seed_exports_alike_postgres }
+    mysql: { test: one_seed_exports_alike_mysql }
+    mssql: { test: one_seed_exports_alike_mssql }
+    oracle: { test: one_seed_exports_alike_oracle }
 
-  # ── entry points ──────────────────────────────────────────────────────────
   - id: partition_by_every_entry_point
-    what: "`rivet apply <config>` (waves, `--pool`, `--parallel-export-processes`) delivers the per-partition tree `rivet run` delivers — every in-process entry point takes its exports from pipeline::run_set::RunSet; before, apply wrote the whole table under a directory literally named `{partition}`, exit 0"
-    postgres: { test: apply_config_partitions_like_run_postgres }
-    mysql:    { test: apply_forms_partition_like_run_mysql }
-    mssql:    { test: apply_forms_partition_like_run_mssql }
-    mongo:    { na: "partition_by is refused for a MongoDB source at config load (the bucket probes are SQL)" }
-    oracle:   { test: apply_forms_partition_like_run_oracle }
+    what: "`rivet apply <config>`, with `--pool` and with `--parallel-export-processes`, delivers the partition tree `rivet run` delivers"
+    needs: [partition_by]
+    postgres: { test: apply_forms_partition_like_run_postgres }
+    mysql: { test: apply_forms_partition_like_run_mysql }
+    mssql: { test: apply_forms_partition_like_run_mssql }
+    oracle: { test: apply_forms_partition_like_run_oracle }
 
   - id: sealed_plan_of_partition_by_refused
-    what: "`rivet plan --output` of a `partition_by` export is refused with `RIVET_PLAN_PARTITION_TOKEN_UNEXPANDED` and writes no artifact; `rivet apply <plan.json>` of the preview `rivet plan` prints is refused before any write, naming `rivet apply <config.yaml>` as the remedy, and the remedy delivers the tree; the apply refusal is in the shared executor, which reads the plan and no engine"
+    what: "`rivet plan --output` of a `partition_by` export is refused and writes no artifact; `rivet apply` of the printed preview is refused before any write and names `rivet apply <config.yaml>`, which delivers the tree"
+    needs: [partition_by]
     postgres: { test: a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works_postgres }
-    mysql:    { test: a_plan_with_an_unexpanded_partition_token_is_refused_before_any_write }
-    mssql:    { test: a_plan_with_an_unexpanded_partition_token_is_refused_before_any_write }
-    mongo:    { na: "partition_by is refused for a MongoDB source at config load (the bucket probes are SQL)" }
-    oracle:   { test: a_plan_with_an_unexpanded_partition_token_is_refused_before_any_write }
+    mysql: { test: a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works_mysql }
+    mssql: { test: a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works_mssql }
+    oracle: { test: a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works_oracle }
+
+  - id: sealed_plan_of_partition_by_refused_offline
+    what: "a plan that still holds the `{partition}` token is refused before a source or a destination is opened"
+    varies: none
+    cell: { test: a_plan_with_an_unexpanded_partition_token_is_refused_before_any_write }
 
   - id: stdout_under_child_processes
-    what: "`destination: stdout` with `--parallel-export-processes` delivers what the serial run delivers (CSV: its bytes; Parquet: its rows), each run graded against the source from the stdout the rig captured: the run set keeps a stdout export in-process, because a child's stdout is its event channel; before, the parent dropped every data byte, exit 0"
+    what: "`destination: stdout` beside a local export with `--parallel-export-processes` delivers what the serial run delivers, in CSV byte for byte and in Parquet id for id, and says why it runs in-process"
     postgres: { test: stdout_survives_child_processes_postgres }
-    mysql:    { test: stdout_survives_child_processes_mysql }
-    mssql:    { test: stdout_survives_child_processes_mssql }
-    mongo:    { test: stdout_survives_child_processes_mongo }
-    oracle:   { test: stdout_survives_child_processes_oracle }
+    mysql: { test: stdout_survives_child_processes_mysql }
+    mssql: { test: stdout_survives_child_processes_mssql }
+    oracle: { test: stdout_survives_child_processes_oracle }
+    mongo: { test: stdout_survives_child_processes_mongo }
+
+  - id: incremental_settle
+    what: "`settle:` on another column than the cursor: a settled row above a still-settling key waits for it, so no row is skipped"
+    needs: [mode_incremental]
+    postgres: { test: settle_on_another_column_never_skips_an_out_of_order_row_postgres }
+    mysql: { test: settle_on_another_column_never_skips_an_out_of_order_row_mysql }
+    mssql: { test: settle_on_another_column_never_skips_an_out_of_order_row_mssql }
+    oracle: { test: settle_on_another_column_never_skips_an_out_of_order_row_oracle }
+
+  - id: query_text_non_ascii
+    what: "`query:` that opens with non-ASCII text does what its ASCII spelling does: a SQL engine delivers the rows and the literal, MongoDB refuses a hand-written query in either spelling"
+    postgres: { test: a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_postgres }
+    mysql: { test: a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_mysql }
+    mssql: { test: a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_mssql }
+    oracle: { test: a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_oracle }
+    mongo: { test: a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_mongo }
+
+  - id: config_var_substitution
+    what: "`${VAR}` in `query:` is replaced from the parameters"
+    varies: none
+    cell: { test: resolve_query_inline_with_params_substitutes_vars }
+
+  - id: config_var_substitution_strict_unset
+    what: "`${VAR}` in `query:` that neither a parameter nor the environment sets is an error"
+    varies: none
+    cell: { test: resolve_query_inline_missing_var_returns_error }
+
+  - id: config_query_from_file
+    what: "`query_file:` is read from beside the config and its `${VAR}` are replaced"
+    varies: none
+    cell: { test: resolve_query_file_with_params_substitutes }

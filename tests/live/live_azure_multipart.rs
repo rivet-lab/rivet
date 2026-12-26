@@ -17,6 +17,7 @@
 //! Run: `docker compose up -d postgres azurite && \
 //!       cargo test --test live_suite -- --ignored`
 
+use crate::common::need::{Azurite, DuckDb, Postgres, needs};
 use crate::common::*;
 
 const N: i64 = 1_000;
@@ -50,8 +51,7 @@ fn seed_distinct_payload() -> (String, PgTable) {
 #[test]
 #[ignore = "live: requires docker compose postgres + azurite, and the az CLI on PATH"]
 fn cloud_multipart_azure_rotation_distinct_keys_and_all_rows() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Azurite);
+    let (_pg, _azurite, _duckdb) = needs::<(Postgres, Azurite, DuckDb)>();
 
     let container = unique_container();
     ensure_azure_container(&container);
@@ -118,7 +118,8 @@ fn cloud_multipart_azure_rotation_distinct_keys_and_all_rows() {
         total += parquet_rows_from_bytes(bytes);
     }
     assert_eq!(
-        total, N as usize,
+        total,
+        usize::try_from(N).unwrap(),
         "azure: total rows across all downloaded blobs must equal {N} (a lost/overwritten part \
          under-counts); got {total}"
     );

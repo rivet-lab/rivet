@@ -41,12 +41,6 @@ from . import gcp
 from .core import Ledger, SkipCause, have, rivet
 from .scenarios import NO_TIMEOUT, work_dir
 
-# Per-invocation TABLE names, so a concurrent invocation's `DROP TABLE` cannot hit
-# ours. Honest scope: the BigQuery dataset (`rivet_partner_<engine>`), the
-# PostgreSQL slot init derives (`rivet_public_cdc`) and MySQL's `server_id` (4271)
-# are per-STAND singletons — two invocations of this cell on one stand still
-# interfere on those, and a killed invocation leaves its pid-named tables behind.
-# One gate per stand at a time is the contract, as for every other CDC cell here.
 TABLES = [f"orc_ps_{s}_{os.getpid()}" for s in ("a", "b", "c")]
 SEED = 5
 DELTA_LIVE = 7  # 5 seeded + 3 inserted - 1 deleted
@@ -180,8 +174,7 @@ def _one_engine(led: Ledger, engine: str, url: str, proj: str, bucket: str) -> N
     slug = f"{work_dir().name}-{os.getpid()}"
     dset = registry.bq_tmp(f"partner_{engine}")
     pfx = f"partner/{engine}/{slug}"
-    # The slot is the one init writes (`slot:`), read from its config below, never spelled here.
-    slot: str | None = None
+    slot = registry.mint("partner_slot") if engine == "postgres" else None
     _cleanup(engine, url, slot)
     env = {"ORACLE_URL": url}
     try:
@@ -193,9 +186,6 @@ def _one_engine(led: Ledger, engine: str, url: str, proj: str, bucket: str) -> N
                   "--include", *TABLES, "--tls", "disable", "--gcs-bucket", bucket,
                   "-o", str(cfg), env=env, timeout=NO_TIMEOUT)
         body = cfg.read_text() if cfg.is_file() else ""
-        slot = init_slot(body) if engine == "postgres" else None
-        if slot:
-            _drop_slot(url, slot)
         bad = _shape_problems(body) if p.ok else [f"init exit={p.returncode}: {(p.stderr or '')[-200:]}"]
         if not _row(led, engine, "init", not bad,
                     f"init --mode cdc --include {' '.join(TABLES)} → {len(body.splitlines())} lines"
@@ -204,7 +194,7 @@ def _one_engine(led: Ledger, engine: str, url: str, proj: str, bucket: str) -> N
         # A per-run prefix (init writes fixed ones) and the `load:` init never writes.
         from .upgrade_cdc_load import isolated
 
-        moved = isolated(body, pfx, None)
+        moved = isolated(body, pfx, slot if init_slot(body) else None)
         if moved is None:
             _row(led, engine, "init", False, "a prefix init wrote stayed shared: " + body[:300])
             return

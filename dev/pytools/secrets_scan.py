@@ -87,8 +87,8 @@ def self_test(require: bool = False) -> int:
         ("a clean file", {"a.py": "x = 1\n"}, 0),
         ("a token in a script", {"dev/a.py": f'GITHUB_TOKEN = "{token}"\n'}, 1),
         ("a private key in an unlisted path", {"src/other.rs": pem}, 1),
-        ("a private key in the allowlisted test file", {"src/gcp_auth.rs": pem}, 0),
-        ("a token inside the allowlisted test file", {"src/gcp_auth.rs": f'T = "{token}"\n'}, 1),
+        ("a private key in the allowlisted test file", {"crates/rivet-core/src/gcp_auth.rs": pem}, 0),
+        ("a token inside the allowlisted test file", {"crates/rivet-core/src/gcp_auth.rs": f'T = "{token}"\n'}, 1),
         ("the Azurite emulator key", {"tests/common/env.rs": f'const C: &str = "{azurite.strip()}";\n'}, 0),
     )
     for name, files, want in cases:

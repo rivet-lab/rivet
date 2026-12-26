@@ -1,0 +1,314 @@
+# ladder
+v1 sqlite 140ca6720d3f4e64 pg v1 ccf4efaaae3758a0
+v2 sqlite b66aca30aa6a9e44 pg v2 004342a91dc481ca
+v3 sqlite 5b3d232ef1ca82d9 pg v3 4db6d0999d61a1a3
+v4 sqlite 0c7a75363a8f5df3 pg v4 af4269089b3535f1
+v5 sqlite 19e3ab0bb5c53ec3 pg v5 fff0ddd6ed12552b
+v6 sqlite 7390d65051f403c7 pg v6 05f564119ca5739a
+v7 sqlite 9863cd9cbc721ac1 pg v7 78297f76e776593d
+v8 sqlite 98e7568aea42d020 pg v8 d0a6be36b97e26d1
+v9 sqlite f56c1ebed0b3671f pg v9 c61d706918f12c24
+v10 sqlite b315d220a9c94cee pg v10 fcb95bb1737bd586
+v11 sqlite a48f83f16e8b7c92 pg v11 996640fd21bc53b3
+v12 sqlite 4013cb83eb74111f pg v12 29bce40863b12bec
+v13 sqlite 8a5a165b9deb34f1 pg v13 623867dcf159f12b
+v14 sqlite a7384911f647c131 pg v14 429cb11563497734
+v15 sqlite 278f7c65eca66797 pg v15 c933762003d5b2e5
+v16 sqlite dd4d1a9ee5044475 pg v16 8cd6afbacc2abfe8
+v17 sqlite 03287e8eeb1b6f4f pg v17 44be046de4dbe27e
+v18 sqlite f0efb24416c8f030 pg v18 2f9a557363f634b1
+v19 sqlite 97d35e9da84db5d2 pg v19 e1e7d394e513b65f
+v20 sqlite a53077495c5c6630 pg v20 68f8b9587ed916db
+v21 sqlite 65dd6b0247ee16ae pg v21 6cc0e3cc40fa0986
+v22 sqlite c6e17cd557dd56f2 pg v22 ea8f139cd8414979
+v23 sqlite 0a8b903edaeda108 pg v23 60d74c50d434c1b8
+v24 sqlite 37a33bc251d42de1 pg v24 15079ac73cb1b793
+v25 sqlite 674991e73575e491 pg v25 d511a5018f5883f3
+v26 sqlite 6b97ba8149e89ce0 pg v26 23578dbdb2ed29da
+v27 sqlite 0682ae99157b9eb9 pg v27 dac6663e284ad720
+v28 sqlite c39b0008c7b6a02b pg v28 65d53e921b08d233
+v29 sqlite a68c784542f4b9fd pg v29 58d8a6c358ba9efa
+v30 sqlite 52090feed4ed264a pg v30 b4aa6094c861c8e9
+v31 sqlite c377fb7533f8a449 pg v31 17a76143ab32ac32
+v32 sqlite 94e2799827c20ba1 pg v32 ec5e796b33201bca
+v33 sqlite 9517e989144e914a pg v33 bfdd56538af71f70
+v34 sqlite b8b5e1f3eb54d018 pg v34 3c6659e958e621f6
+v35 sqlite 814651ab1276de49 pg v35 16fab4f148078d7f
+v36 sqlite 1e46162dde590357 pg v36 2aad839b78b9c91f
+v37 sqlite 9859121b7f6cab87 pg v37 080d797020826d8d
+v38 sqlite e44365ce1d0870ea pg v38 b32639f9f262e519
+v39 sqlite d4a812e7da033a01 pg v39 1ddf957f5901d8f0
+v40 sqlite c0ee987c4b08e72c pg v40 a039e80fc1405711
+# schema
+index export_metrics_one_running_per_run on export_metrics: CREATE UNIQUE INDEX export_metrics_one_running_per_run
+             ON export_metrics(run_id) WHERE status = 'running'
+index idx_chunk_run_export_status on chunk_run: CREATE INDEX idx_chunk_run_export_status
+            ON chunk_run(export_name, status)
+index idx_chunk_run_one_inprogress on chunk_run: CREATE UNIQUE INDEX idx_chunk_run_one_inprogress
+            ON chunk_run(export_name, COALESCE(source, '')) WHERE status='in_progress'
+index idx_chunk_task_run_status on chunk_task: CREATE INDEX idx_chunk_task_run_status ON chunk_task(run_id, status)
+index idx_export_harm_run on export_harm: CREATE INDEX idx_export_harm_run ON export_harm(run_id)
+index idx_export_metrics_export on export_metrics: CREATE INDEX idx_export_metrics_export ON export_metrics(export_name, id DESC)
+index idx_file_log_export on file_log: CREATE INDEX idx_file_log_export ON file_log(export_name, id DESC)
+index idx_file_log_run on file_log: CREATE INDEX idx_file_log_run ON file_log(run_id, file_name)
+index idx_keyset_range_stream on keyset_range: CREATE UNIQUE INDEX idx_keyset_range_stream
+            ON keyset_range(export_name, COALESCE(source, ''), range_index)
+index idx_load_run_target on load_run: CREATE INDEX idx_load_run_target
+            ON load_run(target_table, finished_at DESC)
+index idx_load_spec_version_unit on load_spec_version: CREATE INDEX idx_load_spec_version_unit ON load_spec_version(export_name, unit)
+index idx_run_aggregate_finished on run_aggregate: CREATE INDEX idx_run_aggregate_finished
+            ON run_aggregate(finished_at DESC)
+index idx_run_journal_export on run_journal: CREATE INDEX idx_run_journal_export
+            ON run_journal(export_name, finished_at DESC)
+index idx_run_status_prefix on run_status: CREATE INDEX idx_run_status_prefix ON run_status(prefix)
+index idx_strategy_snapshot_export on strategy_snapshot: CREATE INDEX idx_strategy_snapshot_export
+             ON strategy_snapshot(export_name, id DESC)
+index sqlite_autoindex_cdc_snapshot_1 on cdc_snapshot: 
+index sqlite_autoindex_chunk_run_1 on chunk_run: 
+index sqlite_autoindex_chunk_task_1 on chunk_task: 
+index sqlite_autoindex_export_load_spec_1 on export_load_spec: 
+index sqlite_autoindex_export_load_spec_run_1 on export_load_spec_run: 
+index sqlite_autoindex_export_progression_1 on export_progression: 
+index sqlite_autoindex_export_schema_1 on export_schema: 
+index sqlite_autoindex_export_shape_1 on export_shape: 
+index sqlite_autoindex_export_state_1 on export_state: 
+index sqlite_autoindex_load_run_1 on load_run: 
+index sqlite_autoindex_loaded_source_run_1 on loaded_source_run: 
+index sqlite_autoindex_run_aggregate_1 on run_aggregate: 
+index sqlite_autoindex_run_journal_1 on run_journal: 
+index sqlite_autoindex_run_shape_1 on run_shape: 
+index sqlite_autoindex_run_status_1 on run_status: 
+index sqlite_autoindex_state_lease_1 on state_lease: 
+table cdc_snapshot on cdc_snapshot: CREATE TABLE cdc_snapshot (
+            export_name TEXT NOT NULL,
+            table_name TEXT NOT NULL,
+            prefix TEXT NOT NULL DEFAULT '',
+            run_id TEXT NOT NULL,
+            completed_at TEXT NOT NULL,
+            PRIMARY KEY (export_name, table_name, prefix)
+        )
+table chunk_run on chunk_run: CREATE TABLE chunk_run (
+            run_id TEXT PRIMARY KEY,
+            export_name TEXT NOT NULL,
+            plan_hash TEXT NOT NULL,
+            status TEXT NOT NULL,
+            max_chunk_attempts INTEGER NOT NULL DEFAULT 3,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        , source TEXT)
+table chunk_task on chunk_task: CREATE TABLE chunk_task (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL,
+            chunk_index INTEGER NOT NULL,
+            start_key TEXT NOT NULL,
+            end_key TEXT NOT NULL,
+            status TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            rows_written INTEGER,
+            file_name TEXT,
+            updated_at TEXT NOT NULL,
+            UNIQUE(run_id, chunk_index)
+        )
+table export_harm on export_harm: CREATE TABLE export_harm (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL,
+            export_name TEXT NOT NULL,
+            metric TEXT NOT NULL,
+            delta INTEGER NOT NULL,
+            recorded_at TEXT NOT NULL
+        )
+table export_load_spec on export_load_spec: CREATE TABLE export_load_spec (
+             export_name TEXT NOT NULL,
+             unit TEXT NOT NULL DEFAULT '',
+             source TEXT NOT NULL DEFAULT '',
+             columns_json TEXT,
+             primary_key_json TEXT,
+             key_origin TEXT,
+             run_id TEXT,
+             origin TEXT NOT NULL,
+             captured_at TEXT NOT NULL,
+             PRIMARY KEY (export_name, unit, source)
+         )
+table export_load_spec_run on export_load_spec_run: CREATE TABLE export_load_spec_run (
+            export_name TEXT NOT NULL,
+            unit TEXT NOT NULL DEFAULT '',
+            run_id TEXT NOT NULL,
+            spec_id INTEGER NOT NULL,
+            captured_at TEXT NOT NULL,
+            PRIMARY KEY (export_name, unit, run_id)
+        )
+table export_metrics on export_metrics: CREATE TABLE export_metrics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            export_name TEXT NOT NULL,
+            run_at TEXT NOT NULL,
+            duration_ms INTEGER NOT NULL,
+            total_rows INTEGER NOT NULL,
+            peak_rss_mb INTEGER,
+            status TEXT NOT NULL,
+            error_message TEXT,
+            tuning_profile TEXT,
+            format TEXT,
+            mode TEXT,
+            files_produced INTEGER DEFAULT 0,
+            bytes_written INTEGER DEFAULT 0,
+            retries INTEGER DEFAULT 0,
+            validated INTEGER,
+            schema_changed INTEGER,
+            run_id TEXT
+        , files_committed INTEGER, reconciled INTEGER, source_count INTEGER, quality_passed INTEGER, pg_temp_bytes_delta INTEGER, batch_size INTEGER, batch_size_memory_mb INTEGER, skip_reason TEXT, schema_fingerprint TEXT, chunk_size INTEGER, parallel INTEGER, source_type TEXT, destination_type TEXT, rivet_version TEXT, longest_chunk_ms INTEGER, chunk_key TEXT, error_class TEXT, cursor_min TEXT, cursor_max TEXT, key_descriptor_json TEXT, offending_value TEXT, server_context_json TEXT, bytes_read INTEGER)
+table export_progression on export_progression: CREATE TABLE export_progression (
+            export_name TEXT PRIMARY KEY,
+            last_committed_strategy TEXT,
+            last_committed_cursor TEXT,
+            last_committed_chunk_index INTEGER,
+            last_committed_run_id TEXT,
+            last_committed_at TEXT,
+            last_verified_strategy TEXT,
+            last_verified_cursor TEXT,
+            last_verified_chunk_index INTEGER,
+            last_verified_run_id TEXT,
+            last_verified_at TEXT
+        )
+table export_schema on export_schema: CREATE TABLE export_schema (
+            export_name TEXT PRIMARY KEY,
+            columns_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+table export_shape on export_shape: CREATE TABLE export_shape (
+            export_name TEXT NOT NULL,
+            column_name TEXT NOT NULL,
+            max_byte_len INTEGER NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (export_name, column_name)
+        )
+table export_state on export_state: CREATE TABLE export_state (
+            export_name TEXT NOT NULL,
+            prefix TEXT NOT NULL DEFAULT '',
+            last_cursor_value TEXT,
+            last_run_at TEXT,
+            resume_run_id TEXT,
+            cursor_column TEXT, stream TEXT, resume_owner TEXT, source_schema TEXT, population TEXT, destination TEXT,
+            PRIMARY KEY (export_name, prefix)
+        )
+table file_log on file_log: CREATE TABLE "file_log" (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL,
+            export_name TEXT NOT NULL,
+            file_name TEXT NOT NULL,
+            row_count INTEGER NOT NULL,
+            bytes INTEGER NOT NULL,
+            format TEXT NOT NULL,
+            compression TEXT,
+            created_at TEXT NOT NULL
+        , cursor_high TEXT)
+table keyset_range on keyset_range: CREATE TABLE keyset_range (
+            export_name TEXT NOT NULL,
+            source      TEXT,
+            run_id      TEXT NOT NULL,
+            range_index INTEGER NOT NULL,
+            lo          TEXT,
+            hi          TEXT,
+            done        INTEGER NOT NULL DEFAULT 0,
+            updated_at  TEXT NOT NULL,
+            key_column  TEXT
+        , max_key TEXT)
+table load_run on load_run: CREATE TABLE load_run (
+            load_id TEXT PRIMARY KEY,
+            export_name TEXT NOT NULL,
+            target_table TEXT NOT NULL,
+            warehouse TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            source_run_ids TEXT NOT NULL,
+            rows_loaded INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            finished_at TEXT NOT NULL
+        )
+table load_spec_version on load_spec_version: CREATE TABLE load_spec_version (
+            spec_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            export_name TEXT NOT NULL,
+            unit TEXT NOT NULL DEFAULT '',
+            columns_json TEXT NOT NULL,
+            primary_key_json TEXT,
+            captured_at TEXT NOT NULL
+        )
+table loaded_source_run on loaded_source_run: CREATE TABLE loaded_source_run (
+            target_table TEXT NOT NULL,
+            source_run_id TEXT NOT NULL,
+            load_id TEXT NOT NULL,
+            loaded_at TEXT NOT NULL, source_ident TEXT,
+            PRIMARY KEY (target_table, source_run_id)
+        )
+table run_aggregate on run_aggregate: CREATE TABLE run_aggregate (
+            run_aggregate_id TEXT PRIMARY KEY,
+            started_at TEXT NOT NULL,
+            finished_at TEXT NOT NULL,
+            duration_ms INTEGER NOT NULL,
+            config_path TEXT,
+            parallel_mode TEXT NOT NULL,
+            total_exports INTEGER NOT NULL,
+            success_count INTEGER NOT NULL,
+            failed_count INTEGER NOT NULL,
+            skipped_count INTEGER NOT NULL,
+            total_rows INTEGER NOT NULL,
+            total_files INTEGER NOT NULL,
+            total_bytes INTEGER NOT NULL,
+            details_json TEXT NOT NULL
+        )
+table run_journal on run_journal: CREATE TABLE run_journal (
+            run_id TEXT PRIMARY KEY,
+            export_name TEXT NOT NULL,
+            finished_at TEXT NOT NULL,
+            journal_json TEXT NOT NULL
+        )
+table run_shape on run_shape: CREATE TABLE run_shape (
+             run_id TEXT PRIMARY KEY,
+             shape_json TEXT NOT NULL,
+             recorded_at TEXT NOT NULL
+         )
+table run_status on run_status: CREATE TABLE run_status (
+            run_id      TEXT PRIMARY KEY,
+            export_name TEXT NOT NULL,
+            prefix      TEXT NOT NULL,
+            status      TEXT NOT NULL,
+            started_at  TEXT NOT NULL,
+            finished_at TEXT
+         , source TEXT, plan_id TEXT, stops_on_lost_lease INTEGER)
+table schema_version on schema_version: CREATE TABLE schema_version (
+            version INTEGER NOT NULL
+        )
+table sqlite_sequence on sqlite_sequence: CREATE TABLE sqlite_sequence(name,seq)
+table state_lease on state_lease: CREATE TABLE state_lease (
+            lease_key TEXT PRIMARY KEY,
+            holder TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        )
+table strategy_snapshot on strategy_snapshot: CREATE TABLE strategy_snapshot (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             export_name TEXT NOT NULL,
+             source_schema TEXT,
+             source_table TEXT NOT NULL,
+             row_estimate BIGINT,
+             total_bytes BIGINT,
+             avg_row_bytes BIGINT,
+             chosen_mode TEXT NOT NULL,
+             strategy_kind TEXT,
+             key_column TEXT,
+             chunk_size BIGINT,
+             rivet_version TEXT NOT NULL,
+             captured_at TEXT NOT NULL
+         , catalog_rows INTEGER, density REAL, estimate_method TEXT, probe_k INTEGER, probe_w INTEGER)
+# written
+source key "postgres://db.host:5432/app"
+destination key "b/runs/{date}/{export}/"
+lease file rivet_state.db.lease-orders-s3---b-runs--date--x-y-
+lease file rivet_state.db.lease-orders-s3---b-runs--date--x-y--3a13cd0fca8571e7
+chunk_run: run_id="run-2" | export_name="events" | plan_hash="plan-h" | status="in_progress" | max_chunk_attempts=3 | created_at=<varies> | updated_at=<varies> | source="postgres://db.host:5432/app"
+chunk_task: id=1 | run_id="run-2" | chunk_index=0 | start_key="0" | end_key="99" | status="pending" | attempts=0 | last_error=NULL | rows_written=NULL | file_name=NULL | updated_at=<varies>
+chunk_task: id=2 | run_id="run-2" | chunk_index=1 | start_key="100" | end_key="199" | status="pending" | attempts=0 | last_error=NULL | rows_written=NULL | file_name=NULL | updated_at=<varies>
+export_state: export_name="cdc_all" | prefix="postgres://db.host:5432/app" | last_cursor_value=NULL | last_run_at=<varies> | resume_run_id="run-3" | cursor_column=NULL | stream="[\"public.a\",\"public.b\"]" | resume_owner="cdc" | source_schema="" | population="" | destination=NULL
+export_state: export_name="events" | prefix="postgres://db.host:5432/app" | last_cursor_value=NULL | last_run_at=<varies> | resume_run_id="run-2" | cursor_column=NULL | stream="" | resume_owner="chunked" | source_schema="" | population="" | destination=NULL
+export_state: export_name="orders" | prefix="postgres://db.host:5432/app" | last_cursor_value="2026-12-01 00:00:00" | last_run_at=<varies> | resume_run_id=NULL | cursor_column="updated_at" | stream="public.orders" | resume_owner=NULL | source_schema="public" | population="" | destination="{\"destination\":\"s3://b/runs/{date}/{export}/\",\"format\":\"parquet\"}"
+schema_version: version=40
+sqlite_sequence: name="chunk_task" | seq=2
+sqlite_sequence: name="load_spec_version" | seq=0

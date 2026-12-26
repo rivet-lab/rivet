@@ -57,7 +57,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import stand_health
+from ..pytools import registry
+from . import readiness, stand_health
 from .core import ROOT, Ledger, SkipCause, Proc, checked_exports, isolate_state_db, rivet_bin, run, run_lanes, server_of, strategy_lines
 from .upgrade_matrix import UNIT_ENGINES, UNIT_REMEDY, settle_unit
 
@@ -822,8 +823,8 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
     row, name = (engine, "-", SCEN, store), f"field[{_who(olds)}][{engine}/{variant}/{store}]"
     if not store_up("gcs") or not _bucket():
         return led.skipped(*row, f"{name}: the GCS emulator on :4443 is down", "no fake-gcs", cause=SkipCause.ENV,
-                           target=stand_health.store_target("gcs"))
-    tag = f"{engine[:2]}{_tag(olds)}{baseline[0]}{(how or 'as-run')[0]}{store[:2]}{os.getpid()}"
+                           target=readiness.store_target("gcs"))
+    tag = registry.mint(f"{engine[:2]}{_tag(olds)}{baseline[0]}{(how or 'as-run')[0]}{store[:2]}")
     if state_url:
         state_url = isolate_state_db(state_url, tag) or ""
         if not state_url:
@@ -1112,7 +1113,7 @@ def _warehouse_down(target: str) -> tuple[str, str]:
         return ("" if os.environ.get("BQ_ORACLE_PROJECT") and os.environ.get("BQ_ORACLE_BUCKET") else "no BQ_ORACLE_PROJECT / BQ_ORACLE_BUCKET"), ""
     if _ch("SELECT 1") is None:
         return "ClickHouse on :8123 is down", ""
-    return ("" if store_up("gcs") and _bucket() else "the GCS emulator on :4443 is down"), stand_health.store_target("gcs")
+    return ("" if store_up("gcs") and _bucket() else "the GCS emulator on :4443 is down"), readiness.store_target("gcs")
 
 
 def _together(jobs: list[Callable[[], object]]) -> list:
@@ -1533,7 +1534,7 @@ def _self_test() -> None:
         t0 = book.mark()
         assert not_rivets("loss: 2 rows", t0) == "", "a red the stand did not cause is rivet's"
         assert not_rivets("HTTP 503 from the warehouse", t0) == "a step did not reach the warehouse"
-        assert not_rivets("live test requires Mysql reachable on 127.0.0.1:3306.", t0).startswith("the stand was DOWN")
+        assert not_rivets("RIVET-STAND-DOWN mysql: live test requires Mysql reachable on 127.0.0.1:3306.", t0).startswith("the stand was DOWN")
         book.note(stand_health.WATCH + "state DB", stand_health.down("57P03 recovery"))
         assert not_rivets("loss: 2 rows", t0).startswith("the stand was DOWN (57P03 recovery)"), "a red that ran while the watchdog said DOWN is the stand's"
         clock[0] = 5.0

@@ -10,7 +10,7 @@ The matrix is derived from the workflows in [.github/workflows/](https://github.
 
 | Tier | What runs | Trigger | Wall time budget |
 |---|---|---|---|
-| **PR CI** | unit + integration + named semantic gates | every push and PR to `main` | ~10 min |
+| **PR CI** | unit + integration + generated docs and named-test checks | every push and PR to `main` | ~10 min |
 | **Nightly** | e2e (incl. PG / MySQL / SQL Server CDC, type-golden, type round-trip validators, differential, cli / cfg / path matrices) against live PG / MySQL / SQL Server; full live suite incl. content_load against ~60k-row fixture; pgBouncer profile; MongoDB version matrix (4.4 → 8.0, batch + CDC) | 03:30 UTC cron + manual dispatch | up to 90 min |
 | **Manual** | 1M-row stress, full legacy DB matrix (PG 12–15, MySQL 5.7), wide-table memory benchmarks | operator-invoked from `dev/` scripts | varies |
 
@@ -40,7 +40,7 @@ PR CI defines branch protection — the named gates (`fmt`, `clippy`, `test` —
 | CDC — SQL Server (change tables / from-LSN) | ✅ | ✅ | — | `live_cdc_mssql` |
 | CDC — MongoDB (change stream, replica set) | — | ✅ | — | `live_cdc_mongo` (nightly `mongo-versions`) |
 | CDC engine conformance gate (per-engine × case) | ✅ gate | ✅ | — | `cdc_conformance_gate` (offline; fails on missing engine/case) |
-| Cross-DB parity (PG ↔ MySQL same query) | ✅ | ✅ | — | `live_cross_db_parity` |
+| Cross-DB parity (one seed on every SQL engine) | ✅ | ✅ | — | `live_cross_db_parity` |
 
 ---
 
@@ -79,8 +79,8 @@ PR CI defines branch protection — the named gates (`fmt`, `clippy`, `test` —
 | Backend | PR CI | Nightly | Manual | Notes |
 |---|:---:|:---:|:---:|---|
 | Local filesystem | ✅ | ✅ | ✅ | Default for unit + e2e |
-| S3 (MinIO container) | ✅ | ✅ | partial | `live_destination_parity` |
-| GCS (fake-gcs container) | ✅ | ✅ | partial | `live_destination_parity` |
+| S3 (MinIO container) | ✅ | ✅ | partial | `live_destination_parity`, `live_cross_config` |
+| GCS (fake-gcs container) | ✅ | ✅ | partial | `live_destination_parity`, `live_cross_config` |
 | Azure Blob Storage | ✅ | ✅ | ✅ | Added 0.7.1; live-verified against a real Azure account on 2026-05-21.  SAS token auth added 0.7.2. CI runs the `live_azure_multipart` suite against an Azurite emulator (PR CI + nightly); real-account endpoints remain manual smoke. |
 | stdout | ✅ | ✅ | — | Constrained — rejects chunked + max_file_size |
 
@@ -113,7 +113,7 @@ Per-backend commit contracts: [ADR-0004](adr/0004-destination-write-contracts.md
 | Per-type golden round-trip (PG + MySQL) | ✅ gate | ✅ | — | `live_type_golden` — runs in the nightly `e2e` job (`nightly-live.yml`) with live DBs |
 | Per-type round-trip via oracle (SQL Server) | ✅ gate | ✅ | — | `type_roundtrip::{duckdb,clickhouse}_validates_mssql_type_matrix_parquet` — the e2e job's type round-trip step (DuckDB + ClickHouse readers) |
 | Parquet round-trip | ✅ | ✅ | — | `live_parquet_roundtrip`, `format_golden`, `format_fuzz` |
-| Format writer (CSV + Parquet, row-group golden) | ✅ gate | ✅ | — | `format_golden`, the `Tests` job's stability step |
+| Format writer (CSV + Parquet, row-group golden) | ✅ gate | ✅ | — | `format_golden`, in the `Tests` shards |
 | Type policy + ExportTarget compat (BigQuery) | ✅ | ✅ | — | covered in `live_cli_flags --type-report` |
 
 ---
@@ -125,7 +125,7 @@ Per-backend commit contracts: [ADR-0004](adr/0004-destination-write-contracts.md
 | PostgreSQL | 16 | ✅ | ✅ | Primary target |
 | PostgreSQL | 12, 13, 14, 15 | — | ✅ | `python3 -m dev.pytools.legacy_stand full-matrix`, opt-in compose profile |
 | MySQL | 8.0 | ✅ | ✅ | Primary target |
-| MySQL | 5.7 | — | ✅ | `python3 -m dev.pytools.legacy_stand full-matrix` — known view-syntax gap in `init.sql`, see [reference/compatibility.md](reference/compatibility.md#mysql-57--window-functions) |
+| MySQL | 5.7 | — | ✅ | `python3 -m dev.pytools.legacy_stand full-matrix` — one seed, see [reference/compatibility.md](reference/compatibility.md#mysql-57--one-seed) |
 | SQL Server | 2022 | ✅ | ✅ | Primary target; `e2e` job: the type round-trip step (type matrix) + the live sweep (live_mssql_* recovery/resume/reconcile) |
 | MongoDB | 7.0 | — | ✅ | Primary target; nightly `mongo-versions` matrix (dispatchable) |
 | MongoDB | 4.4, 5.0, 6.0, 8.0 | — | ✅ | Nightly `mongo-versions` matrix (batch + CDC); CDC capability tiers — 4.4/5.0 current-state, 6.0+ full pre-images |

@@ -10,6 +10,7 @@ See docs/seeded-recall.md for what a row means and how to add a seed.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -22,12 +23,11 @@ import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import yaml
-
 from dev.pytools import evidence
-from dev.release_oracle import stand_health
-from dev.release_oracle.core import SKIP_ALLOWED, Ledger, SkipCause, isolate_state_db, nextest_filter, nextest_outcomes, nextest_panics, self_skipped
-from dev.release_oracle.live_modules import EXCLUSIVE_ENV, exclusive_tests, live_modules_env
+from dev.pytools.engine_keys import source_keys
+from dev.release_oracle import stand_health, stand_needs
+from dev.release_oracle.core import SKIP_ALLOWED, Ledger, SkipCause, isolate_state_db, nextest_filter, nextest_outcomes, nextest_panics, read_yaml, self_skipped
+from dev.release_oracle.live_modules import EXCLUSIVE_ENV, exclusive_tests, live_modules_env, state_backends
 from dev.seeded import run_record
 from dev.seeded.patch_seeds import PATCH_SEEDS
 
@@ -57,9 +57,9 @@ def enum_variants(rel: str, name: str, root: Path = ROOT) -> tuple[str, ...]:
 
 
 SCOPES = {
-    "source": enum_variants("src/config/source.rs", "SourceType"),
-    "target": enum_variants("src/config/load.rs", "LoadTargetKind"),
-    "destination": enum_variants("src/config/destination.rs", "DestinationType"),
+    "source": source_keys(),
+    "target": enum_variants("crates/rivet-config/src/config/load.rs", "LoadTargetKind"),
+    "destination": enum_variants("crates/rivet-config/src/config/destination.rs", "DestinationType"),
     "state": ("postgres-state", "sqlite-state"),
 }
 OPTIONAL = ("lib",)
@@ -109,7 +109,52 @@ def host_platform() -> str:
     return "linux" if sys.platform.startswith("linux") else "macos" if sys.platform == "darwin" else sys.platform
 
 
-def parse_manifest(doc: dict, patch_dir: Path = HERE) -> list[Row]:
+PHASE_TABLE = "crates/rivet-core/src/runner.rs"
+PHASE_HOOK = re.compile(r"^\s*\w+ => (\w+), parks: (?:true|false);", re.M)
+RUNNER_TABLE = re.compile(r'=>\s*"[^"]*"\s*\[([^\]]*)\];')
+RUNNER_NAME = re.compile(r"\b(\w+): [A-Z]\w*")
+
+
+def generated_cell(scenario: str, boundary: str, engine: str, root: Path = ROOT) -> str:
+    """The test id `<scenario>::<hook>::<runner>` that the `cells! { body: .. }` table generates in tests/live/<scenario>.rs for a hook of the `UnitPhase` table; ValueError when the file, the hook or the runner's cell is missing."""
+    path = root / "tests" / "live" / f"{scenario}.rs"
+    if not path.is_file():
+        raise ValueError(f"selector scenario {scenario!r}: no tests/live/{scenario}.rs")
+    text = path.read_text()
+    if not re.search(r"\bcells!\s*\{\s*body:", text):
+        raise ValueError(f"selector {scenario}/{boundary}: tests/live/{scenario}.rs unfolds no `cells! {{ body: .. }}` cells")
+    table = root / PHASE_TABLE
+    hooks = PHASE_HOOK.findall(table.read_text()) if table.is_file() else []
+    if boundary not in hooks:
+        raise ValueError(f"selector {scenario}/{boundary}: {PHASE_TABLE} has no `{boundary}` crash point (it has {hooks})")
+    runners = [n for group in RUNNER_TABLE.findall(text) for n in RUNNER_NAME.findall(group)]
+    if engine not in runners:
+        raise ValueError(f"selector {scenario}/{boundary}: tests/live/{scenario}.rs generates no cell for engine {engine!r}")
+    return f"{scenario}::{boundary}::{engine}"
+
+
+def selector_cells(selectors: object, engine: str, scope: tuple[str, ...], where: str, default_engines: object, root: Path = ROOT) -> list[str]:
+    """The cells a list of `{scenario, boundary, engines: all|[names]}` selectors names for `engine`; a selector without `engines:` takes `default_engines`."""
+    if not isinstance(selectors, list):
+        raise ValueError(f"{where}: `cells:` is a list")
+    out: list[str] = []
+    for sel in selectors:
+        if not isinstance(sel, dict):
+            out.append(str(sel))
+            continue
+        if not {"scenario", "boundary"} <= set(sel) or set(sel) - {"scenario", "boundary", "engines"}:
+            raise ValueError(f"{where}: a cell selector is `scenario:`, `boundary:` and optionally `engines:`, not {sorted(sel)}")
+        engines = sel.get("engines", default_engines)
+        named = list(scope) if engines == "all" else [engines] if isinstance(engines, str) else list(engines or [])
+        bad = [e for e in named if e not in scope]
+        if bad:
+            raise ValueError(f"{where}: selector engines {bad} are outside the scope")
+        if engine in named:
+            out.append(generated_cell(str(sel["scenario"]), str(sel["boundary"]), engine, root))
+    return out
+
+
+def parse_manifest(doc: dict, patch_dir: Path = HERE, root: Path = ROOT) -> list[Row]:
     """The manifest's seed x engine rows; raises ValueError naming the first malformed entry."""
     rows: list[Row] = []
     names: set[str] = set()
@@ -134,18 +179,22 @@ def parse_manifest(doc: dict, patch_dir: Path = HERE) -> list[Row]:
                     raise ValueError(f"seed {name}/{eng}: `na:` takes a reason of at least {MIN_NA_REASON} characters and nothing else")
                 rows.append(Row(name, eng, na=str(e["na"]).strip()))
                 continue
-            patch, cells = e.get("patch", s.get("patch")), e.get("cells")
+            patch = e.get("patch", s.get("patch"))
             platform = e.get("platform", s.get("platform"))
             switch = e.get("switch", s.get("switch"))
             if platform is not None and platform not in PLATFORMS:
                 raise ValueError(f"seed {name}/{eng}: platform must be one of {list(PLATFORMS)}")
             if switch and patch:
                 raise ValueError(f"seed {name}/{eng}: a `switch:` row has no `patch:` — one source for the defect")
-            if not (patch or switch) or not isinstance(cells, list):
+            if not (patch or switch) or ("cells" not in e and not s.get("cells")):
                 raise ValueError(f"seed {name}/{eng}: needs a patch (or a `switch:`) and a `cells:` list, or `na:`")
             if patch and not (patch_dir / patch).is_file():
                 raise ValueError(f"seed {name}/{eng}: patch {patch} does not exist under {patch_dir}")
-            rows.append(Row(name, eng, patch, tuple(str(c) for c in cells), platform=platform, switch=switch))
+            cells = (selector_cells(e["cells"], eng, scope, f"seed {name}/{eng}", eng, root) if "cells" in e
+                     else selector_cells(s["cells"], eng, scope, f"seed {name} cells", "all", root))
+            if "cells" not in e and not cells:
+                raise ValueError(f"seed {name}/{eng}: no seed-level selector names this engine — give it `cells:` or `na:`")
+            rows.append(Row(name, eng, patch, tuple(cells), platform=platform, switch=switch))
     if not rows:
         raise ValueError("the manifest declares no seeds")
     return rows
@@ -153,10 +202,18 @@ def parse_manifest(doc: dict, patch_dir: Path = HERE) -> list[Row]:
 
 def unknown_cells(rows: list[Row], root: Path = ROOT) -> list[tuple[Row, str]]:
     """Declared cells with no `fn <name>(` in the tree — a renamed test would otherwise grade as absent forever."""
-    live, lib = (_fn_names(root / tree) for tree in ("tests", "src"))
+    live = _fn_names(root / "tests").union(*(_fn_names(d) for d in sorted(root.glob("crates/*/tests"))))
+    lib = _fn_names(root / "src") | _fn_names(root / "crates")
     out = []
     for r in rows:
         for c in r.cells:
+            if "::" in c:
+                scenario, boundary, engine = c.split("::")
+                try:
+                    generated_cell(scenario, boundary, engine, root)
+                except ValueError:
+                    out.append((r, c))
+                continue
             names, name = (lib, c[len(LIB):]) if c.startswith(LIB) else (live, c)
             if name not in names:
                 out.append((r, c))
@@ -167,9 +224,9 @@ SWITCH_SITE = re.compile(r'\bseeded!\(\s*"([^"]+)"')
 
 
 def switch_sites(root: Path = ROOT) -> dict[str, int]:
-    """Each `seeded!("<name>", ..)` switch in src/ and how many sites carry it."""
+    """Each `seeded!("<name>", ..)` switch in src/ and crates/ and how many sites carry it."""
     found: dict[str, int] = {}
-    for f in sorted((root / "src").rglob("*.rs")):
+    for f in sorted(p for d in ("src", "crates") for p in (root / d).rglob("*.rs")):
         for name in SWITCH_SITE.findall(f.read_text()):
             found[name] = found.get(name, 0) + 1
     return found
@@ -217,15 +274,36 @@ def stale_message(seed: str, patch_text: str, git_out: str) -> str:
     return f"seed {seed} no longer applies to {', '.join(named)}: update the patch"
 
 
+@functools.cache
+def spellings(cell: str) -> tuple[str, ...]:
+    """The test names a manifest cell stands for: its own, and for a `state_cells!` body one per state backend."""
+    bare = cell.removeprefix(LIB)
+    return bare, *(f"{bare}::{label}" for label, _ in state_backends())
+
+
+def is_cell(path: str, cell: str) -> bool:
+    """Whether the test at `path` is this cell: the whole path or a whole-segment suffix of it is one of its spellings."""
+    return any(path == n or path.endswith("::" + n) for n in spellings(cell))
+
+
+def skip_keys(skipped: dict[str, str], cell: str) -> list[str]:
+    """The self-skip records (`module::fn`) that are this cell."""
+    return [k for k in skipped if is_cell(k, cell)]
+
+
+def drop_skips(skipped: dict[str, str], cell: str) -> None:
+    """Forget the self-skip records of `cell`, before its re-run writes its own."""
+    for k in skip_keys(skipped, cell):
+        del skipped[k]
+
+
 def cell_outcomes(out: str, skipped: dict[str, str], cells: tuple[str, ...]) -> dict[str, str]:
     """Each cell's verdict in one nextest run: PASS, FAIL (a failed test), STAND (every failure is the stand's own panic), SKIP (self-skipped), ABSENT, or the raw status of a test nextest stopped (TIMEOUT, ABORT, ...)."""
     final = nextest_outcomes(out)
     panics = nextest_panics(out)
-    skip_names = {k.split("::")[-1] for k in skipped}
     res: dict[str, str] = {}
     for c in cells:
-        bare = c.removeprefix(LIB)
-        named = [(n, s) for n, s in final.items() if n == bare or n.endswith("::" + bare)]
+        named = [(n, s) for n, s in final.items() if is_cell(n, c)]
         seen = [s for _, s in named]
         failed = [n for n, s in named if s == "FAIL" or s.startswith("FAIL ")]
         if not seen:
@@ -235,7 +313,7 @@ def cell_outcomes(out: str, skipped: dict[str, str], cells: tuple[str, ...]) -> 
         elif any(s not in ("PASS", "LEAK") for s in seen):
             res[c] = next(s for s in seen if s not in ("PASS", "LEAK"))
         else:
-            res[c] = "SKIP" if bare in skip_names else "PASS"
+            res[c] = "SKIP" if skip_keys(skipped, c) else "PASS"
     return res
 
 
@@ -258,7 +336,7 @@ def grade(row: Row, control: dict[str, str], seeded: dict[str, str] | None,
     if hit and not red:
         return Verdict(row, STAND_DOWN, f"cell(s) {', '.join(hit)} failed on the stand's own panic, so no catch or miss is read")
     if not green and all(control.get(c) == "SKIP" for c in row.cells):
-        why = "; ".join(f"{c}: {(skipped or {}).get(c, 'skipped')}" for c in row.cells)
+        why = "; ".join(f"{c}: {'; '.join((skipped or {}).get(k, 'skipped') for k in skip_keys(skipped or {}, c)) or 'skipped'}" for c in row.cells)
         return Verdict(row, NOT_GRADED_HERE, f"every declared cell skipped on this stand ({why})")
     if not green:
         said = ", ".join(f"{c}={control.get(c, 'ABSENT')}" for c in row.cells)
@@ -382,17 +460,17 @@ class Cargo:
         self.skipped: dict[str, str] = {}
 
     def binaries(self, cells) -> list[str]:
-        """The nextest binary flags these cells need: `--lib` for `lib:` cells, else the top-level tests/<name>.rs defining the cell, else offline_suite for a cell under tests/offline, else live_suite."""
+        """The nextest binary flags these cells need: `--lib` for `lib:` cells, else the top-level tests/<name>.rs or crates/*/tests/<name>.rs defining the cell, else offline_suite for a cell under tests/offline, else live_suite."""
         if not cells:
             return ["--lib"]
-        tops = sorted((self.tree / "tests").glob("*.rs"))
+        tops = sorted((self.tree / "tests").glob("*.rs")) + sorted(self.tree.glob("crates/*/tests/*.rs"))
         offline = "\n".join(f.read_text() for f in sorted((self.tree / "tests" / "offline").glob("*.rs")))
         picked: list[tuple[str, ...]] = []
         for c in cells:
             if c.startswith(LIB):
                 one: tuple[str, ...] = ("--lib",)
             else:
-                owner = [f.stem for f in tops if re.search(rf"\bfn {re.escape(c)}\(", f.read_text())]
+                owner = [] if "::" in c else [f.stem for f in tops if re.search(rf"\bfn {re.escape(c)}\(", f.read_text())]
                 if not owner and re.search(rf"\bfn {re.escape(c)}\(", offline):
                     owner = ["offline_suite"]
                 one = ("--test", owner[0] if owner else "live_suite")
@@ -450,19 +528,19 @@ class Cargo:
             skip_log = log.with_suffix(f"{tag}.skips")
             skip_log.write_text("")
             p = sh([*self.nextest(["run"], group), "--run-ignored", "all", "--no-fail-fast", "--retries", "0", *threads,
-                    "-E", nextest_filter([c.removeprefix(LIB) for c in group])],
+                    "-E", nextest_filter([n for c in group for n in spellings(c)])],
                    cwd=self.tree, env={**self.env, **extra, **env, "RIVET_SKIP_LOG": str(skip_log)})
             (log if not tag else log.with_suffix(f"{tag}.log")).write_text(p.stdout)
             skipped = self_skipped(skip_log)
-            return cell_outcomes(p.stdout, skipped, tuple(group)), {k.split("::")[-1]: v for k, v in skipped.items()}
+            return cell_outcomes(p.stdout, skipped, tuple(group)), skipped
 
         out, why = again(cells, "", {})
-        owed = [c for c in cells if self.again and out.get(c) == "SKIP" and self.again[0] in why.get(c.removeprefix(LIB), "")]
+        owed = [c for c in cells if self.again and out.get(c) == "SKIP" and any(self.again[0] in why[k] for k in skip_keys(why, c))]
         if owed:
             second, second_why = again(owed, ".again", self.again[1])
             out.update(second)
             for c in owed:
-                why.pop(c.removeprefix(LIB), None)
+                drop_skips(why, c)
             why.update(second_why)
         for leg, tag, env in ((owed, ".stand.again", self.again[1] if self.again else {}), ([c for c in cells if c not in owed], ".stand", {})):
             stood = [c for c in leg if out.get(c) == STAND]
@@ -470,9 +548,25 @@ class Cargo:
                 second, second_why = again(stood, tag, env)
                 out.update(second)
                 for c in stood:
-                    why.pop(c.removeprefix(LIB), None)
+                    drop_skips(why, c)
                 why.update(second_why)
         return out, why
+
+
+def stand_refusal(cargo: Cargo, cells: list[str], sleep=time.sleep) -> str:
+    """Why the built live_suite cells among `cells` cannot start ("" = they can); `lib:` and offline cells declare nothing and are never run to ask."""
+    live = [c for c in cells if cargo.binaries([c]) == ["--test", "live_suite"]]
+    if not live:
+        return ""
+
+    def nextest(args, env: dict[str, str]) -> tuple[int, str]:
+        """One run of the built live_suite under the cargo env plus `env`."""
+        p = sh([*cargo.nextest(["run"], live), "--retries", "0", *args], cwd=cargo.tree, env={**cargo.env, **env})
+        return p.returncode, p.stdout
+
+    named = [n for c in live for n in spellings(c)]
+    return stand_needs.ask(nextest, {}, [("", n) for n in named], {}, again=cargo.again[1] if cargo.again else None,
+                           only=f"binary(=live_suite) & ({nextest_filter(named)})", sleep=sleep).refusal
 
 
 def recompiled(build_out: str) -> bool:
@@ -485,11 +579,27 @@ def recompiled(build_out: str) -> bool:
 
 def gate_ceiling(key: str, matrix: Path = GATE_MATRIX) -> int:
     """The gate matrix's integer bound `key` on the `seeded_recall` row."""
-    rows = (yaml.safe_load(matrix.read_text()) or {}).get("infra") or []
+    rows = (read_yaml(matrix) or {}).get("infra") or []
     row = next((r for r in rows if r.get("id") == "seeded_recall"), None)
     if row is None or not isinstance(row.get(key), int):
         raise SystemExit(f"{matrix}: the seeded_recall row names no integer {key}")
     return row[key]
+
+
+class StrictLedger(Ledger):
+    """The ledger of a recall run on its own: a ✗ line that records no row, such as a cell red on the unpatched tree, makes the run red too."""
+
+    said_bad = False
+
+    def bad(self, msg: str) -> None:
+        """Print the ✗ and remember it."""
+        self.said_bad = True
+        super().bad(msg)
+
+    @property
+    def red(self) -> bool:
+        """Red on a failed row or on any ✗ line."""
+        return self.said_bad or super().red
 
 
 def record(led: Ledger, out: list[Verdict], ceiling: int | None = None, owed_fails: bool = False) -> bool:
@@ -646,11 +756,26 @@ def grade_seeds(led: Ledger, live: list[Row], control: dict[str, str], control_s
 
 def control_line(led: Ledger, label: str, cell: str, verdict: str, skipped: dict[str, str]) -> None:
     """One control cell's line: green on PASS, a named skip on a self-skip `SKIP_ALLOWED` lists, red otherwise."""
-    keys = [k for k in skipped if k.split("::")[-1] == cell.removeprefix(LIB)]
+    keys = skip_keys(skipped, cell)
     if verdict == "SKIP" and keys and all(k in SKIP_ALLOWED for k in keys):
         led.skip(f"{label} {cell}: SKIP, listed in SKIP_ALLOWED: {SKIP_ALLOWED[keys[0]]}")
     else:
         (led.ok if verdict == "PASS" else led.bad)(f"{label} {cell}: {verdict}")
+
+
+def control_run(led: Ledger, cargo: Cargo, cells: list[str], log: Path, label: str, known_skips: dict[str, str],
+                book: stand_health.Book) -> tuple[str, dict[str, str], dict[str, str], stand_health.StandVerdict]:
+    """(refusal, verdicts, skips, stand) of the control run of `cells`: the only way to one, and none runs while a server they need is down."""
+    if refused := stand_refusal(cargo, cells):
+        led.bad(refused)
+        return refused, {}, {}, stand_health.ALIVE
+    since = book.mark()
+    control = cargo.run(cells, log)
+    stand = book.judge("", since)
+    skips = {**known_skips, **cargo.skipped}
+    for c, v in control.items():
+        control_line(led, label, c, v, skips)
+    return "", control, skips, stand
 
 
 def grade_switches(led: Ledger, live: list[Row], control_skips: dict[str, str], cargo: Cargo, logs: Path,
@@ -663,12 +788,9 @@ def grade_switches(led: Ledger, live: list[Row], control_skips: dict[str, str], 
     if b.returncode != 0:
         led.bad(f"the `seeded` build does not build (see {logs / 'switched.build.log'})")
         return {r: grade(r, {}, None) for r in live}
-    since = book.mark()
-    control = cargo.run(cells, logs / "switched.control.log")
-    control_stand = stand_health.judge("", since)
-    skips = {**control_skips, **cargo.skipped}
-    for c, v in control.items():
-        control_line(led, "switched control", c, v, skips)
+    refused, control, skips, control_stand = control_run(led, cargo, cells, logs / "switched.control.log", "switched control", control_skips, book)
+    if refused:
+        return {r: Verdict(r, STAND_DOWN, refused) for r in live}
     out: dict[Row, Verdict] = {}
     for switch in sorted({r.switch for r in live}):
         group = [r for r in live if r.switch == switch]
@@ -728,17 +850,15 @@ def recall(led: Ledger, rows: list[Row], *, complete: bool = True, owed_fails: b
         if b.returncode != 0:
             led.bad(f"the unpatched tree does not build (see {logs / 'control.build.log'})")
         else:
-            since = stand_health.BOOK.mark()
-            control = cargo.run(control_cells, logs / "control.log")
-            control_stand = stand_health.judge("", since)
-            control_skips = dict(cargo.skipped)
-            for c, v in control.items():
-                control_line(led, "control", c, v, control_skips)
+            refused, control, control_skips, control_stand = control_run(led, cargo, control_cells, logs / "control.log", "control", {}, stand_health.BOOK)
+            if refused:
+                verdicts.update({r: Verdict(r, STAND_DOWN, refused) for r in live})
+                live = []
 
     verdicts.update(grade_seeds(led, live, control, control_skips, workers, logs, control_stand=control_stand))
 
     out = [verdicts.get(r) or grade(r, control, {}, control_skips, control_stand) for r in rows]
-    green = record(led, out, owed_fails=owed_fails)
+    green = record(led, out, owed_fails=owed_fails) and not (isinstance(led, StrictLedger) and led.red)
     dirty = evidence.tree_dirty(ROOT)
     run_record.append_run(base / run_record.RUNS_FILE, sha=sha, complete=complete, green=green, dirty=dirty,
                           seeds=sorted({r.seed for r in rows}), not_graded_here=sum(v.status == NOT_GRADED_HERE for v in out))
@@ -764,6 +884,11 @@ def render(verdicts: list[Verdict]) -> str:
         if v.status != CAUGHT:
             lines.append(f"  {v.status:<10} {v.row.seed} × {v.row.engine}: {v.detail}")
     return "\n".join(lines)
+
+
+def live_cells(rows: list[Row]) -> list[str]:
+    """The cells `rows` run here that are not `lib:`: the ones the stand preflight may ask servers for."""
+    return sorted({c for r in rows if not r.na and r.platform in (None, host_platform()) for c in r.cells if not c.startswith(LIB)})
 
 
 def platform_rows(rows: list[Row]) -> list[Row]:
@@ -890,7 +1015,7 @@ def pool_self_test() -> None:
 def switch_self_test() -> None:
     """The switch seam: a row and a source site must name each other, a stray RIVET_SEED never reaches a clean build, no gate flag turns the feature on."""
     import tempfile
-    rows = parse_manifest(yaml.safe_load(MANIFEST.read_text()))
+    rows = parse_manifest(read_yaml(MANIFEST))
     assert any(r.switch for r in rows), "no row declares a switch"
     assert switch_problems(rows) == [], switch_problems(rows)
     with tempfile.TemporaryDirectory() as d:
@@ -912,9 +1037,117 @@ def switch_self_test() -> None:
     assert not flagged, f"--all-features turns the `seeded` feature on: {flagged}"
 
 
+def stand_gate_self_test() -> None:
+    """A switched build whose stand is down runs no cell and grades every row STAND-DOWN; a `lib:` cell is never run to ask."""
+    from unittest import mock
+
+    ran: list[list[str]] = []
+
+    class Fake:
+        tree, env, again, skipped = Path("/t"), {}, None, {}
+
+        def binaries(self, cells):
+            return ["--lib"] if cells[0].startswith(LIB) else ["--test", "live_suite"]
+
+        def nextest(self, verb, cells):
+            return ["cargo", "nextest", *verb]
+
+        def build(self, cells, log):
+            return subprocess.CompletedProcess([], 0, "")
+
+        def run(self, cells, log):
+            raise AssertionError("a cell ran on a stand that is down")
+
+    def scripted(argv, cwd=None, env=None, timeout=None):
+        ran.append(list(argv))
+        asked = env["RIVET_STAND_NEEDS"]
+        said = "RIVET-STAND-NEEDS live_a::t1 oracle" if asked == "list" else "RIVET-STAND-DOWN oracle: refused"
+        return subprocess.CompletedProcess(argv, 0, f"        PASS [   0.2s] (1/1) rivet-cli::live_suite live_a::t1\n    {said}\n")
+
+    real_sh = globals()["sh"]
+    globals()["sh"] = scripted
+    try:
+        assert stand_refusal(Fake(), ["lib:t0"]) == "" and not ran, "a `lib:` cell would run for real when asked"
+        row = Row("s", "oracle", switch="s", cells=("t1",))
+        got = stand_refusal(Fake(), ["t1", "lib:t0"], sleep=lambda s: None)
+        assert got.startswith("STAND-DOWN: ") and "oracle: refused; needed by 1 cell(s) (live_a::t1)" in got, got
+        assert "binary(=live_suite)" in " ".join(ran[0]) and "t0" not in " ".join(ran[0]), ran[0]
+        with mock.patch.object(stand_needs.readiness, "RETRY_SECS", 0.0):
+            out = grade_switches(Ledger(colour=False), [row], {}, Fake(), Path("/l"), book=stand_health.Book())
+    finally:
+        globals()["sh"] = real_sh
+    assert [(v.status, v.row) for v in out.values()] == [(STAND_DOWN, row)], out
+
+
+def selector_self_test() -> None:
+    """The cell selector: one `{scenario, boundary, engines}` entry names the generated cell of each engine it covers, and a stale one is refused."""
+    import tempfile
+    macro = 'cells! {\n    body: cell, engine: E;\n    Postgres => "live: x" [postgres: Postgres];\n    Mongo => "live: y" [mongo: MongoKeyset, mongo_single: MongoSingle];\n}\n'
+    table = ("for_each_unit_phase {\n    SourceRead => first, parks: true;\n    FileWrite => second, parks: false;\n}\n")
+    why = "the code path does not exist on this engine"
+    sel = {"scenario": "scn", "boundary": "first"}
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "tests" / "live").mkdir(parents=True)
+        (root / PHASE_TABLE).parent.mkdir(parents=True)
+        (root / "tests" / "live" / "scn.rs").write_text(macro)
+        (root / PHASE_TABLE).write_text(table)
+        assert generated_cell("scn", "second", "mongo_single", root) == "scn::second::mongo_single"
+
+        def seed(**kw):
+            """A one-seed manifest over the source scope, every engine N/A unless `kw` overrides it."""
+            engines = {e: {"na": why} for e in SCOPES["source"]}
+            engines.update(kw.pop("engines", {}))
+            return {"seeds": [{"name": "s", "scope": "source", "switch": "sw", **kw, "engines": engines}]}
+
+        rows = {r.engine: r for r in parse_manifest(seed(cells=[{**sel, "engines": ["postgres", "mongo"]}],
+                                                         engines={"postgres": {}, "mongo": {}}), root=root)}
+        assert rows["postgres"].cells == ("scn::first::postgres",) and rows["mongo"].cells == ("scn::first::mongo",), rows
+        every = parse_manifest(seed(cells=[{**sel, "engines": "all"}], engines={e: {} for e in ("postgres", "mongo")}), root=root)
+        assert {r.engine: r.cells for r in every if r.cells} == {"postgres": ("scn::first::postgres",), "mongo": ("scn::first::mongo",)}
+        own = parse_manifest(seed(engines={"postgres": {"cells": ["t1", sel, {**sel, "boundary": "second"}]}}), root=root)
+        assert own[0].cells == ("t1", "scn::first::postgres", "scn::second::postgres"), "a selector in an engine's own list is for that engine"
+        for label, doc, want in (
+                ("an engine no selector names", seed(cells=[{**sel, "engines": ["mongo"]}], engines={"postgres": {}}), "no seed-level selector names this engine"),
+                ("a crash point the table lacks", seed(cells=[{**sel, "boundary": "third"}], engines={"postgres": {}}), "has no `third` crash point"),
+                ("an engine the macro lacks", seed(cells=[{**sel, "engines": ["mysql"]}], engines={"mysql": {}}), "generates no cell for engine 'mysql'"),
+                ("a scenario with no file", seed(cells=[{**sel, "scenario": "nope"}], engines={"postgres": {}}), "no tests/live/nope.rs"),
+                ("a selector that is not whole", seed(cells=[{"scenario": "scn"}], engines={"postgres": {}}), "`scenario:`, `boundary:`"),
+                ("an engine outside the scope", seed(cells=[{**sel, "engines": ["oracel"]}], engines={"postgres": {}}), "outside the scope")):
+            try:
+                parse_manifest(doc, root=root)
+            except ValueError as e:
+                assert want in str(e), (label, str(e))
+            else:
+                raise AssertionError(f"{label} was accepted")
+        row = Row("s", "postgres", None, ("scn::first::postgres",), switch="sw")
+        assert unknown_cells([row], root) == []
+        (root / "tests" / "live" / "scn.rs").write_text(macro.replace("cells! {", "other! {"))
+        assert [c for _, c in unknown_cells([row], root)] == ["scn::first::postgres"], "a removed unfolding leaves its cell unknown"
+        (root / "tests" / "live" / "scn.rs").write_text(macro)
+        (root / PHASE_TABLE).write_text(table.replace("first", "renamed"))
+        assert [c for _, c in unknown_cells([row], root)] == ["scn::first::postgres"], "a hook renamed in the table leaves its cell unknown"
+    log = "        PASS [   1.0s] (1/2) rivet::live_suite m::first::postgres\n        FAIL [   1.0s] (2/2) rivet::live_suite m::second::postgres\n"
+    assert cell_outcomes(log, {}, ("m::first::postgres", "m::second::postgres", "m::third::postgres")) == \
+        {"m::first::postgres": "PASS", "m::second::postgres": "FAIL", "m::third::postgres": "ABSENT"}, "the same engine under two boundaries is two cells"
+    both = "        PASS [   1.0s] (1/2) rivet::live_suite m::t1::sqlite\n        {} [   1.0s] (2/2) rivet::live_suite m::t1::postgres\n"
+    assert cell_outcomes(both.format("PASS"), {}, ("t1", "t")) == {"t1": "PASS", "t": "ABSENT"}, "a state_cells! body is graded by the test of each backend"
+    assert cell_outcomes(both.format("FAIL"), {}, ("t1",)) == {"t1": "FAIL"} and cell_outcomes(both.format("PASS"), {"m::t1::postgres": "no state"}, ("t1",)) == {"t1": "SKIP"}
+    assert is_cell("m::t1", "t1") and not is_cell("m::xt1::sqlite", "t1") and not is_cell("m::t1::other", "t1"), "a whole path segment and a known backend"
+    skips = {"m::first::postgres": "no stand"}
+    assert skip_keys(skips, "m::first::postgres") == ["m::first::postgres"] and skip_keys(skips, "m::second::postgres") == []
+    assert skip_keys({"live_a::t1": "x"}, "t1") == ["live_a::t1"] and skip_keys({"live_a::t1": "x"}, "1") == [], "a whole path segment, never a suffix"
+    assert cell_outcomes(log, {"m::first::postgres": "no stand"}, ("m::first::postgres",)) == {"m::first::postgres": "SKIP"}
+    gone = dict(skips)
+    drop_skips(gone, "m::first::postgres")
+    assert gone == {}
+    real = parse_manifest(read_yaml(MANIFEST))
+    assert any(c == "resilience_batch_crash::after_file_write::postgres" for r in real for c in r.cells), "the standing batch-crash seeds name their generated cells"
+
+
 def patch_form_self_test() -> None:
     """The patch-form freeze: the real manifest matches the ledger, a new patch seed, a stale ledger line and an undated reason are each named."""
-    rows = parse_manifest(yaml.safe_load(MANIFEST.read_text()))
+    rows = parse_manifest(read_yaml(MANIFEST))
     assert not patch_form_problems(rows, PATCH_SEEDS), "\n".join(patch_form_problems(rows, PATCH_SEEDS))
     assert PATCH_SEEDS, "the ledger lists no patch seed"
     new = Row("brand-new", "postgres", "brand-new/shared.patch", ("c",))
@@ -979,8 +1212,8 @@ def self_test() -> int:
                 assert f"missing ['{drop}']" in str(e), str(e)
             else:
                 raise AssertionError(f"a {scope} seed that leaves out {drop} was accepted")
-    for scope, rel, name in (("source", "src/config/source.rs", "SourceType"), ("target", "src/config/load.rs", "LoadTargetKind"),
-                             ("destination", "src/config/destination.rs", "DestinationType")):
+    for scope, rel, name in (("source", "crates/rivet-core/src/engine.rs", "SourceType"), ("target", "crates/rivet-config/src/config/load.rs", "LoadTargetKind"),
+                             ("destination", "crates/rivet-config/src/config/destination.rs", "DestinationType")):
         assert SCOPES[scope] == enum_variants(rel, name), (scope, SCOPES[scope])
     assert {"bigquery", "snowflake", "clickhouse"} <= set(SCOPES["target"]) and {"s3", "gcs", "azure"} <= set(SCOPES["destination"])
     with tempfile.TemporaryDirectory() as d:
@@ -1029,6 +1262,9 @@ def self_test() -> int:
         probe = Cargo.__new__(Cargo)
         probe.tree = Path(td)
         assert probe.binaries(["offline_cell", "live_cell", "lib:u1"]) == ["--test", "top_level", "--test", "live_suite", "--lib"]
+        (Path(td) / "crates" / "k" / "tests").mkdir(parents=True)
+        (Path(td) / "crates" / "k" / "tests" / "moved.rs").write_text("fn crate_cell() {}\n")
+        assert probe.binaries(["crate_cell"]) == ["--test", "moved"], probe.binaries(["crate_cell"])
         assert probe.binaries(["live_cell", "other_live"]) == ["--test", "live_suite"]
         assert probe.binaries([]) == ["--lib"]
         (Path(td) / "src").mkdir()
@@ -1060,7 +1296,7 @@ def self_test() -> int:
     stood = ("        FAIL [   0.2s] (1/2) rivet-cli::live_suite live_a::t1\n"
              "        FAIL [   0.2s] (2/2) rivet-cli::live_suite live_a::t2\n"
              "  stderr ───\n\n    thread 'live_a::t1' panicked at tests/common/env.rs:1:1:\n"
-             "    live test requires Postgres reachable on 127.0.0.1:5433.\n\n"
+             "    RIVET-STAND-DOWN postgres-state: live test requires Postgres reachable on 127.0.0.1:5433.\n\n"
              "    thread 'live_a::t2' panicked at tests/x.rs:2:2:\n    assertion `left == right` failed\n")
     assert cell_outcomes(stood, {}, ("t1", "t2")) == {"t1": STAND, "t2": "FAIL"}, cell_outcomes(stood, {}, ("t1", "t2"))
     crashed = ("        FAIL [   0.2s] (1/5) rivet-cli::live_suite live_a::t1\n"
@@ -1081,6 +1317,7 @@ def self_test() -> int:
                "      - COUNT(*): source 10, delivered 6\n\n"
                "    thread 'live_a::t4' panicked at tests/x.rs:2:2:\n    Connection reset by peer (os error 104)\n\n"
                "    thread 'live_a::t5' panicked at tests/x.rs:3:3:\n    assertion `left == right` failed\n")
+    real_seed = parse_manifest(read_yaml(MANIFEST))[0].seed
     spoke = Ledger(colour=False)
     spoke._buf = []
     with mock.patch.dict(SKIP_ALLOWED, {"live_a::listed": "why", "live_a::twin": "why"}):
@@ -1088,6 +1325,17 @@ def self_test() -> int:
             control_line(spoke, "control", cell, verdict, {"live_a::listed": "r", "live_a::other": "r", "live_a::twin": "r", "live_b::twin": "r"})
     assert [line.split()[0] for line in spoke._buf] == ["⊘", "✗", "✗", "✓", "✗"], \
         f"a control skip is named only when every cell of that name is in SKIP_ALLOWED: {spoke._buf}"
+    for verdict, red in (("PASS", False), ("FAIL", True), ("ABSENT", True)):
+        alone = StrictLedger(colour=False)
+        control_line(alone, "control", "t1", verdict, {})
+        assert alone.red is red, f"a cell {verdict} on the unpatched tree reads red={alone.red} in a recall run on its own"
+
+        def one_control(led: Ledger, *_: object, verdict: str = verdict, **__: object) -> None:
+            """A recall that runs one control cell and records no row."""
+            control_line(led, "control", "t1", verdict, {})
+
+        with mock.patch.dict(globals(), {"recall": one_control}):
+            assert main(["--seeds", real_seed]) == int(red), f"the exit code of a run whose control cell is {verdict}"
     cells = ("t1", "t2", "t3", "t4", "t5")
     assert cell_outcomes(crashed, {}, cells) == {"t1": STAND, "t2": STAND, "t3": "FAIL", "t4": "FAIL", "t5": "FAIL"}, \
         "a red whose panic is the oracle's own crash graded nothing, a disagreement or a product io error is a verdict"
@@ -1106,10 +1354,10 @@ def self_test() -> int:
         green = record(led, [Verdict(pg, CAUGHT, "t2"), Verdict(Row("s", "mysql", "p", ()), status, "x"),
                              Verdict(Row("s", "mongo", na="x"), NA, "x")], ceiling=0)
         assert led.red and not green and [c.status.name for c in led.cells] == ["PASS", "FAIL", "NA"], (status, led.cells)
-    real = parse_manifest(yaml.safe_load(MANIFEST.read_text()))
+    real = parse_manifest(read_yaml(MANIFEST))
     assert not unknown_cells(real), unknown_cells(real)
     why = "the code path does not exist on this engine"
-    grown = {"seeds": [*yaml.safe_load(MANIFEST.read_text())["seeds"],
+    grown = {"seeds": [*read_yaml(MANIFEST)["seeds"],
                        {"name": "zz-new-na-seed", "scope": "source", "engines": {e: {"na": why} for e in SCOPES["source"]}}]}
     added = [r for r in parse_manifest(grown) if r.seed == "zz-new-na-seed"]
     assert len(added) == len(SCOPES["source"]) and all(r.na == why for r in added), "a new seed of N/A rows parses with no other file edited"
@@ -1191,7 +1439,7 @@ def self_test() -> int:
     assert runs == {(True, True), (False, False)}, (
         "a live+exclusive cell runs alone under RIVET_TEST_EXCLUSIVE, the others without it", calls)
     refused = ("        FAIL [   0.2s] (1/1) rivet-cli::live_suite live_a::t1\n  stderr ───\n\n    thread 'live_a::t1' panicked at tests/common/oracle.rs:8:9:\n"
-               "    live test requires Oracle reachable on 127.0.0.1:1521.\n\n")
+               "    RIVET-STAND-DOWN oracle: live test requires Oracle reachable on 127.0.0.1:1521.\n\n")
     passed = "        PASS [   0.2s] (1/1) rivet-cli::live_suite live_a::t1\n"
     for answers, want in (([refused, passed], "PASS"), ([refused, refused], STAND), ([passed], "PASS")):
         seen = iter(answers)
@@ -1267,12 +1515,15 @@ def self_test() -> int:
         done = Cargo(Path("/t"), base, None, ("seeded",), packed).build([], Path(td) / "unpack.log")
         assert done.returncode == 0 and (base / "target" / "nextest" / "binaries-metadata.json").is_file(), done.stdout
         assert (base / "target" / "tmp").is_dir(), "an unpacked build has no CARGO_TARGET_TMPDIR, which a test baked it in writes to"
-    from dev.seeded import shards, verdict
+    from dev.seeded import recall_seconds, shards, verdict
+    recall_seconds.self_test()
     shards.self_test()
     verdict.self_test()
     pool_self_test()
     patch_form_self_test()
     switch_self_test()
+    selector_self_test()
+    stand_gate_self_test()
     print(f"self-test ok: seeded recall — manifest ({len(real)} rows), grading, build pool, stale and build checks, run record")
     return 0
 
@@ -1309,11 +1560,11 @@ def main(argv: list[str] | None = None) -> int:
     if ns.self_test:
         return self_test()
     if ns.build_archive:
-        return build_archive(parse_manifest(yaml.safe_load(MANIFEST.read_text())), Path(ns.build_archive))
-    rows = select(parse_manifest(yaml.safe_load(MANIFEST.read_text())), ns.seeds, ns.engines)
+        return build_archive(parse_manifest(read_yaml(MANIFEST)), Path(ns.build_archive))
+    rows = select(parse_manifest(read_yaml(MANIFEST)), ns.seeds, ns.engines)
     if ns.platform_rows:
         rows = platform_rows(rows)
-    led = Ledger()
+    led = StrictLedger()
     recall(led, rows, complete=not (ns.seeds or ns.engines or ns.platform_rows), owed_fails=ns.platform_rows,
            archive=Path(ns.archive).resolve() if ns.archive else None)
     return 1 if led.red else 0

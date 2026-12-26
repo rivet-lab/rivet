@@ -1,7 +1,8 @@
 //! Property P4: every refusal is coded and names the true cause, graded per code and per engine.
 
 use rivet::config::SourceType;
-use rivet::error::codes;
+use rivet_core::facade::error::codes;
+use rivet_scenarios::attr::{Matrix, Scenario};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
@@ -226,9 +227,12 @@ const INJECTORS: &[(&str, Inj)] = &[
     ("RIVET_STATE_CURSOR_OWNER_MISMATCH", Inj::Stand),
     ("RIVET_STATE_CURSOR_INCOMPARABLE", Inj::Stand),
     ("RIVET_STATE_CURSOR_PAST_MANIFEST", Inj::Stand),
+    ("RIVET_STATE_CURSOR_PAST_SOURCE", Inj::Stand),
     ("RIVET_STATE_CURSOR_STREAM_MISMATCH", Inj::Stand),
     ("RIVET_STATE_CURSOR_DESTINATION_MISMATCH", Inj::Stand),
     ("RIVET_STATE_CURSOR_SOURCE_RESPELLED", Inj::Stand),
+    ("RIVET_STATE_EXPORT_RENAMED", Inj::Stand),
+    ("RIVET_STATE_PROGRESS_LOST", Inj::Stand),
     ("RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH", Inj::Stand),
     ("RIVET_STATE_CDC_TABLE_REJOINED", Inj::Stand),
     ("RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN", Inj::Stand),
@@ -282,6 +286,7 @@ const INJECTORS: &[(&str, Inj)] = &[
     ("RIVET_LOAD_CHANGELOG_PARTITION_CHANGED", Inj::Stand),
     ("RIVET_LOAD_BUFFER_NOT_COMPACTED", Inj::Stand),
     ("RIVET_LOAD_REBASELINE_OVER_CHANGES", Inj::Stand),
+    ("RIVET_LOAD_TARGET_MISSING", Inj::Stand),
     ("RIVET_LOAD_CDC_POSITION_UNORDERABLE", Inj::Stand),
     ("RIVET_LOAD_TABLE_BUSY", Inj::Stand),
     ("RIVET_LOAD_MANIFEST_INCONSISTENT", Inj::Stand),
@@ -336,6 +341,7 @@ const INJECTORS: &[(&str, Inj)] = &[
     ("RIVET_STATE_CHUNK_RUN_UNFINISHED", Inj::Stand),
     ("RIVET_DEST_MANIFEST_MISSING", Inj::Stand),
     ("RIVET_DEST_MANIFEST_NOT_WRITTEN", Inj::Stand),
+    ("RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN", Inj::Stand),
     ("RIVET_DEST_OBJECT_NOT_FOUND", Inj::Stand),
     ("RIVET_DEST_UPLOAD_CORRUPTED", Inj::Stand),
     ("RIVET_DEST_PREFIX_UNLISTABLE", Inj::Stand),
@@ -504,13 +510,7 @@ fn sql_engine(e: SourceType) -> bool {
     }
 }
 
-const ENGINES: [SourceType; 5] = [
-    SourceType::Postgres,
-    SourceType::Mysql,
-    SourceType::Mssql,
-    SourceType::Oracle,
-    SourceType::Mongo,
-];
+const ENGINES: [SourceType; SourceType::ALL.len()] = SourceType::ALL;
 
 fn source_block(e: SourceType, extra: &str) -> String {
     format!(
@@ -869,9 +869,10 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 fn literal_codes() -> BTreeSet<String> {
     let mut files = vec![];
     rs_files(&root().join("src"), &mut files);
+    rs_files(&root().join("crates"), &mut files);
     let mut out = BTreeSet::new();
     for f in files {
-        if f.ends_with("src/error.rs") {
+        if f.ends_with("crates/rivet-core/src/error.rs") {
             continue;
         }
         for line in std::fs::read_to_string(&f).expect("read").lines() {
@@ -1107,51 +1108,115 @@ fn offline_axes(
     out: &mut Vec<(String, Verdict)>,
 ) {
     let eng = engine_name(e);
-    let twin = match TWINS.iter().find(|(t, _)| *t == id) {
-        Some((_, f)) => {
-            let t = f(e);
-            verdict(grade_twin(id, p, &execute(&t)))
-        }
-        None => Verdict::NotGraded(
-            "no offline valid twin: a valid source needs a live engine".to_string(),
-        ),
+    let mut axes: Vec<(String, Axis<'_>)> = vec![];
+    let twin: Axis<'_> = match TWINS.iter().find(|(t, _)| *t == id) {
+        Some((_, f)) => Box::new(move || verdict(grade_twin(id, p, &execute(&f(e))))),
+        None => Box::new(|| {
+            Verdict::NotGraded(
+                "no offline valid twin: a valid source needs a live engine".to_string(),
+            )
+        }),
     };
-    out.push((format!("twin/{id}/{eng}"), twin));
+    axes.push((format!("twin/{id}/{eng}"), twin));
     if p.yaml.contains("  - name: a\n") {
         for word in DECOYS {
-            let q = renamed(p, word);
-            let v = verdict(grade(id, doc, &q, &execute(&q)));
-            out.push((format!("decoy/{id}/{word}/{eng}"), v));
+            axes.push((
+                format!("decoy/{id}/{word}/{eng}"),
+                Box::new(move || {
+                    let q = renamed(p, word);
+                    verdict(grade(id, doc, &q, &execute(&q)))
+                }),
+            ));
         }
     }
     if p.argv.first().map(String::as_str) == Some("check") && p.argv.iter().any(|a| a == "CFG") {
-        let mut q = p.clone();
-        q.argv.insert(0, "--json-errors".to_string());
-        out.push((
+        axes.push((
             format!("json/{id}/{eng}"),
-            verdict(grade_json(id, &execute(&q))),
+            Box::new(move || {
+                let mut q = p.clone();
+                q.argv.insert(0, "--json-errors".to_string());
+                verdict(grade_json(id, &execute(&q)))
+            }),
         ));
         for sub in commands.iter().filter(|s| s.as_str() != "check") {
-            let mut q = p.clone();
-            let mut args = vec![sub.as_str(), "-c", "CFG"];
-            if help(&[sub.as_str()]).contains("--export <") {
-                args.extend(["--export", "a"]);
-            }
-            q.argv = cmd(&args);
-            let o = execute(&q);
-            let v = if sub == "doctor" {
-                grade_doctor(id, doc, &q, &o)
-            } else {
-                grade(id, doc, &q, &o)
-            };
-            out.push((format!("cmd/{sub}/{id}/{eng}"), verdict(v)));
+            axes.push((
+                format!("cmd/{sub}/{id}/{eng}"),
+                Box::new(move || {
+                    let mut q = p.clone();
+                    let mut args = vec![sub.as_str(), "-c", "CFG"];
+                    if help(&[sub.as_str()]).contains("--export <") {
+                        args.extend(["--export", "a"]);
+                    }
+                    q.argv = cmd(&args);
+                    let o = execute(&q);
+                    verdict(if sub == "doctor" {
+                        grade_doctor(id, doc, &q, &o)
+                    } else {
+                        grade(id, doc, &q, &o)
+                    })
+                }),
+            ));
         }
-        let mut q = p.clone();
-        q.argv = cmd(&["apply", "CFG"]);
-        out.push((
+        axes.push((
             format!("cmd/apply/{id}/{eng}"),
-            verdict(grade(id, doc, &q, &execute(&q))),
+            Box::new(move || {
+                let mut q = p.clone();
+                q.argv = cmd(&["apply", "CFG"]);
+                verdict(grade(id, doc, &q, &execute(&q)))
+            }),
         ));
+    }
+    let verdicts = side_by_side(&axes, |(_, axis)| axis());
+    out.extend(axes.into_iter().map(|(key, _)| key).zip(verdicts));
+}
+
+/// One axis of a probe: the verdict of its run.
+type Axis<'a> = Box<dyn Fn() -> Verdict + Sync + 'a>;
+
+/// `f` of each item, each on its own thread, in the order of `items`.
+fn side_by_side<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
+    std::thread::scope(|s| {
+        let handles: Vec<_> = items.iter().map(|item| s.spawn(|| f(item))).collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    })
+}
+
+/// How many rivet processes run at once: a probe mostly waits on a refused or timed-out connection.
+fn lanes() -> usize {
+    std::thread::available_parallelism()
+        .map_or(4, |n| n.get() * 4)
+        .clamp(4, 16)
+}
+
+/// The count of rivet processes running now, and the signal that one ended.
+static RUNNING: (std::sync::Mutex<usize>, std::sync::Condvar) =
+    (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+/// One of the `lanes()` places a rivet process runs in, given back when dropped.
+struct Lane;
+
+impl Lane {
+    /// Waits for a free lane and takes it.
+    fn take() -> Lane {
+        let (count, freed) = &RUNNING;
+        let mut n = count.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= lanes() {
+            n = freed.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+        Lane
+    }
+}
+
+impl Drop for Lane {
+    /// Gives the lane back and wakes one waiter.
+    fn drop(&mut self) {
+        let (count, freed) = &RUNNING;
+        *count.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        freed.notify_one();
     }
 }
 
@@ -1227,7 +1292,9 @@ fn execute_in(dir: &Path, p: &Probe) -> Out {
     for (k, v) in &p.env {
         c.env(k, v);
     }
+    let lane = Lane::take();
     let o = c.output().expect("spawn rivet");
+    drop(lane);
     Out {
         exit: o.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -1586,6 +1653,7 @@ fn raise_sites() -> BTreeMap<String, String> {
     let re = regex::Regex::new(r"`(rivet [^`]*--[a-z][^`]*)`").expect("re");
     let mut files = vec![];
     rs_files(&root().join("src"), &mut files);
+    rs_files(&root().join("crates"), &mut files);
     let mut out = BTreeMap::new();
     for f in files {
         let rel = f
@@ -1803,29 +1871,17 @@ fn stand_on() -> bool {
     std::env::var("RIVET_PM_P4_STAND").is_ok_and(|v| v == "1")
 }
 
-/// The stand URL of an engine's batch source: dev/stand/registry.yaml, and tests/common/env.rs for Oracle.
+/// The stand URL of an engine's batch source: the dsn of the entry the stand marks `primary` for it.
 fn stand_url(e: SourceType) -> String {
-    let text = std::fs::read_to_string(root().join("dev/stand/registry.yaml")).expect("registry");
-    let reg: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).expect("registry yaml");
-    let from = |k: &str| {
-        reg["sources"][k]["url"]
-            .as_str()
-            .expect("stand url")
-            .to_string()
+    let entry = match super::stand::stand().primary_source(e) {
+        Ok(entry) => entry,
+        Err(err) => panic!("{err}"),
     };
-    match e {
-        SourceType::Postgres => from("postgres"),
-        SourceType::Mysql => from("mysql"),
-        SourceType::Mssql => from("mssql"),
-        SourceType::Mongo => format!("{}/rivet", from("mongo")),
-        SourceType::Oracle => {
-            let env = std::fs::read_to_string(root().join("tests/common/env.rs")).expect("env.rs");
-            let line = env
-                .lines()
-                .find(|l| l.starts_with("pub const ORACLE_URL: &str = \""))
-                .expect("ORACLE_URL in tests/common/env.rs");
-            line.split('"').nth(1).expect("quoted url").to_string()
-        }
+    let url = entry.url().expect("a batch entry carries a dsn");
+    if sql_engine(e) {
+        url
+    } else {
+        format!("{url}/rivet")
     }
 }
 
@@ -1870,27 +1926,32 @@ fn stand_run(e: SourceType, select: &str, witness: &[&str]) -> Probe {
     }
 }
 
-/// The code a missing relation is refused with, one arm per engine.
+/// The code a missing relation is refused with: a table on a SQL engine, a collection otherwise.
 fn missing_code(e: SourceType) -> &'static str {
-    match e {
-        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
-            "RIVET_SOURCE_TABLE_NOT_FOUND"
-        }
-        SourceType::Mongo => "RIVET_SOURCE_COLLECTION_NOT_FOUND",
+    if sql_engine(e) {
+        "RIVET_SOURCE_TABLE_NOT_FOUND"
+    } else {
+        "RIVET_SOURCE_COLLECTION_NOT_FOUND"
     }
 }
 
 /// The text classifiers whose needles the word axis names a missing relation after.
 const CLASSIFIERS: &[(&str, &str)] = &[
-    ("src/error/retry.rs", "classify_error"),
-    ("src/pipeline/job.rs", "classify_error_message"),
-    ("src/preflight/doctor.rs", "categorize_source_error"),
+    ("crates/rivet-core/src/error/retry.rs", "classify_error"),
+    (
+        "crates/rivet-core/src/error/source_verdict.rs",
+        "categorize_source_error",
+    ),
+    (
+        "crates/rivet-pipeline/src/pipeline/job.rs",
+        "classify_error_message",
+    ),
     ("src/preflight/doctor.rs", "categorize_dest_error"),
 ];
 
-/// Every `contains("…")` needle in the body of each classifier.
+/// Every `contains("…")` and `states_code(…, "…")` needle in the body of each classifier.
 fn needles() -> BTreeSet<String> {
-    let lit = regex::Regex::new(r#"contains\("([^"]+)"\)"#).expect("re");
+    let lit = regex::Regex::new(r#"(?:contains\(|states_code\(&\w+, )"([^"]+)"\)"#).expect("re");
     let mut out = BTreeSet::new();
     for (file, name) in CLASSIFIERS {
         let text = std::fs::read_to_string(root().join(file)).expect("classifier source");
@@ -1906,7 +1967,7 @@ fn needles() -> BTreeSet<String> {
     out
 }
 
-/// Whether a name passes the `table:` identifier gate (src/config/export.rs).
+/// Whether a name passes the `table:` identifier gate (crates/rivet-config/src/config/export.rs).
 fn identifier(name: &str) -> bool {
     let mut c = name.chars();
     c.next()
@@ -1979,11 +2040,13 @@ enum Verdict {
     NotGraded(String),
 }
 
-fn sabotage_rows() -> BTreeSet<String> {
-    let text = std::fs::read_to_string(root().join("docs/sabotage-matrix.yaml")).expect("sabotage");
-    text.lines()
-        .filter_map(|l| l.trim().strip_prefix("- id: "))
-        .map(str::to_string)
+/// The codes the rows of the sabotage matrix name.
+fn sabotage_codes() -> BTreeSet<&'static str> {
+    Scenario::ALL
+        .iter()
+        .map(|s| s.decl())
+        .filter(|d| d.listed_in(Matrix::Sabotage))
+        .flat_map(|d| d.codes.iter().map(|c| c.id))
         .collect()
 }
 
@@ -2015,10 +2078,7 @@ fn cells_job<'a>(f: impl FnOnce(&mut Vec<(String, Verdict)>) + Send + 'a) -> Job
 /// Runs every job on a bounded pool and returns the slices in job order.
 fn run_jobs(jobs: Vec<Job<'_>>) -> Vec<Slice> {
     let n = jobs.len();
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |c| c.get())
-        .clamp(1, 8)
-        .min(n.max(1));
+    let workers = lanes().min(n.max(1));
     let queue = std::sync::Mutex::new(jobs.into_iter().enumerate().rev().collect::<Vec<_>>());
     let done = std::sync::Mutex::new((0..n).map(|_| None).collect::<Vec<Option<Slice>>>());
     std::thread::scope(|s| {
@@ -2076,20 +2136,16 @@ fn cause_job<'a>(
 }
 
 /// The cell of a cause that no offline run injects.
-fn standing_cell(id: &str, inj: Inj, doc: &Doc, rows: &BTreeSet<String>) -> (String, Verdict) {
+fn standing_cell(id: &str, inj: Inj, doc: &Doc, rows: &BTreeSet<&str>) -> (String, Verdict) {
     let ev = match inj {
         Inj::Stand => {
-            let row = format!("refusal_{}", id.trim_start_matches("RIVET_").to_lowercase());
-            if rows.contains(&row) {
-                format!("needs the live stand; sabotage row {row} injects it")
-            } else {
-                format!(
-                    "needs the live stand; no sabotage row {row}, kind {}",
-                    doc.kind
-                )
-            }
+            let has = if rows.contains(id) { "a" } else { "no" };
+            format!(
+                "needs the live stand; {has} sabotage row names the code, kind {}",
+                doc.kind
+            )
         }
-        _ => format!(
+        Inj::Offline(_) | Inj::OfflineSql(_) | Inj::Internal => format!(
             "kind {}: an invariant with no operator cause; no test hook raises it (RIVET_TEST_PANIC_AT simulates a crash, not this stop), grading needs a product hook",
             doc.kind
         ),
@@ -2100,7 +2156,7 @@ fn standing_cell(id: &str, inj: Inj, doc: &Doc, rows: &BTreeSet<String>) -> (Str
 /// Every cell of the matrix, as `(key, verdict)`, in a fixed order whatever order the jobs finish in.
 fn cells() -> Vec<(String, Verdict)> {
     let docs = doc_codes();
-    let rows = sabotage_rows();
+    let rows = sabotage_codes();
     let (subs, commands) = subcommands();
     let registry: BTreeSet<&str> = codes::ALL.iter().map(|c| c.id).collect();
     let mut every: BTreeSet<String> = docs.keys().cloned().collect();
@@ -2145,7 +2201,7 @@ fn cells() -> Vec<(String, Verdict)> {
                         "connect runs before this check; the offline stand refuses first, graded live"
                             .to_string(),
                     ),
-                    v => v,
+                    v @ (Verdict::Pass(_) | Verdict::Red(_) | Verdict::NotGraded(_)) => v,
                 };
                 c.push((format!("field/{id}/{label}/{}", engine_name(e)), v));
             }));
@@ -2409,7 +2465,14 @@ fn the_literal_scan_sees_a_message_prefix_and_a_verify_token() {
 #[test]
 fn the_word_axis_reads_every_classifier_needle() {
     let n = needles();
-    for w in ["deadlock", "connection refused", "does not exist", "403"] {
+    for w in [
+        "deadlock",
+        "connection refused",
+        "does not exist",
+        "403",
+        "404",
+        "3024",
+    ] {
         assert!(n.contains(w), "{w}: {n:?}");
     }
     assert!(portable("lock wait timeout") && !portable("metadata.google.internal"));

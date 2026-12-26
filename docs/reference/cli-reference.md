@@ -15,6 +15,7 @@ This document contains the help content for the `rivet` command-line program.
 * [`rivet state show`↴](#rivet-state-show)
 * [`rivet state reset`↴](#rivet-state-reset)
 * [`rivet state accept`↴](#rivet-state-accept)
+* [`rivet state move-slot`↴](#rivet-state-move-slot)
 * [`rivet state files`↴](#rivet-state-files)
 * [`rivet state reset-chunks`↴](#rivet-state-reset-chunks)
 * [`rivet state chunks`↴](#rivet-state-chunks)
@@ -156,7 +157,7 @@ The engine is chosen from the URL scheme: `mysql://` (binlog), `postgresql://` (
   Default value: `4271`
 * `--checkpoint <PATH>` — Persist/resume the engine's log position to this file (MySQL binlog coordinates / PostgreSQL slot-resume marker / SQL Server from-LSN / MongoDB resume token). If omitted, each engine falls back to its own anchor: MySQL and MongoDB start at the source's CURRENT position (nothing written before now is captured), PostgreSQL resumes from the slot itself (server-side — a slot created here pins at the current WAL position), and SQL Server starts at the capture instance's `fn_cdc_get_min_lsn` (it over-reads the retained backlog rather than skipping)
 * `--table <TABLE>` — Only emit changes for this table (repeatable; default: all tables)
-* `--max-events <N>` — Stop at the first COMMIT BOUNDARY once N change events have been emitted — a soft cap, so the run may overshoot N by the remainder of the transaction the cap lands in. A hard per-event stop cannot checkpoint inside a transaction, so a transaction longer than N left the run re-reading the same position on every restart. Without it the default bounded run drains to the log end as of open and exits; streaming until interrupted needs `--stream`
+* `--max-events <N>` — Stop at the first COMMIT BOUNDARY once N change events have been emitted — a soft cap, so the run may overshoot N by the remainder of the transaction the cap lands in. A hard per-event stop cannot checkpoint inside a transaction, so a transaction longer than N left the run re-reading the same position on every restart. Without it the default bounded run drains to the log end as of open and exits; streaming until interrupted needs `--stream`. MongoDB numbers every change of a transaction, so there the run stops at exactly N, inside a transaction too, and the next run delivers the rest
 * `--output <DIR>` — Write typed Parquet/CSV files to this directory (the upsert/after-image shape) instead of NDJSON to stdout. Requires exactly one `--table` — its schema is resolved from the source
 * `--format <FORMAT>` — Output file format when `--output` is set: `parquet` (default) or `csv`
 
@@ -222,6 +223,7 @@ Manage export state
 * `show` — Show current state for all exports
 * `reset` — Reset state for an export
 * `accept` — Keep the stored progress of an export whose query or source was edited on purpose
+* `move-slot` — Move the replication slot of a PostgreSQL `mode: cdc` export from the `test_decoding` plugin to `pgoutput`, at the position it holds: no re-baseline
 * `files` — Show file manifest (files produced by exports)
 * `reset-chunks` — Clear persisted chunk checkpoint rows (`chunk_run` / `chunk_task`)
 * `chunks` — Show chunk checkpoint status for an export
@@ -271,6 +273,19 @@ Keep the stored progress of an export whose query or source was edited on purpos
 * `-c`, `--config <CONFIG>`
 * `-e`, `--export <EXPORT>` — Export whose stored progress is kept under what it reads now
 * `-p`, `--param <KEY=VALUE>` — Query parameter: key=value (repeatable), as passed to `rivet run`
+
+
+
+## `rivet state move-slot`
+
+Move the replication slot of a PostgreSQL `mode: cdc` export from the `test_decoding` plugin to `pgoutput`, at the position it holds: no re-baseline
+
+**Usage:** `rivet state move-slot --config <CONFIG> --export <EXPORT>`
+
+###### **Options:**
+
+* `-c`, `--config <CONFIG>`
+* `-e`, `--export <EXPORT>` — Export whose slot is moved
 
 
 

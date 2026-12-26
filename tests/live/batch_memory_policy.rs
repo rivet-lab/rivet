@@ -14,7 +14,9 @@
 //! - `auto_shrink` + incremental: cursor state is correct — second run sees no
 //!   new rows after the full table has been exported once.
 //! - Batch below cap: export succeeds silently with no oversized-batch warning.
+//! - `batch_size_memory_mb`: a run over more rows than the probe logs the one `memory cap:` line of the engine, measured over the probe's rows (ADR-0042 D6).
 
+use crate::common::need::*;
 use crate::common::*;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -29,9 +31,9 @@ fn cfg(rig: &Rig) -> (tempfile::TempDir, std::path::PathBuf) {
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn batch_below_cap_succeeds_silently() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(50); // tiny — will never exceed 1 MB
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("bmp_below_cap");
@@ -65,9 +67,9 @@ fn batch_below_cap_succeeds_silently() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn warn_policy_succeeds_and_emits_warning() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_wide_table(2000, 0);
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("bmp_warn");
@@ -108,9 +110,9 @@ fn warn_policy_succeeds_and_emits_warning() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn fail_policy_exits_nonzero_when_batch_exceeds_cap() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_wide_table(2000, 0);
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("bmp_fail");
@@ -141,13 +143,13 @@ fn fail_policy_exits_nonzero_when_batch_exceeds_cap() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn auto_shrink_parquet_output_is_complete_and_readable() {
     // auto_shrink splits oversized batches recursively and writes sub-batches.
     // Definition of done: export succeeds, parquet file is non-empty.
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     const ROWS: usize = 2000;
-    let table = seed_pg_wide_table(ROWS as i64, 0);
+    let table = seed_pg_wide_table(i64::try_from(ROWS).unwrap(), 0);
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("bmp_shrink_pq");
 
@@ -193,11 +195,11 @@ fn auto_shrink_parquet_output_is_complete_and_readable() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn auto_shrink_csv_output_is_complete_and_valid() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     const ROWS: usize = 2000;
-    let table = seed_pg_wide_table(ROWS as i64, 0);
+    let table = seed_pg_wide_table(i64::try_from(ROWS).unwrap(), 0);
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("bmp_shrink_csv");
 
@@ -252,7 +254,7 @@ fn auto_shrink_csv_output_is_complete_and_valid() {
     // gate asks for this on a name that claims "is_complete".
     assert_eq!(
         duckdb_dir_csv_rows(out.path()),
-        ROWS as i64,
+        i64::try_from(ROWS).unwrap(),
         "auto_shrink CSV, parsed by DuckDB: every source row must be there"
     );
     for f in &files {
@@ -275,13 +277,13 @@ fn auto_shrink_csv_output_is_complete_and_valid() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn auto_shrink_incremental_cursor_is_correct() {
     // Contract: when auto_shrink splits batches, the cursor value written to
     // state must be the last value from the ORIGINAL batch, not from a sub-batch.
     // Verification: two runs on an unchanged source — second run must produce
     // no new files (cursor was set correctly after run #1).
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table_name = unique_name("bmp_inc");
     let mut c = pg_connect();
@@ -354,4 +356,89 @@ fn auto_shrink_incremental_cursor_is_correct() {
          got {} files after run #2, expected {}",
         files_after_second, files_after_first
     );
+}
+
+// ─── batch_size_memory_mb: the one cap rule logs its line on every engine ─────
+
+const PROBE_ROWS: usize = 500;
+
+/// Run `rig` with `batch_size_memory_mb: 1` at info level and return the `memory cap:` line of the run.
+fn memory_cap_line(rig: Rig, export: &str) -> String {
+    let rig = rig
+        .mode("full")
+        .export_line("tuning:")
+        .export_line("  batch_size_memory_mb: 1");
+    let out = rig.run_args_env(&["--export", export], &[("RUST_LOG", "info")]);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        out.status.success(),
+        "a run under batch_size_memory_mb must succeed; stderr:\n{stderr}"
+    );
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains("memory cap: "))
+        .collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "the cap rule runs once per export and logs one line; stderr:\n{stderr}"
+    );
+    lines[0].to_string()
+}
+
+fn assert_cap_line(line: &str, engine: &str, probe_rows: Option<usize>) {
+    let head = format!("memory cap: {engine}: first batch ");
+    assert!(line.contains(&head), "line must name {engine}: {line}");
+    if let Some(rows) = probe_rows {
+        let over = format!(" over {rows} row(s) = ");
+        assert!(
+            line.contains(&over),
+            "the first batch holds the probe's {rows} rows: {line}"
+        );
+    }
+    assert!(
+        line.contains("budget 1 MB") && line.contains("batch_size → "),
+        "line must carry the operator's budget and the batch size it gave: {line}"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_memory_budget_logs_the_cap_line_over_the_probe_rows_postgres() {
+    let _pg = needs::<Postgres>();
+    let table = seed_pg_numeric_table(1200);
+    let export = unique_name("bmp_cap_pg");
+    let rig = Rig::pg_batch(&export).query(&format!("SELECT id, name FROM {}", table.name()));
+    assert_cap_line(&memory_cap_line(rig, &export), "postgres", Some(PROBE_ROWS));
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_memory_budget_logs_the_cap_line_over_the_probe_rows_mysql() {
+    let _mysql = needs::<Mysql>();
+    let table = seed_mysql_numeric_table(1200);
+    let export = unique_name("bmp_cap_my");
+    let rig = Rig::mysql_batch(&export).query(&format!("SELECT id, name FROM {}", table.name()));
+    assert_cap_line(&memory_cap_line(rig, &export), "mysql", Some(PROBE_ROWS));
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_memory_budget_logs_the_cap_line_over_the_probe_rows_mssql() {
+    let _mssql = needs::<Mssql>();
+    let table = seed_mssql_numeric_table(1200);
+    let export = unique_name("bmp_cap_ms");
+    let rig = Rig::mssql_batch(&export).query(&format!("SELECT id, name FROM {}", table.name()));
+    assert_cap_line(&memory_cap_line(rig, &export), "mssql", Some(PROBE_ROWS));
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_memory_budget_logs_the_cap_line_oracle() {
+    let _oracle = needs::<Oracle>();
+    let table = seed_oracle_numeric_table(1200);
+    let export = unique_name("bmp_cap_or");
+    let rig = Rig::oracle_batch(&export).query(&format!("SELECT id, name FROM {}", table.name()));
+    assert_cap_line(&memory_cap_line(rig, &export), "oracle", None);
 }
