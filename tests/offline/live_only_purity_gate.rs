@@ -142,7 +142,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         "crates/rivet-source-pg/src/source/postgres/cdc.rs::fill",
         1,
         1,
-        3,
+        2,
         1,
     ),
     // Excluded 2026-10-01; its transaction-group close moved out to `tx_buffer::close_runs`.
@@ -440,7 +440,7 @@ fn read_exclusions(patterns: Option<&str>) -> Exclusions {
 
 /// Anchored whole-function exclusions (`^src/…: replace f -> T with …$`) the gate cannot grade.
 // Raised 0 -> 60 (2026-12-13): deferred grading gap; anchored whole-function `with .*$` and `-> T with V` shapes are not graded yet.
-const ANCHORED_UNGRADED_CEILING: usize = 57; // ratchet-pin: live-only-anchored-ungraded (review 2027-02-01)
+const ANCHORED_UNGRADED_CEILING: usize = 56; // ratchet-pin: live-only-anchored-ungraded (review 2027-02-01)
 
 /// The verdict on the ungraded anchored exclusions against their pin: growth fails, a shrink asks to lower the pin.
 fn anchored_ungraded_problem(found: &[String]) -> Option<String> {

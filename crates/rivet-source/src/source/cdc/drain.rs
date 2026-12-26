@@ -135,7 +135,7 @@ impl<'s> Drain<'s> {
     pub fn close(self, tables: &[String]) -> Result<DrainEnd> {
         if let (true, RowImage::Partial { why }) = (
             seeded!("cdc-hot-added-column-dropped", false, true),
-            self.stream.row_image(tables),
+            self.stream.row_image(tables)?,
         ) {
             return Err(open_partial_image_refusal(self.stream.engine(), &why));
         }
@@ -167,8 +167,8 @@ mod tests {
         fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
             self.script.pop_front().flatten().map(Ok)
         }
-        fn row_image(&mut self, _tables: &[String]) -> RowImage {
-            self.image.clone()
+        fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
+            Ok(self.image.clone())
         }
         fn retention_warnings(&mut self) -> Vec<String> {
             Vec::new()
