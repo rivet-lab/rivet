@@ -178,6 +178,7 @@ pub(crate) fn readable_columns_of_view(
     Ok(ReadableColumns {
         select: format!("SELECT * FROM {view}"),
         columns,
+        unreadable: Vec::new(),
     })
 }
 
@@ -506,6 +507,7 @@ mod tests {
             ReadableColumns {
                 columns: vec!["_id".to_string()],
                 select: String::new(),
+                unreadable: Vec::new(),
             },
         )]);
         let matched = event_pipeline(&grants)[0].to_string();

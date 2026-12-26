@@ -918,7 +918,8 @@ fn oracle_class_census_is_pinned() {
 // 137 -> 138 (2026-12-24): the Oracle cell of a DDL that moves rows without row changes counts the delivered row with DuckDB.
 // 138 -> 139 (2026-12-24): the SQL Server SWITCH cell reads the re-baseline's ids through DuckDB.
 // 139 -> 140 (2026-12-25): the MySQL cell of memory against the transaction's size compares source, parts and state with `row_census`.
-const PIN_INDEPENDENT: usize = 140; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 140 -> 141 (2026-12-25): the PostgreSQL cell of a stream that grows by a table counts the published tables on the server.
+const PIN_INDEPENDENT: usize = 141; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.

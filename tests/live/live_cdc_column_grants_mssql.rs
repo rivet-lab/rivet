@@ -174,16 +174,17 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mssql() {
         "check under a column grant:\n{}",
         said_by(&check)
     );
-    rig.run_ok();
+    assert_names_the_columns_left_out(&rig.run_args(&[]), &table, "`pass`");
     for sql in [
-        format!("UPDATE dbo.{table} SET pass = '{SECRET}a', name = 'ann2' WHERE id = 1"),
-        format!("INSERT INTO dbo.{table} VALUES (4, 'dee', '{SECRET}ins')"),
+        format!("ALTER TABLE dbo.{table} ADD note NVARCHAR(40) NULL"),
+        format!("UPDATE dbo.{table} SET note = '{SECRET}a', name = 'ann2' WHERE id = 1"),
+        format!("INSERT INTO dbo.{table} VALUES (4, 'dee', '{SECRET}ins', '{SECRET}new')"),
         format!("DELETE FROM dbo.{table} WHERE id = 2"),
     ] {
         mssql_cdc_exec(&sql);
     }
     wait_for_capture(&ci, 3);
-    rig.run_ok();
+    assert_names_the_columns_left_out(&rig.run_args(&[]), &table, "`pass`, `note`");
 
     let parts = parquet_dirs(&rig.out_dir())
         .iter()

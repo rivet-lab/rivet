@@ -444,7 +444,7 @@ source:
 | Key column not readable | The key the export uses (`load.pk` if declared, else the primary key) is judged by the server once, before the anchor: a key the account may `SELECT` is accepted even when the listing hides it (a generated invisible primary key). Otherwise refused with `RIVET_SOURCE_COLUMNS_UNREADABLE` before anything is read or written |
 | `cursor_column`, `chunk_column`, `chunk_by_key`, `time_column` or `partition_by` naming a hidden column | Refused with `RIVET_SOURCE_COLUMNS_UNREADABLE`, naming the column and the setting, before the read |
 | Sealed plan applied after a `REVOKE` | Refused with `RIVET_SOURCE_COLUMNS_UNREADABLE` naming the column; run `rivet plan` again |
-| Schema change under a table-level grant (`ADD COLUMN`) | A nullable column added without a default is read past: the column is NULL in every earlier row at the source and at the destination. While a run is open the re-read above still refuses it once with `RIVET_SOURCE_CDC_GRANTS_CHANGED` (exit 2), and the next run delivers the new column. A column added with a default, `NOT NULL` or a generated value stops the stream (exit 5, re-baseline): MySQL writes no row event for the value the earlier rows got. A readable column set that changes without a statement naming the table (a database-level `GRANT`, a role) is reported as `RIVET_SOURCE_CDC_GRANTS_CHANGED`, naming the column that appeared or was lost |
+| Schema change (`ADD COLUMN`) | A nullable column added without a default is read past: the column is NULL in every earlier row at the source and at the destination. Under a column-level grant it is not delivered until a grant covers it (a column-level `GRANT` names the table and stops the stream, see above): each run warns with the names of the columns it leaves out once it reads a change of the table (MySQL does not list them to the account, so a run without changes, `check` and `doctor` cannot). While a run is open the re-read above still refuses it once with `RIVET_SOURCE_CDC_GRANTS_CHANGED` (exit 2), and the next run delivers the new column. A column added with a default, `NOT NULL` or a generated value stops the stream (exit 5, re-baseline): MySQL writes no row event for the value the earlier rows got. A readable column set that changes without a statement naming the table (a database-level `GRANT`, a role) is reported as `RIVET_SOURCE_CDC_GRANTS_CHANGED`, naming the column that appeared or was lost |
 | No readable column | Refused with `RIVET_SOURCE_COLUMNS_UNREADABLE` |
 | Without `columns_from` | A column-grant account is refused by MySQL (`1142`) at the `SELECT *` of `rivet run` (a fresh run). `rivet cdc` (the CLI, which reads no config and so never applies the policy) resumed from a checkpoint prints every column the binlog carries |
 
@@ -504,6 +504,7 @@ source:
 |---|---|
 | Readable set | Each column is judged by `has_column_privilege(.., 'SELECT')`, read once before the anchor and shared by the snapshot legs, the stream open and every batch read |
 | Hidden column | Never in a Parquet part or its schema |
+| Column added later | Not delivered until a grant covers it. `run`, `check` and `doctor` warn with the names of the columns left out; values written before the grant are not delivered later |
 | Grant change during a run | The readable set is read again at each batch of the slot, after the batch is peeked and before any of its rows is processed. A captured table whose readable set changed (a `REVOKE`, a `GRANT`, an `ALTER TABLE` under a table-level grant) is refused with `RIVET_SOURCE_CDC_GRANTS_CHANGED` (exit 2), nothing of that batch delivered and the checkpoint kept; a re-run reads the grants as they are now and resumes. A `REVOKE` that is undone before the next read is not seen |
 | Grant change since the read | The same refusal when the stream opens, before the slot is created |
 | Update of hidden columns only | Under `REPLICA IDENTITY FULL` (both images in the slot) the update is not delivered and the checkpoint advances over it. Under the default identity the slot carries no old image, so it cannot be told from an update of a readable column: it is delivered with the readable columns |
@@ -604,7 +605,8 @@ Notes:
   `pgoutput` slot is read through; a `test_decoding` slot does not use it.
   - **Who creates it.** rivet, before the slot, when its account has `CREATE` on the database and
     owns the tables. Otherwise the run stops with `RIVET_SOURCE_CDC_PREREQUISITE` and prints the
-    `CREATE PUBLICATION` statement for an account that may run it. rivet drops a publication of
+    `CREATE PUBLICATION` statement for an account that may run it. `rivet check` and
+    `rivet doctor` answer the same before the first run. rivet drops a publication of
     its own when it drops the slot it created for a failed first run. When you retire a stream,
     drop both the slot and the publication.
   - **One you create** may hold more tables than the export captures, or be `FOR ALL TABLES`. It
@@ -722,6 +724,7 @@ exports:
 |---|---|
 | Readable set | One query per table at run start: every column of `sys.columns` with the server's `SELECT` verdict, in `column_id` order |
 | Hidden column | Never in a Parquet part, a schema, the spill or the load plan: batch and snapshot select the readable list, the stream reads an instance made of exactly it |
+| Column added later | Not delivered until a grant covers it and an instance captures it. `run`, `check` and `doctor` warn with the names of the columns left out |
 | Instance captures a column the login may not read | Refused with `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1) naming the columns and the `sys.sp_cdc_enable_table ... @captured_column_list` statement over the readable ones. Create that instance and point `cdc.capture_instance` at it |
 | Instance leaves out a readable column | Refused the same way: every change would miss a column the baseline carries |
 | Instance equal to the readable set (a subset of the table) | Read as a whole image |
