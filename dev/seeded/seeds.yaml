@@ -612,6 +612,19 @@ seeds:
       sqlite-state:
         cells: ["lib:a_migration_copies_the_old_state_beside_it_before_the_first_ddl"]
 
+  - name: state-migration-commit-dropped
+    class: a state schema migration whose COMMIT failed is reported as done, so the process goes on over a state that was not migrated and what it writes there is lost
+    history: "2026-12-26 on main 5ad186a9: a v39 SQLite state outside WAL with a reader open, `state finish-run` printed that the run was stamped, exit 0, and the row stayed `running`; `run` stopped as RIVET_STATE_NOT_WRITABLE with `cannot start a transaction within a transaction`"
+    scope: state
+    switch: state-migration-commit-dropped
+    engines:
+      postgres-state:
+        cells: ["lib:pg_a_migration_whose_commit_fails_is_refused_and_leaves_the_old_state"]
+      sqlite-state:
+        cells:
+          - "lib:a_migration_whose_commit_is_kept_out_by_a_reader_is_refused_and_runs_after_it"
+          - an_upgrade_beside_a_reader_of_a_state_outside_wal_is_refused_and_runs_after_it
+
   - name: migration-beside-a-live-lease
     class: "a rivet with a newer state schema migrates a state that a live run of the older release holds a lease on, even when it is then refused as busy, so the older release is refused RIVET_STATE_SCHEMA_NEWER on its next run"
     history: "0.32.2 pre-release gate on main 7fba31c4 after v38 (#650): the two previous-release cells of live_load_lease_keeper red at the rig oracle (`resume-point: export_load_spec` gained `source`) after this tree was refused `is writing` beside a 0.32.1 load holding the lease"
