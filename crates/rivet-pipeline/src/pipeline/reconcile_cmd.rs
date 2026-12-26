@@ -33,8 +33,7 @@ pub fn run_reconcile_command(
         .parent()
         .unwrap_or_else(|| Path::new("."));
 
-    let run_set = crate::pipeline::run_set::RunSet::select(&config, Some(export_name))?;
-    let export = &run_set.declared()[0];
+    let export = &crate::pipeline::run_set::RunSet::one(&config, export_name)?;
 
     let plan = super::planning::build_plan_coded(engines, &config, export, config_dir, params)?;
     let plan = super::incarnation::bound_to_source(engines, &plan)?.unwrap_or(plan);
@@ -249,7 +248,7 @@ where
             end,
             cp.by_days.is_some(),
             plan.sql_engine()?,
-        );
+        )?;
         let source_count = count_source(&chunk_query)?;
 
         out.push(PartitionResult::classify(

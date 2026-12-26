@@ -58,7 +58,7 @@ fn expand_one(
         .unwrap_or(0)
         > 0;
 
-    let children = build_partition_children(export, col, bounds, has_nulls);
+    let children = build_partition_children(export, col, bounds, has_nulls)?;
     if children.is_empty() {
         log::warn!(
             "export '{}': partition_by '{}' found no rows (no value span, no NULLs) — nothing to export",
@@ -116,10 +116,10 @@ fn build_partition_children(
     col: &str,
     bounds: Option<(chrono::NaiveDate, chrono::NaiveDate)>,
     has_nulls: bool,
-) -> Vec<ExportConfig> {
+) -> Result<Vec<ExportConfig>> {
     let mut children = Vec::new();
     if let Some((min_day, max_day)) = bounds {
-        for range in partition::generate_ranges(min_day, max_day, parent.partition_granularity) {
+        for range in partition::generate_ranges(min_day, max_day, parent.partition_granularity)? {
             children.push(make_child(
                 parent,
                 col,
@@ -138,7 +138,7 @@ fn build_partition_children(
             None,
         ));
     }
-    children
+    Ok(children)
 }
 
 /// Build one concrete child export for a single bucket.
@@ -261,7 +261,8 @@ exports:
             "created_at",
             Some((day("2023-01-03"), day("2023-01-03"))),
             true,
-        );
+        )
+        .unwrap();
         let plan = |c: &ExportConfig| {
             crate::plan::build_plan(
                 crate::pipeline::TEST_ENGINES.of,
@@ -334,7 +335,8 @@ exports:
             "created_at",
             Some((day("2023-01-01"), day("2023-01-03"))),
             true,
-        );
+        )
+        .unwrap();
         assert_eq!(
             child_names(&children),
             [
@@ -358,7 +360,8 @@ exports:
             "created_at",
             Some((day("2023-01-01"), day("2023-01-02"))),
             false,
-        );
+        )
+        .unwrap();
         assert_eq!(
             child_names(&children),
             ["events__2023-01-01", "events__2023-01-02"]
@@ -368,14 +371,14 @@ exports:
     #[test]
     fn children_only_null_bucket_when_no_value_span() {
         let parent = part_export(true);
-        let children = build_partition_children(&parent, "created_at", None, true);
+        let children = build_partition_children(&parent, "created_at", None, true).unwrap();
         assert_eq!(child_names(&children), ["events__null"]);
     }
 
     #[test]
     fn children_empty_when_no_rows_at_all() {
         let parent = part_export(true);
-        let children = build_partition_children(&parent, "created_at", None, false);
+        let children = build_partition_children(&parent, "created_at", None, false).unwrap();
         assert!(children.is_empty());
     }
 }

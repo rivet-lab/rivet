@@ -33,8 +33,8 @@ pub(crate) fn yaml_invalid_by(
 
 /// A remediation line for serde's `missing field \`x\`` errors on the few top-level fields a newcomer is most likely to omit.
 fn missing_field_hint(msg: &str) -> Option<&'static str> {
-    let i = msg.find("missing field `")? + "missing field `".len();
-    let field = msg[i..].split('`').next()?;
+    let (_, named) = msg.split_once("missing field `")?;
+    let field = named.split('`').next()?;
     match field {
         "source" => Some(
             "every config needs a `source:` block (type + url/url_env). Run `rivet init` to scaffold one.",
@@ -58,30 +58,24 @@ fn did_you_mean_from_message(msg: &str) -> Option<String> {
 
 /// Extract `(unknown_field, expected_fields)` from a serde unknown- field error string.
 fn parse_unknown_field_message(msg: &str) -> Option<(String, Vec<String>)> {
-    let start = msg.find("unknown field `")? + "unknown field `".len();
-    let rest = &msg[start..];
-    let unknown_end = rest.find('`')?;
-    let unknown = rest[..unknown_end].to_string();
-
-    let after_unknown = &rest[unknown_end + 1..];
-    let expect_idx = after_unknown.find("expected ")?;
-    let after_expected = &after_unknown[expect_idx + "expected ".len()..];
+    let (_, rest) = msg.split_once("unknown field `")?;
+    let (unknown, after_unknown) = rest.split_once('`')?;
+    let (_, after_expected) = after_unknown.split_once("expected ")?;
     let after_expected = after_expected
         .strip_prefix("one of ")
         .unwrap_or(after_expected);
 
     let mut expected: Vec<String> = Vec::new();
     let mut cursor = after_expected;
-    while let Some(open) = cursor.find('`') {
-        let after_open = &cursor[open + 1..];
-        let close = after_open.find('`')?;
-        expected.push(after_open[..close].to_string());
-        cursor = &after_open[close + 1..];
+    while let Some((_, after_open)) = cursor.split_once('`') {
+        let (name, tail) = after_open.split_once('`')?;
+        expected.push(name.to_string());
+        cursor = tail;
     }
     if expected.is_empty() {
         return None;
     }
-    Some((unknown, expected))
+    Some((unknown.to_string(), expected))
 }
 
 /// Find the closest match for `needle` in `candidates` by case-insensitive Levenshtein distance, with one shortcut.
@@ -132,16 +126,17 @@ fn levenshtein(a: &str, b: &str) -> usize {
         return a.len();
     }
     let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut curr: Vec<usize> = vec![0; b.len() + 1];
     for (i, &ai) in a.iter().enumerate() {
-        curr[0] = i + 1;
-        for (j, &bj) in b.iter().enumerate() {
+        let mut left = i + 1;
+        let mut curr = vec![left];
+        for (&bj, &[diagonal, above]) in b.iter().zip(prev.array_windows()) {
             let cost = if ai == bj { 0 } else { 1 };
-            curr[j + 1] = (curr[j] + 1).min(prev[j + 1] + 1).min(prev[j] + cost);
+            left = (left + 1).min(above + 1).min(diagonal + cost);
+            curr.push(left);
         }
-        std::mem::swap(&mut prev, &mut curr);
+        prev = curr;
     }
-    prev[b.len()]
+    prev.last().copied().unwrap_or(a.len())
 }
 
 #[cfg(test)]

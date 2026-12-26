@@ -279,6 +279,17 @@ impl CellRefusal {
         }
     }
 
+    /// The refusal of a column whose type has no builder, which [`is_buildable`] answers before a read.
+    fn unbuildable(dt: &DataType) -> Self {
+        Self {
+            row: 0,
+            value: RivetValue::Null,
+            reason: format!("cannot be built: the CDC builder has no {dt} column"),
+            code: Some(crate::error::codes::INTERNAL_TYPE_BUILDER),
+            by_value: false,
+        }
+    }
+
     /// The coded run error naming `column` of type `dt`; under an override a value the converter marks `by_value` is the value code, any other refusal the wire-mismatch code.
     pub fn into_error(self, column: &str, dt: &DataType, overridden: bool) -> anyhow::Error {
         let full = render_str(&self.value);
@@ -693,7 +704,7 @@ pub fn build_column(dt: &DataType, cells: &[Option<&RivetValue>]) -> Result<Arra
             LargeStringBuilder::with_capacity(n, 0),
             text_value
         )),
-        other => unreachable!("build_column({other}): the sink asserts is_buildable first"),
+        other => return Err(CellRefusal::unbuildable(other)),
     })
 }
 
@@ -938,7 +949,7 @@ fn build_list_column(
             StringBuilder::new(),
             ListElem::Str(x) => String::from_utf8(x).expect("text_value is UTF-8")
         ),
-        other => unreachable!("list of {other}: the sink asserts is_buildable first"),
+        other => return Err(CellRefusal::unbuildable(other)),
     })
 }
 
@@ -2942,6 +2953,11 @@ mod tests {
             list(DataType::Decimal128(10, 2)),
         ] {
             assert!(!is_buildable(&dt), "is_buildable must reject {dt:?}");
+            assert_eq!(
+                build_column(&dt, &[None]).unwrap_err().code,
+                Some(crate::error::codes::INTERNAL_TYPE_BUILDER),
+                "{dt:?}"
+            );
         }
     }
 

@@ -53,10 +53,8 @@ pub fn pct_decode(s: &str) -> String {
 
 /// The password of a `scheme://user:password@` URL as written and percent-decoded when that decodes to text: the forms a client sends on the wire, each once; none when the URL has no password.
 pub(crate) fn userinfo_password_forms(url: &str) -> Vec<String> {
-    let Some((start, at)) = credential_span(url, Mask::Password) else {
-        return Vec::new();
-    };
-    let Some((_, written)) = url[start..at].split_once(':') else {
+    let userinfo = credential_span(url, Mask::Password).and_then(|(start, at)| url.get(start..at));
+    let Some((_, written)) = userinfo.and_then(|text| text.split_once(':')) else {
         return Vec::new();
     };
     let mut forms = vec![written.to_string()];
@@ -74,7 +72,10 @@ pub fn split_host_port(hosts: &str, default_port: u16) -> Result<(&str, u16), &s
         .and_then(|r| r.split_once(']'))
         .filter(|_| seeded!("url-part-read-raw", false, true))
     {
-        Some((v6, tail)) => (&hosts[..v6.len() + 2], tail.strip_prefix(':')),
+        Some((v6, tail)) => (
+            hosts.get(..v6.len() + 2).unwrap_or(hosts),
+            tail.strip_prefix(':'),
+        ),
         None => match hosts.rsplit_once(':') {
             Some((h, p)) => (h, Some(p)),
             None => (hosts, None),
@@ -133,11 +134,11 @@ fn password_span(word: &str) -> Option<(usize, usize)> {
         .map(|(scheme_end, _)| (scheme_end, scheme_end + 3))
         .take_while(|(_, userinfo)| *userinfo <= last_colon)
         .find(|(scheme_end, _)| {
-            word.as_bytes()[..*scheme_end]
-                .iter()
+            word.bytes()
+                .take(*scheme_end)
                 .rev()
-                .take_while(|b| is_scheme_byte(**b))
-                .any(u8::is_ascii_alphabetic)
+                .take_while(|b| is_scheme_byte(*b))
+                .any(|b| b.is_ascii_alphabetic())
         })
         .map(|(_, userinfo)| (userinfo, at))
 }
@@ -149,11 +150,11 @@ fn is_scheme_byte(b: u8) -> bool {
 
 /// The userinfo of a `scheme://` URL as (userinfo start, its `@`): the LAST `@` ends it when it sits in the authority or a `:` precedes it.
 fn any_userinfo_span(raw: &str) -> Option<(usize, usize)> {
-    let scheme = raw.find("://")? + 3;
-    let rest = &raw[scheme..];
-    let at = rest.rfind('@')?;
-    let before = &rest[..at];
-    (!before.contains(['/', '?', '#']) || before.contains(':')).then_some((scheme, scheme + at))
+    let (_, rest) = raw.split_once("://")?;
+    let scheme = raw.len() - rest.len();
+    let (before, _) = rest.rsplit_once('@')?;
+    (!before.contains(['/', '?', '#']) || before.contains(':'))
+        .then_some((scheme, scheme + before.len()))
 }
 
 /// The text of a URL after its userinfo (the host list and path, query included): the RFC 3986 authority decides it, and a host list that is no host list falls back to the credential reading.
@@ -165,11 +166,11 @@ pub fn server_and_path(url: &str) -> &str {
     let rest_start = url.len() - a.rest.len();
     if strict_ok {
         let hosts_start = rest_start - a.hosts.len();
-        return &url[hosts_start..];
+        return url.get(hosts_start..).unwrap_or_default();
     }
     match any_userinfo_span(url) {
-        Some((_, at)) => &url[at + 1..],
-        None => &url[url.find("://").map_or(0, |i| i + 3)..],
+        Some((_, at)) => url.get(at + 1..).unwrap_or_default(),
+        None => url.split_once("://").map_or(url, |(_, rest)| rest),
     }
 }
 
@@ -296,13 +297,12 @@ pub(crate) mod corpus {
 
     /// The userinfo-free reading of `url` the way main read it before the authority seam: the last `@` of the text past `://` ended the userinfo when it sat in the authority or a `:` preceded it.
     pub fn legacy_after_userinfo(url: &str) -> &str {
-        let Some(scheme) = url.find("://").map(|i| i + 3) else {
+        let Some((_, rest)) = url.split_once("://") else {
             return url;
         };
-        let rest = &url[scheme..];
         let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        match rest.rfind('@') {
-            Some(at) if at < authority_end || rest[..at].contains(':') => &url[scheme + at + 1..],
+        match rest.rsplit_once('@') {
+            Some((before, after)) if before.len() < authority_end || before.contains(':') => after,
             _ => rest,
         }
     }

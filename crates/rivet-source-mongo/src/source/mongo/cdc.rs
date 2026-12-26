@@ -499,8 +499,7 @@ fn serves_change_streams(hello: &Document) -> bool {
 }
 
 /// Refuse a standalone server, which serves no change stream.
-pub(crate) fn refuse_a_standalone(url: &str, tls: Option<&TlsConfig>) -> Result<()> {
-    let session = MongoSession::connect(url, tls)?;
+fn refuse_a_standalone(session: &MongoSession) -> Result<()> {
     let hello = session.block_on(server_identity(session.client(), session.db()))?;
     if serves_change_streams(&hello) {
         return Ok(());
@@ -513,6 +512,28 @@ pub(crate) fn refuse_a_standalone(url: &str, tls: Option<&TlsConfig>) -> Result<
             STANDALONE_MESSAGE,
         ))
     )
+}
+
+/// Refuse a server that serves no change stream and a login that may not open one, by opening one and dropping it.
+pub(crate) fn refuse_an_unreadable_log(url: &str, tls: Option<&TlsConfig>) -> Result<()> {
+    let session = MongoSession::connect(url, tls)?;
+    refuse_a_standalone(&session)?;
+    seeded!(
+        "check-skips-the-right-to-read-the-log",
+        Ok(()),
+        session
+            .block_on(async { session.client().database(session.db()).watch().await })
+            .map(drop)
+            .map_err(diagnose_stream_error)
+    )
+}
+
+/// The server's error for a login without the right a command needs.
+const UNAUTHORIZED: i32 = 13;
+
+/// Whether the server refused the command for want of a right.
+fn is_unauthorized(e: &mongodb::error::Error) -> bool {
+    matches!(e.kind.as_ref(), mongodb::error::ErrorKind::Command(c) if c.code == UNAUTHORIZED)
 }
 
 /// The TIME bound: an event whose `cluster_time` is past the open-time cluster time arrived AFTER we opened.
@@ -1049,6 +1070,13 @@ pub(crate) fn history_lost_message(server_said: &str) -> String {
 
 fn diagnose_stream_error(e: mongodb::error::Error) -> anyhow::Error {
     let text = e.to_string();
+    if is_unauthorized(&e) {
+        return crate::source::cdc::log_unreadable(
+            "mongodb",
+            &text,
+            crate::source::cdc::MONGO_CDC_HINT,
+        );
+    }
     if names_history_lost(&text) {
         return crate::source::cdc::checkpoint_identity::log_gap(history_lost_message(&text));
     }

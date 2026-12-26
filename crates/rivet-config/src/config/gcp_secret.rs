@@ -50,14 +50,14 @@ pub(crate) fn prime(reference: &str, value: &str) {
 /// The full version resource name `reference` names; refuses anything else.
 fn version_name(reference: &str) -> Result<String> {
     let parts: Vec<&str> = reference.trim().split('/').collect();
-    let version = match parts.as_slice() {
-        ["projects", p, "secrets", s] if valid_id(p) && valid_id(s) => "latest",
+    let (project, secret, version) = match parts.as_slice() {
+        ["projects", p, "secrets", s] if valid_id(p) && valid_id(s) => (p, s, "latest"),
         ["projects", p, "secrets", s, "versions", v]
             if valid_id(p)
                 && valid_id(s)
                 && (*v == "latest" || (!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))) =>
         {
-            v
+            (p, s, *v)
         }
         _ => crate::config_bail!(
             codes::CONFIG_SOURCE_CONNECTION_INVALID,
@@ -67,8 +67,7 @@ fn version_name(reference: &str) -> Result<String> {
         ),
     };
     Ok(format!(
-        "projects/{}/secrets/{}/versions/{version}",
-        parts[1], parts[3]
+        "projects/{project}/secrets/{secret}/versions/{version}"
     ))
 }
 
@@ -143,10 +142,10 @@ fn fetch(
     let body: serde_json::Value = resp
         .json()
         .with_context(|| format!("Secret Manager reply for '{name}' is not JSON"))?;
-    let data = body["payload"]["data"].as_str().unwrap_or_default();
+    let data = body.pointer("/payload/data").and_then(|d| d.as_str());
     let bytes = SecretBytes::from(
         base64::engine::general_purpose::STANDARD
-            .decode(data)
+            .decode(data.unwrap_or_default())
             .with_context(|| format!("Secret Manager payload of '{name}' is not base64"))?,
     );
     let text = std::str::from_utf8(&bytes).map_err(|_not_utf8| {

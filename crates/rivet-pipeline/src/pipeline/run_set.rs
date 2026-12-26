@@ -40,6 +40,17 @@ impl RunSet {
         })
     }
 
+    /// The one declared export named `export_name`.
+    pub(crate) fn one(config: &Config, export_name: &str) -> Result<ExportConfig> {
+        let selected = Self::select(config, Some(export_name))?.declared;
+        selected.into_iter().next().ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                format!("export '{export_name}' was selected and holds no declaration"),
+            )
+        })
+    }
+
     /// The selected exports as declared, `partition_by` exports not yet expanded.
     pub(crate) fn declared(&self) -> &[ExportConfig] {
         &self.declared

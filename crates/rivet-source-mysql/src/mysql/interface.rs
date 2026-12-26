@@ -67,7 +67,7 @@ impl EngineInterface for MysqlEngine {
         url: &str,
         tls: Option<&TlsConfig>,
         tables: &[String],
-        _drain: DrainMode,
+        drain: DrainMode,
         _capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
@@ -75,6 +75,7 @@ impl EngineInterface for MysqlEngine {
             url,
             tls,
             tables,
+            drain,
             columns_from_grants,
         )
     }
@@ -91,7 +92,9 @@ impl EngineInterface for MysqlEngine {
                 Some(pos) => super::cdc::MysqlChangeStream::refuse_a_lost_position(
                     at.url, at.tls, &pos, ckpt,
                 ),
-                None => Ok(()),
+                None => {
+                    crate::mysql::cdc::MysqlChangeStream::refuse_an_unknown_start(at.url, at.tls)
+                }
             }
         })
     }

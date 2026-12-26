@@ -75,11 +75,10 @@ fn configured_point() -> Option<&'static str> {
 /// makes the call-sites easy to audit.
 #[inline]
 pub fn maybe_panic_at(point: &str) {
-    if let Some(configured) = configured_point()
-        && configured == point
-    {
-        panic!("rivet test-hook: injected crash at '{point}' (RIVET_TEST_PANIC_AT)");
-    }
+    assert!(
+        configured_point() != Some(point),
+        "rivet test-hook: injected crash at '{point}' (RIVET_TEST_PANIC_AT)"
+    );
 }
 
 /// HARD-EXIT (`std::process::exit`) if the current fault point matches
@@ -202,13 +201,10 @@ pub(crate) fn fault_at_index(
 /// is written to the destination but before the chunk task is committed.
 #[inline]
 pub fn maybe_panic_at_chunk(point: &str, chunk_index: i64) {
-    if let Some(configured) = configured_point()
-        && *configured == format!("{point}:{chunk_index}")
-    {
-        panic!(
-            "rivet test-hook: injected crash at '{point}' chunk {chunk_index} (RIVET_TEST_PANIC_AT)"
-        );
-    }
+    assert!(
+        configured_point().is_none_or(|configured| *configured != format!("{point}:{chunk_index}")),
+        "rivet test-hook: injected crash at '{point}' chunk {chunk_index} (RIVET_TEST_PANIC_AT)"
+    );
 }
 
 /// Block (sleep) at `point` for `RIVET_TEST_BLOCK_MS` ms (default 10000) when

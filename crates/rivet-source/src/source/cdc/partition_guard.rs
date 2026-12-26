@@ -55,11 +55,11 @@ impl PartitionGuard {
 }
 
 /// The partition a value lands in; `None` for NULL, whose partition every merge reads.
-fn partition_of(v: &RivetValue, unit: GuardUnit) -> Option<i64> {
+fn partition_of(v: &RivetValue, unit: GuardUnit) -> Option<i128> {
     match (v, unit) {
-        (RivetValue::DateTime(dt), GuardUnit::Time(g)) => Some(
+        (RivetValue::DateTime(dt), GuardUnit::Time(g)) => Some(i128::from(
             crate::source::partition_bucket::bucket_of(dt.and_utc().timestamp(), g),
-        ),
+        )),
         (RivetValue::Int(i), GuardUnit::Range { .. }) => Some(range_bucket(*i, unit)),
         (RivetValue::UInt(u), GuardUnit::Range { .. }) => {
             Some(range_bucket(i64::try_from(*u).unwrap_or(i64::MAX), unit))
@@ -69,7 +69,7 @@ fn partition_of(v: &RivetValue, unit: GuardUnit) -> Option<i64> {
 }
 
 /// An integer's range partition: below `start` and at or past `end` are the two outside partitions.
-fn range_bucket(v: i64, unit: GuardUnit) -> i64 {
+fn range_bucket(v: i64, unit: GuardUnit) -> i128 {
     let GuardUnit::Range {
         start,
         end,
@@ -79,11 +79,11 @@ fn range_bucket(v: i64, unit: GuardUnit) -> i64 {
         return 0;
     };
     if v < start {
-        i64::MIN
+        i128::MIN
     } else if v >= end {
-        i64::MAX
+        i128::MAX
     } else {
-        (v - start).div_euclid(interval)
+        crate::source::partition_bucket::range_index(v, start, interval)
     }
 }
 
@@ -253,14 +253,14 @@ impl MovedIn {
         mut ev: ChangeEvent,
         key: &[String],
         moved_in: bool,
-    ) {
+    ) -> Result<()> {
         if self.at.as_ref() != Some(&ev.position) {
             self.held.clear();
             self.at = Some(ev.position.clone());
         }
         let Some(names) = ev.image_names.clone() else {
             buf.push(ev);
-            return;
+            return Ok(());
         };
         let image = if ev.op == ChangeOp::Delete {
             &ev.before
@@ -269,15 +269,25 @@ impl MovedIn {
         };
         let Some(k) = image.as_ref().and_then(|img| key_text(&names, img, key)) else {
             buf.push(ev);
-            return;
+            return Ok(());
         };
         match (ev.op, self.held.remove(&k)) {
             (ChangeOp::Delete, Some(mut h)) if another_row(&h, &names, &ev) => {
-                std::mem::swap(&mut buf[h.at].seq, &mut ev.seq);
-                let mover = std::mem::replace(&mut buf[h.at], ev);
+                let events = buf.len();
+                let slot = buf.get_mut(h.at).ok_or_else(|| {
+                    crate::error::coded(
+                        crate::error::codes::INTERNAL_RUN_INVARIANT,
+                        format!(
+                            "cdc: a moved row is held at event {} of an open part of {events}",
+                            h.at
+                        ),
+                    )
+                })?;
+                std::mem::swap(&mut slot.seq, &mut ev.seq);
+                std::mem::swap(slot, &mut ev);
                 h.at = buf.len();
                 self.held.insert(k, h);
-                buf.push(mover);
+                buf.push(ev);
             }
             (ChangeOp::Delete, _) => buf.push(ev),
             (_, held) => {
@@ -293,6 +303,7 @@ impl MovedIn {
                 buf.push(ev);
             }
         }
+        Ok(())
     }
 }
 
@@ -427,6 +438,29 @@ mod tests {
                 moves(&RivetValue::Int(b), &RivetValue::Int(a), offset),
                 want,
                 "{b} -> {a} from 3"
+            );
+        }
+    }
+
+    /// A range wider than an `i64` still tells its partitions apart.
+    #[test]
+    fn a_range_wider_than_an_i64_moves_between_its_partitions() {
+        let wide = GuardUnit::Range {
+            start: i64::MIN,
+            end: i64::MAX,
+            interval: 1 << 62,
+        };
+        for (b, a, want) in [
+            (i64::MIN, -1, true),
+            (-1, 0, true),
+            (0, 1 << 62, true),
+            (i64::MIN, i64::MIN + 1, false),
+            (1 << 62, i64::MAX - 1, false),
+        ] {
+            assert_eq!(
+                moves(&RivetValue::Int(b), &RivetValue::Int(a), wide),
+                want,
+                "{b} -> {a}"
             );
         }
     }
@@ -887,10 +921,10 @@ mod tests {
             {
                 Some((delete, mut insert)) => {
                     insert.seq = seq.next(&insert.position);
-                    moved.push(&mut buf, delete, &key, false);
-                    moved.push(&mut buf, insert, &key, true);
+                    moved.push(&mut buf, delete, &key, false).unwrap();
+                    moved.push(&mut buf, insert, &key, true).unwrap();
                 }
-                None => moved.push(&mut buf, ev, &key, false),
+                None => moved.push(&mut buf, ev, &key, false).unwrap(),
             }
         }
         let seqs: Vec<u64> = buf.iter().map(|e| e.seq).collect();
@@ -1010,24 +1044,26 @@ mod tests {
             ..row(&["id", "v"], None, vec![2, 10])
         };
         assert_eq!(moved.settled(3), 3, "nothing is held");
-        moved.push(&mut buf, ev("a"), &key, false);
-        moved.push(&mut buf, ev("a"), &key, true);
+        moved.push(&mut buf, ev("a"), &key, false).unwrap();
+        moved.push(&mut buf, ev("a"), &key, true).unwrap();
         assert_eq!(moved.held.len(), 1);
         assert_eq!(moved.settled(2), 1, "the row before the moved-in one");
         moved.written(1);
         assert_eq!(moved.settled(1), 0, "it is now the first of the buffer");
         moved.reset();
         assert!(moved.held.is_empty(), "a written part");
-        moved.push(&mut buf, ev("a"), &key, true);
-        moved.push(
-            &mut buf,
-            ChangeEvent {
-                op: ChangeOp::Update,
-                ..ev("b")
-            },
-            &key,
-            false,
-        );
+        moved.push(&mut buf, ev("a"), &key, true).unwrap();
+        moved
+            .push(
+                &mut buf,
+                ChangeEvent {
+                    op: ChangeOp::Update,
+                    ..ev("b")
+                },
+                &key,
+                false,
+            )
+            .unwrap();
         assert!(moved.held.is_empty(), "a new transaction");
     }
 
