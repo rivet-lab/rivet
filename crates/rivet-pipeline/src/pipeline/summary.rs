@@ -61,8 +61,8 @@ pub struct RunSummary {
     pub nulled_cells: Vec<(String, u64)>,
     /// Incremented after each successful `dest.write()`.
     pub files_committed: usize,
-    /// Parts adopted from a prior run on resume (included in `files_committed`).
-    pub files_adopted: usize,
+    /// The paths of the parts adopted from a prior run on resume, each counted in `files_committed`.
+    pub adopted: std::collections::BTreeSet<String>,
     pub duration_ms: i64,
     pub peak_rss_mb: i64,
     pub retries: u32,
@@ -215,7 +215,7 @@ impl RunSummary {
 
     /// Parts this run committed itself — not the ones a resume adopted.
     pub(super) fn files_committed_here(&self) -> usize {
-        self.files_committed - self.files_adopted.min(self.files_committed)
+        self.files_committed - self.adopted.len()
     }
 
     pub(super) fn new(plan: &ResolvedRunPlan) -> Self {
@@ -241,7 +241,7 @@ impl RunSummary {
             bytes_read: 0,
             nulled_cells: Vec::new(),
             files_committed: 0,
-            files_adopted: 0,
+            adopted: Default::default(),
             duration_ms: 0,
             peak_rss_mb: 0,
             retries: 0,
@@ -312,7 +312,7 @@ impl RunSummary {
             bytes_read: 0,
             nulled_cells: Vec::new(),
             files_committed: 0,
-            files_adopted: 0,
+            adopted: Default::default(),
             duration_ms: 0,
             peak_rss_mb: 0,
             retries: 0,

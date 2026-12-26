@@ -316,24 +316,23 @@ pub(crate) fn check_oversized_chunk(
     }
 
     #[expect(clippy::as_conversions)]
-    let rows_per_chunk: i64 = if export.chunk_by_key.is_some() {
-        Knob::capped_i64(export.chunk_size)
+    let rows_per_chunk: i128 = if export.chunk_by_key.is_some() {
+        Knob::wide(export.chunk_size)
     } else {
         let min_i: i64 = cursor_min?.parse().ok()?;
         let max_i: i64 = cursor_max?.parse().ok()?;
         let info = chunk_sparsity_from_counts(rows, min_i, max_i, export.chunk_size);
-        (info.density * export.chunk_size as f64).round() as i64
+        (info.density * export.chunk_size as f64).round() as i128
     };
-    let rows_per_chunk = rows_per_chunk.clamp(1, rows);
+    let rows_per_chunk = rows_per_chunk.clamp(1, rows.into());
 
     let most = i128::from(MAX_CHUNK_SCAN_BYTES);
-    let bytes_per_chunk = i128::from(rows_per_chunk) * i128::from(bytes_per_row);
+    let bytes_per_chunk = rows_per_chunk * i128::from(bytes_per_row);
     if bytes_per_chunk <= most {
         return None;
     }
 
-    let suggested =
-        (i128::from(Knob::capped_i64(export.chunk_size)) * most / bytes_per_chunk).max(1);
+    let suggested = (Knob::wide(export.chunk_size) * most / bytes_per_chunk).max(1);
     let mb = |b: i128| b / (1024 * 1024);
     Some(format!(
         "Heavy chunk: chunk_size={} makes each chunk query scan ~{} MB (~{} rows × ~{} B/row), \

@@ -596,8 +596,9 @@ impl TableSink<'_> {
             std::mem::take(&mut self.buf.rows)
         } else {
             let taken: Vec<ChangeEvent> = self.buf.rows.drain(..rows).collect();
-            let gone: usize = taken.iter().map(ChangeEvent::estimated_bytes).sum();
-            self.buf.bytes = self.buf.bytes.saturating_sub(gone);
+            if !taken.is_empty() {
+                self.buf.bytes = self.buf.rows.iter().map(ChangeEvent::estimated_bytes).sum();
+            }
             taken
         };
         if taken.is_empty() {

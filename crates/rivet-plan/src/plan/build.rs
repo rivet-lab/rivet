@@ -671,9 +671,7 @@ fn resolve_chunked_strategy(
         }
     }
 
-    let max_attempts = export
-        .chunk_max_attempts
-        .unwrap_or_else(|| tuning.max_retries.min(u32::MAX - 1) + 1);
+    let max_attempts = attempts_of(export, tuning.max_retries)?;
 
     let range_sliced = export.chunk_by_days.is_none();
     let can_probe_type = range_sliced && export.table.is_some();
@@ -775,6 +773,24 @@ fn resolve_chunked_strategy(
     )
 }
 
+/// How many times one chunk is tried: `chunk_max_attempts`, or the first try and `max_retries` more.
+fn attempts_of(export: &ExportConfig, max_retries: u32) -> Result<u32> {
+    export
+        .chunk_max_attempts
+        .or(max_retries.checked_add(1))
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+                format!(
+                    "export '{}': tuning.max_retries {max_retries} leaves no number for the first \
+                     attempt. Set a value up to {}.",
+                    export.name,
+                    u32::MAX - 1
+                ),
+            )
+        })
+}
+
 /// Decision half of [`resolve_chunked_strategy`], split at the introspection seam so strategy selection is unit-testable with a synthetic [`crate::source::TableIntrospection`].
 fn heavy_chunk_warning(
     name: &str,
@@ -787,8 +803,7 @@ fn heavy_chunk_warning(
         return None;
     }
     let row_bytes = avg_row_bytes.filter(|b| *b > 0)?;
-    let bytes_per_chunk =
-        i128::from(crate::config::quantity::Knob::capped_i64(chunk_size)) * i128::from(row_bytes);
+    let bytes_per_chunk = crate::config::quantity::Knob::wide(chunk_size) * i128::from(row_bytes);
     if bytes_per_chunk < HEAVY_CHUNK_BYTES {
         return None;
     }
@@ -1136,6 +1151,18 @@ mod tests {
     };
     use crate::plan::test_support::engines;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+
+    /// A chunk is tried once and `max_retries` times more; a count with no room for the first try is refused.
+    #[test]
+    fn a_chunk_is_tried_once_more_than_it_is_retried() {
+        let mut export = minimal_export();
+        assert_eq!(super::attempts_of(&export, 0).unwrap(), 1);
+        assert_eq!(super::attempts_of(&export, u32::MAX - 1).unwrap(), u32::MAX);
+        let err = super::attempts_of(&export, u32::MAX).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_VALUE_OUT_OF_RANGE", 1);
+        export.chunk_max_attempts = Some(2);
+        assert_eq!(super::attempts_of(&export, u32::MAX).unwrap(), 2);
+    }
 
     fn minimal_source_config() -> SourceConfig {
         SourceConfig {

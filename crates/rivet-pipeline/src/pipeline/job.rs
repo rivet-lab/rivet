@@ -362,27 +362,43 @@ fn unsettled_timestamp_warning(
     ))
 }
 
+/// Store the `export_metrics` row of the finished run.
+fn record_metrics(
+    state: &StateStore,
+    summary: &RunSummary,
+    plan: &ResolvedRunPlan,
+    tuning_class: &str,
+) -> Result<()> {
+    state.record_metric_full(&build_metric_row(summary, plan, tuning_class)?)
+}
+
 /// Assemble the full `export_metrics` row (v9) from the finished run summary + plan.
 pub(super) fn build_metric_row(
     summary: &RunSummary,
     plan: &ResolvedRunPlan,
     tuning_class: &str,
-) -> crate::state::MetricRow {
+) -> Result<crate::state::MetricRow> {
+    let rows = |chunk_size: usize| {
+        i64::try_from(chunk_size).map_err(|_| {
+            crate::error::coded(
+                crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+                format!("chunk_size {chunk_size} is past the largest count a run record holds"),
+            )
+        })
+    };
     #[expect(clippy::wildcard_enum_match_arm)]
     let (chunk_size, parallel) = match &plan.strategy {
         #[expect(clippy::as_conversions)]
-        crate::plan::ExtractionStrategy::Chunked(cp) => (
-            Some(crate::config::quantity::Knob::capped_i64(cp.chunk_size)),
-            Some(cp.parallel as i64),
-        ),
+        crate::plan::ExtractionStrategy::Chunked(cp) => {
+            (Some(rows(cp.chunk_size)?), Some(cp.parallel as i64))
+        }
         #[expect(clippy::as_conversions)]
-        crate::plan::ExtractionStrategy::Keyset(kp) => (
-            Some(crate::config::quantity::Knob::capped_i64(kp.chunk_size)),
-            Some(kp.parallel.max(1) as i64),
-        ),
+        crate::plan::ExtractionStrategy::Keyset(kp) => {
+            (Some(rows(kp.chunk_size)?), Some(kp.parallel.max(1) as i64))
+        }
         _ => (None, None),
     };
-    crate::state::MetricRow {
+    Ok(crate::state::MetricRow {
         export_name: summary.export_name.clone(),
         run_id: summary.run_id.clone(),
         duration_ms: summary.duration_ms,
@@ -432,7 +448,7 @@ pub(super) fn build_metric_row(
         key_descriptor_json: key_descriptor_json(plan, summary.key_native_type.as_deref()),
         offending_value: summary.offending_value.clone(),
         server_context_json: summary.server_context_json.clone(),
-    }
+    })
 }
 
 /// The PostgreSQL temp-spill counter carried in a harm snapshot; `None` for other engines.
@@ -1015,7 +1031,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         files_produced: 0,
         bytes_written: 0,
         files_committed: 0,
-        files_adopted: 0,
+        adopted: Default::default(),
         duration_ms: 0,
         peak_rss_mb: 0,
         retries: 0,
@@ -1846,7 +1862,7 @@ fn execute_resolved_plan(
     {
         log::warn!("{warning}");
     }
-    if let Err(e) = state.record_metric_full(&build_metric_row(&summary, plan, &tuning_class)) {
+    if let Err(e) = record_metrics(state, &summary, plan, &tuning_class) {
         log::warn!(
             "{} '{}': metrics write failed (run outcome not stored): {:#}",
             tail.kind,
@@ -4403,7 +4419,7 @@ mod tests {
             key_descriptor_json,
             offending_value,
             server_context_json,
-        } = build_metric_row(&summary, &plan, "safe");
+        } = build_metric_row(&summary, &plan, "safe").unwrap();
 
         assert_eq!(export_name, "orders");
         assert_eq!(run_id, "run-bmr");
@@ -4468,7 +4484,7 @@ mod tests {
         plan.strategy = ExtractionStrategy::Snapshot;
         let summary = RunSummary::stub_for_testing("run-snap", "orders");
 
-        let row = build_metric_row(&summary, &plan, "balanced");
+        let row = build_metric_row(&summary, &plan, "balanced").unwrap();
 
         assert!(row.chunk_size.is_none(), "snapshot has no chunk_size");
         assert!(row.parallel.is_none(), "snapshot has no parallel");
@@ -4800,6 +4816,7 @@ mod tests {
                 &plan,
                 "balanced",
             )
+            .unwrap()
         };
         let row = keyset(4);
         assert_eq!((row.chunk_size, row.parallel), (Some(250), Some(4)));

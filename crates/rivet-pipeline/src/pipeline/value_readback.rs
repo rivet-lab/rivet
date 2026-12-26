@@ -128,10 +128,9 @@ fn part_row_count_mismatch(
                     format!("part row count: read {}: {e}", part.path),
                 )
             })?;
-            let actual = i64::try_from(records).unwrap_or(i64::MAX);
-            if actual != part.rows {
+            if crate::config::quantity::Knob::wide(records) != i128::from(part.rows) {
                 return Ok(Some(format!(
-                    "part '{}' declares {} rows but holds {actual} CSV records after the header",
+                    "part '{}' declares {} rows but holds {records} CSV records after the header",
                     part.path, part.rows
                 )));
             }

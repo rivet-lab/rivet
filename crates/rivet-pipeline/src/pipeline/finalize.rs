@@ -2141,9 +2141,9 @@ pub(crate) mod tests {
         let mut summary = RunSummary::stub_for_testing(run_id, String::from("orders"));
         summary.status = status.into();
         state
-            .record_metric_full(&crate::pipeline::job::build_metric_row(
-                &summary, &plan, "balanced",
-            ))
+            .record_metric_full(
+                &crate::pipeline::job::build_metric_row(&summary, &plan, "balanced").unwrap(),
+            )
             .unwrap();
     }
 

@@ -93,6 +93,7 @@ pub(crate) fn prune_superseded_attempts(
         summary.bytes_written -= p.size_bytes;
         summary.files_produced -= 1;
         summary.files_committed -= 1;
+        summary.adopted.remove(&p.path);
     }
     pruned.into_iter().map(|p| p.path).collect()
 }
@@ -1420,7 +1421,7 @@ pub(crate) mod tests {
             (
                 summary.total_rows,
                 summary.files_committed,
-                summary.files_adopted
+                summary.adopted.len()
             ),
             (50, 2, 2),
             "a Skip adopts the prior parts into every counter, like file_log rehydration"
@@ -2040,6 +2041,8 @@ pub(crate) mod tests {
 
             let stats = apply_m8_resume_decisions(&state, run_id, &plan, &mut summary).unwrap();
 
+            summary.files_committed += 1;
+            assert_eq!(summary.files_committed_here(), 1, "{manifest_run:?}");
             assert!(summary.manifest_parts.is_empty(), "{manifest_run:?}");
             assert_eq!(summary.total_rows, 0, "{manifest_run:?}");
             assert_eq!(stats.reset_for_rewrite, 1, "{manifest_run:?}");
