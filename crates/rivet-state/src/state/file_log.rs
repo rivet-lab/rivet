@@ -1,6 +1,7 @@
 use crate::error::Result;
 
 use super::StateStore;
+use crate::state::run_status_store::{RunScope, RunTable};
 
 /// One row from `file_log` (formerly `file_manifest`; renamed in schema v8).
 #[derive(Debug, serde::Serialize)]
@@ -110,18 +111,24 @@ impl StateStore {
         Ok(())
     }
 
-    pub fn get_files(&self, export_name: Option<&str>, limit: usize) -> Result<Vec<FileRecord>> {
+    /// The newest `limit` logged parts of the runs of `scope`, or of every run.
+    pub fn get_files(&self, scope: Option<RunScope<'_>>, limit: usize) -> Result<Vec<FileRecord>> {
         let cols =
             "run_id, export_name, file_name, row_count, bytes, format, compression, created_at";
-        match export_name {
-            #[expect(clippy::as_conversions)]
-            Some(name) => self.query(
-                &format!(
-                    "SELECT {cols} FROM file_log WHERE export_name = ?1 ORDER BY id DESC LIMIT ?2"
-                ),
-                &[name.into(), (limit as i64).into()],
-                file_record,
-            ),
+        match scope {
+            Some(scope) => {
+                let (own, others) = self.drop_other_sources(RunTable::Files, scope, 3)?;
+                #[expect(clippy::as_conversions)]
+                let mut params = vec![scope.export.into(), (limit as i64).into()];
+                params.extend(others);
+                self.query(
+                    &format!(
+                        "SELECT {cols} FROM file_log WHERE export_name = ?1{own} ORDER BY id DESC LIMIT ?2"
+                    ),
+                    &params,
+                    file_record,
+                )
+            }
             #[expect(clippy::as_conversions)]
             None => self.query(
                 &format!("SELECT {cols} FROM file_log ORDER BY id DESC LIMIT ?1"),
@@ -247,7 +254,9 @@ mod tests {
             .expect("record");
         }
 
-        let rows = s.get_metrics(Some("orders"), 10).expect("metrics");
+        let rows = s
+            .get_metrics(Some(RunScope::new("orders", "pg://a/db")), 10)
+            .expect("metrics");
         assert_eq!(
             rows.len(),
             1,
@@ -274,7 +283,9 @@ mod tests {
             cursor_high: None,
         })
         .expect("re-record");
-        let again = s.get_metrics(Some("orders"), 10).expect("metrics");
+        let again = s
+            .get_metrics(Some(RunScope::new("orders", "pg://a/db")), 10)
+            .expect("metrics");
         assert_eq!(
             again[0].total_rows, 42,
             "a re-recorded part must not inflate the aggregate — that is the difference \
@@ -407,7 +418,9 @@ mod tests {
         })
         .unwrap();
 
-        let files = s.get_files(Some("orders"), 10).unwrap();
+        let files = s
+            .get_files(Some(RunScope::new("orders", "pg://a/db")), 10)
+            .unwrap();
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].run_id, "run_001");
         assert_eq!(files[0].row_count, 25000);
@@ -432,7 +445,9 @@ mod tests {
             })
             .unwrap();
         }
-        let files = s.get_files(Some("t"), 3).unwrap();
+        let files = s
+            .get_files(Some(RunScope::new("t", "pg://a/db")), 3)
+            .unwrap();
         assert_eq!(files.len(), 3);
     }
 }

@@ -1,6 +1,7 @@
 use crate::error::Result;
 
 use super::{ProgressKey, StateStore};
+use crate::state::run_status_store::{RunScope, RunTable};
 
 /// Whether `table` is none of the `captured` tables (a bare name may be the qualified one).
 pub fn joins_capture(captured: &[String], table: &str) -> bool {
@@ -126,13 +127,19 @@ impl StateStore {
         Ok(())
     }
 
-    /// Whether the state DB holds any delivery of the CDC export `export_name`.
-    pub fn cdc_delivery_recorded(&self, export_name: &str) -> Result<bool> {
+    /// Whether the state DB holds a delivery of the CDC export of `scope`: a snapshot or a part its source's runs logged.
+    pub fn cdc_delivery_recorded(&self, scope: RunScope<'_>) -> Result<bool> {
+        let (snapshots, mut params) = self.drop_other_sources(RunTable::CdcSnapshots, scope, 2)?;
+        let (files, others) = self.drop_other_sources(RunTable::Files, scope, 2 + params.len())?;
+        params.insert(0, scope.export.into());
+        params.extend(others);
         Ok(self
             .query_opt(
-                "SELECT (SELECT COUNT(*) FROM cdc_snapshot WHERE export_name = ?1) \
-                      + (SELECT COUNT(*) FROM file_log WHERE export_name = ?1)",
-                &[export_name.into()],
+                &format!(
+                    "SELECT (SELECT COUNT(*) FROM cdc_snapshot WHERE export_name = ?1{snapshots}) \
+                          + (SELECT COUNT(*) FROM file_log WHERE export_name = ?1{files})"
+                ),
+                &params,
                 |r| r.i64(0),
             )?
             .unwrap_or(0)
@@ -333,14 +340,26 @@ mod tests {
     #[test]
     fn a_baseline_or_a_durable_part_is_a_recorded_delivery() {
         let s = StateStore::open_in_memory().unwrap();
-        assert!(!s.cdc_delivery_recorded("e").unwrap());
+        assert!(
+            !s.cdc_delivery_recorded(RunScope::new("e", "pg://a/db"))
+                .unwrap()
+        );
         s.record_captured_tables(&ProgressKey::cdc("e", "pg://h/db", &names(&["a"])), "b/out")
             .unwrap();
-        assert!(!s.cdc_delivery_recorded("e").unwrap());
+        assert!(
+            !s.cdc_delivery_recorded(RunScope::new("e", "pg://a/db"))
+                .unwrap()
+        );
         s.mark_snapshot_done("e", "a", "b/out/snapshot", "r1")
             .unwrap();
-        assert!(s.cdc_delivery_recorded("e").unwrap());
-        assert!(!s.cdc_delivery_recorded("other").unwrap());
+        assert!(
+            s.cdc_delivery_recorded(RunScope::new("e", "pg://a/db"))
+                .unwrap()
+        );
+        assert!(
+            !s.cdc_delivery_recorded(RunScope::new("other", "pg://a/db"))
+                .unwrap()
+        );
         let t = StateStore::open_in_memory().unwrap();
         t.record_file(crate::state::FilePart {
             run_id: "r1",
@@ -353,8 +372,14 @@ mod tests {
             cursor_high: None,
         })
         .unwrap();
-        assert!(t.cdc_delivery_recorded("e").unwrap());
-        assert!(!t.cdc_delivery_recorded("other").unwrap());
+        assert!(
+            t.cdc_delivery_recorded(RunScope::new("e", "pg://a/db"))
+                .unwrap()
+        );
+        assert!(
+            !t.cdc_delivery_recorded(RunScope::new("other", "pg://a/db"))
+                .unwrap()
+        );
     }
 
     #[test]

@@ -327,6 +327,14 @@ scenarios:
     oracle: { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_oracle }
     mongo: { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo }
 
+  - id: history_of_another_host
+    what: "`metrics`, `state files` and `journal` list only the runs of the config's own source, and `validate` calls a delivery lost (RIVET_VERIFY_DELIVERY_ABSENT, exit 3) only when a run of that source recorded it: a run another host made under the same export name is not this source's"
+    postgres: { test: the_history_commands_leave_out_the_runs_of_another_host_postgres }
+    mysql: { test: the_history_commands_leave_out_the_runs_of_another_host_mysql }
+    mssql: { test: the_history_commands_leave_out_the_runs_of_another_host_mssql }
+    oracle: { test: the_history_commands_leave_out_the_runs_of_another_host_oracle }
+    mongo: { test: the_history_commands_leave_out_the_runs_of_another_host_mongo }
+
   - id: resume_force_remedy
     what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, and `state reset-chunks` leaves the refusal"
     code: [RIVET_DEST_ALREADY_COMPLETE]

@@ -1548,6 +1548,74 @@ fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(kind: Sour
     }
 }
 
+/// `metrics`, `journal`, `state files` and `validate` answer for the runs of the config's own source: a run another host made under the export's name is not listed, and its delivery is not this source's.
+fn history_of_another_host(mut rig: Rig, url: &str) {
+    rig.run_ok();
+    let export = rig.export_name().to_string();
+    let other = unreachable(url);
+    let answers = |rig: &Rig| {
+        let rows = |args: &[&str]| {
+            let out = rig.cli(args);
+            assert!(out.status.success(), "{args:?}: {}", text(&out));
+            serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout)
+                .unwrap_or_else(|e| panic!("{args:?} printed no JSON list: {e}\n{}", text(&out)))
+        };
+        let statuses: Vec<String> = rows(&["metrics", "--export", &export, "--json"])
+            .iter()
+            .map(|m| m["status"].as_str().unwrap_or_default().to_string())
+            .collect();
+        let files = rows(&["state", "files", "--export", &export, "--json"]).len();
+        let journal = rig.cli(&["journal", "--export", &export]);
+        (statuses, files, text(&journal).matches("run_id:").count())
+    };
+    rig.rebuilt(|r| r.source_url(&other));
+    std::fs::remove_file(rig.out_dir().join("manifest.json")).expect("the first run's manifest");
+    std::fs::remove_file(rig.out_dir().join("_SUCCESS")).expect("the first run's marker");
+    let validate = rig.cli(&["validate"]);
+    assert!(
+        validate.status.success(),
+        "validate reports the delivery of another host as lost\n{}",
+        text(&validate)
+    );
+    rig.rebuilt(|r| r.source_url(url));
+    let lost = rig.cli(&["validate"]);
+    assert!(
+        lost.status.code() == Some(3) && text(&lost).contains("[RIVET_VERIFY_DELIVERY_ABSENT]"),
+        "validate misses the lost delivery of this source\n{}",
+        text(&lost)
+    );
+    rig.rebuilt(|r| r.source_url(&other));
+    assert!(
+        !rig.run().status.success(),
+        "fixture: nothing listens at {other}"
+    );
+    assert_eq!(
+        answers(&rig),
+        (vec!["failed".to_string()], 0, 1),
+        "the run of the first host is listed beside this source's"
+    );
+    rig.rebuilt(|r| r.source_url(url));
+    assert_eq!(
+        answers(&rig),
+        (vec!["success".to_string()], 1, 1),
+        "the failed run of another host is listed beside this source's"
+    );
+}
+
+/// The operator-contract row `history_of_another_host` on the source `kind`.
+fn the_history_commands_leave_out_the_runs_of_another_host(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, _guard) = id_v_table(engine, "oc_history", ROWS);
+            history_of_another_host(engine.rig(&table), engine.url());
+        }
+        LiveSource::Mongo => {
+            let (url, _m, _guard) = mongo_db("oc_history", 20);
+            history_of_another_host(Rig::mongo_batch("t").source_url(&url), &url);
+        }
+    }
+}
+
 // (c) refusal -> remedy
 
 const ALREADY_COMPLETE: Refused = Refused::by_code("RIVET_DEST_ALREADY_COMPLETE", 5);
@@ -9034,6 +9102,42 @@ fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_oracle() {
 fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_resume_after_a_run_on_another_host_failed_is_refused_as_complete(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_history_commands_leave_out_the_runs_of_another_host_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    the_history_commands_leave_out_the_runs_of_another_host(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_history_commands_leave_out_the_runs_of_another_host_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    the_history_commands_leave_out_the_runs_of_another_host(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_history_commands_leave_out_the_runs_of_another_host_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    the_history_commands_leave_out_the_runs_of_another_host(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_history_commands_leave_out_the_runs_of_another_host_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    the_history_commands_leave_out_the_runs_of_another_host(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_history_commands_leave_out_the_runs_of_another_host_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    the_history_commands_leave_out_the_runs_of_another_host(SourceType::Mongo)
 }
 
 #[test]

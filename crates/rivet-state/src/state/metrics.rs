@@ -3,6 +3,7 @@ use crate::error::Result;
 #[cfg(any(test, feature = "testkit"))]
 use super::StateConn;
 use super::StateStore;
+use crate::state::run_status_store::{RunScope, RunTable};
 
 /// One row from `export_metrics`.
 #[derive(Debug)]
@@ -258,61 +259,78 @@ impl StateStore {
         }
     }
 
-    /// [`Self::get_last_success_metric`], excluding one run_id.
-    pub fn get_last_success_metric_excluding(
+    /// The newest SUCCESS row of `export_name` other than `run_id`'s, among the runs of the source `run_id` read.
+    pub fn last_success_beside(
         &self,
         export_name: &str,
-        exclude_run_id: &str,
+        run_id: &str,
     ) -> Result<Option<ExportMetric>> {
+        let (own, others) = match self.source_of_run(run_id)? {
+            Some(source) => {
+                self.drop_other_sources(RunTable::Metrics, RunScope::new(export_name, &source), 3)?
+            }
+            None => (String::new(), Vec::new()),
+        };
+        let mut params = vec![export_name.into(), run_id.into()];
+        params.extend(others);
         let cols = METRIC_COLUMNS;
         Ok(self
             .query(
                 &format!(
                     "SELECT {cols} FROM export_metrics \
                      WHERE export_name = ?1 AND status = 'success' \
-                       AND (run_id IS NULL OR run_id != ?2) \
+                       AND (run_id IS NULL OR run_id != ?2){own} \
                      ORDER BY id DESC LIMIT 1"
                 ),
-                &[export_name.into(), exclude_run_id.into()],
+                &params,
                 metric_from_row,
             )?
             .into_iter()
             .next())
     }
 
-    /// The most recent SUCCESS row for `export_name`, regardless of how many failed/interrupted attempts sit between it and now.
-    pub fn get_last_success_metric(&self, export_name: &str) -> Result<Option<ExportMetric>> {
+    /// The most recent SUCCESS row of `scope`, regardless of how many failed/interrupted attempts sit between it and now.
+    pub fn get_last_success_metric(&self, scope: RunScope<'_>) -> Result<Option<ExportMetric>> {
+        let (own, others) = self.drop_other_sources(RunTable::Metrics, scope, 2)?;
+        let mut params = vec![scope.export.into()];
+        params.extend(others);
         let cols = METRIC_COLUMNS;
         Ok(self
             .query(
                 &format!(
                     "SELECT {cols} FROM export_metrics \
-                     WHERE export_name = ?1 AND status = 'success' \
+                     WHERE export_name = ?1 AND status = 'success'{own} \
                      ORDER BY id DESC LIMIT 1"
                 ),
-                &[export_name.into()],
+                &params,
                 metric_from_row,
             )?
             .into_iter()
             .next())
     }
 
+    /// The newest `limit` metric rows of the runs of `scope`, or of every run.
     pub fn get_metrics(
         &self,
-        export_name: Option<&str>,
+        scope: Option<RunScope<'_>>,
         limit: usize,
     ) -> Result<Vec<ExportMetric>> {
         let extract = metric_from_row;
         let cols = METRIC_COLUMNS;
-        match export_name {
-            #[expect(clippy::as_conversions)]
-            Some(name) => self.query(
-                &format!(
-                    "SELECT {cols} FROM export_metrics WHERE export_name = ?1 ORDER BY id DESC LIMIT ?2"
-                ),
-                &[name.into(), (limit as i64).into()],
-                extract,
-            ),
+        match scope {
+            Some(scope) => {
+                let (own, others) = self.drop_other_sources(RunTable::Metrics, scope, 3)?;
+                #[expect(clippy::as_conversions)]
+                let mut params = vec![scope.export.into(), (limit as i64).into()];
+                params.extend(others);
+                self.query(
+                    &format!(
+                        "SELECT {cols} FROM export_metrics WHERE export_name = ?1{own} ORDER BY id DESC LIMIT ?2"
+                    ),
+                    &params,
+                    extract,
+                )
+            }
             #[expect(clippy::as_conversions)]
             None => self.query(
                 &format!("SELECT {cols} FROM export_metrics ORDER BY id DESC LIMIT ?1"),
@@ -490,7 +508,9 @@ mod tests {
         })
         .unwrap();
 
-        let metrics = s.get_metrics(Some("orders"), 10).unwrap();
+        let metrics = s
+            .get_metrics(Some(RunScope::new("orders", "pg://a/db")), 10)
+            .unwrap();
         assert_eq!(metrics.len(), 2);
         assert_eq!(metrics[0].status, "failed");
         assert_eq!(metrics[0].run_id.as_deref(), Some("run_002"));
@@ -523,7 +543,9 @@ mod tests {
         })
         .unwrap();
 
-        let got = s.get_metrics(Some("orders"), 1).unwrap();
+        let got = s
+            .get_metrics(Some(RunScope::new("orders", "pg://a/db")), 1)
+            .unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].total_rows, 50_000);
         assert_eq!(got[0].run_id.as_deref(), Some("r1"));
@@ -633,7 +655,9 @@ mod tests {
             })
             .unwrap();
         }
-        let metrics = s.get_metrics(Some("t"), 3).unwrap();
+        let metrics = s
+            .get_metrics(Some(RunScope::new("t", "pg://a/db")), 3)
+            .unwrap();
         assert_eq!(metrics.len(), 3);
     }
 }

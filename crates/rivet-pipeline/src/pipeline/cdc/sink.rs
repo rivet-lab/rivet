@@ -3718,7 +3718,7 @@ mod tests {
         );
 
         let rows = state
-            .get_metrics(Some("t"), 100)
+            .get_metrics(Some(crate::state::RunScope::new("t", "pg://a/db")), 100)
             .expect("read export_metrics");
         assert_eq!(
             rows.len(),
@@ -3747,7 +3747,7 @@ mod tests {
             })
             .unwrap();
         let after = state
-            .get_metrics(Some("t"), 100)
+            .get_metrics(Some(crate::state::RunScope::new("t", "pg://a/db")), 100)
             .expect("read export_metrics");
         assert_eq!(
             after.len(),

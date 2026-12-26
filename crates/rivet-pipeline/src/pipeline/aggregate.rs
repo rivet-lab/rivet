@@ -316,8 +316,7 @@ pub(super) fn warn_throughput_regressions(
 ) {
     let mut pairs = Vec::new();
     for e in entries.iter().filter(|e| e.status == "success") {
-        let Ok(Some(prev)) = state.get_last_success_metric_excluding(&e.export_name, &e.run_id)
-        else {
+        let Ok(Some(prev)) = state.last_success_beside(&e.export_name, &e.run_id) else {
             continue;
         };
         pairs.push(throughput_pair(e, &prev));
@@ -570,8 +569,8 @@ pub(super) fn collect_child_entries(
             "child-entry-by-name-on-shared-state",
             Some(
                 state
-                    .get_metrics(Some(&export.name), 1)
-                    .map(|rows| rows.into_iter().next())
+                    .get_metrics(None, 1000)
+                    .map(|rows| rows.into_iter().find(|m| m.export_name == export.name))
             ),
             own.map(|(run_id, _)| state.get_metric_by_run_id(run_id))
         ) {
@@ -710,7 +709,9 @@ mod tests {
             })
             .unwrap();
 
-        let latest = state.get_metrics(Some("orders"), 1).unwrap();
+        let latest = state
+            .get_metrics(Some(crate::state::RunScope::new("orders", "pg://a/db")), 1)
+            .unwrap();
         assert_eq!(latest.len(), 1, "the projection must have written a row");
         assert_eq!(latest[0].status, "running");
         assert!(latest[0].total_rows > 0, "partial rows are the trap");

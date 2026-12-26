@@ -129,7 +129,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     // 2026-11-17: 257 -> 238, the run-plan and named-check emitters left doctor (see #1041).
     ("src/preflight/doctor.rs::doctor#1", 235),
-    ("src/preflight/mod.rs::check#1", 186),
+    ("src/preflight/mod.rs::check#1", 180),
     (
         "crates/rivet-source-mssql/src/mssql/arrow_convert.rs::build_array#1",
         220,

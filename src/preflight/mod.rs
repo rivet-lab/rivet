@@ -134,6 +134,24 @@ fn exports_as_planned(
         .collect()
 }
 
+/// Lay what the last run of each described export measured over its diagnostic; a state that cannot be opened changes nothing.
+fn overlay_history(
+    diagnostics: &mut [ExportDiagnostic],
+    described: &[&ExportConfig],
+    config: &Config,
+    config_path: &str,
+) {
+    let Ok(state) = crate::state::StateStore::open(config_path) else {
+        return;
+    };
+    let source = config.source.state_key();
+    for d in diagnostics {
+        if let Some(e) = described.iter().find(|e| e.name == d.export_name) {
+            analysis::overlay_measured_rows(d, e, config.source.source_type, &source, &state);
+        }
+    }
+}
+
 /// The `Mode:` line of a `mode: chunked` export the planner runs as one unchunked pass; `None` for any other.
 fn one_pass_note(
     export: &ExportConfig,
@@ -232,13 +250,7 @@ pub fn check(
     let described: Vec<&ExportConfig> = planned.iter().collect();
     let mut diagnostics =
         crate::plan::preflight::diagnose_exports(crate::engines::ENGINES, &config, &described)?;
-    if let Ok(state) = crate::state::StateStore::open(config_path) {
-        for d in &mut diagnostics {
-            if let Some(e) = described.iter().find(|e| e.name == d.export_name) {
-                analysis::overlay_measured_rows(d, e, config.source.source_type, &state);
-            }
-        }
-    }
+    overlay_history(&mut diagnostics, &described, &config, config_path);
     for (d, raw) in diagnostics.iter_mut().zip(&exports) {
         if let Some(note) = one_pass_note(raw, strategies.get(&raw.name)) {
             d.mode = note;

@@ -159,7 +159,7 @@ pub fn run_validate_command(
         );
     }
 
-    settle_recorded_deliveries(config_path, &mut all_results)?;
+    settle_recorded_deliveries(config_path, &config.source, &mut all_results)?;
 
     match format {
         ValidateOutputFormat::Pretty => render_pretty(
@@ -324,7 +324,11 @@ pub fn grade_against_source(
 }
 
 /// Turn each bare absent-manifest verdict of a batch export into a lost delivery when the state records a successful run of the export at that destination.
-fn settle_recorded_deliveries(config_path: &str, results: &mut [ExportVerdict]) -> Result<()> {
+fn settle_recorded_deliveries(
+    config_path: &str,
+    source: &crate::config::SourceConfig,
+    results: &mut [ExportVerdict],
+) -> Result<()> {
     if !results
         .iter()
         .any(|r| r.recorded_as.is_some() && r.verification.is_bare_legacy())
@@ -334,6 +338,7 @@ fn settle_recorded_deliveries(config_path: &str, results: &mut [ExportVerdict]) 
     let Some(state) = crate::state::StateStore::open_if_present(config_path)? else {
         return Ok(());
     };
+    let source = source.state_key();
     for r in results.iter_mut() {
         let ExportVerdict {
             resolved_prefix,
@@ -344,7 +349,9 @@ fn settle_recorded_deliveries(config_path: &str, results: &mut [ExportVerdict]) 
         else {
             continue;
         };
-        if verification.is_bare_legacy() && state.has_recorded_success(export, uri)? {
+        if verification.is_bare_legacy()
+            && state.has_recorded_success(crate::state::RunScope::new(export, &source), uri)?
+        {
             verification.require_recorded_delivery(resolved_prefix, export);
         }
     }
@@ -1701,6 +1708,13 @@ mod tests {
     }
 
     /// One finished run of `export` at `uri` with `status`, written into the state beside `cfg`.
+    /// The source the config at `cfg` names.
+    fn source_of(cfg: &Path) -> crate::config::SourceConfig {
+        crate::config::Config::load_with_params(&cfg.to_string_lossy(), None)
+            .unwrap()
+            .source
+    }
+
     fn record_run(cfg: &Path, export: &str, run_id: &str, uri: &str, status: &str) {
         let s = crate::state::StateStore::open(cfg.to_str().unwrap()).unwrap();
         s.begin_run(run_id, export, uri, "2026-01-01T00:00:00Z")
@@ -1716,7 +1730,7 @@ mod tests {
         let cfg = write_cfg(dir.path(), &dir.path().join("out"));
         record_run(&cfg, "orders", "r1", "file:///data/out", "success");
         let mut results = vec![bare_verdict("orders", "file:///data/out", true)];
-        settle_recorded_deliveries(cfg.to_str().unwrap(), &mut results).unwrap();
+        settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut results).unwrap();
         let v = &results[0].verification;
         assert!(v.has_failures() && !v.legacy_run && verdict_fails_exit(v));
     }
@@ -1730,7 +1744,7 @@ mod tests {
         record_run(&cfg, "users", "r2", "file:///data/out", "success");
         record_run(&cfg, "orders", "r3", "file:///data/elsewhere", "success");
         let mut results = vec![bare_verdict("orders", "file:///data/out", true)];
-        settle_recorded_deliveries(cfg.to_str().unwrap(), &mut results).unwrap();
+        settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut results).unwrap();
         let v = &results[0].verification;
         assert!(v.is_bare_legacy() && !verdict_fails_exit(v));
     }
@@ -1741,7 +1755,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = write_cfg(dir.path(), &dir.path().join("out"));
         let mut results = vec![bare_verdict("orders", "file:///data/out", true)];
-        settle_recorded_deliveries(cfg.to_str().unwrap(), &mut results).unwrap();
+        settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut results).unwrap();
         assert!(results[0].verification.is_bare_legacy());
         assert!(!dir.path().join(".rivet_state.db").exists());
     }
@@ -1768,9 +1782,10 @@ mod tests {
                 ..bare_verdict("orders", "file:///data/out", true)
             },
         ];
-        settle_recorded_deliveries(cfg.to_str().unwrap(), &mut skipped).unwrap();
+        settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut skipped).unwrap();
         let mut read = vec![bare_verdict("orders", "file:///data/out", true)];
-        let err = settle_recorded_deliveries(cfg.to_str().unwrap(), &mut read).unwrap_err();
+        let err = settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut read)
+            .unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
             Some("RIVET_STATE_FILE_CORRUPT"),

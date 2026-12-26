@@ -4,7 +4,7 @@ use super::format_bytes;
 use crate::config::Config;
 use crate::error::Result;
 use crate::journal::RunEvent;
-use crate::state::StateStore;
+use crate::state::{RunScope, StateStore};
 
 /// Validate the `--config` path BEFORE opening the state store.
 fn require_config(config_path: &str) -> Result<Config> {
@@ -106,16 +106,36 @@ fn open_for_export(
     Ok(state)
 }
 
+/// The source whose runs a history listing of `exports` shows: empty, for every source, unless one of them has runs of two.
+fn listed_source(state: &StateStore, config: &Config, exports: &[&str]) -> Result<String> {
+    if !state.runs_of_two_sources(exports)? {
+        return Ok(String::new());
+    }
+    Ok(config.source.try_state_key().unwrap_or_else(|e| {
+        log::warn!(
+            "the state holds runs of several sources under one export name and this config's own cannot be read, so the runs of all of them are listed: {e:#}"
+        );
+        String::new()
+    }))
+}
+
+/// The names of the exports `config` declares.
+fn declared_names(config: &Config) -> Vec<&str> {
+    config.exports.iter().map(|e| e.name.as_str()).collect()
+}
+
 /// Union a per-export scoped query across the config's DECLARED exports, newest `limit` across them.
 fn scoped_union<T>(
+    state: &StateStore,
     config: &Config,
     limit: usize,
-    fetch: impl Fn(&str) -> Result<Vec<T>>,
+    fetch: impl Fn(RunScope<'_>) -> Result<Vec<T>>,
     key: impl Fn(&T) -> &str,
 ) -> Result<Vec<T>> {
+    let source = listed_source(state, config, &declared_names(config))?;
     let mut all = Vec::new();
     for e in &config.exports {
-        all.extend(fetch(&e.name)?);
+        all.extend(fetch(RunScope::new(&e.name, &source))?);
     }
     all.sort_by(|a, b| key(b).cmp(key(a)));
     all.truncate(limit);
@@ -137,8 +157,12 @@ fn scoped_metrics(
     limit: usize,
 ) -> Result<Vec<crate::state::ExportMetric>> {
     match export_name {
-        Some(name) => state.get_metrics(Some(name), limit),
+        Some(name) => {
+            let source = listed_source(state, config, &[name])?;
+            state.get_metrics(Some(RunScope::new(name, &source)), limit)
+        }
         None => scoped_union(
+            state,
             config,
             limit,
             |n| state.get_metrics(Some(n), limit),
@@ -161,9 +185,10 @@ pub fn show_state(config_path: &str, json: bool) -> Result<()> {
         return Ok(());
     }
     if states.is_empty() {
+        let source = listed_source(&state, &config, &declared_names(&config))?;
         let any_run = config.exports.iter().any(|e| {
             state
-                .get_metrics(Some(&e.name), 1)
+                .get_metrics(Some(RunScope::new(&e.name, &source)), 1)
                 .map(|m| !m.is_empty())
                 .unwrap_or(false)
         });
@@ -564,8 +589,12 @@ pub fn show_files(
     let config = require_config(config_path)?;
     let state = open_for_export(&config, config_path, export_name)?;
     let files = match export_name {
-        Some(name) => state.get_files(Some(name), limit)?,
+        Some(name) => {
+            let source = listed_source(&state, &config, &[name])?;
+            state.get_files(Some(RunScope::new(name, &source)), limit)?
+        }
         None => scoped_union(
+            &state,
             &config,
             limit,
             |n| state.get_files(Some(n), limit),
@@ -871,6 +900,17 @@ pub fn show_chunk_checkpoint(config_path: &str, export_name: &str, json: bool) -
     Ok(())
 }
 
+/// The newest `limit` journals of `export` made by the source `config` reads.
+fn recent_own_journals(
+    state: &StateStore,
+    config: &Config,
+    export: &str,
+    limit: usize,
+) -> Result<Vec<crate::journal::RunJournal>> {
+    let source = listed_source(state, config, &[export])?;
+    state.recent_journals(RunScope::new(export, &source), limit)
+}
+
 /// Display recent run journal entries for an export.
 pub fn show_journal(
     config_path: &str,
@@ -899,7 +939,7 @@ pub fn show_journal(
             }
         }
     } else {
-        state.recent_journals(export_name, limit)?
+        recent_own_journals(&state, &config, export_name, limit)?
     };
 
     if journals.is_empty() {
@@ -1475,6 +1515,7 @@ exports:
         );
 
         let files = scoped_union(
+            &state,
             &config,
             100,
             |n| state.get_files(Some(n), 100),
@@ -2110,7 +2151,9 @@ exports:
 
     /// The journals `rivet state accept` left for `orders`, as (run id, status, message).
     fn acceptances(state: &StateStore) -> Vec<(String, String, String)> {
-        let journals = state.recent_journals("orders", 10).unwrap();
+        let journals = state
+            .recent_journals(crate::state::RunScope::new("orders", "pg://a/db"), 10)
+            .unwrap();
         let said = |j: &RunJournal| {
             let status = match j.final_outcome().map(|e| &e.event) {
                 Some(RunEvent::RunCompleted { status, .. }) => status.clone(),
@@ -2209,7 +2252,13 @@ exports:
         )
         .expect("a cdc export: no-op");
         assert_eq!(row(&state), refused, "a cdc export has nothing to accept");
-        assert_eq!(state.recent_journals("changes", 10).unwrap().len(), 0);
+        assert_eq!(
+            state
+                .recent_journals(crate::state::RunScope::new("changes", "pg://a/db"), 10)
+                .unwrap()
+                .len(),
+            0
+        );
         stopped(
             accept_state(
                 crate::pipeline::TEST_ENGINES,
