@@ -104,6 +104,14 @@ fn is_tls_error(e: &(dyn std::error::Error + 'static)) -> bool {
             .is_some_and(|inner| is_tls_error(inner))
 }
 
+/// Whether one link of an error chain is a socket the peer closed, bare or inside another socket error.
+fn is_hang_up(e: &(dyn std::error::Error + 'static)) -> bool {
+    e.downcast_ref::<std::io::Error>().is_some_and(|io| {
+        io.kind() == std::io::ErrorKind::UnexpectedEof
+            || io.get_ref().is_some_and(|inner| is_hang_up(inner))
+    })
+}
+
 /// Whether one link of an error chain is a driver's own failed DNS lookup.
 fn is_failed_lookup(e: &(dyn std::error::Error + 'static)) -> bool {
     e.downcast_ref::<mongodb::error::Error>()
@@ -200,14 +208,18 @@ pub fn tls_handshake_failed(
     err.context(TlsHandshakeFailed::new(text, code))
 }
 
-/// A failed HTTP send to `url`: a connect that never reached the server reads through the connect seam, any other failure passes through as the client gave it.
+/// A failed HTTP send to `url`: a connect that never reached the server reads through the connect seam, where a server that hangs up can only have done it in the TLS handshake; any other failure passes through as the client gave it.
 pub fn describe_http_error(url: &str, surface: Surface, err: reqwest::Error) -> anyhow::Error {
     if seeded!("http-connect-verdict-dropped", false, true) && err.is_connect() {
-        return describe_unreachable(
-            url,
-            surface,
-            anyhow::Error::surfaced(surface.unreachable_code(), err.without_url()),
-        );
+        let hung_up =
+            std::iter::successors(std::error::Error::source(&err), |e| e.source()).any(is_hang_up);
+        let err = anyhow::Error::surfaced(surface.unreachable_code(), err.without_url());
+        let met = if hung_up {
+            Some(DialFailure::Tls)
+        } else {
+            met_at_dial(url, &err)
+        };
+        return describe_met(url, surface, err, met);
     }
     anyhow::Error::surfaced(surface.unreachable_code(), err)
 }
@@ -309,22 +321,24 @@ mod tests {
     use super::*;
     use std::io::{Read as _, Write as _};
 
-    /// A server that answers a TLS hello in plaintext is a failed handshake: the warehouse refuses, and no retry is offered.
+    /// A server that answers a TLS hello in plaintext, or only hangs up on it, is a failed handshake: the warehouse refuses, and no retry is offered.
     #[test]
     fn a_plaintext_server_behind_an_https_url_is_a_failed_handshake() {
-        let listener = crate::test_stub::bind();
-        let url = format!("https://{}/", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.read(&mut [0; 4096]);
-            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
-        });
-        let err = crate::http::test_client().get(&url).send().unwrap_err();
-        let said = describe_http_error(&url, Surface::ClickhouseLoad, err);
-        crate::error::assert_coded(&said, codes::LOAD_WAREHOUSE_REJECTED.id, 1);
-        assert!(
-            format!("{said:#}").contains("does not speak TLS"),
-            "{said:#}"
-        );
+        for answer in ["HTTP/1.1 400 Bad Request\r\n\r\n", ""] {
+            let listener = crate::test_stub::bind();
+            let url = format!("https://{}/", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(answer.as_bytes());
+            });
+            let err = crate::http::test_client().get(&url).send().unwrap_err();
+            let said = describe_http_error(&url, Surface::ClickhouseLoad, err);
+            crate::error::assert_coded(&said, codes::LOAD_WAREHOUSE_REJECTED.id, 1);
+            assert!(
+                format!("{said:#}").contains("does not speak TLS"),
+                "{answer:?}: {said:#}"
+            );
+        }
     }
 }
