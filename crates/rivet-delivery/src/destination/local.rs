@@ -254,8 +254,12 @@ fn unless_gone<T>(r: std::io::Result<T>) -> std::io::Result<Option<T>> {
     }
 }
 
-impl super::Destination for LocalDestination {
-    fn write(&self, local_path: &Path, remote_key: &str) -> Result<super::WriteOutcome> {
+impl crate::destination::Destination for LocalDestination {
+    fn write(
+        &self,
+        local_path: &Path,
+        remote_key: &str,
+    ) -> Result<crate::destination::WriteOutcome> {
         let target = self.safe_join(remote_key)?;
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
@@ -280,19 +284,19 @@ impl super::Destination for LocalDestination {
             return Err(e.into());
         }
         log::info!(target: "rivet::destination::local", "wrote {}", target.display());
-        Ok(super::WriteOutcome::opaque())
+        Ok(crate::destination::WriteOutcome::opaque())
     }
 
-    fn capabilities(&self) -> super::DestinationCapabilities {
-        super::DestinationCapabilities {
-            commit_protocol: super::WriteCommitProtocol::Atomic,
+    fn capabilities(&self) -> crate::destination::DestinationCapabilities {
+        crate::destination::DestinationCapabilities {
+            commit_protocol: crate::destination::WriteCommitProtocol::Atomic,
             idempotent_overwrite: true,
             retry_safe: true,
             partial_write_risk: false,
         }
     }
 
-    fn list_prefix(&self, prefix: &str) -> Result<Vec<super::ObjectMeta>> {
+    fn list_prefix(&self, prefix: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
         let root = self.safe_join(prefix)?;
         if !root.exists() {
             return Ok(Vec::new());
@@ -309,7 +313,7 @@ impl super::Destination for LocalDestination {
                     .strip_prefix(base)
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_else(|_| dir.to_string_lossy().into_owned());
-                out.push(super::ObjectMeta {
+                out.push(crate::destination::ObjectMeta {
                     key: rel,
                     size_bytes: meta.len(),
                     content_md5: None,
@@ -331,7 +335,7 @@ impl super::Destination for LocalDestination {
                         .strip_prefix(base)
                         .map(|p| p.to_string_lossy().into_owned())
                         .unwrap_or_else(|_| path.to_string_lossy().into_owned());
-                    out.push(super::ObjectMeta {
+                    out.push(crate::destination::ObjectMeta {
                         key: rel,
                         size_bytes: m.len(),
                         content_md5: None,
@@ -347,10 +351,10 @@ impl super::Destination for LocalDestination {
         Ok(std::fs::read(path)?)
     }
 
-    fn head(&self, key: &str) -> Result<Option<super::ObjectMeta>> {
+    fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
         let path = self.safe_join(key)?;
         match std::fs::metadata(&path) {
-            Ok(m) if m.is_file() => Ok(Some(super::ObjectMeta {
+            Ok(m) if m.is_file() => Ok(Some(crate::destination::ObjectMeta {
                 key: key.to_string(),
                 size_bytes: m.len(),
                 content_md5: None,
@@ -381,6 +385,7 @@ impl super::Destination for LocalDestination {
 mod tests {
     use super::*;
     use crate::config::DestinationType;
+    use crate::destination::local;
     use crate::destination::{Destination, WriteCommitProtocol};
     use std::io::Write;
 
@@ -996,7 +1001,7 @@ mod tests {
         dest.remove("_SUCCESS").unwrap();
         assert!(!dir.path().join("_SUCCESS").exists());
         dest.remove("_SUCCESS").unwrap();
-        assert!(super::absent_is_removed(Err(Error::from(ErrorKind::PermissionDenied))).is_err());
+        assert!(local::absent_is_removed(Err(Error::from(ErrorKind::PermissionDenied))).is_err());
     }
 
     #[test]

@@ -141,7 +141,9 @@ impl KeyCatalog for PgKeys<'_> {
         let joined: Option<String> = self
             .client
             .query_one(
-                &super::primary_key_sql(crate::sql::TableName::written(configured)),
+                &crate::source::postgres::primary_key_sql(crate::sql::TableName::written(
+                    configured,
+                )),
                 &[],
             )?
             .get(0);
@@ -195,7 +197,7 @@ pub(crate) fn resolve_grants(
             "postgres cdc: `columns_from: grants` needs the captured tables named"
         );
     }
-    let mut client = super::connect_client(url, tls)?;
+    let mut client = crate::source::postgres::connect_client(url, tls)?;
     resolve_grants_on(&mut client, configured, declared).map(Arc::new)
 }
 

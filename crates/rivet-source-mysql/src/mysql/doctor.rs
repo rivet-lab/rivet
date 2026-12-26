@@ -6,16 +6,17 @@ use mysql::prelude::Queryable;
 
 use crate::config::{Config, ExportConfig, MongoConfig, TlsConfig};
 use crate::error::Result;
+use crate::mysql::cdc;
 use crate::source::preflight::{DoctorCheck, EngineDoctor, HarmNote, mib, restore_or_recover};
 
-impl EngineDoctor for super::MysqlEngine {
+impl EngineDoctor for crate::mysql::MysqlEngine {
     fn check_source_auth(
         &self,
         url: &str,
         tls: Option<&TlsConfig>,
         _mongo: Option<&MongoConfig>,
     ) -> Result<()> {
-        let pool = super::connect_pool(url, tls)?;
+        let pool = crate::mysql::connect_pool(url, tls)?;
         let mut conn = pool.get_conn()?;
         conn.query_drop("SELECT 1")?;
         Ok(())
@@ -86,9 +87,7 @@ fn mysql_binlog_config_verdict(vars: &[(String, String)]) -> DoctorCheck {
             Some("SET GLOBAL binlog_row_image=FULL".into()),
         );
     }
-    if let Some(why) =
-        super::cdc::MysqlChangeStream::row_metadata_refusal(get("binlog_row_metadata"))
-    {
+    if let Some(why) = cdc::MysqlChangeStream::row_metadata_refusal(get("binlog_row_metadata")) {
         return DoctorCheck::new(
             name,
             false,
@@ -175,7 +174,7 @@ fn mysql_checks(
     config_dir: &Path,
     checks: &mut Vec<DoctorCheck>,
 ) -> Result<()> {
-    let pool = super::connect_pool(url, tls)?;
+    let pool = crate::mysql::connect_pool(url, tls)?;
     let mut conn = pool.get_conn()?;
 
     let vars: Vec<(String, String)> = conn.query(
@@ -205,7 +204,7 @@ fn mysql_checks(
                 match crate::source::cdc::Position::load(p)? {
                     None => MysqlCkpt::NotYetWritten,
                     Some(pos) => {
-                        match super::cdc::MysqlChangeStream::resume_from_checkpoint(
+                        match cdc::MysqlChangeStream::resume_from_checkpoint(
                             Some(&pos),
                             &p.display().to_string(),
                         ) {

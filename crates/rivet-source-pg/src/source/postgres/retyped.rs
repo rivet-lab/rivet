@@ -5,10 +5,10 @@ use std::collections::{HashMap, HashSet};
 use postgres::Client;
 use postgres::types::{FromSql, ToSql, Type};
 
-use super::pgoutput::{Cell, Column, Message};
-use super::wire_types::{RawCell, bound_type};
 use crate::connect::postgres::read_pinned_text;
 use crate::error::Result;
+use crate::source::postgres::pgoutput::{Cell, Column, Message};
+use crate::source::postgres::wire_types::{RawCell, bound_type};
 
 /// The type a column has in the catalog now.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

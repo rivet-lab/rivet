@@ -1,14 +1,16 @@
 //! What a CDC stream is refused before its first write, asked in one order by `run`, `check`, `doctor` and `plan`.
 
-use super::cdc_job::{
+use crate::config::{Config, ExportConfig};
+use crate::error::Result;
+use crate::pipeline::cdc_job::{
     RunGrants, SnapshotTarget, at_the_anchor, baseline_is_marked, captures_changes_only,
     cdc_tables, checkpoint_of, dir_of, refuse_lost_file_anchor, refuse_mixed_id_types,
     refuse_unmet_prerequisites, rejoins_over_a_baseline, resolve_grants, snapshot_leg,
     snapshot_plan, snapshot_targets, writes_before_the_drain,
 };
-use super::cdc_tables::{CapturedNumbers, refuse_replaced_tables};
-use crate::config::{Config, ExportConfig};
-use crate::error::Result;
+use crate::pipeline::cdc_tables::{CapturedNumbers, refuse_replaced_tables};
+use crate::pipeline::finalize;
+use crate::pipeline::planning;
 use crate::source::cdc::PriorRun;
 use crate::source::engine_interface::{CdcAnchor, EngineInterface, Engines};
 use crate::state::{ProgressKey, StateStore};
@@ -33,7 +35,7 @@ pub enum Asker {
 
 impl Asker {
     /// The run started with `opts`.
-    pub(super) fn of_run(opts: &super::RunOptions<'_>) -> Self {
+    pub(super) fn of_run(opts: &crate::pipeline::RunOptions<'_>) -> Self {
         Self::Run {
             validated: opts.validate || opts.reconcile,
         }
@@ -71,7 +73,7 @@ impl<'a> AdmittedStream<'a> {
         let legs = admitted.legs(None)?;
         let baseline_first = writes_before_the_drain(&legs);
         if baseline_first && asker == (Asker::Run { validated: true }) {
-            super::planning::refuse_unvalidatable_export(export)?;
+            planning::refuse_unvalidatable_export(export)?;
         }
         if baseline_first {
             refuse_mixed_id_types(engines, config, export, dir_of(config_path))?;
@@ -320,7 +322,7 @@ impl Baselines {
             return Ok(());
         };
         let t = &tables[i];
-        let snap = super::finalize::destination_uri_for_manifest(&self.targets[i].dcfg);
+        let snap = finalize::destination_uri_for_manifest(&self.targets[i].dcfg);
         let snap = snap.trim_end_matches('/');
         let dir = snap.strip_suffix("/snapshot").unwrap_or(snap);
         crate::rivet_bail!(
@@ -355,7 +357,6 @@ fn mark_an_unmarked_baseline(
     };
     leg.map_or(Ok(()), |leg| {
         let family = export.family();
-        super::finalize::mark_unmarked_runs_of(state, &leg.export_name, &target.dcfg, &family)
-            .stop()
+        finalize::mark_unmarked_runs_of(state, &leg.export_name, &target.dcfg, &family).stop()
     })
 }

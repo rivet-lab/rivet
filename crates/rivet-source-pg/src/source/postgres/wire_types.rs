@@ -9,6 +9,7 @@ use postgres::types::{IsNull, Kind, ToSql, Type};
 use crate::connect::postgres::read_pinned_text;
 use crate::error::Result;
 use crate::source::cdc::value::RivetValue;
+use crate::source::postgres::arrow_convert;
 use crate::source::postgres::pgoutput::{Cell, Column, Message, value_from_binary};
 
 /// What the reader does with a cell of one type OID, a domain read as its base.
@@ -60,7 +61,7 @@ fn built_in(oid: u32) -> Option<WireType> {
     if ty == Type::NUMERIC {
         return Some(WireType::Native(oid));
     }
-    if super::arrow_convert::pg_server_text(&ty) {
+    if arrow_convert::pg_server_text(&ty) {
         return Some(WireType::ServerText(oid));
     }
     let Kind::Array(elem) = ty.kind() else {

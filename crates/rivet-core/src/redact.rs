@@ -1761,8 +1761,8 @@ mod tests {
     /// A value of exactly the minimum length is masked, raw and percent-encoded; one byte shorter is not.
     #[test]
     fn a_value_at_the_minimum_length_is_masked_and_a_shorter_one_is_not() {
-        super::mask_value_in_output("Qz8#mW2v");
-        super::mask_value_in_output("Kp4!xR7");
+        crate::redact::mask_value_in_output("Qz8#mW2v");
+        crate::redact::mask_value_in_output("Kp4!xR7");
         assert_eq!(
             redact_secrets("a Qz8#mW2v b Qz8%23mW2v c"),
             format!("a {MASK} b {MASK} c")
@@ -1784,11 +1784,11 @@ mod tests {
             ),
         ] {
             if short.contains("bbbb") {
-                super::mask_value_in_output(long);
-                super::mask_value_in_output(short);
+                crate::redact::mask_value_in_output(long);
+                crate::redact::mask_value_in_output(short);
             } else {
-                super::mask_value_in_output(short);
-                super::mask_value_in_output(long);
+                crate::redact::mask_value_in_output(short);
+                crate::redact::mask_value_in_output(long);
             }
             let shown = redact_secrets(&format!("echoed {long} end"));
             assert_eq!(shown, format!("echoed {MASK} end"), "{shown}");

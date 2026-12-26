@@ -2,14 +2,21 @@
 
 use std::time::Duration;
 
-use super::BatchRunner;
-use super::RunSummary;
-use super::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
-use super::retry::{RetryClass, classify_error};
-use super::unit_driver::runner_of;
 use crate::config::capability::EngineCapabilities as _;
 use crate::error::{DataIntegrityError, Result};
 use crate::journal::RunEvent;
+use crate::pipeline::BatchRunner;
+use crate::pipeline::RunSummary;
+use crate::pipeline::chunked;
+use crate::pipeline::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
+use crate::pipeline::finalize;
+use crate::pipeline::keyset;
+use crate::pipeline::mongo_parallel;
+use crate::pipeline::retry;
+use crate::pipeline::retry::{RetryClass, classify_error};
+use crate::pipeline::run_store;
+use crate::pipeline::unit_driver;
+use crate::pipeline::unit_driver::runner_of;
 use crate::plan::ResolvedRunPlan;
 use crate::source::{self, Source};
 use crate::state::StateStore;
@@ -21,7 +28,7 @@ pub(crate) fn run_with_reconnect(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     config_path: &str,
-    chunk_source: super::chunked::ChunkSource,
+    chunk_source: chunked::ChunkSource,
 ) -> Result<()> {
     let mut last_err: Option<anyhow::Error> = None;
     let before_first_attempt = summary.clone();
@@ -38,7 +45,7 @@ pub(crate) fn run_with_reconnect(
             if class.needs_reconnect() {
                 summary.reconnects = summary.reconnects.saturating_add(1);
             }
-            let backoff = super::retry::retry_backoff_ms(
+            let backoff = retry::retry_backoff_ms(
                 plan.tuning.retry_backoff_ms,
                 attempt,
                 class.extra_delay_ms(),
@@ -84,7 +91,7 @@ pub(crate) fn run_with_reconnect(
                 if should_fail_fast_on_connect(attempt, &e) {
                     return Err(cannot_reach(e, config_path));
                 }
-                if super::retry::should_retry(super::retry::Attempt {
+                if retry::should_retry(retry::Attempt {
                     attempt,
                     max_retries: plan.tuning.max_retries,
                     error: &e,
@@ -208,7 +215,7 @@ pub(crate) fn run_export(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     config_path: &str,
-    chunk_source: super::chunked::ChunkSource,
+    chunk_source: chunked::ChunkSource,
 ) -> Result<()> {
     summary.state_backed = true;
 
@@ -228,20 +235,13 @@ pub(crate) fn run_export(
             return run_chunked_sequential(src, plan, summary, Some(state), chunk_source);
         }
         BatchRunner::MongoParallel => {
-            return super::mongo_parallel::run_mongo_parallel(engines, plan, summary, state);
+            return mongo_parallel::run_mongo_parallel(engines, plan, summary, state);
         }
         BatchRunner::KeysetParallel => {
-            return super::keyset::run_keyset_parallel(
-                engines,
-                src,
-                plan,
-                summary,
-                Some(state),
-                progress,
-            );
+            return keyset::run_keyset_parallel(engines, src, plan, summary, Some(state), progress);
         }
         BatchRunner::KeysetSequential => {
-            return super::keyset::run_keyset(src, plan, summary, Some(state), progress);
+            return keyset::run_keyset(src, plan, summary, Some(state), progress);
         }
         BatchRunner::Single => {}
     }
@@ -279,7 +279,7 @@ pub(super) fn refuse_a_cursor_past_the_manifest(
         return Ok(());
     };
     let export = &plan.export_name;
-    let Some(high) = super::finalize::last_success_cursor_high(&plan.destination, export) else {
+    let Some(high) = finalize::last_success_cursor_high(&plan.destination, export) else {
         return Ok(());
     };
     if cursor_is_past(&stored, &high) != Some(true) {
@@ -333,7 +333,7 @@ pub(super) fn run_single_export(
         cursor
     ));
 
-    let Some(sealed) = super::unit_driver::drive_unit(src, plan, summary, state, &request)? else {
+    let Some(sealed) = unit_driver::drive_unit(src, plan, summary, state, &request)? else {
         return Ok(());
     };
 
@@ -365,9 +365,9 @@ pub(super) fn commit_incremental_cursor(
         .clone()
         .filter(|_| seeded!("incremental-cursor-never-committed", false, true))
     {
-        super::run_store::RunStore::finalize(state, plan, summary)
+        run_store::RunStore::finalize(state, plan, summary)
             .with_cursor(cursor.clone())
-            .with_progression(super::run_store::Progression::Incremental { last_value: cursor })
+            .with_progression(run_store::Progression::Incremental { last_value: cursor })
             .commit()?;
     }
     Ok(())
@@ -400,6 +400,7 @@ fn is_port_closed(e: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pipeline::single;
     use crate::plan::test_support::test_plan;
     use arrow::array::Int64Array;
     use arrow::datatypes::{DataType, Field, Schema};
@@ -475,7 +476,7 @@ mod tests {
             backoff_ms: 0,
         });
         let events = s.journal.entries.len();
-        super::reset_for_retry(&mut s, &base);
+        single::reset_for_retry(&mut s, &base);
         assert_eq!(
             (s.total_rows, s.files_committed, s.files_adopted),
             (0, 0, 0)
@@ -536,7 +537,7 @@ mod tests {
     /// The phases a unit passes, in order: the source read, then the part's file, then its manifest row.
     #[test]
     fn a_unit_reaches_its_phases_in_the_order_the_driver_owns() {
-        use super::super::{UnitPhase, unit_driver::reached};
+        use crate::pipeline::{UnitPhase, unit_driver::reached};
         let out = tempfile::tempdir().unwrap();
         let mut plan = minimal_plan();
         plan.destination.path = Some(out.path().to_string_lossy().into_owned());
@@ -733,7 +734,7 @@ mod tests {
 
     #[test]
     fn no_success_manifest_means_no_cursor_high_to_compare_with() {
-        use super::super::finalize::last_success_cursor_high;
+        use crate::pipeline::finalize::last_success_cursor_high;
         let dir = tempfile::tempdir().unwrap();
         let dest = crate::config::DestinationConfig {
             destination_type: crate::config::DestinationType::Local,

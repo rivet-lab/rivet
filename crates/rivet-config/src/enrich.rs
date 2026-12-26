@@ -1289,9 +1289,9 @@ mod error_code_tests {
         )]));
         let batch =
             arrow::record_batch::RecordBatch::try_new(schema, vec![Arc::new(union)]).unwrap();
-        let err = super::row_hash_array(&batch, &["u".to_string()]).unwrap_err();
+        let err = crate::enrich::row_hash_array(&batch, &["u".to_string()]).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CONFIG_CANON_TYPE_UNSUPPORTED", 1);
-        let err = super::row_hash_array(&batch, &["gone".to_string()]).unwrap_err();
+        let err = crate::enrich::row_hash_array(&batch, &["gone".to_string()]).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_INTERNAL_RUN_INVARIANT", 6);
     }
 }

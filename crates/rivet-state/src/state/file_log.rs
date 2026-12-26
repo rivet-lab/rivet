@@ -1,6 +1,7 @@
 use crate::error::Result;
+use crate::state::row;
 
-use super::StateStore;
+use crate::state::StateStore;
 
 /// One row from `file_log` (formerly `file_manifest`; renamed in schema v8).
 #[derive(Debug, serde::Serialize)]
@@ -212,7 +213,7 @@ impl StateStore {
 }
 
 /// The `FileRecord` projection, written once for both backends.
-fn file_record(r: &dyn super::row::StateRow) -> FileRecord {
+fn file_record(r: &dyn row::StateRow) -> FileRecord {
     FileRecord {
         run_id: r.text(0),
         export_name: r.text(1),

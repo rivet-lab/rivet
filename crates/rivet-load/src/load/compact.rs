@@ -358,6 +358,7 @@ pub fn several_failed(n: usize, attempted: usize, failures: &[anyhow::Error]) ->
 #[cfg(test)]
 mod document_tests {
     use crate::config::load::BaseSupport;
+    use crate::load::compact;
     use crate::load::plan::{CdcLayout, LoadMode};
     use crate::load::result::Address;
     use crate::load::result::tests::{at, journal_of};
@@ -371,7 +372,7 @@ mod document_tests {
         layout: CdcLayout,
         support: BaseSupport,
     ) -> anyhow::Result<TableDone> {
-        let (word, _) = super::compact_skip_reason(&mode, &layout, support).expect("skipped");
+        let (word, _) = compact::compact_skip_reason(&mode, &layout, support).expect("skipped");
         Ok(TableDone::Skipped(word))
     }
 
@@ -426,7 +427,7 @@ mod document_tests {
                 entry(
                     "users_cdc",
                     "users",
-                    Ok(TableDone::Skipped(super::NO_BUFFER)),
+                    Ok(TableDone::Skipped(compact::NO_BUFFER)),
                 ),
                 entry(
                     "countries",

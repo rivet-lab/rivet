@@ -3,6 +3,9 @@
 use crate::config::capability::{EngineCapabilities as _, ProgressIdentity};
 use crate::error::Result;
 use crate::journal::RunEvent;
+use crate::pipeline::job;
+use crate::pipeline::retry;
+use crate::pipeline::single;
 use crate::plan::ResolvedRunPlan;
 use crate::source::Source;
 use crate::sql::{FoundRelation, NamePart};
@@ -81,7 +84,7 @@ pub(super) struct Asked {
 
 impl Asked {
     /// Record the retries on `summary`; the error is the caller's to refuse the run with.
-    pub(super) fn told_to(self, summary: &mut super::RunSummary) -> Result<()> {
+    pub(super) fn told_to(self, summary: &mut crate::pipeline::RunSummary) -> Result<()> {
         summary.retries = u32::try_from(self.retries.len()).unwrap_or(u32::MAX);
         summary.reconnects = summary.retries;
         for retry in self.retries {
@@ -94,7 +97,7 @@ impl Asked {
 /// `plan` bound to what its source finds now, for a run that holds `meta`; the error is a MongoDB listing that failed.
 pub(super) fn bound_for_the_run(
     plan: &ResolvedRunPlan,
-    meta: &mut super::job::MetaConn<'_>,
+    meta: &mut job::MetaConn<'_>,
     config_path: &str,
 ) -> Result<Bound> {
     match bound_to_collection(meta.engines(), plan)? {
@@ -109,7 +112,7 @@ pub(super) fn bound_for_the_run(
 /// [`bound_to_schemas`] over the run's connection, dialled again as the run itself would be when it fails.
 fn bound_over_the_run(
     plan: &ResolvedRunPlan,
-    meta: &mut super::job::MetaConn<'_>,
+    meta: &mut job::MetaConn<'_>,
     config_path: &str,
 ) -> Bound {
     if tables_to_bind(plan).is_empty() {
@@ -141,21 +144,21 @@ fn asked_until_answered(
             Ok(bound) => break Ok(bound),
             Err(e) => e,
         };
-        if super::single::should_fail_fast_on_connect(attempt, &error) {
-            break Err(super::single::cannot_reach(error, config_path));
+        if single::should_fail_fast_on_connect(attempt, &error) {
+            break Err(single::cannot_reach(error, config_path));
         }
-        if !super::retry::should_retry(super::retry::Attempt {
+        if !retry::should_retry(retry::Attempt {
             attempt,
             max_retries: plan.tuning.max_retries,
             error: &error,
         }) {
-            break Err(super::attach_connect_hint(error, &plan.source));
+            break Err(crate::pipeline::attach_connect_hint(error, &plan.source));
         }
         attempt += 1;
-        let backoff_ms = super::retry::retry_backoff_ms(
+        let backoff_ms = retry::retry_backoff_ms(
             plan.tuning.retry_backoff_ms,
             attempt,
-            super::retry::classify_error(&error).extra_delay_ms(),
+            retry::classify_error(&error).extra_delay_ms(),
         );
         let reason = crate::redact::redact_error(&error);
         log::warn!(
@@ -446,7 +449,7 @@ mod tests {
     /// The run's open connection answers with no new one; a run whose open failed dials, and a plan with nothing to bind does neither.
     #[test]
     fn a_run_asks_over_the_connection_it_holds() {
-        use super::super::job::MetaConn;
+        use crate::pipeline::job::MetaConn;
         let plan = sql_plan(crate::config::SourceType::Postgres, keyset(true, true));
         let held = ScriptedSource::over(ScriptedCatalog::default().schemas(&["", "ref"]));
         let mut meta = MetaConn::holding(&plan.source, held);
@@ -486,7 +489,7 @@ mod tests {
     /// A MongoDB plan is bound by its collection alone, and a listing that fails stops the run before its record.
     #[test]
     fn a_run_of_a_collection_is_stopped_by_a_failed_listing() {
-        use super::super::job::MetaConn;
+        use crate::pipeline::job::MetaConn;
         let mongo = mongo_plan(keyset(true, false));
         let mut meta = MetaConn::empty(&mongo.source);
         assert!(bound_for_the_run(&mongo, &mut meta, "c.yaml").is_err());

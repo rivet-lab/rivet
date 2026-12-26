@@ -345,7 +345,11 @@ mod connect_error_tests {
             crate::error::error_code(&refused),
             Some("RIVET_SOURCE_CONNECT_FAILED")
         );
-        assert!(refused.downcast_ref::<super::UnreachableTarget>().is_some());
+        assert!(
+            refused
+                .downcast_ref::<crate::connect::UnreachableTarget>()
+                .is_some()
+        );
         let text = "error connecting to server: Connection refused (os error 61)";
         #[expect(
             clippy::disallowed_methods,

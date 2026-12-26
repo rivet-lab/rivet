@@ -11,10 +11,10 @@ use crate::error::Result;
 use crate::sql::dialect::SqlEngine;
 use crate::tuning::{SourceTuning, TuningProfile, merge_tuning_config};
 
-use super::contract::{
+use crate::plan::contract::{
     ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, PagedMode, ResolvedRunPlan,
 };
-use super::cursor_admission::admit_incremental_cursor;
+use crate::plan::cursor_admission::admit_incremental_cursor;
 
 use crate::source::engine_interface::EngineInterface;
 use crate::source::{missing_relation_refusal, names_a_missing_relation};

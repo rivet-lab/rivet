@@ -5,8 +5,8 @@ use std::io::Write;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use super::ipc::ChildEvent;
-use super::{clamp_line, format_bytes, strip_chunked_recovery_hint};
+use crate::pipeline::ipc::ChildEvent;
+use crate::pipeline::{clamp_line, format_bytes, strip_chunked_recovery_hint};
 
 pub(crate) use crate::redact::sanitize_terminal;
 
@@ -544,6 +544,9 @@ pub fn retry_counter_test_lock() -> &'static std::sync::Mutex<()> {
 
 #[cfg(test)]
 mod tests {
+    use crate::pipeline::ipc;
+    use crate::pipeline::parent_ui;
+
     use super::*;
 
     /// A `log` line during an interactive run lands ABOVE the block (cursor up to the anchor, print, newline) and resets the anchor, so the next redraw repaints below it instead of walking up past a line it did not draw.
@@ -579,7 +582,7 @@ mod tests {
     /// The renderer must NOT fold a retry counter that arrived over the IN-PROCESS channel.
     #[test]
     fn in_process_finished_event_must_not_refold_this_processs_own_retry_counter() {
-        let _serial = super::retry_counter_test_lock()
+        let _serial = parent_ui::retry_counter_test_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
 
@@ -587,12 +590,12 @@ mod tests {
         crate::destination::add_transient_retries(SEED);
 
         let (tx, rx) = std::sync::mpsc::channel::<UiMessage>();
-        super::super::ipc::install_in_process_tx(tx);
+        ipc::install_in_process_tx(tx);
         for name in ["orders", "events"] {
             let s = crate::pipeline::summary::RunSummary::stub_for_testing("run-refold", name);
             s.print();
         }
-        super::super::ipc::clear_in_process_tx();
+        ipc::clear_in_process_tx();
 
         let before_drain = crate::destination::transient_retries_total();
         let mut renderer = Renderer::new(80, 8);

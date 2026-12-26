@@ -1,6 +1,6 @@
 use crate::error::Result;
 
-use super::StateStore;
+use crate::state::StateStore;
 
 /// One column in a schema snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

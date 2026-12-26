@@ -1,6 +1,6 @@
 //! The compaction SQL of the shared CDC builders, graded under BigQuery's dialect.
 
-use super::compaction::*;
+use crate::bigquery::compaction::*;
 use crate::types::target::{BqType, TargetColumnSpec};
 use rivet_load::facade::load::cdc::{
     CompactOrder, flag_spec, inc_dedup_view_sql, meta_column_specs, meta_spec,

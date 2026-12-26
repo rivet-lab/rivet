@@ -3,7 +3,7 @@
 use crate::common::need::{Mysql, needs};
 use crate::common::*;
 
-use super::helpers::{MysqlCleanup, read_parquet_batches, setup_mysql_matrix_table};
+use crate::helpers::{MysqlCleanup, read_parquet_batches, setup_mysql_matrix_table};
 
 use arrow::array::{Array, Decimal128Array};
 use arrow::datatypes::DataType;

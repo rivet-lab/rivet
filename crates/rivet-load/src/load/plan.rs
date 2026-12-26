@@ -1,7 +1,8 @@
 //! Config-driven load planning — derive a BigQuery load (native schema, table, partition, source URIs) from a rivet export config, so a client never hand-types column types.
 
-use super::target::Targets;
 use crate::config::capability::EngineCapabilities as _;
+use crate::load::target;
+use crate::load::target::Targets;
 use crate::types::target::{TargetColumnSpec, TargetType};
 use anyhow::{Context, Result};
 
@@ -404,7 +405,7 @@ pub fn resolve_load_prefix(
     }
     Ok(format!(
         "{}://{bucket}/{base}",
-        super::uri_scheme(dest.destination_type)
+        crate::load::uri_scheme(dest.destination_type)
     ))
 }
 
@@ -756,7 +757,7 @@ pub fn file_name<'a>(renames: &'a [Rename], column: &'a str) -> &'a str {
 
 /// `name` with its Cyrillic look-alikes made Latin, or unchanged when no fold applies.
 fn folded(name: &str) -> String {
-    super::latin_fold(name).unwrap_or_else(|| name.to_string())
+    crate::load::latin_fold(name).unwrap_or_else(|| name.to_string())
 }
 
 /// Columns an older run spelled so that BigQuery (case-blind) cannot match them to the pinned run's, though they fold to one name, as (older, pinned).
@@ -784,7 +785,7 @@ pub fn fold_lookalike_columns(
 ) -> Result<(Vec<Rename>, Vec<String>)> {
     let mut renames = Vec::new();
     for spec in specs.iter_mut() {
-        if let Some(latin) = super::latin_fold(&spec.column_name) {
+        if let Some(latin) = crate::load::latin_fold(&spec.column_name) {
             renames.push((
                 std::mem::replace(&mut spec.column_name, latin.clone()),
                 latin,
@@ -1121,7 +1122,7 @@ pub fn resolve_partition(
         return Ok(None);
     }
     let column_type = |c: &str| -> Result<TargetType> {
-        if !super::is_safe_load_ident(c) {
+        if !crate::load::is_safe_load_ident(c) {
             crate::rivet_bail!(
                 crate::error::codes::LOAD_IDENTIFIER_UNSAFE,
                 "export `{export}`: partition column `{}` is not a plain SQL identifier \
@@ -1175,7 +1176,7 @@ pub fn resolve_partition(
 /// Whether an hourly key with this expiry can outgrow BigQuery's per-table partition cap.
 pub fn moving_partition_warning(
     export: &str,
-    warehouse: &dyn super::target::Warehouse,
+    warehouse: &dyn target::Warehouse,
     mode: LoadMode,
     key: &PartitionKey,
 ) -> Option<String> {
@@ -1205,7 +1206,7 @@ pub fn hourly_limit_warning(export: &str) -> String {
 
 /// Whether a BigQuery table partitioned by `key` can outgrow its per-table partition cap.
 pub fn hourly_partitions_outlive_the_table(
-    warehouse: &dyn super::target::Warehouse,
+    warehouse: &dyn target::Warehouse,
     key: &PartitionKey,
     expiration_days: Option<u32>,
 ) -> bool {

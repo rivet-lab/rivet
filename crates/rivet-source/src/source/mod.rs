@@ -761,7 +761,7 @@ mod driver_runtime_tests {
 
 #[cfg(test)]
 mod keyset_key_order_tests {
-    use super::keyset_keys_primary_first;
+    use crate::source::keyset_keys_primary_first;
 
     #[test]
     fn the_primary_key_comes_first_and_a_column_is_listed_once() {
@@ -794,7 +794,7 @@ mod keyset_key_order_tests {
 
 #[cfg(test)]
 mod key_list_tests {
-    use super::split_key_list;
+    use crate::source::split_key_list;
 
     #[test]
     fn a_joined_key_splits_in_key_order_and_an_empty_one_is_no_key() {
@@ -813,7 +813,7 @@ mod key_list_tests {
 
 #[cfg(test)]
 mod value_ceiling_tests {
-    use super::value_within_ceiling;
+    use crate::source::value_within_ceiling;
 
     #[test]
     fn sec_value_ceiling_pre_alloc_over_limit_errors() {
@@ -860,8 +860,8 @@ pub(crate) use crate::config::url::host_is_loopback;
 
 #[cfg(test)]
 mod tls_nudge_tests {
-    use super::warn_if_tls_disabled;
     use crate::config::SourceConfig;
+    use crate::source::warn_if_tls_disabled;
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
 
     fn source(host: &str, tls: &str) -> SourceConfig {
@@ -908,7 +908,7 @@ pub fn verify_wire_columns(expected: &[&str], wire: &[&str]) -> anyhow::Result<(
 
 #[cfg(test)]
 mod wire_guard_tests {
-    use super::verify_wire_columns;
+    use crate::source::verify_wire_columns;
 
     #[test]
     fn verify_wire_columns_catches_every_drift_shape() {
@@ -925,7 +925,7 @@ mod wire_guard_tests {
 
 #[cfg(test)]
 mod introspection_tests {
-    use super::TableIntrospection;
+    use crate::source::TableIntrospection;
 
     #[test]
     fn is_integer_column_is_case_insensitive() {
@@ -960,8 +960,8 @@ mod error_code_tests {
 
 #[cfg(test)]
 mod missing_relation_tests {
-    use super::{code_a_missing_relation, names_a_missing_relation};
     use crate::error::{AbsentObject, CodedError, codes};
+    use crate::source::{code_a_missing_relation, names_a_missing_relation};
 
     /// A real `postgres::Error` carrying `sqlstate`, from a server that answers every statement with it.
     fn pg_error(sqlstate: &'static str) -> anyhow::Error {
@@ -1315,8 +1315,8 @@ mod override_probe_tests {
 
 #[cfg(test)]
 mod composite_key_read_tests {
-    use super::TableIntrospection;
     use crate::config::SourceType;
+    use crate::source::TableIntrospection;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
     use crate::types::ColumnOverrides;
 
@@ -1359,7 +1359,7 @@ mod composite_key_read_tests {
 
 #[cfg(test)]
 mod json_declared_tests {
-    use super::refuse_non_json;
+    use crate::source::refuse_non_json;
     use arrow::array::{ArrayRef, LargeStringArray, StringArray};
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
@@ -1449,9 +1449,9 @@ mod json_declared_tests {
 
 #[cfg(test)]
 mod read_export_tests {
-    use super::catalog::scripted::ScriptedSource;
     use super::*;
     use crate::error::{CodedError, codes};
+    use crate::source::catalog::scripted::ScriptedSource;
     use arrow::datatypes::Schema;
     use std::sync::Arc;
 

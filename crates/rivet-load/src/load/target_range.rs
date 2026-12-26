@@ -4,6 +4,9 @@ use anyhow::{Context, Result};
 use parquet::file::metadata::ParquetMetaData;
 
 use crate::destination::gcs::GcsStore;
+use crate::load::part_lists;
+use crate::load::partition_budget;
+use crate::load::plan;
 use crate::types::target::{TemporalKind, ValueRange};
 
 pub const FOOTER_READERS: usize = 8;
@@ -12,7 +15,7 @@ pub type Ranges = [(TemporalKind, ValueRange)];
 
 /// Refuse a part holding a date or timestamp outside `ranges`, or one its footer cannot bound where the warehouse would store it silently.
 pub fn refuse_outside_ranges(meta: &ParquetMetaData, uri: &str, ranges: &Ranges) -> Result<()> {
-    let Some(out) = super::partition_budget::temporal_outside(meta, ranges) else {
+    let Some(out) = partition_budget::temporal_outside(meta, ranges) else {
         return Ok(());
     };
     let (column, range) = (&out.column, out.range);
@@ -45,8 +48,8 @@ pub fn map_footers<T: Send>(
     one: impl Fn(&str, &str, &ParquetMetaData) -> Result<T> + Sync,
 ) -> Result<Vec<T>> {
     let read = |uri: &String| -> Result<T> {
-        let (_, key) = super::split_object_uri(uri)?;
-        let meta = super::partition_budget::read_footer(store, key)
+        let (_, key) = crate::load::split_object_uri(uri)?;
+        let meta = partition_budget::read_footer(store, key)
             .with_context(|| format!("reading the footer of {uri}"))?;
         one(key, uri, &meta)
     };
@@ -69,7 +72,7 @@ pub fn map_footers<T: Send>(
 /// Refuse a load when a part of `uris` holds a date or timestamp outside the warehouse's range, or a NULL list a BigQuery REPEATED field cannot hold.
 pub(crate) fn refuse_unholdable_parts(
     store: &GcsStore,
-    plan: &super::plan::LoadPlan,
+    plan: &plan::LoadPlan,
     uris: &[String],
 ) -> Result<()> {
     let warehouse = plan.targets.warehouse_of(&plan.load.target);
@@ -85,7 +88,7 @@ pub(crate) fn refuse_unholdable_parts(
     if ranges.is_empty() && !lists {
         return Ok(());
     }
-    let cdc = plan.mode == super::plan::LoadMode::Cdc;
+    let cdc = plan.mode == plan::LoadMode::Cdc;
     map_footers(store, uris, |key, uri, meta| {
         refuse_outside_ranges(meta, uri, ranges)?;
         match lists {
@@ -105,13 +108,13 @@ pub fn refuse_null_lists(
     meta: &ParquetMetaData,
     cdc: bool,
 ) -> Result<()> {
-    let columns = super::part_lists::list_columns(meta);
-    match super::part_lists::first_null_list(store, key, meta, &columns, cdc)? {
+    let columns = part_lists::list_columns(meta);
+    match part_lists::first_null_list(store, key, meta, &columns, cdc)? {
         None => Ok(()),
         Some(column) => crate::rivet_bail!(
             crate::error::codes::LOAD_VALUE_OUT_OF_TARGET_RANGE,
             "{uri}: column `{column}` holds a NULL list, and a BigQuery REPEATED field cannot be NULL: it would load as [], the same value as an empty list. Nothing was written. {}",
-            super::part_lists::null_list_remedy(column, cdc)
+            part_lists::null_list_remedy(column, cdc)
         ),
     }
 }

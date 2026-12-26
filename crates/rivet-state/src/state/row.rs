@@ -1,8 +1,9 @@
 //! The SQLite-vs-Postgres dispatch seam for the state layer.
 
 use crate::error::Result;
+use crate::state::write_turn;
 
-use super::{StateConn, StateStore, pg_sql};
+use crate::state::{StateConn, StateStore, pg_sql};
 
 /// A bound parameter, dispatched to whichever backend runs the statement.
 #[derive(Debug)]
@@ -245,14 +246,14 @@ impl StateStore {
     }
 
     /// This process's turn at the SQLite file's write lock (see [`super::write_turn`]).
-    pub(super) fn write_turn(&self) -> Option<super::write_turn::Turn> {
-        let super::StateRef::Sqlite(db) = &self.state_ref else {
+    pub(super) fn write_turn(&self) -> Option<write_turn::Turn> {
+        let crate::state::StateRef::Sqlite(db) = &self.state_ref else {
             return None;
         };
         if self.in_tx.get() {
             return None;
         }
-        super::write_turn::take(db, super::write_turn::PATIENCE)
+        write_turn::take(db, write_turn::PATIENCE)
     }
 
     /// Run a parameterless statement on the active backend.
@@ -346,7 +347,7 @@ mod tests {
         if !url.starts_with("postgres") {
             return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
         }
-        let mut client = super::super::connect_pg(&url).expect("connect pg state");
+        let mut client = crate::state::connect_pg(&url).expect("connect pg state");
         let row = client
             .query_one(
                 "SELECT CAST(-7 AS INT2) AS a, 70000 AS b, CAST(5000000000 AS INT8) AS c, \

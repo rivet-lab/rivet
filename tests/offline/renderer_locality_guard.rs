@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
-use super::source_tree;
+use crate::source_tree;
 
 /// A shape is a set of substrings that must all appear on one code line.
 type Shape = &'static [&'static str];

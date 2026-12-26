@@ -1,8 +1,9 @@
 use crate::error::Result;
+use crate::state::row;
 
 #[cfg(any(test, feature = "testkit"))]
-use super::StateConn;
-use super::StateStore;
+use crate::state::StateConn;
+use crate::state::StateStore;
 
 /// One row from `export_metrics`.
 #[derive(Debug)]
@@ -361,7 +362,7 @@ const METRIC_COLUMNS: &str = "export_name, run_id, run_at, duration_ms, total_ro
     status, error_message, tuning_profile, format, mode, files_produced, bytes_written, retries, \
     validated, schema_changed, bytes_read, source_type, skip_reason";
 
-fn metric_from_row(r: &dyn super::row::StateRow) -> ExportMetric {
+fn metric_from_row(r: &dyn row::StateRow) -> ExportMetric {
     ExportMetric {
         export_name: r.text(0),
         run_id: r.opt_text(1),

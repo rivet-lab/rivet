@@ -2,7 +2,7 @@ use crate::error::Result;
 
 use std::collections::HashSet;
 
-use super::StateStore;
+use crate::state::StateStore;
 
 /// The `run_status` ledger — a best-effort ADVISORY record of each export run's lifecycle.
 pub struct RunStatusRow {
@@ -102,13 +102,13 @@ impl StateStore {
         started_at: &str,
     ) -> Result<()> {
         let (stamp, status_slot, mut params) = match &self.state_ref {
-            super::StateRef::Postgres(_) => (
+            crate::state::StateRef::Postgres(_) => (
                 "to_char(clock_timestamp() AT TIME ZONE 'UTC', \
                  'YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"')",
                 "?4",
                 vec![run_id.into(), export_name.into(), prefix.into()],
             ),
-            super::StateRef::Sqlite(_) => (
+            crate::state::StateRef::Sqlite(_) => (
                 "?4",
                 "?5",
                 vec![

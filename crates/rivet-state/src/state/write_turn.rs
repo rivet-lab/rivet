@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 /// How long a writer waits for its turn before it goes on to SQLite's busy wait: the busy timeout.
 #[cfg(not(test))]
 #[expect(clippy::as_conversions)]
-pub(super) const PATIENCE: Duration = Duration::from_millis(super::SQLITE_BUSY_TIMEOUT_MS as u64);
+pub(super) const PATIENCE: Duration =
+    Duration::from_millis(crate::state::SQLITE_BUSY_TIMEOUT_MS as u64);
 /// Fifty milliseconds in the unit tests, so a turn that is never handed back costs each write a moment there instead of the busy timeout.
 #[cfg(test)]
 pub(super) const PATIENCE: Duration = Duration::from_millis(50);
@@ -117,7 +118,7 @@ pub(super) fn counts(db: &Path) -> (u64, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{take, turns_of};
+    use crate::state::write_turn::{take, turns_of};
     use std::time::Duration;
 
     #[test]

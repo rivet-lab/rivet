@@ -1,7 +1,7 @@
 //! Guard: the "Types by kind" table in docs/type-mapping.md matches `CommonKind` and the engines' own tables.
 
-use super::kind::CommonKind;
 use crate::engine::SourceType;
+use crate::types::kind::CommonKind;
 
 const DOC: &str = include_str!("../../../../docs/type-mapping.md");
 

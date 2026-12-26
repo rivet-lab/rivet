@@ -66,12 +66,12 @@ pub(crate) struct ParquetFormatWriter {
     inner: ArrowWriter<Box<dyn Write + Send>>,
 }
 
-impl super::Format for ParquetFormat {
+impl crate::format::Format for ParquetFormat {
     fn create_writer(
         &self,
         schema: &SchemaRef,
         writer: Box<dyn Write + Send>,
-    ) -> Result<Box<dyn super::FormatWriter + Send>> {
+    ) -> Result<Box<dyn crate::format::FormatWriter + Send>> {
         for field in schema.fields() {
             refuse_column(field.name(), field.data_type())?;
         }
@@ -97,7 +97,7 @@ impl super::Format for ParquetFormat {
     }
 }
 
-impl super::FormatWriter for ParquetFormatWriter {
+impl crate::format::FormatWriter for ParquetFormatWriter {
     fn write_batch(&mut self, batch: &RecordBatch) -> Result<()> {
         self.inner.write(batch)?;
         Ok(())

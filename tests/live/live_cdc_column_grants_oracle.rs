@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use super::live_cdc_oracledb::cdc_table;
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_oracledb::cdc_table;
 
 const SECRET: &str = "SECRET-";
 const BOUNDARY_TEXT: &str = "columns_from: grants - batch reads are enforced by the server (a column the \

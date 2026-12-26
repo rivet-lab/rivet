@@ -7,8 +7,6 @@ use std::sync::Arc;
 use chrono::NaiveDateTime;
 use oracledb::{Connection, Cursor, Row};
 
-use super::ddl::{DdlReader, RowMove};
-use super::{Ora, connect};
 use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
@@ -16,6 +14,10 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, TxnFramer,
 };
+use crate::source::oracle;
+use crate::source::oracle::arrow_convert;
+use crate::source::oracle::ddl::{DdlReader, RowMove};
+use crate::source::oracle::{Ora, connect};
 use crate::types::kind::CommonKind;
 
 /// How an Oracle commit group buffer is named to the operator.
@@ -143,7 +145,7 @@ impl ColKind {
     /// The common kinds the columns of this kind are read as.
     fn common_kinds(self) -> Vec<CommonKind> {
         match self {
-            Self::Number => super::arrow_convert::number_kinds(),
+            Self::Number => arrow_convert::number_kinds(),
             Self::Float => vec![CommonKind::F64],
             Self::Single => vec![CommonKind::F32],
             Self::Date | Self::Timestamp => vec![CommonKind::Naive],
@@ -411,7 +413,7 @@ pub(crate) fn parse_datetime(text: &str) -> Option<NaiveDateTime> {
         .parse()
         .ok()?;
     let dt = if bc {
-        dt.with_year(super::arrow_convert::chrono_year(-dt.year()))?
+        dt.with_year(arrow_convert::chrono_year(-dt.year()))?
     } else {
         dt
     };
@@ -1227,7 +1229,7 @@ fn pdb_incarnation(conn: &Connection) -> Result<Option<String>> {
 /// `read`, with a view the account may not read as `None`; any other failure stays one.
 fn none_when_denied(read: Result<Option<String>>) -> Result<Option<String>> {
     match read {
-        Err(e) if super::privilege_denied(&e) => Ok(None),
+        Err(e) if oracle::privilege_denied(&e) => Ok(None),
         other => other,
     }
 }
@@ -2373,6 +2375,8 @@ pub(crate) fn pin_checkpoint_at_current(
 
 #[cfg(test)]
 mod tests {
+    use crate::source::oracle::cdc;
+
     use super::*;
     fn captured(owner: &str, table: &str, cols: &[&str]) -> Captured {
         Captured {
@@ -2567,7 +2571,7 @@ mod tests {
     /// The words of the tx-buffer refusal, the spill lines and the spill file, which live tests and the soak parse.
     #[test]
     fn the_tx_buffer_is_named_in_the_engines_own_words() {
-        let t = super::TX_TERMS;
+        let t = cdc::TX_TERMS;
         assert_eq!(
             [t.tag, t.subject, t.unit, t.label, t.repeats],
             [
@@ -3408,8 +3412,8 @@ mod tests {
 
 #[cfg(test)]
 mod owed_tests {
-    use super::Owed;
     use crate::source::cdc::{ChangeEvent, ChangeOp, Position};
+    use crate::source::oracle::cdc::Owed;
 
     /// Something is owed from the first event handed out until the last commit handed out is acknowledged.
     #[test]
@@ -3446,7 +3450,7 @@ mod owed_tests {
 
 #[cfg(test)]
 mod renderer_twins {
-    use super::canonical_number;
+    use crate::source::oracle::cdc::canonical_number;
     use crate::types::decimal_plain;
 
     #[test]
@@ -3685,7 +3689,10 @@ mod error_code_tests {
 #[cfg(test)]
 mod engine_interface_tests {
     use crate::source::cdc::*;
+    use crate::source::oracle;
     use crate::source::oracle::OracleEngine;
+    use crate::source::oracle::cdc;
+    use crate::source::oracle::column_grants;
 
     fn code_of(e: &anyhow::Error) -> Option<&'static str> {
         crate::error::error_code(e)
@@ -3694,7 +3701,7 @@ mod engine_interface_tests {
     /// A pluggable database is named, a database without containers is not, and the root is refused.
     #[test]
     fn the_root_is_refused_and_a_database_without_containers_has_no_name() {
-        let of = |id: &str| super::named_container(id.into(), "PDB".into(), "77".into());
+        let of = |id: &str| cdc::named_container(id.into(), "PDB".into(), "77".into());
         let named = |id: &str, name: &str, dbid: &str| (id.into(), name.into(), dbid.into());
         assert_eq!(of("3").unwrap(), named("3", "PDB", "77"));
         assert_eq!(of("0").unwrap(), named("0", "", ""));
@@ -3705,12 +3712,12 @@ mod engine_interface_tests {
     /// Only a denied view means "no incarnation"; a read that failed is not taken for one.
     #[test]
     fn an_incarnation_is_absent_only_when_its_view_is_denied() {
-        let read = |e: anyhow::Error| super::none_when_denied(Err(e));
+        let read = |e: anyhow::Error| cdc::none_when_denied(Err(e));
         assert_eq!(
-            super::none_when_denied(Ok(Some("7".into()))).unwrap(),
+            cdc::none_when_denied(Ok(Some("7".into()))).unwrap(),
             Some("7".into())
         );
-        let said = |number, text: &str| super::super::driver_failure(text.into(), Some(number));
+        let said = |number, text: &str| oracle::driver_failure(text.into(), Some(number));
         let denied = read(said(1031, "ORA-01031: insufficient privileges"));
         assert_eq!(denied.unwrap(), None);
         assert!(read(said(3113, "ORA-03113: end-of-file")).is_err());
@@ -3719,7 +3726,7 @@ mod engine_interface_tests {
     /// LogMiner needs ARCHIVELOG and minimal supplemental logging, which `ALL COLUMNS` logging implies.
     #[test]
     fn a_database_logminer_cannot_read_is_refused() {
-        let vet = super::refuse_unminable_database;
+        let vet = cdc::refuse_unminable_database;
         vet("ARCHIVELOG", "YES").unwrap();
         vet("ARCHIVELOG", "IMPLICIT").unwrap();
         for (mode, supplemental, said) in [
@@ -3735,14 +3742,14 @@ mod engine_interface_tests {
     /// A DDL whose transaction committed at the start or never in the window was not made after it.
     #[test]
     fn a_ddl_is_after_the_start_only_by_a_later_commit() {
-        let of = [Some("9"), Some("10"), Some("11"), None].map(|c| super::commit_is_after(c, 10));
+        let of = [Some("9"), Some("10"), Some("11"), None].map(|c| cdc::commit_is_after(c, 10));
         assert_eq!(of, [false, false, true, false]);
     }
 
     /// One changed column makes an UPDATE a change; an insert or a delete always is one.
     #[test]
     fn only_an_update_of_equal_columns_changes_no_value() {
-        let of = super::changes_no_value;
+        let of = cdc::changes_no_value;
         assert!(of(ChangeOp::Update, &[true, true]));
         assert!(!of(ChangeOp::Update, &[true, false]));
         assert!(!of(ChangeOp::Update, &[false, true]));
@@ -3760,14 +3767,14 @@ mod engine_interface_tests {
             "NUMBER",
             "VARCHAR2",
         ]
-        .map(super::is_stamp_type);
+        .map(cdc::is_stamp_type);
         assert_eq!(of, [true, true, true, false, false]);
     }
 
     /// Either sign alone, the operation or the status, means the row was not decoded.
     #[test]
     fn a_row_is_undecoded_by_its_operation_or_by_its_status() {
-        let not = super::not_decoded;
+        let not = cdc::not_decoded;
         assert!(!not("INSERT", "0"));
         assert!(not("UNSUPPORTED", "0"));
         assert!(not("INSERT", "2"));
@@ -3779,10 +3786,9 @@ mod engine_interface_tests {
         let dir = tempfile::tempdir().unwrap();
         let ckpt = dir.path().join("cdc.ckpt");
         for asked in [
-            super::refuse_unmet_prerequisites(url, None, &tables),
-            super::pin_checkpoint_at_current(url, None, &ckpt),
-            super::super::column_grants::resolve_grants(url, None, &tables, &Default::default())
-                .map(drop),
+            cdc::refuse_unmet_prerequisites(url, None, &tables),
+            cdc::pin_checkpoint_at_current(url, None, &ckpt),
+            column_grants::resolve_grants(url, None, &tables, &Default::default()).map(drop),
         ] {
             assert_names_refused_port(asked, ORACLE_CDC_HINT);
         }
@@ -3795,7 +3801,7 @@ mod engine_interface_tests {
         let driver = || test_anyhow!("oracle: ORA-01368: Redo log file header mismatch");
         let shown = format!(
             "{:#}",
-            with_setup_hint(super::log_set_changed_error(driver()), ORACLE_CDC_HINT)
+            with_setup_hint(cdc::log_set_changed_error(driver()), ORACLE_CDC_HINT)
         );
         assert!(
             shown.starts_with("oracle cdc: the redo log changed under LogMiner"),

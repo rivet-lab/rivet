@@ -354,7 +354,8 @@ pub(crate) fn rounded_f64_refusal(column: &str, text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{i256, scaled_i256_to_decimal_str};
+    use crate::types::decimal;
+    use crate::types::decimal::{i256, scaled_i256_to_decimal_str};
 
     /// An integer reads as a float up to the last one every neighbour of which the float still tells apart, on both signs.
     #[test]
@@ -394,7 +395,9 @@ mod tests {
         assert_eq!(scaled_i256_to_decimal_str(i256::from_i128(-7), 3), "-0.007");
     }
 
-    use super::{decimal_str_to_scaled_i128, decimal_text_to_float, whole_int_text};
+    use crate::types::decimal::{
+        decimal_str_to_scaled_i128, decimal_text_to_float, whole_int_text,
+    };
 
     #[test]
     fn whole_int_text_accepts_only_a_whole_cell_integer() {
@@ -427,18 +430,18 @@ mod tests {
     /// A plus sign is read like no sign: signed text that would round is `Rounded`, never mistaken for a non-number.
     #[test]
     fn a_plus_signed_decimal_that_would_round_is_rounded() {
-        use super::{DecimalAsF64::*, decimal_text_to_f64_exact as f};
+        use crate::types::decimal::{DecimalAsF64::*, decimal_text_to_f64_exact as f};
         assert_eq!(f("+9007199254740993"), Rounded);
         assert_eq!(f("+0.1234567890123456789"), Rounded);
         assert_eq!(f("+2.5"), Exact(2.5));
-        assert_eq!(super::decimal_parts("+25"), Some((false, "25".into(), 1)));
-        assert_eq!(super::decimal_parts("-25"), Some((true, "25".into(), 1)));
+        assert_eq!(decimal::decimal_parts("+25"), Some((false, "25".into(), 1)));
+        assert_eq!(decimal::decimal_parts("-25"), Some((true, "25".into(), 1)));
     }
 
     /// The exponent of the leading digit counts integer digits, minus leading zeros, minus one, plus the written exponent.
     #[test]
     fn decimal_parts_places_the_leading_digit() {
-        use super::decimal_parts as p;
+        use crate::types::decimal::decimal_parts as p;
         for (text, digits, exp) in [
             ("123.45", "12345", 2),
             ("5", "5", 0),
@@ -456,7 +459,7 @@ mod tests {
     /// A float8 holds decimal text exactly when it prints back the same digits; text it would round is `Rounded`, words are `NotANumber`.
     #[test]
     fn decimal_text_is_a_float8_exactly_only_when_it_prints_back_the_same_digits() {
-        use super::{DecimalAsF64::*, decimal_text_to_f64_exact as f};
+        use crate::types::decimal::{DecimalAsF64::*, decimal_text_to_f64_exact as f};
         for (text, want) in [
             ("1.5", 1.5),
             ("-12345.67", -12345.67),

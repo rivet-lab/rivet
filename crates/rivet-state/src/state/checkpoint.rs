@@ -2,7 +2,7 @@ use rusqlite::TransactionBehavior;
 
 use crate::error::Result;
 
-use super::{RunScope, StateConn, StateStore};
+use crate::state::{RunScope, StateConn, StateStore};
 
 /// One row from `chunk_task` for display / debugging.
 #[derive(Debug, Clone)]
@@ -170,7 +170,7 @@ impl StateStore {
     /// Open the `in_progress` chunk run of `key`'s stream with its task list and anchor the stream on it, in one transaction.
     pub fn open_chunk_run(
         &self,
-        key: &super::ProgressKey,
+        key: &crate::state::ProgressKey,
         run_id: &str,
         plan_hash: &str,
         max_chunk_attempts: u32,
@@ -190,7 +190,11 @@ impl StateStore {
     }
 
     /// Record `key`'s stream as the owner of a chunk run that recorded no source, and anchor the stream on it.
-    pub(super) fn adopt_chunk_run(&self, key: &super::ProgressKey, run_id: &str) -> Result<()> {
+    pub(super) fn adopt_chunk_run(
+        &self,
+        key: &crate::state::ProgressKey,
+        run_id: &str,
+    ) -> Result<()> {
         self.transaction(|| {
             self.execute(
                 "UPDATE chunk_run SET source = ?1 WHERE run_id = ?2 AND source IS NULL",
@@ -354,7 +358,7 @@ impl StateStore {
                     .map_err(|e| {
                         crate::error::coded(
                             crate::error::codes::STATE_BACKEND_FAILED,
-                            format!("state(pg): claim chunk: {}", super::pg_detail(&e)),
+                            format!("state(pg): claim chunk: {}", crate::state::pg_detail(&e)),
                         )
                     })?;
                 Ok(rows.first().map(|row| (row.get(0), row.get(1), row.get(2))))
@@ -604,6 +608,8 @@ impl StateStore {
 
 #[cfg(test)]
 mod tests {
+    use crate::state::write_turn;
+
     use super::*;
 
     fn store_on_disk() -> (tempfile::TempDir, StateStore) {
@@ -990,7 +996,7 @@ mod tests {
         s.create_chunk_run("run_b", "other", "deadbeef", 2).unwrap();
         s.insert_chunk_tasks("run_b", &[(1, 5)]).unwrap();
         let cfg = dir.path().join("rivet.yaml");
-        let hold = super::super::write_turn::PATIENCE * 2;
+        let hold = write_turn::PATIENCE * 2;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let writer = {
             let stop = stop.clone();
@@ -1024,8 +1030,8 @@ mod tests {
 
     fn sqlite_path_of(s: &StateStore) -> std::path::PathBuf {
         match &s.state_ref {
-            super::super::StateRef::Sqlite(p) => p.clone(),
-            super::super::StateRef::Postgres(_) => unreachable!("a SQLite store"),
+            crate::state::StateRef::Sqlite(p) => p.clone(),
+            crate::state::StateRef::Postgres(_) => unreachable!("a SQLite store"),
         }
     }
 
@@ -1073,7 +1079,7 @@ mod tests {
                 .expect("the sibling");
         });
         wait_until("the sibling holds the first overdue place", || {
-            super::super::write_turn::counts(&db).1 >= 1
+            write_turn::counts(&db).1 >= 1
         });
         let replan = std::thread::scope(|sc| {
             let r = sc.spawn(|| {
@@ -1083,7 +1089,7 @@ mod tests {
             let reached = {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
                 loop {
-                    if super::super::write_turn::counts(&db).1 >= 2 {
+                    if write_turn::counts(&db).1 >= 2 {
                         break true;
                     }
                     if std::time::Instant::now() >= deadline {
@@ -1111,11 +1117,11 @@ mod tests {
         s.insert_chunk_tasks("run_a", &[(1, 5), (6, 10)]).unwrap();
         let db = sqlite_path_of(&s);
         for i in 0..2i64 {
-            let before = super::super::write_turn::counts(&db).0;
+            let before = write_turn::counts(&db).0;
             let r = s.claim_next_chunk_task("run_a");
             assert!(matches!(&r, Ok(Some((idx, _, _))) if *idx == i), "{r:?}");
             assert_eq!(
-                super::super::write_turn::counts(&db).0,
+                write_turn::counts(&db).0,
                 before + 1,
                 "claim {i} asked for no turn"
             );

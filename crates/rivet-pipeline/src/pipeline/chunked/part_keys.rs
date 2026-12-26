@@ -3,9 +3,9 @@
 use arrow::array::{Array, Float64Array, Int64Array};
 use arrow::datatypes::DataType;
 
-use super::resume_m8::Listed;
 use crate::destination::Destination;
 use crate::error::Result;
+use crate::pipeline::chunked::resume_m8::Listed;
 use crate::plan::{ExtractionStrategy, FormatType, ResolvedRunPlan};
 use crate::state::StateStore;
 

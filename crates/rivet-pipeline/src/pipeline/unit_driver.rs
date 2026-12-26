@@ -1,18 +1,21 @@
 //! **Layer: Execution** - the read-unit driver (ADR-0042 D1): the one order a unit is read, sealed and committed in.
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::pipeline::commit;
+use crate::pipeline::manifest_writer;
+use crate::pipeline::summary;
 use std::sync::Arc;
 use std::sync::atomic::AtomicI64;
 
-use super::RunSummary;
-use super::commit::{Observations, PartKind, PartRecord, UnitChecksums, UnitId};
-use super::fan_in::{self, FanIn};
-use super::frame::RunnerFrame;
-use super::progress::ChunkProgressHandle;
-use super::sink::{ExportSink, PipelinedSink};
 use crate::config::capability::KeysetFanOut;
 use crate::destination::Destination;
 use crate::error::Result;
+use crate::pipeline::RunSummary;
+use crate::pipeline::commit::{Observations, PartKind, PartRecord, UnitChecksums, UnitId};
+use crate::pipeline::fan_in::{self, FanIn};
+use crate::pipeline::frame::RunnerFrame;
+use crate::pipeline::progress::ChunkProgressHandle;
+use crate::pipeline::sink::{ExportSink, PipelinedSink};
 use crate::plan::{ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, ResolvedRunPlan};
 use crate::source::{self, Source};
 use crate::state::StateStore;
@@ -100,7 +103,7 @@ pub(super) fn drive_unit(
     let stamp = seeded!(
         "part-named-by-the-clock",
         chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f").to_string(),
-        super::summary::run_scoped_stamp(&summary.run_id, &plan.export_name)
+        summary::run_scoped_stamp(&summary.run_id, &plan.export_name)
     );
 
     if seeded!("cursor-stored-before-the-part-is-written", true, false)
@@ -108,7 +111,7 @@ pub(super) fn drive_unit(
     {
         st.update_with_column(&plan.progress_key(), v)?;
     }
-    let (parts, wrote) = super::commit::write_sink_parts(
+    let (parts, wrote) = commit::write_sink_parts(
         dest.as_ref(),
         &mut sink,
         plan.validate.then_some(plan.format),
@@ -227,7 +230,7 @@ impl ChunkSpec {
             index,
             start,
             end,
-            run_mark: super::commit::run_mark(run_id),
+            run_mark: commit::run_mark(run_id),
             before_write,
         }
     }
@@ -250,7 +253,7 @@ impl Fingerprint<'_> {
     fn record(self, schema: &arrow::datatypes::Schema) {
         match self {
             Fingerprint::Summary(summary) => {
-                super::manifest_writer::record_run_schema_fingerprint(summary, schema);
+                manifest_writer::record_run_schema_fingerprint(summary, schema);
             }
             Fingerprint::Shared(cell) => {
                 let columns = crate::state::arrow_schema_to_columns(schema);
@@ -352,17 +355,13 @@ impl ReadChunk {
             }
             ChunkDest::Shared(shared) => (shared, RunnerFrame::extension(plan)),
         };
-        let base = super::commit::chunk_part_filename(
-            chunk.run_mark,
-            &plan.export_name,
-            chunk.index,
-            &ext,
-        );
-        let (parts, wrote) = super::commit::write_sink_parts(
+        let base =
+            commit::chunk_part_filename(chunk.run_mark, &plan.export_name, chunk.index, &ext);
+        let (parts, wrote) = commit::write_sink_parts(
             dest,
             &mut sink,
             plan.validate.then_some(plan.format),
-            |idx, count| super::commit::part_indexed_name(&base, idx, count),
+            |idx, count| commit::part_indexed_name(&base, idx, count),
         );
         let shape = sink.take_shape();
         Ok(SealedChunk {
@@ -505,11 +504,11 @@ impl ReadPage {
         let mut sink = self.sink;
         let rows = sink.total_rows;
         let observed = sink.take_observations();
-        let (parts, wrote) = super::commit::write_sink_parts(
+        let (parts, wrote) = commit::write_sink_parts(
             dest,
             &mut sink,
             plan.validate.then_some(plan.format),
-            |idx, count| super::commit::part_indexed_name(part_base, idx, count),
+            |idx, count| commit::part_indexed_name(part_base, idx, count),
         );
         let page = wrote.map(|()| {
             Some(KeysetPage {
@@ -772,7 +771,7 @@ fn refuse_an_incomparable_cursor(
 /// The phases a thread reached, in order, for the tests that grade the unit order.
 #[cfg(test)]
 pub(super) mod reached {
-    use super::UnitPhase;
+    use crate::pipeline::unit_driver::UnitPhase;
     use std::cell::RefCell;
 
     thread_local! {
@@ -794,6 +793,9 @@ mod tests {
     use super::*;
     use crate::config::capability::RunnerCapabilities as _;
     use crate::config::{ExportMode, SourceType};
+    use crate::pipeline::chunked;
+    use crate::pipeline::single;
+    use crate::pipeline::unit_driver;
     use crate::plan::test_support::test_plan;
     use std::collections::BTreeSet;
 
@@ -992,8 +994,8 @@ mod tests {
             .map_err(|e| e.to_string())?;
         let mut summary = RunSummary::new(plan);
         let _ = reached::take();
-        super::super::single::run_export(
-            super::super::single::Reader {
+        single::run_export(
+            single::Reader {
                 engines,
                 src: &mut streaming(3),
             },
@@ -1002,11 +1004,10 @@ mod tests {
             plan,
             &mut summary,
             "",
-            super::super::chunked::ChunkSource::Precomputed(vec![(1, 3)]),
+            chunked::ChunkSource::Precomputed(vec![(1, 3)]),
         )
         .map_err(|e| format!("{e:#}"))?;
-        super::super::single::commit_incremental_cursor(&state, plan, &summary)
-            .map_err(|e| format!("{e:#}"))?;
+        single::commit_incremental_cursor(&state, plan, &summary).map_err(|e| format!("{e:#}"))?;
         let trace = reached::take();
         Ok(UnitPhase::ALL
             .iter()
@@ -1349,7 +1350,7 @@ mod tests {
             mode: crate::config::IncrementalCursorMode::SingleColumn,
             settle: None,
         };
-        let frame = super::RunnerFrame::open(&plan).unwrap();
+        let frame = unit_driver::RunnerFrame::open(&plan).unwrap();
         drive_page(
             &mut streaming(rows),
             &plan,

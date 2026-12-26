@@ -7,7 +7,7 @@ use crate::source::cdc::Position;
 use crate::source::engine_interface::{CdcAnchor, CdcSlots, Engines, ReplacedTable, SlotMove};
 use crate::state::{ProgressKey, StateStore};
 
-use super::summary::RunSummary;
+use crate::pipeline::summary::RunSummary;
 
 /// How to ask a server whether a slot exists.
 pub(super) trait SlotProbe {

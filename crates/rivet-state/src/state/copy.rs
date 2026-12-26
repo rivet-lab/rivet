@@ -5,6 +5,7 @@ use std::path::Path;
 use rusqlite::types::ValueRef;
 
 use crate::error::Result;
+use crate::state::migrations;
 
 /// Tables a copy never carries: each backend's own schema version, and leases of live processes.
 const NOT_COPIED: &[&str] = &["schema_version", "rivet_schema_version", "state_lease"];
@@ -23,7 +24,7 @@ pub fn endpoints(
     config: &str,
     to: Option<crate::secret::Secret>,
 ) -> Result<(std::path::PathBuf, crate::secret::Secret)> {
-    endpoints_in(config, to, super::state_url_var())
+    endpoints_in(config, to, crate::state::state_url_var())
 }
 
 /// [`endpoints`] over the value of `RIVET_STATE_URL`.
@@ -35,7 +36,7 @@ fn endpoints_in(
     let target = match to {
         Some(url) => url,
         None => match env.as_ref() {
-            Some(url) if super::postgres_state_url(url.expose())?.is_some() => url.clone(),
+            Some(url) if crate::state::postgres_state_url(url.expose())?.is_some() => url.clone(),
             _ => crate::rivet_bail!(
                 crate::error::codes::STATE_COPY_TARGET_MISSING,
                 "`rivet state copy` needs the PostgreSQL state to copy into: pass \
@@ -43,7 +44,7 @@ fn endpoints_in(
             ),
         },
     };
-    if super::postgres_state_url(target.expose())?.is_none() {
+    if crate::state::postgres_state_url(target.expose())?.is_none() {
         crate::rivet_bail!(
             crate::error::codes::STATE_COPY_TARGET_MISSING,
             "`--to` names a SQLite state; `rivet state copy` copies into a PostgreSQL state \
@@ -52,8 +53,8 @@ fn endpoints_in(
     }
     let source = env
         .as_ref()
-        .and_then(|url| super::sqlite_state_path(url.expose(), config))
-        .unwrap_or_else(|| super::config_dir_of(config).join(super::STATE_DB_NAME));
+        .and_then(|url| crate::state::sqlite_state_path(url.expose(), config))
+        .unwrap_or_else(|| crate::state::config_dir_of(config).join(crate::state::STATE_DB_NAME));
     Ok((source, target))
 }
 
@@ -95,7 +96,7 @@ pub fn done_note(
 
 /// Copy the SQLite state at `source` into the PostgreSQL state at `target_url`, which must hold no rows.
 pub fn copy_sqlite_to_postgres(source: &Path, target_url: &str) -> Result<CopyReport> {
-    if super::state_file_rows(source)? == 0 {
+    if crate::state::state_file_rows(source)? == 0 {
         crate::rivet_bail!(
             crate::error::codes::STATE_COPY_SOURCE_EMPTY,
             "`{}` holds no state to copy (no cursor and no run): name the config whose \
@@ -104,11 +105,11 @@ pub fn copy_sqlite_to_postgres(source: &Path, target_url: &str) -> Result<CopyRe
         );
     }
     let from = in_memory_copy(source)?;
-    super::migrations::migrate(&from)?;
-    drop(super::StateStore::open_at_ref(&super::StateRef::Postgres(
-        target_url.into(),
-    ))?);
-    let mut client = super::connect_pg(target_url)?;
+    migrations::migrate(&from)?;
+    drop(crate::state::StateStore::open_at_ref(
+        &crate::state::StateRef::Postgres(target_url.into()),
+    )?);
+    let mut client = crate::state::connect_pg(target_url)?;
     let mut tx = client.transaction().map_err(|e| pg_failed("begin", &e))?;
     let tables = sqlite_tables(&from)?;
     refuse_a_target_with_rows(&mut tx, target_url)?;
@@ -162,7 +163,7 @@ fn in_memory_copy(source: &Path) -> Result<rusqlite::Connection> {
     if seeded!(
         "state-copy-reads-the-path-as-a-uri",
         false,
-        !super::state_rows(&mem).is_ok_and(|n| n > 0)
+        !crate::state::state_rows(&mem).is_ok_and(|n| n > 0)
     ) {
         crate::rivet_bail!(
             crate::error::codes::STATE_COPY_SOURCE_EMPTY,
@@ -449,7 +450,7 @@ fn pg_failed(what: &str, e: &postgres::Error) -> anyhow::Error {
         crate::error::codes::STATE_BACKEND_FAILED,
         format!(
             "state copy: {what}: {}; nothing was committed",
-            super::pg_detail(e)
+            crate::state::pg_detail(e)
         ),
     )
 }
@@ -528,7 +529,7 @@ mod tests {
         const MARK: &str = "rivet_state_url_child_marker";
         if std::env::args().any(|a| a == MARK) {
             assert_eq!(
-                super::super::state_url_var()
+                crate::state::state_url_var()
                     .as_ref()
                     .map(crate::secret::Secret::expose),
                 Some("postgresql://u@h/db")

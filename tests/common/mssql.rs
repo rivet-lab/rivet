@@ -11,14 +11,14 @@ use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
-use super::need::{self, Sole};
-use super::unique_name;
+use crate::common::need::{self, Sole};
+use crate::common::unique_name;
 use rivet::config::SourceType;
 
 /// Connect to a SQL Server instance on `port` — `:1433` is the shared `mssql`
 /// service, `:1434` is the CDC-configured `mssql-cdc` (cdc profile).
 async fn try_connect_at(port: u16) -> Result<Client<Compat<TcpStream>>, String> {
-    super::drove(SourceType::Mssql);
+    crate::common::drove(SourceType::Mssql);
     let mut config = Config::new();
     config.host("127.0.0.1");
     config.port(port);
@@ -475,7 +475,7 @@ fn seed_mssql_numeric_table_at(port: u16, row_count: i64) -> MssqlTable {
                 }
                 sql.push_str(&format!(
                     "({i}, 'row_{i}', {:.2}, DATEADD(SECOND, -{}, SYSUTCDATETIME()))",
-                    super::f64_of(i) * 1.5,
+                    crate::common::f64_of(i) * 1.5,
                     row_count - i
                 ));
             }

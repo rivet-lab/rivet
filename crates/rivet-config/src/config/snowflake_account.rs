@@ -50,7 +50,7 @@ fn jwt_account_name(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::Account;
+    use crate::config::snowflake_account::Account;
 
     #[test]
     fn an_account_names_its_host_and_its_jwt_claims_the_way_snowflake_does() {

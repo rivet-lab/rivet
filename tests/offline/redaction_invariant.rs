@@ -241,7 +241,7 @@ mod validate_redaction {
 // password and the artifacts.
 
 mod wiring {
-    use super::SECRET_MARKER;
+    use crate::redaction_invariant::SECRET_MARKER;
     use std::path::{Path, PathBuf};
 
     const RIVET_BIN: &str = env!("CARGO_BIN_EXE_rivet");

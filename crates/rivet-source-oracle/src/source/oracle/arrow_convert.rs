@@ -12,9 +12,10 @@ use arrow::datatypes::{DataType, Schema, TimeUnit as ArrowTimeUnit};
 use arrow::record_batch::RecordBatch;
 use oracledb::{Metadata, OracleIntervalDS, OracleIntervalYM, OracleNumber, OracleTimestamp, Row};
 
-use super::Ora;
-use super::kind::{DRIVER_TYPES, OraKind, label_of, native_label};
 use crate::error::Result;
+use crate::source::oracle;
+use crate::source::oracle::Ora;
+use crate::source::oracle::kind::{DRIVER_TYPES, OraKind, label_of, native_label};
 use crate::types::decimal::decimal_str_to_scaled_i128;
 use crate::types::kind::CommonKind;
 use crate::types::{
@@ -37,15 +38,21 @@ pub(super) fn oracle_type_to_rivet(
     native: &str,
     overrides: &ColumnOverrides,
 ) -> crate::error::Result<RivetType> {
-    crate::types::resolve_column(&super::OracleEngine, overrides, meta.name(), native, || {
-        autodetect(
-            OraKind::of(meta),
-            native,
-            meta.precision(),
-            meta.scale(),
-            &native_label(meta),
-        )
-    })
+    crate::types::resolve_column(
+        &oracle::OracleEngine,
+        overrides,
+        meta.name(),
+        native,
+        || {
+            autodetect(
+                OraKind::of(meta),
+                native,
+                meta.precision(),
+                meta.scale(),
+                &native_label(meta),
+            )
+        },
+    )
 }
 
 /// The precision and scale of a `NUMBER` of each kind a declared one is read as.
@@ -1521,8 +1528,11 @@ mod tests {
 
 #[cfg(test)]
 mod renderer_twins {
-    use super::Stamp;
-    use super::{interval_ym_iso, timestamp_datetime, timestamp_text, upper_hex};
+    use crate::source::oracle::arrow_convert;
+    use crate::source::oracle::arrow_convert::Stamp;
+    use crate::source::oracle::arrow_convert::{
+        interval_ym_iso, timestamp_datetime, timestamp_text, upper_hex,
+    };
     use crate::types::{hex_bytes, iso_timestamp_nanos, iso8601_duration};
 
     /// Byte strings every hex twin is fed.
@@ -1539,7 +1549,10 @@ mod renderer_twins {
             (9999, true, "9999-06-07T08:09:10.123456789Z"),
         ] {
             let t = Stamp::new(y, 6, 7, 8, 9, 10, 123_456_789);
-            assert_eq!(super::timestamp_iso_nanos(&t, zoned).expect("text"), want);
+            assert_eq!(
+                arrow_convert::timestamp_iso_nanos(&t, zoned).expect("text"),
+                want
+            );
         }
     }
 

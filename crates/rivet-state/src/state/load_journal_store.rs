@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 
 use crate::error::Result;
+use crate::state::row;
 
-use super::StateStore;
-use super::run_status_store::prefix_overlaps;
+use crate::state::StateStore;
+use crate::state::run_status_store::prefix_overlaps;
 
 /// One `rivet load` invocation's ledger record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,7 +214,7 @@ impl StateStore {
     ) -> Result<Vec<LoadRecord>> {
         const COLS: &str = "load_id, export_name, target_table, warehouse, mode, \
                             source_run_ids, rows_loaded, status, finished_at";
-        let build = |r: &dyn super::row::StateRow| LoadRecord {
+        let build = |r: &dyn row::StateRow| LoadRecord {
             source_ident: String::new(),
             load_id: r.text(0),
             export_name: r.text(1),

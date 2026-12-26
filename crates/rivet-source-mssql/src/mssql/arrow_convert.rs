@@ -292,7 +292,7 @@ fn no_mapping(ct: ColumnType) -> RivetType {
 /// Map a SQL Server column type to its `RivetType`.
 pub(super) fn mssql_type_to_rivet(col: &Column, overrides: &ColumnOverrides) -> Result<RivetType> {
     resolve_column(
-        &super::MssqlEngine,
+        &crate::mssql::MssqlEngine,
         overrides,
         col.name(),
         &format!("{:?}", col.column_type()).to_lowercase(),
@@ -1310,7 +1310,10 @@ mod type_table;
 
 #[cfg(test)]
 mod type_map_tests {
-    use super::{bare_decimal, mssql_common_kind, mssql_engine_type, mssql_type_to_rivet};
+    use crate::mssql::arrow_convert;
+    use crate::mssql::arrow_convert::{
+        bare_decimal, mssql_common_kind, mssql_engine_type, mssql_type_to_rivet,
+    };
     use crate::types::kind::CommonKind;
     use crate::types::{ColumnOverrides, RivetType, TimeUnit as RivetTimeUnit};
     use tiberius::{Column, ColumnType};
@@ -1423,7 +1426,7 @@ mod type_map_tests {
             .map(|(ct, kind, t)| (format!("{ct:?}").to_lowercase(), kind, t));
         crate::types::kind::assert_engine_only_rows_are_declared(
             crate::config::SourceType::Mssql,
-            &super::common_kinds(),
+            &arrow_convert::common_kinds(),
             rows,
         );
     }
@@ -2293,7 +2296,7 @@ mod tests {
 
 #[cfg(test)]
 mod renderer_twins {
-    use super::{cell_text, numeric_to_decimal_string};
+    use crate::mssql::arrow_convert::{cell_text, numeric_to_decimal_string};
     use crate::types::{decimal_plain, hex_bytes, uuid36};
     use tiberius::ColumnData;
 

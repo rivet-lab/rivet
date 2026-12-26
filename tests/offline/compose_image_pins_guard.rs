@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
-use super::stand::{expand_image_defaults, parse_image_ref};
+use crate::stand::{expand_image_defaults, parse_image_ref};
 
 const MATRIX: &str = "dev/release-oracle/matrix.yaml";
 
@@ -208,7 +208,7 @@ fn problems(images: &[(String, String)], ledger: &[(&str, &str)]) -> Vec<String>
 
 /// The stand's compose files, as the one reader found them.
 fn compose_files() -> Vec<String> {
-    let mut files: Vec<String> = super::stand::stand()
+    let mut files: Vec<String> = crate::stand::stand()
         .entries()
         .iter()
         .map(|e| e.file.clone())

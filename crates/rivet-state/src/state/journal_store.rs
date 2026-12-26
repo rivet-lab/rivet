@@ -1,7 +1,7 @@
 use crate::error::Result;
 use crate::journal::RunJournal;
 
-use super::StateStore;
+use crate::state::StateStore;
 
 impl StateStore {
     /// Persist a completed `RunJournal` to the state DB.

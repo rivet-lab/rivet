@@ -79,7 +79,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// (repo-relative path, text) of every counted test source.
 fn sources() -> Vec<(String, String)> {
-    let root = super::nonvacuity::repo_root();
+    let root = crate::nonvacuity::repo_root();
     let mut files = Vec::new();
     rust_files(&root.join("tests"), &mut files);
     files
@@ -192,7 +192,7 @@ fn a_live_refusal_is_asserted_by_code_never_by_a_bare_nonzero_exit() {
         .into_iter()
         .filter(|(rel, _)| rel.starts_with("tests/live/"))
         .collect();
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         live.len(),
         30,
         "live test sources scanned",
@@ -258,7 +258,7 @@ fn known_product_defects_of_a_failed_run_never_grow() {
 fn rust_duckdb_helper_call_sites_never_grow() {
     let srcs = sources();
     let names = duckdb_helper_names(&srcs);
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         names.len(),
         20,
         "Rust DuckDB helper names",
@@ -325,7 +325,7 @@ fn oracle_known_defects_are_a_named_set_that_only_shrinks() {
         .filter(|(rel, _)| rel != "tests/common/rig/verify.rs")
         .flat_map(|(_, t)| known_defect_sites(t))
         .collect();
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         sites.len(),
         1,
         "oracle_known_defect sites",
@@ -367,7 +367,7 @@ fn raw_rivet_invocations_in_live_tests_never_grow() {
         .into_iter()
         .filter(|(rel, _)| rel.starts_with("tests/live/"))
         .collect();
-    super::nonvacuity::require_enumerated(
+    crate::nonvacuity::require_enumerated(
         live.len(),
         30,
         "live test sources scanned",

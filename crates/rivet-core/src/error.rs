@@ -833,7 +833,7 @@ pub fn worst_typed_failure_idx(failures: &[anyhow::Error]) -> Option<usize> {
 /// `RIVET_CONFIG_` or `RIVET_SOURCE_` prefix; the `codes_*` guard tests assert
 /// distinctness + the prefix, mirroring the verify-layer `RIVET_VERIFY_*` guard.
 pub(crate) mod codes {
-    use super::{Code, ErrorKind, Retry};
+    use crate::error::{Code, ErrorKind, Retry};
 
     /// Declares each code constant and `ALL`, the one list every consumer reads, from one list of entries.
     macro_rules! codes {
@@ -2213,7 +2213,10 @@ pub fn assert_coded(err: &anyhow::Error, code: &str, exit: i32) {
 mod tests {
     #[test]
     fn a_preclassified_exit_reads_as_its_class() {
-        assert_eq!(super::PreclassifiedExit(5).to_string(), "exit class 5");
+        assert_eq!(
+            crate::error::PreclassifiedExit(5).to_string(),
+            "exit class 5"
+        );
     }
 
     /// The cli.md exit-code table lists exactly 0 plus every code an [`ExitClass`] maps to.
@@ -2231,7 +2234,7 @@ mod tests {
             .filter_map(|l| l.trim_matches('|').split('|').next()?.trim().parse().ok())
             .collect();
         let expected: std::collections::BTreeSet<i32> = (0..=255)
-            .filter(|&c| c == 0 || super::ExitClass::from_code(c).is_some())
+            .filter(|&c| c == 0 || crate::error::ExitClass::from_code(c).is_some())
             .collect();
         assert_eq!(documented, expected);
     }
@@ -2288,15 +2291,15 @@ mod tests {
     #[test]
     fn check_names_exactly_the_codes_only_a_value_raises() {
         assert_eq!(
-            super::VALUE_CODES,
+            crate::error::VALUE_CODES,
             [
                 "RIVET_SOURCE_VALUE_UNREPRESENTABLE",
                 "RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE"
             ],
             "a value-decided code is added here on purpose: check names it instead of deciding it"
         );
-        assert_eq!(super::values_unread_note(false), None);
-        let note = super::values_unread_note(true).expect("an export that declares columns");
+        assert_eq!(crate::error::values_unread_note(false), None);
+        let note = crate::error::values_unread_note(true).expect("an export that declares columns");
         assert_eq!(
             note,
             "note[values-unread]: rivet check reads at most the first row of an export that \
@@ -2304,13 +2307,13 @@ mod tests {
              RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE"
         );
         assert!(
-            super::VALUE_CODES.iter().all(|c| note.contains(c)),
+            crate::error::VALUE_CODES.iter().all(|c| note.contains(c)),
             "{note}"
         );
         assert!(
-            super::codes::ALL
+            crate::error::codes::ALL
                 .iter()
-                .filter(|c| !super::VALUE_CODES.contains(&c.id))
+                .filter(|c| !crate::error::VALUE_CODES.contains(&c.id))
                 .all(|c| !note.contains(c.id)),
             "{note}"
         );
@@ -2504,7 +2507,7 @@ mod tests {
     /// A wrapper code exits by the typed verdict of its cause, whatever words its message holds.
     #[test]
     fn a_wrapper_code_exits_by_the_typed_verdict_of_its_cause_not_by_its_message() {
-        use super::retry::{PERMANENT, TRANSIENT_RECONNECT};
+        use crate::error::retry::{PERMANENT, TRANSIENT_RECONNECT};
         for code in codes::ALL
             .iter()
             .filter(|c| c.kind == ErrorKind::Environment(Retry::ByCause))
@@ -2589,7 +2592,7 @@ mod tests {
 
 #[cfg(test)]
 mod representative_failure_tests {
-    use super::representative_failure_idx;
+    use crate::error::representative_failure_idx;
     use crate::error::{DataIntegrityError, ExitClass, SchemaDriftError, classify_exit};
 
     #[test]
@@ -2659,7 +2662,7 @@ mod representative_failure_tests {
     /// Only a failure with a code, a typed class or a decided exit is a candidate, however its text classifies; of equals the last.
     #[test]
     fn the_worst_typed_failure_is_picked_by_code_class_or_decided_exit() {
-        use super::{PreclassifiedExit, worst_typed_failure_idx};
+        use crate::error::{PreclassifiedExit, worst_typed_failure_idx};
         let transient = || test_anyhow!("connection reset by peer");
         assert_eq!(worst_typed_failure_idx(&[transient(), transient()]), None);
         let typed: [fn() -> anyhow::Error; 3] = [
@@ -2686,7 +2689,8 @@ mod representative_failure_tests {
 
 #[cfg(test)]
 mod stop_marker_tests {
-    use super::{
+    use crate::error::retry;
+    use crate::error::{
         CodedError, JobWaitTimeout, ManifestInconsistency, Refused, assert_coded, classify_exit,
         coded, codes, error_code,
     };
@@ -2793,7 +2797,7 @@ mod stop_marker_tests {
             Some(coded(codes::DEST_TOKEN_ENDPOINT_UNAVAILABLE, "d")),
             true,
         );
-        assert!(!super::retry::classify_error(&outage).is_transient());
+        assert!(!retry::classify_error(&outage).is_transient());
         let wrapped = opendal_carrying(Some(coded(codes::DEST_CREDENTIALS_INVALID, "x")), true)
             .context("writing the part");
         assert_coded(&wrapped, "RIVET_DEST_CREDENTIALS_INVALID", 1);

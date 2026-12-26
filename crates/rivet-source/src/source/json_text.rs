@@ -203,7 +203,7 @@ fn string(b: &[u8], i: &mut usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_json_text;
+    use crate::source::json_text::is_json_text;
     use proptest::prelude::*;
 
     /// serde_json's verdict with a number past f64 read as the number it is: the error stops serde at the number and hides what follows.

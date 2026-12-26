@@ -3,13 +3,14 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use super::super::commit::UnitId;
-use super::super::unit_driver::{
-    ChunkDest, ChunkSpec, Fingerprint, chunk_part_kind, drive_chunk, read_chunk,
-};
-use super::super::{RunSummary, progress::ChunkProgress};
 use crate::error::Result;
 use crate::journal::RunEvent;
+use crate::pipeline::chunked;
+use crate::pipeline::commit::UnitId;
+use crate::pipeline::unit_driver::{
+    ChunkDest, ChunkSpec, Fingerprint, chunk_part_kind, drive_chunk, read_chunk,
+};
+use crate::pipeline::{RunSummary, progress::ChunkProgress};
 use crate::plan::ResolvedRunPlan;
 use crate::resource;
 use crate::source::Source;
@@ -68,15 +69,15 @@ pub(crate) fn run_chunked_sequential(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     state: Option<&StateStore>,
-    chunk_source: super::ChunkSource,
+    chunk_source: chunked::ChunkSource,
 ) -> Result<()> {
-    let cp = super::chunked_plan(plan);
+    let cp = chunked::chunked_plan(plan);
 
     let chunks = match chunk_source {
-        super::ChunkSource::Detect => super::prepare_chunk_plan(src, plan, state, summary)?,
-        super::ChunkSource::Precomputed(ranges) => {
+        chunked::ChunkSource::Detect => chunked::prepare_chunk_plan(src, plan, state, summary)?,
+        chunked::ChunkSource::Precomputed(ranges) => {
             summary.chunks_precomputed = true;
-            super::check_drift_only(src, plan, state, summary)?;
+            chunked::check_drift_only(src, plan, state, summary)?;
             ranges
         }
     };
@@ -121,7 +122,7 @@ pub(crate) fn run_chunked_sequential(
             ChunkSpec::new(
                 &summary.run_id,
                 (chunk_index, *start, *end),
-                Some(super::arm_chunk_write_fault),
+                Some(chunked::arm_chunk_write_fault),
             ),
             ChunkDest::Fresh,
             (&pb.handle(), &streamed_rows),
@@ -147,20 +148,20 @@ pub(in crate::pipeline) fn run_chunked_parallel(
     state: &StateStore,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
-    chunk_source: super::ChunkSource,
+    chunk_source: chunked::ChunkSource,
     meta: &mut crate::pipeline::job::MetaConn<'_>,
 ) -> Result<()> {
     summary.state_backed = true;
-    let cp = super::chunked_plan(plan);
+    let cp = chunked::chunked_plan(plan);
 
     let chunks = match chunk_source {
-        super::ChunkSource::Detect => {
-            super::prepare_chunk_plan(meta.require()?, plan, Some(state), summary)?
+        chunked::ChunkSource::Detect => {
+            chunked::prepare_chunk_plan(meta.require()?, plan, Some(state), summary)?
         }
-        super::ChunkSource::Precomputed(ranges) => {
+        chunked::ChunkSource::Precomputed(ranges) => {
             summary.chunks_precomputed = true;
-            if super::precomputed_ranges_need_the_drift_gate(&ranges) {
-                super::check_drift_only(meta.require()?, plan, Some(state), summary)?;
+            if chunked::precomputed_ranges_need_the_drift_gate(&ranges) {
+                chunked::check_drift_only(meta.require()?, plan, Some(state), summary)?;
             }
             ranges
         }
@@ -176,7 +177,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
     );
 
     let completed = AtomicUsize::new(0);
-    let idle_sources = super::IdleSources::new(engines);
+    let idle_sources = chunked::IdleSources::new(engines);
     let streamed_rows = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
     let fan = crate::pipeline::fan_in::FanIn::default();
     let shared_fingerprint: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -302,7 +303,7 @@ mod tests {
     use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
     use crate::state::StateStore;
 
-    use super::super::ChunkSource;
+    use crate::pipeline::chunked::ChunkSource;
     use crate::source::catalog::scripted::ScriptedSource;
 
     fn empty_source() -> ScriptedSource {

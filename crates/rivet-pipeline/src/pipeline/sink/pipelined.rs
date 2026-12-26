@@ -6,8 +6,8 @@ use std::thread::JoinHandle;
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 
-use super::ExportSink;
 use crate::error::Result;
+use crate::pipeline::sink::ExportSink;
 use crate::plan::ResolvedRunPlan;
 use crate::source::BatchSink;
 
@@ -156,7 +156,7 @@ impl BatchSink for PipelinedSink {
 
 #[cfg(test)]
 mod tests {
-    use super::PipelinedSink;
+    use crate::pipeline::sink::pipelined::PipelinedSink;
 
     /// `RIVET_PIPELINE_WRITES` unset gives the default depth, `0` turns the worker off, a count sets it.
     #[test]

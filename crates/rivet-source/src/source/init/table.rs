@@ -1,6 +1,7 @@
 //! A source table as `rivet init` reads it from the catalog, and the steps every engine's introspection shares.
 
 use crate::error::Result;
+use crate::source::init::density;
 
 /// Column metadata fetched from information_schema.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -38,7 +39,7 @@ pub struct TableInfo {
     pub columns: Vec<ColumnInfo>,
     /// First-run density probe (#148): when present, `row_estimate` above HAS BEEN REPLACED by the sampled figure (the catalog's original lives in `probe.catalog_rows`), so every downstream decision stands on the measured number automatically.
     #[serde(skip, default)]
-    pub density: Option<super::density::DensityProbe>,
+    pub density: Option<density::DensityProbe>,
     /// The SQL Server CDC capture instance `cdc.change_tables` holds for this table (the newest when two), read at init time.
     #[serde(skip, default)]
     pub cdc_capture_instance: Option<String>,

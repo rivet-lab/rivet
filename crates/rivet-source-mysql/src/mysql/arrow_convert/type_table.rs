@@ -3,8 +3,8 @@
 use mysql::consts::ColumnFlags;
 use mysql::consts::ColumnType::{self, *};
 
-use super::{mysql_mapping, mysql_native_type_name, mysql_type_to_rivet};
 use crate::config::SourceType;
+use crate::mysql::arrow_convert::{mysql_mapping, mysql_native_type_name, mysql_type_to_rivet};
 use crate::types::characterization::{Case, case, table_message, wrong_rows};
 use crate::types::{SourceColumn, TypeMapping};
 

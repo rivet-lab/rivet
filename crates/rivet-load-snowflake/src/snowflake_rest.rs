@@ -584,8 +584,8 @@ fn typed_cell(kind: &CellKind, cell: &Value) -> Value {
 /// A loopback Snowflake that answers from a script, for the tests of every layer above it.
 #[cfg(test)]
 pub(crate) mod stand {
-    use super::{Account, Context, KeyPairSigner, SnowflakeApi};
     use crate::secret::Secret;
+    use crate::snowflake_rest::{Account, Context, KeyPairSigner, SnowflakeApi};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::sync::{Arc, Mutex};
 
@@ -670,7 +670,7 @@ pub(crate) mod stand {
         pub(crate) fn api(&self) -> SnowflakeApi {
             SnowflakeApi {
                 endpoint: self.endpoint.clone(),
-                http: super::shared_http().expect("the shared client"),
+                http: crate::snowflake_rest::shared_http().expect("the shared client"),
                 signer: Arc::new(test_signer()),
                 context: Context {
                     database: "DB".into(),
@@ -743,10 +743,10 @@ pub(crate) mod stand {
 
 #[cfg(test)]
 mod tests {
-    use super::stand::{Seen, Stand, test_signer};
     use super::*;
     use crate::error::{codes, error_code};
     use crate::gcp_auth::TEST_RSA_PKCS8_PEM;
+    use crate::snowflake_rest::stand::{Seen, Stand, test_signer};
 
     /// The SHA-256 fingerprint of the test key's public half, computed with `openssl` and not by this module.
     const FINGERPRINT: &str = "SHA256:d2NBmwH552sXWCQPWGmKNzUj0TZo2HKZ0AMrBo4LxO4=";
@@ -817,8 +817,8 @@ mod tests {
                 "exp": T0 + 3300,
             })
         );
-        assert_eq!(super::JWT_LIFETIME_SECS, 3300);
-        const _: () = assert!(super::JWT_LIFETIME_SECS <= 3600);
+        assert_eq!(crate::snowflake_rest::JWT_LIFETIME_SECS, 3300);
+        const _: () = assert!(crate::snowflake_rest::JWT_LIFETIME_SECS <= 3600);
     }
 
     #[test]
@@ -841,9 +841,13 @@ mod tests {
 
     #[test]
     fn the_clock_and_the_poll_budget_are_the_ones_the_loader_documents() {
-        assert!(super::unix_now() > 1_700_000_000, "{}", super::unix_now());
+        assert!(
+            crate::snowflake_rest::unix_now() > 1_700_000_000,
+            "{}",
+            crate::snowflake_rest::unix_now()
+        );
         assert_eq!(
-            super::STATEMENT_POLL_DEADLINE,
+            crate::snowflake_rest::STATEMENT_POLL_DEADLINE,
             std::time::Duration::from_secs(4 * 3600)
         );
     }

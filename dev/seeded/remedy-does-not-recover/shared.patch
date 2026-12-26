@@ -1,9 +1,9 @@
 diff --git a/crates/rivet-source/src/source/cdc/checkpoint_identity.rs b/crates/rivet-source/src/source/cdc/checkpoint_identity.rs
-index 725f9cf..6277d8e 100644
+index 3a985d03..7af374b8 100644
 --- a/crates/rivet-source/src/source/cdc/checkpoint_identity.rs
 +++ b/crates/rivet-source/src/source/cdc/checkpoint_identity.rs
-@@ -3,15 +3,9 @@
- use crate::error::Result;
+@@ -4,15 +4,9 @@ use crate::error::Result;
+ use crate::source::cdc;
  
  /// The re-baseline remedy every CDC data-loss message ends with, in the order the product runs it.
 -pub const RECOVER: &str = "Re-baseline the stream in one run: delete the checkpoint \

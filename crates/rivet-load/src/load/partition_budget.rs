@@ -511,6 +511,7 @@ pub(crate) fn partition_label(plan: &load::plan::LoadPlan) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::load::partition_budget;
     use arrow::array::{
         ArrayRef, Date32Array, Int16Array, Int32Array, Int64Array, TimestampMicrosecondArray,
     };
@@ -903,18 +904,18 @@ mod tests {
             "gs://b/",
             std::sync::Arc::new(crate::load::target::NoTargets),
         );
-        assert_eq!(super::partition_label(&plan), "none");
+        assert_eq!(partition_budget::partition_label(&plan), "none");
         assert!(
-            super::partition_budget_ok(&store, &plan, &uris).is_ok(),
+            partition_budget::partition_budget_ok(&store, &plan, &uris).is_ok(),
             "no partition, no cap"
         );
 
         plan.partition = Some(time("ts", Granularity::Day));
         assert_eq!(
-            super::partition_label(&plan),
+            partition_budget::partition_label(&plan),
             plan.partition.as_ref().unwrap().key.describe()
         );
-        let err = super::partition_budget_ok(&store, &plan, &uris).unwrap_err();
+        let err = partition_budget::partition_budget_ok(&store, &plan, &uris).unwrap_err();
         assert!(format!("{err:#}").contains("export `orders`"), "{err:#}");
 
         plan.load.target = crate::load::plan::LoadTarget::Clickhouse {
@@ -927,7 +928,7 @@ mod tests {
             allow_plaintext: false,
         };
         assert!(
-            super::partition_budget_ok(&store, &plan, &uris).is_ok(),
+            partition_budget::partition_budget_ok(&store, &plan, &uris).is_ok(),
             "only BigQuery caps the partitions one job writes"
         );
     }

@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, HashMap};
 use futures_util::TryStreamExt;
 use mongodb::bson::{Bson, Document, doc};
 
-use super::MongoSession;
 use crate::error::{Result, codes};
 use crate::source::cdc::ReadableColumns;
+use crate::source::mongo;
+use crate::source::mongo::MongoSession;
 
 /// What `columns_from: grants` guarantees on MongoDB, said once at `rivet check` and at the start of a change-stream run.
 pub(crate) const BOUNDARY: &str = "columns_from: grants - MongoDB has no column privileges: the fields an \
@@ -162,7 +163,7 @@ pub(crate) fn readable_columns_of_view(
         Ok::<_, mongodb::error::Error>(rows)
     });
     let listed = listed.map_err(|e| {
-        if super::not_allowed(&e) {
+        if mongo::not_allowed(&e) {
             refusal(
                 db,
                 base,
