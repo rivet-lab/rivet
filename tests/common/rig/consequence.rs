@@ -269,6 +269,28 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_run_is_answered_by_the_commands_that_take_its_flags() {
+        let asked = |line: &str, planned: bool| -> Vec<String> {
+            let argv: Vec<String> = line.split(' ').map(String::from).collect();
+            pre_run_commands(&argv, planned.then_some(("e", Path::new("p"))))
+                .iter()
+                .map(|c| c.join(" "))
+                .collect()
+        };
+        let plan = |e: &str| format!("plan --export {e} --format json --output p");
+        assert_eq!(asked("run", true), ["check", "doctor", &plan("e")]);
+        assert_eq!(asked("run", false), ["check", "doctor"]);
+        assert_eq!(
+            asked("run --export x", true),
+            ["check --export x", "doctor", &plan("x")]
+        );
+        assert_eq!(asked("run --strict", true), ["check --strict"]);
+        for silent in ["run --resume", "run --force", "check", "load"] {
+            assert!(asked(silent, true).is_empty(), "{silent}");
+        }
+    }
+
+    #[test]
     fn a_doctor_report_vouches_by_all_ok_and_any_other_verb_by_exit() {
         let out = |code: i32, body: &str| Output {
             status: std::os::unix::process::ExitStatusExt::from_raw(code << 8),

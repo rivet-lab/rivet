@@ -3,7 +3,7 @@
 use rivet::config::SourceType;
 use rivet_core::facade::error::{codes, findings};
 use rivet_scenarios::attr::{Matrix, Scenario};
-use rivet_scenarios::phase::{Cell, PHASES, Phase, phase_of, same};
+use rivet_scenarios::phase::{By, Cell, PHASES, Phase, compared_in, phase_of, same};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
@@ -2346,4 +2346,36 @@ fn the_uniform_grader_goes_red_on_a_code_or_exit_split() {
         ("mysql", "RIVET_A".to_string(), 2),
     ];
     assert!(grade_uniform(&exit).is_err());
+}
+
+#[test]
+fn a_refused_run_is_compared_where_its_code_is_decided_before_it() {
+    let anywhere = "some_live_test_postgres";
+    let matrix = "the_live_matrix_agrees";
+    let early = "RIVET_SOURCE_QUERY_FAILED";
+    assert!(compared_in(early, anywhere));
+    assert!(!compared_in(early, matrix), "the matrix compares its own");
+    let sometimes = "RIVET_SOURCE_CDC_PREREQUISITE";
+    let own = "a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mysql";
+    assert!(compared_in(sometimes, own));
+    assert!(!compared_in(sometimes, anywhere));
+    for later in [
+        "RIVET_RUN_QUALITY_FAILED",
+        "RIVET_INTERNAL_SPILL",
+        "RIVET_NO_SUCH",
+    ] {
+        assert!(!compared_in(later, anywhere), "{later}");
+    }
+}
+
+#[test]
+fn a_standing_cell_says_what_decides_its_code() {
+    let words = [By::Value, By::Run, By::Flag, By::Command].map(By::words);
+    let distinct: BTreeSet<&str> = words.into_iter().collect();
+    assert_eq!(distinct.len(), 4, "{words:?}");
+    assert!(
+        words
+            .iter()
+            .all(|w| w.starts_with("a ") || w.starts_with("the ") || w.starts_with("another "))
+    );
 }
