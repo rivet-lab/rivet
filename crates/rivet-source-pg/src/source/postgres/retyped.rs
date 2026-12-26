@@ -510,6 +510,7 @@ mod tests {
         assert_eq!(runs(vec![1; CAST_CHUNK + 1]), [CAST_CHUNK, 1]);
         let half = CAST_BYTES / 2;
         assert_eq!(runs(vec![half, half, 1]), [2, 1]);
+        assert_eq!(runs(vec![1, 1, CAST_BYTES - 1]), [2, 1]);
         assert_eq!(runs(vec![CAST_BYTES + 1, 1]), [1, 1]);
         assert!(runs(Vec::new()).is_empty());
     }
