@@ -13,15 +13,21 @@ use crate::state::StateStore;
 use anyhow::OrCode as _;
 
 use crate::pipeline::manifest_writer::{Commit, Delivery, Marker, write_manifest_as};
+use crate::pipeline::quality_readback::{SplitQuality, measure_parts};
 use crate::pipeline::summary::{FailedAfterDelivery, RunSummary};
 
 /// ADR-0028: THE export tail — the one place the per-export post-write features are applied, called by the dispatcher (`job.rs`) on runner success, before `finalize_manifest`.
 pub(super) fn finalize_export(
     plan: &ResolvedRunPlan,
     state: Option<&StateStore>,
+    split: Option<&SplitQuality>,
     summary: &mut RunSummary,
 ) -> Result<()> {
     let ledger = std::mem::take(&mut summary.ledger);
+    let adopted: Vec<_> =
+        crate::pipeline::commit::adopted_parts(&summary.manifest_parts, &ledger.integrity)
+            .cloned()
+            .collect();
 
     if let Some(schema) = &ledger.observed.drift_schema {
         manifest_writer::record_run_schema_fingerprint(summary, schema);
@@ -76,20 +82,50 @@ pub(super) fn finalize_export(
         }
     }
 
-    apply_quality_gate(plan, &ledger.observed.quality, summary)
+    grade_quality(plan, split, ledger.observed.quality, &adopted, summary)
 }
 
-/// Grade the run's merged quality measurements against `plan.quality`.
+/// Grade the `quality:` rules over every row of the export: this run's, those of the parts it `adopted`, and for the last unit of a split those of the other units.
+fn grade_quality(
+    plan: &ResolvedRunPlan,
+    split: Option<&SplitQuality>,
+    mut measured: crate::quality::QualityTracker,
+    adopted: &[crate::manifest::ManifestPart],
+    summary: &mut RunSummary,
+) -> Result<()> {
+    if plan.quality.is_none() {
+        return Ok(());
+    }
+    let reopen = || crate::destination::create_destination(&plan.destination);
+    measure_parts(plan, &reopen, adopted.iter(), &mut measured)?;
+    let split = split.filter(|_| seeded!("split-unit-grades-itself", false, plan.is_split_unit));
+    let Some(split) = split else {
+        let rows = summary.total_rows;
+        return apply_quality_gate(plan, &plan.export_name, &measured, rows, summary);
+    };
+    split
+        .finish_unit(plan, &reopen, measured, summary.total_rows)
+        .and_then(|whole| match whole {
+            Some(whole) => {
+                apply_quality_gate(plan, &split.export, &whole.measured, whole.rows, summary)
+            }
+            None => Ok(()),
+        })
+        .inspect_err(|_| split.refuse())
+}
+
+/// Grade merged quality measurements over the `rows` of `export` against `plan.quality`.
 fn apply_quality_gate(
     plan: &ResolvedRunPlan,
+    export: &str,
     measured: &crate::quality::QualityTracker,
+    rows: i64,
     summary: &mut RunSummary,
 ) -> Result<()> {
     let Some(qc) = &plan.quality else {
         return Ok(());
     };
-    #[expect(clippy::as_conversions)]
-    let issues = measured.issues_for(qc, summary.total_rows as usize);
+    let issues = measured.issues_for(qc, usize::try_from(rows).unwrap_or_default());
     let mut fails = Vec::new();
     for issue in &issues {
         let level = match issue.severity {
@@ -113,7 +149,7 @@ fn apply_quality_gate(
     }
     Err(crate::error::coded(
         crate::error::codes::RUN_QUALITY_FAILED,
-        crate::quality::failure_message(&plan.export_name, &fails),
+        crate::quality::failure_message(export, &fails),
     ))
 }
 
@@ -1309,7 +1345,7 @@ pub(crate) mod tests {
             Some("id".into()),
         );
 
-        finalize_export(&plan, None, &mut summary).expect("state-free seam must succeed");
+        finalize_export(&plan, None, None, &mut summary).expect("state-free seam must succeed");
 
         assert_eq!(
             summary
@@ -1326,7 +1362,7 @@ pub(crate) mod tests {
             "the seam must TAKE the ledger — a second application must find nothing"
         );
 
-        finalize_export(&plan, None, &mut summary).expect("idempotent on an empty ledger");
+        finalize_export(&plan, None, None, &mut summary).expect("idempotent on an empty ledger");
         assert_eq!(summary.column_checksums.len(), 1);
     }
 
@@ -1359,7 +1395,7 @@ pub(crate) mod tests {
                 column_max_bytes: shape_of(100),
                 ..Default::default()
             });
-        finalize_export(&plan, Some(&state), &mut summary).unwrap();
+        finalize_export(&plan, Some(&state), None, &mut summary).unwrap();
         assert!(
             warned(&summary),
             "a 10× column growth with warn_factor 2.0 must journal a shape_drift warning"
@@ -1374,7 +1410,7 @@ pub(crate) mod tests {
                 column_max_bytes: shape_of(100_000),
                 ..Default::default()
             });
-        finalize_export(&plan, Some(&state), &mut summary).unwrap();
+        finalize_export(&plan, Some(&state), None, &mut summary).unwrap();
         assert!(
             !warned(&summary),
             "shape_drift_warn_factor 0.0 means DISABLED — the seam must not warn"
@@ -1422,7 +1458,7 @@ pub(crate) mod tests {
             total_rows: 3,
             ..Default::default()
         };
-        finalize_export(&plan, None, &mut summary).unwrap();
+        finalize_export(&plan, None, None, &mut summary).unwrap();
         assert_eq!(summary.quality_passed, None, "no rules, no verdict");
 
         let mut plan = fin_plan(dir.path());
@@ -1431,12 +1467,12 @@ pub(crate) mod tests {
             total_rows: 3,
             ..Default::default()
         };
-        finalize_export(&plan, None, &mut summary).unwrap();
+        finalize_export(&plan, None, None, &mut summary).unwrap();
         assert_eq!(summary.quality_passed, Some(true));
 
         plan.quality = Some(quality(Some(100), &[], &[]));
         let mut summary = RunSummary::default();
-        let err = finalize_export(&plan, None, &mut summary).expect_err("3 < 100 must fail");
+        let err = finalize_export(&plan, None, None, &mut summary).expect_err("3 < 100 must fail");
         assert!(
             crate::error::code_of(&err) == Some(crate::error::codes::RUN_QUALITY_FAILED),
             "a quality failure is a typed data-integrity error"
@@ -1457,6 +1493,38 @@ pub(crate) mod tests {
         );
     }
 
+    /// The units of a split grade nothing themselves; the last one grades the rows of all, under the export's own name.
+    #[test]
+    fn finalize_export_grades_a_split_once_over_the_whole() {
+        use crate::pipeline::summary::RunSummary;
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = fin_plan(dir.path());
+        plan.is_split_unit = true;
+        plan.quality = Some(quality(Some(4), &[], &["id"]));
+        let units = ["orders#0", "orders#1"];
+        let split = SplitQuality::new("orders".into(), units.map(String::from).into_iter(), vec![]);
+        let mut finish = |unit: &str| {
+            plan.export_name = unit.into();
+            let mut summary = RunSummary {
+                total_rows: 2,
+                ..Default::default()
+            };
+            summary.ledger.observe(measured(0, &[7, 8]));
+            let graded = finalize_export(&plan, None, Some(&split), &mut summary);
+            (graded, summary.quality_passed)
+        };
+        let (first, verdict) = finish("orders#0");
+        first.unwrap();
+        assert_eq!(verdict, None, "the whole is not known yet");
+        let (last, verdict) = finish("orders#1");
+        assert_eq!(verdict, Some(false));
+        let msg = last.unwrap_err().to_string();
+        assert!(
+            msg.contains("export 'orders': 1 quality check(s) failed:\n  - column 'id': 2 duplicate values out of 4 rows"),
+            "{msg}"
+        );
+    }
+
     /// The gate reads the MERGED measurements: two sinks that each saw `id = 7` once are a duplicate together, and their NULL counts add into one ratio.
     #[test]
     fn finalize_export_quality_gate_merges_every_sinks_measurements() {
@@ -1471,7 +1539,7 @@ pub(crate) mod tests {
         };
         summary.ledger.observe(measured(1, &[7, 8]));
         summary.ledger.observe(measured(2, &[7, 9]));
-        let err = finalize_export(&plan, None, &mut summary).expect_err("merged must fail");
+        let err = finalize_export(&plan, None, None, &mut summary).expect_err("merged must fail");
         let msg = err.to_string();
         assert!(
             msg.contains("2 quality check(s) failed:\n  - column 'name': null ratio 0.7500 exceeds threshold 0.5000\n  - column 'id': 1 duplicate values out of 4 rows"),
@@ -1485,7 +1553,7 @@ pub(crate) mod tests {
         let mut capped = measured(0, &[1, 2, 3, 4]);
         capped.quality.unique_capped.insert("id".into());
         summary.ledger.observe(capped);
-        finalize_export(&plan, None, &mut summary).unwrap();
+        finalize_export(&plan, None, None, &mut summary).unwrap();
         assert_eq!(summary.quality_passed, Some(true));
         assert!(
             summary.journal.quality_issues().iter().any(|e| matches!(

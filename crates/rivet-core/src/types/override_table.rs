@@ -594,6 +594,10 @@ mod tests {
         fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
             None
         }
+
+        fn stops_a_delete(&self, _native: &str) -> bool {
+            false
+        }
     }
 
     /// An engine that reads a column whose native name says so and refuses an unread date under text on its stream.
@@ -660,6 +664,10 @@ mod tests {
 
         fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
             None
+        }
+
+        fn stops_a_delete(&self, _native: &str) -> bool {
+            false
         }
     }
 

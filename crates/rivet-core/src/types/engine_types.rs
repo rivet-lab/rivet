@@ -53,6 +53,9 @@ pub trait EngineTypes: Sync {
 
     /// The test of a column whose declared text does not sort in its value order; `None` when the engine has no such column.
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool>;
+
+    /// Whether the row a change stream reads for a delete holds no value of a column declared `native`, so the stream stops at the delete.
+    fn stops_a_delete(&self, native: &str) -> bool;
 }
 
 /// The type facts of an engine whose reader this build or test does not hold: no pair is read.
@@ -119,6 +122,10 @@ impl EngineTypes for UnreadTypes {
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
         None
     }
+
+    fn stops_a_delete(&self, _native: &str) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -144,5 +151,6 @@ mod tests {
         assert_eq!(types.native_label("datetimen"), "datetimen");
         assert!(!types.stream_refuses_unread_text(&RivetType::Uuid));
         assert!(types.unordered_text_cursor().is_none());
+        assert!(!types.stops_a_delete("text"));
     }
 }

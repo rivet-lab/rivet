@@ -206,6 +206,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_RUN_RETRY_WOULD_DUPLICATE` | integrity | 3 | run `rivet reconcile` to see what was delivered, then run the export again into a clean prefix, or use a mode with a checkpoint |
 | `RIVET_RUN_SCHEMA_DRIFT` | drift | 4 | review the columns the message counts, then set `on_schema_drift: warn` to accept them, or put the source table back |
 | `RIVET_RUN_RECONCILE_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run the export again, or drop `--reconcile`; the parts are at the destination, but the run is recorded failed and `rivet load` does not read them |
+| `RIVET_RUN_QUALITY_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run the export again from the start, without `--resume`; the run is recorded failed and `rivet load` does not read it |
 | `RIVET_INTERNAL_RUN_INVARIANT` | internal | 6 | a run invariant did not hold — a bug; report it with the message |
 | `RIVET_CONFIG_SOURCE_URL_INVALID` | usage | 1 | write the source URL in the form the message shows (`<scheme>://user:password@host:port/<database or service>`) |
 | `RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED` | usage | 1 | remove the setting the message names: this source type does not support it |

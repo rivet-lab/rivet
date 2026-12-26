@@ -285,7 +285,7 @@ exports:
     on_schema_drift: fail
 ```
 
-When `fail` triggers, behavior depends on the runner: in single, keyset, and parallel-Mongo modes the schema check runs post-extraction, so the output file has already been written to the destination (but no cursor advance or manifest commit occurs). In chunked mode the check runs pre-chunk from a scan-free type probe, so the run aborts before any chunk is written. Re-run after confirming the schema change is intentional, or switch to `warn` to accept it.
+Under `fail` the columns are compared when the run opens, before a row is read, so a refused run writes no file and moves no cursor; `rivet check`, `rivet doctor` and `rivet plan` give the same refusal. A table altered while it is being read is caught after the read, when its files are already written (no cursor advance or manifest commit occurs). When the stored columns cannot be read, `fail` refuses with `RIVET_STATE_RECORD_UNREADABLE`, because there is nothing to compare with; `warn` and `continue` log it and go on. Re-run after confirming the schema change is intentional, or switch to `warn` to accept it.
 
 ---
 
@@ -435,6 +435,8 @@ Splits a `full`, `chunked` or `incremental` export's rows into Hive-style
 | `null_ratio_max` | map (column → float) | Fail if null ratio exceeds threshold; each threshold is a number from 0 to 1, else `RIVET_CONFIG_VALUE_OUT_OF_RANGE` |
 | `unique_columns` | list of strings | Fail if values are not unique |
 | `unique_max_entries` | integer | Cap on distinct values tracked per column during uniqueness checks. When reached, a `Warn` is emitted and checking stops for that column; duplicates already found before the cap still fail the run. Prevents unbounded memory growth on high-cardinality columns (UUIDs, email addresses, event IDs). |
+
+The rules are graded once over the whole export: a run continued after a crash reads the earlier Parquet parts back for `null_ratio_max` and `unique_columns` (CSV parts end it with `RIVET_RUN_QUALITY_UNVERIFIED`), and `apply --pool --split` grades all units together.
 
 Uniqueness tracking uses typed xxHash3-64 internally — numeric and binary columns are hashed directly from raw bytes without string formatting. `unique_max_entries` is the primary knob to control memory on very large tables.
 

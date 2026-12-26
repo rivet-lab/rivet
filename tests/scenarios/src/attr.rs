@@ -5771,6 +5771,30 @@ define_scenarios! {
             stem: "a_repair_the_manifest_does_not_name_is_still_owed",
         }),
     };
+    ContractQualityContinued => {
+        matrix: OperatorContract,
+        id: "quality_continued",
+        what: "a run stopped part-way and continued with `--resume` grades `quality:` on every part, the stopped run's too: a repeated value and a NULL in them fail it (exit 3, no `_SUCCESS`), clean data passes, and CSV parts, where empty and NULL look alike, stop it; MongoDB's two columns cannot be NULL or repeat",
+        codes: &[codes::RUN_QUALITY_UNVERIFIED],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_continued_run_is_graded_on_every_part",
+            stem: "a_continued_run_is_graded_on_every_part",
+        }),
+    };
+    ContractQualityUnderSplit => {
+        matrix: OperatorContract,
+        id: "quality_under_split",
+        what: "`apply --pool --split` grades `quality:` over the whole export: `row_count_min` of the whole passes, and a value repeated in two units fails the run and leaves no `_SUCCESS`, also under `--resume`",
+        codes: &[],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_split_export_is_graded_as_one",
+            stem: "a_split_export_is_graded_as_one",
+        }),
+    };
     ContractCdcBaselineUnderReconcile => {
         matrix: OperatorContract,
         id: "cdc_baseline_under_reconcile",
@@ -6778,6 +6802,66 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
             stem: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
+        }),
+    };
+    ContractJoinedDecimalLoadsEveryDigit => {
+        matrix: OperatorContract,
+        id: "joined_decimal_loads_every_digit",
+        what: "2026-12-26 finding: `rivet load` made the ClickHouse column of a SQL Server decimal read through a join or an expression without a fraction, so 1.25 became 1 at exit 0; a `query:` export of such columns lands every digit the source holds, in full, incremental and chunked mode",
+        codes: &[],
+        needs: TIME_WINDOW,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_clickhouse_load.rs",
+            body: "a_joined_decimal_loads_into_clickhouse_with_every_digit",
+            stem: "a_joined_decimal_loads_into_clickhouse_with_every_digit",
+        }),
+    };
+    ContractDriftIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "drift_is_one_verdict",
+        what: "2026-12-26 finding: `on_schema_drift: fail` over a table with a column added, dropped or retyped since the last run: `check`, `doctor` and `plan` said good and `run` refused after writing its files; over a column list it could not read `run` wrote the rows and said good; `check`, `doctor`, `plan` and `run` now give one refusal before a row is read",
+        codes: &[codes::RUN_SCHEMA_DRIFT, codes::STATE_RECORD_UNREADABLE],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_table_changed_since_the_last_run_is_refused_by_every_command",
+            stem: "a_table_changed_since_the_last_run_is_refused_by_every_command",
+        }),
+    };
+    ContractStreamDriftIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "stream_drift_is_one_verdict",
+        what: "2026-12-26 finding: a change stream under `on_schema_drift: fail` whose table gained a column since the last run: `check` and `doctor` said good and `run` refused; over a column list it could not read `run` said good; `check`, `doctor` and `run` now give one refusal",
+        codes: &[codes::RUN_SCHEMA_DRIFT, codes::STATE_RECORD_UNREADABLE],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stream_changed_since_the_last_run_is_refused_by_every_command",
+            stem: "a_stream_changed_since_the_last_run_is_refused_by_every_command",
+        }),
+    };
+    ContractDroppedSourceIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "dropped_source_is_one_verdict",
+        what: "2026-12-26 finding: a table dropped after an incremental run that stored a cursor: `run` said RIVET_SOURCE_TABLE_NOT_FOUND and `check`, `doctor` and `plan` RIVET_SOURCE_QUERY_FAILED; over a dropped MongoDB collection `doctor` passed and `plan` said RIVET_PLAN_SOURCE_UNREADABLE; all four now give one refusal",
+        codes: &[codes::SOURCE_TABLE_NOT_FOUND, codes::SOURCE_COLLECTION_NOT_FOUND],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_source_dropped_since_the_last_run_is_refused_by_every_command",
+            stem: "a_source_dropped_since_the_last_run_is_refused_by_every_command",
+        }),
+    };
+    ContractOverrideKeyCaseIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "override_key_case_is_one_verdict",
+        what: "2026-12-26 finding: a `columns:` key spelled in another case than its column: `run` refused it and `check`, `doctor` and `plan` said good (on Oracle `check` refused and `plan` named another code); all four now give one refusal before a part is written",
+        codes: &[codes::CONFIG_COLUMN_OVERRIDE_CASE],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "an_override_key_in_another_case_is_refused_by_every_command",
+            stem: "an_override_key_in_another_case_is_refused_by_every_command",
         }),
     };
     ContractStreamPlaceIsOneVerdict => {

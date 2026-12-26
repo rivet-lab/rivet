@@ -201,6 +201,19 @@ fn kept_anchor_may_stay(rig: Rig, left: &[Leftover]) -> Rig {
     )
 }
 
+/// `rig` whose run that `quality:` fails may leave its parts, the record of them, the checkpoint a paged run resumes from, and `more`.
+fn a_graded_run_may_leave(rig: Rig, more: &[Leftover]) -> Rig {
+    let written = [
+        Leftover::OrphanPart,
+        Leftover::FileLog,
+        Leftover::ChunkCheckpoint,
+    ];
+    rig.a_failed_run_may_leave(
+        &[&written, more].concat(),
+        "the quality gate judges the parts after they are written; a paged run keeps its checkpoint to resume",
+    )
+}
+
 /// RESULTS 2: `run --validate` over a destination that fails verification exits as `rivet validate` does on that prefix.
 fn run_validate_flag(engine: SqlEngine) {
     let (table, _guard) = id_v_table(engine, "oc_validate", ROWS);
@@ -2215,6 +2228,176 @@ fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command(kind: SourceTy
     s.rig.run_ok();
 }
 
+/// What `on_schema_drift: fail` says of a table changed since the last run.
+const DRIFTED: Refused = Refused::by_code("RIVET_RUN_SCHEMA_DRIFT", 4);
+
+/// The export of `rig`, whose last run left an unreadable column list: check, doctor, plan (a batch export) and run give one refusal under `fail`; under `warn` a batch `run` passes, and a stream, which could not tell a column added since, is refused again.
+fn an_unreadable_column_list_is_refused(rig: &mut Rig, batch: bool) {
+    rig.edit_state(
+        "UPDATE export_schema SET columns_json = '{broken' WHERE export_name = '{export}'",
+        1,
+    );
+    let unreadable = || Refused::by_code("RIVET_STATE_RECORD_UNREADABLE", 1);
+    every_command_refuses(rig, batch, unreadable());
+    rig.replace_export_line("on_schema_drift", "on_schema_drift: warn");
+    if batch {
+        rig.run_ok();
+    } else {
+        every_command_refuses(rig, batch, unreadable());
+    }
+}
+
+/// `on_schema_drift: fail` over a table with a column added, dropped or retyped since the last run, with or without new rows, and over a column list that cannot be read: check, doctor, plan and run give one refusal, `run` writes no file, and the table put back passes.
+fn a_table_changed_since_the_last_run_is_refused_by_every_command(kind: SourceType) {
+    needs_source::<()>(kind);
+    let LiveSource::Sql(engine) = LiveSource::of(kind) else {
+        let (rig, _, _guard) = full_rig(kind, "oc_drift", 3);
+        let mut rig = rig.export_line("on_schema_drift: fail");
+        rig.run_ok();
+        return an_unreadable_column_list_is_refused(&mut rig, true);
+    };
+    let narrow = engine.int32();
+    let modes: [(&str, &[&str]); 4] = [
+        ("full", &[]),
+        ("incremental", &["cursor_column: id"]),
+        ("chunked", &["chunk_column: id", "chunk_size: 2"]),
+        ("chunked", &["chunk_by_key: id", "chunk_size: 2"]),
+    ];
+    for (mode, lines) in modes {
+        let key = if engine.folds_upper() {
+            "NUMBER(18)"
+        } else {
+            engine.int64()
+        };
+        let cols = format!("id {key} PRIMARY KEY, v {narrow}, w {narrow}");
+        let (table, _guard) = engine.create("oc_drift", &cols);
+        let row = |i: i64| engine.insert_rows(&table, "id, v", i..=i, |i| format!("({i}, {i})"));
+        (1..=3).for_each(row);
+        let lines = [lines, &["on_schema_drift: fail"]].concat();
+        let mut rig = engine.staged(engine.rig(&table), mode, &lines);
+        rig.run_ok();
+        let written = parquet_rows(&rig.out_dir());
+        let refused = |rig: &Rig| {
+            every_command_refuses(rig, true, DRIFTED);
+            assert_eq!(parquet_rows(&rig.out_dir()), written, "{mode} {lines:?}");
+        };
+        engine.exec(&format!("ALTER TABLE {table} ADD extra {narrow}"));
+        refused(&rig);
+        engine.exec(&format!("ALTER TABLE {table} DROP COLUMN extra"));
+        check_passes(&rig);
+        row(4);
+        engine.exec(&format!("ALTER TABLE {table} DROP COLUMN w"));
+        refused(&rig);
+        engine.exec(&format!("ALTER TABLE {table} ADD w {narrow}"));
+        check_passes(&rig);
+        engine.widen_to_int64(&table, "v");
+        refused(&rig);
+        an_unreadable_column_list_is_refused(&mut rig, true);
+    }
+}
+
+/// The same over a change stream: a column added since the last run (SQL Server: retyped, since its capture instance refuses an added one first), or a column list that cannot be read, is one refusal of check, doctor and run.
+fn a_stream_changed_since_the_last_run_is_refused_by_every_command(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let fail = |r: Rig| r.export_line("on_schema_drift: fail");
+    let mut s = stream_with_column(kind, "oc_streamdrift", None, fail);
+    s.rig.run_ok();
+    every_command_passes_the_stream(&s.rig);
+    if let LiveSource::Sql(engine) = LiveSource::of(kind) {
+        let (table, narrow) = (s.table.clone(), engine.int32());
+        let change = if matches!(engine, SqlEngine::Mssql) {
+            format!("ALTER COLUMN v {narrow}")
+        } else {
+            format!("ADD extra {narrow}")
+        };
+        s.sql(&format!("ALTER TABLE {table} {change}"));
+        every_command_refuses(&s.rig, false, DRIFTED);
+    }
+    an_unreadable_column_list_is_refused(&mut s.rig, false);
+}
+
+/// `rivet check`, `doctor` and `run` pass the stream of `rig`.
+fn every_command_passes_the_stream(rig: &Rig) {
+    check_passes(rig);
+    rig.run_ok();
+}
+
+/// An `(id, v)` table of three rows whose column names are written without quotes, and its drop guard.
+fn plain_table(engine: SqlEngine, tag: &str) -> (String, Box<dyn std::any::Any>) {
+    let int = engine.int64();
+    let key = if engine.folds_upper() {
+        "NUMBER(18)"
+    } else {
+        int
+    };
+    let (table, guard) = engine.create(tag, &format!("id {key} PRIMARY KEY, v {int}"));
+    engine.insert_rows(&table, "id, v", 1..=3, |i| format!("({i}, {i})"));
+    (table, guard)
+}
+
+/// The table or collection of an export dropped after a run, with or without a stored cursor: check, doctor, plan and run give one refusal.
+fn a_source_dropped_since_the_last_run_is_refused_by_every_command(kind: SourceType) {
+    needs_source::<()>(kind);
+    let LiveSource::Sql(engine) = LiveSource::of(kind) else {
+        let (rig, _, guard) = full_rig(kind, "oc_gone", 3);
+        rig.run_ok();
+        drop(guard);
+        let missing = Refused::by_code("RIVET_SOURCE_COLLECTION_NOT_FOUND", 1);
+        return every_command_refuses(&rig, true, missing);
+    };
+    for (mode, lines) in [("full", &[][..]), ("incremental", &["cursor_column: id"])] {
+        let (table, _guard) = plain_table(engine, "oc_gone");
+        let rig = engine.staged(engine.rig(&table), mode, lines);
+        rig.run_ok();
+        engine.drop_table(&table);
+        let missing = Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1);
+        every_command_refuses(&rig, true, missing);
+    }
+}
+
+/// A `columns:` key spelled in another case than its column: check, doctor, plan and run give one refusal, and no part is written.
+fn an_override_key_in_another_case_is_refused_by_every_command(kind: SourceType) {
+    needs_source::<()>(kind);
+    let other_case = |name: &str| {
+        let upper = name.to_uppercase();
+        if upper == name {
+            name.to_lowercase()
+        } else {
+            upper
+        }
+    };
+    let refused = |rig: &Rig| {
+        let miss = Refused::by_code("RIVET_CONFIG_COLUMN_OVERRIDE_CASE", 1);
+        every_command_refuses(rig, true, miss);
+        assert!(files_with_extension(&rig.out_dir(), "parquet").is_empty());
+    };
+    let LiveSource::Sql(engine) = LiveSource::of(kind) else {
+        let (rig, key, _guard) = full_rig(kind, "oc_case", 3);
+        let line = format!("columns: {{ {}: string }}", other_case(&key));
+        return refused(&rig.export_line(&line));
+    };
+    let modes: [(&str, &[&str]); 3] = [
+        ("full", &[]),
+        ("incremental", &["cursor_column: id"]),
+        ("chunked", &["chunk_column: id", "chunk_size: 2"]),
+    ];
+    let (table, _guard) = plain_table(engine, "oc_case");
+    let delivered = if engine.folds_upper() { "V" } else { "v" };
+    let line = format!("columns: {{ {}: int64 }}", other_case(delivered));
+    for (mode, lines) in modes {
+        let rig = engine.staged(engine.rig(&table), mode, lines);
+        refused(&rig.export_line(&line));
+    }
+}
+
+/// `rivet check` and `doctor` pass the config of `rig`.
+fn check_passes(rig: &Rig) {
+    for command in ["check", "doctor"] {
+        let out = rig.cli(&[command]);
+        assert!(out.status.success(), "{command}:\n{}", text(&out));
+    }
+}
+
 /// A change stream over a state it cannot write, and one over a prefix that holds a batch export's manifest: check, doctor and run give one refusal.
 fn a_stream_with_no_place_to_store_is_refused_by_every_command(kind: SourceType) {
     needs_stream::<()>(kind);
@@ -3973,6 +4156,114 @@ fn a_repair_the_manifest_does_not_name_is_still_owed(kind: SourceType) {
         (1..=40).filter(|id| *id != 5).collect::<Vec<_>>(),
         "the listed parts hold every source row once"
     );
+}
+
+/// Rows `1..=40` of `(id, v)` where a rule over `v` fails: 5 and 6 hold one value and 7 holds NULL.
+fn spoiled_table(e: SqlEngine, tag: &str) -> (String, Box<dyn std::any::Any>) {
+    e.alive();
+    let (id, v, int) = (e.col("id"), e.col("v"), e.int64());
+    let (table, guard) = e.create(tag, &format!("{id} {int} PRIMARY KEY, {v} {int}"));
+    insert_ids(e, &table, 1..=40);
+    e.exec(&format!("UPDATE {table} SET {v} = 5 WHERE {id} = 6"));
+    e.exec(&format!("UPDATE {table} SET {v} = NULL WHERE {id} = 7"));
+    (table, guard)
+}
+
+/// A run stopped after its first parts and continued is graded on every part: a repeated value and a NULL the stopped run wrote fail it, and CSV parts, which cannot be graded, never pass.
+fn a_continued_run_is_graded_on_every_part(kind: SourceType) {
+    let e = sql(kind);
+    let (table, _guard) = spoiled_table(e, "oc_quality_all");
+    let (strict, loose) = (
+        "quality: { unique_columns: [v], null_ratio_max: { v: 0.0 } }",
+        "quality: { null_ratio_max: { v: 0.03 }, row_count_min: 40, row_count_max: 40 }",
+    );
+    let repeated = "column 'v': 1 duplicate values out of 40 rows";
+    let nulls = "column 'v': null ratio 0.0250 exceeds threshold 0.0000";
+    for (paging, point) in [
+        ("chunk_column: id", "after_chunk_complete:0"),
+        ("chunk_by_key: id", "after_keyset_page:0"),
+    ] {
+        for (format, rules, code, says) in [
+            ("parquet", strict, 3, &[repeated, nulls][..]),
+            ("parquet", loose, 0, &[]),
+            ("csv", strict, 1, &["[RIVET_RUN_QUALITY_UNVERIFIED]"]),
+        ] {
+            let rig = e
+                .rig(&table)
+                .mode("chunked")
+                .with_format(format)
+                .export_line(paging)
+                .export_line("chunk_size: 20")
+                .export_line("chunk_checkpoint: true")
+                .export_line(rules);
+            let rig = a_graded_run_may_leave(rig, &[Leftover::ResumePoint]);
+            let stopped = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", point)]);
+            assert!(!stopped.status.success(), "fixture: {}", text(&stopped));
+            let continued = rig.cli(&["run", "--resume", "--export", rig.export_name()]);
+            let said = text(&continued);
+            let case = format!("{paging}, {format}, {rules}:\n{said}");
+            assert_eq!(continued.status.code(), Some(code), "{case}");
+            for want in says {
+                assert!(said.contains(want), "{want} in {case}");
+            }
+            let marked = rig.out_dir().join("_SUCCESS").exists();
+            assert_eq!(marked, code == 0, "_SUCCESS, {case}");
+        }
+    }
+}
+
+/// `apply --pool --split` grades the whole export, not each unit: its row count passes, and a value repeated in two units fails it and every unit of it, again under `--resume`.
+fn a_split_export_is_graded_as_one(kind: SourceType) {
+    let e = sql(kind);
+    let (table, _guard) = range_table(e, "oc_quality_split", 40);
+    let (id, v) = (e.col("id"), e.col("v"));
+    let small = unique_name("oc_quality_small");
+    let rig = e
+        .rig(&table)
+        .mode("chunked")
+        .export_line("chunk_column: id")
+        .export_line("chunk_size: 5")
+        .export_line("parallel_safe: true")
+        .export_line("tuning: { batch_size: 1, throttle_ms: 75 }")
+        .export_line("quality: { row_count_min: 40, row_count_max: 40, unique_columns: [v] }")
+        .also_export(
+            &small,
+            &format!("SELECT {id}, {v} FROM {table} WHERE {id} = 1"),
+        )
+        .also_export_line("parallel_safe: true");
+    let rig = a_graded_run_may_leave(rig, &[Leftover::ResumePoint]);
+    let config = rig.config_path();
+    let apply = |more: &[&str]| rig.apply_env(&config, &[&["--pool", "2"], more].concat(), &[]);
+    let marked = || rig.out_dir().join("_SUCCESS").exists();
+    let primed = apply(&[]);
+    assert!(primed.status.success(), "fixture: {}", text(&primed));
+
+    let whole = apply(&["--split"]);
+    let unit = format!("{}#1", rig.export_name());
+    assert!(
+        text(&whole).contains(&unit),
+        "fixture: no split:\n{}",
+        text(&whole)
+    );
+    assert_eq!(
+        (whole.status.code(), marked()),
+        (Some(0), true),
+        "{}",
+        text(&whole)
+    );
+
+    e.exec(&format!("UPDATE {table} SET {v} = 5 WHERE {id} = 40"));
+    let repeated = "column 'v': 1 duplicate values out of 40 rows";
+    for more in [&["--split"][..], &["--split", "--resume"]] {
+        let failed = apply(more);
+        let said = text(&failed);
+        assert_eq!(
+            (failed.status.code(), marked()),
+            (Some(3), false),
+            "{more:?}:\n{said}"
+        );
+        assert!(said.contains(repeated), "{more:?}: {repeated} in\n{said}");
+    }
 }
 
 /// The export line that makes a run log its first batch at debug level.
@@ -7253,13 +7544,10 @@ enum Removed {
 
 /// A later run that writes parts, then fails its quality gate, leaves a failed `manifest.json` and no `_SUCCESS`: over an intact delivery `--resume` continues and delivers the source; over a gone part or a lost delivery it stays refused under `run --resume` and `apply --resume`, twice.
 fn resume_after_a_run_that_wrote_and_failed(rig: Rig, grow: impl FnOnce(), removed: Removed) {
-    let mut rig = rig
+    let rig = rig
         .export_line("quality:")
-        .export_line("  row_count_max: 60")
-        .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::ChunkCheckpoint],
-            "the quality gate judges the parts after they are written; a paged run keeps its checkpoint to resume",
-        );
+        .export_line("  row_count_max: 60");
+    let mut rig = a_graded_run_may_leave(rig, &[]);
     rig.run_ok();
     match removed {
         Removed::Nothing => {}
@@ -7373,13 +7661,10 @@ fn resume_refuses_a_gone_part_behind_an_empty_run(rig: Rig, grow: impl FnOnce(),
 
 /// A cursor run that delivered no row, then a run that wrote a part and failed, do not hide the last run that delivered: its gone part stays refused under `run --resume` and `apply --resume`.
 fn resume_refuses_a_gone_part_behind_an_empty_and_a_failed_run(rig: Rig, grow: impl FnOnce()) {
-    let mut rig = rig
+    let rig = rig
         .export_line("quality:")
-        .export_line("  row_count_max: 60")
-        .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::ChunkCheckpoint],
-            "the quality gate judges the parts after they are written; a paged run keeps its checkpoint to resume",
-        );
+        .export_line("  row_count_max: 60");
+    let mut rig = a_graded_run_may_leave(rig, &[]);
     rig.run_ok();
     let part = a_declared_part(&rig.out_dir());
     let empty = rig.run_args(&[]);
@@ -8707,6 +8992,64 @@ fn a_repair_the_manifest_does_not_name_is_still_owed_mssql() {
 fn a_repair_the_manifest_does_not_name_is_still_owed_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_repair_the_manifest_does_not_name_is_still_owed(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_continued_run_is_graded_on_every_part_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_continued_run_is_graded_on_every_part(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_continued_run_is_graded_on_every_part_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_continued_run_is_graded_on_every_part(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_continued_run_is_graded_on_every_part_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_continued_run_is_graded_on_every_part(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_continued_run_is_graded_on_every_part_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_continued_run_is_graded_on_every_part(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_export_is_graded_as_one_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_split_export_is_graded_as_one(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_export_is_graded_as_one_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_split_export_is_graded_as_one(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_export_is_graded_as_one_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_split_export_is_graded_as_one(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_export_is_graded_as_one_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_split_export_is_graded_as_one(SourceType::Oracle)
 }
 
 #[test]
@@ -10270,6 +10613,150 @@ fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_oracle() {
 fn a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_stream_keyed_by_a_missing_column_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_changed_since_the_last_run_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_table_changed_since_the_last_run_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_changed_since_the_last_run_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_table_changed_since_the_last_run_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_changed_since_the_last_run_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_table_changed_since_the_last_run_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_changed_since_the_last_run_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_table_changed_since_the_last_run_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_changed_since_the_last_run_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_table_changed_since_the_last_run_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_changed_since_the_last_run_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_changed_since_the_last_run_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_changed_since_the_last_run_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_changed_since_the_last_run_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_changed_since_the_last_run_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_changed_since_the_last_run_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_changed_since_the_last_run_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_changed_since_the_last_run_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_changed_since_the_last_run_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_changed_since_the_last_run_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_dropped_since_the_last_run_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_dropped_since_the_last_run_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_dropped_since_the_last_run_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_dropped_since_the_last_run_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_dropped_since_the_last_run_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_dropped_since_the_last_run_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_dropped_since_the_last_run_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_dropped_since_the_last_run_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_dropped_since_the_last_run_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_dropped_since_the_last_run_is_refused_by_every_command(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_override_key_in_another_case_is_refused_by_every_command_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_override_key_in_another_case_is_refused_by_every_command(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_override_key_in_another_case_is_refused_by_every_command_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_override_key_in_another_case_is_refused_by_every_command(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_override_key_in_another_case_is_refused_by_every_command_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_override_key_in_another_case_is_refused_by_every_command(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_override_key_in_another_case_is_refused_by_every_command_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_override_key_in_another_case_is_refused_by_every_command(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_override_key_in_another_case_is_refused_by_every_command_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_override_key_in_another_case_is_refused_by_every_command(SourceType::Mongo)
 }
 
 #[test]

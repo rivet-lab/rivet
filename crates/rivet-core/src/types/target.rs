@@ -1186,6 +1186,7 @@ mod tests {
             warnings: Vec::new(),
             delivery: crate::types::Delivery::Text(crate::types::TextForm::ServerText),
             refusal: None,
+            once_probed_as: None,
         };
         for target in [
             ExportTarget::DuckDb,

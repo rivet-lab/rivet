@@ -163,7 +163,7 @@ fn capture_open_forensics(
                 &mut summary.pending_baselines,
                 &summary.export_name,
                 &mappings,
-                schema_drift::AbsentColumns::Drift,
+                schema_drift::BaselineOf::by(&plan.strategy),
             );
             let cols: Vec<crate::state::SchemaColumn> = mappings
                 .iter()
@@ -220,6 +220,11 @@ pub(super) fn plan_open_columns(
     let subject = format!("export '{}'", plan.export_name);
     match open.as_ref() {
         Some(m) => {
+            if seeded!("override-case-miss-passes-the-open", false, true) {
+                let keys: Vec<String> = plan.column_overrides.keys().cloned().collect();
+                let names: Vec<&str> = m.iter().map(|m| m.column_name.as_str()).collect();
+                crate::types::refuse_override_case_miss(&keys, &names)?;
+            }
             let planned = crate::types::plan_columns(
                 m.clone(),
                 &crate::types::policy::TypePolicy::from_strict(strict),
@@ -1399,11 +1404,23 @@ struct TailPolicy<'a> {
     force: bool,
     /// The snapshot leg of a change-stream export.
     cdc_leg: bool,
+    /// The quality measurements the units of a split export share.
+    split_quality: Option<&'a crate::pipeline::quality_readback::SplitQuality>,
 }
 
 /// Does this run's reconcile leg run?
 fn should_reconcile(allow_reconcile: bool, plan_reconcile: bool, failed: bool) -> bool {
     allow_reconcile && plan_reconcile && !failed
+}
+
+/// The (rule, message) of every diagnostic the run journals as a plan warning.
+fn plan_warnings(diags: &[crate::plan::validate::Diagnostic]) -> Vec<(String, String)> {
+    use DiagnosticLevel::{Degraded, Warning};
+    diags
+        .iter()
+        .filter(|d| matches!(d.level, Warning | Degraded))
+        .map(|d| (d.rule.to_string(), d.message.clone()))
+        .collect()
 }
 
 /// The plan-validation verdict, pure.
@@ -1713,6 +1730,7 @@ fn refuse_an_empty_read_of_a_refilled_source(
 /// The refusals a run meets after its record is opened and before it reads a row, a binding question its source did not answer among them.
 fn refused_before_reading(
     plan: &ResolvedRunPlan,
+    state: &StateStore,
     summary: &mut RunSummary,
     strict: bool,
     unresolved: Option<anyhow::Error>,
@@ -1721,6 +1739,14 @@ fn refused_before_reading(
     let answered = asked.told_to(summary);
     warn_then_check_settle(plan, summary.open_mappings.as_deref())
         .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, strict, unresolved))
+        .and_then(|()| match summary.open_mappings.take() {
+            Some(open) => {
+                let said = schema_drift::refuse_open_drift(state, plan, &open, summary);
+                summary.open_mappings = Some(open);
+                said
+            }
+            None => Ok(()),
+        })
         .and_then(|()| frame::RunnerFrame::refuse_cross_shape_prefix(plan))
         .and(answered)
 }
@@ -1776,7 +1802,7 @@ fn execute_resolved_plan(
         });
     }
 
-    let gate = refused_before_reading(plan, &mut summary, tail.strict, cause, bound.asked);
+    let gate = refused_before_reading(plan, state, &mut summary, tail.strict, cause, bound.asked);
     let result = match gate {
         Err(e) => Err(e),
         Ok(()) => run_batch_runner(
@@ -1795,7 +1821,7 @@ fn execute_resolved_plan(
     });
     let data_complete = result.is_ok();
     let result = match result {
-        Ok(()) => finalize::finalize_export(plan, Some(state), &mut summary),
+        Ok(()) => finalize::finalize_export(plan, Some(state), tail.split_quality, &mut summary),
         Err(e) => {
             finalize::finalize_export_records(&mut summary);
             Err(coded_read_failure(e, plan, tail.cdc_leg, &meta))
@@ -2226,16 +2252,6 @@ pub fn run_export_job_inner(
         plan.tuning
     );
 
-    let plan_warnings: Vec<(String, String)> = diags
-        .iter()
-        .filter(|d| {
-            matches!(
-                d.level,
-                DiagnosticLevel::Warning | DiagnosticLevel::Degraded
-            )
-        })
-        .map(|d| (d.rule.to_string(), d.message.clone()))
-        .collect();
     execute_resolved_plan(
         &plan,
         state,
@@ -2250,7 +2266,7 @@ pub fn run_export_job_inner(
             allow_reconcile: reconcile_counts(export),
             notifications: config.notifications.as_ref(),
             record_load_spec: true,
-            plan_warnings,
+            plan_warnings: plan_warnings(&diags),
             strict: opts.strict,
             force: opts.force,
             cdc_leg: seeded!(
@@ -2258,6 +2274,7 @@ pub fn run_export_job_inner(
                 false,
                 export.snapshot_parent.is_some()
             ),
+            split_quality: opts.split_quality,
         },
         meta,
     )
@@ -2307,6 +2324,7 @@ pub(crate) fn run_export_job_with_chunk_source(
             strict: false,
             force: false,
             cdc_leg: false,
+            split_quality: None,
         },
         MetaConn::open(engines, &plan.source),
     )
@@ -2381,6 +2399,7 @@ mod snapshot_leg_tests {
                     strict: false,
                     force: false,
                     cdc_leg: false,
+                    split_quality: None,
                 },
                 MetaConn::open(crate::pipeline::TEST_ENGINES, &plan.source),
             );
@@ -2428,6 +2447,7 @@ mod snapshot_leg_tests {
                 strict: false,
                 force: false,
                 cdc_leg: false,
+                split_quality: None,
             },
             MetaConn::open(crate::pipeline::TEST_ENGINES, &plan.source),
         );
@@ -2440,8 +2460,9 @@ mod snapshot_leg_tests {
     #[test]
     fn a_run_whose_tables_are_not_known_reads_nothing() {
         let mut plan = crate::plan::test_support::test_plan();
+        let state = StateStore::open_in_memory().unwrap();
         let refused = |plan: &ResolvedRunPlan, asked| {
-            refused_before_reading(plan, &mut RunSummary::new(plan), false, None, asked)
+            refused_before_reading(plan, &state, &mut RunSummary::new(plan), false, None, asked)
         };
         assert!(refused(&plan, Default::default()).is_ok());
         plan.source.source_type = crate::config::SourceType::Postgres;
@@ -2673,6 +2694,7 @@ mod tests {
             parallel_snapshots: false,
             strict: false,
             engines: crate::pipeline::TEST_ENGINES,
+            split_quality: None,
         };
         let export = &config.exports[0];
         let (result, summary) =
@@ -2711,6 +2733,7 @@ mod tests {
             parallel_snapshots: false,
             strict: false,
             engines: crate::pipeline::TEST_ENGINES,
+            split_quality: None,
         };
         let export = &config.exports[0];
         let (result, summary) =
@@ -4229,6 +4252,7 @@ mod tests {
             warnings: Vec::new(),
             delivery: crate::types::Delivery::Native,
             refusal: None,
+            once_probed_as: None,
         };
         let mappings = [
             mapping("id", "bigint", RivetType::Int64),
@@ -4684,6 +4708,27 @@ mod tests {
         );
         let cause = crate::error::coded(crate::error::codes::SOURCE_CONNECT_FAILED, "unused");
         assert!(plan_open_columns(&plan, &mut None, false, Some(cause)).is_ok());
+    }
+
+    /// An override key that differs from its column in case alone stops the plan before any read; the exact key and a key of no column pass.
+    #[test]
+    fn plan_open_columns_refuses_an_override_key_in_another_case() {
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        let open = |key: &str| {
+            let mut plan = crate::plan::test_support::test_plan();
+            plan.column_overrides = [(key.to_string(), RivetType::Int64)].into_iter().collect();
+            let column = SourceColumn::simple("amount", "bigint", true);
+            let mut columns = Some(vec![TypeMapping::from_source(&column, RivetType::Int64)]);
+            plan_open_columns(&plan, &mut columns, false, None)
+        };
+        let err = open("Amount").unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_CONFIG_COLUMN_OVERRIDE_CASE")
+        );
+        for passes in ["amount", "nope"] {
+            assert!(open(passes).is_ok(), "{passes}");
+        }
     }
 
     /// A column the export's format cannot write stops the plan before any read, under warn and strict alike.

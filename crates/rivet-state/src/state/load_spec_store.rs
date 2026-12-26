@@ -57,6 +57,7 @@ impl LoadSpecColumn {
             warnings: self.warnings.clone(),
             delivery: crate::types::Delivery::Native,
             refusal: None,
+            once_probed_as: None,
         }
     }
 }
@@ -776,6 +777,7 @@ mod tests {
             warnings: Vec::new(),
             delivery: crate::types::Delivery::Text(crate::types::TextForm::ServerText),
             refusal: None,
+            once_probed_as: None,
         };
         assert_eq!(
             LoadSpecColumn::from_mapping(&mapping).rivet_type,
