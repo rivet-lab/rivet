@@ -129,23 +129,15 @@ fn a_fingerprint_on_an_event_whose_text_is_not_utf8_is_refused_by_code() {
         (vec![0xffu8, 0xfe, 0x80, 0xc3],),
     )
     .expect("a statement whose logged text is not UTF-8");
-    let events: Vec<(u64, Vec<u8>, u64, Vec<u8>)> = root
-        .query_map(
-            format!("SHOW BINLOG EVENTS IN '{file}'"),
-            |(_, pos, kind, _, end, info): (Vec<u8>, u64, Vec<u8>, u64, u64, Vec<u8>)| {
-                (pos, kind, end, info)
-            },
-        )
-        .expect("binlog events");
-    let (at, _, end, _) = events
+    let logged = mysql_binlog_events(&mut root, &file, 4)
         .into_iter()
-        .find(|(_, kind, _, info)| kind == b"Query" && std::str::from_utf8(info).is_err())
+        .find(|e| e.kind == "Query" && std::str::from_utf8(&e.info).is_err())
         .expect("the statement is logged with its raw bytes");
     let mut ckpt: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(rig.checkpoint()).expect("checkpoint"))
             .expect("json");
-    ckpt["pos"] = serde_json::json!(end);
-    ckpt["commit"] = serde_json::json!({"at": at, "xid": 1});
+    ckpt["pos"] = serde_json::json!(logged.end);
+    ckpt["commit"] = serde_json::json!({"at": logged.at, "xid": 1});
     std::fs::write(rig.checkpoint(), ckpt.to_string()).expect("write checkpoint");
     let out = rig.run_with_envs(&[]);
     let stderr = String::from_utf8_lossy(&out.stderr);
