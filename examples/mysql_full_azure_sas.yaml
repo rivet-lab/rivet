@@ -55,7 +55,7 @@ exports:
       bucket: test-container
       account_name: rivet
       sas_token_env: AZURE_STORAGE_SAS_TOKEN
-      prefix: "mysql/{date}/"
+      prefix: "mysql/{export}/{date}/"
 
   - name: orders
     query: >
@@ -76,7 +76,7 @@ exports:
       bucket: test-container
       account_name: rivet
       sas_token_env: AZURE_STORAGE_SAS_TOKEN
-      prefix: "mysql/{date}/"
+      prefix: "mysql/{export}/{date}/"
 
   - name: events
     query: >
@@ -94,4 +94,4 @@ exports:
       bucket: test-container
       account_name: rivet
       sas_token_env: AZURE_STORAGE_SAS_TOKEN
-      prefix: "mysql/{date}/"
+      prefix: "mysql/{export}/{date}/"
