@@ -556,6 +556,17 @@ fn copy_files(from: &Path, to: &Path) {
     }
 }
 
+/// A run that exits 0 and says once, by name, which `columns` of `table` its account may not read.
+pub fn assert_names_the_columns_left_out(out: &std::process::Output, table: &str, columns: &str) {
+    let said = String::from_utf8_lossy(&out.stderr);
+    let line =
+        format!("`{table}`: not delivered, because this account may not SELECT them: {columns}.");
+    assert!(
+        out.status.success() && said.matches(&line).count() == 1,
+        "the run names each column it leaves out, once ({line}): {said}"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
