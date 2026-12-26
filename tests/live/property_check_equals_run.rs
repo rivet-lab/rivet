@@ -97,11 +97,6 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
         R_STRICT_TYPE,
     ),
     (
-        "cdc/unknown-table",
-        "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_SOURCE_URL_INVALID]",
-        R_WRAP,
-    ),
-    (
         "full/path-TlsConfig-ca_file-beside",
         "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_TLS_CA_INVALID]",
         R_WRAP,
@@ -280,10 +275,13 @@ fn expect_of(engine: SourceType, mode: ExportMode, shape: Shape) -> Expect {
         Shape::OverrideRefused
         | Shape::CursorMissing
         | Shape::PartitionByInvalid
-        | Shape::UnknownTable
         | Shape::SecretMalformed
         | Shape::SecretMissing
         | Shape::UnknownTarget => Expect::Refuse,
+        Shape::UnknownTable => match (engine, mode) {
+            (SourceType::Mongo, ExportMode::Cdc) => Expect::Pass,
+            (_, _) => Expect::Refuse,
+        },
         Shape::GrantGap => Expect::Refuse,
         Shape::SecretMock => Expect::Either,
     }
@@ -1415,7 +1413,8 @@ fn cdc_rig(engine: SourceType, table: &str, slot: &str) -> Rig {
         SourceType::Mysql => Rig::mysql_cdc(table),
         SourceType::Mssql => Rig::mssql_cdc(table, &format!("dbo_{table}")),
         SourceType::Oracle => Rig::oracle_cdc(table),
-        SourceType::Mongo => Rig::mongo_cdc(table),
+        SourceType::Mongo => Rig::mongo_cdc(table)
+            .source_url(&MongoTest::url(mongo_rs_port(), "pm_check_equals_run_db")),
     }
 }
 
