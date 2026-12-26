@@ -579,9 +579,12 @@ fn refuse_grants_moved_since_resolved(
 }
 
 impl PgChangeStream {
-    /// Each captured table's old image, from its replica identity and primary key; a catalog error answers nothing.
-    pub(crate) fn old_images_on(client: &mut Client, tables: &[String]) -> Vec<(String, OldImage)> {
-        let Ok(rows) = client.query(
+    /// Each captured table's old image, from its replica identity and primary key.
+    pub(crate) fn old_images_on(
+        client: &mut Client,
+        tables: &[String],
+    ) -> Result<Vec<(String, OldImage)>> {
+        let read = client.query(
             "SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname), c.relreplident::pg_catalog.text, \
                     (SELECT i.indimmediate FROM pg_index i \
                       WHERE i.indrelid = c.oid AND i.indisprimary), \
@@ -591,17 +594,28 @@ impl PgChangeStream {
                JOIN pg_namespace n ON n.oid = c.relnamespace \
               WHERE c.relkind IN ('r', 'p')",
             &[&tables],
-        ) else {
-            return Vec::new();
-        };
-        rows.iter()
+        );
+        let rows = seeded!(
+            "cdc-open-check-error-read-as-no",
+            read.or_else(|_| Ok(Vec::new())),
+            read
+        )
+        .map_err(|e: postgres::Error| {
+            crate::error::coded_driver(
+                crate::error::codes::SOURCE_QUERY_FAILED,
+                "pg cdc: reading the replica identity of the captured tables",
+                e,
+            )
+        })?;
+        Ok(rows
+            .iter()
             .map(|r| {
                 (
                     r.get(0),
                     old_image(&r.get::<_, String>(1), r.get(2), r.get(3)),
                 )
             })
-            .collect()
+            .collect())
     }
 
     /// The `(schema, table)` the router reads a configured name as; `None` when the catalog holds no match.
@@ -1733,7 +1747,7 @@ fn decode_wire_row(rec: &[u8]) -> Result<(String, String)> {
 
 impl ChangeStream for PgChangeStream {
     fn row_image(&mut self, tables: &[String]) -> Result<crate::source::cdc::RowImage> {
-        let images = Self::old_images_on(&mut self.client, tables);
+        let images = Self::old_images_on(&mut self.client, tables)?;
         for (t, img) in &images {
             if let OldImage::NoKey(why) = img {
                 log::warn!(target: "rivet::source::postgres::cdc", "postgres cdc: {}", no_old_key_warning(t, *why));
@@ -6323,6 +6337,35 @@ mod tests {
                 &[&slot],
             )
             .unwrap();
+    }
+
+    /// Live: a replica-identity read cut off by the server is an error, so no table is published on it.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_replica_identity_read_the_server_cut_off_is_an_error_not_a_keyed_table() {
+        let mut admin = Client::connect(CONN, NoTls).unwrap();
+        let mut asked = Client::connect(CONN, NoTls).unwrap();
+        let tables = ["pg_catalog.pg_class".to_string()];
+        assert_eq!(
+            PgChangeStream::old_images_on(&mut asked, &tables)
+                .unwrap()
+                .len(),
+            1
+        );
+        let pid: i32 = asked
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
+        admin
+            .execute("SELECT pg_terminate_backend($1)", &[&pid])
+            .unwrap();
+        let err = PgChangeStream::old_images_on(&mut asked, &tables)
+            .expect_err("no answer is not an answer");
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some(crate::error::codes::SOURCE_QUERY_FAILED.id),
+            "{err:#}"
+        );
     }
 
     /// Live: a `pgoutput` slot whose publication does not exist is refused before any read; a `test_decoding` slot is reused.

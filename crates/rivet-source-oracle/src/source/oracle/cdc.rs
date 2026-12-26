@@ -1256,19 +1256,34 @@ fn none_when_denied(read: Result<Option<String>>) -> Result<Option<String>> {
     }
 }
 
+/// Switch a session of the pluggable database `con_name` to the root; a database without containers has none.
+fn enter_the_root(conn: &Connection, con_name: &str) -> Result<()> {
+    if con_name.is_empty() {
+        return Ok(());
+    }
+    let switched = conn.execute("ALTER SESSION SET CONTAINER = CDB$ROOT", &[]);
+    switched.map(drop).ora().map_err(|e| {
+        if crate::source::oracle::privilege_denied(&e) {
+            crate::source::cdc::log_unreadable(
+                "oracle",
+                &format!("{e:#}"),
+                crate::source::cdc::ORACLE_CDC_HINT,
+            )
+        } else {
+            e.context(
+                "oracle cdc: the capture user must be a COMMON user (C##…) with SET \
+                 CONTAINER, LOGMINING and EXECUTE_CATALOG_ROLE granted CONTAINER=ALL",
+            )
+        }
+    })
+}
+
 /// Switch to the root and read the database identity; refuse a source that cannot be mined.
 fn root_identity(conn: &Connection, con_name: String, con_dbid: String) -> Result<OraIdentity> {
     let mut incarnation = None;
     if !con_name.is_empty() {
         incarnation = pdb_incarnation(conn)?;
-        conn.execute("ALTER SESSION SET CONTAINER = CDB$ROOT", &[])
-            .ora()
-            .map_err(|e| {
-                e.context(
-                    "oracle cdc: the capture user must be a COMMON user (C##…) with SET \
-                     CONTAINER, LOGMINING and EXECUTE_CATALOG_ROLE granted CONTAINER=ALL",
-                )
-            })?;
+        enter_the_root(conn, &con_name)?;
     }
     let r = rows(
         conn,
@@ -1753,6 +1768,7 @@ impl OracleChangeStream {
         };
         let low_water = low_water_here(&conn)?;
         let identity = root_identity(&conn, con_name, con_dbid)?;
+        refuse_an_unreadable_log(&conn)?;
         let frontier = pin_frontier(&conn, low_water)?;
         let from = match Position::load(checkpoint)? {
             Some(pos) => resumed_from(&pos, checkpoint, &identity)?,
@@ -2382,8 +2398,54 @@ pub(crate) fn refuse_unmet_prerequisites(
     tables: &[String],
 ) -> Result<()> {
     let conn = connect(url, tls)?;
-    container(&conn)?;
-    vetted_tables(&conn, tables, None).map(|_| ())
+    let (_, con_name, _) = container(&conn)?;
+    vetted_tables(&conn, tables, None)?;
+    seeded!(
+        "check-skips-the-right-to-read-the-log",
+        Ok(()),
+        enter_the_root(&conn, &con_name).and_then(|()| refuse_an_unreadable_log(&conn))
+    )
+}
+
+/// What the capture reads in the root, as the catalog names it; the login needs a right on each.
+const MINED_WITH: [&str; 8] = [
+    "DBMS_LOGMNR",
+    "V_$ARCHIVED_LOG",
+    "V_$DATABASE",
+    "V_$LOG",
+    "V_$LOGFILE",
+    "V_$LOGMNR_CONTENTS",
+    "V_$LOGMNR_LOGS",
+    "V_$TRANSACTION",
+];
+
+/// What `held` (the objects the login may use and its LOGMINING privilege) lacks to mine the redo.
+fn rights_missing(held: &[String]) -> Vec<&'static str> {
+    let needed = MINED_WITH.into_iter().chain(["LOGMINING"]);
+    needed.filter(|n| !held.iter().any(|h| h == n)).collect()
+}
+
+/// Refuse a login that may not mine in the root, where the session is.
+fn refuse_an_unreadable_log(conn: &Connection) -> Result<()> {
+    let named = MINED_WITH.map(|n| format!("'{n}'")).join(", ");
+    let held = rows(
+        conn,
+        &format!(
+            "SELECT object_name FROM all_objects \
+              WHERE owner = 'SYS' AND object_type IN ('VIEW', 'PACKAGE') AND object_name IN ({named}) \
+             UNION SELECT privilege FROM session_privs WHERE privilege = 'LOGMINING'"
+        ),
+    )?;
+    let held: Vec<String> = held.into_iter().flatten().flatten().collect();
+    let missing = rights_missing(&held);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(crate::source::cdc::log_unreadable(
+        "oracle",
+        &format!("in CDB$ROOT it lacks {}", missing.join(", ")),
+        crate::source::cdc::ORACLE_CDC_HINT,
+    ))
 }
 
 pub(crate) fn pin_checkpoint_at_current(
@@ -2401,6 +2463,21 @@ pub(crate) fn pin_checkpoint_at_current(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Each right the capture mines with is missed by its own name, and a login that holds them all lacks nothing.
+    #[test]
+    fn a_login_lacks_exactly_the_rights_it_does_not_hold() {
+        let all: Vec<String> = MINED_WITH
+            .into_iter()
+            .chain(["LOGMINING"])
+            .map(String::from)
+            .collect();
+        assert!(rights_missing(&all).is_empty());
+        for gone in &all {
+            let held: Vec<String> = all.iter().filter(|h| *h != gone).cloned().collect();
+            assert_eq!(rights_missing(&held), [gone]);
+        }
+    }
+
     fn captured(owner: &str, table: &str, cols: &[&str]) -> Captured {
         Captured {
             owner: owner.into(),

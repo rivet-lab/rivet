@@ -168,6 +168,41 @@ pub(crate) fn answering(asked: &'static str, answer: Option<&'static str>) -> St
     format!("mysql://root@127.0.0.1:{port}/db")
 }
 
+/// The answer of a scripted server to a statement: one row of cells, or an error code.
+#[cfg(test)]
+pub(crate) type Reply = Result<&'static [&'static str], u16>;
+
+/// The URL of a server that answers a query by the first entry of `script` it holds, an error as a missing privilege reads, and any other command OK.
+#[cfg(test)]
+pub(crate) fn scripted(script: &'static [(&'static str, Reply)]) -> String {
+    let listener = crate::test_stub::bind();
+    let port = listener.local_addr().expect("a loopback port").port();
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            try_greet(&mut s).expect("greet");
+            while let Ok(command) = try_read_packet(&mut s) {
+                let asks = |what: &str| command.windows(what.len()).any(|w| w == what.as_bytes());
+                if command.first() == Some(&0x01) {
+                    break;
+                }
+                match script.iter().find(|(asked, _)| asks(asked)) {
+                    Some((_, Ok(cells))) => {
+                        let row: Vec<Option<&str>> = cells.iter().copied().map(Some).collect();
+                        try_write_row(&mut s, &row).expect("the row");
+                    }
+                    Some((asked, Err(code))) => {
+                        let said = format!("#42000{asked} needs the REPLICATION CLIENT privilege");
+                        let refusal = [&[0xff], &code.to_le_bytes()[..], said.as_bytes()].concat();
+                        write_packet(&mut s, 1, &refusal);
+                    }
+                    None => write_packet(&mut s, 1, &OK),
+                }
+            }
+        }
+    });
+    format!("mysql://root@127.0.0.1:{port}/db")
+}
+
 /// One binlog event without a position of its own, as a dump sends it: the OK byte, the header, the body.
 #[cfg(test)]
 fn dumped(t: mysql_common::binlog::consts::EventType, at: u32, body: &[u8]) -> Vec<u8> {
