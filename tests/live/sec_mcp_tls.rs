@@ -245,7 +245,7 @@ fn sec_mcp_mysql_pool_sets_ssl_opts() {
 
 /// The MySQL tools that read the server answer with its rows over the session they dial.
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mcp_mysql_tools_answer_with_the_servers_rows() {
     let mysql = needs::<Mysql>();
     let _seeded = seed_mysql_numeric_table(3);
