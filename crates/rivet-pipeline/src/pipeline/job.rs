@@ -2653,7 +2653,12 @@ mod tests {
             (summary.export_name.as_str(), summary.status.as_str()),
             ("orders", "failed")
         );
-        assert!(state.get_metrics(Some("orders"), 1).unwrap().is_empty());
+        assert!(
+            state
+                .get_metrics(Some(crate::state::RunScope::new("orders", "pg://a/db")), 1)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// A stream whose source cannot be opened fails its run under its own name.
