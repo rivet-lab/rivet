@@ -1352,7 +1352,7 @@ pub(crate) fn refuse_a_lost_position(
     resumed_slot(&mut client, at, prior, checkpoint).map(drop)
 }
 
-/// Refuse a slot whose publication cannot carry a captured table; writes nothing on the server.
+/// Refuse a slot the first run cannot create or read, and one whose publication cannot carry a captured table; writes nothing on the server.
 pub(crate) fn refuse_an_unpublished_table(
     url: &str,
     tls: Option<&TlsConfig>,
@@ -1363,7 +1363,12 @@ pub(crate) fn refuse_an_unpublished_table(
         Some(SlotPlugin::Pgoutput) if !at.tables.is_empty() => {
             super::publication::refuse_a_short_publication(&mut client, at)
         }
-        _ => Ok(()),
+        None => seeded!(
+            "check-skips-the-first-slot",
+            Ok(()),
+            super::pgoutput_stream::rehearse_slot(&mut client, at)
+        ),
+        Some(_) => Ok(()),
     }
 }
 
@@ -8680,6 +8685,14 @@ mod engine_interface_tests {
         ] {
             assert_names_refused_port(asked, PG_CDC_HINT);
         }
+    }
+
+    /// A first run whose server gives no answer is not one the server would accept.
+    #[test]
+    fn a_first_slot_nobody_answers_for_is_not_accepted() {
+        let at = crate::source::postgres::pgoutput_stream::SlotRef::from("s");
+        let asked = super::refuse_an_unpublished_table("postgresql://u:p@127.0.0.1:1/db", None, at);
+        assert!(asked.is_err(), "no server has answered");
     }
 
     #[test]

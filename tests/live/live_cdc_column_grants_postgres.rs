@@ -177,7 +177,7 @@ fn grant_rig(table: &str, slot: &str, role: &GrantRole, text: bool) -> Rig {
 
 type Change = (String, i64, String);
 
-/// A run under a column grant on `identity`: the snapshot and the changes are delivered without the hidden column, and the changes are `expected`.
+/// A run under a column grant on `identity`: the snapshot and the changes are delivered without the hidden column and the one added later, each run names them once, and the changes are `expected`.
 fn a_column_grant_role_delivers_only_what_it_may_read(identity: &str, expected: Vec<Change>) {
     for text in [false, true] {
         let (table, _table) = seeded("cg_pg", identity);
@@ -191,23 +191,25 @@ fn a_column_grant_role_delivers_only_what_it_may_read(identity: &str, expected: 
             "check under a column grant:\n{}",
             said_by(&check)
         );
+        assert_names_the_columns_left_out(&check, &table, "`pass`");
         let checked = said_by(&check);
         assert!(
             checked.contains("Verdict:") && checked.contains("client-side projection"),
             "check reads the export and says the boundary:
 {checked}"
         );
-        rig.run_ok();
+        assert_names_the_columns_left_out(&rig.run_args(&[]), &table, "`pass`");
         let mut c = root();
         for sql in [
+            format!("ALTER TABLE {table} ADD COLUMN note TEXT"),
             format!("UPDATE {table} SET pass = '{SECRET}a' WHERE id = 1"),
-            format!("UPDATE {table} SET pass = '{SECRET}b', name = 'ann2' WHERE id = 1"),
-            format!("INSERT INTO {table} VALUES (4, 'dee', '{SECRET}ins')"),
+            format!("UPDATE {table} SET note = '{SECRET}b', name = 'ann2' WHERE id = 1"),
+            format!("INSERT INTO {table} VALUES (4, 'dee', '{SECRET}ins', '{SECRET}new')"),
             format!("DELETE FROM {table} WHERE id = 2"),
         ] {
             c.batch_execute(&sql).unwrap();
         }
-        rig.run_ok();
+        assert_names_the_columns_left_out(&rig.run_args(&[]), &table, "`pass`, `note`");
 
         let parts = parts_under(&rig.out_dir());
         let cells = assert_no_hidden(&parts, "cdc");
