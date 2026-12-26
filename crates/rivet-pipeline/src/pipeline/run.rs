@@ -1457,8 +1457,12 @@ pub(crate) fn run_pool(
 
     let mut done_units = Vec::new();
     if per_unit_skip_applies(split, resume) {
-        done_units =
-            super::split::skip_completed(&config, realized.as_ref(), &mut effective, &state);
+        done_units = crate::pipeline::split::skip_completed(
+            &config,
+            realized.as_ref(),
+            &mut effective,
+            &state,
+        );
         if effective.is_empty() {
             if let Some(r) = &realized {
                 finalize::repair_missing_split_marker(&r.dest, &r.family)?;
