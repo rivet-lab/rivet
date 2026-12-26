@@ -33,7 +33,7 @@ use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -1315,10 +1315,7 @@ fn cap_first_batch(
     first: Option<FirstBatch>,
     budget_mb: Option<usize>,
 ) -> Option<usize> {
-    ctl.cap_from_first_batch(
-        first?,
-        &CapRule::for_engine(SqlEngine::Mssql, budget_mb, None::<ServerLimit>),
-    )
+    ctl.cap_from_first_batch(first?, &CapRule::for_engine(SqlEngine::Mssql, budget_mb))
 }
 
 /// Emit one Arrow batch from `rows`, building (and emitting) the schema on the first call and reusing it thereafter.

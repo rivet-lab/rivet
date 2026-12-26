@@ -21,7 +21,7 @@ use oracledb::{Connection, Metadata, OracleNumber, OracleTimestamp, Row};
 
 use crate::config::TlsConfig;
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -810,11 +810,7 @@ impl OracleSource {
             sink.on_batch(&batch)?;
             ctl.cap_from_first_batch(
                 FirstBatch::of(&batch),
-                &CapRule::for_engine(
-                    SqlEngine::Oracle,
-                    request.tuning.batch_size_memory_mb,
-                    None::<ServerLimit>,
-                ),
+                &CapRule::for_engine(SqlEngine::Oracle, request.tuning.batch_size_memory_mb),
             );
             ctl.after_batch(|| None);
             ctl.throttle(n);
