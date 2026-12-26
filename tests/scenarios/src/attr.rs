@@ -7978,6 +7978,30 @@ define_scenarios! {
             stem: "a_connection_cut_mid_read_is_retried",
         }),
     };
+    ResiliencePausedRunReadsOn => {
+        matrix: Resilience,
+        id: "paused_run_reads_on",
+        what: "a run stopped by SIGSTOP and continued by SIGCONT while it waits for the source's next rows ends with exit 0 and delivers every source row exactly once",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_resume.rs",
+            body: "a_run_paused_while_it_waits_for_rows_delivers_each_once",
+            stem: "a_run_paused_while_it_waits_for_rows_delivers_each_once",
+        }),
+    };
+    ResiliencePausedRunByKeyReadsOn => {
+        matrix: Resilience,
+        id: "paused_run_by_key_reads_on",
+        what: "a run by key that has written a file is stopped by SIGSTOP and continued by SIGCONT while it waits for the source's next rows: it ends with exit 0 and delivers every source row exactly once, with no retry, which would repeat rows",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_resume.rs",
+            body: "a_run_by_key_paused_after_its_first_file_delivers_each_once",
+            stem: "a_run_by_key_paused_after_its_first_file_delivers_each_once",
+        }),
+    };
     ResilienceStateStoreWriteFailLoud => {
         matrix: Resilience,
         id: "state_store_write_fail_loud",

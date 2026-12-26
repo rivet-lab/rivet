@@ -402,6 +402,13 @@ impl Rig {
         self
     }
 
+    /// This rig reading its server through a forwarder of this process, with the forwarder.
+    pub fn behind_a_forward(mut self) -> (Self, crate::common::forward::TcpForward) {
+        let (forward, via) = crate::common::forward::respelled_source(&self.source_url);
+        self.source_url = via;
+        (self, forward)
+    }
+
     /// Extra `cdc:` map entries, e.g. `initial: snapshot`.
     pub fn cdc(mut self, line: &str) -> Self {
         self.cdc_lines.push(line.to_string());
