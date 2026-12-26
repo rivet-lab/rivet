@@ -17,6 +17,7 @@ mod connect {
 
 /// The PostgreSQL source engine beside the shared source code it builds on.
 mod source {
+    pub(crate) mod pg_numeric_wire;
     pub(crate) mod postgres;
 
     pub(crate) use rivet_source::facade::source::*;

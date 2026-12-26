@@ -292,8 +292,7 @@ src/
                               create_source factory; warn_if_tls_disabled
     batch_controller.rs     Shared batch-loop driver (fetch → sink → throttle) across engines
     postgres/               DECLARE CURSOR + FETCH N; PgTxnGuard (RAII); detect_pg_transaction_pooler
-      mod.rs, arrow_convert.rs, from_parse.rs, cdc.rs (PgChangeStream — logical slot),
-      pg_numeric_wire.rs (NUMERIC wire-format decoding; preserves precision through subquery wrap)
+      mod.rs, arrow_convert.rs, from_parse.rs, cdc.rs (PgChangeStream — logical slot)
     mysql/                  exec_iter (binary protocol); MysqlProxyKind (Direct/ProxySql/MaxScale/Multiplexed)
       mod.rs, arrow_convert.rs, proxy.rs (classify_mysql_proxy), cdc.rs (MysqlChangeStream — binlog)
     mssql/                  tiberius OFFSET/FETCH + keyset; MssqlProxyKind (Direct/Multiplexed/AzureGateway)
@@ -304,6 +303,7 @@ src/
       mod.rs                  ChangeStream trait + ChangeEvent + create_change_stream factory
       sink.rs                 Typed after-image sink (__op / __pos / __seq meta columns)
       validate.rs, value.rs   Descent validation + canonical RivetValue → JSON rendering
+    pg_numeric_wire.rs      NUMERIC wire-format decoding (preserves precision through subquery wrap)
     query.rs                build_incremental_query (dialect-specific WHERE/ORDER BY injection)
     tls.rs                  Postgres native-tls connector builder (verify-full / verify-ca / require)
     value_checksum.rs       Per-value integrity checksum (decoded-value → file)
