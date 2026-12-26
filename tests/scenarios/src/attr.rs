@@ -1179,7 +1179,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "check_refuses_an_override_it_could_not_admit",
         what: "a `columns:` override that `check`, `doctor` or `plan` could not check against the catalog because the source connection failed → RIVET_SOURCE_CONNECT_FAILED (exit 2) naming the export, never a pass that leaves run to refuse RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH; an export with no override plans as before",
-        codes: &[codes::SOURCE_CONNECT_FAILED],
+        codes: const { &[rivet::error::ConnectFailed::source_code()] },
         body: Body::External(External {
             file: "src/pipeline_tests/planning.rs",
             test: "an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan",
@@ -7006,7 +7006,7 @@ define_scenarios! {
     ContractUnresolvableHostIsRetryable => {
         matrix: OperatorContract,
         id: "unresolvable_host_is_retryable",
-        what: "2026-12-08 (seam stop-class): a source host that does not resolve ends the run exit 2 with RIVET_SOURCE_CONNECT_FAILED naming the host; the connect seam marks the failed connect with UnreachableTarget of kind Unresolvable and classify_error reads that marker, never the words of an arbitrary error; SQL Server, MySQL, PostgreSQL and Oracle exited 1 on main for a host that does not resolve, MongoDB exited 2 by its typed DnsResolve",
+        what: "2026-12-08 (seam stop-class): a source host that does not resolve ends the run exit 2 with RIVET_SOURCE_CONNECT_FAILED naming the host; the engine names the cause of the failed connect, HostUnknown, and classify_error reads that cause, never the words of an arbitrary error; SQL Server, MySQL, PostgreSQL and Oracle exited 1 on main for a host that does not resolve, MongoDB exited 2 by its typed DnsResolve",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {

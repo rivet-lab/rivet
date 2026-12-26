@@ -92,10 +92,7 @@ pub(super) fn run_with_retries<S, T>(
                 continue;
             }
             Err(e) => {
-                return Err(crate::pipeline::single::attach_connect_hint(
-                    e,
-                    &plan.source,
-                ));
+                return Err(e);
             }
         };
         match export(&mut src) {

@@ -106,6 +106,8 @@ pub struct RunSummary {
     /// The columns the source declares finer than a microsecond, read at OPEN with the mappings.
     pub open_finer_than_microsecond: Vec<String>,
     pub error_message: Option<String>,
+    /// The `error_class` of the failed connect that stopped the run, by its cause; `None` for any other stop.
+    pub connect_class: Option<&'static str>,
     /// v18 failure forensics.
     pub offending_value: Option<String>,
     pub server_context_json: Option<String>,
@@ -206,6 +208,13 @@ pub(crate) fn run_part_prefix(run_id: &str, export_name: &str) -> String {
 }
 
 impl RunSummary {
+    /// The class the history groups this failure under: the cause of a failed connect, else what the message says.
+    pub(crate) fn error_class(&self) -> Option<&'static str> {
+        let said = self.error_message.as_deref();
+        self.connect_class
+            .or_else(|| said.and_then(crate::pipeline::job::classify_error_message))
+    }
+
     /// Record the key a keyset run starts after, and whether that is the table's first page.
     pub(super) fn keyset_starts_after(&mut self, incremental: bool, after: Option<String>) {
         self.from_first_key = Some(keyset::reads_from_first_key(incremental, after.as_deref()));
@@ -253,6 +262,7 @@ impl RunSummary {
             schema_changed: None,
             quality_passed: None,
             error_message: None,
+            connect_class: None,
             offending_value: None,
             server_context_json: None,
             key_native_type: None,
@@ -324,6 +334,7 @@ impl RunSummary {
             schema_changed: None,
             quality_passed: None,
             error_message: None,
+            connect_class: None,
             offending_value: None,
             server_context_json: None,
             key_native_type: None,

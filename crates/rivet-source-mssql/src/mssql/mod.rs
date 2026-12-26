@@ -5,6 +5,7 @@ mod capture_lag;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
 mod computed_columns;
+mod dial;
 mod doctor;
 mod engine_types;
 mod init;
@@ -18,6 +19,7 @@ pub use interface::MssqlEngine;
 mod proxy;
 mod wire;
 
+pub(crate) use dial::dial;
 pub use proxy::MssqlProxyKind;
 
 use std::collections::HashMap;
@@ -25,9 +27,8 @@ use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
-use tokio::net::TcpStream;
 use tokio::runtime::Runtime;
-use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
+use tokio_util::compat::Compat;
 
 use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 
@@ -184,30 +185,6 @@ pub(crate) fn tiberius_config(
         }
     }
     config
-}
-
-/// Open TCP to `config`'s address and log in; a refused or unresolvable address names `at`.
-pub(crate) async fn dial(config: Config, at: &str) -> Result<MssqlClient> {
-    let tcp = TcpStream::connect(config.get_addr()).await.map_err(|e| {
-        crate::source::describe_connect_error(
-            at,
-            anyhow::Error::surfaced(&crate::error::codes::SOURCE_CONNECT_FAILED, e)
-                .context("mssql: TCP connect failed"),
-        )
-    })?;
-    tcp.set_nodelay(true).ok();
-    let (wire, lost) = wire::Wire::watch(tcp);
-    Client::connect(config, wire.compat_write())
-        .await
-        .map_err(|e| {
-            let said = format!("mssql: login failed: {e}");
-            let code = crate::error::codes::SOURCE_CONNECT_FAILED;
-            if lost.seen() && !matches!(e, tiberius::error::Error::Server(_)) {
-                let gone = std::io::Error::from(std::io::ErrorKind::ConnectionAborted);
-                return crate::error::coded_from(code, said, &gone);
-            }
-            crate::error::coded_from(code, said, &e)
-        })
 }
 
 /// Does this TLS posture mean "encrypt, but do NOT verify the certificate"?

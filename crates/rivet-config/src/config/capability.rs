@@ -268,7 +268,7 @@ pub(crate) fn url_form(engine: SourceType) -> UrlForm {
 }
 
 /// The TLS hint of an engine that encrypts only when asked.
-const SQL_TLS_HINT: &str = "TLS handshake failed. Set `tls.ca_file: /path/to/ca-bundle.pem` if your DB uses a private CA, or `tls.mode: require` to encrypt without verifying the certificate; if the server has no TLS at all, `tls.mode: disable` (trusted networks only).";
+const SQL_TLS_HINT: &str = "set `tls.ca_file: /path/to/ca-bundle.pem` if your DB uses a private CA, or `tls.mode: require` to encrypt without verifying the certificate; if the server has no TLS at all, `tls.mode: disable` (trusted networks only)";
 
 /// The server-side resources a CDC export of `engine` with this `cdc:` block holds alone, defaults filled in.
 pub(crate) fn cdc_resources(engine: SourceType, cdc: Option<&CdcExportConfig>) -> Vec<CdcResource> {
@@ -779,23 +779,33 @@ impl EngineCapabilities for SourceType {
         match self {
             SourceType::Postgres => ConnectHints {
                 tls: SQL_TLS_HINT,
-                auth: "Verify the user/password and that pg_hba.conf permits your client IP. The user also needs SELECT on the target tables and USAGE on the schema.",
+                auth: "verify the user/password and that pg_hba.conf permits your client IP. The user also needs SELECT on the target tables and USAGE on the schema",
+                database_word: "database",
+                database: "PostgreSQL accepted the login and has no database of that name: check the last part of the connection URL",
             },
             SourceType::Mysql => ConnectHints {
                 tls: SQL_TLS_HINT,
-                auth: "Verify the user/password and that the user has SELECT grants on the target tables. MySQL `GRANT SELECT ON db.* TO 'user'@'host'` plus `FLUSH PRIVILEGES`.",
+                auth: "verify the user/password and that the user has SELECT grants on the target tables. MySQL `GRANT SELECT ON db.* TO 'user'@'host'` plus `FLUSH PRIVILEGES`",
+                database_word: "database",
+                database: "the database does not exist or this user has no right to it (MySQL gives one error for both): check the last part of the connection URL and the user's grants",
             },
             SourceType::Mssql => ConnectHints {
-                tls: "TLS handshake failed. SQL Server forces TLS on the login handshake; set `tls.ca_file: /path/to/ca-bundle.pem` to trust a private CA, or `tls.accept_invalid_certs: true` for a self-signed dev cert.",
-                auth: "Verify the SQL login/password and that the login maps to a database user with SELECT on the target tables (`GRANT SELECT ON dbo.tbl TO [user]`). Check you are pointed at the right database — contained-DB users and server logins are resolved differently.",
+                tls: "SQL Server forces TLS on the login handshake; set `tls.ca_file: /path/to/ca-bundle.pem` to trust a private CA, or `tls.accept_invalid_certs: true` for a self-signed dev cert",
+                auth: "verify the SQL login/password and that the login maps to a database user with SELECT on the target tables (`GRANT SELECT ON dbo.tbl TO [user]`). Check you are pointed at the right database — contained-DB users and server logins are resolved differently",
+                database_word: "database",
+                database: "the database does not exist or this login has no user in it (SQL Server gives one error for both): check the last part of the connection URL and the login's mapping",
             },
             SourceType::Oracle => ConnectHints {
-                tls: "TLS handshake failed. Oracle over TLS uses `tcps`: check the listener's TCPS port and that its certificate chains to a public CA in the bundle compiled into the driver (not the system trust store; a private `tls.ca_file` is not supported yet).",
-                auth: "Verify the user/password (ORA-01017) and that the URL path is the SERVICE name (not a SID). The user needs CREATE SESSION and SELECT on the target tables; SELECT_CATALOG_ROLE (or SELECT on V$SYSSTAT and V$SYSTEM_EVENT) lets rivet read source-harm counters and governor pressure; row estimates come from ALL_TABLES and need no extra grant.",
+                tls: "Oracle over TLS uses `tcps`: check the listener's TCPS port and that its certificate chains to a public CA in the bundle compiled into the driver (not the system trust store; a private `tls.ca_file` is not supported yet)",
+                auth: "verify the user/password (ORA-01017) and that the URL path is the SERVICE name (not a SID). The user needs CREATE SESSION and SELECT on the target tables; SELECT_CATALOG_ROLE (or SELECT on V$SYSSTAT and V$SYSTEM_EVENT) lets rivet read source-harm counters and governor pressure; row estimates come from ALL_TABLES and need no extra grant",
+                database_word: "service",
+                database: "the listener does not know the SERVICE of the URL (oracle://USER@HOST:PORT/SERVICE), and the login was never attempted: list the registered services with `lsnrctl services` on the server; the pluggable database of Oracle Free is FREEPDB1",
             },
             SourceType::Mongo => ConnectHints {
-                tls: "TLS handshake failed. If the MongoDB server has no TLS, set `tls.mode: disable` (trusted networks only); for a private CA set `tls.ca_file: /path/to/ca-bundle.pem`, or `tls.accept_invalid_certs: true` for a self-signed dev cert.",
-                auth: "Verify the user/password and `authSource`. MongoDB scopes users to an auth database — add `?authSource=admin` (or the DB where the user was created) to the connection URL, and grant the user the `read` role on the target database.",
+                tls: "if the MongoDB server has no TLS, set `tls.mode: disable` (trusted networks only); for a private CA set `tls.ca_file: /path/to/ca-bundle.pem`, or `tls.accept_invalid_certs: true` for a self-signed dev cert",
+                auth: "verify the user/password and `authSource`. MongoDB scopes users to an auth database — add `?authSource=admin` (or the DB where the user was created) to the connection URL, and grant the user the `read` role on the target database",
+                database_word: "database",
+                database: "check the last part of the connection URL",
             },
         }
     }
@@ -1251,7 +1261,7 @@ mod tests {
                 oracle.tls,
                 "public CA in the bundle compiled into the driver (not the system trust store",
             ),
-            (mongo.tls, "If the MongoDB server has no TLS"),
+            (mongo.tls, "if the MongoDB server has no TLS"),
             (pg.auth, "pg_hba.conf"),
             (mysql.auth, "FLUSH PRIVILEGES"),
             (mssql.auth, "GRANT SELECT ON dbo.tbl"),

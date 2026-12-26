@@ -243,7 +243,7 @@ impl ClickhouseLoader {
                 let url = crate::redact::redact_secrets(raw);
                 let err = crate::unreachable::describe_http_error(
                     raw,
-                    crate::unreachable::Surface::ClickhouseLoad,
+                    crate::error::Surface::ClickhouseLoad,
                     e,
                 );
                 (

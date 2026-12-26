@@ -42,8 +42,7 @@ fn resolve_database_for_listing(url: &str, schema_cli: Option<&str>) -> Result<S
 
 /// Open the one connection shared across the whole init run (`list_tables` plus every per-table `introspect`.
 fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<mysql::PooledConn> {
-    let pool = crate::mysql::connect_pool(url, tls)?;
-    pool.get_conn().or_code(&codes::SOURCE_CONNECT_FAILED)
+    crate::mysql::connect_session(url, tls)
 }
 
 /// Switch the session's default database so the introspection queries (scoped to `DATABASE()`) read `--schema` instead of the URL's database.

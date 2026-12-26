@@ -452,11 +452,7 @@ pub(super) fn build_metric_row(
         rivet_version: Some(env!("CARGO_PKG_VERSION").to_string()),
         longest_chunk_ms: summary.journal.longest_chunk_ms(),
         chunk_key: plan.strategy.chunk_key().map(str::to_string),
-        error_class: summary
-            .error_message
-            .as_deref()
-            .and_then(classify_error_message)
-            .map(str::to_string),
+        error_class: summary.error_class().map(str::to_string),
         cursor_min: summary.cursor_low.clone(),
         cursor_max: summary.cursor_high.clone(),
         key_descriptor_json: key_descriptor_json(plan, summary.key_native_type.as_deref()),
@@ -497,10 +493,7 @@ impl<'a> MetaConn<'a> {
     ) -> Self {
         let (src, failed) = match engines.create_source(cfg) {
             Ok(src) => (Some(src), None),
-            Err(e) => (
-                None,
-                Some(crate::pipeline::single::attach_connect_hint(e, cfg)),
-            ),
+            Err(e) => (None, Some(e)),
         };
         Self {
             engines,
@@ -538,16 +531,13 @@ impl<'a> MetaConn<'a> {
         }
     }
 
-    /// The held connection, or a fresh one (with the connect hint) when the run's open failed.
+    /// The held connection, or a fresh one when the run's open failed.
     pub(super) fn require(
         &mut self,
     ) -> crate::error::Result<&mut (dyn crate::source::Source + 'static)> {
         let src = match self.src.take() {
             Some(src) => src,
-            None => self
-                .engines
-                .create_source(self.cfg)
-                .map_err(|e| crate::pipeline::single::attach_connect_hint(e, self.cfg))?,
+            None => self.engines.create_source(self.cfg)?,
         };
         Ok(self.src.insert(src).as_mut())
     }
@@ -1057,6 +1047,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         schema_changed: None,
         quality_passed: None,
         error_message: Some(crate::redact::coded_line(err)),
+        connect_class: connect_class(err),
         tuning_profile: "balanced (default)".into(),
         batch_size: 0,
         batch_size_memory_mb: None,
@@ -1490,11 +1481,17 @@ pub(super) fn report_an_unmarked_delivery_failed(summary: &mut RunSummary, unmar
     }
 }
 
+/// The `error_class` of a failed connect under `e`, by its cause.
+pub(super) fn connect_class(e: &anyhow::Error) -> Option<&'static str> {
+    crate::error::connect_failure(e)?.history_class()
+}
+
 /// Mark the run failed by `e`, logging the error with its credentials masked.
 fn mark_failed(summary: &mut RunSummary, kind: &str, e: &anyhow::Error) {
     summary.status = "failed".into();
     let redacted = crate::redact::coded_line(e);
     summary.error_message = Some(redacted.clone());
+    summary.connect_class = connect_class(e);
     log::error!("{kind} '{}' failed: {redacted}", summary.export_name);
 }
 
@@ -4661,15 +4658,15 @@ mod tests {
     fn strict_with_unresolved_types_stops_with_the_cause_the_probe_met() {
         let plan = crate::plan::test_support::test_plan();
         let cause = crate::error::coded(
-            crate::error::codes::SOURCE_CONNECT_FAILED,
+            crate::error::codes::SOURCE_QUERY_FAILED,
             "password rejected",
         );
         let err = plan_open_columns(&plan, &mut None, true, Some(cause)).unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
-            Some("RIVET_SOURCE_CONNECT_FAILED")
+            Some("RIVET_SOURCE_QUERY_FAILED")
         );
-        let cause = crate::error::coded(crate::error::codes::SOURCE_CONNECT_FAILED, "unused");
+        let cause = crate::error::coded(crate::error::codes::SOURCE_QUERY_FAILED, "unused");
         assert!(plan_open_columns(&plan, &mut None, false, Some(cause)).is_ok());
     }
 

@@ -152,7 +152,7 @@ fn asked_until_answered(
             max_retries: plan.tuning.max_retries,
             error: &error,
         }) {
-            break Err(crate::pipeline::attach_connect_hint(error, &plan.source));
+            break Err(error);
         }
         attempt += 1;
         let backoff_ms = retry::retry_backoff_ms(
@@ -414,7 +414,10 @@ mod tests {
             asked += 1;
             match answers[usize::try_from(attempt).unwrap()] {
                 None => Ok(Some(plan.clone())),
-                Some(kind) => Err(crate::test_stub::socket_failed(kind, &kind.to_string())),
+                Some(kind) => {
+                    let url = "postgresql://u@127.0.0.1:1/db";
+                    Err(rivet_core::facade::unreachable::dial_failed(url, kind))
+                }
             }
         });
         (bound, asked)

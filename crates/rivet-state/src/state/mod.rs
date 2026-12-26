@@ -76,7 +76,7 @@ pub(super) fn pg_sql(sql: &str) -> String {
 /// Open a Postgres client for the state backend, honoring the URL's `sslmode`.
 pub(super) fn connect_pg(url: &str) -> Result<postgres::Client> {
     let tls = state_url_tls(url)?;
-    crate::config::dial::postgres::connect_client(url, tls.as_ref())
+    crate::config::dial::postgres::connect_state(url, tls.as_ref())
         .map_err(|e| state_connect_failed(url, &e))
 }
 
@@ -804,8 +804,9 @@ mod tests {
             std::io::ErrorKind::Other,
             std::io::ErrorKind::ConnectionRefused,
         ] {
-            let failed = rivet_core::facade::test_stub::socket_failed(kind, lookup);
-            let source = crate::config::dial::describe_connect_error(url, failed);
+            let failed = std::io::Error::new(kind, lookup);
+            let cause = rivet_core::facade::unreachable::cause_by_wire(url, &failed);
+            let source = source_failed(url, cause, crate::error::Said::by(&failed));
             let state = state_connect_failed(url, &source);
             assert_eq!(crate::error::classify_exit(&source), 2, "{kind:?}");
             assert_eq!(crate::error::classify_exit(&state), 2, "{kind:?}");
@@ -821,18 +822,26 @@ mod tests {
     #[test]
     fn a_state_connect_that_failed_otherwise_exits_as_the_source_side_does() {
         let url = "postgres://u:p@db.example:5432/d";
-        for driver in [
-            "db error: FATAL: password authentication failed for user \"u\"",
-            "db error: FATAL: database \"d\" does not exist",
-        ] {
-            let source = crate::config::dial::describe_connect_error(url, test_anyhow!("{driver}"));
+        for cause in crate::error::ConnectCause::ALL {
+            let said = crate::error::Said::of(&test_anyhow!("db error"));
+            let source = source_failed(url, cause, said);
             let state = state_connect_failed(url, &source);
             assert_eq!(
                 crate::error::classify_exit(&state),
                 crate::error::classify_exit(&source),
-                "{driver}"
+                "{cause:?}"
             );
         }
+    }
+
+    /// The failed dial of a PostgreSQL source at `url`.
+    fn source_failed(
+        url: &str,
+        cause: crate::error::ConnectCause,
+        said: crate::error::Said,
+    ) -> anyhow::Error {
+        let engine = crate::config::SourceType::Postgres;
+        crate::config::dial::source_dial_failed(engine, url, cause, said)
     }
 
     #[test]
