@@ -238,17 +238,13 @@ impl Ahead {
         let columns = &self.settled.columns;
         match policy {
             SchemaDriftPolicy::Warn | SchemaDriftPolicy::Continue => Ok(()),
-            SchemaDriftPolicy::Fail => seeded!(
-                "check-skips-the-stream-drift",
-                Ok(()),
-                check_from_cdc_mappings(
-                    state,
-                    &self.key,
-                    &self.mappings,
-                    columns,
-                    policy,
-                    &mut held
-                )
+            SchemaDriftPolicy::Fail => check_from_cdc_mappings(
+                state,
+                &self.key,
+                &self.mappings,
+                columns,
+                policy,
+                &mut held,
             ),
         }
     }
@@ -323,9 +319,12 @@ pub(super) fn refuse_ahead(
     state: &StateStore,
     pending: &[usize],
 ) -> Result<()> {
-    look_ahead(engines, config, export, state, pending, |t| {
-        t.refuse(export, state)
-    })
+    let refuse = |t: Ahead| t.refuse(export, state);
+    seeded!(
+        "check-skips-the-stream-drift",
+        Ok(()),
+        look_ahead(engines, config, export, state, pending, refuse)
+    )
 }
 
 /// Take the columns a run of `export` would refuse as known, their earlier rows left NULL; what was taken, or `None`.

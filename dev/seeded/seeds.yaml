@@ -9645,7 +9645,7 @@ seeds:
           - "lib:the_open_check_refuses_a_changed_table_under_fail_alone"
 
   - name: check-skips-the-stream-drift
-    class: "`check` and `doctor` say good over a change stream whose table changed since the last run under `on_schema_drift: fail`, and `run` refuses"
+    class: "`check` and `doctor` say good over a change stream whose table changed since the last run under `on_schema_drift: fail`, or whose stored column list cannot be read, and `run` refuses"
     history: "2026-12-26 - rows 29 and 30 of the comparison of `check` with `run`, main 35861d9"
     scope: source
     switch: check-skips-the-stream-drift
