@@ -5533,6 +5533,23 @@ seeds:
       mongo:
         na: "a MySQL mechanic (the grant reader, the binlog statement and row image): MongoDB reads a role-granted view, graded by live_cdc_column_grants_mongo.rs"
 
+  - name: check-type-report-probes-the-base-under-grants
+    class: "the type report of `rivet check` probes the whole table under `columns_from: grants` where the run reads the projection (a view on MongoDB): `check --strict` refuses a config that `run --strict` delivers"
+    history: "2026-12-26 - pull request 1442, reproduced on main: `check --strict` exits 1 with RIVET_CLI_PREFLIGHT_FAILED on a MongoDB view-only account while `run --strict` exits 0"
+    scope: source
+    switch: check-type-report-probes-the-base-under-grants
+    engines:
+      postgres:
+        cells: [a_cdc_run_under_column_grants_delivers_no_hidden_value_postgres]
+      mysql:
+        cells: [a_column_grant_account_reads_only_its_columns_in_every_batch_mode_mysql]
+      mssql:
+        cells: [a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql]
+      oracle:
+        na: "an INVISIBLE column is absent from `SELECT *`, so the base probe and the narrowed read type the same columns: the seed changes nothing observable"
+      mongo:
+        cells: [a_view_account_delivers_no_hidden_field_by_name_or_value_in_batch_mongo]
+
   - name: column-grants-invisible-columns-read
     class: "the readable set under `source.columns_from: grants` includes MySQL `INVISIBLE` columns, which `SELECT *` leaves out: turning the policy on adds columns to a table already delivered"
     history: "found while checking that the policy changes nothing for a full-SELECT account (2026-10-28); RED from this patch: batch delivers `id, name, inv, gen` where `SELECT *` gives `id, name, gen`"

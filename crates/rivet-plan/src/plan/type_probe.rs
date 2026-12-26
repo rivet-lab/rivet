@@ -323,7 +323,11 @@ pub fn resolved_units(
             (Err(_), None) | (Ok(None), None) => unreachable!("every non-resolution has a reason"),
         }
     }
-    if config.source.columns_from_grants() {
+    if seeded!(
+        "check-type-report-probes-the-base-under-grants",
+        false,
+        config.source.columns_from_grants()
+    ) {
         let tables: Vec<String> = units.iter().filter_map(|u| u.relation.clone()).collect();
         let readable = engines(config.source.source_type).readable_columns(url, tls, &tables)?;
         for unit in &mut units {
