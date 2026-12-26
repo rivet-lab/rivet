@@ -128,15 +128,15 @@ pub use crate::test_stub::pg_wire as wire_recorder;
 
 #[cfg(test)]
 mod tests {
-    use super::wire_recorder::{
+    use crate::connect::postgres::wire_recorder::{
         Answer, BEGIN_PINNED, BEGIN_PINNED_TEXT, answering_server, recording_server, sent,
     };
 
     /// Whether the pooler probe reads a transaction-mode pooler off a server that answers its pid statements with `answer`.
     fn pooled(answer: Answer) -> bool {
         let (url, _queries) = answering_server(answer);
-        let mut client = super::connect_client(&url, None).unwrap();
-        super::detect_pg_transaction_pooler(&mut client)
+        let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+        crate::connect::postgres::detect_pg_transaction_pooler(&mut client)
     }
 
     #[test]
@@ -153,15 +153,17 @@ mod tests {
     #[test]
     fn the_dial_sends_no_statement() {
         let (url, queries) = recording_server();
-        drop(super::connect_client(&url, None).unwrap());
+        drop(crate::connect::postgres::connect_client(&url, None).unwrap());
         assert_eq!(sent(queries), Vec::<String>::new());
     }
 
     #[test]
     fn a_pinned_read_sets_the_four_formats_for_its_own_transaction_and_commits() {
         let (url, queries) = recording_server();
-        let mut client = super::connect_client(&url, None).unwrap();
-        let read = super::read_pinned(&mut client, |c| c.batch_execute("SELECT 1").map(|()| 7));
+        let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+        let read = crate::connect::postgres::read_pinned(&mut client, |c| {
+            c.batch_execute("SELECT 1").map(|()| 7)
+        });
         assert_eq!(read.unwrap(), 7);
         drop(client);
         assert_eq!(sent(queries), [BEGIN_PINNED, "SELECT 1", "COMMIT"]);
@@ -170,9 +172,10 @@ mod tests {
     #[test]
     fn a_pinned_text_read_sets_exact_floats_as_the_fifth_format_and_commits() {
         let (url, queries) = recording_server();
-        let mut client = super::connect_client(&url, None).unwrap();
-        let read =
-            super::read_pinned_text(&mut client, |c| c.batch_execute("SELECT 1").map(|()| 7));
+        let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+        let read = crate::connect::postgres::read_pinned_text(&mut client, |c| {
+            c.batch_execute("SELECT 1").map(|()| 7)
+        });
         assert_eq!(read.unwrap(), 7);
         drop(client);
         assert_eq!(sent(queries), [BEGIN_PINNED_TEXT, "SELECT 1", "COMMIT"]);
@@ -181,13 +184,15 @@ mod tests {
     #[test]
     fn a_bounded_read_sets_its_limits_for_its_own_transaction_and_zero_sets_none() {
         let (url, queries) = recording_server();
-        let mut client = super::connect_client(&url, None).unwrap();
+        let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
         let read = |c: &mut postgres::Client, s| {
             let limits = crate::tuning::StatementLimits {
                 statement_timeout_s: s,
                 lock_timeout_s: s / 5,
             };
-            super::read_pinned_within(c, limits, |c| c.batch_execute("SELECT 1").map(|()| 7))
+            crate::connect::postgres::read_pinned_within(c, limits, |c| {
+                c.batch_execute("SELECT 1").map(|()| 7)
+            })
         };
         assert_eq!(read(&mut client, 10).unwrap(), 7);
         assert_eq!(read(&mut client, 0).unwrap(), 7);
@@ -208,7 +213,7 @@ mod tests {
     #[test]
     fn a_prepared_statement_is_recorded_and_left_unanswered() {
         let (url, queries) = recording_server();
-        let mut client = super::connect_client(&url, None).unwrap();
+        let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
         assert!(client.query("SELECT $1::int", &[&1i32]).is_err());
         assert_eq!(sent(queries), ["SELECT $1::int"]);
     }
@@ -216,8 +221,8 @@ mod tests {
     #[test]
     fn a_pinned_read_that_fails_rolls_back_and_returns_the_error() {
         let (url, queries) = recording_server();
-        let mut client = super::connect_client(&url, None).unwrap();
-        let read = super::read_pinned(&mut client, |c| c.batch_execute("fail"));
+        let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+        let read = crate::connect::postgres::read_pinned(&mut client, |c| c.batch_execute("fail"));
         assert_eq!(
             read.unwrap_err().as_db_error().map(|e| e.message()),
             Some("refused")
@@ -229,8 +234,8 @@ mod tests {
     #[test]
     fn a_transaction_dropped_open_is_rolled_back() {
         let (url, queries) = recording_server();
-        let mut client = super::connect_client(&url, None).unwrap();
-        drop(super::PgTxnGuard::begin_with(&mut client, "").unwrap());
+        let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+        drop(crate::connect::postgres::PgTxnGuard::begin_with(&mut client, "").unwrap());
         drop(client);
         assert_eq!(sent(queries), [BEGIN_PINNED, "ROLLBACK"]);
     }

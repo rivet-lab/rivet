@@ -12,7 +12,7 @@ fn repo_root() -> PathBuf {
 /// The CDC engine set, derived: every `crates/rivet-source/src/source/<engine>/cdc.rs` in the tree.
 fn cdc_engines() -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for entry in super::nonvacuity::engine_module_parents()
+    for entry in crate::nonvacuity::engine_module_parents()
         .iter()
         .flat_map(|d| std::fs::read_dir(repo_root().join(d)).expect("read an engine parent"))
     {

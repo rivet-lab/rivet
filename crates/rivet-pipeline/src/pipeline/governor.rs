@@ -9,7 +9,7 @@ use crate::resource::Semaphore;
 use crate::source::Source;
 use crate::tuning::{BlindSignal, DecisionCause, Governor};
 
-use super::summary::RunSummary;
+use crate::pipeline::summary::RunSummary;
 
 /// The journalled reason for one parallelism transition.
 fn decision_reason(cause: DecisionCause) -> &'static str {
@@ -607,7 +607,7 @@ mod tests {
         );
         let drain = src.find("Some(governor),").expect("drain call site");
         let bail = src
-            .find("super::incomplete_run_check(")
+            .find("chunked::incomplete_run_check(")
             .expect("the incomplete-run bail");
         assert!(
             drain < bail,

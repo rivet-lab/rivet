@@ -3,7 +3,7 @@
 //! unless the run was alive when the cell acted, so a cell cannot grade a run nobody met.
 //! [`Rig::read_only`] takes a local resource away and panics unless a write is then refused.
 
-use super::*;
+use crate::common::rig::*;
 
 /// How long a slowed live run may take to reach its mid-run mark, and to end once the cell has acted.
 const CEILING: std::time::Duration = std::time::Duration::from_secs(180);

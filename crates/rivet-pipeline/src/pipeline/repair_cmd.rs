@@ -1,8 +1,14 @@
 //! `rivet repair` — targeted re-export of reconcile mismatches (Epic H).
 
 use crate::error::codes;
+use crate::pipeline::chunked;
+use crate::pipeline::commit;
+use crate::pipeline::finalize;
+use crate::pipeline::incarnation;
+use crate::pipeline::manifest_writer;
+use crate::pipeline::planning;
 use anyhow::OrCode as _;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::Config;
@@ -14,9 +20,9 @@ use crate::plan::{
 };
 use crate::state::StateStore;
 
-use super::RunSummary;
-use super::chunked::{ChunkSource, run_chunked_sequential};
-use super::reconcile_cmd;
+use crate::pipeline::RunSummary;
+use crate::pipeline::chunked::{ChunkSource, run_chunked_sequential};
+use crate::pipeline::reconcile_cmd;
 
 /// Output format for the repair plan / report.
 pub enum RepairOutputFormat {
@@ -38,7 +44,7 @@ pub fn run_repair_command(
     engines: crate::source::engine_interface::Engines,
     config_path: &str,
     export_name: &str,
-    params: Option<&HashMap<String, String>>,
+    params: Option<&BTreeMap<String, String>>,
     report_source: RepairReportSource,
     execute: bool,
     format: RepairOutputFormat,
@@ -50,7 +56,7 @@ pub fn run_repair_command(
 
     let export = &crate::pipeline::run_set::RunSet::one(&config, export_name)?;
 
-    let mut plan = super::planning::build_plan_coded(engines, &config, export, config_dir, params)?;
+    let mut plan = planning::build_plan_coded(engines, &config, export, config_dir, params)?;
     if !matches!(plan.strategy, ExtractionStrategy::Chunked(_)) {
         crate::rivet_bail!(
             crate::error::codes::CLI_OPTION_UNSUPPORTED,
@@ -61,14 +67,14 @@ pub fn run_repair_command(
 
     let reads_the_source = execute || matches!(report_source, RepairReportSource::Auto);
     if reads_the_source {
-        plan = super::incarnation::bound_to_source(engines, &plan)?.unwrap_or(plan);
+        plan = incarnation::bound_to_source(engines, &plan)?.unwrap_or(plan);
     }
     let state_path = config_dir.join(".rivet_state.db");
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
 
     reconcile_cmd::latest_chunk_run_under_this_plan(&plan, &state, "repair", config_path)?;
     if execute {
-        super::finalize::mark_unmarked_runs(&state, &plan, export_name).stop()?;
+        finalize::mark_unmarked_runs(&state, &plan, export_name).stop()?;
     }
     let reconcile_report =
         load_or_build_reconcile(engines, &plan, &state, report_source, config_path)?;
@@ -104,7 +110,7 @@ fn require_finished_export(
     dest: &dyn crate::destination::Destination,
 ) -> Result<()> {
     if let Some((run_id, _)) = state.claim(plan.progress_key())?.chunk_run()? {
-        return Err(super::chunked::chunk_run_unfinished(
+        return Err(chunked::chunk_run_unfinished(
             &plan.export_name,
             &run_id,
             config_path,
@@ -175,7 +181,7 @@ pub fn execute_repair(
         Vec::with_capacity(repair_plan.actions.len());
 
     let _run_lease = if seeded!("repair-rewrites-chunks-beside-a-live-run", false, true) {
-        Some(super::chunked::claim_export_progress(
+        Some(chunked::claim_export_progress(
             state,
             &plan.export_name,
             &plan.source.state_key(),
@@ -330,7 +336,7 @@ fn finish_repair_manifest(
     destination: &crate::config::DestinationConfig,
     repaired: &[(i64, Vec<ManifestPart>)],
     chunk_run_id: Option<&str>,
-    repair_checksums: &std::collections::BTreeMap<String, u64>,
+    repair_checksums: &BTreeMap<String, u64>,
     repair_key: Option<&str>,
 ) -> Result<()> {
     record_repair_parts_in_manifest(
@@ -340,7 +346,7 @@ fn finish_repair_manifest(
         repair_checksums,
         repair_key,
     )
-    .map_err(|e| match super::manifest_writer::is_unmarked_stop(&e) {
+    .map_err(|e| match manifest_writer::is_unmarked_stop(&e) {
         true => e,
         false => manifest_update_failure(e, repaired.len()),
     })
@@ -373,7 +379,7 @@ fn record_repair_parts_in_manifest(
     destination: &crate::config::DestinationConfig,
     repaired: &[(i64, Vec<ManifestPart>)],
     chunk_run_id: Option<&str>,
-    repair_checksums: &std::collections::BTreeMap<String, u64>,
+    repair_checksums: &BTreeMap<String, u64>,
     repair_key: Option<&str>,
 ) -> Result<()> {
     let dest = crate::destination::create_destination(destination)?;
@@ -487,7 +493,7 @@ fn superseded_parts(
     let chunk_of = |path: &str| -> Option<i64> {
         let base = path.rsplit('/').next().unwrap_or(path);
         base.strip_prefix(&own_prefix)?;
-        super::commit::chunk_index_of(base)?.parse().ok()
+        commit::chunk_index_of(base)?.parse().ok()
     };
     let committed = || {
         manifest
@@ -534,7 +540,7 @@ fn superseded_checksums(
     dest: &dyn crate::destination::Destination,
     manifest: &RunManifest,
     superseded: &[usize],
-) -> Option<std::collections::BTreeMap<String, u64>> {
+) -> Option<BTreeMap<String, u64>> {
     use std::io::Write;
 
     if superseded.is_empty() || manifest.column_checksums.is_none() {
@@ -580,9 +586,9 @@ fn superseded_checksums(
 /// Fold the repair parts' Form-B checksums into the manifest, or drop the record when it cannot cover them truthfully.
 fn fold_repair_checksums(
     manifest: &mut RunManifest,
-    repair: &std::collections::BTreeMap<String, u64>,
+    repair: &BTreeMap<String, u64>,
     repair_key: Option<&str>,
-    superseded: Option<&std::collections::BTreeMap<String, u64>>,
+    superseded: Option<&BTreeMap<String, u64>>,
 ) {
     let Some(recorded) = manifest.column_checksums.as_mut() else {
         return;
@@ -917,9 +923,10 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::*;
     use super::*;
+    use crate::pipeline::chunked;
     use crate::pipeline::commit::chunk_part_filename;
+    use crate::pipeline::repair_cmd::test_support::*;
     use crate::plan::{PartitionKind, PartitionResult, ReconcileReport};
 
     /// The command refuses an export the config does not name, before any report, source or state is opened.
@@ -971,7 +978,7 @@ mod tests {
             actions: Vec::new(),
             skipped: Vec::new(),
         };
-        let held = super::super::chunked::try_run_lease(&run, &export, &plan.source.state_key())
+        let held = chunked::try_run_lease(&run, &export, &plan.source.state_key())
             .unwrap()
             .expect("the live run's lease");
         let err = execute_repair(
@@ -1451,7 +1458,7 @@ mod tests {
 
         let prefix = dir.path().join("prefix");
         std::fs::create_dir_all(&prefix).unwrap();
-        let empty = std::collections::BTreeMap::new();
+        let empty = BTreeMap::new();
         let err = record_repair_parts_in_manifest(&dest_cfg(&prefix), &[], None, &empty, None)
             .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_MISSING", 1);
@@ -1684,7 +1691,7 @@ mod tests {
         let prefix = dir.path().join("prefix");
         std::fs::create_dir_all(&prefix).unwrap();
         std::fs::write(prefix.join(MANIFEST_FILENAME), b"{not a manifest").unwrap();
-        let empty = std::collections::BTreeMap::new();
+        let empty = BTreeMap::new();
         let parts = vec![(1, vec![mpart(0, "orders_chunk1.parquet", 3)])];
         let err =
             finish_repair_manifest(&dest_cfg(&prefix), &parts, None, &empty, None).unwrap_err();

@@ -118,7 +118,7 @@ fn settled_fills(
 /// A table's probe query, its `columns:` overrides and its `columns_from: grants` readable set.
 type Probe = (
     String,
-    std::collections::HashMap<String, crate::types::RivetType>,
+    std::collections::BTreeMap<String, crate::types::RivetType>,
     Option<crate::source::cdc::ReadableColumns>,
 );
 

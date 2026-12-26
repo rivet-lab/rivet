@@ -422,10 +422,10 @@ fn mysql_cdc_run_persists_source_harm_and_server_context_even_when_it_fails() {
         "the captured change lands"
     );
     let db = StateDb::next_to_config(&rig.config_path());
-    super::live_metrics_persist::assert_harm_contract(
+    crate::live_metrics_persist::assert_harm_contract(
         &db,
         &db.latest_run_id(rig.export_name()),
-        super::live_metrics_persist::MYSQL_HARM_COUNTERS,
+        crate::live_metrics_persist::MYSQL_HARM_COUNTERS,
     );
 
     c.query_drop(format!("ALTER TABLE {tbl} MODIFY v BIGINT"))
@@ -453,10 +453,10 @@ fn mysql_cdc_run_persists_source_harm_and_server_context_even_when_it_fails() {
         sc.contains("\"engine\":\"mysql\"") && sc.contains("max_execution_time_ms"),
         "{sc}"
     );
-    super::live_metrics_persist::assert_harm_contract(
+    crate::live_metrics_persist::assert_harm_contract(
         &db,
         &failed,
-        super::live_metrics_persist::MYSQL_HARM_COUNTERS,
+        crate::live_metrics_persist::MYSQL_HARM_COUNTERS,
     );
 }
 

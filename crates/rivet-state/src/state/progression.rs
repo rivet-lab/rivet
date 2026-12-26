@@ -2,8 +2,8 @@
 
 use chrono::{DateTime, Utc};
 
-use super::StateStore;
 use crate::error::Result;
+use crate::state::StateStore;
 
 /// One export's progression record.
 #[derive(Debug, Clone, PartialEq, Eq)]

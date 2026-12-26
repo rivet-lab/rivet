@@ -22,12 +22,12 @@ pub(crate) struct CsvFormatWriter {
     bytes_written: u64,
 }
 
-impl super::Format for CsvFormat {
+impl crate::format::Format for CsvFormat {
     fn create_writer(
         &self,
         schema: &SchemaRef,
         mut writer: Box<dyn Write + Send>,
-    ) -> Result<Box<dyn super::FormatWriter + Send>> {
+    ) -> Result<Box<dyn crate::format::FormatWriter + Send>> {
         for field in schema.fields() {
             refuse_column(field.name(), field.data_type())?;
         }
@@ -58,7 +58,7 @@ impl super::Format for CsvFormat {
     }
 }
 
-impl super::FormatWriter for CsvFormatWriter {
+impl crate::format::FormatWriter for CsvFormatWriter {
     fn write_batch(&mut self, batch: &RecordBatch) -> Result<()> {
         let mut buf = Vec::with_capacity(batch.num_rows() * batch.num_columns() * 8);
         for row_idx in 0..batch.num_rows() {
@@ -1241,6 +1241,8 @@ mod text_cell_tests {
 
 #[cfg(test)]
 mod error_code_tests {
+    use crate::format::csv;
+
     #[test]
     fn a_column_csv_cannot_serialize_is_refused_by_code() {
         use crate::format::Format as _;
@@ -1258,7 +1260,7 @@ mod error_code_tests {
             ))),
             true,
         )]));
-        let err = super::CsvFormat
+        let err = csv::CsvFormat
             .create_writer(&schema, Box::new(Vec::<u8>::new()))
             .err()
             .expect("a nested list column has no CSV cell");

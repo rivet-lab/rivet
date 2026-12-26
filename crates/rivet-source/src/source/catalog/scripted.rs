@@ -1,5 +1,5 @@
-use super::*;
 use crate::config::SourceType;
+use crate::source::catalog::*;
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
 use crate::sql::TableName;
 use crate::types::{EngineTypes, UnreadTypes};

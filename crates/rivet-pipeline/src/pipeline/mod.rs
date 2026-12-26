@@ -92,22 +92,22 @@ pub(crate) use single::attach_connect_hint;
 
 #[doc(hidden)]
 pub mod for_tests {
-    pub use super::chunked::generate_chunks;
-    pub use super::manifest_writer::{
+    pub use crate::pipeline::chunked::generate_chunks;
+    pub use crate::pipeline::manifest_writer::{
         Commit, Delivery, ManifestBuilder, Marker, write_manifest, write_manifest_as,
     };
-    pub use super::prefix_verdict::{
+    pub use crate::pipeline::prefix_verdict::{
         Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection, PrefixVerdict,
         Read, ReadStep, Refusal, ResumeAction, StateView, VerdictKind, inspect, resume_action,
     };
-    pub use super::report::{RunReport, report_dir, write_run_report};
-    pub use super::resume_decisions::{
+    pub use crate::pipeline::report::{RunReport, report_dir, write_run_report};
+    pub use crate::pipeline::resume_decisions::{
         PartDecision, QuarantineReason, ResumeDecision, ResumePlan, UntrackedDecision,
         build_resume_plan,
     };
-    pub use super::retry::{RetryClass, classify_error};
-    pub use super::validate::validate_output;
-    pub use super::validate_manifest::{
+    pub use crate::pipeline::retry::{RetryClass, classify_error};
+    pub use crate::pipeline::validate::validate_output;
+    pub use crate::pipeline::validate_manifest::{
         Failure as ManifestVerificationFailure, ManifestVerification, verify_at_destination,
     };
     pub use crate::plan::build_time_window_query;

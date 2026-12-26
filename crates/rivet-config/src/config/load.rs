@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use crate::config::snowflake_account;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 
@@ -258,7 +259,7 @@ impl TryFrom<RawLoadSection> for LoadSection {
             },
             LoadTargetKind::Snowflake => {
                 let account = take(&r.account);
-                if let Err(why) = super::snowflake_account::Account::parse(&account) {
+                if let Err(why) = snowflake_account::Account::parse(&account) {
                     return Err(format!("`load.account`: {why}"));
                 }
                 LoadTarget::Snowflake {

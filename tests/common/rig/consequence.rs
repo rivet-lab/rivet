@@ -1,8 +1,8 @@
 //! CONSEQUENCE: a preflight verdict (check, doctor, validate, init) is graded by the run it vouches for, never by its own words.
 //! A green verdict must be followed by a delivering run (graded by the default oracle); a refusing one is paired with the run after it.
 
-use super::remedy::{Said, ended, said};
-use super::*;
+use crate::common::rig::remedy::{Said, ended, said};
+use crate::common::rig::*;
 use std::process::Output;
 
 /// How the run after a refusing preflight must end.

@@ -1827,7 +1827,7 @@ fn stand_on() -> bool {
 
 /// The stand URL of an engine's batch source: the dsn of the entry the stand marks `primary` for it.
 fn stand_url(e: SourceType) -> String {
-    let entry = match super::stand::stand().primary_source(e) {
+    let entry = match crate::stand::stand().primary_source(e) {
         Ok(entry) => entry,
         Err(err) => panic!("{err}"),
     };
@@ -2289,7 +2289,7 @@ fn every_refusal_is_coded_and_names_the_true_cause() {
 
 #[test]
 fn the_engine_axis_is_every_source_type() {
-    let derived = super::chunking_matrix_guard::source_engine_variants();
+    let derived = crate::chunking_matrix_guard::source_engine_variants();
     let used: BTreeSet<String> = ENGINES
         .iter()
         .map(|e| engine_name(*e).to_string())

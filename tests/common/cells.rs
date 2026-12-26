@@ -10,10 +10,10 @@
 use std::cell::OnceCell;
 use std::path::Path;
 
-use super::Rig;
-use super::need::{Needs, PostgresState, needs, needs_source};
-use super::state::ScratchStateSchema;
-use super::state_db::{StateBackend, StateDb};
+use crate::common::Rig;
+use crate::common::need::{Needs, PostgresState, needs, needs_source};
+use crate::common::state::ScratchStateSchema;
+use crate::common::state_db::{StateBackend, StateDb};
 use rivet::config::SourceType;
 
 /// The state one generated cell runs on: SQLite beside the rig's config, or a schema of its own on the state server.

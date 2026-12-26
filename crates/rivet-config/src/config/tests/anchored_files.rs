@@ -1,4 +1,6 @@
-use super::*;
+use crate::config::destination;
+
+use crate::config::tests::*;
 
 const SNOWFLAKE: &str = "load: { target: snowflake, account: acct, user: U, private_key_path: ./k.p8, warehouse: w, database: d, schema: s, storage_integration: si }";
 const CLICKHOUSE: &str = "load: { target: clickhouse, url: \"https://h:8443\", database: d, user: u, password_env: PW, ca_file: ./ca.pem }";
@@ -20,7 +22,7 @@ fn parse(path: &str) -> Config {
 }
 
 fn beside(dir: &tempfile::TempDir, name: &str) -> String {
-    super::super::destination::normalized(&dir.path().join(name))
+    destination::normalized(&dir.path().join(name))
         .display()
         .to_string()
 }

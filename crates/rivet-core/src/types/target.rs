@@ -3,7 +3,7 @@
 use arrow::datatypes::DataType;
 use serde::Serialize;
 
-use super::{RivetType, TimeUnit, TypeFidelity, TypeMapping};
+use crate::types::{RivetType, TypeFidelity, TypeMapping};
 
 crate::enum_with_all! {
     /// A supported downstream warehouse target.
@@ -62,10 +62,12 @@ impl ExportTarget {
 
     /// Flags a column name `rivet load` renames (BigQuery look-alikes) or refuses.
     fn grade_column_name(self, spec: &mut TargetColumnSpec) {
-        if self == ExportTarget::DuckDb || super::ident::is_safe_load_ident(&spec.column_name) {
+        if self == ExportTarget::DuckDb
+            || crate::types::ident::is_safe_load_ident(&spec.column_name)
+        {
             return;
         }
-        let (status, note) = match super::ident::latin_fold(&spec.column_name) {
+        let (status, note) = match crate::types::ident::latin_fold(&spec.column_name) {
             Some(latin) if self == ExportTarget::BigQuery => (
                 TargetStatus::Warn,
                 format!("Cyrillic look-alike letters: loads as `{latin}`"),
@@ -556,7 +558,10 @@ fn snowflake_recovery_sql(specs: &[TargetColumnSpec], table: &str) -> String {
 }
 
 mod bigquery {
-    use super::*;
+    use crate::types::target::{
+        BqType, Resolved, TargetColumnSpec, TargetInput, unsupported_reason,
+    };
+    use crate::types::{RivetType, TimeUnit};
 
     /// BigQuery NUMERIC precision/scale limits.
     const NUMERIC_MAX_P: u8 = 29;
@@ -685,7 +690,10 @@ mod bigquery {
 }
 
 mod duckdb {
-    use super::*;
+    use crate::types::target::{
+        DuckType, Resolved, TargetColumnSpec, TargetInput, unsupported_reason,
+    };
+    use crate::types::{RivetType, TimeUnit};
 
     pub(super) fn resolve(input: &TargetInput<'_>) -> TargetColumnSpec {
         native(input.rivet_type).into_spec(input)
@@ -751,7 +759,10 @@ mod duckdb {
 }
 
 mod snowflake {
-    use super::*;
+    use crate::types::target::{
+        Resolved, SfType, TargetColumnSpec, TargetInput, unsupported_reason,
+    };
+    use crate::types::{RivetType, TimeUnit};
 
     /// Snowflake NUMBER precision and scale limits.
     const NUMBER_MAX_P: u8 = 38;
@@ -997,7 +1008,11 @@ pub(crate) fn clickhouse_range(kind: TemporalKind) -> ValueRange {
 }
 
 mod clickhouse {
-    use super::*;
+    use crate::types::target::{
+        ChType, Resolved, TargetColumnSpec, TargetInput, TemporalKind, clickhouse_range,
+        unsupported_reason,
+    };
+    use crate::types::{RivetType, TimeUnit};
 
     pub(super) fn resolve(input: &TargetInput<'_>) -> TargetColumnSpec {
         native(input.rivet_type).into_spec(input)
@@ -1061,7 +1076,10 @@ mod clickhouse {
                 };
                 Resolved::diverge(
                     ChType::Decimal64(p),
-                    ChType::DateTime64(p, Some(super::CLICKHOUSE_TIMESTAMP_ZONE.into())),
+                    ChType::DateTime64(
+                        p,
+                        Some(crate::types::target::CLICKHOUSE_TIMESTAMP_ZONE.into()),
+                    ),
                     "ClickHouse has no TIME type: rivet load declares seconds since midnight as \
                      Decimal64, keeping the fraction; a plain Parquet autoload reads the time as \
                      a DateTime64 on 1970-01-01",
@@ -1077,7 +1095,10 @@ mod clickhouse {
                 };
                 let range = clickhouse_range(TemporalKind::Timestamp);
                 Resolved::warn(
-                    ChType::DateTime64(p, Some(super::CLICKHOUSE_TIMESTAMP_ZONE.into())),
+                    ChType::DateTime64(
+                        p,
+                        Some(crate::types::target::CLICKHOUSE_TIMESTAMP_ZONE.into()),
+                    ),
                     format!(
                         "{} holds {}; rivet load refuses a part holding a value outside it, pushed \
                          or pulled through a named collection, but any other reader of the Parquet \
@@ -1309,7 +1330,7 @@ mod tests {
     #[test]
     fn bq_nanosecond_timestamp_autoloads_as_int64() {
         let ns = RivetType::Timestamp {
-            unit: super::super::TimeUnit::Nanosecond,
+            unit: crate::types::TimeUnit::Nanosecond,
             timezone: None,
         };
         let s = bq(&ns);
@@ -1322,7 +1343,7 @@ mod tests {
     #[test]
     fn bq_nanosecond_zoned_timestamp_lands_as_int64_like_the_naive_one() {
         let ns_tz = RivetType::Timestamp {
-            unit: super::super::TimeUnit::Nanosecond,
+            unit: crate::types::TimeUnit::Nanosecond,
             timezone: Some("UTC".into()),
         };
         let s = bq(&ns_tz);
@@ -1331,9 +1352,9 @@ mod tests {
         assert_eq!(s.status, TargetStatus::Warn);
         assert!(s.cast_sql.is_none());
         for unit in [
-            super::super::TimeUnit::Second,
-            super::super::TimeUnit::Millisecond,
-            super::super::TimeUnit::Microsecond,
+            crate::types::TimeUnit::Second,
+            crate::types::TimeUnit::Millisecond,
+            crate::types::TimeUnit::Microsecond,
         ] {
             let s = bq(&RivetType::Timestamp {
                 unit,
@@ -1347,7 +1368,7 @@ mod tests {
     #[test]
     fn duckdb_nanosecond_timestamp_is_native_timestamp_ns() {
         let ns = RivetType::Timestamp {
-            unit: super::super::TimeUnit::Nanosecond,
+            unit: crate::types::TimeUnit::Nanosecond,
             timezone: None,
         };
         let s = duck(&ns);
@@ -1358,7 +1379,7 @@ mod tests {
     #[test]
     fn snowflake_nanosecond_timestamp_recovers_losslessly_at_scale_9() {
         let ns = RivetType::Timestamp {
-            unit: super::super::TimeUnit::Nanosecond,
+            unit: crate::types::TimeUnit::Nanosecond,
             timezone: None,
         };
         let s = sf(&ns);
@@ -1389,7 +1410,7 @@ mod tests {
     #[test]
     fn bq_naive_timestamp_is_datetime_native_timestamp_autoload() {
         let naive = RivetType::Timestamp {
-            unit: super::super::TimeUnit::Microsecond,
+            unit: crate::types::TimeUnit::Microsecond,
             timezone: None,
         };
         let s = bq(&naive);
@@ -1401,7 +1422,7 @@ mod tests {
     #[test]
     fn bq_tz_timestamp_is_timestamp_ok() {
         let tz = RivetType::Timestamp {
-            unit: super::super::TimeUnit::Microsecond,
+            unit: crate::types::TimeUnit::Microsecond,
             timezone: Some("UTC".into()),
         };
         let s = bq(&tz);
@@ -1494,7 +1515,7 @@ mod tests {
     #[test]
     fn duckdb_reads_everything_natively() {
         let naive = RivetType::Timestamp {
-            unit: super::super::TimeUnit::Microsecond,
+            unit: crate::types::TimeUnit::Microsecond,
             timezone: None,
         };
         for rt in [
@@ -1550,7 +1571,7 @@ mod tests {
 
     #[test]
     fn resolve_table_preserves_order_and_names() {
-        use super::super::SourceColumn;
+        use crate::types::SourceColumn;
         let mappings = vec![
             TypeMapping::from_source(&SourceColumn::simple("a", "int8", true), RivetType::Int64),
             TypeMapping::from_source(&SourceColumn::simple("b", "jsonb", true), RivetType::Json),
@@ -1585,7 +1606,7 @@ mod tests {
                 .contains("PARSE_JSON")
         );
         let naive = RivetType::Timestamp {
-            unit: super::super::TimeUnit::Microsecond,
+            unit: crate::types::TimeUnit::Microsecond,
             timezone: None,
         };
         assert!(bq(&naive).cast_sql.unwrap().contains("DATETIME"));
@@ -1594,7 +1615,7 @@ mod tests {
     #[test]
     fn every_divergence_offers_a_recovery_path() {
         let naive = RivetType::Timestamp {
-            unit: super::super::TimeUnit::Microsecond,
+            unit: crate::types::TimeUnit::Microsecond,
             timezone: None,
         };
         let cases = [RivetType::Json, RivetType::UInt64, naive];
@@ -1812,7 +1833,7 @@ mod tests {
     #[test]
     fn clickhouse_time_loads_as_decimal_seconds_of_day() {
         let s = ch(&RivetType::Time {
-            unit: super::super::TimeUnit::Microsecond,
+            unit: crate::types::TimeUnit::Microsecond,
         });
         assert_eq!(s.target_type, "Decimal64(6)");
         assert_eq!(s.autoload_type, "DateTime64(6, 'UTC')");
@@ -1822,7 +1843,7 @@ mod tests {
     #[test]
     fn clickhouse_says_what_its_timestamps_and_arrays_cannot_hold() {
         let ts = ch(&RivetType::Timestamp {
-            unit: super::super::TimeUnit::Microsecond,
+            unit: crate::types::TimeUnit::Microsecond,
             timezone: None,
         });
         assert_eq!(
@@ -1871,7 +1892,7 @@ mod tests {
         assert_eq!(json.autoload_type, "Array(Nullable(String))");
         let stamps = ch(&RivetType::List {
             inner: Box::new(RivetType::Timestamp {
-                unit: super::super::TimeUnit::Microsecond,
+                unit: crate::types::TimeUnit::Microsecond,
                 timezone: None,
             }),
         });
@@ -1934,7 +1955,7 @@ mod tests {
     #[test]
     fn clickhouse_nanosecond_timestamp_is_datetime64_9() {
         let s = ch(&RivetType::Timestamp {
-            unit: super::super::TimeUnit::Nanosecond,
+            unit: crate::types::TimeUnit::Nanosecond,
             timezone: None,
         });
         assert_eq!(s.target_type, "DateTime64(9, 'UTC')");
@@ -2073,7 +2094,7 @@ mod tests {
 
     #[test]
     fn bq_recovery_sql_casts_native_types() {
-        use super::super::{SourceColumn, TimeUnit};
+        use crate::types::{SourceColumn, TimeUnit};
         let naive = RivetType::Timestamp {
             unit: TimeUnit::Microsecond,
             timezone: None,
@@ -2115,7 +2136,7 @@ mod tests {
     #[test]
     fn duckdb_needs_no_recovery() {
         let mappings = vec![TypeMapping::from_source(
-            &super::super::SourceColumn::simple("attrs", "json", true),
+            &crate::types::SourceColumn::simple("attrs", "json", true),
             RivetType::Json,
         )];
         let specs = ExportTarget::DuckDb.resolve_table(&mappings);
@@ -2127,7 +2148,7 @@ mod tests {
 
     #[test]
     fn recovery_sql_projects_every_column_once_and_only_casts_divergent() {
-        use super::super::{SourceColumn, TimeUnit};
+        use crate::types::{SourceColumn, TimeUnit};
         let naive = RivetType::Timestamp {
             unit: TimeUnit::Microsecond,
             timezone: None,
@@ -2185,7 +2206,7 @@ mod tests {
 
     #[test]
     fn clickhouse_recovery_sql_casts_uuid_from_its_own_cast_sql() {
-        use super::super::SourceColumn;
+        use crate::types::SourceColumn;
         let cols: [(&str, RivetType); 4] = [
             ("id", RivetType::Int64),
             ("attrs", RivetType::Json),
@@ -2233,7 +2254,7 @@ mod tests {
         assert_eq!(u.autoload_type, "BINARY");
         assert!(u.cast_sql.unwrap().contains("HEX_ENCODE"));
         let naive = RivetType::Timestamp {
-            unit: super::super::TimeUnit::Microsecond,
+            unit: crate::types::TimeUnit::Microsecond,
             timezone: None,
         };
         let t = sf(&naive);
@@ -2241,7 +2262,7 @@ mod tests {
         assert_eq!(t.autoload_type, "NUMBER(38,0)");
         assert!(t.cast_sql.unwrap().contains("TO_TIMESTAMP_NTZ"));
         let tm = sf(&RivetType::Time {
-            unit: super::super::TimeUnit::Microsecond,
+            unit: crate::types::TimeUnit::Microsecond,
         });
         assert_eq!(tm.target_type, "TIME");
         assert!(tm.cast_sql.unwrap().contains("TIME_FROM_PARTS"));
@@ -2261,7 +2282,7 @@ mod tests {
 
     #[test]
     fn snowflake_recovery_sql_quotes_columns_and_casts() {
-        use super::super::{SourceColumn, TimeUnit};
+        use crate::types::{SourceColumn, TimeUnit};
         let naive = RivetType::Timestamp {
             unit: TimeUnit::Microsecond,
             timezone: None,

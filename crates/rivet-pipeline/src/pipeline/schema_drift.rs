@@ -8,7 +8,7 @@ use crate::state::{
     PendingBaselines, SchemaChange, SchemaColumn, StateStore, schema_change_between,
 };
 
-use super::summary::RunSummary;
+use crate::pipeline::summary::RunSummary;
 
 /// Adapter — single mode: columns from the sink's resolved (data-derived) schema.
 pub(super) fn check_from_sink_schema(

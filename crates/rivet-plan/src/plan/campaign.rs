@@ -1,8 +1,8 @@
 //! Campaign-level ordering and waves from per-export recommendations (ADR-0006).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{
+use crate::plan::{
     CampaignRecommendation, CostClass, ExportRecommendation, PrioritizationInputs,
     RecommendationReason, RecommendationReasonKind, RecommendedWave,
 };
@@ -64,7 +64,7 @@ fn group_by_wave(ordered: &[ExportRecommendation]) -> Vec<RecommendedWave> {
 fn build_source_group_warnings(
     pairs: &[(PrioritizationInputs, ExportRecommendation)],
 ) -> (Vec<String>, HashSet<String>) {
-    let mut by_group: HashMap<String, Vec<(CostClass, String)>> = HashMap::new();
+    let mut by_group: BTreeMap<String, Vec<(CostClass, String)>> = BTreeMap::new();
     for (inp, rec) in pairs {
         if let Some(g) = inp.source_group.as_ref() {
             by_group

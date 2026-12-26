@@ -2,7 +2,7 @@ use crate::error::Result;
 use crate::error::codes;
 use anyhow::OrCode as _;
 
-use super::StateStore;
+use crate::state::StateStore;
 
 /// One column in a schema snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

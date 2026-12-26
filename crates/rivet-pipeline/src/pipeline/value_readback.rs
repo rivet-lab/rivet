@@ -18,7 +18,7 @@ pub(crate) fn validate_recorded_checksums(
     };
 
     for rec in recorded {
-        let want: u64 = rec.checksum.parse().map_err(|_| {
+        let want: u64 = rec.checksum.parse().map_err(|_not_a_number| {
             crate::error::coded(
                 crate::error::codes::DEST_CONTROL_ARTIFACT_INVALID,
                 format!(
