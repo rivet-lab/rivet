@@ -467,7 +467,7 @@ fn every_seeded_oracle_table_exports_every_row() {
 
 /// The two tables of [`WIDE_SEEDED`] export in full.
 #[test]
-#[ignore = "live: requires docker compose oracle + make seed-oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn every_wide_seeded_oracle_table_exports_every_row() {
     assert_tables_export_every_row(&WIDE_SEEDED);
 }

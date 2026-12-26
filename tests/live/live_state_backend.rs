@@ -350,8 +350,9 @@ fn a_run_on_a_hundred_thousand_run_ledger_is_not_slowed_by_the_history() {
         run.exited();
         let took = t0.elapsed();
         let out = run.wait_with_output().unwrap();
-        assert!(
-            out.status.success(),
+        assert_eq!(
+            out.status.code(),
+            Some(0),
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
