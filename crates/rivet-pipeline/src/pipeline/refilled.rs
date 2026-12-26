@@ -239,7 +239,15 @@ pub(super) fn refuse_progress_past_the_source(
     }
     let key = plan.progress_key();
     let stored = state.get(&key.export_name, &key.source)?;
-    refuse_when_behind(plan, behind(src, plan, &stored)?)
+    let compared = plan
+        .strategy
+        .needs_cursor_state()
+        .then_some(&stored)
+        .filter(|_| seeded!("check-uncodes-an-incomparable-cursor", false, true));
+    let was = behind(src, plan, &stored).map_err(|e| {
+        crate::pipeline::unit_driver::refuse_an_incomparable_cursor(e, compared, plan)
+    })?;
+    refuse_when_behind(plan, was)
 }
 
 /// Move the cursor stored under `key` back to the newest row the source holds, on the operator's word: what was done, `None` when the source is not behind it.

@@ -37,6 +37,20 @@ impl RunnerFrame {
         crate::manifest::guard_manifest_mode(frame.dest.as_ref(), "batch")
     }
 
+    /// The refusal [`RunnerFrame::refuse_cross_shape_prefix`] gives, asked with one read; a destination that does not answer refuses nothing here.
+    pub(crate) fn rehearse_cross_shape_prefix(
+        destination: &crate::config::DestinationConfig,
+        mode: &str,
+    ) -> Result<()> {
+        match destination::create_destination_for_probe(destination) {
+            Ok(dest) => crate::manifest::guard_manifest_mode(dest.as_ref(), mode),
+            Err(e) => {
+                log::debug!("the prefix was not read for another mode's manifest: {e:#}");
+                Ok(())
+            }
+        }
+    }
+
     /// [`RunnerFrame::open`] for runners that share one destination across worker threads (parallel keyset / chunked / mongo).
     pub(crate) fn open_shared(
         plan: &ResolvedRunPlan,
@@ -113,6 +127,20 @@ mod tests {
              the per-iteration writer would have NO cross-shape guard:\n{}",
             offenders.join("\n")
         );
+    }
+
+    /// The rehearsal refuses the prefix of the other export shape and passes its own, an empty one and a store that cannot be opened.
+    #[test]
+    fn the_rehearsal_refuses_only_the_prefix_of_another_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut dest = local_plan(dir.path()).destination;
+        RunnerFrame::rehearse_cross_shape_prefix(&dest, "batch").expect("an empty prefix");
+        std::fs::write(dir.path().join("manifest.json"), r#"{"mode": "cdc"}"#).unwrap();
+        RunnerFrame::rehearse_cross_shape_prefix(&dest, "cdc").expect("its own shape");
+        let err = RunnerFrame::rehearse_cross_shape_prefix(&dest, "batch").unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_DEST_PREFIX_MODE_MISMATCH", 5);
+        dest.destination_type = crate::config::DestinationType::S3;
+        RunnerFrame::rehearse_cross_shape_prefix(&dest, "batch").expect("no bucket to ask");
     }
 
     /// The frame's whole reason to exist: a destination obtained through it has ALREADY passed the cross-shape guard.

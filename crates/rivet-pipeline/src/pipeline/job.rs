@@ -1324,6 +1324,16 @@ fn cdc_run_lease<'s>(
     }
 }
 
+/// The refusal of a run whose state store does not take a write, asked of `state` with nothing kept.
+pub(super) fn refuse_an_unwritable_state(state: &StateStore, export_name: &str) -> Result<()> {
+    state
+        .refuses_a_write()
+        .map_err(|e| match crate::error::named_code(&e) {
+            Some(_) => e,
+            None => state_not_writable(export_name, &e),
+        })
+}
+
 /// The refusal of a run whose state store did not take its first write.
 fn state_not_writable(export_name: &str, cause: &anyhow::Error) -> anyhow::Error {
     crate::error::coded_over(
@@ -3741,6 +3751,21 @@ mod tests {
                 ("run_next".to_string(), "running".to_string())
             ]
         );
+    }
+
+    /// The rehearsal of a run's first write refuses a state that takes none, by code, and passes a writable one.
+    #[test]
+    fn a_state_that_takes_no_write_is_refused_before_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("s.db");
+        let state = crate::state::StateStore::open_at_path(&db).expect("a state DB");
+        refuse_an_unwritable_state(&state, "orders").expect("a writable state");
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch("ALTER TABLE run_status RENAME TO gone")
+            .unwrap();
+        let err = refuse_an_unwritable_state(&state, "orders").unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_STATE_NOT_WRITABLE", 1);
     }
 
     #[test]

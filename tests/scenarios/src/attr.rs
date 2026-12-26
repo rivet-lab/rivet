@@ -6701,6 +6701,30 @@ define_scenarios! {
             stem: "a_stream_keyed_by_a_missing_column_is_refused_by_every_command",
         }),
     };
+    ContractStreamPlaceIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "stream_place_is_one_verdict",
+        what: "2026-12-25 finding: a change stream over a state database it cannot write, or over a prefix that holds a batch manifest: `check` and `doctor` said good and `run` refused; all three now give one refusal",
+        codes: &[codes::STATE_NOT_WRITABLE, codes::DEST_PREFIX_MODE_MISMATCH],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stream_with_no_place_to_store_is_refused_by_every_command",
+            stem: "a_stream_with_no_place_to_store_is_refused_by_every_command",
+        }),
+    };
+    ContractPartitionTokenIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "partition_token_is_one_verdict",
+        what: "2026-12-25 finding: a destination that names `{partition}` without `partition_by:`: `check`, `doctor` and `plan` said good and `run` refused; all four now give one refusal",
+        codes: &[codes::PLAN_PARTITION_TOKEN_UNEXPANDED],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_partition_token_without_partition_by_is_refused_by_every_command",
+            stem: "a_partition_token_without_partition_by_is_refused_by_every_command",
+        }),
+    };
     ContractLogRightsAreOneVerdict => {
         matrix: OperatorContract,
         id: "log_rights_are_one_verdict",
