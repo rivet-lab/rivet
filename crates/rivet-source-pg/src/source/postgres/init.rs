@@ -82,7 +82,7 @@ fn declared_column(
 /// The scale of a `numeric(p,s)` as declared: PostgreSQL 15 and later report a negative one as an 11-bit value (-2 as 2046), and no declared scale exceeds 1000.
 fn declared_scale(reported: i32) -> i32 {
     match reported {
-        1001..=2047 => reported.saturating_sub(2048),
+        1001..=2047 => reported - 2048,
         _ => reported,
     }
 }
@@ -241,7 +241,7 @@ fn density_probe(client: &mut Client, info: &mut init::TableInfo) {
     }
     let mut counts = Vec::with_capacity(offsets.len());
     for off in &offsets {
-        let hi = off.saturating_add(PROBE_W - 1);
+        let hi = window_end(*off, PROBE_W);
         match client.query_one(
             &format!("SELECT COUNT(*) FROM {rel} WHERE {kq} BETWEEN {off} AND {hi}"),
             &[],
@@ -332,13 +332,19 @@ pub(super) fn answers() -> init::InitEngine {
 
 #[cfg(test)]
 mod tests {
-    use super::LEADING_BTREE_KEY_SQL;
+    use crate::source::postgres::init::LEADING_BTREE_KEY_SQL;
 
     /// A catalog row keeps its name, type, nullability and declared digits.
     #[test]
     fn a_catalog_row_is_the_column_it_describes() {
         let of = |nullable, digits, keys| {
-            super::declared_column("amount".into(), "numeric".into(), nullable, digits, keys)
+            crate::source::postgres::init::declared_column(
+                "amount".into(),
+                "numeric".into(),
+                nullable,
+                digits,
+                keys,
+            )
         };
         let c = of("YES", (Some(5), Some(2046)), (true, false));
         assert_eq!(
@@ -355,7 +361,7 @@ mod tests {
     /// A scale PostgreSQL reports in 11 bits is read back as the negative one it was declared with.
     #[test]
     fn a_reported_scale_is_the_declared_one() {
-        let declared = [0, 7, 1000, 2046, 1048].map(super::declared_scale);
+        let declared = [0, 7, 1000, 2046, 1048].map(crate::source::postgres::init::declared_scale);
         assert_eq!(declared, [0, 7, 1000, -2, -1000]);
     }
 

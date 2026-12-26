@@ -69,7 +69,7 @@ pub(crate) fn wire_to_big_decimal(wire: &[u8]) -> Option<BigDecimal> {
     let sign_field = cur.read_u16::<BigEndian>().ok()?;
     let _display_scale = cur.read_u16::<BigEndian>().ok()?;
 
-    if wire.len().checked_sub(8)? < ndigits.saturating_mul(2) {
+    if wire.len().checked_sub(8)? < ndigits * 2 {
         return None;
     }
 
@@ -101,7 +101,7 @@ pub(crate) fn wire_to_big_decimal(wire: &[u8]) -> Option<BigDecimal> {
 
     #[expect(clippy::as_conversions)]
     let scale = ((limbs.len() as i64) - i64::from(weight) - 1) * 4;
-    let mut cents = Vec::<u8>::with_capacity(limbs.len().saturating_mul(2));
+    let mut cents = Vec::<u8>::with_capacity(limbs.len() * 2);
     for limb in limbs {
         #[expect(clippy::as_conversions)]
         cents.push((limb / 100) as u8);
@@ -314,7 +314,7 @@ mod tests {
 
 #[cfg(test)]
 mod renderer_twins {
-    use super::numeric_wire_plain_at_display_scale;
+    use crate::source::pg_numeric_wire::numeric_wire_plain_at_display_scale;
     use crate::types::decimal_plain;
 
     /// The PG `numeric` wire payload for `unscaled * 10^-scale` with display scale `scale`.

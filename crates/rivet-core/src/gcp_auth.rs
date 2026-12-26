@@ -334,7 +334,7 @@ impl ServiceAccountKey {
         let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
         // SecOps: an encoding failure must not carry the library's error text
         // upward — see `encoding_key` for why the underlying error is dropped.
-        let token = jsonwebtoken::encode(&header, claims, &key).map_err(|_| {
+        let token = jsonwebtoken::encode(&header, claims, &key).map_err(|_may_quote_the_key| {
             crate::error::coded(
                 crate::error::codes::DEST_CREDENTIALS_INVALID,
                 format!(
@@ -355,7 +355,7 @@ impl ServiceAccountKey {
     /// at fault, which is everything an operator needs to fix it.
     fn encoding_key(&self) -> Result<jsonwebtoken::EncodingKey> {
         jsonwebtoken::EncodingKey::from_rsa_pem(self.private_key_pem.expose().as_bytes()).map_err(
-            |_| {
+            |_may_quote_the_key| {
                 crate::error::coded(
                     crate::error::codes::DEST_CREDENTIALS_INVALID,
                     format!(
@@ -444,7 +444,7 @@ impl SharedToken {
         let stopped = self.stopped.lock().expect("ADC stop memory poisoned");
         let stop = stopped.as_ref()?;
         let in_force = stop.code.id == crate::error::codes::DEST_CREDENTIALS_INVALID.id
-            || now.saturating_duration_since(stop.at) < TRANSIENT_STOP_MEMORY;
+            || now.checked_duration_since(stop.at).unwrap_or_default() < TRANSIENT_STOP_MEMORY;
         seeded!(
             "token-grant-asked-again-by-opendal-retries",
             false,
@@ -591,8 +591,9 @@ impl ProvideCredential for AdcUserTokenLoader {
             .or_code(&codes::DEST_CREDENTIALS_INVALID)
             .map_err(refused)?;
         let minted = self.live_token(&client).await.map_err(refused)?;
-        let left =
-            Duration::from_secs(minted.expires_in_secs).saturating_sub(minted.minted_at.elapsed());
+        let left = Duration::from_secs(minted.expires_in_secs)
+            .checked_sub(minted.minted_at.elapsed())
+            .unwrap_or_default();
         let expires_at = reqsign::time::Timestamp::now()
             .checked_add(left)
             .ok_or_else(|| {
@@ -612,8 +613,8 @@ impl ProvideCredential for AdcUserTokenLoader {
 /// validity still has more than [`REFRESH_THRESHOLD`] of life left at `now`.
 fn token_still_fresh(minted_at: Instant, expires_in_secs: u64, now: Instant) -> bool {
     let lifetime = Duration::from_secs(expires_in_secs);
-    let age = now.saturating_duration_since(minted_at);
-    lifetime.saturating_sub(age) > REFRESH_THRESHOLD
+    let age = now.checked_duration_since(minted_at).unwrap_or_default();
+    lifetime > age + REFRESH_THRESHOLD
 }
 
 /// Why one grant request to the token endpoint failed.

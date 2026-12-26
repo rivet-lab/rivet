@@ -2,13 +2,13 @@
 
 use std::path::Path;
 
-use super::manifest_writer;
-use super::summary::RunSummary;
-use super::unit_driver::ReachPhase as _;
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::manifest::{ManifestInconsistency, part_id_after};
+use crate::pipeline::manifest_writer;
+use crate::pipeline::summary::RunSummary;
+use crate::pipeline::unit_driver::ReachPhase as _;
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 
@@ -39,7 +39,7 @@ pub(in crate::pipeline) fn adopt_part(
     summary.bytes_written = bytes;
     summary.files_produced += 1;
     summary.files_committed += 1;
-    summary.files_adopted += 1;
+    summary.adopted.insert(part.path.clone());
     summary.manifest_parts.push(part);
     Ok(true)
 }
@@ -63,7 +63,7 @@ pub(crate) struct Observations {
     /// The run's dest schema (first non-empty page/sink wins).
     pub(in crate::pipeline) drift_schema: Option<arrow::datatypes::Schema>,
     /// Max observed byte length per column (shape-drift warn input).
-    pub(in crate::pipeline) column_max_bytes: std::collections::HashMap<String, u64>,
+    pub(in crate::pipeline) column_max_bytes: std::collections::BTreeMap<String, u64>,
     /// What the sink measured against the `quality:` rules; graded once at the seam.
     pub(in crate::pipeline) quality: crate::quality::QualityTracker,
 }
@@ -408,7 +408,7 @@ pub(crate) fn record_part(
     unit: UnitId,
 ) -> bool {
     if seeded!("file-log-row-before-the-file-write-boundary", false, true) {
-        super::UnitPhase::FileWrite.reach();
+        crate::pipeline::UnitPhase::FileWrite.reach();
     }
 
     let recorded = manifest_writer::record_committed_part_with_fingerprint(
@@ -476,9 +476,9 @@ pub(crate) fn record_part(
     }
 
     if seeded!("file-log-row-before-the-file-write-boundary", true, false) {
-        super::UnitPhase::FileWrite.reach();
+        crate::pipeline::UnitPhase::FileWrite.reach();
     }
-    super::UnitPhase::ManifestUpdate.reach();
+    crate::pipeline::UnitPhase::ManifestUpdate.reach();
     deduped
 }
 
@@ -680,8 +680,8 @@ pub(crate) mod tests {
             "an empty contribution still covers its unit"
         );
 
-        let s1: std::collections::HashMap<String, u64> = [("t".to_string(), 100u64)].into();
-        let s2: std::collections::HashMap<String, u64> = [("t".to_string(), 40u64)].into();
+        let s1: std::collections::BTreeMap<String, u64> = [("t".to_string(), 100u64)].into();
+        let s2: std::collections::BTreeMap<String, u64> = [("t".to_string(), 40u64)].into();
         for column_max_bytes in [s1, s2] {
             led.observe(Observations {
                 column_max_bytes,
@@ -1111,7 +1111,7 @@ pub(crate) mod tests {
             let err = adopt_part(&mut full, bad).unwrap_err();
             crate::error::assert_coded(&err, "RIVET_DEST_CONTROL_ARTIFACT_INVALID", 5);
             assert_eq!(
-                (full.total_rows, full.files_adopted),
+                (full.total_rows, full.adopted.len()),
                 (1, 0),
                 "nothing adopted"
             );
@@ -1125,7 +1125,7 @@ pub(crate) mod tests {
             (
                 summary.total_rows,
                 summary.files_committed,
-                summary.files_adopted
+                summary.adopted.len()
             ),
             (50, 1, 1)
         );

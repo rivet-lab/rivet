@@ -42,7 +42,7 @@ pub fn max_rss_bytes_in(report: &str) -> Option<u64> {
             let kib: u64 = kib.trim().parse().ok()?;
             return label
                 .starts_with("Maximum resident set size")
-                .then(|| kib.saturating_mul(1024));
+                .then(|| kib * 1024);
         }
         let (bytes, label) = line.split_once(char::is_whitespace)?;
         (label.trim() == "maximum resident set size")

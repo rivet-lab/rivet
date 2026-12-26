@@ -6,6 +6,8 @@ use crate::destination::Destination;
 use crate::error::Result;
 use crate::manifest::{MANIFEST_FILENAME, QUARANTINE_PREFIX, RunManifest};
 use crate::pipeline::RunSummary;
+use crate::pipeline::chunked::part_keys;
+use crate::pipeline::commit;
 use crate::pipeline::resume_decisions::{ResumeDecision, build_resume_plan};
 use crate::pipeline::validate_manifest::{MANIFEST_MAX_BYTES, read_capped};
 use crate::plan::ResolvedRunPlan;
@@ -90,9 +92,10 @@ pub(crate) fn prune_superseded_attempts(
             p.path
         );
         summary.total_rows -= p.rows;
-        summary.bytes_written = summary.bytes_written.saturating_sub(p.size_bytes);
-        summary.files_produced = summary.files_produced.saturating_sub(1);
-        summary.files_committed = summary.files_committed.saturating_sub(1);
+        summary.bytes_written -= p.size_bytes;
+        summary.files_produced -= 1;
+        summary.files_committed -= 1;
+        summary.adopted.remove(&p.path);
     }
     pruned.into_iter().map(|p| p.path).collect()
 }
@@ -212,7 +215,7 @@ pub(crate) fn rehydrate_manifest_parts_probed(
         next_id = crate::manifest::part_id_after(next_id)?;
         #[expect(clippy::as_conversions)]
         let (rows, bytes) = (f.row_count, f.bytes.max(0) as u64);
-        let adopted = super::super::commit::adopt_part(
+        let adopted = commit::adopt_part(
             summary,
             crate::manifest::ManifestPart {
                 part_id: next_id,
@@ -286,7 +289,7 @@ pub(crate) fn apply_m8_resume_decisions(
             );
             let mut stats = M8Stats::default();
             let present = present_basenames(&*dest);
-            let content = super::part_keys::ContentCheck::of(plan, &*dest);
+            let content = part_keys::ContentCheck::of(plan, &*dest);
             rehydrate_and_reset(
                 state,
                 run_id,
@@ -331,7 +334,7 @@ pub(crate) fn apply_m8_resume_decisions(
         );
         let mut stats = M8Stats::default();
         let present = present_basenames(&*dest);
-        let content = super::part_keys::ContentCheck::of(plan, &*dest);
+        let content = part_keys::ContentCheck::of(plan, &*dest);
         rehydrate_and_reset(
             state,
             run_id,
@@ -450,7 +453,7 @@ pub(crate) fn apply_m8_resume_decisions(
         &*dest,
         summary,
         present_basenames(&*dest).as_ref(),
-        super::part_keys::ContentCheck::of(plan, &*dest).as_ref(),
+        part_keys::ContentCheck::of(plan, &*dest).as_ref(),
         &mut stats,
     )?;
 
@@ -519,7 +522,7 @@ fn rehydrate_and_reset(
     dest: &dyn Destination,
     summary: &mut RunSummary,
     present: Option<&Listed>,
-    content: Option<&super::part_keys::ContentCheck<'_>>,
+    content: Option<&part_keys::ContentCheck<'_>>,
     stats: &mut M8Stats,
 ) -> Result<usize> {
     let listed = present;
@@ -638,6 +641,7 @@ fn quarantine_move(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::pipeline::chunked::part_keys;
     use crate::plan::test_support::test_plan;
     use crate::state::FilePart;
 
@@ -1420,7 +1424,7 @@ pub(crate) mod tests {
             (
                 summary.total_rows,
                 summary.files_committed,
-                summary.files_adopted
+                summary.adopted.len()
             ),
             (50, 2, 2),
             "a Skip adopts the prior parts into every counter, like file_log rehydration"
@@ -1708,9 +1712,9 @@ pub(crate) mod tests {
             strategy: crate::plan::ExtractionStrategy::Snapshot,
             ..plan.clone()
         };
-        assert!(super::super::part_keys::ContentCheck::of(&by_size, &dest).is_none());
-        assert!(super::super::part_keys::ContentCheck::of(&snapshot, &dest).is_none());
-        let content = super::super::part_keys::ContentCheck::of(&plan, &dest);
+        assert!(part_keys::ContentCheck::of(&by_size, &dest).is_none());
+        assert!(part_keys::ContentCheck::of(&snapshot, &dest).is_none());
+        let content = part_keys::ContentCheck::of(&plan, &dest);
         assert!(content.is_some());
 
         let present = listing_basenames(&dest.list_prefix("").unwrap());
@@ -2036,11 +2040,12 @@ pub(crate) mod tests {
                 run_id,
                 String::from("orders"),
             );
-            summary.manifest_parts.push(m8_part(unlogged, 10, 5));
-            summary.total_rows = 10;
+            crate::pipeline::commit::adopt_part(&mut summary, m8_part(unlogged, 10, 5)).unwrap();
 
             let stats = apply_m8_resume_decisions(&state, run_id, &plan, &mut summary).unwrap();
 
+            summary.files_committed += 1;
+            assert_eq!(summary.files_committed_here(), 1, "{manifest_run:?}");
             assert!(summary.manifest_parts.is_empty(), "{manifest_run:?}");
             assert_eq!(summary.total_rows, 0, "{manifest_run:?}");
             assert_eq!(stats.reset_for_rewrite, 1, "{manifest_run:?}");

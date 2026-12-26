@@ -1,9 +1,9 @@
 //! The engine x capability cells every consumer of the capability seam reads: the config probe that exercises a capability and the seam's answer for it.
 
-use super::ExportMode;
-use super::capability::Capability;
-use super::capability::{EngineCapabilities as _, RunnerCapabilities as _};
-use super::load::LoadTargetKind;
+use crate::config::ExportMode;
+use crate::config::capability::Capability;
+use crate::config::capability::{EngineCapabilities as _, RunnerCapabilities as _};
+use crate::config::load::LoadTargetKind;
 use crate::engine::SourceType;
 use crate::runner::BatchRunner;
 

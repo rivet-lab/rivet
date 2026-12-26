@@ -1,9 +1,9 @@
 //! Readiness is owned by the stand entry (ADR-0043 H2): a port held by another server is DOWN naming both identities on every engine with a reader, and every stand container declares its health.
 
-use super::need;
-use super::stand::readiness::{Down, Readiness, Version, outside_registry, require_open, tcp_open};
-use super::stand::{self, Entry, Stand, Subject};
-use super::stand_registry_guard::env;
+use crate::need;
+use crate::stand::readiness::{Down, Readiness, Version, outside_registry, require_open, tcp_open};
+use crate::stand::{self, Entry, Stand, Subject};
+use crate::stand_registry_guard::env;
 use mongodb::bson::{self, Document, doc};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -52,7 +52,7 @@ fn read_after_length(
         u32::from_le_bytes(len)
     };
     let len = usize::try_from(len).map_err(io::Error::other)?;
-    let mut body = vec![0u8; len.saturating_sub(4)];
+    let mut body = vec![0u8; len.max(4) - 4];
     socket.read_exact(&mut body)?;
     Ok(body)
 }

@@ -1,5 +1,6 @@
 //! A loopback TCP forwarder in front of a stand service: the same server at another address.
 
+use crate::common::runner;
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -133,8 +134,9 @@ fn relay(
         let mut carried = 0;
         while let Ok(n) = std::io::Read::read(&mut from, &mut buf) {
             let left = budget.as_ref().map_or(usize::MAX, |b| b.load(SeqCst));
-            if n > left.saturating_sub(carried) {
-                let _ = std::io::Write::write_all(&mut to, &buf[..left.saturating_sub(carried)]);
+            let room = left - carried.min(left);
+            if n > room {
+                let _ = std::io::Write::write_all(&mut to, &buf[..room]);
                 break;
             }
             carried += n;
@@ -153,7 +155,7 @@ fn relay(
 /// Source connections one `rivet run --config cfg` opens through `forward`; its exit is asserted, and nothing but the run is counted.
 pub fn connections_opened_by_run(forward: &TcpForward, cfg: &std::path::Path) -> usize {
     let before = forward.accepted();
-    let (_, out) = super::runner::output_of(&mut super::runner::rivet_command(
+    let (_, out) = runner::output_of(&mut runner::rivet_command(
         &["run", "--config", cfg.to_str().unwrap()],
         &[],
     ));

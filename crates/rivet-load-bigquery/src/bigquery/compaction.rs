@@ -17,7 +17,7 @@ pub(crate) struct RangeBound {
 
 /// `__rivet_t.k = __rivet_s.k AND …` over the key columns.
 fn key_join(pk: &[&str]) -> String {
-    key_equality(&super::BigQuery, "__rivet_t", "__rivet_s", pk)
+    key_equality(&crate::bigquery::BigQuery, "__rivet_t", "__rivet_s", pk)
 }
 
 /// The partition column over every row a compaction can touch, as one column `v`.
@@ -315,7 +315,7 @@ pub(crate) fn compact_merge_filtered_sql(
     filter: &MergeFilter,
     deleted_flag: bool,
 ) -> String {
-    let wh = &super::BigQuery;
+    let wh = &crate::bigquery::BigQuery;
     let winners = winners_sql(wh, changes_fqtn, pk, order, &filter.predicate(""));
     let on_keys = key_join(pk);
     let on_bound = match filter {
@@ -493,13 +493,13 @@ pub(crate) fn plan_compact_merges(
                 merges.push(merge(None, None));
                 return Ok(merges);
             }
-            let step = interval.saturating_mul(4000).max(1);
+            let step = (*interval).max(1).checked_mul(4000);
             let all_hi = hi_i
                 .checked_add(1)
                 .map_or_else(String::new, |h| h.to_string());
             let mut from = lo_i;
             loop {
-                let to = from.checked_add(step);
+                let to = step.and_then(|step| from.checked_add(step));
                 let bound = RangeBound {
                     column: col.to_string(),
                     lo: from.to_string(),

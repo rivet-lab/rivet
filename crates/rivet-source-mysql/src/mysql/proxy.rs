@@ -152,7 +152,8 @@ pub(super) fn warn_proxy_kind(kind: MysqlProxyKind) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MysqlProxyKind, classify_mysql_proxy};
+    use crate::mysql::proxy;
+    use crate::mysql::proxy::{MysqlProxyKind, classify_mysql_proxy};
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
     use mysql::prelude::Queryable;
 
@@ -165,7 +166,7 @@ mod tests {
             MysqlProxyKind::Multiplexed,
         ] {
             let message = kind.warn_message().unwrap();
-            super::warn_proxy_kind(kind);
+            proxy::warn_proxy_kind(kind);
             assert!(
                 !captured_warnings_mentioning(message).is_empty(),
                 "{kind:?}"
@@ -363,10 +364,10 @@ mod tests {
                 .1
         };
         let before = scanned(&mut c);
-        assert_eq!(super::detect_proxy_on_conn(&mut c), MysqlProxyKind::Direct);
+        assert_eq!(proxy::detect_proxy_on_conn(&mut c), MysqlProxyKind::Direct);
         let rows = scanned(&mut c) - before;
         assert!(rows < 50, "the proxy probe scanned {rows} rows");
-        let (comment, proxy) = super::proxy_globals(&mut c);
+        let (comment, proxy) = proxy::proxy_globals(&mut c);
         assert!(comment.is_some_and(|v| v.contains("MySQL")) && proxy.is_none());
     }
 }

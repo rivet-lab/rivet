@@ -165,7 +165,7 @@ fn cdc_concurrent_writers_capture_converges_to_source_state() {
     }
 
     // The truth: the source table's final state.
-    let source: HashMap<i64, (i64, String)> = c
+    let source: std::collections::BTreeMap<i64, (i64, String)> = c
         .query_map(
             format!("SELECT id, v, w FROM {tbl} ORDER BY id"),
             |(id, v, w)| (id, (v, w)),
@@ -401,7 +401,7 @@ fn cdc_crash_before_manifest_loses_nothing_on_a_manifest_driven_read() {
 /// `Success` manifest (run-unique `manifest-<run_id>.json` copies included), never
 /// an orphan parquet that no manifest references.
 fn manifest_driven_int_ids(out: &std::path::Path) -> std::collections::HashSet<i64> {
-    let mut declared: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut declared: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for e in std::fs::read_dir(out).unwrap() {
         let p = e.unwrap().path();
         let name = p

@@ -3005,6 +3005,44 @@ seeds:
       lib:
         cells: ["lib:only_a_committed_open_ended_last_range_leaves_a_tail_to_read"]
 
+  - name: resumed-keyset-trusts-its-stored-ranges
+    class: a resumed parallel keyset run reads the ranges its state holds even when they leave a hole in the key span or count a committed range twice
+    history: "2026-12-26, sabotage row corrupt_keyset_range_rows - a deleted pending range left 193 of 200 rows and a raised lower bound 195, exit 0 on main on every SQL engine"
+    scope: source
+    switch: resumed-keyset-trusts-its-stored-ranges
+    engines:
+      postgres:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_postgres]
+      mysql:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_mysql]
+      mssql:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_mssql]
+      mongo:
+        na: "a MongoDB parallel read keeps no per-range checkpoint (`keyset_range` is written by the SQL keyset runner only)"
+      oracle:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_oracle]
+      lib:
+        cells: ["lib:a_damaged_range_set_starts_a_fresh_pass_and_a_moved_cursor_does_not"]
+
+  - name: resumed-keyset-trusts-its-done-marks
+    class: a resumed parallel keyset run skips a range marked done that logged no part
+    history: "2026-12-26, sabotage row corrupt_keyset_range_rows - a pending range marked done left 194 of 200 rows, exit 0 on main"
+    scope: source
+    switch: resumed-keyset-trusts-its-done-marks
+    engines:
+      postgres:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_postgres]
+      mysql:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_mysql]
+      mssql:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_mssql]
+      mongo:
+        na: "a MongoDB parallel read keeps no per-range checkpoint (`keyset_range` is written by the SQL keyset runner only)"
+      oracle:
+        cells: [a_resume_over_edited_keyset_ranges_delivers_or_refuses_oracle]
+      lib:
+        cells: ["lib:a_range_marked_done_without_a_part_is_read_again"]
+
   - name: cursor-continued-into-another-destination
     class: an export that continues from a stored cursor keeps it when its destination or its format was edited, so the new location holds only the rows past the cursor
     history: "2026-10-08, sabotage rows edit_destination_path_incremental and edit_format_incremental - a moved `destination.path` held 3 of 43 rows under a success manifest, and a changed `format` left parquet and csv parts in one prefix, exit 0 on main 95bef44a and on v0.31.0"
@@ -5945,6 +5983,26 @@ seeds:
         na: "the capture-instance catalog (cdc.captured_columns) and the server's refusal of a reader of an over-wide instance are SQL Server only; Oracle has no capture instance"
       mongo:
         na: "the capture-instance catalog (cdc.captured_columns) and the server's refusal of a reader of an over-wide instance are SQL Server only; MongoDB has no capture instance"
+
+  - name: mssql-computed-column-read-as-stored
+    class: "a computed column of a captured SQL Server table is read from the change table, which holds NULL for it: every inserted, updated and deleted row carries NULL there at exit 0, and a table keyed by such a column cannot be loaded"
+    history: "2026-12-26 - rows wrong in ClickHouse with the built binary of main 8b8f2dd4, persisted or not, also through a config `rivet init` wrote; v0.34.0 the same"
+    scope: source
+    switch: mssql-computed-column-read-as-stored
+    engines:
+      mssql:
+        cells:
+          - a_sql_server_computed_column_loads_as_the_source_has_it
+          - a_stream_its_login_may_not_read_is_refused_by_every_command_mssql
+          - "lib:only_a_table_with_a_computed_column_is_polled_by_name"
+      postgres:
+        na: "no change table: a stored generated column is sent in the row image or read through test_decoding, a separate defect"
+      mysql:
+        na: "the binlog row image holds generated columns, STORED and VIRTUAL"
+      oracle:
+        na: "a stream over a virtual column is refused by name"
+      mongo:
+        na: "a document store: the engine has no computed columns"
 
   - name: column-grants-mssql-every-column-read-as-readable
     class: "the readable set of a SQL Server table under `columns_from: grants` is every column of `sys.columns` instead of the columns HAS_PERMS_BY_NAME allows: the explicit column list names a hidden column and the server denies the read (or the change stream compares against the wrong set)"
@@ -11338,6 +11396,25 @@ seeds:
       mongo:
         na: "no replication slot: the command answers that nothing changed"
 
+  - name: pgoutput-leaves-generated-columns-out
+    class: "a PostgreSQL stream over a table with a STORED generated column takes a `pgoutput` slot, which leaves such a column out before PostgreSQL 18: every inserted and updated row carries NULL there at exit 0, and a delete by such a key carries no key"
+    history: "2026-12-25 - seen with the built binary of main 55cb9f5 on PostgreSQL 14, 17 and 18; v0.34.0 read through `test_decoding` and was right"
+    scope: source
+    switch: pgoutput-leaves-generated-columns-out
+    engines:
+      postgres:
+        cells:
+          - a_postgres_stored_generated_column_loads_as_the_source_has_it
+          - "lib:live_a_stored_generated_column_arrives_with_its_value"
+      mysql:
+        na: "the binlog row image holds generated columns, STORED and VIRTUAL"
+      mssql:
+        na: "no publication: a computed column is NULL in the change table itself, a separate defect"
+      oracle:
+        na: "no publication: a stream over a virtual column is refused by name"
+      mongo:
+        na: "a document store: the engine has no generated columns"
+
   - name: source-key-password-cut-by-its-text
     class: "the state key is cut from a URL after its passwords are masked, and the mask of a password that holds `;pwd=` swallows the `@` and the server behind it: two servers or databases share one key, cursor and interrupted run, and the second loses the rows below the first one's cursor at exit 0"
     history: "2026-12-25 - issue #1321; rows lost with the built binary of main c72aaf02 on PostgreSQL, MySQL and SQL Server, a false stop on Oracle; also in v0.34.0"
@@ -11413,6 +11490,33 @@ seeds:
           - a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo
           - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
 
+
+  - name: run-history-read-by-export-name
+    class: "a reader of an export's run history asks by the export's name alone, so the runs of another source under the same name are estimated from and graded as this source's: `validate` reports a lost delivery (exit 3) for a source that never delivered there"
+    history: "2026-12-26 - pull request 1467, reproduced on main 5ad186a9: validate exit 3 with RIVET_VERIFY_DELIVERY_ABSENT, and check estimated about 60 rows for a table of 10"
+    scope: source
+    switch: run-history-read-by-export-name
+    engines:
+      postgres:
+        cells:
+          - validate_calls_a_delivery_lost_only_for_its_own_source_postgres
+          - "lib:every_history_reader_leaves_out_the_runs_of_another_source"
+      mysql:
+        cells:
+          - validate_calls_a_delivery_lost_only_for_its_own_source_mysql
+          - "lib:every_history_reader_leaves_out_the_runs_of_another_source"
+      mssql:
+        cells:
+          - validate_calls_a_delivery_lost_only_for_its_own_source_mssql
+          - "lib:every_history_reader_leaves_out_the_runs_of_another_source"
+      oracle:
+        cells:
+          - validate_calls_a_delivery_lost_only_for_its_own_source_oracle
+          - "lib:every_history_reader_leaves_out_the_runs_of_another_source"
+      mongo:
+        cells:
+          - validate_calls_a_delivery_lost_only_for_its_own_source_mongo
+          - "lib:every_history_reader_leaves_out_the_runs_of_another_source"
 
   - name: pg-fetch-sized-without-rounding
     class: "a FETCH is sized by the plain row width while the server rounds each held row up to a power of two, so every FETCH outgrows `work_mem` and the source writes the table to temp files"

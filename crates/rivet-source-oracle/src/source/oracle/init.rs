@@ -387,7 +387,7 @@ mod tests {
                 .to_vec()
         };
         let mut asked = Vec::new();
-        let why = super::cdc_unmineable("APP", "T", |sql| {
+        let why = crate::source::oracle::init::cdc_unmineable("APP", "T", |sql| {
             asked.push(sql.to_string());
             Ok(if sql == version {
                 vec![vec![Some("19".to_string())]]
@@ -405,7 +405,7 @@ mod tests {
             asked[0].contains("'APP'") && asked[0].contains("'T'"),
             "{asked:?}"
         );
-        let none = super::cdc_unmineable("APP", "T", |sql| {
+        let none = crate::source::oracle::init::cdc_unmineable("APP", "T", |sql| {
             Ok(if sql == version {
                 vec![vec![Some("19".to_string())]]
             } else {
@@ -423,22 +423,31 @@ mod tests {
                 .to_vec()
         };
         let mineable = [row("ID", "NUMBER", "NO", "NO")];
-        assert_eq!(super::unmineable_of("APP", "T", &mineable, 19), None);
+        assert_eq!(
+            crate::source::oracle::init::unmineable_of("APP", "T", &mineable, 19),
+            None
+        );
         let cases = [
             (row("B", "BLOB", "NO", "NO"), "B BLOB"),
             (row("V", "NUMBER", "NO", "YES"), "V (a virtual column"),
             (row("ID", "NUMBER", "YES", "NO"), "ID (an identity column"),
         ];
         for (r, says) in cases {
-            let why = super::unmineable_of("APP", "T", &[row("K", "NUMBER", "NO", "NO"), r], 19)
-                .expect("an unmineable table");
+            let why = crate::source::oracle::init::unmineable_of(
+                "APP",
+                "T",
+                &[row("K", "NUMBER", "NO", "NO"), r],
+                19,
+            )
+            .expect("an unmineable table");
             assert!(why.starts_with("oracle cdc: `APP.T`"), "{why}");
             assert!(why.contains(says), "{why}");
         }
         let wide: Vec<_> = (0..=300)
             .map(|i| row(&format!("C{i}"), "NUMBER", "NO", "NO"))
             .collect();
-        let why = super::unmineable_of("APP", "T", &wide, 19).expect("too many columns");
+        let why = crate::source::oracle::init::unmineable_of("APP", "T", &wide, 19)
+            .expect("too many columns");
         assert!(why.contains("301 columns"), "{why}");
     }
 
@@ -455,7 +464,8 @@ mod tests {
             ]
         };
         let rows = [row("ID", "NUMBER"), row("BODY", "BLOB")];
-        let why = super::unmineable_of("APP", "DOCS", &rows, 19).expect("a BLOB is refused");
+        let why = crate::source::oracle::init::unmineable_of("APP", "DOCS", &rows, 19)
+            .expect("a BLOB is refused");
         let catalog: Vec<_> = rows
             .iter()
             .map(|r| crate::source::oracle::cdc::catalog_column(r))
@@ -463,7 +473,10 @@ mod tests {
         let refusal = crate::source::oracle::cdc::refuse_unmineable("APP", "DOCS", &catalog, 19)
             .expect_err("the capture refuses it too");
         assert_eq!(format!("{refusal}"), why);
-        assert_eq!(super::unmineable_of("APP", "DOCS", &rows[..1], 19), None);
+        assert_eq!(
+            crate::source::oracle::init::unmineable_of("APP", "DOCS", &rows[..1], 19),
+            None
+        );
     }
 
     use super::*;

@@ -1,7 +1,9 @@
 //! Replays the MySQL statement-truth corpus through the QUERY-event readers of the binlog reader, with and without the grants policy.
 
-use super::cdc::{QueryRefusal, QueryText, captured_databases, query_refusal, statement_frame};
-use super::statement::SqlMode;
+use crate::mysql::cdc::{
+    QueryRefusal, QueryText, captured_databases, query_refusal, statement_frame,
+};
+use crate::mysql::statement::SqlMode;
 use crate::source::statement_truth::{
     Class, Corpus, Direction, Known, Row, corpora, ledger_failures, per_item,
 };

@@ -793,7 +793,7 @@ fn split_outside_braces(spec: &str) -> Vec<&str> {
     for (at, c) in spec.char_indices() {
         match c {
             '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
+            '}' => depth -= usize::from(depth > 0),
             ':' if depth == 0 => {
                 parts.push(spec.get(start..at).unwrap_or(""));
                 start = at + 1;
@@ -1168,7 +1168,7 @@ impl Entry {
         };
         text.parse()
             .map(Some)
-            .map_err(|_| bad(&self.service, var, &text))
+            .map_err(|_not_a_port| bad(&self.service, var, &text))
     }
 
     /// The host port of the primary endpoint with the process's `port_env` override applied; a refused override stops the test.

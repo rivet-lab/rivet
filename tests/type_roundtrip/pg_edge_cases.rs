@@ -29,7 +29,7 @@ use postgres::NoTls;
 use crate::common::need::*;
 use crate::common::*;
 
-use super::edge_bodies::*;
+use crate::edge_bodies::*;
 
 /// Creates a PG table from inline DDL and runs a parquet export of it; returns the container-side glob and the raw `Output`, success not asserted.
 fn pg_edge_export(
@@ -162,7 +162,7 @@ fn pg_edge_decimal_negative_scale_without_override_is_delivered_as_the_servers_t
         if path.extension().is_none_or(|e| e != "parquet") {
             continue;
         }
-        let (schema, batches) = super::helpers::read_parquet_batches(&path);
+        let (schema, batches) = crate::helpers::read_parquet_batches(&path);
         assert_eq!(
             schema.field_with_name("d").unwrap().data_type(),
             &DataType::Utf8

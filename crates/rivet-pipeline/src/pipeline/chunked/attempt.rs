@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::error::Result;
 use crate::pipeline::RunSummary;
+use crate::pipeline::chunked;
 use crate::pipeline::retry::{Attempt, RetryClass, classify_error, retry_backoff_ms, should_retry};
 use crate::plan::ResolvedRunPlan;
 
@@ -18,12 +19,8 @@ pub(super) struct RetryTally {
 impl RetryTally {
     /// Add the counts to the summary and zero them.
     pub(super) fn fold_into(&self, summary: &mut RunSummary) {
-        summary.retries = summary
-            .retries
-            .saturating_add(self.retries.swap(0, Ordering::Relaxed));
-        summary.reconnects = summary
-            .reconnects
-            .saturating_add(self.reconnects.swap(0, Ordering::Relaxed));
+        summary.retries += self.retries.swap(0, Ordering::Relaxed);
+        summary.reconnects += self.reconnects.swap(0, Ordering::Relaxed);
     }
 }
 
@@ -34,7 +31,7 @@ pub(super) fn reuses_idle_connection(attempt: u32) -> bool {
 
 /// A source for `attempt`: an idle connection on the first, a fresh one on a retry.
 pub(super) fn open_for_attempt(
-    idle: &super::IdleSources,
+    idle: &chunked::IdleSources,
     cfg: &crate::config::SourceConfig,
     attempt: u32,
 ) -> Result<Box<dyn crate::source::Source>> {
