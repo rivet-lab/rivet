@@ -2103,7 +2103,7 @@ pub(crate) mod codes {
         pub const STATE_MIGRATION_LOCKED: Code = environment(
             "RIVET_STATE_MIGRATION_LOCKED",
             Retry::Always,
-            "wait for the other rivet process migrating this state database to finish, then run again",
+            "wait for the other rivet process migrating this state database, or the program that keeps it open, to finish, then run again",
         );
         /// A destination or file-writer invariant did not hold.
         pub const INTERNAL_DEST_INVARIANT: Code = internal(

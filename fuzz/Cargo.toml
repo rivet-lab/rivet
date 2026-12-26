@@ -17,7 +17,7 @@ libfuzzer-sys = "0.4"
 [dependencies.rivet-cli]
 path = ".."
 default-features = false
-features = ["fuzzing"]
+features = ["fuzzing", "oracle"]
 
 [[bin]]
 name = "config_from_yaml"
@@ -57,6 +57,20 @@ bench = false
 [[bin]]
 name = "redact_text"
 path = "fuzz_targets/redact_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pg_pgoutput"
+path = "fuzz_targets/pg_pgoutput.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oracle_mine_value"
+path = "fuzz_targets/oracle_mine_value.rs"
 test = false
 doc = false
 bench = false
