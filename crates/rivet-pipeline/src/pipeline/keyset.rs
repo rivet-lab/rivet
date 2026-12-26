@@ -2074,6 +2074,8 @@ mod tests {
             file_name: format!("e_x_pk_w{index}_0.parquet"),
             rows: 3,
             bytes: 30,
+            content_fingerprint: String::new(),
+            content_md5: String::new(),
         };
         st.commit_keyset_range("run", "e", (0, Some("4")), &[part(0)], "parquet", None)
             .unwrap();
