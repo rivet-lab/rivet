@@ -4412,7 +4412,6 @@ dependencies = [
  "mysql",
  "parquet",
  "proptest",
- "reqwest",
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-env",
