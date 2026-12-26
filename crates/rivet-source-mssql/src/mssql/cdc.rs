@@ -1,8 +1,6 @@
 //! SQL Server CDC adapter — `cdc.*` change-table poll → canonical [`cdc::ChangeEvent`].
 #![allow(dead_code)]
 
-use std::collections::VecDeque;
-
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde_json::json;
 use tiberius::{Client, ColumnData, Row};
@@ -20,6 +18,7 @@ use super::partition_switch::{
 use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
+use crate::source::cdc::tx_buffer::Committed;
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, DrainMode, MSSQL_CDC_HINT, Position, with_setup_hint,
@@ -139,24 +138,6 @@ pub(crate) fn row_image_verdict(
     }
 }
 
-/// The first column of a query's rows as text; none when the login may not read what it names, an error when the server did not answer.
-fn first_column_on(
-    rt: &tokio::runtime::Runtime,
-    client: &mut Client<Compat<TcpStream>>,
-    sql: String,
-) -> Result<Vec<String>> {
-    let read = first_rows(rt, client, &sql);
-    let rows = match read {
-        Ok(rows) => rows,
-        Err(e) if is_denied(e.code()) => return Ok(Vec::new()),
-        Err(e) => return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT)),
-    };
-    Ok(rows
-        .iter()
-        .filter_map(|r| r.get::<&str, _>(0).map(str::to_string))
-        .collect())
-}
-
 /// The row-image verdict of a capture instance from the answers of `ask`, counting columns only when `count_columns`.
 fn row_image_with(
     ask: &mut dyn FnMut(String) -> Result<Vec<String>>,
@@ -206,16 +187,10 @@ pub(crate) fn refuse_unmet_prerequisites(
         identity: None,
     };
     let cfg = MssqlCdcConfig::of(url, capture_instance, fresh, tls)?;
-    let rt = crate::source::driver_runtime(
-        "mssql cdc",
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build(),
-    )?;
-    let mut client = rt.block_on(connect(&cfg, tls))?;
-    captured_relation(&rt, &mut client, capture_instance, tables)?;
+    let mut session = Session::open(&cfg, tls)?;
+    captured_relation(&mut session, capture_instance, tables)?;
     refuse_partial_with(
-        &mut |sql| first_column_on(&rt, &mut client, sql),
+        &mut |sql| session.first_column(&sql),
         capture_instance,
         columns_from_grants,
     )
@@ -266,7 +241,7 @@ CDC change-table retention (the cleanup job removed it). Resuming would silently
 }
 
 /// The rows of the answer of [`types_sql`], whichever of its reads gave them.
-fn types_in(sets: &[Vec<tiberius::Row>]) -> Types {
+fn types_in(sets: &[Vec<Row>]) -> Types {
     let rows: Vec<Column> = sets
         .iter()
         .flatten()
@@ -632,38 +607,133 @@ fn classify_source_object(
 }
 
 pub(crate) struct MssqlChangeStream {
-    rt: tokio::runtime::Runtime,
-    client: Client<Compat<TcpStream>>,
-    capture_instance: String,
-    schema: String,
-    table: String,
-    /// Internal read cursor — advanced per bounded batch so the next poll reads the following window.
-    from_lsn: Option<String>,
+    session: Session,
+    relation: Relation,
+    window: Window,
     /// The database's identity at open, recorded into every checkpoint.
     identity: Option<DbIdentity>,
-    pending: VecDeque<ChangeEvent>,
     /// Where an oversized poll batch's tail goes.
     spill_dir: Option<std::path::PathBuf>,
-    /// A spilled batch tail, still being handed out.
-    spooled: Option<crate::source::cdc::tx_buffer::SpooledTail>,
-    /// Max changes to pull per poll — bounds drain memory to O(batch) instead of O(total change-table window).
-    batch_limit: i64,
-    /// A poll that returns no rows has drained the window up to the current max LSN.
-    exhausted: bool,
+    /// The changes of the last poll not handed out yet.
+    held: Committed,
+    types: TypeWatch,
     /// The login may not read `cdc.ddl_history`; the operator was told once.
     switches_unread: bool,
-    /// The captured columns' types when the last poll was read.
-    types_seen: Option<Types>,
-    /// The login may not read `cdc.captured_columns`; the operator was told once.
-    types_unread: bool,
-    /// Open-time max-LSN ceiling (bare hex) for a bounded run.
-    bound: Option<String>,
     /// The grants the run resolved before its anchor.
     readable: Option<
         std::sync::Arc<std::collections::HashMap<String, crate::source::cdc::ReadableColumns>>,
     >,
     /// The columns `columns:` declares text, read as a batch export reads them.
     declared_text: crate::source::cdc::DeclaredText,
+}
+
+/// The stream's connection and the runtime that drives it.
+struct Session {
+    rt: tokio::runtime::Runtime,
+    client: Client<Compat<TcpStream>>,
+}
+
+impl Session {
+    /// Connect to the server of `cfg`.
+    fn open(cfg: &MssqlCdcConfig, tls: Option<&TlsConfig>) -> Result<Self> {
+        let rt = crate::source::driver_runtime(
+            "mssql cdc",
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build(),
+        )?;
+        let client = rt.block_on(connect(cfg, tls))?;
+        Ok(Self { rt, client })
+    }
+
+    /// The rows of `sql`.
+    fn rows(&mut self, sql: &str) -> std::result::Result<Vec<Row>, tiberius::error::Error> {
+        let Self { rt, client } = self;
+        first_rows(rt, client, sql)
+    }
+
+    /// The rows of every answer of the batch `sql`.
+    fn sets(&mut self, sql: &str) -> std::result::Result<Vec<Vec<Row>>, tiberius::error::Error> {
+        let Self { rt, client } = self;
+        all_rows(rt, client, sql)
+    }
+
+    /// The first column of the rows of `sql` as text; none when the login may not read what it names, an error when the server did not answer.
+    fn first_column(&mut self, sql: &str) -> Result<Vec<String>> {
+        let rows = match self.rows(sql) {
+            Ok(rows) => rows,
+            Err(e) if is_denied(e.code()) => return Ok(Vec::new()),
+            Err(e) => return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT)),
+        };
+        Ok(rows
+            .iter()
+            .filter_map(|r| r.get::<&str, _>(0).map(str::to_string))
+            .collect())
+    }
+}
+
+/// The capture instance a stream polls and the table it captures.
+struct Relation {
+    capture_instance: String,
+    schema: String,
+    table: String,
+}
+
+impl Relation {
+    /// Whether the config's `configured` table is the captured one.
+    fn is(&self, configured: &str) -> bool {
+        crate::source::cdc::sink::table_matches(
+            crate::config::SourceType::Mssql,
+            configured,
+            &self.schema,
+            &self.table,
+        )
+    }
+}
+
+/// The part of the change table still to read.
+struct Window {
+    /// Internal read cursor — advanced per bounded batch so the next poll reads the following window.
+    from_lsn: Option<String>,
+    /// Open-time max-LSN ceiling (bare hex) for a bounded run.
+    bound: Option<String>,
+    /// Max changes to pull per poll — bounds drain memory to O(batch) instead of O(total change-table window).
+    batch_limit: i64,
+    /// A poll that returns no rows has drained the window up to the current max LSN.
+    exhausted: bool,
+}
+
+impl Window {
+    /// The statement that reads the next batch of `capture_instance`.
+    fn poll_sql(&self, capture_instance: &str) -> String {
+        let from_expr = match &self.from_lsn {
+            Some(hex) => after(hex),
+            None => format!("sys.fn_cdc_get_min_lsn('{capture_instance}')"),
+        };
+        fill_sql(Poll {
+            ci: capture_instance,
+            from_expr: &from_expr,
+            batch: self.batch_limit,
+            bound: self.bound.as_deref(),
+        })
+    }
+
+    /// Move past a batch that ended at `last`; a batch without rows drained the window.
+    fn advance(&mut self, last: Option<String>) {
+        match last {
+            Some(lsn) => self.from_lsn = Some(lsn),
+            None => self.exhausted = true,
+        }
+    }
+}
+
+/// What the stream knows of the captured columns' types.
+#[derive(Default)]
+struct TypeWatch {
+    /// The types when the last poll was read.
+    seen: Option<Types>,
+    /// The login may not read `cdc.captured_columns`; the operator was told once.
+    unread: bool,
 }
 
 /// Whether the stream reads column `name` of wire type `ct` as the server's text: a type no Arrow type holds, or a rendered type `columns:` declares text.
@@ -705,11 +775,7 @@ impl MssqlCdcConfig {
 fn connect_to_resume(
     cfg: &MssqlCdcConfig,
     tls: Option<&TlsConfig>,
-) -> Result<(
-    tokio::runtime::Runtime,
-    Client<Compat<TcpStream>>,
-    Option<DbIdentity>,
-)> {
+) -> Result<(Session, Option<DbIdentity>)> {
     if !cfg
         .capture_instance
         .bytes()
@@ -728,18 +794,12 @@ fn connect_to_resume(
             format!("mssql cdc: malformed resume LSN {lsn:?}"),
         ));
     }
-    let rt = crate::source::driver_runtime(
-        "mssql cdc",
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build(),
-    )?;
-    let mut client = rt.block_on(connect(cfg, tls))?;
-    let identity = rt.block_on(db_identity(&mut client))?;
+    let mut session = Session::open(cfg, tls)?;
+    let identity = session.rt.block_on(db_identity(&mut session.client))?;
     if cfg.from_lsn.is_some() {
         identity_verdict(cfg.checkpoint_identity.as_ref(), identity.as_ref()).enforce()?;
     }
-    Ok((rt, client, identity))
+    Ok((session, identity))
 }
 
 /// Refuse a checkpoint whose position the capture instance no longer holds, asked as the first poll asks it.
@@ -753,7 +813,7 @@ pub(crate) fn refuse_a_lost_position(
         return Ok(());
     };
     let cfg = MssqlCdcConfig::of(url, capture_instance, resume, tls)?;
-    let (rt, mut client, _) = connect_to_resume(&cfg, tls)?;
+    let (Session { rt, mut client }, _) = connect_to_resume(&cfg, tls)?;
     let ask = format!(
         "{} {}",
         poll_floor(capture_instance, &after(&lsn)),
@@ -766,11 +826,10 @@ pub(crate) fn refuse_a_lost_position(
 
 /// The relation capture instance `ci` emits changes for, refused when the database has no such instance or it follows none of `tables`.
 fn captured_relation(
-    rt: &tokio::runtime::Runtime,
-    client: &mut Client<Compat<TcpStream>>,
+    Session { rt, client }: &mut Session,
     ci: &str,
     tables: &[String],
-) -> Result<(String, String)> {
+) -> Result<Relation> {
     let row = rt.block_on(async {
         client
             .query(
@@ -799,17 +858,14 @@ fn captured_relation(
             .map(|(s, t)| (s.to_string(), t.to_string()))
             .unwrap_or_else(|| (String::new(), ci.to_string()))
     });
+    let relation = Relation {
+        capture_instance: ci.to_string(),
+        schema,
+        table,
+    };
 
-    if !tables.is_empty()
-        && !tables.iter().any(|c| {
-            crate::source::cdc::sink::table_matches(
-                crate::config::SourceType::Mssql,
-                c,
-                &schema,
-                &table,
-            )
-        })
-    {
+    if !tables.is_empty() && !tables.iter().any(|c| relation.is(c)) {
+        let Relation { schema, table, .. } = &relation;
         crate::rivet_bail!(
             crate::error::codes::CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH,
             "sqlserver cdc: capture instance '{}' emits changes for `{}.{}` (from \
@@ -825,7 +881,34 @@ fn captured_relation(
             table
         );
     }
-    Ok((schema, table))
+    Ok(relation)
+}
+
+/// The log end now (bare hex): what a bounded run drains up to.
+fn open_bound(Session { rt, client }: &mut Session) -> Result<Option<String>> {
+    let max: Option<String> = rt.block_on(async {
+        Ok::<_, anyhow::Error>(
+            client
+                .query(
+                    "SELECT CONVERT(varchar(24), sys.fn_cdc_get_max_lsn(), 1)",
+                    &[],
+                )
+                .await?
+                .into_row()
+                .await?
+                .and_then(|r| r.get::<&str, _>(0).map(|s| s.to_string())),
+        )
+    })?;
+    let max = max.map(|s| s.trim_start_matches("0x").to_ascii_lowercase());
+    if let Some(hex) = &max
+        && (hex.is_empty() || hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        crate::rivet_bail!(
+            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+            "mssql cdc: malformed open-time max LSN {hex:?}"
+        );
+    }
+    Ok(max)
 }
 
 impl MssqlChangeStream {
@@ -837,59 +920,26 @@ impl MssqlChangeStream {
         mode: DrainMode,
         configured_tables: &[String],
     ) -> Result<Self> {
-        let (rt, mut client, identity) = connect_to_resume(cfg, tls)?;
-        let from_lsn = cfg.from_lsn.clone();
-
-        let ci = &cfg.capture_instance;
-        let (schema, table) = captured_relation(&rt, &mut client, ci, configured_tables)?;
-
-        let bound = if mode.is_bounded() {
-            let max: Option<String> = rt.block_on(async {
-                Ok::<_, anyhow::Error>(
-                    client
-                        .query(
-                            "SELECT CONVERT(varchar(24), sys.fn_cdc_get_max_lsn(), 1)",
-                            &[],
-                        )
-                        .await?
-                        .into_row()
-                        .await?
-                        .and_then(|r| r.get::<&str, _>(0).map(|s| s.to_string())),
-                )
-            })?;
-            let max = max.map(|s| s.trim_start_matches("0x").to_ascii_lowercase());
-            if let Some(hex) = &max
-                && (hex.is_empty()
-                    || hex.len() % 2 != 0
-                    || !hex.bytes().all(|b| b.is_ascii_hexdigit()))
-            {
-                crate::rivet_bail!(
-                    crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-                    "mssql cdc: malformed open-time max LSN {hex:?}"
-                );
-            }
-            max
-        } else {
-            None
+        let (mut session, identity) = connect_to_resume(cfg, tls)?;
+        let relation = captured_relation(&mut session, &cfg.capture_instance, configured_tables)?;
+        let bound = match mode.is_bounded() {
+            true => open_bound(&mut session)?,
+            false => None,
         };
-        #[expect(clippy::as_conversions)]
         Ok(Self {
-            rt,
-            client,
-            capture_instance: cfg.capture_instance.clone(),
-            schema,
-            table,
-            from_lsn,
+            session,
+            relation,
+            window: Window {
+                from_lsn: cfg.from_lsn.clone(),
+                bound,
+                batch_limit: i64::try_from(peek.rows_capped())?,
+                exhausted: false,
+            },
             identity,
-            pending: VecDeque::new(),
             spill_dir: None,
-            spooled: None,
-            batch_limit: peek.rows_capped() as i64,
-            exhausted: false,
+            held: Committed::default(),
+            types: TypeWatch::default(),
             switches_unread: false,
-            types_seen: None,
-            types_unread: false,
-            bound,
             readable: None,
             declared_text: crate::source::cdc::DeclaredText::default(),
         })
@@ -943,7 +993,7 @@ impl MssqlChangeStream {
         };
         let mut configured: Vec<String> = resolved.keys().cloned().collect();
         configured.sort();
-        let Self { rt, client, .. } = self;
+        let Session { rt, client } = &mut self.session;
         let now = crate::mssql::column_grants::readable_now(rt, client, &configured)?;
         match crate::source::column_grants::first_grants_change(&configured, &resolved, &now) {
             Some(why) => Err(crate::error::coded(
@@ -963,14 +1013,17 @@ impl MssqlChangeStream {
         if self.switches_unread {
             return Ok(());
         }
-        let sql = history_sql(&self.capture_instance, self.from_lsn.as_deref());
-        let Self { rt, client, .. } = self;
-        let read = first_rows(rt, client, &sql);
-        let history = match read {
+        let Relation {
+            capture_instance,
+            schema,
+            table,
+        } = &self.relation;
+        let sql = history_sql(capture_instance, self.window.from_lsn.as_deref());
+        let history = match self.session.rows(&sql) {
             Ok(history) => history,
             Err(e) if is_denied(e.code()) => {
                 self.switches_unread = true;
-                log::warn!(target: "rivet::source::mssql::cdc", "{}", unread_warning(&self.schema, &self.table));
+                log::warn!(target: "rivet::source::mssql::cdc", "{}", unread_warning(schema, table));
                 return Ok(());
             }
             Err(e) => return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT)),
@@ -982,25 +1035,25 @@ impl MssqlChangeStream {
             })
         });
         match first_switch(history) {
-            Some(switch) => Err(refusal(&self.schema, &self.table, &switch)),
+            Some(switch) => Err(refusal(schema, table, &switch)),
             None => Ok(()),
         }
     }
 
     /// The rows of one poll, read again until the change table holds them under the columns' types now.
     fn read_settled(&mut self, sql: &str) -> Result<Vec<tiberius::Row>> {
-        if self.types_seen.is_none() {
-            self.types_seen = self.captured_types()?;
+        if self.types.seen.is_none() {
+            self.types.seen = self.captured_types()?;
         }
         for _ in 0..STEPS {
-            let rows = self.read_poll(sql)?;
-            if rows.is_empty() || self.types_unread {
+            let rows = self.session.rows(sql).map_err(poll_failure)?;
+            if rows.is_empty() || self.types.unread {
                 return Ok(rows);
             }
             let now = self.captured_types()?;
             let behind = now.as_ref().is_some_and(|t| !t.behind.is_empty());
-            let settled = !behind && now == self.types_seen;
-            self.types_seen = now;
+            let settled = !behind && now == self.types.seen;
+            self.types.seen = now;
             if settled || seeded!("cdc-retyped-cell-lands-as-written", true, false) {
                 return Ok(rows);
             }
@@ -1008,130 +1061,55 @@ impl MssqlChangeStream {
                 std::thread::sleep(STEP);
             }
         }
-        let behind = self.types_seen.take().map_or(Vec::new(), |t| t.behind);
+        let behind = self.types.seen.take().map_or(Vec::new(), |t| t.behind);
         Err(super::capture_lag::refusal(
-            &self.schema,
-            &self.table,
+            &self.relation.schema,
+            &self.relation.table,
             &behind,
         ))
     }
 
     /// The types of the captured columns now, `None` once the login may not read them: the server denies the change table's side and leaves the table's out.
     fn captured_types(&mut self) -> Result<Option<Types>> {
-        if self.types_unread {
+        if self.types.unread {
             return Ok(None);
         }
-        let sql = types_sql(&self.capture_instance);
-        let Self { rt, client, .. } = self;
-        let read = all_rows(rt, client, &sql);
-        match read.map(|sets| types_in(&sets)) {
+        let sql = types_sql(&self.relation.capture_instance);
+        match self.session.sets(&sql).map(|sets| types_in(&sets)) {
             Ok(types) if !types.is_empty() => return Ok(Some(types)),
             Err(e) if !is_denied(e.code()) => {
                 return Err(with_setup_hint(e.into(), MSSQL_CDC_HINT));
             }
             Ok(_) | Err(_) => {}
         }
-        self.types_unread = true;
-        log::warn!(target: "rivet::source::mssql::cdc", "{}", super::capture_lag::unread_warning(&self.schema, &self.table));
+        self.types.unread = true;
+        log::warn!(target: "rivet::source::mssql::cdc", "{}", super::capture_lag::unread_warning(&self.relation.schema, &self.relation.table));
         Ok(None)
     }
 
-    /// The rows of one poll as the change table holds them.
-    fn read_poll(&mut self, sql: &str) -> Result<Vec<tiberius::Row>> {
-        let Self { rt, client, .. } = self;
-        first_rows(rt, client, sql).map_err(poll_failure)
-    }
-
-    /// Poll ONE **bounded batch** of the change table into `pending`.
+    /// Poll ONE **bounded batch** of the change table into `held`.
     fn fill(&mut self) -> Result<()> {
         self.refuse_grants_moved()?;
-        let ci = self.capture_instance.clone();
-        let from_expr = match &self.from_lsn {
-            Some(hex) => after(hex),
-            None => format!("sys.fn_cdc_get_min_lsn('{ci}')"),
-        };
-        let sql = fill_sql(Poll {
-            ci: &ci,
-            from_expr: &from_expr,
-            batch: self.batch_limit,
-            bound: self.bound.as_deref(),
-        });
+        let sql = self.window.poll_sql(&self.relation.capture_instance);
         let rows = self.read_settled(&sql)?;
         self.refuse_a_partition_switch()?;
-        let declared_text = self.declared_text.columns(&self.table);
         let mut max_lsn: Option<String> = None;
         let mut batch =
             crate::source::cdc::tx_buffer::TxBuffer::new(&TX_TERMS, self.spill_dir.clone());
         for r in &rows {
-            let mut op_code = 0i32;
-            let mut lsn = String::new();
-            let mut values: Vec<RivetValue> = Vec::new();
-            let mut names: Vec<String> = Vec::new();
-            let mut types: Vec<String> = Vec::new();
-            for (idx, (col, data)) in r.cells().enumerate() {
-                match col.name() {
-                    "__$operation" => {
-                        if let ColumnData::I32(Some(v)) = data {
-                            op_code = *v;
-                        }
-                    }
-                    "__$start_lsn" => {
-                        if let ColumnData::Binary(Some(b)) = data {
-                            lsn = hex_bytes(b);
-                        }
-                    }
-                    n if n.starts_with("__$") => {}
-                    n => {
-                        names.push(n.to_string());
-                        let ct = col.column_type();
-                        if self.bound.is_none() {
-                            types.push(format!("{ct:?}"));
-                        }
-                        values.push(if reads_as_text(ct, n, declared_text) {
-                            match cell_text(data) {
-                                Some(t) => RivetValue::Bytes(t.into_bytes()),
-                                None => cell_fallthrough(data)?,
-                            }
-                        } else {
-                            cell_to_rivet(r, idx, data)?
-                        });
-                    }
-                }
+            let (lsn, change) = self.change_of(r)?;
+            if let Some(ev) = change {
+                batch.push(ev, crate::source::cdc::spill::encode_event, &lsn)?;
             }
             if !lsn.is_empty() {
-                max_lsn = Some(lsn.clone());
+                max_lsn = Some(lsn);
             }
-            let Some(op) = map_op(op_code) else { continue };
-            refuse_legacy_lob_delete(op, r, &self.schema, &self.table)?;
-            let (before, after) = if op.values_live_in_before() {
-                (Some(values), None)
-            } else {
-                (None, Some(values))
-            };
-            let ev = ChangeEvent {
-                op,
-                schema: self.schema.clone(),
-                table: self.table.clone(),
-                before,
-                after,
-                position: Position::new(json!({ "lsn": lsn })),
-                committed: false,
-                image_types: self.bound.is_none().then(|| std::sync::Arc::from(types)),
-                image_names: Some(std::sync::Arc::from(names)),
-                seq: 0,
-                poison: None,
-                row_id: None,
-                before_names: None,
-                before_poison: None,
-                image_labels: None,
-            };
-            batch.push(ev, crate::source::cdc::spill::encode_event, &lsn)?;
         }
         let (evs, spooled) = batch.close_groups(
             crate::source::cdc::spill::decode_event,
             &max_lsn.as_deref().unwrap_or(""),
         )?;
-        self.pending.extend(seeded!(
+        let evs = seeded!(
             "committed-every-event",
             evs.into_iter()
                 .map(|mut e| {
@@ -1140,13 +1118,79 @@ impl MssqlChangeStream {
                 })
                 .collect::<Vec<_>>(),
             evs
-        ));
-        self.spooled = spooled;
-        match max_lsn {
-            Some(l) => self.from_lsn = Some(l),
-            None => self.exhausted = true,
-        }
+        );
+        self.held.hold(evs, spooled);
+        self.window.advance(max_lsn);
         Ok(())
+    }
+
+    /// The LSN of change-table row `r` and the change it holds; no change for an update's old image.
+    fn change_of(&self, r: &Row) -> Result<(String, Option<ChangeEvent>)> {
+        let Relation { schema, table, .. } = &self.relation;
+        let declared_text = self.declared_text.columns(table);
+        let typed = self.window.bound.is_none();
+        let mut op_code = 0i32;
+        let mut lsn = String::new();
+        let mut values: Vec<RivetValue> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        let mut types: Vec<String> = Vec::new();
+        for (idx, (col, data)) in r.cells().enumerate() {
+            match col.name() {
+                "__$operation" => {
+                    if let ColumnData::I32(Some(v)) = data {
+                        op_code = *v;
+                    }
+                }
+                "__$start_lsn" => {
+                    if let ColumnData::Binary(Some(b)) = data {
+                        lsn = hex_bytes(b);
+                    }
+                }
+                n if n.starts_with("__$") => {}
+                n => {
+                    names.push(n.to_string());
+                    let ct = col.column_type();
+                    if typed {
+                        types.push(format!("{ct:?}"));
+                    }
+                    values.push(if reads_as_text(ct, n, declared_text) {
+                        match cell_text(data) {
+                            Some(t) => RivetValue::Bytes(t.into_bytes()),
+                            None => cell_fallthrough(data)?,
+                        }
+                    } else {
+                        cell_to_rivet(r, idx, data)?
+                    });
+                }
+            }
+        }
+        let Some(op) = map_op(op_code) else {
+            return Ok((lsn, None));
+        };
+        refuse_legacy_lob_delete(op, r, schema, table)?;
+        let (before, after) = if op.values_live_in_before() {
+            (Some(values), None)
+        } else {
+            (None, Some(values))
+        };
+        let change = ChangeEvent {
+            op,
+            schema: schema.clone(),
+            table: table.clone(),
+            before,
+            after,
+            position: Position::new(json!({ "lsn": lsn })),
+            committed: false,
+            image_types: typed.then(|| std::sync::Arc::from(types)),
+            image_names: Some(std::sync::Arc::from(names)),
+            seq: 0,
+            poison: None,
+            row_id: None,
+            before_names: None,
+            before_poison: None,
+            image_labels: None,
+        };
+        Ok((lsn, Some(change)))
     }
 
     /// The number of columns the run may deliver of this stream's table; `None` without `columns_from: grants`.
@@ -1154,23 +1198,22 @@ impl MssqlChangeStream {
         self.readable
             .as_ref()?
             .iter()
-            .find(|(cfg, _)| {
-                crate::source::cdc::sink::table_matches(
-                    crate::config::SourceType::Mssql,
-                    cfg,
-                    &self.schema,
-                    &self.table,
-                )
-            })
+            .find(|(configured, _)| self.relation.is(configured))
             .map(|(_, r)| r.columns.len())
     }
+}
 
-    /// One row of a spilled tail, group-aware: `committed` comes from the row that FOLLOWS it, which is why the tail reads one record ahead.
-    fn next_spooled(&mut self) -> Result<Option<ChangeEvent>> {
-        crate::source::cdc::tx_buffer::replay(
-            &mut self.spooled,
-            crate::source::cdc::spill::decode_event,
-        )
+#[cfg(feature = "seeded")]
+impl MssqlChangeStream {
+    /// Whether `next` is the delete half of a key move whose insert follows it.
+    fn opens_a_key_move(&self, next: &Option<Result<ChangeEvent>>) -> bool {
+        let Some(Ok(ev)) = next else {
+            return false;
+        };
+        ev.op == ChangeOp::Delete
+            && self.held.first().is_some_and(|n| {
+                n.op == ChangeOp::Insert && n.table == ev.table && n.position == ev.position
+            })
     }
 }
 
@@ -1181,15 +1224,10 @@ impl ChangeStream for MssqlChangeStream {
             return Ok(RowImage::Whole);
         }
         let readable = self.readable_count();
-        let Self {
-            rt,
-            client,
-            capture_instance,
-            ..
-        } = self;
+        let session = &mut self.session;
         row_image_with(
-            &mut |sql| first_column_on(rt, client, sql),
-            capture_instance,
+            &mut |sql| session.first_column(&sql),
+            &self.relation.capture_instance,
             readable,
             true,
         )
@@ -1205,13 +1243,10 @@ impl ChangeStream for MssqlChangeStream {
 
     /// The capture instance names its source object in `cdc.change_tables`, so this engine ALWAYS knows the real pair.
     fn resolved_identity(&self, configured: &str) -> Option<(String, String)> {
-        crate::source::cdc::sink::table_matches(
-            crate::config::SourceType::Mssql,
-            configured,
-            &self.schema,
-            &self.table,
-        )
-        .then(|| (self.schema.clone(), self.table.clone()))
+        let Relation { schema, table, .. } = &self.relation;
+        self.relation
+            .is(configured)
+            .then(|| (schema.clone(), table.clone()))
     }
 
     fn checkpoint_of(
@@ -1222,43 +1257,36 @@ impl ChangeStream for MssqlChangeStream {
     }
 
     fn drained_frontier(&self) -> Option<crate::source::cdc::Position> {
-        drained_frontier(
-            self.exhausted,
-            self.bound.as_deref(),
-            self.from_lsn.as_deref(),
-        )
-        .map(|lsn| Position::new(json!({ "lsn": lsn })))
+        let Window {
+            exhausted,
+            bound,
+            from_lsn,
+            ..
+        } = &self.window;
+        drained_frontier(*exhausted, bound.as_deref(), from_lsn.as_deref())
+            .map(|lsn| Position::new(json!({ "lsn": lsn })))
     }
 
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
-        while self.pending.is_empty() && self.spooled.is_none() && !self.exhausted {
-            if let Err(e) = self.fill() {
-                return Some(Err(e));
-            }
-        }
-        if let Some(ev) = self.pending.pop_front() {
+        loop {
+            let next = self.held.next(crate::source::cdc::spill::decode_event);
             if seeded!(
                 "pk-move-without-delete-mssql",
-                ev.op == crate::source::cdc::ChangeOp::Delete
-                    && self.pending.front().is_some_and(|n| {
-                        n.op == crate::source::cdc::ChangeOp::Insert
-                            && n.table == ev.table
-                            && n.position == ev.position
-                    }),
+                self.opens_a_key_move(&next),
                 false
             ) {
-                return self.next_change();
+                continue;
             }
-            return Some(Ok(ev));
-        }
-        if self.spooled.is_some() {
-            match self.next_spooled() {
-                Ok(Some(ev)) => return Some(Ok(ev)),
-                Ok(None) => return self.next_change(),
-                Err(e) => return Some(Err(e)),
+            match next {
+                Some(handed) => return Some(handed),
+                None if self.window.exhausted => return None,
+                None => {
+                    if let Err(e) = self.fill() {
+                        return Some(Err(e));
+                    }
+                }
             }
         }
-        None
     }
 
     fn retention_warnings(&mut self) -> Vec<String> {
