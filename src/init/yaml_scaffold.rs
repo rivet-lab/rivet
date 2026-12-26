@@ -1902,6 +1902,9 @@ mod tests {
         assert_eq!(memory_capped_parallel(4, 4096, 256), 2);
         assert_eq!(memory_capped_parallel(4, 4096, 2048), 4);
         assert_eq!(memory_capped_parallel(4, 65_536, 1), 1);
+        let two = 2 * per_worker_rss_mb(4096) + 16;
+        assert_eq!(memory_capped_parallel(4, 4096, two), 2);
+        assert_eq!(memory_capped_parallel(4, 4096, two - 1), 1);
     }
 
     /// A `public` table that the login does not find by its bare name is written with its schema in every mode.
@@ -3868,6 +3871,15 @@ mod tests {
             yaml.contains("slot: rivet_orders") && !yaml.contains("rivet_Orders"),
             "{yaml}"
         );
+    }
+
+    /// A `#` inside brackets is text, and one after them, closed or unmatched, starts the comment.
+    #[test]
+    fn a_comment_starts_after_the_brackets_it_follows() {
+        let at = |line| crate::init::yaml_scaffold::comment_split(line);
+        assert_eq!(at("a: [1 # 2] # note"), Some(("a: [1 # 2] ", "note")));
+        assert_eq!(at("a: 1] # note"), Some(("a: 1] ", "note")));
+        assert_eq!(at("a: [1 # 2"), None);
     }
 
     /// The comment wrapper must not read a ` #` inside an engine's identifier quotes as a YAML comment.
