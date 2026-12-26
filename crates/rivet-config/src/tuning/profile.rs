@@ -4,7 +4,9 @@ use arrow::datatypes::SchemaRef;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::memory::{DEFAULT_BATCH_TARGET_MB, compute_batch_size_from_memory, estimate_row_bytes};
+use crate::tuning::memory::{
+    DEFAULT_BATCH_TARGET_MB, compute_batch_size_from_memory, estimate_row_bytes,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceTuning {

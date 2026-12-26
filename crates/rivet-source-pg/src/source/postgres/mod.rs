@@ -640,7 +640,7 @@ struct Batches<'a> {
     schema: Option<SchemaRef>,
     max_value_bytes: Option<usize>,
     portion: FirstBatch,
-    sink: &'a mut dyn super::BatchSink,
+    sink: &'a mut dyn crate::source::BatchSink,
 }
 
 impl Batches<'_> {
@@ -1209,7 +1209,7 @@ mod tests {
     #[test]
     fn a_comment_and_a_dollar_string_are_as_long_as_the_server_reads_them() {
         for (sql, len) in [("/* /**/ */x", 10), ("/**/x", 4), ("/* open", 7), ("/*", 2)] {
-            assert_eq!(super::block_comment(sql), len, "{sql}");
+            assert_eq!(crate::source::postgres::block_comment(sql), len, "{sql}");
         }
         for (sql, len) in [
             ("$$a$$ b", 5),
@@ -1217,7 +1217,7 @@ mod tests {
             ("$q$open", 7),
             ("$1 + 1", 0),
         ] {
-            assert_eq!(super::dollar_string(sql), len, "{sql}");
+            assert_eq!(crate::source::postgres::dollar_string(sql), len, "{sql}");
         }
     }
 
@@ -1241,7 +1241,10 @@ mod tests {
             ("SELECT $a$open;", ""),
             ("SELECT /* open;", ""),
         ] {
-            assert_eq!(super::one_statement(&format!("{sql}{rest}")), sql);
+            assert_eq!(
+                crate::source::postgres::one_statement(&format!("{sql}{rest}")),
+                sql
+            );
         }
     }
 
@@ -1278,9 +1281,9 @@ mod tests {
                 .map(|i| vec![Some(i.to_be_bytes().to_vec())])
                 .collect(),
         }]));
-        let mut client = super::connect_client(&url, None).unwrap();
+        let mut client = crate::source::postgres::connect_client(&url, None).unwrap();
         let mut sink = Seen::default();
-        let read = super::pg_run_export(
+        let read = crate::source::postgres::pg_run_export(
             &mut client,
             "SELECT id FROM t",
             &crate::tuning::SourceTuning::from_config(Some(tuning)),
@@ -1361,9 +1364,9 @@ mod tests {
             throttle_ms: Some(0),
             ..Default::default()
         };
-        let mut client = super::connect_client(&url, None).unwrap();
+        let mut client = crate::source::postgres::connect_client(&url, None).unwrap();
         let mut sink = Seen::default();
-        let read = super::pg_run_export(
+        let read = crate::source::postgres::pg_run_export(
             &mut client,
             "SELECT t FROM t",
             &crate::tuning::SourceTuning::from_config(Some(&cfg)),
@@ -1508,7 +1511,7 @@ mod tests {
 
     #[test]
     fn a_short_portion_ends_the_read() {
-        use super::is_last_portion;
+        use crate::source::postgres::is_last_portion;
         assert!(is_last_portion(9, 10));
         assert!(
             !is_last_portion(10, 10),
