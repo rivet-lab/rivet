@@ -2882,10 +2882,10 @@ mod representative_failure_tests {
     fn the_worst_typed_failure_is_picked_by_code_class_or_decided_exit() {
         use super::{PreclassifiedExit, worst_typed_failure_idx};
         let transient = || {
-            crate::test_stub::socket_failed(
+            anyhow::Error::uncoded(std::io::Error::new(
                 std::io::ErrorKind::ConnectionReset,
                 "connection reset by peer",
-            )
+            ))
         };
         assert_eq!(worst_typed_failure_idx(&[transient(), transient()]), None);
         let typed: [fn() -> anyhow::Error; 3] = [
