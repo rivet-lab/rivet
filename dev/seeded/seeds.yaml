@@ -9180,6 +9180,145 @@ seeds:
       mongo:
         na: "no LogMiner: the reader takes the column by its position or its catalog name"
 
+  - name: check-skips-the-incremental-read
+    class: "`check` and `doctor` say good over a `settle.column` the table does not have, and `run` refuses"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-incremental-read
+    engines:
+      postgres:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_oracle
+      mongo:
+        na: "a document store has no cursor and no settle window"
+
+  - name: check-skips-the-cursor-case
+    class: "`check` and `doctor` say good over a `cursor_column` spelled in another case, which the server finds and `run` refuses"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-cursor-case
+    engines:
+      postgres:
+        na: "the server itself does not find a name in another case, so the described statement refuses first"
+      mysql:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_mssql
+      oracle:
+        na: "the server itself does not find a name in another case, so the described statement refuses first"
+      mongo:
+        na: "a document store has no cursor"
+
+  - name: check-probe-hides-the-refusal
+    class: "a probe of `check` fails first and hides the code `run` gives the same config"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-probe-hides-the-refusal
+    engines:
+      postgres:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_mysql_url_without_a_database_is_refused_by_every_command_and_by_check_strict
+      mssql:
+        na: "the server finds a name in another case, so no probe of `check` fails on it"
+      oracle:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_oracle
+      mongo:
+        na: "a document store has no cursor"
+
+  - name: check-skips-the-stream-key
+    class: "`check` and `doctor` say good over a change stream whose `load.pk` names a missing column, and `run` refuses"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-stream-key
+    engines:
+      postgres:
+        cells:
+          - a_stream_keyed_by_a_missing_column_is_refused_by_every_command_postgres
+      mysql:
+        cells:
+          - a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mysql
+      mssql:
+        cells:
+          - a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mssql
+      oracle:
+        cells:
+          - a_stream_keyed_by_a_missing_column_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_stream_keyed_by_a_missing_column_is_refused_by_every_command_mongo
+
+  - name: check-skips-the-read-refusal
+    class: "`check` and `doctor` say good over a read the engine itself refuses: a MongoDB `query:`, an Oracle cursor finer than a microsecond"
+    history: "2026-12-25 - the comparison of `check` with `run` over the refusals of the live suite, main 710923f"
+    scope: source
+    switch: check-skips-the-read-refusal
+    engines:
+      postgres:
+        na: "no refusal of its own over the form of a read or the type of a cursor"
+      mysql:
+        na: "no refusal of its own over the form of a read or the type of a cursor"
+      mssql:
+        na: "no refusal of its own over the form of a read or the type of a cursor"
+      oracle:
+        cells:
+          - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_oracle
+      mongo:
+        cells:
+          - a_query_over_a_mongo_collection_is_refused_by_every_command
+
+  - name: config-admits-a-bucketless-store
+    class: "a cloud destination without `bucket` is a valid config, so `plan` exits 0, `doctor` names a failed probe, and only `check`, `run` and `apply` name the missing setting"
+    history: "2026-12-25 - the comparison of `run` with the commands before it, main a7423a2"
+    scope: destination
+    switch: config-admits-a-bucketless-store
+    engines:
+      local:
+        na: "a local directory is written by `path`; it has no bucket setting to leave out"
+      s3:
+        cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
+      gcs:
+        cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
+      azure:
+        cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
+      stdout:
+        na: "stdout is a stream of bytes; it has no bucket setting to leave out"
+      lib:
+        cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
+
+  - name: mysql-check-describes-a-derived-table
+    class: "`check` describes a query as a derived table where the run sends the query itself, so a literal column is typed otherwise than the run delivers it"
+    history: "2026-12-25 - known red since 2026-11-24: `SELECT NULL AS g` passed `check` and the run refused it; `SELECT 1` was reported INT and delivered BIGINT"
+    scope: source
+    switch: mysql-check-describes-a-derived-table
+    engines:
+      postgres:
+        na: "a literal has one type in the statement and in a derived table"
+      mysql:
+        cells:
+          - a_mysql_null_literal_column_is_refused_by_check_like_the_run
+          - source_statement_mappings_mysql
+      mssql:
+        na: "the server describes the statement itself"
+      oracle:
+        na: "the describe call names the statement itself"
+      mongo:
+        na: "a document store has no literal column"
+
   - name: check-run-refusal-split
     class: "check, plan and doctor pass a batch export that run then refuses by code: a column the export's format cannot write (csv of a nested list; parquet of a negative-scale decimal) and a column no Arrow type carries and no `columns:` entry declares, because those two refusals were raised only where run opens its writer or converts a row"
     history: "issues #912 and #918; RED on main 2026-11-19 by the no_silent_null matrix CHECK_RUN_SPLIT verdict (batch full tier: mssql 10 pairs, mysql 19, oracle 19, postgres 24)"
@@ -9189,7 +9328,8 @@ seeds:
       postgres:
         na: "2026-11-24: a PostgreSQL type with no Arrow mapping is delivered as the server's text and an array is always a flat list, so no Postgres column reaches the format refusal or the unmapped refusal (measured: the declared-type cell stays green under the seed); reopens if a Postgres type or a declared override gains an Arrow type csv/parquet cannot write, or if an undeclared unmapped type stops being server text"
       mysql:
-        na: "2026-11-24: the only MySQL column that reaches the unmapped refusal is a NULL literal (SELECT NULL AS g, wire type NULL), which check reads as binary and run refuses RIVET_TYPE_UNSAFE_MAPPING, so its cell is red without the seed (open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run) and cannot grade it; closes when check reads the NULL wire type as run does"
+        cells:
+          - a_mysql_null_literal_column_is_refused_by_check_like_the_run
       mssql:
         na: "2026-11-25: xml is now delivered as text and ColumnType::Null (a typeless NULL, never a table column) is the only SQL Server wire type left without an Arrow mapping, so no SQL Server column reaches the unmapped refusal or the format refusal; reopens if a SQL Server wire type loses its Arrow mapping"
       oracle:
