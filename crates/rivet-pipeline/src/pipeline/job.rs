@@ -1028,7 +1028,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         validated: None,
         schema_changed: None,
         quality_passed: None,
-        error_message: Some(crate::redact::redact_error(err)),
+        error_message: Some(crate::redact::coded_line(err)),
         tuning_profile: "balanced (default)".into(),
         batch_size: 0,
         batch_size_memory_mb: None,
@@ -1430,7 +1430,8 @@ fn promotes_to_success(current_status: &str) -> bool {
 /// Fail `summary` for the manifest gap `why`.
 fn fail_for_manifest_gap(summary: &mut RunSummary, why: &str) {
     summary.status = "failed".into();
-    summary.error_message = Some(crate::redact::redact_secrets(why));
+    let code = crate::error::codes::DEST_MANIFEST_NOT_WRITTEN.id;
+    summary.error_message = Some(format!("[{code}] {}", crate::redact::redact_secrets(why)));
 }
 
 /// Record on the run why its prefix lacks a manifest (`gap`, a failed run) or only its marker (a delivery that keeps the reason).
@@ -1454,7 +1455,7 @@ pub(super) fn report_an_unmarked_delivery_failed(summary: &mut RunSummary, unmar
 /// Mark the run failed by `e`, logging the error with its credentials masked.
 fn mark_failed(summary: &mut RunSummary, kind: &str, e: &anyhow::Error) {
     summary.status = "failed".into();
-    let redacted = crate::redact::redact_error(e);
+    let redacted = crate::redact::coded_line(e);
     summary.error_message = Some(redacted.clone());
     log::error!("{kind} '{}' failed: {redacted}", summary.export_name);
 }
@@ -5091,7 +5092,10 @@ mod tests {
         assert_eq!(recorded(None, Marker::Written), ("success".into(), None));
         assert_eq!(
             recorded(Some("no manifest"), Marker::Written),
-            ("failed".into(), Some("no manifest".into()))
+            (
+                "failed".into(),
+                Some("[RIVET_DEST_MANIFEST_NOT_WRITTEN] no manifest".into())
+            )
         );
     }
 
@@ -5103,7 +5107,7 @@ mod tests {
         assert_eq!(summary.status, "failed");
         assert_eq!(
             summary.error_message.as_deref(),
-            Some("manifest gap: part 3 missing")
+            Some("[RIVET_DEST_MANIFEST_NOT_WRITTEN] manifest gap: part 3 missing")
         );
     }
 

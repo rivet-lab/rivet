@@ -834,9 +834,9 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
         return e;
     }
     let rendered = format!("{e:#}");
-    if let Some(coded) = e.downcast_ref::<crate::error::CodedError>()
+    if let Some(code) = crate::error::registered_code(&e)
         && !matches!(
-            coded.kind(),
+            code.kind,
             crate::error::ErrorKind::Environment(crate::error::Retry::ByCause)
         )
     {

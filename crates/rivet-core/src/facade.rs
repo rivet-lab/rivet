@@ -22,12 +22,13 @@ pub mod error {
     pub use crate::error::oracle_absent;
     pub use crate::error::{
         AbsentObject, CARRIED, Code, Coded, CodedError, ConnectHints, ErrorKind, ExitClass,
-        JobWaitTimeout, ManifestInconsistency, PreclassifiedExit, Refused, Result, Retry,
+        Finding, JobWaitTimeout, ManifestInconsistency, PreclassifiedExit, Refused, Result, Retry,
         StatementDurationTimeout, TlsHandshakeFailed, UnreachableKind, UnreachableTarget,
         absent_object, categorize_source_error, classify_exit, code_of, coded, coded_driver,
-        coded_flat, coded_from, coded_io, coded_over, codes_markdown, error_code, named_code,
-        recoded, registered_code, representative_failure_idx, rule_of, source_error_hint,
-        states_code, unreachable_marker_kind, values_unread_note, worst_typed_failure_idx,
+        coded_flat, coded_from, coded_io, coded_over, codes_markdown, error_code, findings,
+        named_code, recoded, registered_code, representative_failure_idx, rule_of,
+        source_error_hint, states_code, unreachable_marker_kind, values_unread_note,
+        worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::error::{assert_coded, test_error};
@@ -155,7 +156,7 @@ pub mod redact {
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::redact::routed_logger_for_test;
     pub use crate::redact::{
-        LogRoute, error_object, errors_logged, has_keyword_password, install_logger,
+        LogRoute, coded_line, error_object, errors_logged, has_keyword_password, install_logger,
         mask_value_in_output, redact_artifact_url, redact_error, redact_keyword_passwords,
         redact_secrets, redact_url_passwords, redacted_log_line, sanitize_terminal,
     };

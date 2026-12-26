@@ -460,7 +460,7 @@ fn every_statement_of_a_run_keeps_the_time_limits(kind: SourceType) {
     let (table, _guard) = e.create("limits", &columns);
     e.insert_rows(&table, "id, payload", 1..=20_000, |i| format!("({i}, {i})"));
     let bound = std::time::Duration::from_secs(15);
-    let stops = |rig: Rig, exit: i32, what: &str| {
+    let stops = |rig: Rig, exit: i32, code: Option<&str>, what: &str| {
         let out = rig
             .run_with_envs_bounded(&[], bound)
             .unwrap_or_else(|| panic!("{what}: the run outlived its 1 s limit by far"));
@@ -470,6 +470,11 @@ fn every_statement_of_a_run_keeps_the_time_limits(kind: SourceType) {
             "{what}\n{}",
             String::from_utf8_lossy(&out.stderr)
         );
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            code.is_none_or(|c| said.contains(&format!("[{c}]"))),
+            "{what}: the stop must name {code:?}\n{said}"
+        );
     };
     let silent = format!(
         "SELECT COUNT(*) AS id FROM {table} a CROSS JOIN {table} b WHERE a.payload + b.payload > a.id"
@@ -478,6 +483,7 @@ fn every_statement_of_a_run_keeps_the_time_limits(kind: SourceType) {
     stops(
         e.staged(e.rig(&table).query(&silent), "full", &limit),
         1,
+        Some("RIVET_SOURCE_STATEMENT_TIMEOUT"),
         "a query that sends no row",
     );
     let Some(_held) = locked_against_readers(e, &table) else {
@@ -488,7 +494,7 @@ fn every_statement_of_a_run_keeps_the_time_limits(kind: SourceType) {
         ("full", vec![waits]),
         ("chunked", vec![waits, "chunk_by_key: id"]),
     ] {
-        stops(e.staged(e.rig(&table), mode, &lines), 2, mode);
+        stops(e.staged(e.rig(&table), mode, &lines), 2, None, mode);
     }
 }
 

@@ -2222,7 +2222,7 @@ mod tests {
         for (state, code, part) in [
             ("53400", Some(PREREQUISITE), "`max_replication_slots`"),
             ("55006", Some(PREREQUISITE), "Stop that reader"),
-            ("57014", None, "stands: "),
+            ("57014", Some("RIVET_SOURCE_QUERY_FAILED"), "stands: "),
         ] {
             let raised = client
                 .batch_execute(&format!(

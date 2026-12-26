@@ -34,10 +34,9 @@ pub fn run_binary() {
                 fields.insert("code".to_string(), serde_json::json!(c));
             }
             eprintln!("{obj}");
-        } else if let Some(c) = code {
-            eprintln!("Error: [{c}] {msg}");
         } else {
-            eprintln!("Error: {msg}");
+            let line = crate::redact::sanitize_terminal(&crate::redact::coded_line(&e));
+            eprintln!("Error: {line}");
         }
         std::process::exit(exit_class);
     }

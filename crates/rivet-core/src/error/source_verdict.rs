@@ -20,7 +20,7 @@ pub fn states_code(text: &str, code: &str) -> bool {
     text.split(|c: char| !in_a_name(c)).any(|word| word == code)
 }
 
-/// The category of a failed source connect or probe, read from its code, its unreachable marker and then its words.
+/// The category of a failed source connect or probe, read from its code, its type, its unreachable marker and then its words.
 pub fn categorize_source_error(err: &anyhow::Error) -> &'static str {
     if is_config_refusal(err) {
         return "error";
@@ -41,6 +41,9 @@ pub fn categorize_source_error(err: &anyhow::Error) -> &'static str {
         || msg.contains("starting up")
     {
         return "transient";
+    }
+    if crate::error::retry::is_transient(err) {
+        return "connectivity error";
     }
     if msg.contains("password")
         || msg.contains("authentication")
@@ -76,10 +79,11 @@ pub fn source_error_hint(
     }
     let msg = err.to_string().to_lowercase();
 
-    if (msg.contains("tls") && !msg.contains("tls required"))
-        || msg.contains("ssl")
-        || msg.contains("certificate")
-        || msg.contains("handshake")
+    if !crate::error::retry::is_transient(err)
+        && ((msg.contains("tls") && !msg.contains("tls required"))
+            || msg.contains("ssl")
+            || msg.contains("certificate")
+            || msg.contains("handshake"))
     {
         return Some(hints.tls);
     }
@@ -136,6 +140,19 @@ mod tests {
         );
     }
 
+    /// A login the server cut is a matter of the connection, whatever words the driver puts around it.
+    #[test]
+    fn a_cut_login_is_neither_a_wrong_password_nor_a_bad_certificate() {
+        for words in ["login failed", "the TLS handshake"] {
+            let cut =
+                crate::facade::test_stub::socket_failed(std::io::ErrorKind::UnexpectedEof, words);
+            let category = categorize_source_error(&cut);
+            assert_eq!(category, "connectivity error", "{words}");
+            let hint = source_error_hint(category, &cut, HINTS).expect("a hint");
+            assert!(hint.contains("reachability"), "{words}: {hint}");
+        }
+    }
+
     /// A refused plaintext connect is no TLS failure: its text says `TLS required`.
     #[test]
     fn the_tls_policy_refusal_gets_no_tls_hint() {
@@ -162,9 +179,9 @@ mod tests {
         assert_eq!(categorize_source_error(&uncoded), "connectivity error");
     }
 
-    /// An unresolved-host marker is connectivity whatever its words, and connect words stay connectivity without a marker.
+    /// A marker of a host never reached is connectivity whatever its words, and connect words stay connectivity without a marker.
     #[test]
-    fn an_unresolved_host_marker_and_each_connect_word_are_each_connectivity_alone() {
+    fn an_unreachable_marker_and_each_connect_word_are_each_connectivity_alone() {
         use crate::error::{UnreachableKind, UnreachableTarget, codes};
         let marker = UnreachableTarget::new(
             "name did not resolve".to_string(),
@@ -179,7 +196,7 @@ mod tests {
             codes::SOURCE_CONNECT_FAILED,
         );
         let no_answer = anyhow::Error::new(marker);
-        assert_eq!(categorize_source_error(&no_answer), "error");
+        assert_eq!(categorize_source_error(&no_answer), "connectivity error");
         for words in ["could not connect", "refused by peer", "read timed out"] {
             assert_eq!(
                 categorize_source_error(&test_anyhow!("{words}")),

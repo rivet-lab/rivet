@@ -861,7 +861,8 @@ impl super::Source for PostgresSource {
             request.column_overrides,
             sink,
             numeric_hints.as_ref(),
-        )?;
+        )
+        .map_err(|e| timed_out(e, request.tuning.statement_timeout_s))?;
 
         if empty_result_needs_schema(had_schema) {
             sink.on_schema(Arc::new(Schema::empty()))?;

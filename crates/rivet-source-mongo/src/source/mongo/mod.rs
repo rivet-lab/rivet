@@ -1123,6 +1123,26 @@ mod fake_server;
 mod tests {
     use super::*;
 
+    /// A connection closed before its first answer is a failed handshake under TLS alone, and a refused one is told by its kind.
+    #[test]
+    fn a_failed_heartbeat_is_a_handshake_only_under_tls() {
+        use crate::unreachable::DialFailure;
+        use std::io::ErrorKind::{ConnectionRefused, UnexpectedEof};
+        let met = |tls: Option<&TlsConfig>, kind: std::io::ErrorKind| {
+            let cause = mongodb::error::Error::from(std::io::Error::from(kind));
+            met_by_heartbeat(
+                "mongodb://127.0.0.1:1/db?serverSelectionTimeoutMS=300",
+                is_tls_on(tls),
+                &cause,
+            )
+        };
+        let on = TlsConfig::default();
+        assert_eq!(met(Some(&on), UnexpectedEof), Some(DialFailure::Tls));
+        assert_eq!(met(None, UnexpectedEof), None);
+        let refused = met(Some(&on), ConnectionRefused);
+        assert!(matches!(refused, Some(DialFailure::Unreachable(_))));
+    }
+
     /// A page starts after its cursor; an edge read takes one document, at the cursor or the newest.
     #[test]
     fn an_edge_read_takes_one_document_and_the_newest_comes_first() {

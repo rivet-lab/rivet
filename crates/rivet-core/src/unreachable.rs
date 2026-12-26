@@ -321,6 +321,63 @@ mod tests {
     use super::*;
     use std::io::{Read as _, Write as _};
 
+    /// A failed dial is told by the kind of its socket error, or by the class of its type; words name the handshake only among the failures no retry mends.
+    #[test]
+    fn a_failed_dial_is_told_by_its_type() {
+        use UnreachableKind::{NoAnswer, Refused, Unresolvable};
+        use std::io::ErrorKind;
+        const HERE: &str = "postgresql://u@127.0.0.1:1/db";
+        const NOWHERE: &str = "postgresql://u@no-such-host.invalid:1/db";
+        let reached = |kind| Some(DialFailure::Unreachable(kind));
+        let tls = Some(DialFailure::Tls);
+        for (url, kind, words, met) in [
+            (HERE, ErrorKind::ConnectionRefused, "x", reached(Refused)),
+            (HERE, ErrorKind::TimedOut, "x", reached(NoAnswer)),
+            (HERE, ErrorKind::ConnectionReset, "TLS handshake", None),
+            (HERE, ErrorKind::InvalidData, "TLS handshake", tls),
+            (HERE, ErrorKind::InvalidData, "x", None),
+            (HERE, ErrorKind::Other, "x", None),
+            (NOWHERE, ErrorKind::Other, "x", reached(Unresolvable)),
+        ] {
+            let failed = crate::test_stub::socket_failed(kind, words);
+            assert_eq!(met_at_dial(url, &failed), met, "{kind:?} {words}");
+        }
+        let answered = |code| {
+            anyhow::Error::uncoded(mysql::Error::MySqlError(mysql::error::MySqlError {
+                state: "HY000".into(),
+                message: "TLS handshake".into(),
+                code,
+            }))
+        };
+        assert_eq!(met_at_dial(HERE, &answered(1213)), None, "a deadlock");
+        assert_eq!(met_at_dial(HERE, &answered(1064)), tls, "a final error");
+        assert_eq!(met_at_dial(HERE, &test_anyhow!("no such table")), None);
+        let driver = std::io::Error::from(ErrorKind::ConnectionRefused);
+        assert_eq!(met_by_driver(HERE, &driver), reached(Refused));
+    }
+
+    /// The driver's own failed DNS lookup is a host that does not resolve; no server answers for the reserved zone `invalid`.
+    #[test]
+    fn a_lookup_the_driver_failed_is_an_unresolvable_host() {
+        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+        let url = "mongodb+srv://no-such-host.example.invalid/db";
+        let parsed = runtime.block_on(async { mongodb::options::ClientOptions::parse(url).await });
+        let met = met_by_driver(
+            "mongodb://127.0.0.1:1/db?serverSelectionTimeoutMS=300",
+            &parsed.expect_err("no such name"),
+        );
+        let unresolvable = DialFailure::Unreachable(UnreachableKind::Unresolvable);
+        assert_eq!(met, Some(unresolvable));
+    }
+
+    /// A dial whose failure no type explains keeps its error as it is.
+    #[test]
+    fn an_unexplained_dial_failure_gets_no_marker() {
+        let said = test_anyhow!("failed to lookup address information");
+        let kept = describe_met("postgresql://u@db:1/x", Surface::Source, said, None);
+        assert_eq!(format!("{kept:#}"), "failed to lookup address information");
+    }
+
     /// A server that answers a TLS hello in plaintext, or only hangs up on it, is a failed handshake: the warehouse refuses, and no retry is offered.
     #[test]
     fn a_plaintext_server_behind_an_https_url_is_a_failed_handshake() {

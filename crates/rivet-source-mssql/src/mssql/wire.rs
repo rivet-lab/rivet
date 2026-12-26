@@ -106,6 +106,38 @@ mod tests {
         \x01\x00\x11\x00\x01\
         \xff\x10\x00\x00\x00\x00\x00\x01";
 
+    /// A read into a full buffer is not the end of the stream, a shutdown reaches the peer, and the peer's end is seen.
+    #[test]
+    fn only_the_end_of_the_stream_counts_as_lost() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = rivet_core::facade::test_stub::bind();
+        let at = listener.local_addr().expect("its address");
+        let peer = std::thread::spawn(move || {
+            let (mut client, _) = listener.accept().expect("a client");
+            let limit = Some(std::time::Duration::from_secs(5));
+            client.set_read_timeout(limit).expect("a time limit");
+            std::io::Write::write_all(&mut client, b"x").expect("one byte");
+            std::io::Read::read(&mut client, &mut [0u8; 8]).ok()
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        runtime.block_on(async {
+            let tcp = tokio::net::TcpStream::connect(at).await.expect("connected");
+            let (mut wire, lost) = crate::mssql::wire::Wire::watch(tcp);
+            assert_eq!(wire.read(&mut []).await.expect("an empty read"), 0);
+            assert!(!lost.seen(), "a full buffer");
+            wire.shutdown().await.expect("a shutdown");
+            let closed = tokio::task::spawn_blocking(move || peer.join().expect("the peer"));
+            assert_eq!(closed.await.expect("joined"), Some(0), "the peer's read");
+            assert_eq!(wire.read(&mut [0u8; 8]).await.expect("the byte"), 1);
+            assert!(!lost.seen(), "a byte read");
+            assert_eq!(wire.read(&mut [0u8; 8]).await.expect("the end"), 0);
+            assert!(lost.seen(), "the end of the stream");
+        });
+    }
+
     /// A server that closes the login, before or inside the TLS handshake, is worth another try.
     #[test]
     fn a_login_the_server_closed_is_retryable() {

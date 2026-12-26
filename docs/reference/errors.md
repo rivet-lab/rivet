@@ -94,7 +94,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_STATE_RUN_IN_PROGRESS` | busy | 2 | wait for the run to finish, or stop its process, then repeat the command |
 | `RIVET_STATE_UPGRADE_BESIDE_LIVE_RUN` | busy | 2 | run again once the rivet process holding a lease on the state ends; the state was not migrated, and the release that process runs still opens it |
 | `RIVET_STATE_LOCK_TIMEOUT` | busy | 2 | the other process still holds it: retry once it ends, or give `--lock-wait` more seconds |
-| `RIVET_STATE_CHUNK_CHECKPOINT_GONE` | refusal | 5 | run the export again: it starts a new chunk run (the parts the lost run wrote stay in the destination, in no manifest) |
+| `RIVET_STATE_CHUNK_CHECKPOINT_GONE` | refusal | 5 | make sure nothing else resets or restores the state of this export while it runs, then run the export again: it starts a new chunk run (the parts the lost run wrote stay in the destination, in no manifest) |
 | `RIVET_STATE_CHUNK_PLAN_CHANGED` | refusal | 5 | restore the query and the chunk settings the interrupted run had and run once to finish it; or `rivet state reset-chunks -c <config> --export <name>` abandons it and the next run starts over |
 | `RIVET_STATE_RUN_SHAPE_CHANGED` | refusal | 5 | restore the settings the interrupted run was opened with and run once to finish it; or, and always when its source table was created again, `rivet state reset-chunks -c <config> --export <name>` (`rivet state reset` for a keyset run) abandons it and the next run starts over under the new settings |
 | `RIVET_STATE_CHUNK_WINDOWS_BROKEN` | refusal | 5 | `rivet state reset-chunks -c <config> --export <name>` abandons the run; the next run plans the export again and reads every key |
@@ -261,6 +261,37 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_STATE_MIGRATION_LOCKED` | environment | 2 | wait for the other rivet process migrating this state database, or the program that keeps it open, to finish, then run again |
 | `RIVET_INTERNAL_DEST_INVARIANT` | internal | 6 | a destination invariant did not hold — a bug; report it with the message |
 | `RIVET_INTERNAL_STATE_INVARIANT` | internal | 6 | a state-store invariant did not hold — a bug; report it with the message |
+
+## Findings of `rivet validate`
+
+`rivet validate` prints one line for each thing it finds, and its JSON names each as `code`. A finding has no exit of its own: one that proves the data wrong makes the command exit 3, one that kept rivet from checking exits 1 or 2, and a warning changes nothing.
+
+| finding | what to do |
+|---|---|
+| `RIVET_VERIFY_PART_MISSING` | restore the part from a copy, or run the export again and load the new run |
+| `RIVET_VERIFY_PART_SIZE_MISMATCH` | the part was cut or replaced after the run: restore it, or run the export again |
+| `RIVET_VERIFY_PART_CHECKSUM_MISMATCH` | the part's bytes changed after the run: restore it, or run the export again |
+| `RIVET_VERIFY_VALUE_CHECKSUM` | do not load the part: its values are not the ones the run wrote; run the export again |
+| `RIVET_VERIFY_PART_ROW_COUNT` | do not load the part: it holds another number of rows than the manifest says; run the export again |
+| `RIVET_VERIFY_SOURCE_READBACK` | if the source has changed since the run, run the export again; else grade the files alone with `rivet validate --depth full` |
+| `RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE` | fix what the message names, or use `--depth full`, which does not read the source |
+| `RIVET_VERIFY_CDC_POSITION` | do not load the prefix: a change is missing or doubled; keep the files and find what else wrote there before the stream runs again |
+| `RIVET_VERIFY_SUCCESS_MALFORMED` | another program wrote `_SUCCESS`: find it, then run the export again |
+| `RIVET_VERIFY_SUCCESS_STALE` | `manifest.json` was replaced after `_SUCCESS` was written: find what replaced it, then run the export again |
+| `RIVET_VERIFY_MANIFEST_INCONSISTENT` | `manifest.json` was cut or edited: restore it, or run the export again |
+| `RIVET_VERIFY_MANIFEST_READ_ERROR` | give rivet read access to the destination, then validate again |
+| `RIVET_VERIFY_SUCCESS_READ_ERROR` | give rivet read access to the destination, then validate again |
+| `RIVET_VERIFY_LIST_ERROR` | give rivet permission to list the destination, then validate again |
+| `RIVET_VERIFY_UNTRACKED_OBJECT` | a warning: no manifest names the file, so no load reads it; delete it once no run is writing to the prefix |
+| `RIVET_VERIFY_CONTENT_UNMET` | raise `destination.oneshot_budget_mb` above the size of the parts uploading at once and run the export again, or set `verify: size` |
+| `RIVET_VERIFY_MANIFEST_REQUIRED` | run the export, or drop `--prefix` to validate the destination the config names |
+| `RIVET_VERIFY_PARTITION_NOT_DELIVERED` | run the export: the source holds rows for this partition |
+| `RIVET_VERIFY_DELIVERY_ABSENT` | the files of a recorded run are gone: restore them, or run the export again |
+| `RIVET_VERIFY_MANIFEST_MISSING` | `manifest.json` is gone while `_SUCCESS` stands: restore it, or run the export again |
+| `RIVET_VERIFY_RUN_NOT_SUCCESSFUL` | the run that wrote the prefix did not finish: run the export again, then validate |
+| `RIVET_VERIFY_VALUE_CHECK_NOT_AVAILABLE` | a warning: the values of this format are not compared; use `format: parquet` to have them checked |
+| `RIVET_VERIFY_CHECKSUM_NOT_RECORDED` | a warning: the manifest records no checksum for these parts, so their bytes were not compared |
+| `RIVET_VERIFY_CELLS_WRITTEN_AS_NULL` | a warning: the source held a zero or partial date, which the file's type cannot carry; repair it in the source, or accept the NULL |
 
 ## Decided by a value
 
