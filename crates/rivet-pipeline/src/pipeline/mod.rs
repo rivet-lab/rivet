@@ -39,6 +39,7 @@ pub(crate) mod pool;
 mod prefix_gate;
 mod prefix_verdict;
 pub(crate) mod progress;
+mod quality_readback;
 mod reconcile_cmd;
 mod refilled;
 mod renamed;

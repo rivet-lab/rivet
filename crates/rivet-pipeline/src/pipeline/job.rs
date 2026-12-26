@@ -1400,11 +1400,23 @@ struct TailPolicy<'a> {
     force: bool,
     /// The snapshot leg of a change-stream export.
     cdc_leg: bool,
+    /// The quality measurements the units of a split export share.
+    split_quality: Option<&'a crate::pipeline::quality_readback::SplitQuality>,
 }
 
 /// Does this run's reconcile leg run?
 fn should_reconcile(allow_reconcile: bool, plan_reconcile: bool, failed: bool) -> bool {
     allow_reconcile && plan_reconcile && !failed
+}
+
+/// The (rule, message) of every diagnostic the run journals as a plan warning.
+fn plan_warnings(diags: &[crate::plan::validate::Diagnostic]) -> Vec<(String, String)> {
+    use DiagnosticLevel::{Degraded, Warning};
+    diags
+        .iter()
+        .filter(|d| matches!(d.level, Warning | Degraded))
+        .map(|d| (d.rule.to_string(), d.message.clone()))
+        .collect()
 }
 
 /// The plan-validation verdict, pure.
@@ -1796,7 +1808,7 @@ fn execute_resolved_plan(
     });
     let data_complete = result.is_ok();
     let result = match result {
-        Ok(()) => finalize::finalize_export(plan, Some(state), &mut summary),
+        Ok(()) => finalize::finalize_export(plan, Some(state), tail.split_quality, &mut summary),
         Err(e) => {
             finalize::finalize_export_records(&mut summary);
             Err(coded_read_failure(e, plan, tail.cdc_leg, &meta))
@@ -2227,16 +2239,6 @@ pub fn run_export_job_inner(
         plan.tuning
     );
 
-    let plan_warnings: Vec<(String, String)> = diags
-        .iter()
-        .filter(|d| {
-            matches!(
-                d.level,
-                DiagnosticLevel::Warning | DiagnosticLevel::Degraded
-            )
-        })
-        .map(|d| (d.rule.to_string(), d.message.clone()))
-        .collect();
     execute_resolved_plan(
         &plan,
         state,
@@ -2251,7 +2253,7 @@ pub fn run_export_job_inner(
             allow_reconcile: reconcile_counts(export),
             notifications: config.notifications.as_ref(),
             record_load_spec: true,
-            plan_warnings,
+            plan_warnings: plan_warnings(&diags),
             strict: opts.strict,
             force: opts.force,
             cdc_leg: seeded!(
@@ -2259,6 +2261,7 @@ pub fn run_export_job_inner(
                 false,
                 export.snapshot_parent.is_some()
             ),
+            split_quality: opts.split_quality,
         },
         meta,
     )
@@ -2308,6 +2311,7 @@ pub(crate) fn run_export_job_with_chunk_source(
             strict: false,
             force: false,
             cdc_leg: false,
+            split_quality: None,
         },
         MetaConn::open(engines, &plan.source),
     )
@@ -2382,6 +2386,7 @@ mod snapshot_leg_tests {
                     strict: false,
                     force: false,
                     cdc_leg: false,
+                    split_quality: None,
                 },
                 MetaConn::open(crate::pipeline::TEST_ENGINES, &plan.source),
             );
@@ -2429,6 +2434,7 @@ mod snapshot_leg_tests {
                 strict: false,
                 force: false,
                 cdc_leg: false,
+                split_quality: None,
             },
             MetaConn::open(crate::pipeline::TEST_ENGINES, &plan.source),
         );
@@ -2674,6 +2680,7 @@ mod tests {
             parallel_snapshots: false,
             strict: false,
             engines: crate::pipeline::TEST_ENGINES,
+            split_quality: None,
         };
         let export = &config.exports[0];
         let (result, summary) =
@@ -2712,6 +2719,7 @@ mod tests {
             parallel_snapshots: false,
             strict: false,
             engines: crate::pipeline::TEST_ENGINES,
+            split_quality: None,
         };
         let export = &config.exports[0];
         let (result, summary) =
