@@ -257,21 +257,3 @@ pub fn mysql_catalog_says_rows(table: &str, rows: u64) {
     root.query_drop(format!("FLUSH TABLE rivet.{table}"))
         .expect("reload the statistics");
 }
-
-/// The rows of `SHOW BINLOG EVENTS IN 'file' {rest}`, asked again while the server answers 1220: it read into an event a neighbour was still writing.
-pub fn mysql_binlog_events(
-    c: &mut impl mysql::prelude::Queryable,
-    file: &str,
-    rest: &str,
-) -> Vec<mysql::Row> {
-    let mut asked = 0;
-    loop {
-        asked += 1;
-        match c.query(format!("SHOW BINLOG EVENTS IN '{file}' {rest}")) {
-            Err(mysql::Error::MySqlError(e)) if e.code == 1220 && asked < 50 => {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            events => return events.expect("binlog events"),
-        }
-    }
-}

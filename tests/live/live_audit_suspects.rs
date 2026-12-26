@@ -56,15 +56,19 @@ fn mysql_cdc_a_statement_logged_insert_is_captured_or_refused_never_dropped() {
         })
         .and_then(|r| r.get(0))
         .expect("binlog file");
-    let events: Vec<(String, String)> = mysql_binlog_events(&mut root, &file, "")
-        .iter()
-        .map(|r| {
-            let text = |i| {
-                String::from_utf8_lossy(&r.get::<Vec<u8>, _>(i).unwrap_or_default()).into_owned()
-            };
-            (text(2), text(5))
-        })
-        .collect();
+    let events: Vec<(String, String)> = root
+        .query_map(
+            format!("SHOW BINLOG EVENTS IN '{file}'"),
+            |r: mysql::Row| {
+                (
+                    String::from_utf8_lossy(&r.get::<Vec<u8>, _>(2).unwrap_or_default())
+                        .into_owned(),
+                    String::from_utf8_lossy(&r.get::<Vec<u8>, _>(5).unwrap_or_default())
+                        .into_owned(),
+                )
+            },
+        )
+        .unwrap();
     assert!(
         events
             .iter()
