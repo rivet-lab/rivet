@@ -59,7 +59,7 @@ x-stand:
       primary: true
       engine: oracle
       dsn: "oracle://${RIVET_ORACLE_USER:-rivet}:${RIVET_ORACLE_PASSWORD:-rivet}@{addr}/FREEPDB1"
-      stacks: [core, lean, full, smoke-oracle]
+      stacks: [core, lean, full, smoke-oracle, replicas]
       live: {Oracle: 1521}
     postgres-cdc:
       role: cdc

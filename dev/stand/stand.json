@@ -270,7 +270,8 @@
         "core",
         "lean",
         "full",
-        "smoke-oracle"
+        "smoke-oracle",
+        "replicas"
       ],
       "half": null,
       "seed_sql": null,
